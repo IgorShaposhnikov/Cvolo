@@ -306,6 +306,11 @@ internal sealed class StatementEmitter(
 			{
 				if (Function.LiveFlags.ContainsKey(declarationMove.Root))
 					cleanup.SetLiveFlag(Function, declarationMove.Root, false);
+				// Whole-array moves transfer every live element. The source flags must be cleared
+				// so its scope exit does not destroy values now owned by the destination.
+				if (Function.VariableTypes.TryGetValue(declarationMove.Root, out var sourceType)
+					&& sourceType is ArrayTypeSymbol sourceArray)
+					cleanup.ClearAllElementFlags(Function, declarationMove.Root, sourceArray.Size);
 			}
 			else if (declarationMove.ToFieldPathString() is { } movedFieldPath)
 			{

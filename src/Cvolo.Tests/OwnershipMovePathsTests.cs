@@ -47,6 +47,9 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("DynamicIndex_ConstructorAssignment_KeepsFlag")]
 	[InlineData("DynamicIndex_NestedOwningAggregate")]
 	[InlineData("RI20_StaticIndexArray_Unchanged")]
+	[InlineData("RI20_UserIsLiveMethod_Accept")]
+	[InlineData("RI21_UniformLiveWholeArrayTransfer_Accept")]
+	[InlineData("RI21_UniformLiveWholeArrayAssignment_Accept")]
 	[InlineData("RefvarReplacement")]
 	[InlineData("RefvarFieldReplacement")]
 	[InlineData("RefvarRebind")]
@@ -98,6 +101,9 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("DynamicIndex_ConstructorAssignment_KeepsFlag", "drop=7\nq=1\ndrop=9")]
 	[InlineData("DynamicIndex_NestedOwningAggregate", "id=7\ndrop=7")]
 	[InlineData("RI20_StaticIndexArray_Unchanged", "end\ndrop=2\ndrop=1")]
+	[InlineData("RI20_UserIsLiveMethod_Accept", "global=1 param=1")]
+	[InlineData("RI21_UniformLiveWholeArrayTransfer_Accept", "end\ndrop=2\ndrop=1")]
+	[InlineData("RI21_UniformLiveWholeArrayAssignment_Accept", "drop=4\ndrop=3\nend\ndrop=2\ndrop=1")]
 	[InlineData("RefvarReplacement", "drop=1\nend\ndrop=2")]
 	[InlineData("RefvarFieldReplacement", "drop=1\nend\ndrop=3\ndrop=2")]
 	[InlineData("RefvarRebind", "drop=2\nend\ndrop=1\ndrop=3")]
@@ -144,6 +150,9 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("DynamicIndex_ConstructorAssignment_KeepsFlag")]
 	[InlineData("DynamicIndex_NestedOwningAggregate")]
 	[InlineData("RI20_StaticIndexArray_Unchanged")]
+	[InlineData("RI20_UserIsLiveMethod_Accept")]
+	[InlineData("RI21_UniformLiveWholeArrayTransfer_Accept")]
+	[InlineData("RI21_UniformLiveWholeArrayAssignment_Accept")]
 	[InlineData("RefvarReplacement")]
 	[InlineData("RefvarRebind")]
 	public void Ownership_Replacement_Does_Not_Change_Between_Optimization_Levels(string caseName)
@@ -176,6 +185,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("DynamicIndex_JoinUnknownLiveFail", "CVL4221")]
 	[InlineData("DynamicIndex_OverlapFail", "CVL4217")]
 	[InlineData("InvalidIsLiveQueryFail", "CVL4222")]
+	[InlineData("RI20_NonResourceArrayIsLive_Reject_NoIntrinsic", "CVL4084")]
 	[InlineData("DynamicIndex_DoubleMoveUnderOneGuardFail", "CVL4221")]
 	[InlineData("DynamicIndex_SideEffectingIndexFail", "CVL4221")]
 	[InlineData("DynamicIndex_CallInvalidatesProofFail", "CVL4221")]
@@ -194,6 +204,16 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler(fileName);
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains(expectedId, stderr);
+	}
+
+	[Fact]
+	public void NonResourceArray_IsLive_Does_Not_Bind_Intrinsic()
+	{
+		var fileName = $"{Category}/RI20_NonResourceArrayIsLive_Reject_NoIntrinsic.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName);
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL4084", stderr);
+		Assert.DoesNotContain("CVL4222", stderr);
 	}
 
 	[Fact]

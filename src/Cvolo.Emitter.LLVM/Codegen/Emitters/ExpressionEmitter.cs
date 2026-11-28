@@ -1450,6 +1450,11 @@ internal sealed class ExpressionEmitter(
 				// touch flags that already exist; per-field projections never get flags.
 				if (Function.LiveFlags.ContainsKey(sourcePath.Root))
 					cleanup.SetLiveFlag(Function, sourcePath.Root, false);
+				// A whole-array move transfers every element, so the source's element flags must
+				// all be cleared before its scope exit runs.
+				if (Function.VariableTypes.TryGetValue(sourcePath.Root, out var sourceType)
+					&& sourceType is ArrayTypeSymbol sourceArray)
+					cleanup.ClearAllElementFlags(Function, sourcePath.Root, sourceArray.Size);
 			}
 			else if (sourcePath.ToFieldPathString() is { } movedFieldPath)
 			{

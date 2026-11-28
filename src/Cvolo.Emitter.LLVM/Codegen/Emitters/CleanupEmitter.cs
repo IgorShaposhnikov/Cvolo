@@ -120,6 +120,14 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, live ? 1UL : 0UL), slot);
 	}
 
+	/// <summary>Clears every liveness flag for a whole-array move at the current insertion point.</summary>
+	public void ClearAllElementFlags(FunctionCodegenContext function, string root, int size)
+	{
+		var flagsType = LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)size);
+		var flags = GetOrCreateElementFlags(function, root, size);
+		Builder.BuildStore(LLVMValueRef.CreateConstNull(flagsType), flags);
+	}
+
 	/// <summary>Returns the address of one element liveness flag using an already-evaluated index.</summary>
 	public LLVMValueRef GetElementFlagPointer(
 		FunctionCodegenContext function, string root, int size, LLVMValueRef index, string name = "live_elem_ptr")

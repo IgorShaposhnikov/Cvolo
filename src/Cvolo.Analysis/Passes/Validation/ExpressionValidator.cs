@@ -1194,6 +1194,13 @@ internal sealed class ExpressionValidator(
 		if (receiverSymbol is null)
 			return false;
 
+		// IsLive is a compiler-owned operation on tracked resource arrays only. Other receivers
+		// (including scalars and non-resource arrays) must remain available to ordinary user
+		// methods instead of being intercepted by this intrinsic.
+		if (receiverSymbol.Type is not ArrayTypeSymbol arrayType
+			|| !OwnershipTypeFacts.NeedsDestruction(arrayType.ElementType, context))
+			return false;
+
 		// Runtime element flags exist only for directly owned local fixed arrays. Globals,
 		// reference aliases, and pointer receivers have no frame-local flag storage and must
 		// fail closed instead of producing an unbacked proof.
@@ -1208,10 +1215,6 @@ internal sealed class ExpressionValidator(
 				DiagnosticIds.InvalidIsLiveQuery);
 			return true;
 		}
-
-		var receiverType = receiverSymbol.Type;
-		if (receiverType is not ArrayTypeSymbol)
-			return false;
 
 		if (call.Arguments.Count != 1 || argTypes.Count != 1 || !TypeSymbol.IsIntegerType(argTypes[0]))
 		{

@@ -377,15 +377,23 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 		}
 
-		// Element liveness metadata is frame-local and keyed by one root name. Copying a whole
-		// tracked array would alias storage without copying those flags, so fail closed rather
-		// than silently producing a second owner with stale metadata.
+		// A whole-array move is legal only when every source element is provably live and the
+		// source is a directly owned local. Otherwise transferring the array would lose the
+		// frame-local per-element liveness metadata, so fail closed.
 		if (ResolveType(v.Initializer, scope) is ArrayTypeSymbol { } wholeArraySource
 			&& OwnershipTypeFacts.NeedsDestruction(wholeArraySource.ElementType, context))
 		{
-			Report(v.Initializer, "Whole-array ownership transfer of tracked elements is not supported.",
-				DiagnosticIds.DynamicIndexOwnershipUnsupported);
-			return;
+			var wholeArrayPath = MovePathBuilder.TryBuild(v.Initializer);
+			if (wholeArrayPath is null
+				|| !IsUniformLiveLocalArray(wholeArrayPath, wholeArraySource, scope))
+			{
+				Report(v.Initializer, "Whole-array ownership transfer requires a uniformly live local array.",
+					DiagnosticIds.DynamicIndexOwnershipUnsupported);
+				return;
+			}
+
+			// The emitter must clear the source's element flags along with its root live flag.
+			context.ResolvedDeclarationMoves[v] = wholeArrayPath;
 		}
 
 		// Initializing an owned local from a runtime-selected array element transfers ownership
@@ -537,9 +545,18 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (ResolveType(bin.Right, scope) is ArrayTypeSymbol { } wholeArrayAssignSource
 			&& OwnershipTypeFacts.NeedsDestruction(wholeArrayAssignSource.ElementType, context))
 		{
-			Report(bin.Right, "Whole-array ownership transfer of tracked elements is not supported.",
-				DiagnosticIds.DynamicIndexOwnershipUnsupported);
-			return;
+			var wholeArraySourcePath = MovePathBuilder.TryBuild(bin.Right);
+			if (wholeArraySourcePath is null
+				|| destPath is null
+				|| ResolveType(bin.Left, scope) is not ArrayTypeSymbol { } wholeArrayAssignDest
+				|| !IsUniformLiveLocalArray(wholeArraySourcePath, wholeArrayAssignSource, scope)
+				|| !IsUniformLiveLocalArray(destPath, wholeArrayAssignDest, scope)
+				|| wholeArraySourcePath.Root == destPath.Root)
+			{
+				Report(bin.Right, "Whole-array ownership transfer requires uniformly live local arrays.",
+					DiagnosticIds.DynamicIndexOwnershipUnsupported);
+				return;
+			}
 		}
 
 		var sourcePath = ResolveMovePath(bin.Right);
@@ -847,6 +864,50 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	{
 		var type = ResolvePathType(path, scope);
 		return type is not null && OwnershipTypeFacts.NeedsDestruction(type, context);
+	}
+
+	/// <summary>
+	/// True only when the whole local array is provably live: no moved/disposed element, no
+	/// outstanding dynamic move, and either a Live root state or every fixed element Live.
+	/// Whole-array transfers are permitted only under this proof so the destination's element
+	/// flags can be inherited without losing metadata.
+	/// </summary>
+	private bool IsUniformLiveLocalArray(MovePath path, ArrayTypeSymbol arrayType, SymbolTable scope)
+	{
+		if (path.Depth != 0
+			|| scope.Lookup(path.Root) is not VariableSymbol
+			{
+				IsGlobal: false, IsMutable: true, IsMoved: false, Origin: OriginKind.Local
+			})
+			return false;
+
+		if (_state.TryGetValue(path, out var rootState) && rootState is OwnershipState.Moved or OwnershipState.Disposed)
+			return false;
+
+		var slotPrefix = $"{path.Root}|";
+		foreach (var entry in _dynamicSlotStates)
+			if ((entry.Key == path.Root || entry.Key.StartsWith(slotPrefix, StringComparison.Ordinal))
+				&& entry.Value is OwnershipState.Moved or OwnershipState.Disposed)
+				return false;
+
+		if (context.ResolvedDynamicMoves.Values.Any(move => move.ArrayName == path.Root))
+			return false;
+
+		foreach (var entry in _state)
+			if (path.IsStrictAncestorOf(entry.Key) && entry.Value is OwnershipState.Moved or OwnershipState.Disposed)
+				return false;
+
+		if (rootState == OwnershipState.Live)
+			return true;
+
+		for (var i = 0; i < arrayType.Size; i++)
+		{
+			var elementPath = path.Append(ProjectionStep.FixedIndex(i));
+			if (!_state.TryGetValue(elementPath, out var elementState) || elementState != OwnershipState.Live)
+				return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>
