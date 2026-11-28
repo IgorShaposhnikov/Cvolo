@@ -197,6 +197,49 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			_liveProofs.Remove(pair.Key);
 	}
 
+	private void InvalidateProofsForArray(string arrayName)
+	{
+		// Runtime indices are values, not identities: two different index expressions can select
+		// the same slot. After a transfer from any dynamic element, every proof for that array
+		// must be re-established from fresh runtime evidence.
+		foreach (var pair in _liveProofs.Where(p => p.Value.ArrayName == arrayName).ToList())
+			_liveProofs.Remove(pair.Key);
+	}
+
+	private void InvalidateProofsForWrittenTarget(ExpressionSyntax target)
+	{
+		if (target is UnaryExpressionSyntax { Operator: "*" })
+		{
+			InvalidateAllProofs();
+			return;
+		}
+
+		var path = ResolveMovePath(target);
+		if (path is not null)
+		{
+			InvalidateProofsFor(path.Root);
+			return;
+		}
+
+		// A dynamic array-element write can change any slot's liveness and can also change the
+		// value of an index expression that an earlier proof depended on.
+		if (target is IndexExpressionSyntax index)
+		{
+			var arrayRoot = ResolveMovePath(index.Left)?.Root;
+			if (arrayRoot is not null)
+			{
+				InvalidateProofsFor(arrayRoot);
+				return;
+			}
+		}
+
+		InvalidateAllProofs();
+	}
+
+	private static bool IsDesugaredCompoundAssignment(BinaryExpressionSyntax assignment)
+		=> assignment.Right is BinaryExpressionSyntax operation
+			&& ReferenceEquals(operation.Left, assignment.Left);
+
 	private void InvalidateProofsFor(string name)
 	{
 		// A write through a reference alias invalidates the underlying place, not the alias
@@ -245,9 +288,11 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	}
 
 	/// <summary>
-	/// Records an ownership-consuming read of one runtime-selected element. The exact IsLive proof
-	/// is invalidated, so a second transfer from the same place/index requires fresh evidence, and
-	/// the emitter is told to clear that element's runtime live flag after loading the payload.
+	/// Records an ownership-consuming read of one runtime-selected element. Runtime index
+	/// expressions are values, not identities: two different index variables can select the same
+	/// slot. Every proof for that array is therefore invalidated after consumption, and every
+	/// cached slot state for the array is marked Moved until fresh evidence is established.
+	/// The emitter is told to clear the exact element's runtime live flag after loading the payload.
 	/// </summary>
 	private bool MarkDynamicSlotMoved(IndexExpressionSyntax idx, SymbolTable scope)
 	{
@@ -255,8 +300,11 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			|| ResolveType(idx.Left, scope) is not ArrayTypeSymbol array)
 			return false;
 
-		_dynamicSlotStates[DynamicSlotKey(arrayName, indexKey)] = OwnershipState.Moved;
-		InvalidateProofsForSlot(arrayName, indexKey);
+		var slotPrefix = $"{arrayName}|";
+		foreach (var key in _dynamicSlotStates.Keys.Where(k => k.StartsWith(slotPrefix, StringComparison.Ordinal)).ToList())
+			_dynamicSlotStates[key] = OwnershipState.Moved;
+
+		InvalidateProofsForArray(arrayName);
 		context.ResolvedDynamicMoves[idx] = new DynamicOwnershipMove(arrayName, idx.Index, array.Size, idx.Span);
 		return true;
 	}
@@ -403,8 +451,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 					AnalyzeExpression(u.Operand, scope);
 				if ((u.Operator.StartsWith("++", StringComparison.Ordinal)
 						|| u.Operator.StartsWith("--", StringComparison.Ordinal))
-					&& u.Operand is IdentifierExpressionSyntax incrementedId)
-					InvalidateProofsFor(incrementedId.Name);
+					&& u.Operand is not null)
+					InvalidateProofsForWrittenTarget(u.Operand);
 				break;
 
 			case BorrowExpressionSyntax b:
@@ -412,19 +460,11 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				break;
 
 			default:
-				if (expr is BinaryExpressionSyntax compound
-					&& compound.Operator != "="
-					&& ResolveType(compound.Left, scope) is { } compoundTargetType
-					&& OwnershipTypeFacts.NeedsDestruction(compoundTargetType, context))
-				{
-					Report(compound.Left, "Compound assignment to an owned value is not supported.",
-						DiagnosticIds.DynamicIndexOwnershipUnsupported);
-					break;
-				}
-
 				// Ternaries, coalesce, aggregate initializers, array literals, interpolation, and
 				// patterns can all contain owned element reads. Walk their expression children so
-				// those reads cannot bypass IsLive proof validation.
+				// those reads cannot bypass IsLive proof validation. Compound assignment is handled
+				// in AnalyzeAssignment: the parser desugars it into an outer '=' node, so this branch
+				// can never observe the original compound operator.
 				foreach (var child in expr.GetChildren().OfType<ExpressionSyntax>())
 					AnalyzeExpression(child, scope);
 				break;
@@ -435,10 +475,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	{
 		AnalyzeExpression(bin.Right, scope);
 
-		// A write can change the tracked array place or the index value used by an earlier
-		// IsLive proof. Both are invalidated before the new state is established.
-		if (bin.Left is IdentifierExpressionSyntax assignedId)
-			InvalidateProofsFor(assignedId.Name);
+		// Any write can change the tracked array place or the index value used by an earlier
+		// IsLive proof. Normalize through reference provenance and invalidate before early
+		// returns so field writes, aliases, increments and dynamic element writes are covered.
+		InvalidateProofsForWrittenTarget(bin.Left);
 
 		// Rebinding a borrowed 'ref'/'refvar' local to another reference is a pointer reassignment,
 		// not an ownership transfer; it just retargets the provenance. Parameters are not
@@ -473,6 +513,17 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		var destroys = OwnershipTypeFacts.NeedsDestruction(destType, context);
 		if (!destroys)
 			return;
+
+		// The parser desugars `target += rhs` to `target = (target + rhs)`. Detect that shape
+		// structurally (shared left operand node) so the owned compound form is rejected instead
+		// of being mistaken for an ordinary assignment. Scalar/index compounds are still legal;
+		// their proof invalidation already happened above.
+		if (IsDesugaredCompoundAssignment(bin))
+		{
+			Report(bin.Left, "Compound assignment to an owned value is not supported.",
+				DiagnosticIds.DynamicIndexOwnershipUnsupported);
+			return;
+		}
 
 		// Untracked raw-pointer boundary: an ownership transfer through a dereference cannot be
 		// tracked, so it is rejected deterministically instead of guessing a tracked root.
@@ -643,21 +694,48 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			}
 		}
 
-		if (!context.ResolvedIsLiveQueries.ContainsKey(call) && !IsKnownPureCall(call))
+		if (!context.ResolvedIsLiveQueries.ContainsKey(call) && !IsKnownPureCall(call, func))
 			InvalidateAllProofs();
 	}
 
 	/// <summary>
-	/// Output and math helpers cannot mutate tracked array places; treating them as mutation
-	/// barriers would incorrectly discard an outer IsLive proof inside nested guarded blocks.
+	/// A call may preserve IsLive proofs only when the resolved callable is a trusted SDK symbol
+	/// and its signature cannot carry a mutable alias to tracked state. The written callee name
+	/// is never evidence: a project or package declaration with the same spelling must act as a
+	/// mutation barrier. Delegate invocations have no resolved function identity and always fail
+	/// closed.
 	/// </summary>
-	private static bool IsKnownPureCall(CallExpressionSyntax call)
+	private bool IsKnownPureCall(CallExpressionSyntax call, FunctionSymbol? func)
 	{
-		var name = call.FunctionName;
-		return name.StartsWith("Console.", StringComparison.Ordinal)
-			|| name.StartsWith("Math.", StringComparison.Ordinal)
-			|| name.StartsWith("Convert.", StringComparison.Ordinal)
-			|| name.StartsWith("String.", StringComparison.Ordinal);
+		if (context.ResolvedDelegateCalls.ContainsKey(call)
+			|| func is null
+			|| func.DeclaringUnit is null
+			|| !context.FileContexts.TryGetValue(func.DeclaringUnit, out var fileContext))
+			return false;
+
+		var origin = fileContext.Origin;
+		if (origin != SourceOrigin.BaseSdk && origin != SourceOrigin.SystemSdk)
+			return false;
+
+		var name = func.Name;
+		var trustedFamily = name.StartsWith("System.Console.", StringComparison.Ordinal)
+			|| name.StartsWith("System.Math.", StringComparison.Ordinal)
+			|| name.StartsWith("System.Convert.", StringComparison.Ordinal)
+			|| name.StartsWith("System.String.", StringComparison.Ordinal);
+		if (!trustedFamily)
+			return false;
+
+		// No parameter may expose a mutable alias, aggregate storage or owned value to the
+		// callee. Scalars and immutable strings are the only verified non-mutating inputs.
+		foreach (var parameter in func.Parameters)
+		{
+			var type = parameter.Type;
+			if (type is PointerTypeSymbol or RawPointerTypeSymbol or ArrayTypeSymbol or StructTypeSymbol
+				|| OwnershipTypeFacts.NeedsDestruction(type, context))
+				return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>
