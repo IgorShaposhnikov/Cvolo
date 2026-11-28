@@ -39,6 +39,11 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	// an IsLive proof, so a successful move can invalidate later proofs for that exact slot.
 	private readonly Dictionary<string, OwnershipState> _dynamicSlotStates = new();
 
+	// Per-function count of ownership-consuming dynamic moves. Runtime indices are values, not
+	// identities, so any outstanding move makes every later access to that array potentially
+	// overlapping until the slot is explicitly reinitialized.
+	private readonly Dictionary<string, int> _dynamicMoveCounts = new();
+
 	private sealed record IsLiveProof(CallExpressionSyntax Call, string ArrayName, string IndexKey, string IndexRoot);
 
 	private static string DynamicSlotKey(string arrayName, string indexKey) => $"{arrayName}|{indexKey}";
@@ -52,6 +57,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		_referenceProvenance.Clear();
 		_parameterReferenceNames.Clear();
 		_dynamicSlotStates.Clear();
+		_dynamicMoveCounts.Clear();
 		var scope = new SymbolTable(context.Globals);
 
 		foreach (var param in func.Parameters)
@@ -260,6 +266,29 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		_dynamicSlotStates.Clear();
 	}
 
+	private bool TryGetIndexedArray(
+		IndexExpressionSyntax idx,
+		SymbolTable scope,
+		out MovePath? arrayPath,
+		out ArrayTypeSymbol? array,
+		out string indexKey)
+	{
+		arrayPath = null;
+		array = null;
+		indexKey = string.Empty;
+
+		var path = MovePathBuilder.TryBuild(idx.Left);
+		if (path is null
+			|| ResolveType(idx.Left, scope) is not ArrayTypeSymbol candidate
+			|| !OwnershipTypeFacts.NeedsDestruction(candidate.ElementType, context))
+			return false;
+
+		arrayPath = path;
+		array = candidate;
+		indexKey = CanonicalIndex(idx.Index);
+		return true;
+	}
+
 	private bool TryGetDynamicIndexedElement(IndexExpressionSyntax idx, SymbolTable scope, out string arrayName, out string indexKey)
 	{
 		arrayName = string.Empty;
@@ -267,19 +296,54 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (MovePathBuilder.TryGetConstantIndex(idx.Index, out _))
 			return false;
 
-		var root = MovePathBuilder.TryBuild(idx.Left);
-		if (root is null || ResolveType(idx.Left, scope) is not ArrayTypeSymbol array
-			|| !OwnershipTypeFacts.NeedsDestruction(array.ElementType, context))
+		if (!TryGetIndexedArray(idx, scope, out var arrayPath, out _, out indexKey)
+			|| arrayPath is null)
 			return false;
 
-		arrayName = root.ToString();
-		indexKey = CanonicalIndex(idx.Index);
+		arrayName = arrayPath.ToString();
 		return true;
+	}
+
+	private bool HasActiveDynamicMove(string arrayName)
+		=> _dynamicMoveCounts.TryGetValue(arrayName, out var count) && count > 0;
+
+	private void RequireConstantIndexUnaffectedByDynamicMove(ExpressionSyntax target, SymbolTable scope)
+	{
+		if (target is not IndexExpressionSyntax idx
+			|| !MovePathBuilder.TryGetConstantIndex(idx.Index, out _)
+			|| !TryGetIndexedArray(idx, scope, out var arrayPath, out _, out var indexKey)
+			|| arrayPath is null)
+			return;
+
+		var arrayName = arrayPath.ToString();
+		if (!HasActiveDynamicMove(arrayName))
+			return;
+
+		Report(idx, $"Cannot access element '{arrayName}[{indexKey}]': its liveness is not proven by an IsLive true branch.",
+			DiagnosticIds.InactiveArrayElementAccess);
 	}
 
 	private void RequireIndexedElementLive(IndexExpressionSyntax idx, SymbolTable scope)
 	{
-		if (!TryGetDynamicIndexedElement(idx, scope, out var arrayName, out var indexKey)
+		if (!TryGetIndexedArray(idx, scope, out var arrayPath, out var array, out var indexKey)
+			|| arrayPath is null || array is null)
+			return;
+
+		var arrayName = arrayPath.ToString();
+		if (HasActiveDynamicMove(arrayName))
+		{
+			// Once a runtime-selected element has been moved, every later access is potentially
+			// overlapping and must present fresh evidence for the exact index used by the access.
+			if (!HasLiveProof(arrayName, indexKey))
+				Report(idx, $"Cannot access element '{arrayName}[{indexKey}]': its liveness is not proven by an IsLive true branch.",
+					DiagnosticIds.InactiveArrayElementAccess);
+			return;
+		}
+
+		// Pre-INC behavior: constant indices and reads from statically uniform local arrays do
+		// not need a runtime proof. Only nonuniform arrays still require an IsLive true branch.
+		if (MovePathBuilder.TryGetConstantIndex(idx.Index, out _)
+			|| IsUniformLiveLocalArray(arrayPath, array, scope)
 			|| HasLiveProof(arrayName, indexKey))
 			return;
 
@@ -305,6 +369,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			_dynamicSlotStates[key] = OwnershipState.Moved;
 
 		InvalidateProofsForArray(arrayName);
+		_dynamicMoveCounts[arrayName] = _dynamicMoveCounts.TryGetValue(arrayName, out var count) ? count + 1 : 1;
 		context.ResolvedDynamicMoves[idx] = new DynamicOwnershipMove(arrayName, idx.Index, array.Size, idx.Span);
 		return true;
 	}
@@ -331,6 +396,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 		_dynamicSlotStates[DynamicSlotKey(arrayName, indexKey)] = OwnershipState.Live;
 		InvalidateProofsForSlot(arrayName, indexKey);
+		if (_dynamicMoveCounts.TryGetValue(arrayName, out var count))
+		{
+			if (count > 1)
+				_dynamicMoveCounts[arrayName] = count - 1;
+			else
+				_dynamicMoveCounts.Remove(arrayName);
+		}
 		context.ResolvedDynamicMoves.Remove(idx);
 	}
 
@@ -482,6 +554,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	private void AnalyzeAssignment(BinaryExpressionSyntax bin, SymbolTable scope)
 	{
 		AnalyzeExpression(bin.Right, scope);
+		RequireConstantIndexUnaffectedByDynamicMove(bin.Left, scope);
 
 		// Any write can change the tracked array place or the index value used by an earlier
 		// IsLive proof. Normalize through reference provenance and invalidate before early
@@ -890,7 +963,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				&& entry.Value is OwnershipState.Moved or OwnershipState.Disposed)
 				return false;
 
-		if (context.ResolvedDynamicMoves.Values.Any(move => move.ArrayName == path.Root))
+		if (HasActiveDynamicMove(path.Root))
 			return false;
 
 		foreach (var entry in _state)
