@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+# Enabled unless the repository Actions variable is explicitly set to false.
+env:
+  CvoloReleaseSecurityGate: ${{ vars.CVOLO_RELEASE_SECURITY_GATE != 'false' }}
+
 jobs:
   validate:
     runs-on: ubuntu-24.04
@@ -37,7 +41,7 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Restore
+      - name: Restore and audit dependencies
         shell: pwsh
         run: dotnet restore src/Cvolo.slnx
 

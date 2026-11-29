@@ -1,0 +1,46 @@
+name: Code coverage
+
+on:
+  push:
+    branches: ["master", "develop/**", "ci/code-coverage", "ci/integration"]
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    if: vars.CVOLO_COVERAGE_ENABLED != 'false'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Ensure clang
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'LLVM install failed.' }
+            Join-Path $env:ProgramFiles 'LLVM\bin' | Out-File -Append $env:GITHUB_PATH
+          }
+      - name: Restore and build
+        shell: pwsh
+        run: |
+          dotnet restore src/Cvolo.slnx --nologo
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
+      - name: Collect managed code coverage
+        shell: pwsh
+        run: ./build/ci/collect-coverage.ps1
+      - name: Upload coverage and test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: managed-code-coverage
+          path: artifacts/coverage/
+          if-no-files-found: error

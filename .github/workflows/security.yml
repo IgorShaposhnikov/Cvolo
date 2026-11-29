@@ -1,0 +1,25 @@
+name: Security checks
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  dependency-audit:
+    name: NuGet dependency audit
+    if: vars.CVOLO_RELEASE_SECURITY_GATE != 'false'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Audit direct and transitive dependencies
+        run: dotnet restore src/Cvolo.slnx --nologo -p:CvoloReleaseSecurityGate=true

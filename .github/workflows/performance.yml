@@ -1,0 +1,66 @@
+name: Performance baseline
+
+on:
+  push:
+    branches: ["ci/performance", "ci/integration"]
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  benchmarks:
+    if: vars.CVOLO_PERFORMANCE_ENABLED != 'false'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Ensure clang
+        shell: pwsh
+        run: |
+          if (-not (Get-Command clang -ErrorAction SilentlyContinue)) {
+            choco install llvm -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw 'LLVM install failed.' }
+            Join-Path $env:ProgramFiles 'LLVM\bin' | Out-File -Append $env:GITHUB_PATH
+          }
+      - name: Build compiler and benchmarks
+        run: dotnet build src/Cvolo.Benchmarks/Cvolo.Benchmarks.csproj -c Release --nologo
+      - name: Measure clean compiler invocations
+        shell: pwsh
+        run: ./build/ci/measure-compiler.ps1
+      - name: Record Rust and native toolchain versions
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustc --version
+          clang --version
+          dotnet --info
+      - name: Measure generated-program runtime
+        shell: pwsh
+        run: |
+          $env:CVOLO_EXE = (Resolve-Path 'src/Cvolo/bin/Release/net10.0/Cvolo.exe').Path
+          dotnet run --project src/Cvolo.Benchmarks/Cvolo.Benchmarks.csproj -c Release --no-build -- --job short --filter '*ScalarLoop*'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $reports = @(Get-ChildItem src/Cvolo.Benchmarks -Filter '*-report.csv' -File -Recurse)
+          if ($reports.Count -eq 0) { throw 'BenchmarkDotNet produced no CSV report.' }
+          $rows = @($reports | ForEach-Object { Import-Csv -LiteralPath $_.FullName })
+          if ($rows.Count -ne 7 -or @($rows | Where-Object { $_.Mean -notmatch '\d' }).Count -ne 0) {
+            throw 'Expected all seven ScalarLoop benchmarks to produce timings.'
+          }
+      - name: Upload performance data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-baseline
+          path: |
+            artifacts/performance/
+            src/Cvolo.Benchmarks/**/BenchmarkDotNet.Artifacts/**
+          if-no-files-found: warn
