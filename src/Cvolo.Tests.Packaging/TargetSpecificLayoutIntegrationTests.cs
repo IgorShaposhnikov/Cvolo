@@ -88,6 +88,15 @@ public sealed class TargetSpecificLayoutIntegrationTests : IDisposable
 		    public nint Pointer;
 		}
 
+		// The wide scalar must use the target ABI, not the host or pointer alignment.
+		[SequentialLayout]
+		public struct Wide
+		{
+		    public byte Kind;
+		    public long Value;
+		    public byte Flags;
+		}
+
 		public struct Box<T>
 		{
 		    public byte Marker;
@@ -129,6 +138,13 @@ public sealed class TargetSpecificLayoutIntegrationTests : IDisposable
 			Assert.Equal(4, secondaryWord.Alignment);
 			Assert.Equal(4, FieldOffset(secondaryWord, "Pointer"));
 			Assert.NotEqual(hostWord.Fingerprint, secondaryWord.Fingerprint);
+
+			var secondaryWide = Assert.Single(secondaryLayout.StructLayouts, layout => layout.Name == "LayoutAbi.Wide");
+			var wideAlignment = OperatingSystem.IsWindows() ? 8 : 4;
+			Assert.Equal(wideAlignment, secondaryWide.Alignment);
+			Assert.Equal(wideAlignment == 8 ? 24 : 16, secondaryWide.Size);
+			Assert.Equal(wideAlignment, FieldOffset(secondaryWide, "Value"));
+			Assert.Equal(wideAlignment + 8, FieldOffset(secondaryWide, "Flags"));
 
 			var hostData = Assert.Single(hostLayout.StructLayouts, layout => layout.Name == "LayoutAbi.Data");
 			Assert.Equal("Optimized", hostData.Policy);

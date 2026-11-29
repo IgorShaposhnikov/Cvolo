@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Layout;
+using Cvolo.Core.Layout;
 
 namespace Cvolo.Packaging;
 
@@ -109,100 +110,24 @@ public sealed class PackageStructLayout
 			throw Invalid("invalid pointer width");
 		if (string.IsNullOrWhiteSpace(Fingerprint))
 			throw Invalid("missing layout fingerprint");
-		if (!Enum.TryParse<StructLayoutPolicy>(Policy, ignoreCase: false, out var policy) || !Enum.IsDefined(policy))
-			throw Invalid($"unknown layout policy '{Policy}'");
-		if (Alignment <= 0 || !IsPowerOfTwo(Alignment) || Size < 0 || Size % Alignment != 0)
-			throw Invalid($"invalid size {Size}/alignment {Alignment}");
-
-		var declarationIndices = new HashSet<int>();
-		var physicalIndices = new HashSet<int>();
-		var names = new HashSet<string>(StringComparer.Ordinal);
-		long payload = 0;
-		foreach (var field in Fields)
+		try
 		{
-			if (string.IsNullOrWhiteSpace(field.Name) || !names.Add(field.Name))
-				throw Invalid($"duplicate or empty field name '{field.Name}'");
-			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= Fields.Count || !declarationIndices.Add(field.DeclarationIndex))
-				throw Invalid($"invalid declaration index {field.DeclarationIndex}");
-			if (field.PhysicalIndex < 0 || field.PhysicalIndex >= Fields.Count || !physicalIndices.Add(field.PhysicalIndex))
-				throw Invalid($"invalid physical index {field.PhysicalIndex}");
-			if (field.Offset < 0 || field.Size < 0 || field.Alignment <= 0 || !IsPowerOfTwo(field.Alignment))
-				throw Invalid($"invalid field layout for '{field.Name}'");
+			var plan = ToPlan();
+			plan.ValidateSelf();
 
-			payload += field.Size;
-		}
-
-		if (payload != PayloadSize)
-		{
-			throw Invalid($"payload size {PayloadSize} does not match field sizes {payload}");
-		}
-
-		var expectedPadding = ComputePadding(Fields, Size, Alignment);
-		var actualPadding = Padding
-			.OrderBy(region => region.Offset)
-			.ThenBy(region => region.Kind, StringComparer.Ordinal)
-			.ToArray();
-
-		if (expectedPadding.Count != actualPadding.Length)
-		{
-			throw Invalid($"expected {expectedPadding.Count} padding region(s), found {actualPadding.Length}");
-		}
-
-		for (var i = 0; i < expectedPadding.Count; i++)
-		{
-			var expected = expectedPadding[i];
-			if (!Enum.TryParse<TypeLayoutPaddingKind>(actualPadding[i].Kind, ignoreCase: false, out var kind)
-				|| !Enum.IsDefined(kind)
-				|| expected.Offset != actualPadding[i].Offset
-				|| expected.Size != actualPadding[i].Size
-				|| expected.Kind != kind)
+			if (!string.Equals(plan.Fingerprint, Fingerprint, StringComparison.Ordinal))
 			{
-				throw Invalid("padding regions do not match the physical field map");
+				throw Invalid("layout fingerprint does not match the persisted facts");
 			}
 		}
-
-		var plan = ToPlan();
-		if (!string.Equals(plan.Fingerprint, Fingerprint, StringComparison.Ordinal))
+		catch (LayoutPlanConflictException ex)
 		{
-			throw Invalid("layout fingerprint does not match the persisted facts");
+			throw Invalid(ex.Message);
 		}
-	}
-
-	private static IReadOnlyList<TypeLayoutPaddingInfo> ComputePadding(
-		IReadOnlyList<PackageStructLayoutField> fields,
-		long size,
-		long alignment)
-	{
-		var result = new List<TypeLayoutPaddingInfo>();
-		long offset = 0;
-		foreach (var field in fields.OrderBy(field => field.PhysicalIndex))
+		catch (OverflowException)
 		{
-			var aligned = AlignUp(offset, field.Alignment);
-
-			if (aligned > offset)
-			{
-				result.Add(new TypeLayoutPaddingInfo(offset, aligned - offset, TypeLayoutPaddingKind.Internal));
-			}
-
-			offset = aligned + field.Size;
+			throw Invalid("layout size or offset overflows the supported range");
 		}
-
-		if (size > offset)
-		{
-			result.Add(new TypeLayoutPaddingInfo(offset, size - offset, TypeLayoutPaddingKind.Tail));
-		}
-
-		return result;
-	}
-
-	private static long AlignUp(long value, long alignment)
-	{
-		return alignment <= 1 ? value : ((value + alignment - 1) / alignment) * alignment;
-	}
-
-	private static bool IsPowerOfTwo(long value)
-	{
-		return value > 0 && (value & (value - 1)) == 0;
 	}
 
 	private PackageException Invalid(string detail)

@@ -153,7 +153,8 @@ internal static class PackCompilation
 		CodeGenerator.EnsureTargetsInitialized();
 		var target = targetTriple ?? TargetTriple.HostTriple();
 		var layoutProbe = new TargetLayout();
-		var pointerBytes = Math.Max(1, TargetLayout.ResolvePointerBits(layoutProbe.ResolveDataLayout(target)) / 8);
+		var dataLayout = layoutProbe.ResolveDataLayout(target);
+		var pointerBytes = Math.Max(1, TargetLayout.ResolvePointerBits(dataLayout) / 8);
 
 		// 1. Disambiguate sources: everything still compiles with the standard library,
 		//    but only project files (non-stdlib) are shipped in the package source buffer.
@@ -202,6 +203,7 @@ internal static class PackCompilation
 		var binder = new Binder();
 		binder.Context.NativePointerBytes = pointerBytes;
 		binder.Context.NativeTargetDisplay = target;
+		binder.Context.NativeDataLayout = dataLayout;
 		var asts = new List<CompilationUnitSyntax>();
 		var projectUnits = new HashSet<CompilationUnitSyntax>();
 		var projectFileSet = projectFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -240,6 +242,13 @@ internal static class PackCompilation
 			&& projectGraph is not null
 			&& projectGraph.Nodes.Count > 1)
 		{
+			// Developer ProjectReference builds currently produce host-only artifacts. Never
+			// import their precompiled layouts or bitcode into a different target slice.
+			if (!string.Equals(target, TargetTriple.HostTriple(), StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException($"Cross-target packaging with ProjectReference artifacts is not supported for '{target}'. Build for the host or use target-specific package dependencies.");
+			}
+
 			var projectReferenceArtifacts = ProjectReferenceArtifactLoader.Load(manifest.ProjectPath, configuration);
 			foreach (var artifact in projectReferenceArtifacts)
 			{

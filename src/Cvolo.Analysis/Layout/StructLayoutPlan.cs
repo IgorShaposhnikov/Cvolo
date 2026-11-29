@@ -172,6 +172,11 @@ public sealed class StructLayoutPlan
 				throw Invalid($"invalid physical index {field.PhysicalIndex}");
 			}
 
+			if (Policy == StructLayoutPolicy.Sequential && field.DeclarationIndex != field.PhysicalIndex)
+			{
+				throw Invalid($"sequential layout changes the order of field '{field.Name}'");
+			}
+
 			if (field.Alignment <= 0 || !IsPowerOfTwo(field.Alignment) || field.Size < 0 || field.Offset < 0)
 			{
 				throw Invalid($"invalid field layout for '{field.Name}'");
@@ -193,6 +198,12 @@ public sealed class StructLayoutPlan
 			throw Invalid($"payload size {PayloadSize} does not match field sizes {payload}");
 		}
 
+		var expectedAlignment = Fields.Select(field => field.Alignment).DefaultIfEmpty(1).Max();
+		if (Alignment != expectedAlignment)
+		{
+			throw Invalid($"aggregate alignment {Alignment} does not match field alignment {expectedAlignment}");
+		}
+
 		var expectedPadding = new List<TypeLayoutPaddingInfo>();
 		long offset = 0;
 		foreach (var field in PhysicalFields)
@@ -209,6 +220,11 @@ public sealed class StructLayoutPlan
 			}
 
 			offset = checked(aligned + field.Size);
+		}
+
+		if (Size != AlignUp(offset, Alignment))
+		{
+			throw Invalid("object size does not match the naturally aligned physical field map");
 		}
 
 		if (Size > offset)

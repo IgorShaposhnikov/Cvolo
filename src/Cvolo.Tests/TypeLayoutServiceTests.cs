@@ -523,4 +523,110 @@ public sealed class TypeLayoutServiceTests
 		// object to 24 bytes, so these numbers show the dependency used the producer's plan.
 		Assert.Equal(16, Service().GetStructPlan(inner).Size);
 	}
+
+	/// <summary>A self-consistent producer plan cannot lie about the size of a resolved field type.</summary>
+	[Fact]
+	public void Imported_Plan_With_Incorrect_Field_Size_Is_Rejected()
+	{
+		var service = Service();
+		var declaration = Struct("Data", ("Value", TypeSymbol.Int));
+		var imported = new StructLayoutPlan(
+			declaration.Name,
+			service.TargetDisplay,
+			8,
+			StructLayoutPolicy.Sequential,
+			[new StructLayoutField("Value", TypeSymbol.Int.Name, 0, 0, 0, 8, 8)],
+			8,
+			8,
+			8,
+			[]);
+
+		service.RegisterImportedPlan(imported);
+
+		Assert.Throws<LayoutPlanConflictException>(() => service.GetStructPlan(declaration));
+	}
+
+	/// <summary>Sequential plans must preserve the declaration order, even with valid byte offsets.</summary>
+	[Fact]
+	public void Sequential_Plan_With_Reordered_Fields_Is_Rejected()
+	{
+		var service = Service();
+		var optimized = service.GetStructPlan(
+			Struct("Data", ("Kind", TypeSymbol.Byte), ("Value", TypeSymbol.Int), ("Flags", TypeSymbol.Byte)));
+		var invalid = new StructLayoutPlan(
+			optimized.TypeName,
+			optimized.TargetDisplay,
+			optimized.PointerBytes,
+			StructLayoutPolicy.Sequential,
+			optimized.Fields,
+			optimized.Size,
+			optimized.Alignment,
+			optimized.PayloadSize,
+			optimized.Padding);
+
+		Assert.Throws<LayoutPlanConflictException>(() => service.RegisterImportedPlan(invalid));
+	}
+
+	/// <summary>Producer metadata cannot declare extra tail padding beyond natural alignment.</summary>
+	[Fact]
+	public void Imported_Plan_With_Excessive_Tail_Padding_Is_Rejected()
+	{
+		var service = Service();
+		var invalid = new StructLayoutPlan(
+			"Data",
+			service.TargetDisplay,
+			8,
+			StructLayoutPolicy.Sequential,
+			[new StructLayoutField("Value", TypeSymbol.Int.Name, 0, 0, 0, 4, 4)],
+			8,
+			4,
+			4,
+			[new TypeLayoutPaddingInfo(4, 4, TypeLayoutPaddingKind.Tail)]);
+
+		Assert.Throws<LayoutPlanConflictException>(() => service.RegisterImportedPlan(invalid));
+	}
+
+	/// <summary>Completing a union placeholder must refresh the enclosing struct's size.</summary>
+	[Fact]
+	public void Completing_Union_Variants_Refreshes_Enclosing_Struct_Layout()
+	{
+		var service = Service();
+		var union = new UnionTypeSymbol("Pending", []);
+		var outer = Struct("Outer", ("Value", union));
+		Assert.Equal(1, service.GetStructPlan(outer).Size);
+
+		union.PopulateFields([new UnionFieldSymbol("Wide", TypeSymbol.Long, false)]);
+
+		Assert.Equal(9, service.GetStructPlan(outer).Size);
+	}
+
+
+	/// <summary>Identical pointer widths do not imply identical ABI alignment for wide scalars.</summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", "e-p:32:32-f64:32:64", 4, 16)]
+	[InlineData("i686-pc-windows-msvc", "e-p:32:32-i64:64", 8, 24)]
+	public void Wide_Scalar_Alignment_Follows_Target_Data_Layout(
+		string target,
+		string dataLayout,
+		int alignment,
+		int size)
+	{
+		var service = new TypeLayoutService(4, target, dataLayout);
+		Assert.Equal(new TypeLayout(8, alignment), service.GetLayout(TypeSymbol.Long));
+		Assert.Equal(new TypeLayout(8, alignment), service.GetLayout(TypeSymbol.Double));
+
+		var integer = SequentialStruct("Integer", ("Kind", TypeSymbol.Byte), ("Value", TypeSymbol.Long), ("Flags", TypeSymbol.Byte));
+		var floating = SequentialStruct("Floating", ("Kind", TypeSymbol.Byte), ("Value", TypeSymbol.Double), ("Flags", TypeSymbol.Byte));
+
+		foreach (var type in new[] { integer, floating })
+		{
+			var plan = service.GetStructPlan(type);
+			Assert.Equal(alignment, plan.Alignment);
+			Assert.Equal(size, plan.Size);
+			Assert.Equal(alignment, plan.Field("Value").Offset);
+			Assert.Equal(alignment + 8, plan.Field("Flags").Offset);
+			Assert.Equal(size * 3, service.GetLayout(new ArrayTypeSymbol(type, 3)).Size);
+		}
+	}
+
 }

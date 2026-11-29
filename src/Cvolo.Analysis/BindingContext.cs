@@ -247,9 +247,13 @@ public sealed class BindingContext
 	/// </summary>
 	public string NativeTargetDisplay { get; set; } = "host";
 
+	/// <summary>LLVM ABI data layout supplied by target-aware package compilation.</summary>
+	public string? NativeDataLayout { get; set; }
+
 	private Cvolo.Analysis.Layout.TypeLayoutService? _layoutService;
 	private int _layoutServicePointerBytes = -1;
 	private string? _layoutServiceTarget;
+	private string? _layoutServiceDataLayout;
 
 	/// <summary>The shared target-aware semantic layout service for the active pointer width.</summary>
 	public Cvolo.Analysis.Layout.TypeLayoutService LayoutService
@@ -258,11 +262,13 @@ public sealed class BindingContext
 		{
 			if (_layoutService is null
 				|| _layoutServicePointerBytes != NativePointerBytes
-				|| !string.Equals(_layoutServiceTarget, NativeTargetDisplay, StringComparison.Ordinal))
+				|| !string.Equals(_layoutServiceTarget, NativeTargetDisplay, StringComparison.Ordinal)
+				|| !string.Equals(_layoutServiceDataLayout, NativeDataLayout, StringComparison.Ordinal))
 			{
-				_layoutService = new Cvolo.Analysis.Layout.TypeLayoutService(NativePointerBytes, NativeTargetDisplay);
+				_layoutService = new Cvolo.Analysis.Layout.TypeLayoutService(NativePointerBytes, NativeTargetDisplay, NativeDataLayout);
 				_layoutServicePointerBytes = NativePointerBytes;
 				_layoutServiceTarget = NativeTargetDisplay;
+				_layoutServiceDataLayout = NativeDataLayout;
 			}
 
 			return _layoutService;
