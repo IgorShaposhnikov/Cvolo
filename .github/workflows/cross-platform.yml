@@ -1,0 +1,37 @@
+name: Cross-platform CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "15 2 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64:
+    name: Linux x64 tests
+    if: vars.CVOLO_CROSS_PLATFORM_ENABLED != 'false'
+    uses: ./.github/workflows/platform-tests.yml
+    with:
+      runner: ubuntu-24.04
+      rid: linux-x64
+
+  extended:
+    name: Extended platform tests (${{ matrix.rid }})
+    if: vars.CVOLO_CROSS_PLATFORM_ENABLED != 'false' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/ci/integration' || github.ref == 'refs/heads/ci/cross-platform')
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04-arm
+            rid: linux-arm64
+          - runner: macos-15
+            rid: osx-arm64
+    uses: ./.github/workflows/platform-tests.yml
+    with:
+      runner: ${{ matrix.runner }}
+      rid: ${{ matrix.rid }}

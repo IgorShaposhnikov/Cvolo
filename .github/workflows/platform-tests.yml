@@ -1,0 +1,55 @@
+name: Platform tests
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      rid:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 60
+    env:
+      CVOLO_TEST_RID: ${{ inputs.rid }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Install native tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm lld zlib1g-dev
+      - name: Verify native tools
+        shell: bash
+        run: |
+          clang --version
+          dotnet --info
+      - name: Restore for native RID
+        shell: pwsh
+        run: dotnet restore src/Cvolo.slnx --nologo -r $env:CVOLO_TEST_RID
+      - name: Build for native RID
+        shell: pwsh
+        run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo -r $env:CVOLO_TEST_RID
+      - name: Run full solution tests
+        shell: pwsh
+        run: >
+          dotnet test src/Cvolo.slnx -c Release --no-build --nologo
+          -r $env:CVOLO_TEST_RID --logger trx
+          -- RunConfiguration.TestSessionTimeout=1800000
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ inputs.rid }}
+          path: "**/TestResults/**/*.trx"
+          if-no-files-found: warn
