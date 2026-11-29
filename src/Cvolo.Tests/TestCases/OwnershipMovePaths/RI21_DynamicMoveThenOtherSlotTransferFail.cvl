@@ -1,0 +1,25 @@
+using System;
+
+struct Resource { int Id; }
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int main()
+{
+    var Resource[2] values = { Resource { Id: 1 }, Resource { Id: 2 } };
+    var int i = 0;
+    var int j = 1;
+    if (values.IsLive(i))
+    {
+        var Resource moved = values[i];
+    }
+    values[j] = Resource { Id: 3 };
+    var Resource[2] other = values;
+    return 0;
+}

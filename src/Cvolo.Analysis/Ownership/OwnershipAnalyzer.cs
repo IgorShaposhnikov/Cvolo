@@ -39,10 +39,11 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	// an IsLive proof, so a successful move can invalidate later proofs for that exact slot.
 	private readonly Dictionary<string, OwnershipState> _dynamicSlotStates = new();
 
-	// Per-function count of ownership-consuming dynamic moves. Runtime indices are values, not
-	// identities, so any outstanding move makes every later access to that array potentially
-	// overlapping until the slot is explicitly reinitialized.
-	private readonly Dictionary<string, int> _dynamicMoveCounts = new();
+	// A dynamic move can leave a hole at any runtime-selected slot. This conservative
+	// per-function may-fact is monotonic: a later write need not target that slot, and may
+	// not execute on every incoming path. Do not restore uniform liveness based on a
+	// count of writes. Fresh IsLive evidence still permits individual guarded accesses.
+	private readonly HashSet<string> _arraysWithPossibleDynamicHoles = new(StringComparer.Ordinal);
 
 	private sealed record IsLiveProof(CallExpressionSyntax Call, string ArrayName, string IndexKey, string IndexRoot);
 
@@ -57,7 +58,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		_referenceProvenance.Clear();
 		_parameterReferenceNames.Clear();
 		_dynamicSlotStates.Clear();
-		_dynamicMoveCounts.Clear();
+		_arraysWithPossibleDynamicHoles.Clear();
+		_liveProofs.Clear();
 		var scope = new SymbolTable(context.Globals);
 
 		foreach (var param in func.Parameters)
@@ -304,8 +306,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		return true;
 	}
 
-	private bool HasActiveDynamicMove(string arrayName)
-		=> _dynamicMoveCounts.TryGetValue(arrayName, out var count) && count > 0;
+	private bool MayHaveDynamicHole(string arrayName)
+		=> _arraysWithPossibleDynamicHoles.Contains(arrayName);
 
 	private void RequireConstantIndexUnaffectedByDynamicMove(ExpressionSyntax target, SymbolTable scope)
 	{
@@ -316,7 +318,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 
 		var arrayName = arrayPath.ToString();
-		if (!HasActiveDynamicMove(arrayName))
+		if (!MayHaveDynamicHole(arrayName))
 			return;
 
 		Report(idx, $"Cannot access element '{arrayName}[{indexKey}]': its liveness is not proven by an IsLive true branch.",
@@ -330,7 +332,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 
 		var arrayName = arrayPath.ToString();
-		if (HasActiveDynamicMove(arrayName))
+		if (MayHaveDynamicHole(arrayName))
 		{
 			// Once a runtime-selected element has been moved, every later access is potentially
 			// overlapping and must present fresh evidence for the exact index used by the access.
@@ -369,7 +371,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			_dynamicSlotStates[key] = OwnershipState.Moved;
 
 		InvalidateProofsForArray(arrayName);
-		_dynamicMoveCounts[arrayName] = _dynamicMoveCounts.TryGetValue(arrayName, out var count) ? count + 1 : 1;
+		_arraysWithPossibleDynamicHoles.Add(arrayName);
 		context.ResolvedDynamicMoves[idx] = new DynamicOwnershipMove(arrayName, idx.Index, array.Size, idx.Span);
 		return true;
 	}
@@ -396,13 +398,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 		_dynamicSlotStates[DynamicSlotKey(arrayName, indexKey)] = OwnershipState.Live;
 		InvalidateProofsForSlot(arrayName, indexKey);
-		if (_dynamicMoveCounts.TryGetValue(arrayName, out var count))
-		{
-			if (count > 1)
-				_dynamicMoveCounts[arrayName] = count - 1;
-			else
-				_dynamicMoveCounts.Remove(arrayName);
-		}
+		// A successful runtime write sets only the selected slot's flag. It cannot
+		// discharge the array-wide may-hole fact without a path-sensitive proof that
+		// all potentially moved slots have been restored. Keep requiring fresh evidence.
 		context.ResolvedDynamicMoves.Remove(idx);
 	}
 
@@ -963,7 +961,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				&& entry.Value is OwnershipState.Moved or OwnershipState.Disposed)
 				return false;
 
-		if (HasActiveDynamicMove(path.Root))
+		if (MayHaveDynamicHole(path.Root))
 			return false;
 
 		foreach (var entry in _state)
