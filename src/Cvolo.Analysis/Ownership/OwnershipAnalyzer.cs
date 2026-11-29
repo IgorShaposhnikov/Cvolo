@@ -39,10 +39,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	// an IsLive proof, so a successful move can invalidate later proofs for that exact slot.
 	private readonly Dictionary<string, OwnershipState> _dynamicSlotStates = new();
 
-	// Per-function count of ownership-consuming dynamic moves. Runtime indices are values, not
-	// identities, so any outstanding move makes every later access to that array potentially
-	// overlapping until the slot is explicitly reinitialized.
-	private readonly Dictionary<string, int> _dynamicMoveCounts = new();
+	// A dynamic move may leave an element unavailable. A later write might target
+	// a different element or execute on only one branch. Keep this fact until the
+	// end of function analysis; fresh IsLive checks can still prove individual slots.
+	private readonly HashSet<string> _arraysWithPotentiallyUnavailableElements = new(StringComparer.Ordinal);
 
 	private sealed record IsLiveProof(CallExpressionSyntax Call, string ArrayName, string IndexKey, string IndexRoot);
 
@@ -57,7 +57,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		_referenceProvenance.Clear();
 		_parameterReferenceNames.Clear();
 		_dynamicSlotStates.Clear();
-		_dynamicMoveCounts.Clear();
+		_arraysWithPotentiallyUnavailableElements.Clear();
+		_liveProofs.Clear();
 		var scope = new SymbolTable(context.Globals);
 
 		foreach (var param in func.Parameters)
@@ -304,8 +305,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		return true;
 	}
 
-	private bool HasActiveDynamicMove(string arrayName)
-		=> _dynamicMoveCounts.TryGetValue(arrayName, out var count) && count > 0;
+	private bool MayContainUnavailableElements(string arrayName)
+	{
+		return _arraysWithPotentiallyUnavailableElements.Contains(arrayName);
+	}
 
 	private void RequireConstantIndexUnaffectedByDynamicMove(ExpressionSyntax target, SymbolTable scope)
 	{
@@ -316,7 +319,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 
 		var arrayName = arrayPath.ToString();
-		if (!HasActiveDynamicMove(arrayName))
+		if (!MayContainUnavailableElements(arrayName))
 			return;
 
 		Report(idx, $"Cannot access element '{arrayName}[{indexKey}]': its liveness is not proven by an IsLive true branch.",
@@ -330,7 +333,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 
 		var arrayName = arrayPath.ToString();
-		if (HasActiveDynamicMove(arrayName))
+		if (MayContainUnavailableElements(arrayName))
 		{
 			// Once a runtime-selected element has been moved, every later access is potentially
 			// overlapping and must present fresh evidence for the exact index used by the access.
@@ -369,7 +372,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			_dynamicSlotStates[key] = OwnershipState.Moved;
 
 		InvalidateProofsForArray(arrayName);
-		_dynamicMoveCounts[arrayName] = _dynamicMoveCounts.TryGetValue(arrayName, out var count) ? count + 1 : 1;
+		_arraysWithPotentiallyUnavailableElements.Add(arrayName);
 		context.ResolvedDynamicMoves[idx] = new DynamicOwnershipMove(arrayName, idx.Index, array.Size, idx.Span);
 		return true;
 	}
@@ -396,13 +399,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 		_dynamicSlotStates[DynamicSlotKey(arrayName, indexKey)] = OwnershipState.Live;
 		InvalidateProofsForSlot(arrayName, indexKey);
-		if (_dynamicMoveCounts.TryGetValue(arrayName, out var count))
-		{
-			if (count > 1)
-				_dynamicMoveCounts[arrayName] = count - 1;
-			else
-				_dynamicMoveCounts.Remove(arrayName);
-		}
+		// A write restores only the selected element. It does not prove that all
+		// previously moved elements are live again.
 		context.ResolvedDynamicMoves.Remove(idx);
 	}
 
@@ -963,7 +961,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				&& entry.Value is OwnershipState.Moved or OwnershipState.Disposed)
 				return false;
 
-		if (HasActiveDynamicMove(path.Root))
+		if (MayContainUnavailableElements(path.Root))
 			return false;
 
 		foreach (var entry in _state)

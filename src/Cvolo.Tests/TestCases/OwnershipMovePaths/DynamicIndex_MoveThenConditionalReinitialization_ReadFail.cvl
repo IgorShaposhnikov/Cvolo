@@ -1,0 +1,51 @@
+// A conditional write cannot establish that a moved element is live on every path.
+// Here the reinitialization branch is not taken, so values[0] remains unavailable.
+// Expected: CVL4221 on the subsequent read of values[0].
+
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int main()
+{
+    var Resource[2] values =
+    {
+        Resource
+        {
+            Id: 1
+        },
+        Resource
+        {
+            Id: 2
+        }
+    };
+    var int i = 0;
+
+    if (values.IsLive(i))
+    {
+        var Resource moved = values[i];
+    }
+
+    if (i == 1)
+    {
+        values[i] = Resource
+        {
+            Id: 3
+        };
+    }
+
+    Console.WriteLine($"id={values[0].Id}");
+
+    return 0;
+}
