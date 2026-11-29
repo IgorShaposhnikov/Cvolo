@@ -18,7 +18,8 @@ namespace Cvolo.Packaging;
 /// </summary>
 public sealed class PackageApiMetadata
 {
-	public const string FormatId = "cvolo.package-api.v3";
+	// Reject experimental packages written before tagged payloads were naturally aligned.
+	public const string FormatId = "cvolo.package-api.v4";
 
 	public string Format { get; init; } = FormatId;
 	public IReadOnlyList<PackageApiUnit> Units { get; init; } = [];

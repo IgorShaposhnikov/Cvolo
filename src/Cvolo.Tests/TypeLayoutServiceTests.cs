@@ -205,10 +205,10 @@ public sealed class TypeLayoutServiceTests
 
 		var layout = Service().Inspect(union);
 
-		Assert.Equal(9, layout.Size);
-		Assert.Equal(1, layout.Alignment);
+		Assert.Equal(16, layout.Size);
+		Assert.Equal(8, layout.Alignment);
 		Assert.Equal("tag", layout.Members[0].Name);
-		Assert.Equal(1, layout.Members[1].Offset);
+		Assert.Equal(8, layout.Members[1].Offset);
 	}
 
 	/// <summary>Null-pointer optimization can collapse a tagged union to one pointer.</summary>
@@ -356,11 +356,11 @@ public sealed class TypeLayoutServiceTests
 	}
 
 	/// <summary>
-	/// A safe tagged union stores its payload at byte offset 1, so every array element advances by
-	/// one byte per stored payload byte regardless of the payload's natural alignment.
+	/// Every array element must preserve the alignment of the widest variant, including when
+	/// a payload is borrowed or passed to a destructor by reference.
 	/// </summary>
 	[Fact]
-	public void Safe_Tagged_Union_Array_Stride_Follows_The_Byte_Aligned_Payload()
+	public void Safe_Tagged_Union_Array_Stride_Preserves_Payload_Alignment()
 	{
 		var service = Service();
 		var union = new UnionTypeSymbol(
@@ -371,23 +371,23 @@ public sealed class TypeLayoutServiceTests
 			]);
 
 		var layout = service.Inspect(union);
-		Assert.Equal(9, layout.Size);
-		Assert.Equal(1, layout.Alignment);
+		Assert.Equal(16, layout.Size);
+		Assert.Equal(8, layout.Alignment);
 		Assert.Equal(9, layout.PayloadSize);
-		Assert.Equal(0, layout.PaddingSize);
-		Assert.Equal(1, layout.Members[1].Offset);
+		Assert.Equal(7, layout.PaddingSize);
+		Assert.Equal(8, layout.Members[1].Offset);
 
 		var array = service.Inspect(new ArrayTypeSymbol(union, 3));
-		Assert.Equal(27, array.Size);
-		Assert.Equal(1, array.Alignment);
-		Assert.Equal(9, array.Stride);
-		Assert.Equal(9, array.ElementSize);
-		Assert.Equal(1, array.ElementAlignment);
+		Assert.Equal(48, array.Size);
+		Assert.Equal(8, array.Alignment);
+		Assert.Equal(16, array.Stride);
+		Assert.Equal(16, array.ElementSize);
+		Assert.Equal(8, array.ElementAlignment);
 	}
 
 	/// <summary>
 	/// A raw union's array stride is its C-aligned object size, and an NPO option's stride is one
-	/// pointer, so aggregate layout never assumes the tagged-union byte stride for those cases.
+	/// pointer, so aggregate layout never assumes the tagged-union aligned stride for those cases.
 	/// </summary>
 	[Fact]
 	public void Raw_And_Npo_Union_Array_Strides_Use_Their_Own_Storage_Rules()
@@ -597,7 +597,7 @@ public sealed class TypeLayoutServiceTests
 
 		union.PopulateFields([new UnionFieldSymbol("Wide", TypeSymbol.Long, false)]);
 
-		Assert.Equal(9, service.GetStructPlan(outer).Size);
+		Assert.Equal(16, service.GetStructPlan(outer).Size);
 	}
 
 
@@ -627,6 +627,23 @@ public sealed class TypeLayoutServiceTests
 			Assert.Equal(alignment + 8, plan.Field("Flags").Offset);
 			Assert.Equal(size * 3, service.GetLayout(new ArrayTypeSymbol(type, 3)).Size);
 		}
+	}
+
+
+	/// <summary>Managed host inspection and explicit LLVM ABI facts must agree for supported hosts.</summary>
+	[Theory]
+	[InlineData("x86_64-pc-windows-msvc", 8, "e-p:64:64-i64:64")]
+	[InlineData("x86_64-pc-linux-gnu", 8, "e-p:64:64-i64:64")]
+	[InlineData("aarch64-apple-darwin", 8, "e-p:64:64-i64:64")]
+	[InlineData("i686-pc-linux-gnu", 4, "e-p:32:32-f64:32:64")]
+	[InlineData("i686-pc-windows-msvc", 4, "e-p:32:32-i64:64")]
+	public void Managed_And_Explicit_Target_Layouts_Agree(string target, int pointerBytes, string dataLayout)
+	{
+		var managed = new TypeLayoutService(pointerBytes, target);
+		var native = new TypeLayoutService(pointerBytes, target, dataLayout);
+		var type = Struct("Layout", ("First", TypeSymbol.Byte), ("Integer", TypeSymbol.Long), ("Floating", TypeSymbol.Double));
+
+		Assert.Equal(native.GetStructPlan(type).Fingerprint, managed.GetStructPlan(type).Fingerprint);
 	}
 
 }

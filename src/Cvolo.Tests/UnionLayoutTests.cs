@@ -9,7 +9,10 @@ namespace Cvolo.Tests;
 public sealed class UnionLayoutTests : CompilerTestBase
 {
 	private const string Expected = """
-		Tagged: 9/1/18
+		Tagged: 16/8/32
+		Wide: 123456789
+		Replaced: 987654321
+		Borrowed: 456789123
 		Raw: 8/8/16
 		Npo: 8/8/16/77
 		""";
@@ -28,4 +31,16 @@ public sealed class UnionLayoutTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal(Expected.Replace("\r\n", "\n"), runStdout.Replace("\r\n", "\n").Trim());
 	}
+
+	/// <summary>The payload field itself must impose alignment, not just individual stores.</summary>
+	[Fact]
+	public void Tagged_Union_Emits_Naturally_Aligned_Payload_Storage()
+	{
+		const string file = "Layout/UnionLayout.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, "-O0", "--emit-ir");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		Assert.Contains("type { i8, { [0 x i64], [8 x i8] } }", stdout);
+	}
+
 }

@@ -1,0 +1,88 @@
+// A reordered owning struct must preserve logical destruction order and skip moved fields.
+// A wide owning union payload must remain naturally aligned through nested access and cleanup.
+// Expected: one drop for each resource, with the moved field destroyed by Consume.
+
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+struct Pair
+{
+    byte Kind;
+    Resource First;
+    byte Marker;
+    Resource Second;
+    byte Tail;
+}
+
+struct WideResource
+{
+    long Value;
+    int Id;
+}
+
+extension WideResource
+{
+    ~WideResource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+union Choice
+{
+    WideResource Item;
+    int Code;
+}
+
+void Consume(Resource resource)
+{
+}
+
+int main()
+{
+    var Pair pair = Pair
+    {
+        Kind: (byte)1,
+        First: Resource
+        {
+            Id: 1
+        },
+        Marker: (byte)2,
+        Second: Resource
+        {
+            Id: 2
+        },
+        Tail: (byte)3
+    };
+
+    Console.WriteLine($"Layout: {sizeof<Pair>()}/{offsetof<Pair>(First)}/{offsetof<Pair>(Second)}");
+    Consume(pair.First);
+    Console.WriteLine($"other={pair.Second.Id}");
+
+    var Choice choice = Choice
+    {
+        Item: WideResource
+        {
+            Value: (long)123456789,
+            Id: 3
+        }
+    };
+
+    Console.WriteLine($"wide={choice.Item.Value}");
+    choice.Code = 7;
+
+    Console.WriteLine("end");
+    return 0;
+}

@@ -1,14 +1,14 @@
-using System;
-
 // Runtime layout fixture for unions and null-pointer-optimized references.
 //
-// A safe tagged union is represented as one tag byte followed by an opaque byte payload that is
-// large enough for the widest variant. The payload begins at offset 1, so the whole object is
-// byte-aligned and an array uses a 9-byte stride rather than the payload's natural alignment.
+// A safe tagged union stores a tag and naturally aligned payload. Wide reads, replacement and
+// mutable borrows must work without assuming an unaligned pointer is naturally aligned.
+// Arrays must preserve that guarantee for every element.
 //
 // An unsafe union keeps C-style overlapping storage: its size and stride are rounded up to the
 // widest variant's alignment. Option<ref T> collapses to one pointer and must keep a pointer-sized
 // stride so arrays and field access observe the same flat representation as the producer.
+
+using System;
 
 union TaggedValue
 {
@@ -25,6 +25,24 @@ unsafe union RawValue
 int main()
 {
     Console.WriteLine($"Tagged: {sizeof<TaggedValue>()}/{alignof<TaggedValue>()}/{sizeof<TaggedValue[2]>()}");
+
+    var TaggedValue wide = TaggedValue
+    {
+        Wide: (long)123456789
+    };
+    Console.WriteLine($"Wide: {wide.Wide}");
+
+    wide.Wide = (long)987654321;
+    Console.WriteLine($"Replaced: {wide.Wide}");
+
+    switch (refvar wide)
+    {
+        case Wide borrowed:
+            borrowed = (long)456789123;
+        case Small unused:
+    }
+
+    Console.WriteLine($"Borrowed: {wide.Wide}");
 
     Console.WriteLine($"Raw: {sizeof<RawValue>()}/{alignof<RawValue>()}/{sizeof<RawValue[2]>()}");
 

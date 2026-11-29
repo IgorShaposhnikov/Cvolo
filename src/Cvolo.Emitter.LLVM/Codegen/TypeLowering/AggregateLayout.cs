@@ -116,12 +116,7 @@ internal sealed class AggregateLayout(int nativePointerBits = 64, Func<TypeLayou
 			if (unionType.IsUnsafe)
 				return GetRawUnionLayout(unionType).ByteSize;
 
-			var maxPayload = unionType.Fields
-				.Where(field => !field.IsVoidVariant)
-				.Select(field => GetByteSize(field.Type))
-				.DefaultIfEmpty(0)
-				.Max();
-			return 1 + maxPayload;
+			return GetNativeAggregateLayout(unionType).Size;
 		}
 
 		if (type is EnumTypeSymbol enumType)
@@ -225,14 +220,13 @@ internal sealed class AggregateLayout(int nativePointerBits = 64, Func<TypeLayou
 			if (nestedUnion.IsUnsafe)
 				return GetRawUnionLayout(nestedUnion);
 
-			// Safe tagged unions are emitted as { i8 tag, [N x i8] payload }: the payload sits at
-			// byte offset 1, so the object itself is byte-aligned regardless of variant alignment.
-			var maxPayload = nestedUnion.Fields
+			var variants = nestedUnion.Fields
 				.Where(field => !field.IsVoidVariant)
-				.Select(field => GetByteSize(field.Type))
-				.DefaultIfEmpty(0)
-				.Max();
-			return (1 + maxPayload, 1);
+				.Select(field => GetNativeAggregateLayout(field.Type))
+				.ToArray();
+			var maxPayload = variants.Select(layout => layout.Size).DefaultIfEmpty(0).Max();
+			var alignment = variants.Select(layout => layout.Alignment).DefaultIfEmpty(1).Max();
+			return (AlignUp(checked(AlignUp(1, alignment) + maxPayload), alignment), alignment);
 		}
 
 		if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt) || type.Equals(TypeSymbol.Float)) return (4, 4);

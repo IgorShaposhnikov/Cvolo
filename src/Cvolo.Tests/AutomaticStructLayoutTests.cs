@@ -33,4 +33,21 @@ public sealed class AutomaticStructLayoutTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal(Expected.Replace("\r\n", "\n"), runStdout.Replace("\r\n", "\n").Trim());
 	}
+
+	/// <summary>Reordering storage must not reorder logical cleanup or resurrect a moved field.</summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void Reordered_Owning_Struct_And_Union_Payload_Cleanup_Execute(string optimization)
+	{
+		const string file = "Layout/ReorderedOwningLayout.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		var (runCode, runStdout) = ExecuteBinary("ReorderedOwningLayout", "Layout");
+		Assert.Equal(0, runCode);
+		const string expected = "Layout: 12/0/4\ndrop=1\nother=2\nwide=123456789\ndrop=3\nend\ndrop=2";
+		Assert.Equal(expected, runStdout.Replace("\r\n", "\n").Trim());
+	}
+
 }

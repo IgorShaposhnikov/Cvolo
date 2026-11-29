@@ -159,14 +159,28 @@ internal sealed class DeclarationEmitter(
 				continue;
 			}
 
-			var maxPayloadSize = unionType.Fields
-				.Where(f => !f.IsVoidVariant)
-				.Select(f => codegen.AggregateLayout.GetByteSize(f.Type))
-				.DefaultIfEmpty(0)
-				.Max();
-			llvmUnion.StructSetBody(
-				[LLVMTypeRef.Int8, LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, (uint)maxPayloadSize)],
-				false);
+			var variants = unionType.Fields
+				.Where(field => !field.IsVoidVariant)
+				.Select(field => (Field: field, Layout: codegen.AggregateLayout.GetNativeLayout(field.Type)))
+				.ToArray();
+			var maxPayloadSize = variants.Select(variant => variant.Layout.Size).DefaultIfEmpty(0).Max();
+			var payload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)maxPayloadSize));
+
+			if (variants.Length > 0)
+			{
+				var carrier = variants.OrderByDescending(variant => variant.Layout.Alignment).First();
+				if (carrier.Layout.Alignment > 1)
+				{
+					// A zero-length array imposes the actual variant's ABI alignment without
+					// reserving storage. The following byte array starts at the same address.
+					// Keep the tag and payload at LLVM indices 0 and 1, including for borrows
+					// and destructor calls that pass the payload pointer across functions.
+					var alignmentCarrier = LLVMTypeRef.CreateArray(codegen.Types.Lower(carrier.Field.Type), 0);
+					payload = LLVMTypeRef.CreateStruct([alignmentCarrier, payload], false);
+				}
+			}
+
+			llvmUnion.StructSetBody([LLVMTypeRef.Int8, payload], false);
 		}
 	}
 

@@ -546,8 +546,23 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 					return new Node(size, maxAlignment, payload, members, padding);
 				}
 
-				// A safe union stores a one-byte tag ahead of the largest variant's payload.
-				payload = 1 + maxSize;
+				// Align the payload for every variant. Its address can be passed to a callee
+				// or destructor, where ordinary typed loads require natural alignment.
+				var payloadOffset = AlignUp(1, maxAlignment);
+				var end = checked(payloadOffset + maxSize);
+				var objectSize = AlignUp(end, maxAlignment);
+				payload = checked(1 + maxSize);
+
+				if (payloadOffset > 1)
+				{
+					padding.Add(new TypeLayoutPaddingInfo(1, payloadOffset - 1, TypeLayoutPaddingKind.Internal));
+				}
+
+				if (objectSize > end)
+				{
+					padding.Add(new TypeLayoutPaddingInfo(end, objectSize - end, TypeLayoutPaddingKind.Tail));
+				}
+
 				var safeMembers = new List<TypeLayoutMemberInfo>(members.Count + 1)
 				{
 					new("tag", "byte", 0, 1, 1),
@@ -556,13 +571,10 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 				for (var index = 0; index < members.Count; index++)
 				{
 					var member = members[index];
-					safeMembers.Add(member with { Offset = 1 });
+					safeMembers.Add(member with { Offset = payloadOffset });
 				}
 
-				// The payload lives at byte offset 1 inside an [N x i8] LLVM field, so the object is
-				// byte-aligned regardless of the payload's natural alignment. Reporting the payload's
-				// alignment here would make array stride disagree with the emitted representation.
-				return new Node(1 + maxSize, 1, payload, safeMembers, []);
+				return new Node(objectSize, maxAlignment, payload, safeMembers, padding);
 			}
 
 			if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt))

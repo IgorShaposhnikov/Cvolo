@@ -131,6 +131,13 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// Layout is target-parameterized, so the layout results this run produces (sizeof, alignof,
 		// offsetof, emitted data layout) carry the target they were computed for.
 		binder.Context.NativeTargetDisplay = TargetTriple.HostTriple();
+		// Keep semantic-only checks independent of native LLVM, like editor tooling. A
+		// native compilation uses the same actual target data layout as package emission.
+		if (!checkOnly && !emitLowered)
+		{
+			CodeGenerator.EnsureTargetsInitialized();
+			binder.Context.NativeDataLayout = new TargetLayout().ResolveDataLayout(binder.Context.NativeTargetDisplay);
+		}
 		var asts = new List<CompilationUnitSyntax>();
 		var sourceNativeLibraryUsages = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 		ISyntaxParser parser = new AntlrSyntaxParser();
@@ -378,7 +385,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var targetLayout = new TargetLayout();
 		var optimizer = new IrOptimizer(targetLayout, parsedLevel);
 		var irVerifier = new IRVerifier(compilationFailuresDirectory);
-		using var emitter = new CodeGenerator("cvolo_module", targetLayout, optimizer, irVerifier, enableTbaa: !noTbaa, checkedFfiBounds: checkedFfiBounds, debugInfo: debugInfo);
+		using var emitter = new CodeGenerator("cvolo_module", targetLayout, optimizer, irVerifier, enableTbaa: !noTbaa, checkedFfiBounds: checkedFfiBounds, debugInfo: debugInfo, targetTriple: binder.Context.NativeTargetDisplay);
 		var ir = emitter.Emit(asts, firstContext!, binder.Context);
 
 		File.WriteAllText(llPath, ir);
