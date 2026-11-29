@@ -4,6 +4,10 @@ on:
   push:
     tags:
       - 'v*'
+    branches:
+      - 'ci/release-provenance'
+      - 'ci/integration'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -23,7 +27,18 @@ jobs:
       - id: version
         name: Validate tag against canonical project version
         shell: pwsh
-        run: ./build/release/validate-release-version.ps1 -Tag '${{ github.ref_name }}'
+        env:
+          RELEASE_REF: ${{ github.ref_name }}
+          RELEASE_REF_TYPE: ${{ github.ref_type }}
+        run: |
+          if ($env:RELEASE_REF_TYPE -eq 'tag') {
+            ./build/release/validate-release-version.ps1 -Tag $env:RELEASE_REF
+          }
+          else {
+            [xml]$props = Get-Content -LiteralPath 'src/Directory.Build.props'
+            $version = $props.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
+            ./build/release/validate-release-version.ps1 -Tag "v$version"
+          }
 
   source-validation:
     name: Release source gate
@@ -65,6 +80,10 @@ jobs:
           - rid: osx-arm64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -154,6 +173,27 @@ jobs:
             -ExpectedVersion '${{ needs.validate.outputs.version }}' `
             -Rid '${{ matrix.rid }}'
 
+      - name: Generate RID-specific NuGet SBOM
+        if: vars.CVOLO_SBOM_ENABLED != 'false'
+        shell: pwsh
+        env:
+          RELEASE_RID: ${{ matrix.rid }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        run: ./build/release/generate-compiler-sbom.ps1 -Rid $env:RELEASE_RID -Version $env:RELEASE_VERSION -OutputDir 'artifacts/release-assets'
+
+      - name: Attest compiler archive provenance
+        if: vars.CVOLO_ATTESTATION_ENABLED != 'false'
+        uses: actions/attest@v4
+        with:
+          subject-path: artifacts/release-assets/*.${{ matrix.rid == 'win-x64' && 'zip' || 'tar.gz' }}
+
+      - name: Attest compiler dependency SBOM
+        if: vars.CVOLO_ATTESTATION_ENABLED != 'false' && vars.CVOLO_SBOM_ENABLED != 'false'
+        uses: actions/attest@v4
+        with:
+          subject-path: artifacts/release-assets/*.${{ matrix.rid == 'win-x64' && 'zip' || 'tar.gz' }}
+          sbom-path: artifacts/release-assets/cvolo-compiler-${{ needs.validate.outputs.version }}-${{ matrix.rid }}.cdx.json
+
       - name: Upload RID release assets
         uses: actions/upload-artifact@v4
         with:
@@ -163,6 +203,7 @@ jobs:
 
   release:
     name: Create GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [validate, source-validation, publish]
     runs-on: ubuntu-24.04
     permissions:
@@ -178,6 +219,8 @@ jobs:
           merge-multiple: true
 
       - name: Validate complete asset set and generate SHA256SUMS
+        env:
+          SBOM_ENABLED: ${{ vars.CVOLO_SBOM_ENABLED != 'false' }}
         shell: pwsh
         run: |
           $version = '${{ needs.validate.outputs.version }}'
@@ -205,10 +248,15 @@ jobs:
             if ($manifest.entrypoint -cne $expectedEntrypoint) { throw "Manifest entrypoint mismatch for ${rid}: expected '$expectedEntrypoint', got '$($manifest.entrypoint)'" }
             if ($null -eq $manifest.files -or @($manifest.files).Count -eq 0) { throw "Manifest files list is empty for $rid" }
 
+            if ($env:SBOM_ENABLED -eq 'true') {
+              $bomPath = Join-Path artifacts/release "cvolo-compiler-$version-$rid.cdx.json"
+              if (-not (Test-Path -LiteralPath $bomPath -PathType Leaf)) { throw "Missing SBOM for $rid" }
+            }
             $archives += Get-Item -LiteralPath $archivePath
           }
 
-          $lines = foreach ($archive in ($archives | Sort-Object Name)) {
+          $assetsToHash = @(Get-ChildItem -LiteralPath artifacts/release -File | Sort-Object Name)
+          $lines = foreach ($archive in $assetsToHash) {
             $hash = (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($archive.Name)"
           }
