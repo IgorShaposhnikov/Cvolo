@@ -29,7 +29,7 @@ try {
                 if (-not (Test-Path -LiteralPath $program -PathType Leaf)) { throw "Missing output for $opt." }
                 $answer = (& $program | Out-String).Trim()
                 if ($LASTEXITCODE -ne 0 -or $answer -notmatch 'Answer:\s*805032704\b') {
-                    throw "Incorrect generated program result for $opt: $answer"
+                    throw "Incorrect generated program result for ${opt}: $answer"
                 }
                 if ($iteration -gt 0) {
                     $results += [pscustomobject]@{
