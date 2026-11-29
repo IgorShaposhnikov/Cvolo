@@ -1,3 +1,5 @@
+// [SequentialLayout] satisfies the C ABI rule; this fixture targets a different diagnostic.
+[SequentialLayout]
 struct Resource
 {
     int Handle;

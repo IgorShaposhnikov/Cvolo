@@ -1617,7 +1617,10 @@ internal sealed class ExpressionEmitter(
 					&& handleStruct.Fields[0].Type is PointerTypeSymbol or RawPointerTypeSymbol
 					&& operand.TypeOf.Kind == LLVMTypeKind.LLVMStructTypeKind)
 				{
-					var hiddenPtr = Builder.BuildExtractValue(operand, 0, "handle_hidden_ptr");
+					// The owning pointer is identified semantically (first declared field) but
+					// extracted from its authoritative physical slot.
+					var hiddenIndex = codegen.AggregateLayout.GetFieldIndex(handleStruct, handleStruct.Fields[0].Name);
+					var hiddenPtr = Builder.BuildExtractValue(operand, (uint)hiddenIndex, "handle_hidden_ptr");
 					return coercion.SafeBitCast(hiddenPtr, targetType, "handle_cast");
 				}
 			}

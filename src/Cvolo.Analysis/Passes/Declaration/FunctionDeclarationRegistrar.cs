@@ -219,8 +219,16 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			if (!NativeAbiRepresentability.IsNativeAbiRepresentable(type, NativeAbiPosition.Return)
 				|| parameters.Any(p => !NativeAbiRepresentability.IsNativeAbiRepresentable(p.Type, NativeAbiPosition.Parameter)))
 			{
+				var hint = NativeAbiRepresentability.SequentialLayoutHint(type, NativeAbiPosition.Return);
+				if (hint.Length == 0)
+				{
+					hint = parameters
+						.Select(p => NativeAbiRepresentability.SequentialLayoutHint(p.Type, NativeAbiPosition.Parameter))
+						.FirstOrDefault(h => h.Length > 0) ?? string.Empty;
+				}
+
 				ReportDeclarationDiagnostic(func,
-					$"Signature of native-ABI function '{func.Name}' is not representable across the C ABI boundary.",
+					$"Signature of native-ABI function '{func.Name}' is not representable across the C ABI boundary.{hint}",
 					DiagnosticIds.NativeAbiFunctionSignatureInvalid);
 				return;
 			}
@@ -745,7 +753,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		}
 		if (!NativeAbiRepresentability.IsNativeAbiRepresentable(returnType, NativeAbiPosition.Return))
 		{
-			ReportDeclarationDiagnostic(node, $"Return type '{returnType.Name}' of {owner} is not representable across the C ABI boundary.", DiagnosticIds.NativeAbiTypeNotRepresentable);
+			ReportDeclarationDiagnostic(node, $"Return type '{returnType.Name}' of {owner} is not representable across the C ABI boundary.{NativeAbiRepresentability.SequentialLayoutHint(returnType, NativeAbiPosition.Return)}", DiagnosticIds.NativeAbiTypeNotRepresentable);
 			return false;
 		}
 
@@ -753,7 +761,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		{
 			if (!NativeAbiRepresentability.IsNativeAbiRepresentable(parameter.Type, NativeAbiPosition.ImportedExternParameter))
 			{
-				ReportDeclarationDiagnostic(node, $"Parameter '{parameter.Name}' of type '{parameter.Type.Name}' in {owner} is not representable across the imported C ABI boundary.", DiagnosticIds.NativeAbiTypeNotRepresentable);
+				ReportDeclarationDiagnostic(node, $"Parameter '{parameter.Name}' of type '{parameter.Type.Name}' in {owner} is not representable across the imported C ABI boundary.{NativeAbiRepresentability.SequentialLayoutHint(parameter.Type, NativeAbiPosition.ImportedExternParameter)}", DiagnosticIds.NativeAbiTypeNotRepresentable);
 				return false;
 			}
 		}

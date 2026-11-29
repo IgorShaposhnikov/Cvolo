@@ -179,6 +179,11 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 					foreach (var (typeName, cert) in certificates)
 						binder.Context.ImportedDefaultCertificates[typeName] = new ImportedDefaultCertificate(cert.State, cert.Reason, cert.Fingerprint);
 				}
+				if (external.StructLayouts is { Count: > 0 } layouts)
+				{
+					foreach (var (_, plan) in layouts)
+						binder.Context.LayoutService.RegisterImportedPlan(plan);
+				}
 			}
 			else
 				binder.Context.PackageTemplateUnits.Add(external.Unit);

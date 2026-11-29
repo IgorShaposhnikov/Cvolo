@@ -18,6 +18,12 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	/// </summary>
 	public bool IsStrictMutability { get; set; } = false;
 
+	/// <summary>
+	/// Keeps source declaration order with natural alignment; disables automatic layout
+	/// optimization for this struct and every closed generic specialization of it.
+	/// </summary>
+	public bool IsSequentialLayout { get; set; }
+
 	public bool IsMustUse { get; set; } = false;
 	public string? MustUseMessage { get; set; }
 	public bool HasDestructor { get; set; }

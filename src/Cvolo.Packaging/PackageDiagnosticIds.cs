@@ -40,11 +40,26 @@ public static class PackageDiagnosticIds
 	/// <summary>Error: Sector 5 package source framing or syntax is invalid.</summary>
 	public const string InvalidSourceBundle = "CVLP3017";
 
+	/// <summary>Error: a precompiled package omits the physical layout compatibility revision.</summary>
+	public const string MissingLayoutRevision = "CVLP3018";
+
+	/// <summary>Error: a precompiled package declares a layout revision this compiler cannot resolve.</summary>
+	public const string UnsupportedLayoutRevision = "CVLP3019";
+
 	/// <summary>Error: two transitive dependencies require incompatible version ranges.</summary>
 	public const string VersionConflict = "CVLP3020";
 
 	/// <summary>Error: the project does not reference the requested package.</summary>
 	public const string PackageNotReferenced = "CVLP3021";
+
+	/// <summary>Error: persisted struct layout metadata does not match the consumer's target ABI.</summary>
+	public const string LayoutTargetMismatch = "CVLP3022";
+
+	/// <summary>Error: persisted struct layout metadata does not match the canonical type identity.</summary>
+	public const string LayoutIdentityMismatch = "CVLP3023";
+
+	/// <summary>Error: persisted struct layout metadata is structurally invalid or self-inconsistent.</summary>
+	public const string LayoutMetadataInvalid = "CVLP3024";
 
 	/// <summary>Error: cvolo.lock.json is out of sync with .cvlproj; run 'cvolo pkg install'.</summary>
 	public const string LockOutOfSync = "CVLP3030";

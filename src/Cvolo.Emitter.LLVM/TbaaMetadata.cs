@@ -1,7 +1,7 @@
-using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM;
@@ -20,6 +20,7 @@ internal sealed class TbaaMetadata
 	private readonly LLVMContextRef _context;
 	private readonly LLVMModuleRef _module;
 	private readonly Func<StructTypeSymbol, LLVMTypeRef> _getLlvmType;
+	private readonly AggregateLayout _layout;
 	private readonly Lazy<LLVMTargetDataRef> _targetData;
 	private readonly Dictionary<string, LLVMValueRef> _typeNodes = [];
 	private readonly Dictionary<string, LLVMValueRef> _structNodes = [];
@@ -27,11 +28,12 @@ internal sealed class TbaaMetadata
 	private LLVMValueRef? _scalarRoot;
 	private uint? _tbaaKindId;
 
-	public TbaaMetadata(LLVMContextRef context, LLVMModuleRef module, Func<StructTypeSymbol, LLVMTypeRef> getLlvmType)
+	public TbaaMetadata(LLVMContextRef context, LLVMModuleRef module, Func<StructTypeSymbol, LLVMTypeRef> getLlvmType, AggregateLayout layout)
 	{
 		_context = context;
 		_module = module;
 		_getLlvmType = getLlvmType;
+		_layout = layout;
 		_targetData = new Lazy<LLVMTargetDataRef>(() => LLVMTargetDataRef.FromStringRepresentation(_module.DataLayout));
 	}
 
@@ -43,7 +45,9 @@ internal sealed class TbaaMetadata
 	/// </summary>
 	public LLVMValueRef? GetFieldTag(StructTypeSymbol structType, int fieldIndex)
 	{
-		var fieldType = structType.Fields[fieldIndex].Type;
+		// fieldIndex is the authoritative physical slot; semantic identity is resolved
+		// through the same plan that ordered the LLVM struct body.
+		var fieldType = _layout.GetFieldAtPhysicalIndex(structType, fieldIndex).Type;
 		if (!IsScalar(fieldType))
 			return null;
 
@@ -90,14 +94,14 @@ internal sealed class TbaaMetadata
 			return node;
 
 		var operands = new List<LLVMValueRef> { MdString(structType.Name) };
-		for (int i = 0; i < structType.Fields.Count; i++)
+		for (int physicalIndex = 0; physicalIndex < structType.Fields.Count; physicalIndex++)
 		{
-			var fieldType = structType.Fields[i].Type;
+			var fieldType = _layout.GetFieldAtPhysicalIndex(structType, physicalIndex).Type;
 			if (!IsScalar(fieldType))
 				continue;
 
 			operands.Add(GetTypeNode(fieldType));
-			operands.Add(CreateOffsetTag(FieldOffset(structType, i)));
+			operands.Add(CreateOffsetTag(FieldOffset(structType, physicalIndex)));
 		}
 
 		node = LLVMValueRef.CreateMDNode([.. operands]);
@@ -105,8 +109,10 @@ internal sealed class TbaaMetadata
 		return node;
 	}
 
-	public static bool IsScalar(TypeSymbol type) =>
-		TypeSymbol.IsIntegerType(type) || TypeSymbol.IsFloatingPointType(type) || type == TypeSymbol.Bool;
+	public static bool IsScalar(TypeSymbol type)
+	{
+		return TypeSymbol.IsIntegerType(type) || TypeSymbol.IsFloatingPointType(type) || type == TypeSymbol.Bool;
+	}
 
 	private static bool HasReferenceField(StructTypeSymbol structType)
 	{
@@ -133,8 +139,10 @@ internal sealed class TbaaMetadata
 		};
 	}
 
-	private LLVMValueRef ScalarRoot() =>
-		_scalarRoot ??= LLVMValueRef.CreateMDNode(new[] { MdString("scalar") });
+	private LLVMValueRef ScalarRoot()
+	{
+		return _scalarRoot ??= LLVMValueRef.CreateMDNode(new[] { MdString("scalar") });
+	}
 
 	private LLVMValueRef GetTypeNode(TypeSymbol type)
 	{

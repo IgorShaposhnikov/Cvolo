@@ -62,7 +62,10 @@ public static class NativeAbiRepresentability
 				return false;
 
 			case StructTypeSymbol str:
-				return !str.HasDestructor && IsAbiSafeStruct(str, activeByValue);
+				// A native by-value aggregate (including nested fields and array elements)
+				// must keep its C declaration order. Compiler-optimized field placement is
+				// not observable to a foreign caller and is therefore rejected up front.
+				return !str.HasDestructor && str.IsSequentialLayout && IsAbiSafeStruct(str, activeByValue);
 
 			case UnionTypeSymbol { IsUnsafe: true } rawUnion:
 				return IsAbiSafeRawUnion(rawUnion, activeByValue);
@@ -70,6 +73,77 @@ public static class NativeAbiRepresentability
 			default:
 				return false;
 		}
+	}
+
+	/// <summary>
+	/// Names the first by-value struct on a native boundary that lacks [SequentialLayout],
+	/// so callers can add an actionable hint to their representability diagnostic.
+	/// </summary>
+	public static string? FindUnsequencedAggregate(TypeSymbol type, NativeAbiPosition position)
+	{
+		return FindUnsequencedAggregate(type, position, []);
+	}
+
+	private static string? FindUnsequencedAggregate(TypeSymbol type, NativeAbiPosition position, HashSet<TypeSymbol> active)
+	{
+		switch (type)
+		{
+			case StructTypeSymbol str:
+				if (!str.IsSequentialLayout)
+					return str.Name;
+
+				if (!active.Add(str))
+					return null;
+
+				try
+				{
+					foreach (var field in str.Fields)
+					{
+						if (FindUnsequencedAggregate(field.Type, NativeAbiPosition.AggregateField, active) is { } nested)
+						{
+							return nested;
+						}
+					}
+				}
+				finally
+				{
+					active.Remove(str);
+				}
+
+				return null;
+			case ArrayTypeSymbol array when position != NativeAbiPosition.Parameter && position != NativeAbiPosition.Return:
+				return FindUnsequencedAggregate(array.ElementType, NativeAbiPosition.AggregateField, active);
+			case UnionTypeSymbol { IsUnsafe: true } union:
+				if (!active.Add(union))
+					return null;
+
+				try
+				{
+					foreach (var field in union.Fields)
+					{
+						if (!field.IsVoidVariant && FindUnsequencedAggregate(field.Type, NativeAbiPosition.RawUnionField, active) is { } nested)
+						{
+							return nested;
+						}
+					}
+				}
+				finally
+				{
+					active.Remove(union);
+				}
+
+				return null;
+			default:
+				return null;
+		}
+	}
+
+	/// <summary>Actionable suffix for a native representability diagnostic, or empty.</summary>
+	public static string SequentialLayoutHint(TypeSymbol type, NativeAbiPosition position)
+	{
+		return FindUnsequencedAggregate(type, position) is { } name
+				? $" Struct '{name}' crosses the boundary by value and must be marked [SequentialLayout] (including nested by-value structs)."
+				: string.Empty;
 	}
 
 	public static bool ContainsEnumWithoutExplicitStorage(TypeSymbol type)
@@ -83,10 +157,8 @@ public static class NativeAbiRepresentability
 			case ArrayTypeSymbol a: return ContainsEnumWithoutExplicitStorage(a.ElementType, active);
 			case StructTypeSymbol s:
 				if (!active.Add(s))
-				{
 					return false;
-				}
-
+				
 				try
 				{
 					return s.Fields.Any(f => ContainsEnumWithoutExplicitStorage(f.Type, active));

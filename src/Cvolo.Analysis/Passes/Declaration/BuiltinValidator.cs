@@ -27,7 +27,8 @@ internal sealed class BuiltinValidator(BindingContext context)
 		BuiltinId.NeverInlineAttribute,
 		BuiltinId.LibraryImportAttribute,
 		BuiltinId.ImportNameAttribute,
-		BuiltinId.ExposeNameAttribute
+		BuiltinId.ExposeNameAttribute,
+		BuiltinId.SequentialLayoutAttribute
 	];
 
 	public void Validate(IEnumerable<CompilationUnitSyntax> units)

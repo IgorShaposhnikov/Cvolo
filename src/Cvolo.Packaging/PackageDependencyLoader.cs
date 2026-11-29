@@ -1,4 +1,5 @@
 using System.Text;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.Packages;
 
@@ -19,7 +20,8 @@ public sealed record ResolvedPackageArtifacts(
 	IReadOnlyList<Cvolo.Core.AST.Base.CompilationUnitSyntax> TemplateUnits,
 	IReadOnlyList<Cvolo.Core.AST.Base.CompilationUnitSyntax> SourceFallbackUnits,
 	bool UsesSourceFallback,
-	IReadOnlyList<PackageSourceFile>? SourceFiles = null);
+	IReadOnlyList<PackageSourceFile>? SourceFiles = null,
+	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null);
 
 public sealed record PackageSourceFile(
 	string PackageId,
@@ -117,11 +119,14 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 							: $"Package '{packageId}@{locked.Resolved}' has no Sector 3 bitcode for host triple '{triple}' and no Sector 5 fallback.");
 				}
 
+				// Source fallback rebuilds the package with this compiler, so no imported layout
+				// revision is required: its declarations use the current authoritative layout.
 				return new ResolvedPackageArtifacts(
 					packageId, locked.Resolved, null, null, new PackageApiMetadata(), [], [], fallbackUnits, UsesSourceFallback: true, fallbackSourceFiles);
 			}
 
 			var apiMetadata = PackageApiMetadata.Read(archive);
+			var structLayouts = apiMetadata.ResolveStructLayouts(triple, IntPtr.Size);
 			var templateUnits = PackageTemplateSource.Read(archive, packageId, locked.Resolved);
 			var packageDirectory = Path.Combine(extractionRoot, packageId.ToLowerInvariant(), locked.Resolved);
 			Directory.CreateDirectory(packageDirectory);
@@ -139,7 +144,7 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			}
 
 			return new ResolvedPackageArtifacts(
-				packageId, locked.Resolved, objectPath, bitcodePath, apiMetadata, apiMetadata.NativeLibraries, templateUnits, [], UsesSourceFallback: false, sourceFiles);
+				packageId, locked.Resolved, objectPath, bitcodePath, apiMetadata, apiMetadata.NativeLibraries, templateUnits, [], UsesSourceFallback: false, sourceFiles, structLayouts);
 		}
 		catch (CvlFormatException ex)
 		{

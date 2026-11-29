@@ -1,3 +1,5 @@
+// Native by-value aggregates keep declaration order; this fixture pins their natural size.
+[SequentialLayout]
 struct Padded
 {
     byte Prefix;

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Cvolo.Analysis.Layout;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Packaging;
 using Cvolo.Projects;
@@ -62,6 +63,9 @@ internal static class ToolingCaptureService
 							pair => pair.Key,
 							pair => new CapturedDefaultabilityCertificate(pair.Value.State, pair.Value.Reason, pair.Value.Fingerprint),
 							StringComparer.Ordinal)
+						: null,
+					u.StructLayouts is { Count: > 0 } layouts
+						? layouts.ToDictionary(pair => pair.Key, pair => CaptureLayout(pair.Value), StringComparer.Ordinal)
 						: null))
 				.ToArray();
 
@@ -151,6 +155,9 @@ internal static class ToolingCaptureService
 							Fingerprint = pair.Value.Fingerprint,
 						},
 						StringComparer.Ordinal)
+					: null,
+				external.StructLayouts is { Count: > 0 } layouts
+					? layouts.ToDictionary(pair => pair.Key, pair => RestoreLayout(pair.Value), StringComparer.Ordinal)
 					: null));
 		}
 
@@ -173,6 +180,66 @@ internal static class ToolingCaptureService
 		var project = new CvoloProject(workspace, projectId, capture.ProjectPath, snapshot);
 
 		return new BuildResult.Ready(project, snapshot, capture.CaptureDigest, capture.CaptureDigest);
+	}
+
+	private static CapturedStructLayout CaptureLayout(StructLayoutPlan plan) => new(
+		plan.TypeName,
+		plan.TargetDisplay,
+		plan.PointerBytes,
+		plan.Policy.ToString(),
+		plan.Size,
+		plan.Alignment,
+		plan.PayloadSize,
+		plan.Fingerprint,
+		plan.Fields
+			.Select(field => new CapturedStructLayoutField(
+				field.Name,
+				field.TypeDisplay,
+				field.DeclarationIndex,
+				field.PhysicalIndex,
+				field.Offset,
+				field.Size,
+				field.Alignment))
+			.ToArray(),
+		plan.Padding
+			.Select(region => new CapturedStructLayoutPadding(region.Offset, region.Size, region.Kind.ToString()))
+			.ToArray());
+
+	private static StructLayoutPlan RestoreLayout(CapturedStructLayout layout)
+	{
+		if (!Enum.TryParse<StructLayoutPolicy>(layout.Policy, ignoreCase: false, out var policy) || !Enum.IsDefined(policy))
+			throw new InvalidDataException($"Captured layout for '{layout.Name}' has an unknown policy '{layout.Policy}'.");
+
+		var fields = layout.Fields
+			.Select(field => new StructLayoutField(
+				field.Name,
+				field.Type,
+				field.DeclarationIndex,
+				field.PhysicalIndex,
+				field.Offset,
+				field.Size,
+				field.Alignment))
+			.ToArray();
+		var padding = layout.Padding
+			.Select(region =>
+			{
+				if (!Enum.TryParse<TypeLayoutPaddingKind>(region.Kind, ignoreCase: false, out var kind) || !Enum.IsDefined(kind))
+					throw new InvalidDataException($"Captured layout for '{layout.Name}' has an unknown padding kind '{region.Kind}'.");
+				return new TypeLayoutPaddingInfo(region.Offset, region.Size, kind);
+			})
+			.ToArray();
+
+		return new StructLayoutPlan(
+			layout.Name,
+			layout.Target,
+			layout.PointerBytes,
+			policy,
+			fields,
+			layout.Size,
+			layout.Alignment,
+			layout.PayloadSize,
+			padding,
+			layout.Fingerprint);
 	}
 
 	private static CapturedSourceOrigin MapOrigin(SourceOrigin origin)
@@ -252,6 +319,27 @@ internal static class ToolingCaptureService
 			{
 				foreach (var (typeName, certificate) in certificates.OrderBy(c => c.Key, StringComparer.Ordinal))
 					builder.Append("extcert:").Append(external.FilePath).Append('|').Append(typeName).Append('|').Append(certificate.State).Append('|').Append(certificate.Reason).Append('|').Append(certificate.Fingerprint).Append('\n');
+			}
+
+			// Imported physical layouts are part of the frozen ABI. A plan change must invalidate
+			// the capture or tooling could display offsets from a different layout revision.
+			if (external.StructLayouts is { Count: > 0 } layouts)
+			{
+				foreach (var (typeName, plan) in layouts.OrderBy(p => p.Key, StringComparer.Ordinal))
+				{
+					builder.Append("extlayout:")
+						.Append(external.FilePath)
+						.Append('|')
+						.Append(typeName)
+						.Append('|')
+						.Append(plan.Fingerprint)
+						.Append('|')
+						.Append(plan.Target)
+						.Append('|')
+						.Append(plan.PointerBytes)
+						.Append('\n');
+
+				}
 			}
 		}
 

@@ -1,0 +1,36 @@
+using Cvolo.Tests.Core;
+
+namespace Cvolo.Tests;
+
+/// <summary>
+/// End-to-end checks for INC 06: the authoritative plan drives sizeof/offsetof, field
+/// access, nested aggregates, arrays, generic specializations and [SequentialLayout],
+/// identically at -O0 and -O3.
+/// </summary>
+public sealed class AutomaticStructLayoutTests : CompilerTestBase
+{
+	private const string Expected = """
+		Data: 8/4/4/0/5
+		Sequenced: 12/4/0/4/8
+		Values: 7/1234/9/5/4321/11
+		Nested: 0/1234/13
+		Generic: 8/17/99/8/88
+		Array: 16/2
+		GenericTriple: 16/8/0/123
+		""";
+
+	/// <summary>The end-to-end layout fixture prints identical results at -O0 and -O3.</summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void Optimized_And_Sequential_Layouts_Execute(string optimization)
+	{
+		const string file = "Layout/AutomaticLayout.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		var (runCode, runStdout) = ExecuteBinary("AutomaticLayout", "Layout");
+		Assert.Equal(0, runCode);
+		Assert.Equal(Expected.Replace("\r\n", "\n"), runStdout.Replace("\r\n", "\n").Trim());
+	}
+}

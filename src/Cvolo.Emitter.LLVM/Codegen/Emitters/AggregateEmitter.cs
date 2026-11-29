@@ -49,7 +49,7 @@ internal sealed class AggregateEmitter(
 	private FunctionCodegenContext Function => getFunction();
 	private BindingContext BindingContext => codegen.BindingContext ?? throw new InvalidOperationException("Aggregate emission requires an active binding context.");
 	private CompilationContext CompilationContext => codegen.CompilationContext ?? throw new InvalidOperationException("Aggregate emission requires an active compilation context.");
-	private TbaaMetadata Tbaa => _tbaa ??= new TbaaMetadata(codegen.LLVMContext, codegen.Module, type => codegen.Types.Lower(type));
+	private TbaaMetadata Tbaa => _tbaa ??= new TbaaMetadata(codegen.LLVMContext, codegen.Module, type => codegen.Types.Lower(type), codegen.AggregateLayout);
 
 	/// <summary>
 	/// Materializes a struct or union initializer into temporary storage and returns the expression
@@ -204,15 +204,15 @@ internal sealed class AggregateEmitter(
 
 		// Deferred reference initialization: omitted ref/refvar fields are seeded with a null marker.
 		// Semantic dataflow validation guarantees they are assigned before the unbound boundary exits.
-		for (var f = 0; f < structType.Fields.Count; f++)
+		foreach (var field in structType.Fields)
 		{
-			var field = structType.Fields[f];
 			if (field.Type is PointerTypeSymbol && !providedFields.Contains(field.Name))
 			{
+				var physicalIndex = codegen.AggregateLayout.GetFieldIndex(structType, field.Name);
 				var fieldPtr = Builder.BuildGEP2(structLayout, destPtr, new LLVMValueRef[]
 				{
 					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)f)
+					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physicalIndex)
 				}, "deferred_field_ptr");
 				Builder.BuildStore(LLVMValueRef.CreateConstPointerNull(codegen.Types.Lower(field.Type)), fieldPtr);
 			}
@@ -448,14 +448,15 @@ internal sealed class AggregateEmitter(
 			case StructTypeSymbol structType:
 				{
 					var structLayout = codegen.Types.Lower(structType);
-					for (var i = 0; i < structType.Fields.Count; i++)
+					foreach (var field in structType.Fields)
 					{
+						var physicalIndex = codegen.AggregateLayout.GetFieldIndex(structType, field.Name);
 						var fieldPtr = Builder.BuildGEP2(structLayout, destPtr, new LLVMValueRef[]
 						{
 						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)i)
+						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physicalIndex)
 						}, "zero_field");
-						EmitDefaultAggregate(fieldPtr, structType.Fields[i].Type);
+						EmitDefaultAggregate(fieldPtr, field.Type);
 					}
 
 					return;
@@ -658,7 +659,7 @@ internal sealed class AggregateEmitter(
 				{
 					var rawPtr = Builder.BuildLoad2(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), parentPtr, "reffield_load");
 					var refFieldIndex = codegen.AggregateLayout.GetFieldIndex(refStruct, member.MemberName);
-					var refFieldType = refStruct.Fields[refFieldIndex].Type;
+					var refFieldType = refStruct.FindField(member.MemberName)!.Type;
 					var refStructLayoutTy = codegen.Types.Lower(refStruct);
 					var refZero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
 					var refIndex = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)refFieldIndex);
@@ -703,7 +704,7 @@ internal sealed class AggregateEmitter(
 					throw new InvalidOperationException($"Cannot resolve aggregate type for arrow operator on '{parentType.Name}'");
 
 				var fieldIndex = codegen.AggregateLayout.GetFieldIndex(structType, member.MemberName);
-				var fieldType = structType.Fields[fieldIndex].Type;
+				var fieldType = structType.FindField(member.MemberName)!.Type;
 				var structLayoutTy = codegen.Types.Lower(structType);
 				var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
 				var index = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)fieldIndex);
@@ -728,7 +729,7 @@ internal sealed class AggregateEmitter(
 				throw new InvalidOperationException($"Type '{parentType.Name}' is not a struct; cannot access member '{member.MemberName}'");
 
 			var dotFieldIndex = codegen.AggregateLayout.GetFieldIndex(dotStructType, member.MemberName);
-			var dotFieldType = dotStructType.Fields[dotFieldIndex].Type;
+			var dotFieldType = dotStructType.FindField(member.MemberName)!.Type;
 			var dotStructLayoutTy = codegen.Types.Lower(dotStructType);
 			var dotZero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
 			var dotIndex = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)dotFieldIndex);
@@ -1001,7 +1002,8 @@ internal sealed class AggregateEmitter(
 	/// </summary>
 	public LLVMValueRef? GetTbaaTag(StructTypeSymbol structType, int fieldIndex)
 	{
-		if (!enableTbaa || Function.UnsafeDepth != 0 || !TbaaMetadata.IsScalar(structType.Fields[fieldIndex].Type))
+		var fieldType = codegen.AggregateLayout.GetFieldAtPhysicalIndex(structType, fieldIndex).Type;
+		if (!enableTbaa || Function.UnsafeDepth != 0 || !TbaaMetadata.IsScalar(fieldType))
 			return null;
 		return Tbaa.GetFieldTag(structType, fieldIndex);
 	}

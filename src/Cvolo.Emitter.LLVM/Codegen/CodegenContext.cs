@@ -43,7 +43,7 @@ internal sealed class CodegenContext
 		// assumptions when a 32-bit target data layout is selected.
 		NativePointerBits = TargetLayout.ResolvePointerBits(module.DataLayout);
 		Types = new LlvmTypeLowering(LlvmStructTypes, NativePointerBits);
-		AggregateLayout = new AggregateLayout(NativePointerBits);
+		AggregateLayout = new AggregateLayout(NativePointerBits, () => BindingContext?.LayoutService);
 	}
 
 	/// <summary>Native pointer width for the active LLVM data layout.</summary>
@@ -78,12 +78,15 @@ internal sealed class CodegenContext
 	/// Returns the <see cref="CompilationContext"/> owning the unit currently being emitted, so source
 	/// spans can be resolved against the right file. Falls back to the session's primary context.
 	/// </summary>
-	public CompilationContext? CurrentSource() =>
-		CurrentUnit is not null
+	public CompilationContext? CurrentSource()
+	{
+		return CurrentUnit is not null
 			&& BindingContext is not null
 			&& BindingContext.FileContexts.TryGetValue(CurrentUnit, out var unitContext)
 			? unitContext
 			: CompilationContext;
+	}
+
 	/// <summary>
 	/// Converts a source span into the 1-based line and column DWARF expects. Returns false when no
 	/// source context is available, in which case the caller must not attach a debug location.

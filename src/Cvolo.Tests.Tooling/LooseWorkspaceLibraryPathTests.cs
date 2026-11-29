@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
 using Cvolo.Compiler.Tooling;
+using Cvolo.Core.Layout;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
 
@@ -310,6 +311,9 @@ public sealed class LooseWorkspaceLibraryPathTests
 		var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
 		var api = new PackageApiMetadata
 		{
+			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			LayoutTarget = TargetTriple.HostTriple(),
+			LayoutPointerBytes = IntPtr.Size,
 			Units =
 			[
 				new PackageApiUnit

@@ -1881,6 +1881,7 @@ public sealed class BindingContext
 		}
 
 		var isStrictMut = templateDecl.Attributes.Any(a => NormalizeAttributeName(a.Name) == "StrictMutability");
+		var isSequential = templateDecl.Attributes.Any(a => NormalizeAttributeName(a.Name) == "SequentialLayout");
 
 		// CRITICAL: Register a placeholder in the cache BEFORE resolving fields to break
 		// infinite recursion for self-referential generic structs (e.g. LinkedListNode<T>
@@ -1889,7 +1890,8 @@ public sealed class BindingContext
 		var instantiatedType = new StructTypeSymbol(instName, Array.Empty<StructFieldSymbol>())
 		{
 			Visibility = effectiveVisibility,
-			IsStrictMutability = isStrictMut
+			IsStrictMutability = isStrictMut,
+			IsSequentialLayout = isSequential
 		};
 		StructTypes[instName] = instantiatedType;
 		_typeCache[instName] = instantiatedType;
@@ -1905,7 +1907,7 @@ public sealed class BindingContext
 			var substitutedTypeName = field.Type;
 			foreach (var kv in substitutionMap)
 			{
-				substitutedTypeName = System.Text.RegularExpressions.Regex.Replace(substitutedTypeName, $@"\b{kv.Key}\b", kv.Value.Name);
+				substitutedTypeName = Regex.Replace(substitutedTypeName, $@"\b{kv.Key}\b", kv.Value.Name);
 			}
 
 			// 2. Resolve the concrete, substituted type safely

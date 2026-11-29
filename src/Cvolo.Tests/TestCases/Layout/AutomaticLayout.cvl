@@ -1,0 +1,123 @@
+using System;
+
+// INC 06 runtime layout fixture.
+//
+// Data is declared byte/int/byte. The authoritative layout service sorts by decreasing
+// alignment and keeps the result only when it strictly shrinks the object: 8 bytes instead
+// of the 12-byte declaration-order baseline. offsetof, field access, nested aggregates,
+// arrays and generic specializations must all observe that same physical order.
+//
+// [SequentialLayout] is the opt-out: Sequenced keeps declaration order at 12 bytes while
+// retaining natural field alignment. Expected output is pinned by AutomaticStructLayoutTests
+// at both -O0 and -O3.
+
+// Source order is byte/int/byte: 12 bytes naively, 8 bytes after stable alignment sorting.
+struct Data
+{
+    byte Kind;
+    int Value;
+    byte Flags;
+}
+
+// [SequentialLayout] keeps 12 bytes while still using natural field alignment.
+[SequentialLayout]
+struct Sequenced
+{
+    byte Kind;
+    int Value;
+    byte Flags;
+}
+
+// Nested by-value struct: exercises the same authoritative plan through an embedded field.
+struct Container
+{
+    byte Tag;
+    Data Item;
+    byte Tail;
+}
+
+// Closed generic specialization of an optimizable layout.
+struct Pair<T>
+{
+    byte Marker;
+    T Value;
+}
+
+// Closed generic specialization with three fields, including a 64-bit middle field.
+struct Triple<T>
+{
+    byte First;
+    T Middle;
+    byte Last;
+}
+
+// Closed generic specialization with the sequential opt-out preserved.
+[SequentialLayout]
+struct SequencedPair<T>
+{
+    byte Marker;
+    T Value;
+}
+
+int main()
+{
+    val data = Data
+    {
+        Kind: (byte)7,
+        Value: 1234,
+        Flags: (byte)9
+    };
+
+    val seq = Sequenced
+    {
+        Kind: (byte)5,
+        Value: 4321,
+        Flags: (byte)11
+    };
+
+    val container = Container
+    {
+        Tag: (byte)3,
+        Item: data,
+        Tail: (byte)13
+    };
+
+    val pair = Pair<int>
+    {
+        Marker: (byte)17,
+        Value: 99
+    };
+
+    val sequencedPair = SequencedPair<int>
+    {
+        Marker: (byte)19,
+        Value: 88
+    };
+
+    val triple = Triple<long>
+    {
+        First: (byte)21,
+        Middle: 123L,
+        Last: (byte)22
+    };
+
+    val Data[2] values =
+    {
+        data,
+        Data
+        {
+            Kind: (byte)1,
+            Value: 2,
+            Flags: (byte)3
+        }
+    };
+
+    Console.WriteLine($"Data: {sizeof<Data>()}/{alignof<Data>()}/{offsetof<Data>(Kind)}/{offsetof<Data>(Value)}/{offsetof<Data>(Flags)}");
+    Console.WriteLine($"Sequenced: {sizeof<Sequenced>()}/{alignof<Sequenced>()}/{offsetof<Sequenced>(Kind)}/{offsetof<Sequenced>(Value)}/{offsetof<Sequenced>(Flags)}");
+    Console.WriteLine($"Values: {data.Kind}/{data.Value}/{data.Flags}/{seq.Kind}/{seq.Value}/{seq.Flags}");
+    Console.WriteLine($"Nested: {offsetof<Container>(Item)}/{container.Item.Value}/{container.Tail}");
+    Console.WriteLine($"Generic: {sizeof<Pair<int>>()}/{pair.Marker}/{pair.Value}/{sizeof<SequencedPair<int>>()}/{sequencedPair.Value}");
+    Console.WriteLine($"Array: {sizeof<Data[2]>()}/{values[1].Value}");
+    Console.WriteLine($"GenericTriple: {sizeof<Triple<long>>()}/{offsetof<Triple<long>>(First)}/{offsetof<Triple<long>>(Middle)}/{triple.Middle}");
+    return 0;
+}

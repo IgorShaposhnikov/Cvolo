@@ -1,9 +1,12 @@
+// Native by-value aggregates use [SequentialLayout] so C and Cvolo agree on field order.
+[SequentialLayout]
 struct SmallPair
 {
     int A;
     int B;
 }
 
+[SequentialLayout]
 struct LargeTriple
 {
     long A;

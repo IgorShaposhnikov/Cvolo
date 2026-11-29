@@ -1,0 +1,8 @@
+/// <summary>
+/// Keeps the annotated struct in source declaration order with natural field alignment.
+/// Automatic layout optimization is disabled for this struct and all of its closed
+/// generic specializations; no packing or explicit field offsets are introduced.
+///
+/// The attribute is erased before emission.
+/// </summary>
+public builtin struct SequentialLayoutAttribute {}

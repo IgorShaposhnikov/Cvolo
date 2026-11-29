@@ -56,7 +56,8 @@ public sealed record CapturedExternalUnit(
 	CapturedExternalUnitKind Kind,
 	string? PackageId,
 	string? PackageVersion,
-	IReadOnlyDictionary<string, CapturedDefaultabilityCertificate>? DefaultabilityCertificates = null);
+	IReadOnlyDictionary<string, CapturedDefaultabilityCertificate>? DefaultabilityCertificates = null,
+	IReadOnlyDictionary<string, CapturedStructLayout>? StructLayouts = null);
 
 /// <summary>
 /// Tooling-owned projection of an imported type's defaultability certificate. Mirrors the producer
@@ -64,6 +65,33 @@ public sealed record CapturedExternalUnit(
 /// across the compiler/tooling boundary.
 /// </summary>
 public sealed record CapturedDefaultabilityCertificate(string State, string? Reason, string? Fingerprint);
+
+/// <summary>
+/// Tooling-owned projection of a producer-authored physical struct layout. Captures stay valid
+/// without leaking compiler-internal layout types through the public tooling API.
+/// </summary>
+public sealed record CapturedStructLayout(
+	string Name,
+	string Target,
+	int PointerBytes,
+	string Policy,
+	long Size,
+	long Alignment,
+	long PayloadSize,
+	string Fingerprint,
+	IReadOnlyList<CapturedStructLayoutField> Fields,
+	IReadOnlyList<CapturedStructLayoutPadding> Padding);
+
+public sealed record CapturedStructLayoutField(
+	string Name,
+	string Type,
+	int DeclarationIndex,
+	int PhysicalIndex,
+	long Offset,
+	long Size,
+	long Alignment);
+
+public sealed record CapturedStructLayoutPadding(long Offset, long Size, string Kind);
 
 /// <summary>
 /// One fully materialized package source document inside a frozen capture.

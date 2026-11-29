@@ -55,12 +55,26 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 	[InlineData("UnsafeCAbi/UnsafeUnionGenericFail.cvl", "CVLF2044")]
 	[InlineData("UnsafeCAbi/NativeDelegateRefThisFail.cvl", "CVL1301")]
 	[InlineData("UnsafeCAbi/NativeDelegateRefVarThisFail.cvl", "CVL1301")]
+	[InlineData("UnsafeCAbi/NativeSequentialLayoutRequiredFail.cvl", "CVLF2061")]
+	[InlineData("UnsafeCAbi/NativeNestedSequentialLayoutRequiredFail.cvl", "CVLF2061")]
 	public void NativeInterop_InvalidDeclarations_AreRejected(string caseFile, string diagnosticId)
 	{
 		var (exitCode, stdout, stderr) = RunCompilerCheck(caseFile);
 
 		Assert.Equal(1, exitCode);
 		Assert.Contains(diagnosticId, stderr);
+	}
+
+	[Theory]
+	[InlineData("UnsafeCAbi/NativeSequentialLayoutRequiredFail.cvl", "NativeData")]
+	[InlineData("UnsafeCAbi/NativeNestedSequentialLayoutRequiredFail.cvl", "Inner")]
+	public void NativeByValueAggregate_RequiresSequentialLayout_WithActionableDiagnostic(string caseFile, string expectedStruct)
+	{
+		var (exitCode, _, stderr) = RunCompilerCheck(caseFile);
+
+		Assert.Equal(1, exitCode);
+		Assert.Contains("must be marked [SequentialLayout]", stderr);
+		Assert.Contains(expectedStruct, stderr);
 	}
 
 

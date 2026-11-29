@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text.Json;
+using Cvolo.Core.Layout;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
 using Cvolo.Projects;
@@ -327,10 +328,16 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 			Dependencies = Array.Empty<PackageReference>(),
 			Slices = new[] { slice }
 		});
-		var sector1 = new byte[json.Length + 6];
+		var layoutJson = new PackageApiMetadata
+		{
+			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			LayoutTarget = triple,
+			LayoutPointerBytes = IntPtr.Size,
+		}.Serialize();
+		var sector1 = new byte[4 + json.Length + layoutJson.Length];
 		BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)json.Length);
 		json.CopyTo(sector1, 4);
-		"{}"u8.CopyTo(sector1.AsSpan(4 + json.Length));
+		layoutJson.CopyTo(sector1.AsSpan(4 + json.Length));
 		var writer = new CvlArchiveWriter();
 		writer.SetSector(1, sector1);
 		writer.SetSector(2, objectBytes);

@@ -22,7 +22,8 @@ public enum BuiltinId
 	NeverInlineAttribute,
 	LibraryImportAttribute,
 	ImportNameAttribute,
-	ExposeNameAttribute
+	ExposeNameAttribute,
+	SequentialLayoutAttribute
 }
 
 public enum BuiltinImplementationPolicy
@@ -67,7 +68,8 @@ public static class BuiltinCatalog
 		["NeverInlineAttribute"] = new(BuiltinId.NeverInlineAttribute, "NeverInlineAttribute", BuiltinDeclarationKind.Struct, BuiltinImplementationPolicy.CompileTimeOnly),
 		["LibraryImportAttribute"] = new(BuiltinId.LibraryImportAttribute, "LibraryImportAttribute", BuiltinDeclarationKind.Struct, BuiltinImplementationPolicy.CompileTimeOnly),
 		["ImportNameAttribute"] = new(BuiltinId.ImportNameAttribute, "ImportNameAttribute", BuiltinDeclarationKind.Struct, BuiltinImplementationPolicy.CompileTimeOnly),
-		["ExposeNameAttribute"] = new(BuiltinId.ExposeNameAttribute, "ExposeNameAttribute", BuiltinDeclarationKind.Struct, BuiltinImplementationPolicy.CompileTimeOnly)
+		["ExposeNameAttribute"] = new(BuiltinId.ExposeNameAttribute, "ExposeNameAttribute", BuiltinDeclarationKind.Struct, BuiltinImplementationPolicy.CompileTimeOnly),
+		["SequentialLayoutAttribute"] = new(BuiltinId.SequentialLayoutAttribute, "SequentialLayoutAttribute", BuiltinDeclarationKind.Struct, BuiltinImplementationPolicy.CompileTimeOnly)
 	};
 
 	public static bool TryGet(string name, out BuiltinEntry entry) => Entries.TryGetValue(name, out entry!);

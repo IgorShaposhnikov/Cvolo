@@ -1,0 +1,302 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Core.Layout;
+using Cvolo.Core.Packages;
+using Cvolo.Packaging;
+using Cvolo.Syntax.Antlr;
+
+namespace Cvolo.Tests.Packaging;
+
+/// <summary>
+/// Producer/consumer regression coverage for INC 06 package layout metadata. Producer plans are
+/// serialized into Sector 1, validated on load, then registered into the consumer's single layout
+/// service so imported ABI types are never recomputed with different field order or offsets.
+/// </summary>
+public sealed class PackageLayoutCompatibilityTests
+{
+	private const string TypeName = "Layout.Data";
+
+	/// <summary>Producer plan survives Sector 1 serialization and consumer validation unchanged.</summary>
+	[Fact]
+	public void ProducerConsumer_RoundTrip_PreservesAuthoritativeLayoutPlan()
+	{
+		var target = TargetTriple.HostTriple();
+		var metadata = CreateProducerMetadata(target);
+
+		var consumer = RoundTripThroughArchive(metadata, target);
+
+		Assert.Equal(LayoutCompatibility.CurrentRevision, consumer.LayoutRevision);
+		Assert.Equal(target, consumer.LayoutTarget);
+		Assert.Equal(IntPtr.Size, consumer.LayoutPointerBytes);
+
+		var persisted = Assert.Single(consumer.StructLayouts);
+		Assert.Equal(TypeName, persisted.Name);
+		Assert.Equal(StructLayoutPolicy.Optimized.ToString(), persisted.Policy);
+		Assert.Equal(8, persisted.Size);
+		Assert.Equal(4, persisted.Alignment);
+		Assert.Equal(6, persisted.PayloadSize);
+		Assert.Collection(
+			persisted.Fields.OrderBy(field => field.DeclarationIndex),
+			field =>
+			{
+				Assert.Equal("Kind", field.Name);
+				Assert.Equal("byte", field.Type);
+				Assert.Equal(0, field.DeclarationIndex);
+				Assert.Equal(1, field.PhysicalIndex);
+				Assert.Equal(4, field.Offset);
+			},
+			field =>
+			{
+				Assert.Equal("Value", field.Name);
+				Assert.Equal("int", field.Type);
+				Assert.Equal(1, field.DeclarationIndex);
+				Assert.Equal(0, field.PhysicalIndex);
+				Assert.Equal(0, field.Offset);
+			},
+			field =>
+			{
+				Assert.Equal("Flags", field.Name);
+				Assert.Equal("byte", field.Type);
+				Assert.Equal(2, field.DeclarationIndex);
+				Assert.Equal(2, field.PhysicalIndex);
+				Assert.Equal(5, field.Offset);
+			});
+
+		var resolved = consumer.ResolveStructLayouts(target, IntPtr.Size);
+		var imported = Assert.Single(resolved);
+		Assert.Equal(TypeName, imported.Key);
+		Assert.Equal(ProducerPlan(target).Fingerprint, imported.Value.Fingerprint);
+		Assert.Equal(8, imported.Value.Size);
+		Assert.Equal(4, imported.Value.Field("Kind").Offset);
+		Assert.Equal(0, imported.Value.Field("Value").Offset);
+		Assert.Equal(5, imported.Value.Field("Flags").Offset);
+	}
+
+	/// <summary>Imported plans are authoritative in the consumer's single layout service.</summary>
+	[Fact]
+	public void Consumer_LayoutService_UsesRegisteredProducerPlan()
+	{
+		var target = TargetTriple.HostTriple();
+		var metadata = CreateProducerMetadata(target);
+		var plan = Assert.Single(metadata.ResolveStructLayouts(target, IntPtr.Size)).Value;
+		var unit = Parse("""
+namespace Layout;
+
+struct Data
+{
+    byte Kind;
+    int Value;
+    byte Flags;
+}
+""");
+
+		var binder = new Binder();
+		binder.Context.FileContexts[unit] = unit.Context;
+		binder.Context.NativeTargetDisplay = target;
+		binder.Context.NativePointerBytes = IntPtr.Size;
+		binder.Bind([unit]);
+		binder.Context.LayoutService.RegisterImportedPlan(plan);
+
+		var symbol = binder.Context.StructTypes[TypeName];
+		var consumerPlan = binder.Context.LayoutService.GetStructPlan(symbol);
+
+		Assert.Equal(plan.Fingerprint, consumerPlan.Fingerprint);
+		Assert.Equal(plan.Fields.Select(field => (field.Name, field.TypeDisplay, field.DeclarationIndex, field.PhysicalIndex, field.Offset)),
+			consumerPlan.Fields.Select(field => (field.Name, field.TypeDisplay, field.DeclarationIndex, field.PhysicalIndex, field.Offset)));
+	}
+
+	/// <summary>Missing and unknown revisions are rejected before any layout is trusted.</summary>
+	[Fact]
+	public void Resolve_RejectsMissingOrUnsupportedLayoutRevision()
+	{
+		var metadata = CreateProducerMetadata(TargetTriple.HostTriple());
+
+		var missing = Assert.Throws<PackageException>(() => WithRevision(metadata, null)
+			.ResolveStructLayouts(TargetTriple.HostTriple(), IntPtr.Size));
+		Assert.Equal(PackageDiagnosticIds.MissingLayoutRevision, missing.Code);
+
+		var unsupported = Assert.Throws<PackageException>(() => WithRevision(metadata, LayoutCompatibility.MaximumRevision + 1)
+			.ResolveStructLayouts(TargetTriple.HostTriple(), IntPtr.Size));
+		Assert.Equal(PackageDiagnosticIds.UnsupportedLayoutRevision, unsupported.Code);
+	}
+
+	/// <summary>A package built for another triple or pointer width cannot be consumed.</summary>
+	[Fact]
+	public void Resolve_RejectsTargetMismatch()
+	{
+		var target = TargetTriple.HostTriple();
+		var metadata = CreateProducerMetadata(target);
+
+		var exception = Assert.Throws<PackageException>(() => metadata.ResolveStructLayouts("not-the-producer-target", IntPtr.Size));
+
+		Assert.Equal(PackageDiagnosticIds.LayoutTargetMismatch, exception.Code);
+	}
+
+	/// <summary>The persisted layout must describe the exact canonical API struct shape.</summary>
+	[Fact]
+	public void Resolve_RejectsCanonicalIdentityMismatch()
+	{
+		var target = TargetTriple.HostTriple();
+		var metadata = CreateProducerMetadata(target);
+		var persisted = Assert.Single(metadata.StructLayouts);
+		var tampered = Clone(metadata, structLayouts:
+		[
+			new PackageStructLayout
+			{
+				Name = persisted.Name,
+				CanonicalIdentity = "tampered-identity",
+				Target = persisted.Target,
+				PointerBytes = persisted.PointerBytes,
+				Policy = persisted.Policy,
+				Size = persisted.Size,
+				Alignment = persisted.Alignment,
+				PayloadSize = persisted.PayloadSize,
+				Fingerprint = persisted.Fingerprint,
+				Fields = persisted.Fields,
+				Padding = persisted.Padding,
+			}
+		]);
+
+		var exception = Assert.Throws<PackageException>(() => tampered.ResolveStructLayouts(target, IntPtr.Size));
+
+		Assert.Equal(PackageDiagnosticIds.LayoutIdentityMismatch, exception.Code);
+	}
+
+	/// <summary>Tampered byte facts are caught by recomputing the plan fingerprint.</summary>
+	[Fact]
+	public void Resolve_RejectsFingerprintThatDoesNotMatchPersistedFacts()
+	{
+		var target = TargetTriple.HostTriple();
+		var metadata = CreateProducerMetadata(target);
+		var persisted = Assert.Single(metadata.StructLayouts);
+		var tampered = Clone(metadata, structLayouts:
+		[
+			new PackageStructLayout
+			{
+				Name = persisted.Name,
+				CanonicalIdentity = persisted.CanonicalIdentity,
+				Target = persisted.Target,
+				PointerBytes = persisted.PointerBytes,
+				Policy = persisted.Policy,
+				Size = persisted.Size,
+				Alignment = persisted.Alignment,
+				PayloadSize = persisted.PayloadSize,
+				Fingerprint = new string('0', 64),
+				Fields = persisted.Fields,
+				Padding = persisted.Padding,
+			}
+		]);
+
+		var exception = Assert.Throws<PackageException>(() => tampered.ResolveStructLayouts(target, IntPtr.Size));
+
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+	}
+
+	private static PackageApiMetadata CreateProducerMetadata(string target)
+	{
+		var plan = ProducerPlan(target);
+		var units = new[] { Parse("""
+namespace Layout;
+
+struct Data
+{
+    byte Kind;
+    int Value;
+    byte Flags;
+}
+""") };
+
+		return PackageApiMetadata.FromCompilationUnits(
+			units,
+			structLayouts: new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal) { [TypeName] = plan },
+			layoutTarget: target,
+			layoutPointerBytes: IntPtr.Size);
+	}
+
+	private static StructLayoutPlan ProducerPlan(string target)
+	{
+		var service = new TypeLayoutService(IntPtr.Size, target);
+		var type = new StructTypeSymbol(TypeName,
+		[
+			new StructFieldSymbol("Kind", TypeSymbol.Byte),
+			new StructFieldSymbol("Value", TypeSymbol.Int),
+			new StructFieldSymbol("Flags", TypeSymbol.Byte),
+		]);
+		return service.GetStructPlan(type);
+	}
+
+	private static PackageApiMetadata Clone(
+		PackageApiMetadata source,
+		IReadOnlyList<PackageStructLayout>? structLayouts = null) =>
+		WithRevision(source, source.LayoutRevision, structLayouts);
+
+	private static PackageApiMetadata WithRevision(
+		PackageApiMetadata source,
+		int? layoutRevision,
+		IReadOnlyList<PackageStructLayout>? structLayouts = null)
+	{
+		var target = TargetTriple.HostTriple();
+		return new PackageApiMetadata
+		{
+			Format = source.Format,
+			Units = source.Units,
+			NativeLibraries = source.NativeLibraries,
+			LayoutRevision = layoutRevision,
+			LayoutTarget = source.LayoutTarget ?? target,
+			LayoutPointerBytes = source.LayoutPointerBytes ?? IntPtr.Size,
+			StructLayouts = structLayouts ?? source.StructLayouts,
+		};
+	}
+
+	private static CompilationUnitSyntax Parse(string source)
+	{
+		var context = new CompilationContext(source, "<layout-compat-test>");
+		var parser = new AntlrSyntaxParser();
+		var unit = parser.Parse(context);
+		Assert.NotNull(unit);
+		Assert.False(parser.Diagnostics.HasErrors, string.Join(Environment.NewLine, parser.Diagnostics.Diagnostics.Select(diagnostic => diagnostic.Message)));
+		return unit!;
+	}
+
+	private static PackageApiMetadata RoundTripThroughArchive(PackageApiMetadata metadata, string target)
+	{
+		var path = Path.Combine(Path.GetTempPath(), $"cvolo-layout-compat-{Guid.NewGuid():N}.cvlib");
+		try
+		{
+			var manifest = JsonSerializer.SerializeToUtf8Bytes(new
+			{
+				Format = "cvlib.slice-manifest.v1",
+				PackageId = "LayoutLib",
+				Version = "1.0.0",
+				Dependencies = Array.Empty<object>(),
+				Slices = new[] { new CvlSliceEntry(target, new(0, 1), new(0, 1)) },
+			});
+			var api = metadata.Serialize();
+			var sector1 = new byte[4 + manifest.Length + api.Length];
+			BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)manifest.Length);
+			manifest.CopyTo(sector1, 4);
+			api.CopyTo(sector1, 4 + manifest.Length);
+
+			var writer = new CvlArchiveWriter();
+			writer.SetSector(1, sector1);
+			writer.SetSector(2, new byte[] { 0 });
+			writer.SetSector(3, new byte[] { 0 });
+			writer.WriteUnsigned(path);
+
+			using var archive = CvlArchiveReader.Read(path, verifySignature: false);
+			return PackageApiMetadata.Read(archive);
+		}
+		finally
+		{
+			if (File.Exists(path))
+				File.Delete(path);
+		}
+	}
+}

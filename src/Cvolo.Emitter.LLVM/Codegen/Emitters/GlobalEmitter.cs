@@ -159,7 +159,7 @@ internal sealed class GlobalEmitter
 				&& _codegen.LlvmStructTypes.TryGetValue(structType.Name, out var namedStruct):
 				{
 					var fieldValues = new List<LLVMValueRef>();
-					foreach (var field in structType.Fields)
+					foreach (var field in _codegen.AggregateLayout.GetPhysicalFields(structType))
 					{
 						var memberInitializer = structInitializer.Initializers.FirstOrDefault(member => member.MemberName == field.Name);
 						var fieldType = _codegen.Types.Lower(field.Type);

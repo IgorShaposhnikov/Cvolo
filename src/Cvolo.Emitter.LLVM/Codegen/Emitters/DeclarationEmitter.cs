@@ -123,7 +123,10 @@ internal sealed class DeclarationEmitter(
 			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name))
 				continue;
 			var llvmStruct = codegen.LlvmStructTypes[structType.Name];
-			var fieldTypes = structType.Fields.Select(f => codegen.Types.Lower(f.Type)).ToArray();
+			// The LLVM body uses authoritative physical order; every field GEP resolves its
+			// index through the same plan, so semantic access stays source-order independent.
+			var fieldTypes = codegen.AggregateLayout.GetPhysicalFields(structType)
+				.Select(f => codegen.Types.Lower(f.Type)).ToArray();
 			llvmStruct.StructSetBody(fieldTypes, false);
 		}
 

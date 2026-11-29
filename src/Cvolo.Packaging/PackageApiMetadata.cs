@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.AST.Base;
@@ -6,6 +7,7 @@ using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Directives;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Core.Layout;
 
 namespace Cvolo.Packaging;
 
@@ -23,9 +25,34 @@ public sealed class PackageApiMetadata
 	public IReadOnlyList<PackageApiUnit> Units { get; init; } = [];
 	public IReadOnlyList<NativeLibraryInfo> NativeLibraries { get; init; } = [];
 
+	/// <summary>
+	/// Independent revision of the physical struct layout rules used to produce this metadata.
+	/// Null means the archive predates layout metadata and must not be consumed as precompiled
+	/// code; source-only templates are rebuilt with the current compiler instead.
+	/// </summary>
+	public int? LayoutRevision { get; init; }
+
+	/// <summary>
+	/// Target triple the persisted layouts were computed for.
+	/// </summary>
+	public string? LayoutTarget { get; init; }
+
+	/// <summary>
+	/// Native pointer width the persisted layouts were computed for.
+	/// </summary>
+	public int? LayoutPointerBytes { get; init; }
+
+	/// <summary>
+	/// Producer-authored physical layouts for the non-generic API structs.
+	/// </summary>
+	public IReadOnlyList<PackageStructLayout> StructLayouts { get; init; } = [];
+
 	public static PackageApiMetadata FromCompilationUnits(
 		IEnumerable<CompilationUnitSyntax> units,
-		IReadOnlyDictionary<string, PackageApiDefaultability>? defaultability = null)
+		IReadOnlyDictionary<string, PackageApiDefaultability>? defaultability = null,
+		IReadOnlyDictionary<string, StructLayoutPlan>? structLayouts = null,
+		string? layoutTarget = null,
+		int? layoutPointerBytes = null)
 	{
 		var compilationUnits = units.ToArray();
 		var sourceBackedContractNames = PackageTemplateSource.CollectPublicContractNames(compilationUnits);
@@ -143,11 +170,159 @@ public sealed class PackageApiMetadata
 			});
 		}
 
+		var normalizedUnits = NormalizeUnits(apiUnits);
 		return new PackageApiMetadata
 		{
-			Units = NormalizeUnits(apiUnits),
-			NativeLibraries = CollectNativeLibraries(compilationUnits)
+			Units = normalizedUnits,
+			NativeLibraries = CollectNativeLibraries(compilationUnits),
+			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			LayoutTarget = layoutTarget ?? TargetTriple.HostTriple(),
+			LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size,
+			StructLayouts = BuildStructLayouts(normalizedUnits, structLayouts)
 		};
+	}
+
+	/// <summary>
+	/// Materializes the producer's authoritative plans into portable metadata. Every non-generic
+	/// API struct must have a plan: otherwise a consumer would silently recompute a different ABI
+	/// for that type. Generic templates are rebuilt from source in the consumer and need no plan.
+	/// </summary>
+	private static IReadOnlyList<PackageStructLayout> BuildStructLayouts(
+		IReadOnlyList<PackageApiUnit> units,
+		IReadOnlyDictionary<string, StructLayoutPlan>? plans)
+	{
+		if (plans is null)
+			return [];
+
+		var result = new List<PackageStructLayout>();
+		foreach (var unit in units)
+		{
+			string Qualified(string name) => string.IsNullOrEmpty(unit.Namespace) ? name : $"{unit.Namespace}.{name}";
+			foreach (var type in unit.Structs.Where(type => type.GenericParameters.Count == 0))
+			{
+				var qualified = Qualified(type.Name);
+				if (!plans.TryGetValue(qualified, out var plan))
+				{
+					throw new PackageException(
+						PackageDiagnosticIds.LayoutMetadataInvalid,
+						$"Producer did not compute a physical layout for '{qualified}'.",
+						"Every non-generic struct persisted in package API metadata requires an authoritative layout plan.");
+				}
+
+				var identity = ComputeStructFingerprint(type.Name, type.EmbeddedType, type.Fields, type.Attributes);
+				result.Add(PackageStructLayout.From(qualified, identity, plan));
+			}
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Validates and resolves every imported layout for the consumer's target. This is the single
+	/// gate that turns portable producer metadata into authoritative consumer-side plans.
+	/// </summary>
+	public IReadOnlyDictionary<string, StructLayoutPlan> ResolveStructLayouts(string targetDisplay, int pointerBytes)
+	{
+		if (LayoutRevision is null)
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.MissingLayoutRevision,
+				"Precompiled package metadata has no struct layout revision.",
+				$"Expected layout revision {LayoutCompatibility.CurrentRevision}. Rebuild the package with the current compiler.");
+		}
+
+		if (!LayoutCompatibility.IsSupported(LayoutRevision.Value))
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.UnsupportedLayoutRevision,
+				$"Struct layout revision {LayoutRevision.Value} is not supported.",
+				$"This compiler supports revisions {LayoutCompatibility.MinimumRevision} through {LayoutCompatibility.MaximumRevision}. Rebuild the package.");
+		}
+
+		var structs = new Dictionary<string, PackageApiStruct>(StringComparer.Ordinal);
+		foreach (var unit in Units)
+		{
+			string Qualified(string name) => string.IsNullOrEmpty(unit.Namespace) ? name : $"{unit.Namespace}.{name}";
+			foreach (var type in unit.Structs)
+			{
+				structs[Qualified(type.Name)] = type;
+			}
+		}
+
+		var hasNonGenericStructs = structs.Values.Any(type => type.GenericParameters.Count == 0);
+		if (StructLayouts.Count == 0)
+		{
+			if (hasNonGenericStructs)
+			{
+				throw new PackageException(
+					PackageDiagnosticIds.LayoutMetadataInvalid,
+					"Precompiled package API structs have no physical layout metadata.",
+					"Rebuild the package with the current compiler.");
+			}
+
+			return new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
+		}
+
+		if (string.IsNullOrWhiteSpace(LayoutTarget) || !string.Equals(LayoutTarget, targetDisplay, StringComparison.Ordinal) || LayoutPointerBytes != pointerBytes)
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.LayoutTargetMismatch,
+				$"Package layouts target '{LayoutTarget}' with {LayoutPointerBytes?.ToString() ?? "unknown"}-byte pointers; consumer target is '{targetDisplay}' with {pointerBytes}-byte pointers.",
+				"Rebuild the package for the consumer target.");
+		}
+
+		var result = new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
+		foreach (var layout in StructLayouts)
+		{
+			layout.ValidateSelf();
+			if (!string.Equals(layout.Target, targetDisplay, StringComparison.Ordinal) || layout.PointerBytes != pointerBytes)
+			{
+				throw new PackageException(
+					PackageDiagnosticIds.LayoutTargetMismatch,
+					$"Layout for '{layout.Name}' targets '{layout.Target}' with {layout.PointerBytes}-byte pointers.",
+					$"Consumer target is '{targetDisplay}' with {pointerBytes}-byte pointers.");
+			}
+
+			if (!structs.TryGetValue(layout.Name, out var type))
+			{
+				throw new PackageException(
+					PackageDiagnosticIds.LayoutIdentityMismatch,
+					$"Persisted layout '{layout.Name}' has no matching API struct.",
+					"Package layout metadata and API metadata are inconsistent; rebuild the package.");
+			}
+
+			if (type.GenericParameters.Count > 0)
+			{
+				throw new PackageException(
+					PackageDiagnosticIds.LayoutMetadataInvalid,
+					$"Persisted layout '{layout.Name}' refers to a generic template.",
+					"Generic structs are rebuilt from source in the consumer and cannot carry a single physical layout.");
+			}
+
+			var identity = ComputeStructFingerprint(type.Name, type.EmbeddedType, type.Fields, type.Attributes);
+			if (!string.Equals(layout.CanonicalIdentity, identity, StringComparison.Ordinal))
+			{
+				throw new PackageException(
+					PackageDiagnosticIds.LayoutIdentityMismatch,
+					$"Persisted layout '{layout.Name}' does not match its canonical type shape.",
+					"Package metadata was modified or produced by an incompatible compiler; rebuild the package.");
+			}
+
+			result[layout.Name] = layout.ToPlan();
+		}
+
+		foreach (var (name, type) in structs.Where(entry => entry.Value.GenericParameters.Count == 0))
+		{
+			if (!result.ContainsKey(name))
+			{
+				throw new PackageException(
+					PackageDiagnosticIds.LayoutMetadataInvalid,
+					$"API struct '{name}' has no physical layout metadata.",
+					"Rebuild the package with the current compiler.");
+			}
+		}
+
+		return result;
 	}
 
 	/// <summary>

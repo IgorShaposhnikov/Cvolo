@@ -1,0 +1,17 @@
+// By-value native aggregates must keep C declaration order.
+struct NativeData
+{
+    byte Kind;
+    int Value;
+    byte Flags;
+}
+
+unsafe "C" int Take(NativeData value)
+{
+    return value.Value;
+}
+
+int main()
+{
+    return 0;
+}

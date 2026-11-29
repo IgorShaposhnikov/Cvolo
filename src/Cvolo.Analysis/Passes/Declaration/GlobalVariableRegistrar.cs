@@ -319,7 +319,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
 			context.Diagnostics.Report(currentFileContext, globalDecl.Span,
-				$"Type '{type.Name}' is not representable at the C ABI boundary as foreign global storage.",
+				$"Type '{type.Name}' is not representable at the C ABI boundary as foreign global storage.{NativeAbiRepresentability.SequentialLayoutHint(type, NativeAbiPosition.ForeignGlobalStorage)}",
 				DiagnosticIds.ForeignGlobalNotAbiSafe);
 			return;
 		}
@@ -453,7 +453,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
 			context.Diagnostics.Report(currentFileContext, globalDecl.Span,
-				$"Type '{type.Name}' is not representable at the C ABI boundary as foreign global storage.",
+				$"Type '{type.Name}' is not representable at the C ABI boundary as foreign global storage.{NativeAbiRepresentability.SequentialLayoutHint(type, NativeAbiPosition.ForeignGlobalStorage)}",
 				DiagnosticIds.ForeignGlobalNotAbiSafe);
 			return;
 		}

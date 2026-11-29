@@ -1,6 +1,25 @@
-struct SmallPair { int A; int B; }
-struct LargeTriple { long A; long B; long C; }
-unsafe union NativeNumber { long I; double D; }
+// By-value native aggregate parameters and returns must use [SequentialLayout] so the C ABI
+// sees declaration order; unions and pointer pointees keep their declared representation.
+[SequentialLayout]
+struct SmallPair
+{
+    int A;
+    int B;
+}
+
+[SequentialLayout]
+struct LargeTriple
+{
+    long A;
+    long B;
+    long C;
+}
+
+unsafe union NativeNumber
+{
+    long I;
+    double D;
+}
 unsafe "C" delegate int NativeCallback(int value);
 unsafe "C" delegate bool NativeBoolCallback(bool value);
 [LibraryImport("cabi_fixture", win: "./callback_globals.obj", linux: "./callback_globals.o", mac: "./callback_globals.o")]

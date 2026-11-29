@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -5,24 +6,30 @@ using Cvolo.Analysis.Symbols.Structs;
 namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 
 /// <summary>
-/// Provides shared aggregate layout helpers used by LLVM emission without changing the compiler's
-/// existing layout semantics.
+/// Provides the LLVM-facing view of the compiler's single authoritative layout service.
 /// </summary>
 /// <remarks>
-/// This class centralizes field/variant indexing plus target-pointer-aware natural object layout.
-/// It is used for sizeof/raw-union storage decisions only; function argument/return ABI
-/// classification remains a separate target-specific concern.
+/// Struct field indices and aggregate sizes are read from <see cref="TypeLayoutService"/>. The
+/// declaration-order rules remain only as a fallback for contexts that have not been bound yet.
+/// Union variant indices stay semantic: they are tag values, not physical field indices.
 /// </remarks>
-internal sealed class AggregateLayout(int nativePointerBits = 64)
+internal sealed class AggregateLayout(int nativePointerBits = 64, Func<TypeLayoutService?>? layoutServiceProvider = null)
 {
 	private readonly int _nativePointerBytes = Math.Max(1, nativePointerBits / 8);
+	private readonly Func<TypeLayoutService?>? _layoutServiceProvider = layoutServiceProvider;
+
+	private TypeLayoutService? Service => _layoutServiceProvider?.Invoke();
 
 	/// <summary>
-	/// Returns the declaration-order index of a field in a Cvolo struct.
+	/// Returns the authoritative physical index of a semantic struct field.
 	/// </summary>
 	/// <exception cref="KeyNotFoundException">Thrown when the requested field is not declared.</exception>
 	public int GetFieldIndex(StructTypeSymbol type, string name)
 	{
+		var service = Service;
+		if (service is not null)
+			return service.GetStructPlan(type).PhysicalIndex(name);
+
 		for (var i = 0; i < type.Fields.Count; i++)
 		{
 			if (type.Fields[i].Name == name)
@@ -30,6 +37,33 @@ internal sealed class AggregateLayout(int nativePointerBits = 64)
 		}
 
 		throw new KeyNotFoundException($"Field {name} not found in struct {type.Name}");
+	}
+
+	/// <summary>
+	/// Returns semantic fields in authoritative physical order: use this for LLVM struct bodies,
+	/// global constant construction and any loop that currently walks declaration order.
+	/// </summary>
+	public IReadOnlyList<StructFieldSymbol> GetPhysicalFields(StructTypeSymbol type)
+	{
+		var service = Service;
+		if (service is null)
+			return [.. type.Fields];
+
+		return [.. service.GetStructPlan(type).PhysicalFields
+			.Select(field => type.Fields[field.DeclarationIndex])];
+	}
+
+	/// <summary>
+	/// Returns the semantic field occupying a physical LLVM slot.
+	/// </summary>
+	public StructFieldSymbol GetFieldAtPhysicalIndex(StructTypeSymbol type, int physicalIndex)
+	{
+		var service = Service;
+		if (service is null)
+			return type.Fields[physicalIndex];
+
+		var field = service.GetStructPlan(type).FieldAtPhysicalIndex(physicalIndex);
+		return type.Fields[field.DeclarationIndex];
 	}
 
 	/// <summary>
@@ -57,6 +91,7 @@ internal sealed class AggregateLayout(int nativePointerBits = 64)
 	public int GetByteSize(TypeSymbol type)
 	{
 		if (type is null) return 0;
+		if (Service is { } service) return checked((int)service.GetLayout(type).Size);
 		if (type.Equals(TypeSymbol.String) || type is PointerTypeSymbol or RawPointerTypeSymbol) return _nativePointerBytes;
 		if (type is SliceTypeSymbol) return AlignUp(_nativePointerBytes + 4, Math.Max(_nativePointerBytes, 4));
 		if (type is DelegateTypeSymbol delegateType)
@@ -106,6 +141,12 @@ internal sealed class AggregateLayout(int nativePointerBits = 64)
 	/// </remarks>
 	public (int ByteSize, int Alignment) GetRawUnionLayout(UnionTypeSymbol type)
 	{
+		if (Service is { } service)
+		{
+			var layout = service.GetLayout(type);
+			return (checked((int)layout.Size), checked((int)layout.Alignment));
+		}
+
 		var maxFieldSize = 0;
 		var maxFieldAlignment = 1;
 		foreach (var field in type.Fields)
@@ -122,7 +163,16 @@ internal sealed class AggregateLayout(int nativePointerBits = 64)
 		return (roundedSize, maxFieldAlignment);
 	}
 
-	public (int Size, int Alignment) GetNativeLayout(TypeSymbol type) => GetNativeAggregateLayout(type);
+	public (int Size, int Alignment) GetNativeLayout(TypeSymbol type)
+	{
+		if (Service is { } service)
+		{
+			var layout = service.GetLayout(type);
+			return (checked((int)layout.Size), checked((int)layout.Alignment));
+		}
+
+		return GetNativeAggregateLayout(type);
+	}
 
 	private (int Size, int Alignment) GetNativeAggregateLayout(TypeSymbol type)
 	{

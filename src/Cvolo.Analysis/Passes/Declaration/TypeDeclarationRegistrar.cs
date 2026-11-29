@@ -351,6 +351,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		var symbol = new StructTypeSymbol(mangledName, [])
 		{
 			IsStrictMutability = appliedAttrs.Contains("StrictMutability"),
+			IsSequentialLayout = appliedAttrs.Contains("SequentialLayout"),
 			Visibility = structDecl.Visibility,
 			IsMustUse = isMustUse,
 			MustUseMessage = mustUseMsg
@@ -478,6 +479,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		}
 
 		var (isMustUse, mustUseMsg) = _attributes.ExtractMustUse(unionDecl.Attributes);
+		_attributes.VerifyNoSequentialLayout(unionDecl.Attributes, "Union");
 
 		ValidateResultShape(unionDecl);
 
@@ -651,7 +653,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
 					context.Diagnostics.Report(currentFileContext, field.Span,
-						$"Field '{field.Name}' of type '{fieldType.Name}' is not representable in an 'unsafe union' across the C ABI boundary.",
+						$"Field '{field.Name}' of type '{fieldType.Name}' is not representable in an 'unsafe union' across the C ABI boundary.{NativeAbiRepresentability.SequentialLayoutHint(fieldType, NativeAbiPosition.RawUnionField)}",
 						DiagnosticIds.UnsafeUnionFieldNotAbiSafe);
 					continue;
 				}
@@ -844,7 +846,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(currentFileContext, delegateDecl.ReturnTypeSpan,
-					$"Return type '{returnType.Name}' of native delegate '{delegateDecl.Name}' is not representable across the C ABI boundary.",
+					$"Return type '{returnType.Name}' of native delegate '{delegateDecl.Name}' is not representable across the C ABI boundary.{NativeAbiRepresentability.SequentialLayoutHint(returnType, NativeAbiPosition.Return)}",
 					DiagnosticIds.NativeAbiTypeNotRepresentable);
 				return;
 			}
@@ -912,7 +914,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(currentFileContext, p.Span,
-					$"Parameter '{p.Name}' of type '{paramType.Name}' in native delegate '{delegateDecl.Name}' is not representable across the C ABI boundary.",
+					$"Parameter '{p.Name}' of type '{paramType.Name}' in native delegate '{delegateDecl.Name}' is not representable across the C ABI boundary.{NativeAbiRepresentability.SequentialLayoutHint(paramType, NativeAbiPosition.Parameter)}",
 					DiagnosticIds.NativeAbiTypeNotRepresentable);
 				continue;
 			}
@@ -1060,6 +1062,9 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		}
 
 		var appliedAttributes = _attributes.Verify(enumDecl.Attributes, "Struct", new List<string>());
+		// Enums reuse the "Struct" target string for legacy reasons; SequentialLayout is
+		// struct-only and must still be rejected here.
+		_attributes.VerifyNoSequentialLayout(enumDecl.Attributes, "Enum");
 		var isFlags = appliedAttributes.Contains("Flags");
 		var isNonExhaustive = appliedAttributes.Contains("NonExhaustive");
 

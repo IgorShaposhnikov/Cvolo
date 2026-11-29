@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Layout;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
@@ -23,7 +24,8 @@ public sealed record ExternalSemanticUnit(
 	ExternalSemanticUnitKind Kind,
 	string? PackageId = null,
 	string? PackageVersion = null,
-	IReadOnlyDictionary<string, PackageApiDefaultability>? DefaultabilityCertificates = null);
+	IReadOnlyDictionary<string, PackageApiDefaultability>? DefaultabilityCertificates = null,
+	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null);
 
 /// <summary>
 /// Inputs for building a project's semantic universe.
@@ -180,7 +182,13 @@ public static class ProjectUniverseLoader
 
 			var certificates = artifact.ApiMetadata.GetDefaultabilityCertificates();
 			foreach (var packageUnit in artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0))
-				externalUnits.Add(new ExternalSemanticUnit(packageUnit, ExternalSemanticUnitKind.ExternalPackageApi, artifact.PackageId, artifact.Version, certificates));
+				externalUnits.Add(new ExternalSemanticUnit(
+					packageUnit,
+					ExternalSemanticUnitKind.ExternalPackageApi,
+					artifact.PackageId,
+					artifact.Version,
+					certificates,
+					artifact.StructLayouts));
 
 			foreach (var templateUnit in artifact.TemplateUnits)
 				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version));
@@ -211,6 +219,13 @@ public static class ProjectUniverseLoader
 
 				identities[metadata.PackageId] = metadata.Version;
 				var apiMetadata = PackageApiMetadata.Read(archive);
+				// An API-only archive (no slices/bitcode) contributes declarations but no precompiled
+				// ABI, so its types are laid out by this compiler. Only archives that carry native
+				// implementation slices must pass the package layout revision gate.
+				var hasPrecompiledSlice = archive.Manifest.Slices.Any(slice => slice.Sector2.Length > 0 || slice.Sector3.Length > 0);
+				var structLayouts = hasPrecompiledSlice
+					? apiMetadata.ResolveStructLayouts(TargetTriple.HostTriple(), IntPtr.Size)
+					: new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
 				var templateUnits = PackageTemplateSource.Read(archive, metadata.PackageId, metadata.Version);
 				artifacts.Add(new ResolvedPackageArtifacts(
 					PackageId: metadata.PackageId,
@@ -221,7 +236,8 @@ public static class ProjectUniverseLoader
 					NativeLibraries: apiMetadata.NativeLibraries,
 					TemplateUnits: templateUnits,
 					SourceFallbackUnits: [],
-					UsesSourceFallback: false));
+					UsesSourceFallback: false,
+					StructLayouts: structLayouts));
 			}
 			catch (CvlFormatException ex)
 			{

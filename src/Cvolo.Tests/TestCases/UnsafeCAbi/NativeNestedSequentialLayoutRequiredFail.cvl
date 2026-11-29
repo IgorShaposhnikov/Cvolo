@@ -1,0 +1,23 @@
+// The outer struct opts into sequential layout, but its by-value nested field does not.
+struct Inner
+{
+    byte Kind;
+    long Value;
+}
+
+[SequentialLayout]
+struct Outer
+{
+    byte Tag;
+    Inner Nested;
+}
+
+unsafe "C" int Take(Outer value)
+{
+    return (int)value.Nested.Value;
+}
+
+int main()
+{
+    return 0;
+}

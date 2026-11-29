@@ -6,6 +6,7 @@ using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;
+using Cvolo.Packaging;
 using Cvolo.Projects;
 
 namespace Cvolo.Compiler.Tooling.Internal;
@@ -140,6 +141,8 @@ internal static class BinderAdapter
 				break;
 
 			var binder = new Binder();
+			binder.Context.NativePointerBytes = IntPtr.Size;
+			binder.Context.NativeTargetDisplay = TargetTriple.HostTriple();
 
 			// Map AST units to compilation contexts for the binder.
 			foreach (var unit in units)
@@ -170,6 +173,14 @@ internal static class BinderAdapter
 					{
 						foreach (var (typeName, cert) in certificates)
 							binder.Context.ImportedDefaultCertificates[typeName] = new ImportedDefaultCertificate(cert.State, cert.Reason, cert.Fingerprint);
+					}
+
+					if (external.StructLayouts is { Count: > 0 } layouts)
+					{
+						foreach (var (_, plan) in layouts)
+						{
+							binder.Context.LayoutService.RegisterImportedPlan(plan);
+						}
 					}
 				}
 				else

@@ -61,6 +61,7 @@ public sealed record TypeLayoutInspection(
 public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisplay = null)
 {
 	private readonly int _pointer = Math.Max(1, nativePointerBytes);
+	private readonly Dictionary<string, StructLayoutPlan> _importedPlans = new(StringComparer.Ordinal);
 
 	/// <summary>
 	/// The identity of the compilation target this service computes layout for. Layout results
@@ -68,6 +69,133 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	/// the service and therefore invalidates every prior result.
 	/// </summary>
 	public string TargetDisplay { get; } = string.IsNullOrEmpty(targetDisplay) ? "host" : targetDisplay;
+
+	/// <summary>
+	/// Registers a producer-authored plan for a type imported from a precompiled package. The
+	/// consumer never recomputes an imported ABI representation differently from its producer:
+	/// once identity and target agree, the persisted plan becomes authoritative for this type.
+	/// </summary>
+	public void RegisterImportedPlan(StructLayoutPlan plan)
+	{
+		ArgumentNullException.ThrowIfNull(plan);
+		_importedPlans[plan.TypeName] = plan;
+	}
+
+	public bool TryGetImportedPlan(string typeName, out StructLayoutPlan plan)
+	{
+		return _importedPlans.TryGetValue(typeName, out plan!);
+	}
+
+	/// <summary>
+	/// The authoritative physical plan for one concrete struct. Callers that need GEP indices,
+	/// offsets or a field's physical order must use this instead of source declaration order.
+	/// </summary>
+	public StructLayoutPlan GetStructPlan(StructTypeSymbol type)
+	{
+		return GetStructPlan(type, []);
+	}
+
+	private StructLayoutPlan GetStructPlan(StructTypeSymbol type, HashSet<TypeSymbol> active)
+	{
+		// An imported plan is authoritative only for the target it was produced for and only
+		// while the canonical type shape still matches. Metadata validation normally rejects a
+		// mismatch before binding; this check is a second line of defence for hand-built contexts.
+		if (_importedPlans.TryGetValue(type.Name, out var imported)
+			&& string.Equals(imported.TargetDisplay, TargetDisplay, StringComparison.Ordinal)
+			&& imported.PointerBytes == _pointer
+			&& ImportedPlanMatches(imported, type))
+			return imported;
+
+		active.Add(type);
+
+		try
+		{
+			var ordered = new List<(StructFieldSymbol Field, Node Layout, int DeclarationIndex)>(type.Fields.Count);
+			for (var index = 0; index < type.Fields.Count; index++)
+			{
+				var field = type.Fields[index];
+				ordered.Add((field, Compute(field.Type, active), index));
+			}
+
+			var baseline = BuildPlan(type, ordered, StructLayoutPolicy.Sequential);
+			var sequential = type.IsSequentialLayout || ordered.Count == 0;
+			if (sequential)
+				return baseline;
+
+			// Eligibility: every field must have a fully known size/alignment. Opaque or recursive
+			// fields cannot be reordered because there is no proven-safe physical representation.
+			if (ordered.Any(entry => entry.Layout.IsUnknown || entry.Layout.Size <= 0 || entry.Layout.Alignment <= 0))
+				return baseline;
+
+			var candidateOrder = ordered
+				.OrderByDescending(entry => entry.Layout.Alignment)
+				.ThenBy(entry => entry.DeclarationIndex)
+				.ToArray();
+			var candidate = BuildPlan(type, candidateOrder, StructLayoutPolicy.Optimized);
+
+			// Reordering is an implementation detail: only a strict size win is worth the churn.
+			return candidate.Size < baseline.Size ? candidate : baseline;
+		}
+		finally
+		{
+			active.Remove(type);
+		}
+	}
+
+	private static bool ImportedPlanMatches(StructLayoutPlan plan, StructTypeSymbol type)
+	{
+		if (plan.Fields.Count != type.Fields.Count)
+			return false;
+
+		foreach (var field in plan.Fields)
+		{
+			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= type.Fields.Count)
+				return false;
+			if (!string.Equals(field.Name, type.Fields[field.DeclarationIndex].Name, StringComparison.Ordinal))
+				return false;
+			if (!string.Equals(field.TypeDisplay, type.Fields[field.DeclarationIndex].Type.Name, StringComparison.Ordinal))
+				return false;
+		}
+
+		var expectedPolicy = type.IsSequentialLayout ? StructLayoutPolicy.Sequential : plan.Policy;
+		return plan.Policy == expectedPolicy;
+	}
+
+	private StructLayoutPlan BuildPlan(
+		StructTypeSymbol type,
+		IReadOnlyList<(StructFieldSymbol Field, Node Layout, int DeclarationIndex)> ordered,
+		StructLayoutPolicy policy)
+	{
+		long offset = 0;
+		long alignment = 1;
+		long payload = 0;
+		var fields = new List<StructLayoutField>(ordered.Count);
+		var padding = new List<TypeLayoutPaddingInfo>();
+
+		for (var physical = 0; physical < ordered.Count; physical++)
+		{
+			var (field, layout, declarationIndex) = ordered[physical];
+			var aligned = AlignUp(offset, layout.Alignment);
+
+			if (aligned > offset)
+			{
+				padding.Add(new TypeLayoutPaddingInfo(offset, aligned - offset, TypeLayoutPaddingKind.Internal));
+			}
+
+			fields.Add(new StructLayoutField(field.Name, field.Type.Name, declarationIndex, physical, aligned, layout.Size, layout.Alignment));
+			offset = aligned + layout.Size;
+			payload += layout.Size;
+			alignment = Math.Max(alignment, layout.Alignment);
+		}
+
+		var size = AlignUp(offset, alignment);
+		if (size > offset)
+		{
+			padding.Add(new TypeLayoutPaddingInfo(offset, size - offset, TypeLayoutPaddingKind.Tail));
+		}
+
+		return new StructLayoutPlan(type.Name, TargetDisplay, _pointer, policy, fields, size, alignment, payload, padding);
+	}
 
 	public TypeLayout GetLayout(TypeSymbol type)
 	{
@@ -132,26 +260,12 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			{
 				case StructTypeSymbol structType:
 					{
-						long fieldOffset = 0;
-						StructFieldSymbol? match = null;
-						foreach (var field in structType.Fields)
-						{
-							var (size, alignment) = GetLayout(field.Type);
-							fieldOffset = AlignUp(fieldOffset, alignment);
-							if (string.Equals(field.Name, member, StringComparison.Ordinal))
-							{
-								match = field;
-								break;
-							}
-
-							fieldOffset += size;
-						}
-
-						if (match is null)
+						var plan = GetStructPlan(structType);
+						if (!plan.TryGetField(member, out var field))
 							return null;
 
-						offset += fieldOffset;
-						current = match.Type;
+						offset += field.Offset;
+						current = structType.Fields[field.DeclarationIndex].Type;
 						break;
 					}
 				case UnionTypeSymbol unionType when unionType.IsUnsafe:
@@ -174,10 +288,10 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	private Node Compute(TypeSymbol type, HashSet<TypeSymbol> active)
 	{
 		if (type is null)
-			return Node.Opaque(4, 4);
+			return Node.Unknown();
 
 		if (!active.Add(type))
-			return Node.Opaque(4, 4);
+			return Node.Unknown();
 
 		try
 		{
@@ -210,30 +324,11 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 
 			if (type is StructTypeSymbol structType)
 			{
-				long offset = 0;
-				long alignment = 1;
-				long payload = 0;
-				var members = new List<TypeLayoutMemberInfo>();
-				var padding = new List<TypeLayoutPaddingInfo>();
-
-				foreach (var field in structType.Fields)
-				{
-					var fieldLayout = Compute(field.Type, active);
-					var aligned = AlignUp(offset, fieldLayout.Alignment);
-					if (aligned > offset)
-						padding.Add(new TypeLayoutPaddingInfo(offset, aligned - offset, TypeLayoutPaddingKind.Internal));
-
-					members.Add(new TypeLayoutMemberInfo(field.Name, field.Type.Name, aligned, fieldLayout.Size, fieldLayout.Alignment));
-					offset = aligned + fieldLayout.Size;
-					payload += fieldLayout.Size;
-					alignment = Math.Max(alignment, fieldLayout.Alignment);
-				}
-
-				var size = AlignUp(offset, alignment);
-				if (size > offset)
-					padding.Add(new TypeLayoutPaddingInfo(offset, size - offset, TypeLayoutPaddingKind.Tail));
-
-				return new Node(size, alignment, payload, members, padding);
+				var plan = GetStructPlan(structType, active);
+				var members = plan.PhysicalFields
+					.Select(field => new TypeLayoutMemberInfo(field.Name, field.TypeDisplay, field.Offset, field.Size, field.Alignment))
+					.ToArray();
+				return new Node(plan.Size, plan.Alignment, plan.PayloadSize, members, plan.Padding);
 			}
 
 			if (type is UnionTypeSymbol unionType)
@@ -292,7 +387,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			if (type.Equals(TypeSymbol.Short) || type.Equals(TypeSymbol.UShort)) return Node.Opaque(2, 2);
 			if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte) || type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.Char)) return Node.Opaque(1, 1);
 
-			return Node.Opaque(4, 4);
+			return Node.Unknown();
 		}
 		finally
 		{
@@ -317,7 +412,8 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 		long Alignment,
 		long PayloadSize,
 		IReadOnlyList<TypeLayoutMemberInfo> Members,
-		IReadOnlyList<TypeLayoutPaddingInfo> Padding)
+		IReadOnlyList<TypeLayoutPaddingInfo> Padding,
+		bool IsUnknown = false)
 	{
 		private static readonly IReadOnlyList<TypeLayoutMemberInfo> NoMembers = [];
 		private static readonly IReadOnlyList<TypeLayoutPaddingInfo> NoPadding = [];
@@ -328,5 +424,11 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 		/// count as payload because there is no member boundary that introduces padding.
 		/// </summary>
 		public static Node Opaque(long size, long alignment) => new(size, alignment, size, NoMembers, NoPadding);
+
+		/// <summary>A null, recursive or otherwise unresolvable type: no proven layout for reordering.</summary>
+		public static Node Unknown()
+		{
+			return new(4, 4, 4, NoMembers, NoPadding, true);
+		}
 	}
 }

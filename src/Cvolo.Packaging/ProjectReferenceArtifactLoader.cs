@@ -67,6 +67,7 @@ public static class ProjectReferenceArtifactLoader
 			}
 
 			var apiMetadata = PackageApiMetadata.Read(archive);
+			var structLayouts = apiMetadata.ResolveStructLayouts(triple, IntPtr.Size);
 			var templateUnits = PackageTemplateSource.Read(archive, manifest.PackageId, manifest.Version);
 			var projectKey = Convert.ToHexStringLower(archive.MerkleRootHash);
 			var packageDirectory = Path.Combine(
@@ -97,7 +98,8 @@ public static class ProjectReferenceArtifactLoader
 				templateUnits,
 				[],
 				UsesSourceFallback: false,
-				sourceFiles);
+				sourceFiles,
+				structLayouts);
 		}
 		catch (CvlFormatException ex)
 		{

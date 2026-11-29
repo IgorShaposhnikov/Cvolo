@@ -1,5 +1,6 @@
 using System.Text;
 using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -23,7 +24,10 @@ public sealed class PackCompileResult : IDisposable
 	private readonly Dictionary<string, byte[]> _bitcodeByTarget = new(StringComparer.Ordinal);
 
 	internal PackCompileResult(string llIr, string llFilePath, IReadOnlyList<string> sourceFiles, IReadOnlyList<CompilationUnitSyntax> projectUnits, string workingDirectory,
-		IReadOnlyDictionary<string, PackageApiDefaultability>? defaultabilityCertificates = null)
+		IReadOnlyDictionary<string, PackageApiDefaultability>? defaultabilityCertificates = null,
+		IReadOnlyDictionary<string, StructLayoutPlan>? structLayouts = null,
+		string? layoutTarget = null,
+		int? layoutPointerBytes = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -31,6 +35,9 @@ public sealed class PackCompileResult : IDisposable
 		ProjectUnits = projectUnits;
 		WorkingDirectory = workingDirectory;
 		DefaultabilityCertificates = defaultabilityCertificates ?? new Dictionary<string, PackageApiDefaultability>(StringComparer.Ordinal);
+		StructLayouts = structLayouts ?? new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
+		LayoutTarget = layoutTarget ?? "host";
+		LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size;
 	}
 
 	/// <summary>The emitted LLVM IR as text.</summary>
@@ -50,6 +57,17 @@ public sealed class PackCompileResult : IDisposable
 	/// non-generic structs/unions, keyed by namespace-qualified name.
 	/// </summary>
 	public IReadOnlyDictionary<string, PackageApiDefaultability> DefaultabilityCertificates { get; }
+
+	/// <summary>
+	/// Producer-side authoritative physical layouts, keyed by namespace-qualified type name.
+	/// These are serialized into Sector 1 so consumers preserve the producer's ABI instead of
+	/// deriving a second layout from rehydrated declarations.
+	/// </summary>
+	public IReadOnlyDictionary<string, StructLayoutPlan> StructLayouts { get; }
+
+	/// <summary>Target triple and pointer width used for <see cref="StructLayouts"/>.</summary>
+	public string LayoutTarget { get; }
+	public int LayoutPointerBytes { get; }
 
 	/// <summary>The scratch workspace directory (cleaned up on Dispose).</summary>
 	public string WorkingDirectory { get; }
@@ -161,6 +179,8 @@ internal static class PackCompilation
 
 		// 2. Parse.
 		var binder = new Binder();
+		binder.Context.NativePointerBytes = IntPtr.Size;
+		binder.Context.NativeTargetDisplay = TargetTriple.HostTriple();
 		var asts = new List<CompilationUnitSyntax>();
 		var projectUnits = new HashSet<CompilationUnitSyntax>();
 		var projectFileSet = projectFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -203,7 +223,14 @@ internal static class PackCompilation
 			foreach (var artifact in projectReferenceArtifacts)
 			{
 				foreach (var (typeName, cert) in artifact.ApiMetadata.GetDefaultabilityCertificates())
+				{
 					binder.Context.ImportedDefaultCertificates[typeName] = new ImportedDefaultCertificate(cert.State, cert.Reason, cert.Fingerprint);
+				}
+
+				foreach (var (typeName, plan) in artifact.StructLayouts)
+				{
+					binder.Context.LayoutService.RegisterImportedPlan(plan);
+				}
 
 				foreach (var packageUnit in artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0))
 				{
@@ -211,7 +238,9 @@ internal static class PackCompilation
 					binder.Context.FileContexts[packageUnit] = packageUnit.Context;
 					binder.Context.ExternalPackageUnits.Add(packageUnit);
 					if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
+					{
 						binder.Context.UnitPackageIds[apiContext] = referencePackageId;
+					}
 				}
 
 				foreach (var templateUnit in artifact.TemplateUnits)
@@ -220,7 +249,9 @@ internal static class PackCompilation
 					binder.Context.FileContexts[templateUnit] = templateUnit.Context;
 					binder.Context.PackageTemplateUnits.Add(templateUnit);
 					if (artifact.PackageId is { } templatePackageId && templateUnit.Context is { } templateContext)
+					{
 						binder.Context.UnitPackageIds[templateContext] = templatePackageId;
+					}
 				}
 			}
 		}
@@ -249,7 +280,9 @@ internal static class PackCompilation
 				currentAst = (CompilationUnitSyntax)new StringInterpolationRewriter(parser).Rewrite(currentAst);
 
 				if (binder.Context.FileContexts.TryGetValue(ast, out var optionalContext))
+				{
 					currentAst = (CompilationUnitSyntax)new OptionalSyntaxRewriter(effectiveStrictOption, binder.Diagnostics, optionalContext).Rewrite(currentAst);
+				}
 
 				if (binder.Context.FileContexts.TryGetValue(ast, out var fileContext))
 				{
@@ -258,9 +291,14 @@ internal static class PackCompilation
 				}
 
 				if (projectUnits.Remove(ast))
+				{
 					projectUnits.Add(currentAst);
+				}
+
 				if (binder.Context.PackageTemplateUnits.Remove(ast))
+				{
 					binder.Context.PackageTemplateUnits.Add(currentAst);
+				}
 
 				loweredAsts.Add(currentAst);
 			}
@@ -373,8 +411,46 @@ internal static class PackCompilation
 		File.WriteAllText(llPath, ir, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
 		var certificates = ComputeDefaultabilityCertificates(binder.Context, packagedProjectUnits);
+		var structLayouts = ComputeStructLayouts(binder.Context, packagedProjectUnits);
 
-		return new PackCompileResult(ir, llPath, projectFiles, packagedProjectUnits, workspace, certificates);
+		return new PackCompileResult(
+			ir,
+			llPath,
+			projectFiles,
+			packagedProjectUnits,
+			workspace,
+			certificates,
+			structLayouts,
+			binder.Context.NativeTargetDisplay,
+			binder.Context.NativePointerBytes);
+	}
+
+	/// <summary>
+	/// Captures the authoritative plan for every non-generic struct in the package API. The plans
+	/// come from the one <see cref="TypeLayoutService"/> used by semantic analysis and emission,
+	/// including plans imported from dependencies, so the package never re-derives an ABI.
+	/// </summary>
+	private static Dictionary<string, StructLayoutPlan> ComputeStructLayouts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
+	{
+		var result = new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
+		foreach (var unit in projectUnits)
+		{
+			var ns = unit.NamespaceDeclaration;
+			var members = ns is null ? unit.Members : ns.Members;
+			foreach (var decl in members.OfType<StructDeclarationSyntax>())
+			{
+				if (decl.GenericParameters.Count > 0)
+					continue;
+
+				var mangled = context.GetMangledName(decl.Name, ns?.Name);
+				if (context.StructTypes.TryGetValue(mangled, out var symbol))
+				{
+					result[mangled] = context.LayoutService.GetStructPlan(symbol);
+				}
+			}
+		}
+
+		return result;
 	}
 
 	/// <summary>
@@ -382,8 +458,7 @@ internal static class PackCompilation
 	/// non-generic struct/union in the package. These are serialized into Sector 1 API metadata so
 	/// consumers can default eligible imported types and fail closed (Unverified) otherwise.
 	/// </summary>
-	private static Dictionary<string, PackageApiDefaultability> ComputeDefaultabilityCertificates(
-		BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
+	private static Dictionary<string, PackageApiDefaultability> ComputeDefaultabilityCertificates(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
 	{
 		var result = new Dictionary<string, PackageApiDefaultability>(StringComparer.Ordinal);
 		var analyzer = new DefaultabilityAnalyzer();
@@ -395,18 +470,24 @@ internal static class PackCompilation
 			{
 				if (decl.Visibility != Visibility.Public || decl.GenericParameters.Count > 0)
 					continue;
+
 				var mangled = context.GetMangledName(decl.Name, ns?.Name);
 				if (context.StructTypes.TryGetValue(mangled, out var symbol))
+				{
 					result[mangled] = BuildCertificate(analyzer, symbol);
+				}
 			}
 
 			foreach (var decl in members.OfType<UnionDeclarationSyntax>())
 			{
 				if (decl.Visibility != Visibility.Public || decl.GenericParameters.Count > 0)
 					continue;
+
 				var mangled = context.GetMangledName(decl.Name, ns?.Name);
 				if (context.UnionTypes.TryGetValue(mangled, out var symbol))
+				{
 					result[mangled] = BuildCertificate(analyzer, symbol);
+				}
 			}
 		}
 
@@ -416,12 +497,14 @@ internal static class PackCompilation
 	private static PackageApiDefaultability BuildCertificate(DefaultabilityAnalyzer analyzer, TypeSymbol symbol)
 	{
 		var plan = analyzer.GetDefaultPlan(symbol, GeneralFormationContext.Instance, SafetyTier.Safe, isImportedType: null);
+
 		var state = plan.State switch
 		{
 			DefaultabilityState.Eligible => PackageApiDefaultability.Eligible,
 			DefaultabilityState.Ineligible => PackageApiDefaultability.Ineligible,
 			_ => PackageApiDefaultability.Unverified
 		};
+
 		return new PackageApiDefaultability
 		{
 			State = state,
@@ -462,7 +545,9 @@ internal static class PackCompilation
 				: (diagnostic.Severity == DiagnosticSeverity.Warning ? $"Analysis Warning {diagnostic.Id}" : $"Compile Error {diagnostic.Id}");
 
 			foreach (var line in diagnostic.Context.FormatDiagnostic(label, diagnostic.Message, diagnostic.Span, compact: diagnostic.Severity == DiagnosticSeverity.Warning))
+			{
 				yield return line;
+			}
 		}
 	}
 }

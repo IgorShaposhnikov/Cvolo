@@ -1,4 +1,21 @@
+// By-value native aggregates must use [SequentialLayout]: the C ABI expects declaration order.
 unsafe "C" delegate int Callback(int value);
-struct Payload { int Count; void* Data; }
-unsafe union Mixed { void* Pointer; Callback Proc; Payload PayloadValue; }
-int main(){return 0;}
+
+[SequentialLayout]
+struct Payload
+{
+    int Count;
+    void* Data;
+}
+
+unsafe union Mixed
+{
+    void* Pointer;
+    Callback Proc;
+    Payload PayloadValue;
+}
+
+int main()
+{
+    return 0;
+}

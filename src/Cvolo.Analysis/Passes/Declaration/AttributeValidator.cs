@@ -36,6 +36,7 @@ internal sealed class AttributeValidator(BindingContext context)
 		["LibraryImport"] = (["ExternBlock"], [SafetyTier.Safe, SafetyTier.Unbound, SafetyTier.Unsafe]),
 		["ImportName"] = (["ExternBlockFunction"], [SafetyTier.Safe, SafetyTier.Unbound, SafetyTier.Unsafe]),
 		["ExposeName"] = (["Function"], [SafetyTier.Safe, SafetyTier.Unbound, SafetyTier.Unsafe]),
+		["SequentialLayout"] = (["Struct"], [SafetyTier.Safe, SafetyTier.Unbound, SafetyTier.Unsafe]),
 	};
 
 	private static readonly HashSet<string> KnownWarningIds =
@@ -149,6 +150,23 @@ internal sealed class AttributeValidator(BindingContext context)
 	}
 
 	/// <summary>
+	/// Rejects [SequentialLayout] on declaration kinds whose registrar does not go through
+	/// <see cref="Verify"/> (notably enums and unions, which pass other target strings).
+	/// </summary>
+	public void VerifyNoSequentialLayout(IReadOnlyList<AttributeSyntax> attributes, string declarationKind)
+	{
+		foreach (var attr in attributes)
+		{
+			if (NormalizeName(attr.Name) == "SequentialLayout")
+			{
+				ReportDiagnostic(attr,
+					$"Attribute '[SequentialLayout]' cannot be applied to {declarationKind.ToLowerInvariant()} declarations.",
+					DiagnosticIds.AttributeCannotBeAppliedToDeclarations);
+			}
+		}
+	}
+
+	/// <summary>
 	/// Applies already-validated function attributes to the resolved function symbol and copies
 	/// declaration-level warning suppressions onto that symbol.
 	/// </summary>
@@ -187,6 +205,7 @@ internal sealed class AttributeValidator(BindingContext context)
 				var normalized = NormalizeName(a.Name);
 				return normalized is "Inline" or "NeverInline";
 			});
+
 			if (conflicting is not null)
 			{
 				ReportDiagnostic(
@@ -197,12 +216,19 @@ internal sealed class AttributeValidator(BindingContext context)
 		}
 
 		if (inline)
+		{
 			symbol.IsInline = true;
+		}
+
 		if (neverInline)
+		{
 			symbol.IsNeverInline = true;
+		}
 
 		foreach (var warningId in suppressedWarnings)
+		{
 			symbol.SuppressedWarnings.Add(warningId);
+		}
 	}
 
 	/// <summary>
