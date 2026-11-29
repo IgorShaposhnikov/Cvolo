@@ -1,0 +1,41 @@
+version: 2
+
+# Follow the default branch so the configuration remains valid across release lines.
+# Security updates also target the default branch. Review all proposed updates before release.
+updates:
+  - package-ecosystem: "nuget"
+    directory: "/src"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 3
+    groups:
+      llvm:
+        patterns:
+          - "LLVMSharp"
+          - "libLLVM.runtime.*"
+      antlr:
+        patterns:
+          - "Antlr4*"
+      nuget-minor-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "LLVMSharp"
+          - "libLLVM.runtime.*"
+          - "Antlr4*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 1
+    groups:
+      actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
