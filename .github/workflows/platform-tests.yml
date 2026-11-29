@@ -34,18 +34,24 @@ jobs:
         run: |
           clang --version
           dotnet --info
-      - name: Restore for native RID
+      - name: Restore, build and test each project for the native RID
         shell: pwsh
-        run: dotnet restore src/Cvolo.slnx --nologo -r $env:CVOLO_TEST_RID
-      - name: Build for native RID
-        shell: pwsh
-        run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo -r $env:CVOLO_TEST_RID
-      - name: Run full solution tests
-        shell: pwsh
-        run: >
-          dotnet test src/Cvolo.slnx -c Release --no-build --nologo
-          -r $env:CVOLO_TEST_RID --logger trx
-          -- RunConfiguration.TestSessionTimeout=1800000
+        run: |
+          $projects = @(
+            'Cvolo.Tests',
+            'Cvolo.Tests.Base',
+            'Cvolo.Tests.Std',
+            'Cvolo.Tests.Packaging',
+            'Cvolo.Tests.Packages',
+            'Cvolo.Tests.Observability',
+            'Cvolo.Tests.Tooling'
+          )
+          $failed = $false
+          foreach ($project in $projects) {
+            dotnet test "src/$project/$project.csproj" -c Release --nologo -r $env:CVOLO_TEST_RID --logger trx -- RunConfiguration.TestSessionTimeout=1800000
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { throw 'One or more native-RID test projects failed.' }
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v4
