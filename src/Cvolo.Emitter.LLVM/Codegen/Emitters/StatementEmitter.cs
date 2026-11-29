@@ -210,11 +210,7 @@ internal sealed class StatementEmitter(
 				{
 					var fieldIndex = codegen.AggregateLayout.GetFieldIndex(optionUnion, "None");
 
-					var tagPtr = Builder.BuildGEP2(unionLayout, tempAlloc, new LLVMValueRef[]
-					{
-						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-					}, "union_tag_ptr");
+					var tagPtr = codegen.GetUnionTagPointer(unionLayout, tempAlloc, "union_tag_ptr");
 					Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)fieldIndex), tagPtr);
 				}
 
@@ -395,11 +391,7 @@ internal sealed class StatementEmitter(
 			if (typeSymbol is UnionTypeSymbol zeroUnion && cleanup.UnionNeedsTagCheckedCleanup(zeroUnion))
 			{
 				var zeroNone = zeroUnion.NoneVariant is not null ? codegen.AggregateLayout.GetFieldIndex(zeroUnion, zeroUnion.NoneVariant.Name) : 0;
-				var zeroTagPtr = Builder.BuildGEP2(llvmType, alloca, new LLVMValueRef[]
-				{
-					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-				}, "union_tag_ptr");
+				var zeroTagPtr = codegen.GetUnionTagPointer(llvmType, alloca, "union_tag_ptr");
 				Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)zeroNone), zeroTagPtr);
 			}
 
@@ -441,11 +433,7 @@ internal sealed class StatementEmitter(
 
 					var fieldIndex = codegen.AggregateLayout.GetFieldIndex(optionUnion, "None");
 
-					var tagPtr = Builder.BuildGEP2(llvmType, alloca, new LLVMValueRef[]
-					{
-						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-					}, "union_tag_ptr");
+					var tagPtr = codegen.GetUnionTagPointer(llvmType, alloca, "union_tag_ptr");
 					Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)fieldIndex), tagPtr);
 					return;
 				}
@@ -537,11 +525,7 @@ internal sealed class StatementEmitter(
 				if (valTy is UnionTypeSymbol zeroUnion && cleanup.UnionNeedsTagCheckedCleanup(zeroUnion))
 				{
 					var zeroNone = zeroUnion.NoneVariant is not null ? codegen.AggregateLayout.GetFieldIndex(zeroUnion, zeroUnion.NoneVariant.Name) : 0;
-					var zeroTagPtr = Builder.BuildGEP2(llvmType, alloca, new LLVMValueRef[]
-					{
-						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-					}, "union_tag_ptr");
+					var zeroTagPtr = codegen.GetUnionTagPointer(llvmType, alloca, "union_tag_ptr");
 					Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)zeroNone), zeroTagPtr);
 				}
 
@@ -1057,7 +1041,7 @@ internal sealed class StatementEmitter(
 		var isNpo = unionType is UnionTypeSymbol npoUt && npoUt.IsNpoEligible;
 
 		// 1. Load the discriminator: for NPO unions this is the flat pointer value
-		//    itself (None = null); for tagged unions it is the i8 tag at struct index 0.
+		//    itself (None = null); for tagged unions it is the i8 tag after the payload.
 		LLVMValueRef discriminator;
 		if (isNpo)
 		{
@@ -1065,10 +1049,7 @@ internal sealed class StatementEmitter(
 		}
 		else
 		{
-			var tagPtr = Builder.BuildGEP2(unionLayout, targetVal, new LLVMValueRef[] {
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-			}, "tag_ptr");
+			var tagPtr = codegen.GetUnionTagPointer(unionLayout, targetVal, "tag_ptr");
 			discriminator = Builder.BuildLoad2(LLVMTypeRef.Int8, tagPtr, "tag_val");
 		}
 
@@ -1225,18 +1206,14 @@ internal sealed class StatementEmitter(
 			LLVMValueRef castPtr;
 			if (isNpo)
 			{
-				// NPO: the payload IS the flat pointer slot itself (no {0,1} GEP, no bitcast).
+				// NPO: the payload IS the flat pointer slot itself (no tagged-union GEP, no bitcast).
 				payloadPtr = targetVal;
 				castPtr = targetVal;
 			}
 			else
 			{
 				var unionLayout = codegen.Types.Lower(unionType);
-				payloadPtr = Builder.BuildGEP2(unionLayout, targetVal, new LLVMValueRef[]
-				{
-					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
-				}, "union_payload_ptr");
+				payloadPtr = codegen.GetUnionPayloadPointer(unionLayout, targetVal, "union_payload_ptr");
 
 				castPtr = Builder.BuildBitCast(payloadPtr, LLVMTypeRef.CreatePointer(codegen.Types.Lower(field.Type), 0), "payload_cast_ptr");
 			}
@@ -1271,10 +1248,7 @@ internal sealed class StatementEmitter(
 				if (cleanup.UnionNeedsTagCheckedCleanup(unionTypeSym!))
 				{
 					var srcLayout = codegen.Types.Lower(unionType);
-					var srcTagPtr = Builder.BuildGEP2(srcLayout, targetVal, new LLVMValueRef[] {
-						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-					}, "move_src_tag_ptr");
+					var srcTagPtr = codegen.GetUnionTagPointer(srcLayout, targetVal, "move_src_tag_ptr");
 					var moveNoneIdx = unionTypeSym.NoneVariant is not null ? codegen.AggregateLayout.GetFieldIndex(unionTypeSym, unionTypeSym.NoneVariant.Name) : 0;
 					Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)moveNoneIdx), srcTagPtr);
 				}

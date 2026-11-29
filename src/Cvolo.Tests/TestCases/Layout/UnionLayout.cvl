@@ -1,6 +1,6 @@
 // Runtime layout fixture for unions and null-pointer-optimized references.
 //
-// A safe tagged union stores a tag and naturally aligned payload. Wide reads, replacement and
+// A safe tagged union stores its naturally aligned payload before the tag. Wide reads, replacement and
 // mutable borrows must work without assuming an unaligned pointer is naturally aligned.
 // Arrays must preserve that guarantee for every element.
 //
@@ -16,6 +16,13 @@ union TaggedValue
     long Wide;
 }
 
+// A nine-byte payload plus an eight-byte alignment must occupy only sixteen bytes.
+union MixedValue
+{
+    long Number;
+    byte[9] Buffer;
+}
+
 unsafe union RawValue
 {
     byte Small;
@@ -25,6 +32,12 @@ unsafe union RawValue
 int main()
 {
     Console.WriteLine($"Tagged: {sizeof<TaggedValue>()}/{alignof<TaggedValue>()}/{sizeof<TaggedValue[2]>()}");
+
+    var MixedValue mixed = MixedValue
+    {
+        Number: (long)123456789
+    };
+    Console.WriteLine($"Mixed: {sizeof<MixedValue>()}/{alignof<MixedValue>()}/{sizeof<MixedValue[2]>()}/{mixed.Number}");
 
     var TaggedValue wide = TaggedValue
     {

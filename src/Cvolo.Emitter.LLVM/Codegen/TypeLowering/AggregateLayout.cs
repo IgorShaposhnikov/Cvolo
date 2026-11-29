@@ -226,7 +226,7 @@ internal sealed class AggregateLayout(int nativePointerBits = 64, Func<TypeLayou
 				.ToArray();
 			var maxPayload = variants.Select(layout => layout.Size).DefaultIfEmpty(0).Max();
 			var alignment = variants.Select(layout => layout.Alignment).DefaultIfEmpty(1).Max();
-			return (AlignUp(checked(AlignUp(1, alignment) + maxPayload), alignment), alignment);
+			return (AlignUp(checked(maxPayload + 1), alignment), alignment);
 		}
 
 		if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt) || type.Equals(TypeSymbol.Float)) return (4, 4);

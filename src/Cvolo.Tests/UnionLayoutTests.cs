@@ -10,6 +10,7 @@ public sealed class UnionLayoutTests : CompilerTestBase
 {
 	private const string Expected = """
 		Tagged: 16/8/32
+		Mixed: 16/8/32/123456789
 		Wide: 123456789
 		Replaced: 987654321
 		Borrowed: 456789123
@@ -40,7 +41,8 @@ public sealed class UnionLayoutTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler(file, "-O0", "--emit-ir");
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 
-		Assert.Contains("type { i8, { [0 x i64], [8 x i8] } }", stdout);
+		Assert.Contains("type { [8 x i8], i8, [0 x i64] }", stdout);
+		Assert.Contains("type { [9 x i8], i8, [0 x i64] }", stdout);
 	}
 
 }

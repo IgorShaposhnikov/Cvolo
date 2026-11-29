@@ -115,20 +115,12 @@ internal sealed class AggregateEmitter(
 			return;
 		}
 
-		var tagPtr = Builder.BuildGEP2(unionLayout, destPtr, new LLVMValueRef[]
-		{
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-		}, "union_tag_ptr");
+		var tagPtr = codegen.GetUnionTagPointer(unionLayout, destPtr, "union_tag_ptr");
 		Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)fieldIndex), tagPtr);
 
 		if (!field.IsVoidVariant)
 		{
-			var payloadPtr = Builder.BuildGEP2(unionLayout, destPtr, new LLVMValueRef[]
-			{
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
-			}, "union_payload_ptr");
+			var payloadPtr = codegen.GetUnionPayloadPointer(unionLayout, destPtr, "union_payload_ptr");
 
 			var castPtr = Builder.BuildBitCast(
 				payloadPtr,
@@ -473,11 +465,7 @@ internal sealed class AggregateEmitter(
 					// Tagged Option-like union: seed the active None tag. Clear the inactive payload bytes
 					// so no stale storage is observed across a later None -> Some transition.
 					memory.ZeroMemory(destPtr, memory.GetStoreSize(unionLayout));
-					var tagPtr = Builder.BuildGEP2(unionLayout, destPtr, new LLVMValueRef[]
-					{
-					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-					}, "zero_tag");
+					var tagPtr = codegen.GetUnionTagPointer(unionLayout, destPtr, "zero_tag");
 					var noneTag = LLVMValueRef.CreateConstInt(
 						LLVMTypeRef.Int8,
 						(ulong)codegen.AggregateLayout.GetFieldIndex(unionEl, unionEl.NoneVariant.Name));
@@ -553,11 +541,7 @@ internal sealed class AggregateEmitter(
 		}
 
 		var unionLayout = codegen.Types.Lower(unionType);
-		var payloadPtr = Builder.BuildGEP2(unionLayout, unionPtr, new LLVMValueRef[]
-		{
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
-		}, "union_payload_ptr");
+		var payloadPtr = codegen.GetUnionPayloadPointer(unionLayout, unionPtr, "union_payload_ptr");
 		var castPtr = coercion.SafeBitCast(
 			payloadPtr,
 			LLVMTypeRef.CreatePointer(codegen.Types.Lower(field.Type), 0),
@@ -967,10 +951,8 @@ internal sealed class AggregateEmitter(
 		var tmp = Builder.BuildAlloca(unionLayout, "ecast_tmp");
 		var someTag = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)codegen.AggregateLayout.GetFieldIndex(optionUnion, "Some"));
 		var noneTag = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)codegen.AggregateLayout.GetFieldIndex(optionUnion, "None"));
-		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
-		var one = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1);
-		var tagPtr = Builder.BuildGEP2(unionLayout, tmp, new LLVMValueRef[] { zero, zero }, "ecast_tag");
-		var payloadPtr = Builder.BuildGEP2(unionLayout, tmp, new LLVMValueRef[] { zero, one }, "ecast_payload");
+		var tagPtr = codegen.GetUnionTagPointer(unionLayout, tmp, "ecast_tag");
+		var payloadPtr = codegen.GetUnionPayloadPointer(unionLayout, tmp, "ecast_payload");
 		var currentFunc = Builder.InsertBlock.Parent;
 		var join = currentFunc.AppendBasicBlock("ecast_join");
 		var nextCheck = Builder.InsertBlock;

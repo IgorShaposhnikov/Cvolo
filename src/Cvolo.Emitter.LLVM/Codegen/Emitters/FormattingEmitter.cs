@@ -512,7 +512,7 @@ internal sealed class FormattingEmitter(
 		var layout = codegen.Types.Lower(union);
 		var tag = Builder.BuildLoad2(
 			Int8Ty,
-			Builder.BuildGEP2(layout, valueAddress, new LLVMValueRef[] { Zero32(), Zero32() }, "fmt_union_tag"),
+			codegen.GetUnionTagPointer(layout, valueAddress, "fmt_union_tag"),
 			"fmt_union_tag_val");
 
 		string primaryVariantName;
@@ -551,7 +551,7 @@ internal sealed class FormattingEmitter(
 			var payloadType = union.FindField(primaryVariantName)?.Type
 				?? throw new InvalidOperationException("A composite payload variant has no type.");
 			var payloadPointer = Builder.BuildBitCast(
-				Builder.BuildGEP2(layout, valueAddress, new LLVMValueRef[] { Zero32(), One32() }, "fmt_union_payload"),
+				codegen.GetUnionPayloadPointer(layout, valueAddress, "fmt_union_payload"),
 				LLVMTypeRef.CreatePointer(codegen.Types.Lower(payloadType), 0),
 				"fmt_union_payload_ptr");
 			EmitOperation(primaryPayload, formatterPtr, payloadPointer);
@@ -568,7 +568,7 @@ internal sealed class FormattingEmitter(
 				var errorType = union.FindField("Err")?.Type
 					?? throw new InvalidOperationException("A Result error variant has no type.");
 				var errorPointer = Builder.BuildBitCast(
-					Builder.BuildGEP2(layout, valueAddress, new LLVMValueRef[] { Zero32(), One32() }, "fmt_union_err_payload"),
+					codegen.GetUnionPayloadPointer(layout, valueAddress, "fmt_union_err_payload"),
 					LLVMTypeRef.CreatePointer(codegen.Types.Lower(errorType), 0),
 					"fmt_union_err_ptr");
 				EmitOperation(operation.ErrorPayload, formatterPtr, errorPointer);

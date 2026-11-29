@@ -208,7 +208,8 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(16, layout.Size);
 		Assert.Equal(8, layout.Alignment);
 		Assert.Equal("tag", layout.Members[0].Name);
-		Assert.Equal(8, layout.Members[1].Offset);
+		Assert.Equal(8, layout.Members[0].Offset);
+		Assert.Equal(0, layout.Members[1].Offset);
 	}
 
 	/// <summary>Null-pointer optimization can collapse a tagged union to one pointer.</summary>
@@ -375,7 +376,8 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(8, layout.Alignment);
 		Assert.Equal(9, layout.PayloadSize);
 		Assert.Equal(7, layout.PaddingSize);
-		Assert.Equal(8, layout.Members[1].Offset);
+		Assert.Equal(8, layout.Members[0].Offset);
+		Assert.All(layout.Members.Skip(1), member => Assert.Equal(0, member.Offset));
 
 		var array = service.Inspect(new ArrayTypeSymbol(union, 3));
 		Assert.Equal(48, array.Size);
@@ -644,6 +646,28 @@ public sealed class TypeLayoutServiceTests
 		var type = Struct("Layout", ("First", TypeSymbol.Byte), ("Integer", TypeSymbol.Long), ("Floating", TypeSymbol.Double));
 
 		Assert.Equal(native.GetStructPlan(type).Fingerprint, managed.GetStructPlan(type).Fingerprint);
+	}
+
+	/// <summary>Place the tag immediately after a nine-byte payload, not after its rounded size.</summary>
+	[Fact]
+	public void Tagged_Union_With_Odd_Sized_Payload_Uses_Only_Tail_Padding()
+	{
+		var service = Service();
+		var union = new UnionTypeSymbol("Mixed",
+		[
+			new UnionFieldSymbol("Number", TypeSymbol.Long, false),
+			new UnionFieldSymbol("Buffer", new ArrayTypeSymbol(TypeSymbol.Byte, 9), false),
+		]);
+
+		var layout = service.Inspect(union);
+		Assert.Equal(16, layout.Size);
+		Assert.Equal(8, layout.Alignment);
+		Assert.Equal(10, layout.PayloadSize);
+		Assert.Equal(6, layout.PaddingSize);
+		Assert.Equal(9, layout.Members.Single(member => member.Name == "tag").Offset);
+		Assert.All(layout.Members.Where(member => member.Name != "tag"), member => Assert.Equal(0, member.Offset));
+		Assert.Equal(new TypeLayoutPaddingInfo(10, 6, TypeLayoutPaddingKind.Tail), Assert.Single(layout.Padding));
+		Assert.Equal(32, service.GetLayout(new ArrayTypeSymbol(union, 2)).Size);
 	}
 
 }

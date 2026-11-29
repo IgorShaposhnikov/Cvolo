@@ -171,16 +171,16 @@ internal sealed class DeclarationEmitter(
 				var carrier = variants.OrderByDescending(variant => variant.Layout.Alignment).First();
 				if (carrier.Layout.Alignment > 1)
 				{
-					// A zero-length array imposes the actual variant's ABI alignment without
-					// reserving storage. The following byte array starts at the same address.
-					// Keep the tag and payload at LLVM indices 0 and 1, including for borrows
-					// and destructor calls that pass the payload pointer across functions.
+					// The final zero-length array imposes the variant's ABI alignment on the
+					// whole object. It must not wrap the payload: that would round the payload
+					// size before the tag and waste an additional alignment unit.
 					var alignmentCarrier = LLVMTypeRef.CreateArray(codegen.Types.Lower(carrier.Field.Type), 0);
-					payload = LLVMTypeRef.CreateStruct([alignmentCarrier, payload], false);
+					llvmUnion.StructSetBody([payload, LLVMTypeRef.Int8, alignmentCarrier], false);
+					continue;
 				}
 			}
 
-			llvmUnion.StructSetBody([LLVMTypeRef.Int8, payload], false);
+			llvmUnion.StructSetBody([payload, LLVMTypeRef.Int8], false);
 		}
 	}
 

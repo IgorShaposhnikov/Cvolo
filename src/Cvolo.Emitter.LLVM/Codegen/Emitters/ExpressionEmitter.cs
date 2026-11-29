@@ -199,11 +199,7 @@ internal sealed class ExpressionEmitter(
 							Builder.BuildStore(structVal, unionAccessPtr);
 						}
 
-						var tagPtr = Builder.BuildGEP2(unionLayout, unionAccessPtr, new LLVMValueRef[]
-						{
-							LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-							LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-						}, "is_tag_ptr");
+						var tagPtr = codegen.GetUnionTagPointer(unionLayout, unionAccessPtr, "is_tag_ptr");
 						var tagValue = Builder.BuildLoad2(LLVMTypeRef.Int8, tagPtr, "is_tag_val2");
 
 						var matchVariant = isPat.VariantName;
@@ -212,11 +208,7 @@ internal sealed class ExpressionEmitter(
 							LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)matchIndex),
 							isNoneVariant ? "is_none" : "is_some");
 
-						tagPayloadPtr = Builder.BuildGEP2(unionLayout, unionAccessPtr, new LLVMValueRef[]
-						{
-							LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-							LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
-						}, "is_payload_ptr");
+						tagPayloadPtr = codegen.GetUnionPayloadPointer(unionLayout, unionAccessPtr, "is_payload_ptr");
 					}
 					else
 					{
@@ -1115,10 +1107,7 @@ internal sealed class ExpressionEmitter(
 					{
 						var fieldIndex = codegen.AggregateLayout.GetFieldIndex(optionUnion, "None");
 
-						var tagPtr = Builder.BuildGEP2(unionLayout, ptr, new LLVMValueRef[] {
-							LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-							LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-						}, "union_tag_ptr");
+						var tagPtr = codegen.GetUnionTagPointer(unionLayout, ptr, "union_tag_ptr");
 						Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)fieldIndex), tagPtr);
 					}
 
@@ -1225,11 +1214,7 @@ internal sealed class ExpressionEmitter(
 								thisPtr,
 								"union_this_ptr");
 							var variantIndex = codegen.AggregateLayout.GetFieldIndex(unionType, id.Name);
-							var tagPtr = Builder.BuildGEP2(unionLayout, unionPtr, new LLVMValueRef[]
-							{
-								LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-								LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-							}, "union_tag_ptr");
+							var tagPtr = codegen.GetUnionTagPointer(unionLayout, unionPtr, "union_tag_ptr");
 							Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)variantIndex), tagPtr);
 						}
 
@@ -1266,10 +1251,7 @@ internal sealed class ExpressionEmitter(
 				var (unionPtr, _, _, _) = aggregates.GetFieldPointer(m.Expression);
 				var variantIndex = codegen.AggregateLayout.GetFieldIndex(unionType, m.MemberName);
 				var unionLayout = LowerType(unionType);
-				var tagPtr = Builder.BuildGEP2(unionLayout, unionPtr, new LLVMValueRef[] {
-					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-				}, "union_tag_ptr");
+				var tagPtr = codegen.GetUnionTagPointer(unionLayout, unionPtr, "union_tag_ptr");
 				Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)variantIndex), tagPtr);
 			}
 
@@ -1939,11 +1921,7 @@ internal sealed class ExpressionEmitter(
 			var noneVariant = optionType.NoneVariant
 				?? throw new InvalidOperationException("A coalescing Option must expose a None variant.");
 			var noneIndex = (ulong)codegen.AggregateLayout.GetFieldIndex(optionType, noneVariant.Name);
-			var tagPtr = Builder.BuildGEP2(optionLayout, leftSlot, new LLVMValueRef[]
-			{
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-			}, "coalesce_tag_ptr");
+			var tagPtr = codegen.GetUnionTagPointer(optionLayout, leftSlot, "coalesce_tag_ptr");
 			var tag = Builder.BuildLoad2(LLVMTypeRef.Int8, tagPtr, "coalesce_tag");
 			isNone = Builder.BuildICmp(
 				LLVMIntPredicate.LLVMIntEQ,
@@ -2029,11 +2007,7 @@ internal sealed class ExpressionEmitter(
 			var noneVariant = optionType.NoneVariant
 				?? throw new InvalidOperationException("An optional-chained Option must expose a None variant.");
 			var noneIndex = (ulong)codegen.AggregateLayout.GetFieldIndex(optionType, noneVariant.Name);
-			var tagPtr = Builder.BuildGEP2(optionLayout, receiverSlot, new LLVMValueRef[]
-			{
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-			}, "optional_chain_tag_ptr");
+			var tagPtr = codegen.GetUnionTagPointer(optionLayout, receiverSlot, "optional_chain_tag_ptr");
 			var tag = Builder.BuildLoad2(LLVMTypeRef.Int8, tagPtr, "optional_chain_tag");
 			isNone = Builder.BuildICmp(
 				LLVMIntPredicate.LLVMIntEQ,
@@ -2165,11 +2139,7 @@ internal sealed class ExpressionEmitter(
 			return Builder.BuildLoad2(optionLayout, receiverSlot, "optional_chain_payload");
 
 		var declaredLayout = LowerType(declaredPayload);
-		var payloadPtr = Builder.BuildGEP2(optionLayout, receiverSlot, new LLVMValueRef[]
-		{
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
-		}, "optional_chain_payload_ptr");
+		var payloadPtr = codegen.GetUnionPayloadPointer(optionLayout, receiverSlot, "optional_chain_payload_ptr");
 
 		return payloadPtr.TypeOf == LLVMTypeRef.CreatePointer(declaredLayout, 0)
 			? payloadPtr
@@ -2201,18 +2171,10 @@ internal sealed class ExpressionEmitter(
 		var someSlot = memory.BuildEntryAlloca(resultLayout, "optional_chain_some");
 		Builder.BuildStore(
 			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, payloadIndex),
-			Builder.BuildGEP2(resultLayout, someSlot, new LLVMValueRef[]
-			{
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-			}, "optional_chain_some_tag_slot"));
+			codegen.GetUnionTagPointer(resultLayout, someSlot, "optional_chain_some_tag_slot"));
 		Builder.BuildStore(
 			memberValue,
-			Builder.BuildGEP2(resultLayout, someSlot, new LLVMValueRef[]
-			{
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
-			}, "optional_chain_some_payload_slot"));
+			codegen.GetUnionPayloadPointer(resultLayout, someSlot, "optional_chain_some_payload_slot"));
 
 		return Builder.BuildLoad2(resultLayout, someSlot, "optional_chain_some_val");
 	}
@@ -2237,7 +2199,7 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	/// <remarks>
 	/// Under NPO the Option value already <em>is</em> the payload pointer, so the payload is the slot
-	/// itself; a tagged Option reads its payload slot at <c>{0,1}</c>.
+	/// itself; a tagged Option reads its payload at the start of the object.
 	/// </remarks>
 	private LLVMValueRef LoadOptionPayload(
 		LLVMValueRef optionSlot,
@@ -2251,11 +2213,7 @@ internal sealed class ExpressionEmitter(
 
 		var payloadVariant = optionType.PayloadVariant
 			?? throw new InvalidOperationException("A coalescing Option must expose a payload variant.");
-		var payloadPtr = Builder.BuildGEP2(optionLayout, optionSlot, new LLVMValueRef[]
-		{
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
-		}, "coalesce_payload_ptr");
+		var payloadPtr = codegen.GetUnionPayloadPointer(optionLayout, optionSlot, "coalesce_payload_ptr");
 		var typedPayloadPtr = Builder.BuildBitCast(
 			payloadPtr,
 			LLVMTypeRef.CreatePointer(LowerType(payloadType), 0),
@@ -2299,18 +2257,10 @@ internal sealed class ExpressionEmitter(
 		var payloadIndex = codegen.AggregateLayout.GetFieldIndex(optionType, payloadVariant.Name);
 
 		var slot = memory.BuildEntryAlloca(resultLayout, "coalesce_some_tmp");
-		var tagPtr = Builder.BuildGEP2(optionLayout, slot, new LLVMValueRef[]
-		{
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-		}, "coalesce_some_tag_ptr");
+		var tagPtr = codegen.GetUnionTagPointer(optionLayout, slot, "coalesce_some_tag_ptr");
 		Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)payloadIndex), tagPtr);
 
-		var payloadPtr = Builder.BuildGEP2(optionLayout, slot, new LLVMValueRef[]
-		{
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
-		}, "coalesce_some_payload_ptr");
+		var payloadPtr = codegen.GetUnionPayloadPointer(optionLayout, slot, "coalesce_some_payload_ptr");
 		var typedPayloadPtr = Builder.BuildBitCast(
 			payloadPtr,
 			LLVMTypeRef.CreatePointer(LowerType(payloadType), 0),

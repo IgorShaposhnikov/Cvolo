@@ -63,6 +63,27 @@ internal sealed class CodegenContext
 	/// but the builder object itself has module-emission lifetime.
 	/// </summary>
 	public LLVMBuilderRef Builder { get; }
+
+	/// <summary>Physical discriminator slot of a tagged union; variant tag values stay semantic.</summary>
+	public LLVMValueRef GetUnionTagPointer(LLVMTypeRef layout, LLVMValueRef address, string name)
+	{
+		return Builder.BuildGEP2(layout, address, new LLVMValueRef[]
+		{
+			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
+			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
+		}, name);
+	}
+
+	/// <summary>All tagged-union payloads start at the naturally aligned object address.</summary>
+	public LLVMValueRef GetUnionPayloadPointer(LLVMTypeRef layout, LLVMValueRef address, string name)
+	{
+		return Builder.BuildGEP2(layout, address, new LLVMValueRef[]
+		{
+			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
+			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
+		}, name);
+	}
+
 	/// <summary>
 	/// Target data-layout information associated with the current module.
 	/// </summary>

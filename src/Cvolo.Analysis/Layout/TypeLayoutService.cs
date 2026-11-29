@@ -546,33 +546,23 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 					return new Node(size, maxAlignment, payload, members, padding);
 				}
 
-				// Align the payload for every variant. Its address can be passed to a callee
-				// or destructor, where ordinary typed loads require natural alignment.
-				var payloadOffset = AlignUp(1, maxAlignment);
-				var end = checked(payloadOffset + maxSize);
-				var objectSize = AlignUp(end, maxAlignment);
-				payload = checked(1 + maxSize);
+				// The overlapping payload starts at offset zero, and the discriminator
+				// immediately follows its largest variant. Round only the complete object
+				// to its maximum alignment, preserving alignment across array elements.
+				var tagOffset = maxSize;
+				payload = checked(tagOffset + 1);
+				var objectSize = AlignUp(payload, maxAlignment);
 
-				if (payloadOffset > 1)
+				if (objectSize > payload)
 				{
-					padding.Add(new TypeLayoutPaddingInfo(1, payloadOffset - 1, TypeLayoutPaddingKind.Internal));
-				}
-
-				if (objectSize > end)
-				{
-					padding.Add(new TypeLayoutPaddingInfo(end, objectSize - end, TypeLayoutPaddingKind.Tail));
+					padding.Add(new TypeLayoutPaddingInfo(payload, objectSize - payload, TypeLayoutPaddingKind.Tail));
 				}
 
 				var safeMembers = new List<TypeLayoutMemberInfo>(members.Count + 1)
 				{
-					new("tag", "byte", 0, 1, 1),
+					new("tag", "byte", tagOffset, 1, 1),
 				};
-
-				for (var index = 0; index < members.Count; index++)
-				{
-					var member = members[index];
-					safeMembers.Add(member with { Offset = payloadOffset });
-				}
+				safeMembers.AddRange(members);
 
 				return new Node(objectSize, maxAlignment, payload, safeMembers, padding);
 			}

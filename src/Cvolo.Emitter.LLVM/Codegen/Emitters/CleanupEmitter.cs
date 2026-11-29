@@ -368,11 +368,7 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		var unionLayout = codegen.Types.Lower(unionType);
 		var currentFunc = Builder.InsertBlock.Parent;
 
-		var tagPtr = Builder.BuildGEP2(unionLayout, ptrAlloc, new LLVMValueRef[]
-		{
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0)
-		}, "union_tag_ptr");
+		var tagPtr = codegen.GetUnionTagPointer(unionLayout, ptrAlloc, "union_tag_ptr");
 		var tagVal = Builder.BuildLoad2(LLVMTypeRef.Int8, tagPtr, "union_tag_val");
 
 		var noneIndex = unionType.NoneVariant is not null ? codegen.AggregateLayout.GetFieldIndex(unionType, unionType.NoneVariant.Name) : 0;
@@ -396,11 +392,7 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 
 			Builder.PositionAtEnd(dropBlock);
 			Builder.BuildStore(noneTag, tagPtr);
-			var payloadPtr = Builder.BuildGEP2(unionLayout, ptrAlloc, new LLVMValueRef[]
-			{
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
-				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1)
-			}, $"{name}_payload");
+			var payloadPtr = codegen.GetUnionPayloadPointer(unionLayout, ptrAlloc, $"{name}_payload");
 			var castPtr = Builder.BuildBitCast(
 				payloadPtr,
 				LLVMTypeRef.CreatePointer(codegen.Types.Lower(field.Type), 0),
