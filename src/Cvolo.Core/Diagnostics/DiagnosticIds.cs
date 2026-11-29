@@ -1435,4 +1435,22 @@ public static class DiagnosticIds
 
 	/// <summary>The synthesized IsLive query was applied to an unsupported receiver or index.</summary>
 	public const string InvalidIsLiveQuery = "CVL4222";
+
+	/// <summary>A default value was declared on a callable kind outside the reviewed subset.</summary>
+	public const string DefaultParameterNotAllowedInDeclaration = "CVL4223";
+
+	/// <summary>A default value expression is not a deterministic declaration-scope constant.</summary>
+	public const string DefaultParameterNotCompileTimeConstant = "CVL4224";
+
+	/// <summary>Default-bearing parameters must form a contiguous trailing run.</summary>
+	public const string DefaultParametersMustBeTrailing = "CVL4225";
+
+	/// <summary>The parameter kind cannot carry an ordinary default value.</summary>
+	public const string DefaultParameterKindNotSupported = "CVL4226";
+
+	/// <summary>A default value cannot be implicitly converted to its declared parameter type.</summary>
+	public const string DefaultParameterConversionInvalid = "CVL4227";
+
+	/// <summary>A default value depends on a concrete generic specialization that is not available.</summary>
+	public const string DefaultParameterRequiresConcreteType = "CVL4228";
 }

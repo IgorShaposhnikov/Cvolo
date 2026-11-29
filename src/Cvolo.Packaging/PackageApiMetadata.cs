@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -31,10 +32,18 @@ public sealed class PackageApiMetadata
 	/// </summary>
 	public IReadOnlyList<PackageApiTargetLayout> TargetLayouts { get; init; } = [];
 
+	/// <summary>
+	/// Stable identity for one callable parameter's default value. The key uses only the public
+	/// declaration surface, so it can be computed independently by producer and consumer.
+	/// </summary>
+	public static string DefaultArgumentKey(string? namespaceName, string functionName, IReadOnlyList<string> parameterTypes, int parameterIndex)
+		=> $"{namespaceName ?? string.Empty}|{functionName}|{string.Join(",", parameterTypes)}|{parameterIndex}";
+
 	public static PackageApiMetadata FromCompilationUnits(
 		IEnumerable<CompilationUnitSyntax> units,
 		IReadOnlyDictionary<string, PackageApiDefaultability>? defaultability = null,
-		IReadOnlyList<PackageApiTargetLayout>? targetLayouts = null)
+		IReadOnlyList<PackageApiTargetLayout>? targetLayouts = null,
+		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null)
 	{
 		var compilationUnits = units.ToArray();
 		var sourceBackedContractNames = PackageTemplateSource.CollectPublicContractNames(compilationUnits);
@@ -50,18 +59,29 @@ public sealed class PackageApiMetadata
 				.OfType<FunctionDeclarationSyntax>()
 				.Where(function => function.Visibility == Visibility.Public
 					&& !function.Parameters.Any(parameter => PackageTemplateSource.ReferencesContract(parameter.Type, sourceBackedContractNames)))
-				.Select(function => new PackageApiFunction
+				.Select(function =>
 				{
-					Name = function.Name,
-					ReturnType = function.ReturnType,
-					GenericParameters = function.GenericParameters.ToArray(),
-					Parameters = function.Parameters
-						.Select(parameter => new PackageApiParameter(parameter.Type, parameter.Name))
-						.ToArray(),
+					var parameterTypes = function.Parameters.Select(parameter => parameter.Type).ToArray();
+					return new PackageApiFunction
+					{
+						Name = function.Name,
+						ReturnType = function.ReturnType,
+						GenericParameters = function.GenericParameters.ToArray(),
+						Parameters = function.Parameters
+							.Select((parameter, index) =>
+							{
+								var key = DefaultArgumentKey(ns?.Name, function.Name, parameterTypes, index);
+								var boundDefault = callableDefaults is not null && callableDefaults.TryGetValue(key, out var value)
+									? value
+									: null;
+								return new PackageApiParameter(parameter.Type, parameter.Name, PackageApiParameterDefault.From(boundDefault));
+							})
+							.ToArray(),
 					Modifier = function.Modifier,
 					IsAssociated = function.IsAssociated,
-					GenericParameterConstraints = function.GenericParameterConstraints,
-					GenericParameterDefaults = function.GenericParameterDefaults
+						GenericParameterConstraints = function.GenericParameterConstraints,
+						GenericParameterDefaults = function.GenericParameterDefaults
+					};
 				})
 				.ToArray();
 
@@ -424,6 +444,32 @@ public sealed class PackageApiMetadata
 		})
 		.ToArray();
 
+	/// <summary>
+	/// Projects serialized canonical callable defaults back into the stable declaration-scope key
+	/// used by tooling capture and package rehydration.
+	/// </summary>
+	public IReadOnlyDictionary<string, BoundDefaultArgument> GetCallableDefaults()
+	{
+		var result = new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
+		foreach (var unit in Units)
+		{
+			foreach (var function in unit.Functions)
+			{
+				var parameterTypes = function.Parameters.Select(parameter => parameter.Type).ToArray();
+				for (var index = 0; index < function.Parameters.Count; index++)
+				{
+					var bound = function.Parameters[index].Default?.ToBoundArgument();
+					if (bound is null)
+						continue;
+
+					result[DefaultArgumentKey(unit.Namespace, function.Name, parameterTypes, index)] = bound;
+				}
+			}
+		}
+
+		return result;
+	}
+
 	public byte[] Serialize() => JsonSerializer.SerializeToUtf8Bytes(this);
 
 	public static PackageApiMetadata Read(Cvolo.Core.Packages.CvlArchive archive)
@@ -507,7 +553,13 @@ public sealed class PackageApiMetadata
 					function.ReturnType,
 					function.Name,
 					function.GenericParameters,
-					function.Parameters.Select(parameter => new ParameterSyntax(span, parameter.Type, parameter.Name)).ToArray(),
+					function.Parameters
+					.Select(parameter => new ParameterSyntax(
+						span,
+						parameter.Type,
+						parameter.Name,
+						defaultValue: parameter.Default?.ToBoundArgument()?.CreateExpression(span)))
+					.ToArray(),
 					null!,
 					modifier: function.Modifier,
 					visibility: Visibility.Public,
@@ -790,4 +842,28 @@ public sealed class PackageApiEnumExpression
 
 public sealed record PackageApiStructField(string Type, string Name, Visibility Visibility);
 public sealed record PackageApiUnionField(string Type, string Name, Visibility Visibility);
-public sealed record PackageApiParameter(string Type, string Name);
+public sealed record PackageApiParameter(string Type, string Name, PackageApiParameterDefault? Default = null);
+
+/// <summary>
+/// Canonical, already-bound value for an omitted ordinary argument. Only serializable facts cross
+/// the package boundary; a consumer rebuilds a fresh expression in its own declaration scope.
+/// </summary>
+public sealed record PackageApiParameterDefault(
+	string Kind,
+	string TypeName,
+	string Value,
+	string? EnumTypeName = null)
+{
+	public static PackageApiParameterDefault? From(BoundDefaultArgument? argument)
+		=> argument is null
+			? null
+			: new PackageApiParameterDefault(argument.Kind.ToString(), argument.TypeName, argument.Value, argument.EnumTypeName);
+
+	public BoundDefaultArgument? ToBoundArgument()
+	{
+		if (!Enum.TryParse<BoundDefaultArgumentKind>(Kind, ignoreCase: false, out var kind) || !Enum.IsDefined(kind))
+			return null;
+
+		return new BoundDefaultArgument(kind, TypeName, Value, EnumTypeName);
+	}
+}

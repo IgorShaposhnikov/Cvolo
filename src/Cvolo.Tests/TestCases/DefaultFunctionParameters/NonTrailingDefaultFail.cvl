@@ -1,0 +1,11 @@
+// A defaulted parameter must be at the end of the trailing optional run. The compiler reports
+// the first required parameter that follows a default.
+int F(int first = 1, int second)
+{
+    return first + second;
+}
+
+int main()
+{
+    return F(1, 2);
+}

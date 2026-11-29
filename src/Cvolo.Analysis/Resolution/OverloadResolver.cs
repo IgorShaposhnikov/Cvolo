@@ -277,23 +277,42 @@ internal sealed class OverloadResolver(BindingContext context)
 		}
 
 
-		// Applicable candidates with per-argument conversion ranks. When every applicable candidate is a
-		// pure fixed-arity signature, selection uses the per-argument vector dominance partial order
-		// (§5.4); otherwise (variadic or count-restored candidates) the legacy score-sum selection is
-		// retained unchanged.
-		var applicable = new List<(FunctionSymbol Candidate, List<int> Ranks)>();
+		// Applicable candidates with per-argument conversion ranks computed only over the arguments
+		// written at the call site. Defaults fill omitted trailing slots after selection, so they must
+		// not participate in conversion ranking. When every applicable candidate is a fixed-arity
+		// signature, selection uses the per-argument vector dominance partial order; otherwise the
+		// legacy score-sum selection is retained.
+		var writtenParameterCount = call is null
+			? adjustedArgumentTypes.Count
+			: adjustedArgumentTypes.Count - call.Arguments.Count + call.WrittenArgumentCount;
+		var applicable = new List<(FunctionSymbol Candidate, List<int> Ranks, int OmittedDefaults)>();
 		var includeVectorDominance = true;
 		foreach (var candidate in candidates)
 		{
+			var writtenDeclaredCount = writtenParameterCount - candidate.DeclaredParameterStart;
+			if (writtenDeclaredCount < 0)
+				continue;
+
+			if (candidate.IsVariadic)
+			{
+				if (writtenDeclaredCount < candidate.RequiredParameterCount)
+					continue;
+			}
+			else if (!candidate.IsApplicableWithDeclaredArgumentCount(writtenDeclaredCount))
+			{
+				continue;
+			}
+
+			var omittedDefaults = Math.Max(0, candidate.TotalDeclaredParameterCount - writtenDeclaredCount);
 			var parameterTypes = candidate.Parameters.Select(parameter => parameter.Type).ToList();
-			var ranks = CompareSignatureRanks(parameterTypes, adjustedArgumentTypes, candidate.IsVariadic, call);
+			var ranks = CompareSignatureRanks(parameterTypes, adjustedArgumentTypes, candidate.IsVariadic, call, writtenParameterCount);
 			if (ranks is null)
 				continue;
 
-			if (ranks.Count != adjustedArgumentTypes.Count)
+			if (ranks.Count != writtenParameterCount)
 				includeVectorDominance = false;
 
-			applicable.Add((candidate, ranks));
+			applicable.Add((candidate, ranks, omittedDefaults));
 		}
 
 		if (applicable.Count == 0)
@@ -304,28 +323,28 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		if (includeVectorDominance)
 		{
-			var undominated = new List<FunctionSymbol>();
-			foreach (var (candidate, ranks) in applicable)
+			var undominated = new List<(FunctionSymbol Candidate, List<int> Ranks, int OmittedDefaults)>();
+			foreach (var entry in applicable)
 			{
 				var candidateIsDominated = false;
-				foreach (var (other, otherRanks) in applicable)
+				foreach (var other in applicable)
 				{
-					if (ReferenceEquals(candidate, other))
+					if (ReferenceEquals(entry.Candidate, other.Candidate))
 						continue;
 
 					// other dominates candidate iff other is not worse on every argument and strictly
 					// better on at least one argument.
 					var dominates = true;
 					var strictlyBetter = false;
-					for (var i = 0; i < ranks.Count; i++)
+					for (var i = 0; i < entry.Ranks.Count; i++)
 					{
-						if (otherRanks[i] < ranks[i])
+						if (other.Ranks[i] < entry.Ranks[i])
 						{
 							dominates = false;
 							break;
 						}
 
-						if (otherRanks[i] > ranks[i])
+						if (other.Ranks[i] > entry.Ranks[i])
 							strictlyBetter = true;
 					}
 
@@ -337,13 +356,40 @@ internal sealed class OverloadResolver(BindingContext context)
 				}
 
 				if (!candidateIsDominated)
-					undominated.Add(candidate);
+					undominated.Add(entry);
 			}
 
 			if (undominated.Count == 1)
 			{
 				ambiguous = false;
-				return undominated[0];
+				return undominated[0].Candidate;
+			}
+
+			// Fewer omitted defaults breaks a tie only when the surviving candidates have identical
+			// conversion vectors. A better conversion still wins before optionality is considered.
+			var firstRanks = undominated[0].Ranks;
+			var sameConversionRanks = true;
+			foreach (var entry in undominated.Skip(1))
+			{
+				if (!entry.Ranks.SequenceEqual(firstRanks))
+				{
+					sameConversionRanks = false;
+					break;
+				}
+			}
+
+			if (sameConversionRanks)
+			{
+				var fewestDefaults = undominated.Min(entry => entry.OmittedDefaults);
+				var best = undominated
+					.Where(entry => entry.OmittedDefaults == fewestDefaults)
+					.Select(entry => entry.Candidate)
+					.ToArray();
+				if (best.Length == 1)
+				{
+					ambiguous = false;
+					return best[0];
+				}
 			}
 
 			// Two or more incomparable undominated candidates: ambiguous; never pick by registration
@@ -354,20 +400,24 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		FunctionSymbol? bestMatch = null;
 		var bestScore = -1;
+		var bestOmittedDefaults = int.MaxValue;
 		ambiguous = false;
-		foreach (var (candidate, ranks) in applicable)
+		foreach (var (candidate, ranks, omittedDefaults) in applicable)
 		{
 			var score = 0;
 			foreach (var rank in ranks)
+			{
 				score += rank;
+			}
 
-			if (score > bestScore)
+			if (score > bestScore || (score == bestScore && omittedDefaults < bestOmittedDefaults))
 			{
 				bestScore = score;
+				bestOmittedDefaults = omittedDefaults;
 				bestMatch = candidate;
 				ambiguous = false;
 			}
-			else if (score == bestScore && !ReferenceEquals(bestMatch, candidate))
+			else if (score == bestScore && omittedDefaults == bestOmittedDefaults && !ReferenceEquals(bestMatch, candidate))
 			{
 				bestMatch = null;
 				ambiguous = true;
@@ -533,20 +583,27 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// required parameter pair is incompatible. A variadic candidate contributes a trailing <c>+1</c>
 	/// rank element after its fixed parameters.
 	/// </summary>
-	private List<int>? CompareSignatureRanks(IReadOnlyList<TypeSymbol> parameterTypes, IReadOnlyList<TypeSymbol> argumentTypes, bool isVariadic, CallExpressionSyntax? call = null)
+	private List<int>? CompareSignatureRanks(
+		IReadOnlyList<TypeSymbol> parameterTypes,
+		IReadOnlyList<TypeSymbol> argumentTypes,
+		bool isVariadic,
+		CallExpressionSyntax? call = null,
+		int? writtenParameterCount = null)
 	{
-		if (!isVariadic && parameterTypes.Count != argumentTypes.Count)
+		var explicitCount = writtenParameterCount ?? argumentTypes.Count;
+		if (!isVariadic && (explicitCount > parameterTypes.Count || (call is null && explicitCount != parameterTypes.Count)))
 			return null;
-		if (isVariadic && argumentTypes.Count < parameterTypes.Count)
+		if (isVariadic && explicitCount > argumentTypes.Count)
 			return null;
 
-		var ranks = new List<int>(parameterTypes.Count + (isVariadic ? 1 : 0));
-		var expressionOffset = call is null ? 0 : argumentTypes.Count - call.Arguments.Count;
-		for (var i = 0; i < parameterTypes.Count; i++)
+		var ranks = new List<int>(Math.Min(explicitCount, parameterTypes.Count) + (isVariadic ? 1 : 0));
+		var expressionOffset = call is null ? 0 : explicitCount - call.WrittenArgumentCount;
+		var rankableCount = Math.Min(explicitCount, parameterTypes.Count);
+		for (var i = 0; i < rankableCount; i++)
 		{
 			var parameter = parameterTypes[i];
 			var argument = argumentTypes[i];
-			var argumentExpression = call is not null && i >= expressionOffset && i - expressionOffset < call.Arguments.Count
+			var argumentExpression = call is not null && i >= expressionOffset && i - expressionOffset < call.WrittenArgumentCount
 				? call.Arguments[i - expressionOffset]
 				: null;
 
@@ -627,7 +684,7 @@ internal sealed class OverloadResolver(BindingContext context)
 			ranks.Add(rank);
 		}
 
-		if (isVariadic)
+		if (isVariadic && explicitCount >= parameterTypes.Count)
 			ranks.Add(1);
 		return ranks;
 	}

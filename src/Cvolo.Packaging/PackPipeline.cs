@@ -73,11 +73,11 @@ public sealed class PackPipeline
 			// Every target must expose the same declared Cvolo API. differing internal layout facts
 			// are expected and persisted separately below.
 			var apiShape = JsonSerializer.Serialize(
-				PackageApiMetadata.FromCompilationUnits(primary.ProjectUnits).Units);
+				PackageApiMetadata.FromCompilationUnits(primary.ProjectUnits, callableDefaults: primary.CallableDefaults).Units);
 			foreach (var compile in compiles.Skip(1))
 			{
 				var otherShape = JsonSerializer.Serialize(
-					PackageApiMetadata.FromCompilationUnits(compile.ProjectUnits).Units);
+					PackageApiMetadata.FromCompilationUnits(compile.ProjectUnits, callableDefaults: compile.CallableDefaults).Units);
 				if (!string.Equals(apiShape, otherShape, StringComparison.Ordinal))
 				{
 					throw new PackageException(
@@ -147,7 +147,11 @@ public sealed class PackPipeline
 				})
 				.ToArray();
 			var layoutMetadata = PackageApiMetadata
-				.FromCompilationUnits(primary.ProjectUnits, primary.DefaultabilityCertificates, targetLayouts)
+				.FromCompilationUnits(
+					primary.ProjectUnits,
+					primary.DefaultabilityCertificates,
+					targetLayouts,
+					primary.CallableDefaults)
 				.Serialize();
 			var sector1 = new byte[4 + manifestBytes.Length + layoutMetadata.Length];
 			BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)manifestBytes.Length);

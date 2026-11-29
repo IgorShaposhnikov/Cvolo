@@ -638,9 +638,10 @@ internal static class CompletionService
 	/// </summary>
 	private static string DetailOf(BindingContext context, FunctionSymbol function)
 	{
-		var parameters = function.Parameters
-			.Where(parameter => parameter.Name != "this")
-			.Select(parameter => $"{parameter.Type.Name} {parameter.Name}");
+		var parameters = function.DeclaredParameters
+			.Select(parameter => parameter.HasDefault
+				? $"{parameter.Type.Name} {parameter.Name} = {parameter.DefaultArgument!.DisplayText}"
+				: $"{parameter.Type.Name} {parameter.Name}");
 		return $"{function.ReturnType.Name} {SourceNameOf(context, function)}({string.Join(", ", parameters)})";
 	}
 
@@ -696,21 +697,18 @@ internal static class CompletionService
 	}
 
 	/// <summary>
-	/// Appends one placeholder per non-receiver parameter of <paramref name="function"/>, separated
-	/// by literal ", " segments.
+	/// Appends one placeholder per declared parameter of <paramref name="function"/>, separated by
+	/// literal ", " segments. Optional slots carry their canonical default as the placeholder text.
 	/// </summary>
 	private static void AppendParameterPlaceholders(List<CompletionInsertSegment> segments, FunctionSymbol function)
 	{
 		var first = true;
-		foreach (var parameter in function.Parameters)
+		foreach (var parameter in function.DeclaredParameters)
 		{
-			if (parameter.Name == "this")
-				continue;
-
 			if (!first)
 				segments.Add(new CompletionLiteral(", "));
 			first = false;
-			segments.Add(new CompletionPlaceholder(parameter.Name));
+			segments.Add(new CompletionPlaceholder(parameter.HasDefault ? parameter.DefaultArgument!.DisplayText : parameter.Name));
 		}
 	}
 

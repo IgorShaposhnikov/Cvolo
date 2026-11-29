@@ -289,7 +289,7 @@ parameterList
 parameter
 	: receiverVarParameter
 	| receiverRefParameter
-	| attributeList* type Identifier
+	| attributeList* type Identifier (ASSIGN expression)?
 	;
 
 receiverVarParameter

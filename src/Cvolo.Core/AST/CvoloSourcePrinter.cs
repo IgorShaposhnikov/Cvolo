@@ -56,7 +56,8 @@ public sealed class CvoloSourcePrinter
 				return $"{ind}extern {ed.ReturnType} {ed.Name}({edParms});\n";
 
 			case ParameterSyntax p:
-				return $"{p.Type} {p.Name}";
+				var parameterDefault = p.DefaultValue is null ? string.Empty : $" = {Print(p.DefaultValue)}";
+				return $"{p.Type} {p.Name}{parameterDefault}";
 
 			case StructFieldSyntax sf:
 				return $"{sf.Type} {sf.Name};\n";

@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes;
@@ -125,6 +126,12 @@ public sealed class BindingContext
 	public Dictionary<string, List<FunctionSymbol>> AssociatedFunctions { get; } = [];
 
 	public Dictionary<CallExpressionSyntax, FunctionSymbol> ResolvedCalls { get; } = [];
+
+	/// <summary>
+	/// Ordinary function declarations mapped to the symbol created by declaration binding. Package
+	/// metadata uses this to export canonical default arguments without re-evaluating source syntax.
+	/// </summary>
+	public Dictionary<FunctionDeclarationSyntax, FunctionSymbol> DeclaredFunctionSymbols { get; } = [];
 
 	/// <summary>
 	/// Synthesized `array.IsLive(index)` queries bound during validation. The emitter lowers the
@@ -2485,7 +2492,13 @@ public sealed class BindingContext
 						return substituted;
 					}).ToList();
 					var newArgs = call.Arguments.Select(a => SubstituteExpressionGenerics(a)).ToList();
-					return new CallExpressionSyntax(call.Span, call.FunctionName, newTypeArgs, newArgs);
+					return new CallExpressionSyntax(
+						call.Span,
+						call.FunctionName,
+						newTypeArgs,
+						newArgs,
+						call.ArgumentListSpan,
+						call.WrittenArgumentCount);
 
 				case StructInitializationExpressionSyntax structInit:
 					var newTypeName = structInit.StructTypeName;
@@ -2601,8 +2614,18 @@ public sealed class BindingContext
 				foreach (var param in method.Parameters)
 				{
 					var paramType = ResolveSubstitutedType(param.Type);
-					parameters.Add(new ParameterSymbol(param.Name, paramType));
-					instParams.Add(new ParameterSyntax(param.Span, paramType.Name, param.Name));
+					var defaultExpression = param.DefaultValue is null
+						? null
+						: SubstituteExpressionGenerics(param.DefaultValue);
+					var substitutedParam = new ParameterSyntax(
+						param.Span,
+						paramType.Name,
+						param.Name,
+						param.Attributes,
+						defaultExpression);
+					var boundDefault = DefaultArgumentBinder.Bind(substitutedParam, paramType, this);
+					parameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
+					instParams.Add(substitutedParam);
 				}
 
 				var overloadedName = GetOverloadedMangledName(baseMangledName, parameters.Select(p => p.Type).ToList());
@@ -2682,8 +2705,18 @@ public sealed class BindingContext
 				foreach (var param in ctorDecl.Parameters)
 				{
 					var paramType = ResolveSubstitutedType(param.Type);
-					ctorParameters.Add(new ParameterSymbol(param.Name, paramType));
-					instParams.Add(new ParameterSyntax(param.Span, paramType.Name, param.Name));
+					var defaultExpression = param.DefaultValue is null
+						? null
+						: SubstituteExpressionGenerics(param.DefaultValue);
+					var substitutedParam = new ParameterSyntax(
+						param.Span,
+						paramType.Name,
+						param.Name,
+						param.Attributes,
+						defaultExpression);
+					var boundDefault = DefaultArgumentBinder.Bind(substitutedParam, paramType, this);
+					ctorParameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
+					instParams.Add(substitutedParam);
 				}
 
 				var ctorOverloadedName = GetOverloadedMangledName(baseMangledName, ctorParameters.Select(p => p.Type).ToList());
@@ -2740,7 +2773,16 @@ public sealed class BindingContext
 						.ToList();
 				}
 
-				var instDecl = new ConstructorDeclarationSyntax(ctorDecl.Span, instantiatedType.Name, instParams, instBody, instCtorArgs, instCtorInitSpan, ctorDecl.Attributes, ctorDecl.SyntacticVisibility);
+				var instDecl = new ConstructorDeclarationSyntax(
+					ctorDecl.Span,
+					instantiatedType.Name,
+					instParams,
+					instBody,
+					instCtorArgs,
+					instCtorInitSpan,
+					ctorDecl.Attributes,
+					ctorDecl.SyntacticVisibility,
+					writtenConstructorArgumentCount: ctorDecl.WrittenConstructorArgumentCount);
 
 				MonomorphizedExtensionDecls.Add(instDecl);
 				MonomorphizedExtensionExtendedTypes[ctorOverloadedName] = instantiatedType.Name;

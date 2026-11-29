@@ -104,7 +104,7 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 			case ConstructorDeclarationSyntax ctor:
 				{
 					var body = (BlockStatementSyntax)Rewrite(ctor.Body);
-					return new ConstructorDeclarationSyntax(ctor.Span, ctor.StructName, ctor.Parameters, body, ctor.ConstructorArguments, ctor.ConstructorInitializerSpan, ctor.Attributes, ctor.SyntacticVisibility)
+					return new ConstructorDeclarationSyntax(ctor.Span, ctor.StructName, ctor.Parameters, body, ctor.ConstructorArguments, ctor.ConstructorInitializerSpan, ctor.Attributes, ctor.SyntacticVisibility, writtenConstructorArgumentCount: ctor.WrittenConstructorArgumentCount)
 					{
 						IsBuiltin = ctor.IsBuiltin,
 						IsDeclarationOnly = ctor.IsDeclarationOnly,

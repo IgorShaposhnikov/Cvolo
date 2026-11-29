@@ -1,0 +1,10 @@
+// Exposed native entry points keep the fixed host ABI and must not accept default arguments.
+// The regular parameter list is used here, so the parser reports the declaration default.
+expose extern "C" void Process(int value = 1)
+{
+}
+
+int main()
+{
+    return 0;
+}

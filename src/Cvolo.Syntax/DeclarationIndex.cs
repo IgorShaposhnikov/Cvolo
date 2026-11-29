@@ -12,7 +12,7 @@ namespace Cvolo.Syntax;
 /// </summary>
 public sealed class DeclarationIndex
 {
-	private readonly Dictionary<string, (string OkType, string ErrorType)> _resultTypes = new(StringComparer.Ordinal);
+	private readonly Dictionary<string, List<ResultSignature>> _resultTypes = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, (string OkTypeExpr, string ErrorTypeExpr, List<string> GenericParameters)> _resultUnions = new(StringComparer.Ordinal);
 	private readonly Dictionary<string, string> _typeKinds = new(StringComparer.Ordinal);
 	private readonly HashSet<string> _errorAttributeTypes = new(StringComparer.Ordinal);
@@ -39,7 +39,13 @@ public sealed class DeclarationIndex
 			switch (member)
 			{
 				case FunctionDeclarationSyntax fn:
-					IndexFunction(fn.Name, fn.ReturnType);
+					IndexFunction(fn.Name, fn.ReturnType, fn.GenericParameters, fn.Parameters);
+					break;
+				case ExtensionDeclarationSyntax extension:
+					foreach (var method in extension.Methods)
+					{
+						IndexFunction(method.Name, method.ReturnType, method.GenericParameters, method.Parameters);
+					}
 					break;
 				case EnumDeclarationSyntax en:
 					_typeKinds[en.Name] = "enum";
@@ -71,7 +77,11 @@ public sealed class DeclarationIndex
 		}
 	}
 
-	private void IndexFunction(string name, string returnType)
+	private void IndexFunction(
+		string name,
+		string returnType,
+		IReadOnlyList<string> genericParameters,
+		IReadOnlyList<ParameterSyntax> parameters)
 	{
 		if (!TryParseGenericType(returnType, out var baseName, out var arguments))
 			return;
@@ -81,8 +91,31 @@ public sealed class DeclarationIndex
 
 		var okType = Substitute(shape.OkTypeExpr, shape.GenericParameters, arguments);
 		var errorType = Substitute(shape.ErrorTypeExpr, shape.GenericParameters, arguments);
-		if (okType.Length > 0 && errorType.Length > 0)
-			_resultTypes[name] = (okType, errorType);
+		if (okType.Length == 0 || errorType.Length == 0)
+			return;
+
+		var firstDefault = -1;
+		for (var i = 0; i < parameters.Count; i++)
+		{
+			if (parameters[i].DefaultValue is null)
+				continue;
+			firstDefault = i;
+			break;
+		}
+
+		var required = firstDefault < 0 ? parameters.Count : firstDefault;
+		if (!_resultTypes.TryGetValue(name, out var signatures))
+		{
+			signatures = [];
+			_resultTypes[name] = signatures;
+		}
+
+		signatures.Add(new ResultSignature(
+			okType,
+			errorType,
+			required,
+			parameters.Count,
+			genericParameters.ToList()));
 	}
 
 	private void IndexResultUnion(UnionDeclarationSyntax union)
@@ -247,14 +280,60 @@ public sealed class DeclarationIndex
 	private static bool HasErrorAttribute(IReadOnlyList<AttributeSyntax> attributes) =>
 		attributes.Any(a => a.Name == "Error" || a.Name.EndsWith(".Error", StringComparison.Ordinal));
 
-	public (string OkType, string ErrorType)? ResultTypes(string functionName) =>
-		_resultTypes.TryGetValue(functionName, out var types) ? types : null;
+	public (string OkType, string ErrorType)? ResultTypes(string functionName)
+	{
+		if (!_resultTypes.TryGetValue(functionName, out var signatures) || signatures.Count == 0)
+			return null;
+		var signature = signatures[^1];
+		return (signature.OkType, signature.ErrorType);
+	}
+
+	public (string OkType, string ErrorType)? ResultTypes(
+		string functionName,
+		int writtenArgumentCount,
+		IReadOnlyList<string>? typeArguments = null)
+	{
+		if (!_resultTypes.TryGetValue(functionName, out var signatures))
+			return null;
+
+		ResultSignature? selected = null;
+		foreach (var signature in signatures)
+		{
+			if (writtenArgumentCount < signature.RequiredArguments || writtenArgumentCount > signature.TotalArguments)
+			{
+				continue;
+			}
+
+			if (selected is null || signature.TotalArguments - writtenArgumentCount < selected.TotalArguments - writtenArgumentCount)
+			{
+				selected = signature;
+			}
+		}
+
+		if (selected is null)
+			return null;
+
+		var okType = typeArguments is { Count: > 0 }
+			? Substitute(selected.OkType, selected.GenericParameters, typeArguments)
+			: selected.OkType;
+		var errorType = typeArguments is { Count: > 0 }
+			? Substitute(selected.ErrorType, selected.GenericParameters, typeArguments)
+			: selected.ErrorType;
+		return (okType, errorType);
+	}
 
 	public string? ResultErrorType(string functionName) =>
 		ResultTypes(functionName)?.ErrorType;
 
 	public string? ResultOkType(string functionName) =>
 		ResultTypes(functionName)?.OkType;
+
+	private sealed record ResultSignature(
+		string OkType,
+		string ErrorType,
+		int RequiredArguments,
+		int TotalArguments,
+		IReadOnlyList<string> GenericParameters);
 
 	public bool TryGetTypeKind(string typeName, out string kind) =>
 		_typeKinds.TryGetValue(typeName, out kind!);

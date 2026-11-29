@@ -26,6 +26,7 @@ public sealed class PackCompileResult : IDisposable
 	internal PackCompileResult(string llIr, string llFilePath, IReadOnlyList<string> sourceFiles, IReadOnlyList<CompilationUnitSyntax> projectUnits, string workingDirectory,
 		IReadOnlyDictionary<string, PackageApiDefaultability>? defaultabilityCertificates = null,
 		IReadOnlyDictionary<string, StructLayoutPlan>? structLayouts = null,
+		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null,
 		string? layoutTarget = null,
 		int? layoutPointerBytes = null)
 	{
@@ -36,6 +37,7 @@ public sealed class PackCompileResult : IDisposable
 		WorkingDirectory = workingDirectory;
 		DefaultabilityCertificates = defaultabilityCertificates ?? new Dictionary<string, PackageApiDefaultability>(StringComparer.Ordinal);
 		StructLayouts = structLayouts ?? new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
+		CallableDefaults = callableDefaults ?? new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
 		LayoutTarget = layoutTarget ?? "host";
 		LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size;
 	}
@@ -64,6 +66,12 @@ public sealed class PackCompileResult : IDisposable
 	/// deriving a second layout from rehydrated declarations.
 	/// </summary>
 	public IReadOnlyDictionary<string, StructLayoutPlan> StructLayouts { get; }
+
+	/// <summary>
+	/// Canonical bound default arguments for public callables, keyed by declaration identity so
+	/// package metadata never has to re-evaluate a producer expression or expose private symbols.
+	/// </summary>
+	public IReadOnlyDictionary<string, BoundDefaultArgument> CallableDefaults { get; }
 
 	/// <summary>Target triple and pointer width used for <see cref="StructLayouts"/>.</summary>
 	public string LayoutTarget { get; }
@@ -348,6 +356,10 @@ internal static class PackCompilation
 
 		binder.Bind(asts);
 
+		// Capture callable defaults before AST-cloning lowering passes replace declaration nodes;
+		// the bound symbols are keyed by these post-rewrite, pre-foreach declarations.
+		var callableDefaults = ComputeCallableDefaults(binder.Context, asts.Where(projectUnits.Contains));
+
 		// Capture ownership while symbol DeclaringUnit still points at the post-rewrite,
 		// pre-foreach units in projectUnits. The foreach lowering below replaces AST
 		// instances, so classifying package globals after that point would lose provenance.
@@ -452,8 +464,47 @@ internal static class PackCompilation
 			workspace,
 			certificates,
 			structLayouts,
+			callableDefaults,
 			binder.Context.NativeTargetDisplay,
 			binder.Context.NativePointerBytes);
+	}
+
+	/// <summary>
+	/// Captures canonical bound default arguments from the declaration-bound function symbols. Only
+	/// the serialized value and its public type spelling are exported; producer-local expression
+	/// trees and private declaration-scope symbols never cross the package boundary.
+	/// </summary>
+	private static Dictionary<string, BoundDefaultArgument> ComputeCallableDefaults(
+		BindingContext context,
+		IEnumerable<CompilationUnitSyntax> projectUnits)
+	{
+		var result = new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
+		foreach (var unit in projectUnits)
+		{
+			var ns = unit.NamespaceDeclaration;
+			var members = ns is null ? unit.Members : ns.Members;
+			foreach (var function in members.OfType<FunctionDeclarationSyntax>())
+			{
+				if (function.Parameters.Count == 0 || !context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
+					continue;
+
+				var parameterTypes = function.Parameters.Select(parameter => parameter.Type).ToArray();
+				for (var index = 0; index < function.Parameters.Count; index++)
+				{
+					var defaultArgument = symbol.Parameters
+						.Skip(symbol.DeclaredParameterStart + index)
+						.Select(parameter => parameter.DefaultArgument)
+						.FirstOrDefault();
+					if (defaultArgument is null)
+						continue;
+
+					var key = PackageApiMetadata.DefaultArgumentKey(ns?.Name, function.Name, parameterTypes, index);
+					result[key] = defaultArgument;
+				}
+			}
+		}
+
+		return result;
 	}
 
 	/// <summary>

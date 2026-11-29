@@ -2,6 +2,7 @@ using Cvolo.Analysis.Completion;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Directives;
@@ -1191,7 +1192,7 @@ internal static class SymbolResolver
 	private static string Display(SyntaxNode node, string fallback) => node switch
 	{
 		VariableDeclarationSyntax variable => $"{variable.Type ?? "var"} {variable.Name}",
-		ParameterSyntax parameter => $"{parameter.Type} {parameter.Name}",
+		ParameterSyntax parameter => ParameterDisplay(parameter),
 		GlobalVariableDeclarationSyntax global => global.IsForeign
 			? $"extern \"{global.CallingConvention ?? "C"}\" global {(global.IsMutable ? "var " : string.Empty)}{global.Type} {global.Name}"
 			: $"{global.Type} {global.Name}",
@@ -1237,7 +1238,12 @@ internal static class SymbolResolver
 			: Display(declaration, resolvedType?.Name ?? fallback);
 
 	private static string ParameterList(IReadOnlyList<ParameterSyntax> parameters)
-		=> string.Join(", ", parameters.Select(p => $"{p.Type} {p.Name}"));
+		=> string.Join(", ", parameters.Select(ParameterDisplay));
+
+	private static string ParameterDisplay(ParameterSyntax parameter)
+		=> parameter.DefaultValue is { } defaultValue
+			? $"{parameter.Type} {parameter.Name} = {CvoloSourcePrinter.Print(defaultValue)}"
+			: $"{parameter.Type} {parameter.Name}";
 
 	private static string ExternParameterList(IReadOnlyList<ParameterSyntax> parameters, bool variadic)
 	{

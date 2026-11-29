@@ -125,7 +125,8 @@ internal sealed class ConstructorValidator(
 
 		// 2. Overload resolution: pick the sibling constructor (same type, by
 		//    construction) whose signature best matches the initializer arguments.
-		var target = ResolveInitializerTarget(extendedType, argTypes);
+		var writtenArgTypes = argTypes.Take(ctor.WrittenConstructorArgumentCount).ToList();
+		var target = ResolveInitializerTarget(extendedType, writtenArgTypes);
 
 		// 3. The delegating constructor's own registerable name (for the code generator).
 		var callerParams = new List<TypeSymbol> { new PointerTypeSymbol(extendedType, isMutable: true) };
@@ -135,6 +136,19 @@ internal sealed class ConstructorValidator(
 		if (target is not null)
 		{
 			context.ConstructorDelegationTargets[callerName] = target;
+
+			if (ctor.ConstructorArguments!.Count <= ctor.WrittenConstructorArgumentCount)
+			{
+				var defaultSpan = ctor.ConstructorInitializerSpan ?? ctor.NameSpan;
+				var omittedDefaults = target.OmittedDefaults(writtenArgTypes.Count)
+					.Select(defaultArgument => defaultArgument.CreateExpression(defaultSpan))
+					.ToList();
+				foreach (var defaultArgument in omittedDefaults)
+				{
+					validateExpression(defaultArgument, scope);
+				}
+				ctor.AppendConstructorDefaultArguments(omittedDefaults);
+			}
 
 			// 4. Accessibility: the target must be visible from the delegating constructor.
 			if (target.Visibility == Visibility.Private
@@ -164,7 +178,7 @@ internal sealed class ConstructorValidator(
 		else
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			var sigString = string.Join(", ", argTypes.Select(t => t.Name));
+			var sigString = string.Join(", ", writtenArgTypes.Select(t => t.Name));
 			context.Diagnostics.Report(
 				currentFileContext,
 				ctor.ConstructorInitializerSpan ?? ctor.NameSpan,
@@ -210,8 +224,10 @@ internal sealed class ConstructorValidator(
 				return false;
 
 			var nextArgs = new List<TypeSymbol>();
-			foreach (var arg in targetDecl.ConstructorArguments!)
+			foreach (var arg in targetDecl.ConstructorArguments!.Take(targetDecl.WrittenConstructorArgumentCount))
+			{
 				nextArgs.Add(getExpressionType(arg, new SymbolTable(context.Globals)) ?? TypeSymbol.Int);
+			}
 
 			current = ResolveInitializerTarget(extendedType, nextArgs);
 			steps++;
@@ -277,7 +293,8 @@ internal sealed class ConstructorValidator(
 
 	/// <summary>
 	/// Selects the registered sibling constructor whose explicit parameter signature best matches the
-	/// initializer argument types using the shared exact-signature scoring rules.
+	/// initializer argument types using the shared exact-signature scoring rules. Defaulted trailing
+	/// parameters extend applicability but never participate in scoring.
 	/// </summary>
 	private FunctionSymbol? ResolveInitializerTarget(StructTypeSymbol extendedType, IReadOnlyList<TypeSymbol> argTypes)
 	{
@@ -285,19 +302,19 @@ internal sealed class ConstructorValidator(
 		if (context.Constructors.TryGetValue(extendedType.Name, out var registeredCtors))
 		{
 			var bestScore = -1;
+			var bestOmittedDefaults = int.MaxValue;
 			foreach (var candidate in registeredCtors)
 			{
-				if (candidate is null)
+				if (candidate is null || !candidate.IsApplicableWithDeclaredArgumentCount(argTypes.Count))
 					continue;
 
-				var candParams = candidate.Parameters.Skip(1).Select(p => p.Type).ToList();
-				if (candParams.Count != argTypes.Count)
-					continue;
-
+				var candParams = candidate.Parameters.Skip(1).Select(p => p.Type).Take(argTypes.Count).ToList();
 				var score = overloads.CompareSignatureExactly(candParams, argTypes);
-				if (score > bestScore)
+				var omitted = candidate.OmittedDefaults(argTypes.Count).Count();
+				if (score > bestScore || (score == bestScore && omitted < bestOmittedDefaults))
 				{
 					bestScore = score;
+					bestOmittedDefaults = omitted;
 					target = candidate;
 				}
 			}

@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -109,8 +110,9 @@ internal sealed class GenericFunctionInstantiator(
 		foreach (var param in templateDecl.Parameters)
 		{
 			var paramType = ResolveSubstitutedType(param.Type);
-			parameters.Add(new ParameterSymbol(param.Name, paramType));
-			instParameters.Add(new ParameterSyntax(param.Span, paramType.Name, param.Name));
+			var substituted = SubstituteParameter(param, paramType, substitutionMap);
+			parameters.Add(substituted.Symbol);
+			instParameters.Add(substituted.Syntax);
 		}
 
 		var instSymbol = new FunctionSymbol(instName, returnType, parameters)
@@ -273,8 +275,9 @@ internal sealed class GenericFunctionInstantiator(
 			if (paramType is null)
 				return null;
 
-			parameters.Add(new ParameterSymbol(param.Name, paramType));
-			instParameters.Add(new ParameterSyntax(param.Span, paramType.Name, param.Name));
+			var substituted = SubstituteParameter(param, paramType, substitutionMap);
+			parameters.Add(substituted.Symbol);
+			instParameters.Add(substituted.Syntax);
 		}
 
 		var instSymbol = new FunctionSymbol(instName, returnType, parameters)
@@ -623,8 +626,9 @@ internal sealed class GenericFunctionInstantiator(
 		foreach (var param in templateDecl.Parameters)
 		{
 			var paramType = ResolveSubstitutedType(param.Type);
-			parameters.Add(new ParameterSymbol(param.Name, paramType));
-			instParameters.Add(new ParameterSyntax(param.Span, paramType.Name, param.Name));
+			var substituted = SubstituteParameter(param, paramType, substitutionMap);
+			parameters.Add(substituted.Symbol);
+			instParameters.Add(substituted.Syntax);
 		}
 
 		var instSymbol = new FunctionSymbol(instName, returnType, parameters)
@@ -927,6 +931,28 @@ internal sealed class GenericFunctionInstantiator(
 	}
 
 	/// <summary>
+	/// Materializes one parameter for a concrete specialization, including its declaration-bound
+	/// canonical default after generic type-token substitution.
+	/// </summary>
+	private (ParameterSymbol Symbol, ParameterSyntax Syntax) SubstituteParameter(
+		ParameterSyntax parameter,
+		TypeSymbol parameterType,
+		Dictionary<string, TypeSymbol> substitutionMap)
+	{
+		var defaultExpression = parameter.DefaultValue is null
+			? null
+			: SubstituteExpressionGenerics(parameter.DefaultValue, substitutionMap);
+		var syntax = new ParameterSyntax(
+			parameter.Span,
+			parameterType.Name,
+			parameter.Name,
+			parameter.Attributes,
+			defaultExpression);
+		var boundDefault = DefaultArgumentBinder.Bind(syntax, parameterType, context);
+		return (new ParameterSymbol(parameter.Name, parameterType, boundDefault), syntax);
+	}
+
+	/// <summary>
 	/// Clones one expression with generic or contract type-token substitutions applied recursively.
 	/// </summary>
 	private ExpressionSyntax SubstituteExpressionGenerics(ExpressionSyntax expr, Dictionary<string, TypeSymbol> substitutionMap)
@@ -963,7 +989,13 @@ internal sealed class GenericFunctionInstantiator(
 					return substituted;
 				}).ToList();
 				var newArgs = call.Arguments.Select(a => SubstituteExpressionGenerics(a, substitutionMap)).ToList();
-				return new CallExpressionSyntax(call.Span, call.FunctionName, newTypeArgs, newArgs, call.ArgumentListSpan);
+				return new CallExpressionSyntax(
+					call.Span,
+					call.FunctionName,
+					newTypeArgs,
+					newArgs,
+					call.ArgumentListSpan,
+					call.WrittenArgumentCount);
 
 			case StructInitializationExpressionSyntax structInit:
 				var newTypeName = structInit.StructTypeName;

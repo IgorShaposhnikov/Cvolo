@@ -1,0 +1,16 @@
+// Defaults are canonical compile-time values. A call cannot be stored in package metadata or
+// baked into callers without changing runtime semantics.
+int GetValue()
+{
+    return 1;
+}
+
+int F(int value = GetValue())
+{
+    return value;
+}
+
+int main()
+{
+    return F();
+}

@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -190,9 +191,10 @@ internal sealed class ExtensionRegistrar(
 			if (!isAssociated)
 				parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(extendedType, isMutable: false)));
 
+			DefaultArgumentBinder.ValidateTrailingRun(method.Parameters, context);
 			foreach (var param in method.Parameters)
 			{
-				var paramSymbol = functions.CreateParameter(param, methodTier);
+				var paramSymbol = functions.CreateParameter(param, methodTier, allowDefault: true);
 				if (paramSymbol is null)
 				{
 					ReportDeclarationDiagnostic(param, $"Unknown parameter type '{param.Type}'", DiagnosticIds.UnknownParameterType);
@@ -291,10 +293,11 @@ internal sealed class ExtensionRegistrar(
 			var ctorThisParamType = new PointerTypeSymbol(ctorStructType, isMutable: true);
 			var ctorParameters = new List<ParameterSymbol> { new ParameterSymbol("this", ctorThisParamType) };
 
+			DefaultArgumentBinder.ValidateTrailingRun(ctorDecl.Parameters, context);
 			var hasBadParam = false;
 			foreach (var param in ctorDecl.Parameters)
 			{
-				var paramSymbol = functions.CreateParameter(param);
+				var paramSymbol = functions.CreateParameter(param, allowDefault: true);
 				if (paramSymbol is null)
 				{
 					ReportDeclarationDiagnostic(param, $"Unknown parameter type '{param.Type}'", DiagnosticIds.UnknownParameterType);

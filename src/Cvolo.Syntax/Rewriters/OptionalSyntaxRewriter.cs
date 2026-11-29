@@ -101,7 +101,10 @@ public sealed class OptionalSyntaxRewriter(bool strictOption, DiagnosticBag diag
 
 		if (node is ParameterSyntax param)
 		{
-			return new ParameterSyntax(param.Span, RewriteType(param.Type, param.Span), param.Name, param.Attributes);
+			var rewrittenDefault = param.DefaultValue is { } defaultValue
+				? (ExpressionSyntax)Rewrite(defaultValue)
+				: null;
+			return new ParameterSyntax(param.Span, RewriteType(param.Type, param.Span), param.Name, param.Attributes, rewrittenDefault);
 		}
 
 		if (node is FunctionDeclarationSyntax func)
@@ -122,7 +125,8 @@ public sealed class OptionalSyntaxRewriter(bool strictOption, DiagnosticBag diag
 			var rewrittenParams = ctor.Parameters.Select(p => (ParameterSyntax)Rewrite(p)).ToList();
 			var rewrittenBody = (BlockStatementSyntax)Rewrite(ctor.Body);
 			return new ConstructorDeclarationSyntax(ctor.Span, ctor.StructName, rewrittenParams, rewrittenBody,
-				ctor.ConstructorArguments, ctor.ConstructorInitializerSpan, ctor.Attributes, ctor.Visibility)
+				ctor.ConstructorArguments, ctor.ConstructorInitializerSpan, ctor.Attributes, ctor.Visibility,
+				writtenConstructorArgumentCount: ctor.WrittenConstructorArgumentCount)
 			{
 				IsBuiltin = ctor.IsBuiltin,
 				IsDeclarationOnly = ctor.IsDeclarationOnly,

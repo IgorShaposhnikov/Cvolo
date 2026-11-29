@@ -2,10 +2,18 @@ using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols;
 
-public sealed class ParameterSymbol(string name, TypeSymbol type) : Symbol(name)
+public sealed class ParameterSymbol(string name, TypeSymbol type, BoundDefaultArgument? defaultArgument = null) : Symbol(name)
 {
 	public TypeSymbol Type { get; } = type;
 
 	/// <summary>Intrinsic [NoAlias] applied directly to this parameter.</summary>
 	public bool IsNoAlias { get; set; }
+
+	/// <summary>
+	/// The declaration-bound canonical default for an omitted ordinary argument. A receiver never
+	/// carries one, and restricted parameter kinds are rejected before this is set.
+	/// </summary>
+	public BoundDefaultArgument? DefaultArgument { get; } = defaultArgument;
+
+	public bool HasDefault => DefaultArgument is not null;
 }

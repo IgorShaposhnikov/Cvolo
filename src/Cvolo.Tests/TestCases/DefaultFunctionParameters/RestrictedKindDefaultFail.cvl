@@ -1,0 +1,12 @@
+// Reference-style parameters cannot receive a baked scalar default; ownership and mutation
+// semantics depend on an explicit caller argument.
+int F(ref int value = 1)
+{
+    return value;
+}
+
+int main()
+{
+    int value = 2;
+    return F(ref value);
+}

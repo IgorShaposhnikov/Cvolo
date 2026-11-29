@@ -518,6 +518,24 @@ internal sealed class ExpressionValidator(
 						return;
 					}
 
+					// Materialize canonical defaults only after overload selection. The selected
+					// callable remains the single source of truth; every downstream consumer reads the
+					// full argument list, while WrittenArgumentCount preserves source intent for
+					// tooling and later revalidation.
+					var omittedDefaults = func.OmittedDefaults(call.WrittenArgumentCount).ToArray();
+					if (omittedDefaults.Length > 0 && call.Arguments.Count <= call.WrittenArgumentCount)
+					{
+						var insertedArguments = omittedDefaults
+							.Select(defaultArgument => defaultArgument.CreateExpression(call.ArgumentListSpan))
+							.ToArray();
+						foreach (var insertedArgument in insertedArguments)
+						{
+							Check(insertedArgument, scope);
+						}
+
+						call.AppendDefaultArguments(insertedArguments);
+					}
+
 					// Record the resolved overload for CodeGenerator consumption
 					context.ResolvedCalls[call] = func;
 
@@ -592,17 +610,21 @@ internal sealed class ExpressionValidator(
 					var expectedParamCount = isExtensionCall ? paramCount - 1 : paramCount;
 
 
-					if (!isVariadic && argCount != expectedParamCount)
+					var requiredParamCount = func.RequiredParameterCount;
+					if (!isVariadic && (argCount < requiredParamCount || argCount > expectedParamCount))
 					{
 						var currentFileContext = context.FileContexts[context.CurrentUnit!];
-						context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan, $"Function '{call.FunctionName}' expects {expectedParamCount} arguments but received {argCount}", DiagnosticIds.FunctionExpectsArgumentsButReceived);
+						var expectation = requiredParamCount == expectedParamCount
+							? $"expects {expectedParamCount}"
+							: $"expects between {requiredParamCount} and {expectedParamCount}";
+						context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan, $"Function '{call.FunctionName}' {expectation} arguments but received {argCount}", DiagnosticIds.FunctionExpectsArgumentsButReceived);
 						return;
 					}
 
-					if (isVariadic && argCount < paramCount)
+					if (isVariadic && argCount < requiredParamCount)
 					{
 						var currentFileContext = context.FileContexts[context.CurrentUnit!];
-						context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan, $"Function '{call.FunctionName}' expects at least {paramCount} arguments but received {argCount}", DiagnosticIds.FunctionExpectsAtLeastArgumentsButReceived);
+						context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan, $"Function '{call.FunctionName}' expects at least {requiredParamCount} arguments but received {argCount}", DiagnosticIds.FunctionExpectsAtLeastArgumentsButReceived);
 						return;
 					}
 
@@ -1603,18 +1625,28 @@ internal sealed class ExpressionValidator(
 		if (templateName is null || !context.GenericFunctionTemplates.TryGetValue(templateName, out var templateDecl))
 			return null;
 
-		if (templateDecl.Parameters.Count != argTypes.Count)
+		var requiredCount = 0;
+		foreach (var parameter in templateDecl.Parameters)
+		{
+			if (parameter.DefaultValue is not null)
+				break;
+			requiredCount++;
+		}
+
+		var writtenCount = Math.Min(call.WrittenArgumentCount, argTypes.Count);
+		if (writtenCount < requiredCount || writtenCount > templateDecl.Parameters.Count)
 			return null;
 
+		var writtenTypes = argTypes.Take(writtenCount).ToList();
 		var genericParams = templateDecl.GenericParameters.ToList();
 		var inferred = new TypeSymbol?[genericParams.Count];
-		for (var i = 0; i < templateDecl.Parameters.Count; i++)
+		for (var i = 0; i < writtenCount; i++)
 		{
 			var typeText = templateDecl.Parameters[i].Type;
-			TypeSymbol effectiveArg = argTypes[i];
+			TypeSymbol effectiveArg = writtenTypes[i];
 			if (typeText.StartsWith("refvar ", StringComparison.Ordinal) || typeText.StartsWith("ref ", StringComparison.Ordinal))
 			{
-				if (argTypes[i] is not PointerTypeSymbol pointer)
+				if (writtenTypes[i] is not PointerTypeSymbol pointer)
 					return null;
 				effectiveArg = pointer.ReferencedType;
 				typeText = typeText.StartsWith("refvar ", StringComparison.Ordinal) ? typeText[7..] : typeText[4..];

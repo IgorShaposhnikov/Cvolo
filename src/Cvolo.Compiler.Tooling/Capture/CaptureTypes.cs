@@ -55,7 +55,8 @@ public sealed record CapturedExternalUnit(
 	string? PackageId,
 	string? PackageVersion,
 	IReadOnlyDictionary<string, CapturedDefaultabilityCertificate>? DefaultabilityCertificates = null,
-	IReadOnlyDictionary<string, CapturedStructLayout>? StructLayouts = null);
+	IReadOnlyDictionary<string, CapturedStructLayout>? StructLayouts = null,
+	IReadOnlyDictionary<string, CapturedCallableDefault>? CallableDefaults = null);
 
 /// <summary>
 /// Tooling-owned projection of an imported type's defaultability certificate. Mirrors the producer
@@ -93,6 +94,16 @@ public sealed record CapturedStructLayoutField(
 public sealed record CapturedStructLayoutPadding(long Offset, long Size, string Kind);
 
 /// <summary>
+/// Tooling-owned projection of a producer-bound callable default. The value is canonical and the
+/// consumer rebuilds a fresh expression in its own generation.
+/// </summary>
+public sealed record CapturedCallableDefault(
+	string Kind,
+	string TypeName,
+	string Value,
+	string? EnumTypeName = null);
+
+/// <summary>
 /// One fully materialized package source document inside a frozen capture.
 /// </summary>
 public sealed record CapturedPackageSource(
@@ -125,7 +136,7 @@ public sealed record FrozenUniverseCapture(
 	/// <summary>
 	/// The capture schema version understood by this build of the tooling.
 	/// </summary>
-	public const int CurrentSchemaVersion = 2;
+	public const int CurrentSchemaVersion = 3;
 }
 
 /// <summary>

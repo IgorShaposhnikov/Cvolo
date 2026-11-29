@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Text;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols;
@@ -164,17 +165,24 @@ internal static class SignatureHelpService
 			return null;
 
 		var signatures = new SignatureCandidateInfo[group.Count];
-		var exactArity = new List<int>();
+		var applicable = new List<(int Index, int OmittedDefaults)>();
 		for (var index = 0; index < group.Count; index++)
 		{
 			signatures[index] = BuildStandardSignature(context, group[index]);
-			var parameterCount = group[index].Parameters.Count(parameter => parameter.Name != "this");
-			if (parameterCount == call.Arguments.Count)
-				exactArity.Add(index);
+			if (!group[index].IsApplicableWithDeclaredArgumentCount(call.Arguments.Count))
+				continue;
+
+			applicable.Add((index, group[index].OmittedDefaults(call.Arguments.Count).Count()));
 		}
 
-		var resolvedIndex = exactArity.Count == 1 ? exactArity[0] : 0;
-		var activeCount = group[resolvedIndex].Parameters.Count(parameter => parameter.Name != "this");
+		var resolvedIndex = 0;
+		if (applicable.Count > 0)
+		{
+			var minimumOmitted = applicable.Min(candidate => candidate.OmittedDefaults);
+			resolvedIndex = applicable.First(candidate => candidate.OmittedDefaults == minimumOmitted).Index;
+		}
+
+		var activeCount = group[resolvedIndex].TotalDeclaredParameterCount;
 		var activeParameter = activeCount == 0
 			? null
 			: (int?)ActiveParameter(call, source, position, activeCount);
@@ -186,7 +194,7 @@ internal static class SignatureHelpService
 	private static SignatureHelpInfo Build(FunctionSymbol function, BindingContext context, CallExpressionSyntax call, string source, int position)
 	{
 		var (group, resolvedIndex) = ResolveOverloadGroup(context, function);
-		var activeParameterCount = function.Parameters.Count(parameter => parameter.Name != "this");
+		var activeParameterCount = function.TotalDeclaredParameterCount;
 		var activeParameter = activeParameterCount == 0
 			? null
 			: (int?)ActiveParameter(call, source, position, activeParameterCount);
@@ -236,9 +244,7 @@ internal static class SignatureHelpService
 
 	private static SignatureCandidateInfo BuildStandardSignature(BindingContext context, FunctionSymbol function)
 	{
-		var parameters = function.Parameters
-			.Where(parameter => parameter.Name != "this")
-			.ToArray();
+		var parameters = function.DeclaredParameters;
 
 		var declaration = FindDeclaration(context, function);
 		var documentation = declaration is { } found
@@ -254,14 +260,20 @@ internal static class SignatureHelpService
 		};
 
 		var builder = new StringBuilder(function.ReturnType.Name).Append(' ').Append(SourceName(context, function)).Append('(');
-		var infos = new SignatureParameterInfo[parameters.Length];
-		for (var index = 0; index < parameters.Length; index++)
+		var infos = new SignatureParameterInfo[parameters.Count];
+		for (var index = 0; index < parameters.Count; index++)
 		{
 			if (index > 0)
 				builder.Append(", ");
 
 			var start = builder.Length;
-			var text = $"{parameters[index].Type.Name} {parameters[index].Name}";
+			var parameter = parameters[index];
+			var text = $"{parameter.Type.Name} {parameter.Name}";
+			if (parameter.DefaultArgument is { } defaultArgument)
+			{
+				text += $" = {defaultArgument.DisplayText}";
+			}
+
 			builder.Append(text);
 
 			string? parameterDocumentation = null;
@@ -274,7 +286,9 @@ internal static class SignatureHelpService
 
 			infos[index] = new SignatureParameterInfo(
 				new SignatureLabelSpan(start, text.Length),
-				parameterDocumentation);
+				parameterDocumentation,
+				parameter.HasDefault,
+				parameter.DefaultArgument?.DisplayText);
 		}
 
 		builder.Append(')');

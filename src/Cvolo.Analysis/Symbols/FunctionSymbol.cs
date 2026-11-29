@@ -58,6 +58,53 @@ public sealed class FunctionSymbol(
 	public bool IsAssociated => CallableKind == CallableKind.Associated;
 
 	/// <summary>
+	/// Index of the first declared (non-receiver) parameter. Constructors and instance extensions
+	/// carry a synthetic parameter named "this" at index 0.
+	/// </summary>
+	public int DeclaredParameterStart => Parameters.Count > 0 && string.Equals(Parameters[0].Name, "this", StringComparison.Ordinal) ? 1 : 0;
+
+	/// <summary>Declared parameters after any synthetic receiver.</summary>
+	public IReadOnlyList<ParameterSymbol> DeclaredParameters
+		=> Parameters.Skip(DeclaredParameterStart).ToArray();
+
+	/// <summary>How many declared ordinary arguments the callable accepts in full.</summary>
+	public int TotalDeclaredParameterCount => Parameters.Count - DeclaredParameterStart;
+
+	/// <summary>How many declared ordinary arguments must be written explicitly.</summary>
+	public int RequiredParameterCount
+	{
+		get
+		{
+			var count = 0;
+			for (var index = DeclaredParameterStart; index < Parameters.Count; index++)
+			{
+				if (Parameters[index].HasDefault)
+					break;
+				count++;
+			}
+
+			return count;
+		}
+	}
+
+	/// <summary>True when a call with the given declared argument count can omit trailing defaults.</summary>
+	public bool IsApplicableWithDeclaredArgumentCount(int writtenDeclaredArguments)
+		=> writtenDeclaredArguments >= RequiredParameterCount
+			&& writtenDeclaredArguments <= TotalDeclaredParameterCount;
+
+	/// <summary>Canonical defaults that must be appended for the given declared argument count.</summary>
+	public IEnumerable<BoundDefaultArgument> OmittedDefaults(int writtenDeclaredArguments)
+	{
+		for (var index = DeclaredParameterStart + writtenDeclaredArguments; index < Parameters.Count; index++)
+		{
+			var defaultArgument = Parameters[index].DefaultArgument;
+			if (defaultArgument is null)
+				yield break;
+			yield return defaultArgument;
+		}
+	}
+
+	/// <summary>
 	/// Intrinsic [UnsafeBody] marker - SafetyPass treats the body as unsafe (consumed by the unmanaged milestone).
 	/// </summary>
 	public bool IsUnsafeBody { get; set; }

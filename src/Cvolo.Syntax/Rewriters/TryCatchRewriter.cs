@@ -421,8 +421,9 @@ public sealed class TryCatchRewriter(
 	private (string OkType, string ErrorType)? ResolveStepResultTypes(CallExpressionSyntax call)
 	{
 		var name = call.FunctionName;
-		return _declarationIndex.ResultTypes(name)
-			?? _declarationIndex.ResultTypes(name.Split('.').Last());
+		var writtenArguments = call.WrittenArgumentCount;
+		return _declarationIndex.ResultTypes(name, writtenArguments, call.TypeArguments)
+			?? _declarationIndex.ResultTypes(name.Split('.').Last(), writtenArguments, call.TypeArguments);
 	}
 
 	/// <summary>

@@ -1669,7 +1669,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			GetReturnTypeName(context.returnType()),
 			context.Identifier().GetText(),
 			[],
-			BuildParameterList(context.parameterList()),
+			BuildParameterList(context.parameterList(), allowDefault: false),
 			blockBody!,
 			nameSpan: SpanOf(context.Identifier().Symbol),
 			returnTypeSpan: SpanOf(context.returnType()));
@@ -1693,7 +1693,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			GetReturnTypeName(context.returnType()),
 			context.Identifier().GetText(),
 			generics,
-			BuildParameterList(context.parameterList()),
+			BuildParameterList(context.parameterList(), allowDefault: false),
 			blockBody!,
 			BuildAttributeList(context.attributeList()),
 			null,
@@ -1703,14 +1703,17 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			returnTypeSpan: SpanOf(context.returnType()));
 	}
 
-	private List<ParameterSyntax> BuildParameterList(CvoloParser.ParameterListContext? paramList)
+	private List<ParameterSyntax> BuildParameterList(CvoloParser.ParameterListContext? paramList, bool allowDefault = true)
 	{
 		var parameters = new List<ParameterSyntax>();
 		if (paramList is null)
 			return parameters;
 
 		foreach (var param in paramList.parameter())
-			parameters.Add(BuildParameter(param));
+		{
+			parameters.Add(BuildParameter(param, allowDefault));
+		}
+
 		return parameters;
 	}
 
@@ -1990,7 +1993,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 		return structDeclaration;
 	}
 
-	private ParameterSyntax BuildParameter(CvoloParser.ParameterContext context)
+	private ParameterSyntax BuildParameter(CvoloParser.ParameterContext context, bool allowDefault = true)
 	{
 		var type = GetTypeName(context.type());
 		var identifier = context.Identifier();
@@ -2012,7 +2015,20 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 		}
 
 		var attributes = BuildAttributeList(context.attributeList());
-		return new ParameterSyntax(SpanOf(context), type, name, attributes);
+		ExpressionSyntax? defaultValue = null;
+		if (context.expression() is { } defaultContext)
+		{
+			if (!allowDefault)
+			{
+				ReportParseError(defaultContext, "Default parameter values are not allowed on this declaration kind.", DiagnosticIds.DefaultParameterNotAllowedInDeclaration);
+			}
+			else
+			{
+				defaultValue = BuildExpression(defaultContext);
+			}
+		}
+
+		return new ParameterSyntax(SpanOf(context), type, name, attributes, defaultValue);
 	}
 
 	private BlockStatementSyntax BuildBlockStatement(CvoloParser.BlockStatementContext context)
@@ -3780,7 +3796,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 					continue;
 				}
 
-				parameters.Add(BuildParameter(param));
+				parameters.Add(BuildParameter(param, allowDefault: false));
 			}
 		}
 
@@ -3837,7 +3853,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 						continue;
 					}
 
-					parameters.Add(BuildParameter(param));
+					parameters.Add(BuildParameter(param, allowDefault: false));
 				}
 			}
 
@@ -3878,7 +3894,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 						continue;
 					}
 
-					parameters.Add(BuildParameter(param));
+					parameters.Add(BuildParameter(param, allowDefault: false));
 				}
 			}
 

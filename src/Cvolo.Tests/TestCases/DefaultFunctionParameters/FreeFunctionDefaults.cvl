@@ -1,0 +1,29 @@
+using System;
+
+// The trailing defaults are canonical values stored with the declaration. Omitted arguments are
+// inserted after overload selection and flow through the ordinary full-arity call path.
+int Add(int first, int second = 2, int third = 3)
+{
+    return first + second + third;
+}
+
+// The better conversion must win before the omitted-default tie-break is considered.
+void Describe(int value, string label = "default")
+{
+    Console.WriteLine($"int:{value}:{label}");
+}
+
+void Describe(double value, string label = "default")
+{
+    Console.WriteLine($"double:{value}:{label}");
+}
+
+int main()
+{
+    Console.WriteLine($"sum={Add(1)}");
+    Console.WriteLine($"sum={Add(1, 10)}");
+    Console.WriteLine($"sum={Add(1, 10, 100)}");
+    Describe(7);
+    Describe(2.5);
+    return 0;
+}

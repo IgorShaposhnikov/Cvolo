@@ -671,8 +671,13 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	{
 		return expr switch
 		{
-			CallExpressionSyntax call => new CallExpressionSyntax(call.Span, call.FunctionName, call.TypeArguments,
-				call.Arguments.Select(CloneExpression).Cast<ExpressionSyntax>().ToList()),
+			CallExpressionSyntax call => new CallExpressionSyntax(
+				call.Span,
+				call.FunctionName,
+				call.TypeArguments,
+				call.Arguments.Select(CloneExpression).Cast<ExpressionSyntax>().ToList(),
+				call.ArgumentListSpan,
+				call.WrittenArgumentCount),
 			BinaryExpressionSyntax bin => new BinaryExpressionSyntax(bin.Span, CloneExpression(bin.Left), bin.Operator, CloneExpression(bin.Right)),
 			UnaryExpressionSyntax unary => new UnaryExpressionSyntax(unary.Span, unary.Operator, CloneExpression(unary.Operand)),
 			IntegerLiteralExpressionSyntax lit => new IntegerLiteralExpressionSyntax(lit.Span, lit.Value, lit.LiteralType),

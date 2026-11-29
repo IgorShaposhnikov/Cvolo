@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
@@ -158,10 +159,11 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			func.Attributes.Any(a => _attributes.NormalizeName(a.Name) == "UnsafeBody")
 			? SafetyTier.Unsafe
 			: func.Modifier ?? SafetyTier.Safe;
+		DefaultArgumentBinder.ValidateTrailingRun(func.Parameters, context);
 		var parameters = new List<ParameterSymbol>();
 		foreach (var param in func.Parameters)
 		{
-			var paramSymbol = CreateParameter(param, parameterTier);
+			var paramSymbol = CreateParameter(param, parameterTier, allowDefault: true);
 			if (paramSymbol is null)
 			{
 				ReportDeclarationDiagnostic(param, $"Unknown parameter type '{param.Type}'", DiagnosticIds.UnknownParameterType);
@@ -246,6 +248,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			Visibility = func.Visibility,
 			DeclaringUnit = context.CurrentUnit
 		};
+		context.DeclaredFunctionSymbols[func] = newSymbol;
 		if (nativeConvention is not null)
 		{
 			newSymbol.IsNativeAbi = true;
@@ -322,13 +325,14 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 	/// <summary>
 	/// Resolves a callable parameter type, validates its declaration attributes, and constructs its symbol.
 	/// </summary>
-	public ParameterSymbol? CreateParameter(ParameterSyntax param, SafetyTier safetyTier = SafetyTier.Safe)
+	public ParameterSymbol? CreateParameter(ParameterSyntax param, SafetyTier safetyTier = SafetyTier.Safe, bool allowDefault = false)
 	{
 		var paramType = context.ResolveType(param.Type);
 		if (paramType is null)
 			return null;
 
-		var symbol = new ParameterSymbol(param.Name, paramType);
+		var defaultArgument = allowDefault ? DefaultArgumentBinder.Bind(param, paramType, context) : null;
+		var symbol = new ParameterSymbol(param.Name, paramType, defaultArgument);
 		var paramSuppressedWarnings = new List<string>();
 		if (_attributes.Verify(param.Attributes, "Parameter", paramSuppressedWarnings, safetyTier).Contains("NoAlias"))
 			symbol.IsNoAlias = true;

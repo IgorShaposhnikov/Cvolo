@@ -52,7 +52,7 @@ public abstract class AstRewriterBase
 
 		if (node is InterfaceMethodDeclarationSyntax interfaceMember)
 		{
-			var rewrittenParams = interfaceMember.Parameters.Select(p => new ParameterSyntax(p.Span, p.Type, p.Name, p.Attributes)).ToList();
+			var rewrittenParams = interfaceMember.Parameters.Select(RewriteParameter).ToList();
 			return new InterfaceMethodDeclarationSyntax(interfaceMember.Span, interfaceMember.ReturnType, interfaceMember.Name, rewrittenParams);
 		}
 
@@ -64,14 +64,15 @@ public abstract class AstRewriterBase
 
 		if (node is ProtocolMethodDeclarationSyntax protocolMember)
 		{
-			var rewrittenParams = protocolMember.Parameters.Select(p => new ParameterSyntax(p.Span, p.Type, p.Name, p.Attributes)).ToList();
+			var rewrittenParams = protocolMember.Parameters.Select(RewriteParameter).ToList();
 			return new ProtocolMethodDeclarationSyntax(protocolMember.Span, protocolMember.ReturnType, protocolMember.Name, rewrittenParams);
 		}
 
 		if (node is FunctionDeclarationSyntax func)
 		{
 			var rewrittenBody = func.Body != null ? (BlockStatementSyntax)Rewrite(func.Body) : null;
-			return new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, func.Parameters, rewrittenBody, func.Attributes, func.Modifier, func.Receiver, func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind, genericParameterConstraints: func.GenericParameterConstraints, genericParameterDefaults: func.GenericParameterDefaults)
+			var rewrittenParams = func.Parameters.Select(RewriteParameter).ToList();
+			return new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, rewrittenParams, rewrittenBody, func.Attributes, func.Modifier, func.Receiver, func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind, genericParameterConstraints: func.GenericParameterConstraints, genericParameterDefaults: func.GenericParameterDefaults)
 			{
 				IsBuiltin = func.IsBuiltin,
 				BuiltinSpan = func.BuiltinSpan
@@ -86,7 +87,7 @@ public abstract class AstRewriterBase
 
 		if (node is DelegateDeclarationSyntax delegateDecl)
 		{
-			var rewrittenParams = delegateDecl.Parameters.Select(p => new ParameterSyntax(p.Span, p.Type, p.Name, p.Attributes)).ToList();
+			var rewrittenParams = delegateDecl.Parameters.Select(RewriteParameter).ToList();
 			return new DelegateDeclarationSyntax(delegateDecl.Span, delegateDecl.ReturnType, delegateDecl.Name, delegateDecl.GenericParameters, rewrittenParams, delegateDecl.SyntacticVisibility, delegateDecl.IsNative, delegateDecl.CallingConvention);
 		}
 
@@ -117,7 +118,7 @@ public abstract class AstRewriterBase
 
 		if (node is ConstructorDeclarationSyntax ctor)
 		{
-			var rewrittenCtorParams = ctor.Parameters.Select(p => new ParameterSyntax(p.Span, p.Type, p.Name, p.Attributes)).ToList();
+			var rewrittenCtorParams = ctor.Parameters.Select(RewriteParameter).ToList();
 			var rewrittenCtorBody = (BlockStatementSyntax)Rewrite(ctor.Body);
 
 			IReadOnlyList<ExpressionSyntax>? rewrittenCtorArgs = null;
@@ -134,7 +135,8 @@ public abstract class AstRewriterBase
 				constructorArguments: rewrittenCtorArgs,
 				constructorInitializerSpan: ctor.ConstructorInitializerSpan,
 				attributes: ctor.Attributes,
-				visibility: ctor.SyntacticVisibility)
+				visibility: ctor.SyntacticVisibility,
+				writtenConstructorArgumentCount: ctor.WrittenConstructorArgumentCount)
 			{
 				IsBuiltin = ctor.IsBuiltin,
 				IsDeclarationOnly = ctor.IsDeclarationOnly,
@@ -233,7 +235,13 @@ public abstract class AstRewriterBase
 		if (node is CallExpressionSyntax call)
 		{
 			var rewrittenArgs = call.Arguments.Select(Rewrite).Cast<ExpressionSyntax>().ToList();
-			return new CallExpressionSyntax(call.Span, call.FunctionName, call.TypeArguments, rewrittenArgs);
+			return new CallExpressionSyntax(
+				call.Span,
+				call.FunctionName,
+				call.TypeArguments,
+				rewrittenArgs,
+				call.ArgumentListSpan,
+				call.WrittenArgumentCount);
 		}
 
 		if (node is BinaryExpressionSyntax bin)
@@ -324,5 +332,13 @@ public abstract class AstRewriterBase
 		}
 
 		return node;
+	}
+
+	private ParameterSyntax RewriteParameter(ParameterSyntax parameter)
+	{
+		var rewrittenDefault = parameter.DefaultValue is { } defaultValue
+			? (ExpressionSyntax)Rewrite(defaultValue)
+			: null;
+		return new ParameterSyntax(parameter.Span, parameter.Type, parameter.Name, parameter.Attributes, rewrittenDefault);
 	}
 }

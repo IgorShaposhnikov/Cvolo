@@ -127,6 +127,29 @@ public sealed class SignatureHelpTests
 	}
 
 	[Fact]
+	public void DefaultParameterCall_ReportsOptionalSlotAndCanonicalDefault()
+	{
+		const string source = "int Add(int left, int right = 2) { return left + right; }\n"
+			+ "int main() { return Add(1); }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		var position = At(source, "Add(1)", "Add(1".Length);
+
+		var help = document.GetSignatureHelp(position);
+
+		Assert.NotNull(help);
+		var signature = Assert.Single(help!.Signatures);
+		Assert.Equal("int Add(int left, int right = 2)", signature.Label);
+		Assert.False(signature.Parameters[0].IsOptional);
+		Assert.Null(signature.Parameters[0].DefaultDisplay);
+		Assert.True(signature.Parameters[1].IsOptional);
+		Assert.Equal("2", signature.Parameters[1].DefaultDisplay);
+		Assert.Equal("int right = 2", LabelText(signature, signature.Parameters[1]));
+		Assert.DoesNotContain(document.GetDiagnostics(), diagnostic => diagnostic.Severity == Cvolo.Compiler.Tooling.DiagnosticSeverity.Error);
+	}
+
+	[Fact]
 	public void NonCallableKeywordOpener_StillHasNoSignatureHelp()
 	{
 		const string source = "int Main() { if () {} return 0; }\n";

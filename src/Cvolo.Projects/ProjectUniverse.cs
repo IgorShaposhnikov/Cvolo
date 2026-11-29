@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
@@ -25,7 +26,8 @@ public sealed record ExternalSemanticUnit(
 	string? PackageId = null,
 	string? PackageVersion = null,
 	IReadOnlyDictionary<string, PackageApiDefaultability>? DefaultabilityCertificates = null,
-	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null);
+	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null,
+	IReadOnlyDictionary<string, BoundDefaultArgument>? CallableDefaults = null);
 
 /// <summary>
 /// Inputs for building a project's semantic universe.
@@ -181,6 +183,7 @@ public static class ProjectUniverseLoader
 			}
 
 			var certificates = artifact.ApiMetadata.GetDefaultabilityCertificates();
+			var callableDefaults = artifact.ApiMetadata.GetCallableDefaults();
 			foreach (var packageUnit in artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0))
 				externalUnits.Add(new ExternalSemanticUnit(
 					packageUnit,
@@ -188,7 +191,8 @@ public static class ProjectUniverseLoader
 					artifact.PackageId,
 					artifact.Version,
 					certificates,
-					artifact.StructLayouts));
+					artifact.StructLayouts,
+					callableDefaults));
 
 			foreach (var templateUnit in artifact.TemplateUnits)
 				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version));

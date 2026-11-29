@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Core.AST;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Packaging;
 using Cvolo.Projects;
@@ -52,7 +54,9 @@ internal static class ToolingCaptureService
 			var capturedExternal = externalUnits
 				.Select(u => new CapturedExternalUnit(
 					u.Unit.Context.FilePath,
-					u.Unit.Context.Source,
+					string.IsNullOrWhiteSpace(u.Unit.Context.Source)
+						? CvoloSourcePrinter.Print(u.Unit)
+						: u.Unit.Context.Source,
 					u.Kind == ExternalSemanticUnitKind.ExternalPackageApi
 						? CapturedExternalUnitKind.ExternalPackageApi
 						: CapturedExternalUnitKind.PackageTemplate,
@@ -66,6 +70,12 @@ internal static class ToolingCaptureService
 						: null,
 					u.StructLayouts is { Count: > 0 } layouts
 						? layouts.ToDictionary(pair => pair.Key, pair => CaptureLayout(pair.Value), StringComparer.Ordinal)
+						: null,
+					u.CallableDefaults is { Count: > 0 } callableDefaults
+						? callableDefaults.ToDictionary(
+							pair => pair.Key,
+							pair => new CapturedCallableDefault(pair.Value.Kind.ToString(), pair.Value.TypeName, pair.Value.Value, pair.Value.EnumTypeName),
+							StringComparer.Ordinal)
 						: null))
 				.ToArray();
 
@@ -158,6 +168,12 @@ internal static class ToolingCaptureService
 					: null,
 				external.StructLayouts is { Count: > 0 } layouts
 					? layouts.ToDictionary(pair => pair.Key, pair => RestoreLayout(pair.Value), StringComparer.Ordinal)
+					: null,
+				external.CallableDefaults is { Count: > 0 } callableDefaults
+					? callableDefaults
+						.Select(pair => (pair.Key, Value: RestoreCallableDefault(pair.Value)))
+						.Where(pair => pair.Value is not null)
+						.ToDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.Ordinal)
 					: null));
 		}
 
@@ -244,6 +260,14 @@ internal static class ToolingCaptureService
 			layout.CanonicalIdentity);
 		restored.ValidateSelf();
 		return restored;
+	}
+
+	private static BoundDefaultArgument? RestoreCallableDefault(CapturedCallableDefault value)
+	{
+		if (!Enum.TryParse<BoundDefaultArgumentKind>(value.Kind, ignoreCase: false, out var kind) || !Enum.IsDefined(kind))
+			return null;
+
+		return new BoundDefaultArgument(kind, value.TypeName, value.Value, value.EnumTypeName);
 	}
 
 	private static CapturedSourceOrigin MapOrigin(SourceOrigin origin)
@@ -351,6 +375,28 @@ internal static class ToolingCaptureService
 						.Append(plan.PointerBytes)
 						.Append('\n');
 
+				}
+			}
+
+			// Canonical callable defaults are part of the imported declaration surface. A change must
+			// invalidate the capture so tooling cannot show stale required/optional slots.
+			if (external.CallableDefaults is { Count: > 0 } callableDefaults)
+			{
+				foreach (var (key, defaultArgument) in callableDefaults.OrderBy(p => p.Key, StringComparer.Ordinal))
+				{
+					builder.Append("extdefault:")
+						.Append(external.FilePath)
+						.Append('|')
+						.Append(key)
+						.Append('|')
+						.Append(defaultArgument.Kind)
+						.Append('|')
+						.Append(defaultArgument.TypeName)
+						.Append('|')
+						.Append(defaultArgument.Value)
+						.Append('|')
+						.Append(defaultArgument.EnumTypeName)
+						.Append('\n');
 				}
 			}
 		}
