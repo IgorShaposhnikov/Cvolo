@@ -1,0 +1,38 @@
+// A user-defined IsLive method on a non-array type must use ordinary method resolution.
+// Verify calls on a global value and a function parameter both return true.
+
+using System;
+
+struct Counter
+{
+    int Value;
+}
+
+extension Counter
+{
+    bool IsLive()
+    {
+        return Value > 0;
+    }
+}
+
+bool Check(Counter counter)
+{
+    return counter.IsLive();
+}
+
+global Counter globalCounter = Counter
+{
+    Value: 7
+};
+
+int main()
+{
+    var Counter value = Counter
+    {
+        Value: 9
+    };
+    Console.WriteLine($"global={globalCounter.IsLive()} param={Check(value)}");
+
+    return 0;
+}

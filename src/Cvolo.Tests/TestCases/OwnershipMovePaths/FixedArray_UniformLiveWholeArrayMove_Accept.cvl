@@ -1,0 +1,36 @@
+// Move a fully live owning array into a new local variable.
+// Only the destination owns the elements after the move; each resource is destroyed once.
+
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int main()
+{
+    var Resource[2] values =
+    {
+        Resource
+        {
+            Id: 1
+        },
+        Resource
+        {
+            Id: 2
+        }
+    };
+    var Resource[2] other = values;
+    Console.WriteLine("end");
+
+    return 0;
+}

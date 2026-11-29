@@ -1,5 +1,5 @@
 /// <summary>
-/// GS10/GS21: scalar where constraints survive combined interface dispatch.
+/// Scalar where constraints survive combined interface dispatch.
 /// </summary>
 /// <remarks>
 /// First implements IValue&lt;int&gt; but not IRequired&lt;int&gt;. Taking the

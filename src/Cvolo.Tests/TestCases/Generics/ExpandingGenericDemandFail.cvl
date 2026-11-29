@@ -1,5 +1,5 @@
 /// <summary>
-/// GS06/GS07: expanding generic pointee identity must stop with a deterministic budget diagnostic.
+/// Expanding generic pointee identity must stop with a deterministic budget diagnostic.
 /// </summary>
 /// <remarks>
 /// Node&lt;T&gt; names Node&lt;Node&lt;T&gt;&gt;*; resolving the pointee grows the type

@@ -1,4 +1,4 @@
-// RI22: a None-valued Option<Resource> still owns the slot (IsLive true), while an untouched
+// A None-valued Option<Resource> still owns the slot (IsLive true), while an untouched
 // slot is unavailable (IsLive false). No payload destructor runs for either case.
 using System;
 

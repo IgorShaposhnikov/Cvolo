@@ -1,5 +1,5 @@
 /// <summary>
-/// GS11: the same protocol dispatch ambiguity must be reported regardless of contributor file order.
+/// The same protocol dispatch ambiguity must be reported regardless of contributor file order.
 /// </summary>
 /// <remarks>
 /// This variant loads the Beta contributor before Alpha; no candidate may win by traversal order.

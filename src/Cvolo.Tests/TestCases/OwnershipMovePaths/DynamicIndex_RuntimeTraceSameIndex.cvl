@@ -1,4 +1,4 @@
-// RI01 twin with i == j: replacement, guarded move, and reinitialization all target the same
+// Same-index counterpart with i == j: replacement, guarded move, and reinitialization all target the same
 // runtime-selected slot. This proves the operations follow the flag, not distinct-index assumptions.
 using System;
 

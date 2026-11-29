@@ -1,5 +1,5 @@
 /// <summary>
-/// GS13: a local borrow nested inside an Option field cannot escape via a returned variable.
+/// A local borrow nested inside an Option field cannot escape via a returned variable.
 /// </summary>
 /// <remarks>
 /// The inline literal form is already rejected; returning a variable requires the

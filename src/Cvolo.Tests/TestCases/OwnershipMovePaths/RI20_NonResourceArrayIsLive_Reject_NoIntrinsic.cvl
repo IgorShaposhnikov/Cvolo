@@ -1,8 +1,0 @@
-using System;
-
-int main()
-{
-    var int[2] values;
-    Console.WriteLine($"q={values.IsLive(0)}");
-    return 0;
-}

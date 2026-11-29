@@ -1,5 +1,5 @@
 ﻿/// <summary>
-/// GS01/GS18: sixty-four independent generic interface dispatch specializations,
+/// Sixty-four independent generic interface dispatch specializations,
 /// followed by a repeated request for the first specialization.
 /// </summary>
 /// <remarks>

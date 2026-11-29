@@ -1,0 +1,12 @@
+// IsLive is a compiler intrinsic only for owning arrays whose elements require destruction.
+// An int array uses ordinary method lookup: expect CVL4084, not CVL4222.
+
+using System;
+
+int main()
+{
+    var int[2] values;
+    Console.WriteLine($"q={values.IsLive(0)}");
+
+    return 0;
+}

@@ -1,5 +1,5 @@
 /// <summary>
-/// GS18: an expanding specialization is rejected without poisoning later valid work.
+/// An expanding specialization is rejected without poisoning later valid work.
 /// </summary>
 /// <remarks>
 /// Node&lt;int&gt; demands an expanding pointee chain and must report CVL4200. The

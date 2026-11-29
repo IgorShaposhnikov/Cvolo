@@ -1,4 +1,4 @@
-// RI01: distinct runtime indices i=1 and j=3. Replace i, guarded-move j, reinitialize j, and
+// Distinct runtime indices i=1 and j=3. Replace i, guarded-move j, reinitialize j, and
 // query a never-initialized slot plus an out-of-range index. Exact drop ordering is asserted.
 using System;
 

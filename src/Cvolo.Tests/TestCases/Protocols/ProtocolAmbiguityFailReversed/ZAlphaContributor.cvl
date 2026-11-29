@@ -1,5 +1,5 @@
 /// <summary>
-/// GS11: second contributor in the reversed-order ambiguity fixture.
+/// Second contributor in the reversed-order ambiguity fixture.
 /// </summary>
 /// <remarks>
 /// Same Point.DoWork() contribution as Alpha in the original fixture. The

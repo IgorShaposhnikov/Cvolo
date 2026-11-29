@@ -1,5 +1,5 @@
 /// <summary>
-/// GS16: omitted trailing generic argument on a free-function call.
+/// Omitted trailing generic argument on a free-function call.
 /// </summary>
 /// <remarks>
 /// The second type parameter has a default; a call that supplies only T must resolve
