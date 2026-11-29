@@ -218,8 +218,22 @@ internal sealed class AggregateLayout(int nativePointerBits = 64, Func<TypeLayou
 			return (AlignUp(offset, alignment), alignment);
 		}
 
-		if (type is UnionTypeSymbol nestedUnion && nestedUnion.IsUnsafe)
-			return GetRawUnionLayout(nestedUnion);
+		if (type is UnionTypeSymbol nestedUnion)
+		{
+			if (nestedUnion.IsNpoEligible)
+				return (_nativePointerBytes, _nativePointerBytes);
+			if (nestedUnion.IsUnsafe)
+				return GetRawUnionLayout(nestedUnion);
+
+			// Safe tagged unions are emitted as { i8 tag, [N x i8] payload }: the payload sits at
+			// byte offset 1, so the object itself is byte-aligned regardless of variant alignment.
+			var maxPayload = nestedUnion.Fields
+				.Where(field => !field.IsVoidVariant)
+				.Select(field => GetByteSize(field.Type))
+				.DefaultIfEmpty(0)
+				.Max();
+			return (1 + maxPayload, 1);
+		}
 
 		if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt) || type.Equals(TypeSymbol.Float)) return (4, 4);
 		if (type.Equals(TypeSymbol.Long) || type.Equals(TypeSymbol.ULong) || type.Equals(TypeSymbol.Double)) return (8, 8);

@@ -311,9 +311,15 @@ public sealed class LooseWorkspaceLibraryPathTests
 		var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
 		var api = new PackageApiMetadata
 		{
-			LayoutRevision = LayoutCompatibility.CurrentRevision,
-			LayoutTarget = TargetTriple.HostTriple(),
-			LayoutPointerBytes = IntPtr.Size,
+			TargetLayouts =
+			[
+				new PackageApiTargetLayout
+				{
+					Target = TargetTriple.HostTriple(),
+					PointerBytes = IntPtr.Size,
+					LayoutRevision = LayoutCompatibility.CurrentRevision,
+				},
+			],
 			Units =
 			[
 				new PackageApiUnit

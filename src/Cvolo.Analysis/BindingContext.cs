@@ -1893,6 +1893,7 @@ public sealed class BindingContext
 			IsStrictMutability = isStrictMut,
 			IsSequentialLayout = isSequential
 		};
+		instantiatedType.MarkLayoutIncomplete();
 		StructTypes[instName] = instantiatedType;
 		_typeCache[instName] = instantiatedType;
 		if (sourceName is not null)

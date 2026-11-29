@@ -1,5 +1,4 @@
 using System.Collections.ObjectModel;
-using System.Threading;
 using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Observability;
@@ -155,6 +154,7 @@ public sealed class EventCatalog
 		"elapsedUs" => evt.ElapsedUs is not null,
 		"documentSessionId" => evt.DocumentSessionId is not null,
 		"documentVersion" => evt.DocumentVersion is not null,
+		"clientActionId" => evt.ClientActionId is not null,
 		_ => true,
 	};
 

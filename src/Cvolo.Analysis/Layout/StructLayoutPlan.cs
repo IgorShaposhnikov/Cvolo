@@ -46,7 +46,8 @@ public sealed class StructLayoutPlan
 		long alignment,
 		long payloadSize,
 		IReadOnlyList<TypeLayoutPaddingInfo> padding,
-		string? fingerprint = null)
+		string? fingerprint = null,
+		string? canonicalIdentity = null)
 	{
 		TypeName = typeName;
 		TargetDisplay = targetDisplay;
@@ -58,6 +59,7 @@ public sealed class StructLayoutPlan
 		Alignment = alignment;
 		PayloadSize = payloadSize;
 		Padding = padding;
+		CanonicalIdentity = canonicalIdentity;
 		Fingerprint = fingerprint ?? ComputeFingerprint(
 			typeName, targetDisplay, pointerBytes, policy, PhysicalFields, size, alignment, payloadSize, padding);
 	}
@@ -81,6 +83,12 @@ public sealed class StructLayoutPlan
 
 	/// <summary>Stable identity of the complete plan, including its target and layout revision.</summary>
 	public string Fingerprint { get; }
+
+	/// <summary>
+	/// Optional producer-side canonical declaration shape. It is carried for conflict detection and
+	/// deliberately excluded from the revision-1 fingerprint so existing digests stay stable.
+	/// </summary>
+	public string? CanonicalIdentity { get; }
 
 	public StructLayoutField Field(string name)
 	{
@@ -118,6 +126,127 @@ public sealed class StructLayoutPlan
 
 		throw new IndexOutOfRangeException($"Physical field index {physicalIndex} is outside struct layout '{TypeName}'.");
 	}
+
+	/// <summary>
+	/// Verifies that every stored byte fact is internally consistent and that the fingerprint
+	/// really describes those facts. Used before an imported plan becomes authoritative.
+	/// </summary>
+	public void ValidateSelf()
+	{
+		if (string.IsNullOrWhiteSpace(TypeName))
+			throw Invalid("missing type name");
+		if (string.IsNullOrWhiteSpace(TargetDisplay))
+			throw Invalid("missing target triple");
+		if (PointerBytes <= 0)
+			throw Invalid("invalid pointer width");
+		if (!Enum.IsDefined(Policy))
+			throw Invalid($"unknown layout policy '{Policy}'");
+		if (Alignment <= 0 || !IsPowerOfTwo(Alignment) || Size < 0 || Size % Alignment != 0)
+			throw Invalid($"invalid size {Size}/alignment {Alignment}");
+		if (string.IsNullOrWhiteSpace(Fingerprint))
+			throw Invalid("missing layout fingerprint");
+
+		if (Fields.Count != PhysicalFields.Count)
+		{
+			throw Invalid("field counts disagree");
+		}
+
+		var declarationIndices = new HashSet<int>();
+		var physicalIndices = new HashSet<int>();
+		var names = new HashSet<string>(StringComparer.Ordinal);
+		long payload = 0;
+		foreach (var field in Fields)
+		{
+			if (string.IsNullOrWhiteSpace(field.Name) || !names.Add(field.Name))
+			{
+				throw Invalid($"duplicate or empty field name '{field.Name}'");
+			}
+
+			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= Fields.Count || !declarationIndices.Add(field.DeclarationIndex))
+			{
+				throw Invalid($"invalid declaration index {field.DeclarationIndex}");
+			}
+
+			if (field.PhysicalIndex < 0 || field.PhysicalIndex >= Fields.Count || !physicalIndices.Add(field.PhysicalIndex))
+			{
+				throw Invalid($"invalid physical index {field.PhysicalIndex}");
+			}
+
+			if (field.Alignment <= 0 || !IsPowerOfTwo(field.Alignment) || field.Size < 0 || field.Offset < 0)
+			{
+				throw Invalid($"invalid field layout for '{field.Name}'");
+			}
+
+			checked
+			{
+				if (field.Offset + field.Size > Size)
+				{
+					throw Invalid($"field '{field.Name}' is outside the object bounds");
+				}
+
+				payload += field.Size;
+			}
+		}
+
+		if (payload != PayloadSize)
+		{
+			throw Invalid($"payload size {PayloadSize} does not match field sizes {payload}");
+		}
+
+		var expectedPadding = new List<TypeLayoutPaddingInfo>();
+		long offset = 0;
+		foreach (var field in PhysicalFields)
+		{
+			var aligned = AlignUp(offset, field.Alignment);
+			if (aligned > offset)
+			{
+				expectedPadding.Add(new TypeLayoutPaddingInfo(offset, aligned - offset, TypeLayoutPaddingKind.Internal));
+			}
+
+			if (aligned != field.Offset)
+			{
+				throw Invalid($"field '{field.Name}' offset does not follow its physical order");
+			}
+
+			offset = checked(aligned + field.Size);
+		}
+
+		if (Size > offset)
+		{
+			expectedPadding.Add(new TypeLayoutPaddingInfo(offset, Size - offset, TypeLayoutPaddingKind.Tail));
+		}
+
+		if (Padding.Count != expectedPadding.Count)
+		{
+			throw Invalid("padding regions do not match the physical field map");
+		}
+
+		for (var index = 0; index < Padding.Count; index++)
+		{
+			if (Padding[index] != expectedPadding[index])
+			{
+				throw Invalid("padding regions do not match the physical field map");
+			}
+		}
+
+		var actual = ComputeFingerprint(TypeName, TargetDisplay, PointerBytes, Policy, PhysicalFields, Size, Alignment, PayloadSize, Padding);
+		if (!string.Equals(actual, Fingerprint, StringComparison.Ordinal))
+		{
+			throw Invalid("layout fingerprint does not match the persisted facts");
+		}
+	}
+
+	private static long AlignUp(long value, long alignment)
+	{
+		checked
+		{
+			return alignment <= 1 ? value : ((value + alignment - 1) / alignment) * alignment;
+		}
+	}
+
+	private static bool IsPowerOfTwo(long value) => value > 0 && (value & (value - 1)) == 0;
+
+	private LayoutPlanConflictException Invalid(string detail) => new(TypeName, detail, Fingerprint);
 
 	/// <summary>
 	/// Deterministic digest of the plan. Includes the layout revision, target identity, policy,

@@ -1,6 +1,8 @@
+using System.Runtime.CompilerServices;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.Layout;
 
 namespace Cvolo.Analysis.Layout;
 
@@ -62,6 +64,29 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 {
 	private readonly int _pointer = Math.Max(1, nativePointerBytes);
 	private readonly Dictionary<string, StructLayoutPlan> _importedPlans = new(StringComparer.Ordinal);
+	private readonly ConditionalWeakTable<StructTypeSymbol, PlanCacheEntry> _planCache = new();
+
+	private sealed class PlanCacheEntry(
+		StructLayoutPlan plan,
+		int generation,
+		IReadOnlyList<(StructTypeSymbol Symbol, int Generation)> dependencies)
+	{
+		public StructLayoutPlan Plan { get; } = plan;
+		public int Generation { get; } = generation;
+		public IReadOnlyList<(StructTypeSymbol Symbol, int Generation)> Dependencies { get; } = dependencies;
+
+		public bool IsValid(StructTypeSymbol symbol)
+		{
+			if (Generation != symbol.LayoutGeneration)
+				return false;
+			foreach (var (dependency, generation) in Dependencies)
+			{
+				if (dependency.LayoutGeneration != generation)
+					return false;
+			}
+			return true;
+		}
+	}
 
 	/// <summary>
 	/// The identity of the compilation target this service computes layout for. Layout results
@@ -78,7 +103,46 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	public void RegisterImportedPlan(StructLayoutPlan plan)
 	{
 		ArgumentNullException.ThrowIfNull(plan);
-		_importedPlans[plan.TypeName] = plan;
+		plan.ValidateSelf();
+
+		if (!string.Equals(plan.TargetDisplay, TargetDisplay, StringComparison.Ordinal) || plan.PointerBytes != _pointer)
+		{
+			throw new LayoutPlanConflictException(
+				plan.TypeName,
+				$"plan targets '{plan.TargetDisplay}' with {plan.PointerBytes}-byte pointers; this compilation targets '{TargetDisplay}' with {_pointer}-byte pointers",
+				newFingerprint: plan.Fingerprint);
+		}
+
+		if (_importedPlans.TryGetValue(plan.TypeName, out var existing))
+		{
+			if (!SamePlan(existing, plan))
+			{
+				throw new LayoutPlanConflictException(
+					plan.TypeName,
+					"two different producer layouts were registered for the same type",
+					existing.Fingerprint,
+					plan.Fingerprint);
+			}
+
+			return;
+		}
+
+		_importedPlans.Add(plan.TypeName, plan);
+		_planCache.Clear();
+	}
+
+	private static bool SamePlan(StructLayoutPlan left, StructLayoutPlan right)
+	{
+		return string.Equals(left.CanonicalIdentity, right.CanonicalIdentity, StringComparison.Ordinal)
+			&& string.Equals(left.Fingerprint, right.Fingerprint, StringComparison.Ordinal)
+			&& left.TargetDisplay == right.TargetDisplay
+			&& left.PointerBytes == right.PointerBytes
+			&& left.Policy == right.Policy
+			&& left.Size == right.Size
+			&& left.Alignment == right.Alignment
+			&& left.PayloadSize == right.PayloadSize
+			&& left.Fields.SequenceEqual(right.Fields)
+			&& left.Padding.SequenceEqual(right.Padding);
 	}
 
 	public bool TryGetImportedPlan(string typeName, out StructLayoutPlan plan)
@@ -87,24 +151,42 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	}
 
 	/// <summary>
-	/// The authoritative physical plan for one concrete struct. Callers that need GEP indices,
-	/// offsets or a field's physical order must use this instead of source declaration order.
+	/// The authoritative physical plan for one concrete struct. Imported plans are final: when
+	/// one exists it is either compatible and returned verbatim, or the compilation fails. Locally
+	/// computed plans are cached by symbol identity and invalidated when any by-value dependency
+	/// changes generation.
 	/// </summary>
 	public StructLayoutPlan GetStructPlan(StructTypeSymbol type)
 	{
-		return GetStructPlan(type, []);
+		if (_importedPlans.TryGetValue(type.Name, out var imported))
+		{
+			RequireImportedPlanMatches(imported, type);
+			return imported;
+		}
+
+		if (_planCache.TryGetValue(type, out var cached) && cached.IsValid(type))
+			return cached.Plan;
+
+		var plan = GetStructPlan(type, []);
+		if (TryCollectPlanDependencies(type, out var dependencies))
+		{
+			_planCache.Remove(type);
+			_planCache.Add(type, new PlanCacheEntry(plan, type.LayoutGeneration, dependencies));
+		}
+
+		return plan;
 	}
 
 	private StructLayoutPlan GetStructPlan(StructTypeSymbol type, HashSet<TypeSymbol> active)
 	{
-		// An imported plan is authoritative only for the target it was produced for and only
-		// while the canonical type shape still matches. Metadata validation normally rejects a
-		// mismatch before binding; this check is a second line of defence for hand-built contexts.
-		if (_importedPlans.TryGetValue(type.Name, out var imported)
-			&& string.Equals(imported.TargetDisplay, TargetDisplay, StringComparison.Ordinal)
-			&& imported.PointerBytes == _pointer
-			&& ImportedPlanMatches(imported, type))
+		// Nested by-value fields must see the same imported representation as their producer.
+		// Import validation happens here too, so a declaration that no longer matches the producer
+		// fails before any local layout is computed for the enclosing aggregate.
+		if (_importedPlans.TryGetValue(type.Name, out var imported))
+		{
+			RequireImportedPlanMatches(imported, type);
 			return imported;
+		}
 
 		active.Add(type);
 
@@ -117,24 +199,26 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 				ordered.Add((field, Compute(field.Type, active), index));
 			}
 
-			var baseline = BuildPlan(type, ordered, StructLayoutPolicy.Sequential);
+			var baseline = BuildDraft(ordered);
 			var sequential = type.IsSequentialLayout || ordered.Count == 0;
 			if (sequential)
-				return baseline;
+				return baseline.Materialize(type, this, StructLayoutPolicy.Sequential);
 
 			// Eligibility: every field must have a fully known size/alignment. Opaque or recursive
 			// fields cannot be reordered because there is no proven-safe physical representation.
 			if (ordered.Any(entry => entry.Layout.IsUnknown || entry.Layout.Size <= 0 || entry.Layout.Alignment <= 0))
-				return baseline;
+				return baseline.Materialize(type, this, StructLayoutPolicy.Sequential);
 
 			var candidateOrder = ordered
 				.OrderByDescending(entry => entry.Layout.Alignment)
 				.ThenBy(entry => entry.DeclarationIndex)
 				.ToArray();
-			var candidate = BuildPlan(type, candidateOrder, StructLayoutPolicy.Optimized);
+			var candidate = BuildDraft(candidateOrder);
 
 			// Reordering is an implementation detail: only a strict size win is worth the churn.
-			return candidate.Size < baseline.Size ? candidate : baseline;
+			// Exactly one final plan is materialized, so one SHA-256 digest is computed per struct.
+			return (candidate.Size < baseline.Size ? candidate : baseline)
+				.Materialize(type, this, candidate.Size < baseline.Size ? StructLayoutPolicy.Optimized : StructLayoutPolicy.Sequential);
 		}
 		finally
 		{
@@ -142,14 +226,36 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 		}
 	}
 
+	private void RequireImportedPlanMatches(StructLayoutPlan plan, StructTypeSymbol type)
+	{
+		if (string.Equals(plan.TargetDisplay, TargetDisplay, StringComparison.Ordinal) && plan.PointerBytes == _pointer && ImportedPlanMatches(plan, type))
+			return;
+
+		throw new LayoutPlanConflictException(
+			type.Name,
+			"the imported producer layout does not describe this declaration under the current target",
+			plan.Fingerprint,
+			plan.Fingerprint);
+	}
+
 	private static bool ImportedPlanMatches(StructLayoutPlan plan, StructTypeSymbol type)
 	{
+		if (!string.Equals(plan.TypeName, type.Name, StringComparison.Ordinal))
+			return false;
+		if (!Enum.IsDefined(plan.Policy))
+			return false;
+		if (type.IsSequentialLayout && plan.Policy != StructLayoutPolicy.Sequential)
+			return false;
 		if (plan.Fields.Count != type.Fields.Count)
 			return false;
 
+		var declarationIndices = new HashSet<int>();
+		var physicalIndices = new HashSet<int>();
 		foreach (var field in plan.Fields)
 		{
-			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= type.Fields.Count)
+			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= type.Fields.Count || !declarationIndices.Add(field.DeclarationIndex))
+				return false;
+			if (field.PhysicalIndex < 0 || field.PhysicalIndex >= plan.Fields.Count || !physicalIndices.Add(field.PhysicalIndex))
 				return false;
 			if (!string.Equals(field.Name, type.Fields[field.DeclarationIndex].Name, StringComparison.Ordinal))
 				return false;
@@ -157,14 +263,77 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 				return false;
 		}
 
-		var expectedPolicy = type.IsSequentialLayout ? StructLayoutPolicy.Sequential : plan.Policy;
-		return plan.Policy == expectedPolicy;
+		return declarationIndices.Count == type.Fields.Count && physicalIndices.Count == plan.Fields.Count;
 	}
 
-	private StructLayoutPlan BuildPlan(
+	private static bool TryCollectPlanDependencies(StructTypeSymbol type, out IReadOnlyList<(StructTypeSymbol Symbol, int Generation)> dependencies)
+	{
+		var active = new HashSet<StructTypeSymbol>(ReferenceEqualityComparer.Instance);
+		var collected = new List<(StructTypeSymbol Symbol, int Generation)>();
+		if (!CollectPlanDependencies(type, active, collected))
+		{
+			dependencies = [];
+			return false;
+		}
+
+		dependencies = collected;
+		return true;
+	}
+
+	private static bool CollectPlanDependencies(
 		StructTypeSymbol type,
-		IReadOnlyList<(StructFieldSymbol Field, Node Layout, int DeclarationIndex)> ordered,
-		StructLayoutPolicy policy)
+		HashSet<StructTypeSymbol> active,
+		List<(StructTypeSymbol Symbol, int Generation)> collected)
+	{
+		if (!type.IsLayoutComplete || !active.Add(type))
+			return false;
+
+		foreach (var field in type.Fields)
+		{
+			if (!CollectPlanDependencies(field.Type, active, collected))
+			{
+				active.Remove(type);
+				return false;
+			}
+		}
+
+		if (type.EmbeddedType is not null && !CollectPlanDependencies(type.EmbeddedType, active, collected))
+		{
+			active.Remove(type);
+			return false;
+		}
+
+		active.Remove(type);
+		collected.Add((type, type.LayoutGeneration));
+		return true;
+	}
+
+	private static bool CollectPlanDependencies(TypeSymbol type, HashSet<StructTypeSymbol> active, List<(StructTypeSymbol Symbol, int Generation)> collected)
+	{
+		return type switch
+		{
+			TypeParameterSymbol => false,
+			StructTypeSymbol nested => CollectPlanDependencies(nested, active, collected),
+			ArrayTypeSymbol array => CollectPlanDependencies(array.ElementType, active, collected),
+			_ => true,
+		};
+	}
+
+	private sealed record PlanDraft(
+		IReadOnlyList<StructLayoutField> Fields,
+		long Size,
+		long Alignment,
+		long PayloadSize,
+		IReadOnlyList<TypeLayoutPaddingInfo> Padding)
+	{
+		public StructLayoutPlan Materialize(
+			StructTypeSymbol type,
+			TypeLayoutService service,
+			StructLayoutPolicy policy) =>
+			new(type.Name, service.TargetDisplay, service._pointer, policy, Fields, Size, Alignment, PayloadSize, Padding);
+	}
+
+	private static PlanDraft BuildDraft(IReadOnlyList<(StructFieldSymbol Field, Node Layout, int DeclarationIndex)> ordered)
 	{
 		long offset = 0;
 		long alignment = 1;
@@ -194,7 +363,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			padding.Add(new TypeLayoutPaddingInfo(offset, size - offset, TypeLayoutPaddingKind.Tail));
 		}
 
-		return new StructLayoutPlan(type.Name, TargetDisplay, _pointer, policy, fields, size, alignment, payload, padding);
+		return new PlanDraft(fields, size, alignment, payload, padding);
 	}
 
 	public TypeLayout GetLayout(TypeSymbol type)
@@ -378,7 +547,10 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 					safeMembers.Add(member with { Offset = 1 });
 				}
 
-				return new Node(1 + maxSize, maxAlignment, payload, safeMembers, []);
+				// The payload lives at byte offset 1 inside an [N x i8] LLVM field, so the object is
+				// byte-aligned regardless of the payload's natural alignment. Reporting the payload's
+				// alignment here would make array stride disagree with the emitted representation.
+				return new Node(1 + maxSize, 1, payload, safeMembers, []);
 			}
 
 			if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt) || type.Equals(TypeSymbol.Float)) return Node.Opaque(4, 4);

@@ -5,7 +5,26 @@ namespace Cvolo.Analysis.Symbols.Structs;
 public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbol> fields, StructTypeSymbol? embeddedType = null) : TypeSymbol(name)
 {
 	private readonly List<StructFieldSymbol> _fields = [.. fields];
+	private bool _isSequentialLayout;
+
 	public List<StructFieldSymbol> Fields => _fields;
+
+	/// <summary>
+	/// Increments whenever a mutation can change the authoritative physical layout. Layout caches
+	/// use this to avoid serving a plan built from an earlier declaration state.
+	/// </summary>
+	public int LayoutGeneration { get; private set; }
+
+	/// <summary>
+	/// False only for two-phase placeholders whose fields have not been resolved yet. Layout
+	/// plans built while a placeholder is incomplete are never cached.
+	/// </summary>
+	public bool IsLayoutComplete { get; private set; } = true;
+
+	/// <summary>
+	/// Marks a symbol as an unresolved two-phase placeholder. PopulateFields restores completeness.
+	/// </summary>
+	public void MarkLayoutIncomplete() => IsLayoutComplete = false;
 
 	/// <summary>
 	/// The resolved, flattened embedded type composition this struct
@@ -22,7 +41,17 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	/// Keeps source declaration order with natural alignment; disables automatic layout
 	/// optimization for this struct and every closed generic specialization of it.
 	/// </summary>
-	public bool IsSequentialLayout { get; set; }
+	public bool IsSequentialLayout
+	{
+		get => _isSequentialLayout;
+		set
+		{
+			if (_isSequentialLayout == value)
+				return;
+			_isSequentialLayout = value;
+			LayoutGeneration++;
+		}
+	}
 
 	public bool IsMustUse { get; set; } = false;
 	public string? MustUseMessage { get; set; }
@@ -36,6 +65,8 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	{
 		_fields.Clear();
 		_fields.AddRange(fields);
+		IsLayoutComplete = true;
+		LayoutGeneration++;
 	}
 
 	public StructFieldSymbol? FindField(string name) => Fields.FirstOrDefault(f => f.Name == name);

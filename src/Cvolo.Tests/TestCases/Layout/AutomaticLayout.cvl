@@ -1,6 +1,6 @@
 using System;
 
-// INC 06 runtime layout fixture.
+// Runtime layout fixture for deterministic struct layout.
 //
 // Data is declared byte/int/byte. The authoritative layout service sorts by decreasing
 // alignment and keeps the result only when it strictly shrinks the object: 8 bytes instead

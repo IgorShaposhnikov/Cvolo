@@ -77,6 +77,7 @@ public sealed class PackCompileResult : IDisposable
 	/// </summary>
 	public byte[] ProduceObjectFile(string targetTriple)
 	{
+		RequireTarget(targetTriple);
 		var clang = RequireClang();
 		var output = Path.Combine(WorkingDirectory, $"module.{Sanitize(targetTriple)}.o");
 		ProcessRunner.Run(clang, "clang", "-target", targetTriple, "-c", LlFilePath, "-o", output);
@@ -89,6 +90,7 @@ public sealed class PackCompileResult : IDisposable
 	/// </summary>
 	public byte[] ProduceBitcode(string targetTriple)
 	{
+		RequireTarget(targetTriple);
 		if (_bitcodeByTarget.TryGetValue(targetTriple, out var cached))
 			return cached;
 
@@ -98,6 +100,14 @@ public sealed class PackCompileResult : IDisposable
 		var bitcode = File.ReadAllBytes(output);
 		_bitcodeByTarget[targetTriple] = bitcode;
 		return bitcode;
+	}
+
+	private void RequireTarget(string targetTriple)
+	{
+		if (!string.Equals(targetTriple, LayoutTarget, StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException($"Compilation was emitted for '{LayoutTarget}' and cannot produce artifacts for '{targetTriple}'.");
+		}
 	}
 
 	public void Dispose()
@@ -130,9 +140,20 @@ public sealed class PackCompileResult : IDisposable
 /// </summary>
 internal static class PackCompilation
 {
-	public static PackCompileResult Compile(ProjectManifest manifest, bool verbose = false, string configuration = BuildOutputLayout.DefaultConfiguration)
+	public static PackCompileResult Compile(
+		ProjectManifest manifest,
+		bool verbose = false,
+		string configuration = BuildOutputLayout.DefaultConfiguration,
+		string? targetTriple = null)
 	{
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
+
+		// Layouts, IR data layout and emitted objects must all describe the same ABI. Resolve the
+		// requested target once here and thread it through binding and code generation.
+		CodeGenerator.EnsureTargetsInitialized();
+		var target = targetTriple ?? TargetTriple.HostTriple();
+		var layoutProbe = new TargetLayout();
+		var pointerBytes = Math.Max(1, TargetLayout.ResolvePointerBits(layoutProbe.ResolveDataLayout(target)) / 8);
 
 		// 1. Disambiguate sources: everything still compiles with the standard library,
 		//    but only project files (non-stdlib) are shipped in the package source buffer.
@@ -179,8 +200,8 @@ internal static class PackCompilation
 
 		// 2. Parse.
 		var binder = new Binder();
-		binder.Context.NativePointerBytes = IntPtr.Size;
-		binder.Context.NativeTargetDisplay = TargetTriple.HostTriple();
+		binder.Context.NativePointerBytes = pointerBytes;
+		binder.Context.NativeTargetDisplay = target;
 		var asts = new List<CompilationUnitSyntax>();
 		var projectUnits = new HashSet<CompilationUnitSyntax>();
 		var projectFileSet = projectFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -398,7 +419,8 @@ internal static class PackCompilation
 			irVerifier,
 			enableTbaa: true,
 			checkedFfiBounds: false,
-			definedGlobalNames: packageGlobalDefinitions);
+			definedGlobalNames: packageGlobalDefinitions,
+			targetTriple: target);
 
 		var emitContext = binder.Context.FileContexts.TryGetValue(packagedProjectUnits[0], out var projectContext)
 			? projectContext

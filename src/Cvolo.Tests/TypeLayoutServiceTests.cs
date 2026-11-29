@@ -2,6 +2,7 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.Layout;
 
 namespace Cvolo.Tests;
 
@@ -67,7 +68,7 @@ public sealed class TypeLayoutServiceTests
 	[Fact]
 	public void Struct_With_Internal_And_Tail_Padding_Reports_Both()
 	{
-		// The increment's worked example with automatic optimization disabled: int, long, byte
+		// The byte/int/byte example with automatic optimization disabled: int, long, byte
 		// on a 64-bit target stays in source order and keeps its internal/tail padding.
 		var layout = Service().Inspect(
 			SequentialStruct("Header", ("Kind", TypeSymbol.Int), ("Payload", TypeSymbol.Long), ("Version", TypeSymbol.Byte)));
@@ -205,7 +206,7 @@ public sealed class TypeLayoutServiceTests
 		var layout = Service().Inspect(union);
 
 		Assert.Equal(9, layout.Size);
-		Assert.Equal(8, layout.Alignment);
+		Assert.Equal(1, layout.Alignment);
 		Assert.Equal("tag", layout.Members[0].Name);
 		Assert.Equal(1, layout.Members[1].Offset);
 	}
@@ -352,5 +353,174 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(first.Fingerprint, second.Fingerprint);
 		Assert.NotEqual(first.Fingerprint, sequential.Fingerprint);
 		Assert.NotEqual(first.Fingerprint, Service(target: "aarch64-unknown-linux-gnu").GetStructPlan(data).Fingerprint);
+	}
+
+	/// <summary>
+	/// A safe tagged union stores its payload at byte offset 1, so every array element advances by
+	/// one byte per stored payload byte regardless of the payload's natural alignment.
+	/// </summary>
+	[Fact]
+	public void Safe_Tagged_Union_Array_Stride_Follows_The_Byte_Aligned_Payload()
+	{
+		var service = Service();
+		var union = new UnionTypeSymbol(
+			"Tagged",
+			[
+				new UnionFieldSymbol("Small", TypeSymbol.Int, false),
+				new UnionFieldSymbol("Wide", TypeSymbol.Long, false),
+			]);
+
+		var layout = service.Inspect(union);
+		Assert.Equal(9, layout.Size);
+		Assert.Equal(1, layout.Alignment);
+		Assert.Equal(9, layout.PayloadSize);
+		Assert.Equal(0, layout.PaddingSize);
+		Assert.Equal(1, layout.Members[1].Offset);
+
+		var array = service.Inspect(new ArrayTypeSymbol(union, 3));
+		Assert.Equal(27, array.Size);
+		Assert.Equal(1, array.Alignment);
+		Assert.Equal(9, array.Stride);
+		Assert.Equal(9, array.ElementSize);
+		Assert.Equal(1, array.ElementAlignment);
+	}
+
+	/// <summary>
+	/// A raw union's array stride is its C-aligned object size, and an NPO option's stride is one
+	/// pointer, so aggregate layout never assumes the tagged-union byte stride for those cases.
+	/// </summary>
+	[Fact]
+	public void Raw_And_Npo_Union_Array_Strides_Use_Their_Own_Storage_Rules()
+	{
+		var service = Service();
+		var raw = new UnionTypeSymbol(
+			"Raw",
+			[
+				new UnionFieldSymbol("Small", TypeSymbol.Byte, false),
+				new UnionFieldSymbol("Wide", TypeSymbol.Long, false),
+			])
+		{ IsUnsafe = true };
+		var rawArray = service.Inspect(new ArrayTypeSymbol(raw, 3));
+		Assert.Equal(24, rawArray.Size);
+		Assert.Equal(8, rawArray.Alignment);
+		Assert.Equal(8, rawArray.Stride);
+
+		var npo = new UnionTypeSymbol(
+			"MaybeRef",
+			[
+				new UnionFieldSymbol("None", TypeSymbol.Void, true),
+				new UnionFieldSymbol("Some", new PointerTypeSymbol(TypeSymbol.Int, isMutable: false), false),
+			]);
+		var npoArray = service.Inspect(new ArrayTypeSymbol(npo, 2));
+		Assert.Equal(16, npoArray.Size);
+		Assert.Equal(8, npoArray.Alignment);
+		Assert.Equal(8, npoArray.Stride);
+	}
+
+	/// <summary>
+	/// An imported producer plan wins over the plan this compiler would otherwise infer. The
+	/// consumer must return the persisted object itself so no field offset can drift during a
+	/// second local computation.
+	/// </summary>
+	[Fact]
+	public void Imported_Plan_Is_Authoritative_Instead_Of_Locally_Recomputed()
+	{
+		var service = Service();
+		var declaration = Struct("Data", ("Kind", TypeSymbol.Byte), ("Value", TypeSymbol.Int), ("Flags", TypeSymbol.Byte));
+		var producerShape = SequentialStruct("Data", ("Kind", TypeSymbol.Byte), ("Value", TypeSymbol.Int), ("Flags", TypeSymbol.Byte));
+		var imported = service.GetStructPlan(producerShape);
+
+		service.RegisterImportedPlan(imported);
+
+		var actual = service.GetStructPlan(declaration);
+		Assert.Same(imported, actual);
+		Assert.Equal(12, actual.Size);
+		Assert.Equal([0L, 4L, 8L], actual.Fields.Select(field => field.Offset));
+
+		// Without the persisted plan the same declaration would be reordered into 8 bytes. This
+		// contrast proves the consumer did not silently fall back to its own ABI decision.
+		Assert.Equal(8, Service().GetStructPlan(declaration).Size);
+	}
+
+	/// <summary>
+	/// Two producer plans with different physical facts for one type name are a conflict, not a
+	/// "last writer wins" situation.
+	/// </summary>
+	[Fact]
+	public void Conflicting_Imported_Plans_For_The_Same_Type_Are_Rejected()
+	{
+		var service = Service();
+		var optimized = service.GetStructPlan(
+			Struct("Data", ("Kind", TypeSymbol.Byte), ("Value", TypeSymbol.Int), ("Flags", TypeSymbol.Byte)));
+		var sequential = service.GetStructPlan(
+			SequentialStruct("Data", ("Kind", TypeSymbol.Byte), ("Value", TypeSymbol.Int), ("Flags", TypeSymbol.Byte)));
+
+		service.RegisterImportedPlan(optimized);
+
+		var conflict = Assert.Throws<LayoutPlanConflictException>(() => service.RegisterImportedPlan(sequential));
+		Assert.Equal("Data", conflict.TypeName);
+		Assert.Equal(optimized.Fingerprint, conflict.ExistingFingerprint);
+		Assert.Equal(sequential.Fingerprint, conflict.NewFingerprint);
+	}
+
+	/// <summary>
+	/// A producer plan from another target is rejected at registration; reusing it for the current
+	/// target would silently mix ABI decisions.
+	/// </summary>
+	[Fact]
+	public void Imported_Plan_For_Another_Target_Is_Rejected()
+	{
+		var service = Service();
+		var foreign = Service(target: "aarch64-unknown-linux-gnu").GetStructPlan(
+			Struct("Data", ("Kind", TypeSymbol.Byte), ("Value", TypeSymbol.Int), ("Flags", TypeSymbol.Byte)));
+
+		var conflict = Assert.Throws<LayoutPlanConflictException>(() => service.RegisterImportedPlan(foreign));
+		Assert.Equal("Data", conflict.TypeName);
+		Assert.Equal(foreign.Fingerprint, conflict.NewFingerprint);
+	}
+
+	/// <summary>
+	/// A persisted plan whose field shapes no longer describe the declaration fails closed when
+	/// the plan is requested instead of being replaced by a local recomputation.
+	/// </summary>
+	[Fact]
+	public void Imported_Plan_With_A_Different_Declaration_Shape_Fails_Closed()
+	{
+		var service = Service();
+		var imported = service.GetStructPlan(
+			Struct("Shape", ("Known", TypeSymbol.Int), ("Changed", TypeSymbol.Byte)));
+		service.RegisterImportedPlan(imported);
+
+		var mismatch = Struct("Shape", ("Known", TypeSymbol.Int), ("Changed", TypeSymbol.Long));
+		var conflict = Assert.Throws<LayoutPlanConflictException>(() => service.GetStructPlan(mismatch));
+		Assert.Equal("Shape", conflict.TypeName);
+		Assert.Equal(imported.Fingerprint, conflict.ExistingFingerprint);
+	}
+
+	/// <summary>
+	/// A by-value nested field must contribute the imported representation, including its size and
+	/// offsets, to the enclosing struct's authoritative plan.
+	/// </summary>
+	[Fact]
+	public void Imported_Plan_Propagates_Through_Nested_By_Value_Fields()
+	{
+		var service = Service();
+		var inner = Struct("ImportedInner", ("First", TypeSymbol.Byte), ("Second", TypeSymbol.Long), ("Third", TypeSymbol.Byte));
+		var producerShape = SequentialStruct("ImportedInner", ("First", TypeSymbol.Byte), ("Second", TypeSymbol.Long), ("Third", TypeSymbol.Byte));
+		var imported = service.GetStructPlan(producerShape);
+		service.RegisterImportedPlan(imported);
+
+		var outer = Struct("Outer", ("Head", TypeSymbol.Byte), ("Inner", inner), ("Tail", TypeSymbol.Byte));
+		var layout = service.Inspect(outer);
+		var nested = Assert.Single(layout.Members, member => member.Name == "Inner");
+
+		Assert.Equal(24, nested.Size);
+		Assert.Equal(0, nested.Offset);
+		Assert.Equal(32, layout.Size);
+		Assert.Equal(8, service.TryGetFieldOffset(outer, ["Inner", "Second"]));
+
+		// Without the imported plan the inner struct would be optimized to 16 bytes and the outer
+		// object to 24 bytes, so these numbers show the dependency used the producer's plan.
+		Assert.Equal(16, Service().GetStructPlan(inner).Size);
 	}
 }

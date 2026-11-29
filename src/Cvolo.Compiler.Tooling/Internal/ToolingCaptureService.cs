@@ -191,6 +191,7 @@ internal static class ToolingCaptureService
 		plan.Alignment,
 		plan.PayloadSize,
 		plan.Fingerprint,
+		plan.CanonicalIdentity,
 		plan.Fields
 			.Select(field => new CapturedStructLayoutField(
 				field.Name,
@@ -229,7 +230,7 @@ internal static class ToolingCaptureService
 			})
 			.ToArray();
 
-		return new StructLayoutPlan(
+		var restored = new StructLayoutPlan(
 			layout.Name,
 			layout.Target,
 			layout.PointerBytes,
@@ -239,7 +240,10 @@ internal static class ToolingCaptureService
 			layout.Alignment,
 			layout.PayloadSize,
 			padding,
-			layout.Fingerprint);
+			layout.Fingerprint,
+			layout.CanonicalIdentity);
+		restored.ValidateSelf();
+		return restored;
 	}
 
 	private static CapturedSourceOrigin MapOrigin(SourceOrigin origin)
@@ -303,10 +307,14 @@ internal static class ToolingCaptureService
 		builder.Append("project=").Append(projectPath).Append('\n');
 
 		foreach (var source in sources.OrderBy(s => s.Path, StringComparer.Ordinal))
+		{
 			builder.Append("src:").Append(source.Path).Append('|').Append(source.Origin).Append('|').Append(source.Text).Append('\n');
+		}
 
 		foreach (var file in projectAndLockFiles.OrderBy(f => f.Path, StringComparer.Ordinal))
+		{
 			builder.Append("proj:").Append(file.Path).Append('|').Append(file.Text).Append('\n');
+		}
 
 		foreach (var external in externalUnits.OrderBy(e => e.FilePath, StringComparer.Ordinal))
 		{
@@ -318,7 +326,9 @@ internal static class ToolingCaptureService
 			if (external.DefaultabilityCertificates is { Count: > 0 } certificates)
 			{
 				foreach (var (typeName, certificate) in certificates.OrderBy(c => c.Key, StringComparer.Ordinal))
+				{
 					builder.Append("extcert:").Append(external.FilePath).Append('|').Append(typeName).Append('|').Append(certificate.State).Append('|').Append(certificate.Reason).Append('|').Append(certificate.Fingerprint).Append('\n');
+				}
 			}
 
 			// Imported physical layouts are part of the frozen ABI. A plan change must invalidate
@@ -334,6 +344,8 @@ internal static class ToolingCaptureService
 						.Append('|')
 						.Append(plan.Fingerprint)
 						.Append('|')
+						.Append(plan.CanonicalIdentity)
+						.Append('|')
 						.Append(plan.Target)
 						.Append('|')
 						.Append(plan.PointerBytes)
@@ -344,7 +356,9 @@ internal static class ToolingCaptureService
 		}
 
 		foreach (var source in packageSources.OrderBy(p => p.PackageId, StringComparer.Ordinal).ThenBy(p => p.RelativePath, StringComparer.Ordinal))
+		{
 			builder.Append("pkg:").Append(source.PackageId).Append('|').Append(source.Version).Append('|').Append(source.RelativePath).Append('|').Append(source.Source).Append('\n');
+		}
 
 		var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString()));
 		return Convert.ToHexString(bytes);

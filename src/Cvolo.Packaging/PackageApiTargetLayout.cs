@@ -1,0 +1,228 @@
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using Cvolo.Analysis.Layout;
+using Cvolo.Core.Layout;
+
+namespace Cvolo.Packaging;
+
+/// <summary>
+/// Authoritative struct layouts for one published target slice. The producer computes these from
+/// its bound compilation; the consumer validates them before trusting any imported ABI type.
+/// </summary>
+public sealed class PackageApiTargetLayout
+{
+	/// <summary>
+	/// Canonical LLVM triple of the slice this layout set belongs to.
+	/// </summary>
+	public string Target { get; init; } = string.Empty;
+
+	/// <summary>
+	/// Native pointer width of the slice this layout set belongs to.
+	/// </summary>
+	public int PointerBytes { get; init; }
+
+	/// <summary>
+	/// Independent revision of the physical layout rules used by the producer.
+	/// </summary>
+	public int? LayoutRevision { get; init; }
+
+	public IReadOnlyList<PackageStructLayout> StructLayouts { get; init; } = [];
+
+	/// <summary>
+	/// Producer-side plans. Never persisted; the projected DTOs above are.
+	/// </summary>
+	[JsonIgnore]
+	public IReadOnlyDictionary<string, StructLayoutPlan>? ProducerPlans { get; init; }
+
+	public static PackageApiTargetLayout FromProducer(IReadOnlyList<PackageApiUnit> units, PackageApiTargetLayout source)
+	{
+		if (string.IsNullOrWhiteSpace(source.Target))
+			throw Invalid("target triple is missing");
+		if (source.PointerBytes <= 0)
+			throw Invalid("pointer width is invalid");
+		if (source.LayoutRevision != LayoutCompatibility.CurrentRevision)
+			throw Invalid($"layout revision {source.LayoutRevision?.ToString() ?? "missing"} is not the producer revision");
+
+		var result = new List<PackageStructLayout>();
+		foreach (var unit in units)
+		{
+			string Qualified(string name) => string.IsNullOrEmpty(unit.Namespace) ? name : $"{unit.Namespace}.{name}";
+			foreach (var type in unit.Structs.Where(type => type.GenericParameters.Count == 0))
+			{
+				var qualified = Qualified(type.Name);
+				if (source.ProducerPlans is null || !source.ProducerPlans.TryGetValue(qualified, out var plan))
+				{
+					throw Invalid($"producer did not compute a plan for '{qualified}'");
+				}
+
+				var identity = PackageApiMetadata.ComputeStructFingerprint(type.Name, type.EmbeddedType, type.Fields, type.Attributes);
+				result.Add(PackageStructLayout.From(qualified, identity, plan));
+			}
+		}
+
+		return new PackageApiTargetLayout
+		{
+			Target = source.Target,
+			PointerBytes = source.PointerBytes,
+			LayoutRevision = source.LayoutRevision,
+			StructLayouts = result,
+		};
+	}
+
+	/// <summary>
+	/// Validates the persisted facts against the serialized API shape and materializes the same
+	/// plan objects the producer used. No layout is ever recomputed on the consumer side.
+	/// </summary>
+	public IReadOnlyDictionary<string, StructLayoutPlan> Resolve(
+		IReadOnlyList<PackageApiUnit> units,
+		string targetDisplay,
+		int pointerBytes)
+	{
+		if (LayoutRevision is null)
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.MissingLayoutRevision,
+				$"Precompiled layout metadata for '{Target}' has no revision.",
+				$"Expected layout revision {LayoutCompatibility.CurrentRevision}. Rebuild the package.");
+		}
+
+		if (!LayoutCompatibility.IsSupported(LayoutRevision.Value))
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.UnsupportedLayoutRevision,
+				$"Layout revision {LayoutRevision.Value} for '{Target}' is not supported.",
+				$"This compiler supports revisions {LayoutCompatibility.MinimumRevision} through {LayoutCompatibility.MaximumRevision}.");
+		}
+
+		if (!string.Equals(Target, targetDisplay, StringComparison.Ordinal) || PointerBytes != pointerBytes)
+		{
+			throw new PackageException(
+				PackageDiagnosticIds.LayoutTargetMismatch,
+				$"Layout metadata targets '{Target}' with {PointerBytes}-byte pointers; consumer target is '{targetDisplay}' with {pointerBytes}-byte pointers.",
+				"Rebuild the package for the consumer target.");
+		}
+
+		var structs = new Dictionary<string, (PackageApiStruct Type, string? Namespace)>(StringComparer.Ordinal);
+		foreach (var unit in units)
+		{
+			string Qualified(string name) => string.IsNullOrEmpty(unit.Namespace) ? name : $"{unit.Namespace}.{name}";
+			foreach (var type in unit.Structs)
+			{
+				structs[Qualified(type.Name)] = (type, unit.Namespace);
+			}
+		}
+
+		var concrete = structs.Where(entry => entry.Value.Type.GenericParameters.Count == 0)
+			.ToDictionary(entry => entry.Key, entry => entry.Value.Type, StringComparer.Ordinal);
+		if (StructLayouts.Count == 0)
+		{
+			if (concrete.Count > 0)
+			{
+				throw Invalid($"target '{Target}' has API structs but no persisted layouts");
+			}
+
+			return new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
+		}
+
+		var result = new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal);
+		foreach (var layout in StructLayouts)
+		{
+			layout.ValidateSelf();
+			if (!string.Equals(layout.Target, targetDisplay, StringComparison.Ordinal) || layout.PointerBytes != pointerBytes)
+			{
+				throw new PackageException(
+					PackageDiagnosticIds.LayoutTargetMismatch,
+					$"Layout for '{layout.Name}' targets '{layout.Target}' with {layout.PointerBytes}-byte pointers.",
+					$"Consumer target is '{targetDisplay}' with {pointerBytes}-byte pointers.");
+			}
+
+			if (!result.TryAdd(layout.Name, layout.ToPlan()))
+			{
+				throw Invalid($"duplicate layout for '{layout.Name}'");
+			}
+
+			if (!structs.TryGetValue(layout.Name, out var shape))
+			{
+				throw Identity($"persisted layout '{layout.Name}' has no matching API struct");
+			}
+
+			var type = shape.Type;
+			if (type.GenericParameters.Count > 0)
+			{
+				throw Invalid($"persisted layout '{layout.Name}' refers to a generic template");
+			}
+
+			var identity = PackageApiMetadata.ComputeStructFingerprint(type.Name, type.EmbeddedType, type.Fields, type.Attributes);
+			if (!string.Equals(layout.CanonicalIdentity, identity, StringComparison.Ordinal))
+			{
+				throw Identity($"persisted layout '{layout.Name}' does not match its canonical type shape");
+			}
+
+			VerifyFieldShape(layout, type, shape.Namespace);
+		}
+
+		foreach (var name in concrete.Keys)
+		{
+			if (!result.ContainsKey(name))
+				throw Invalid($"API struct '{name}' has no persisted layout");
+		}
+
+		return result;
+	}
+
+	private static void VerifyFieldShape(PackageStructLayout layout, PackageApiStruct type, string? ns)
+	{
+		if (layout.Fields.Count != type.Fields.Count)
+		{
+			throw Invalid($"layout '{layout.Name}' has {layout.Fields.Count} field(s) but the API shape has {type.Fields.Count}");
+		}
+
+		var byDeclaration = new Dictionary<int, PackageStructLayoutField>();
+		foreach (var field in layout.Fields)
+		{
+			if (!byDeclaration.TryAdd(field.DeclarationIndex, field))
+			{
+				throw Invalid($"layout '{layout.Name}' has duplicate declaration indices");
+			}
+		}
+
+		for (var index = 0; index < type.Fields.Count; index++)
+		{
+			if (!byDeclaration.TryGetValue(index, out var field))
+			{
+				throw Invalid($"layout '{layout.Name}' is missing declaration index {index}");
+			}
+
+			var expected = type.Fields[index];
+
+			// Producer layout fields render bound symbols, which qualify named types with the
+			// declaring namespace. The serialized API keeps the source spelling. Compare both
+			// after removing that one namespace prefix so local references agree without
+			// accepting a type from a different namespace.
+			var actualType = NormalizeTypeDisplay(field.Type, ns);
+			var expectedType = NormalizeTypeDisplay(expected.Type, ns);
+			if (!string.Equals(field.Name, expected.Name, StringComparison.Ordinal) || !string.Equals(actualType, expectedType, StringComparison.Ordinal))
+			{
+				throw Identity($"layout '{layout.Name}' field {index} is '{field.Name}: {field.Type}' but the API shape declares '{expected.Name}: {expected.Type}'");
+			}
+		}
+	}
+
+	private static string NormalizeTypeDisplay(string type, string? ns)
+	{
+		if (string.IsNullOrEmpty(type) || string.IsNullOrEmpty(ns))
+			return type;
+
+		return Regex.Replace(type, $@"(?<![\w.]){Regex.Escape(ns)}\.", string.Empty);
+	}
+
+	private static PackageException Invalid(string detail)
+	{
+		return new(PackageDiagnosticIds.LayoutMetadataInvalid, "Precompiled struct layout metadata is invalid.", detail);
+	}
+
+	private static PackageException Identity(string detail)
+	{
+		return new(PackageDiagnosticIds.LayoutIdentityMismatch, "Precompiled struct layout metadata does not match the package API.", detail);
+	}
+}

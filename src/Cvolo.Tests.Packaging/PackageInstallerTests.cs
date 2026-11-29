@@ -214,10 +214,21 @@ public sealed class PackageInstallerTests : IDisposable
 			Dependencies = new[] { new PackageReference("Bar", "^1.0.0") },
 			Slices = slices
 		});
-		var sector = new byte[json.Length + 6];
+		var layoutJson = new Cvolo.Packaging.PackageApiMetadata
+		{
+			TargetLayouts = slices
+				.Select(slice => new Cvolo.Packaging.PackageApiTargetLayout
+				{
+					Target = slice.Triple,
+					PointerBytes = IntPtr.Size,
+					LayoutRevision = Cvolo.Core.Layout.LayoutCompatibility.CurrentRevision,
+				})
+				.ToArray(),
+		}.Serialize();
+		var sector = new byte[4 + json.Length + layoutJson.Length];
 		BinaryPrimitives.WriteUInt32LittleEndian(sector, (uint)json.Length);
 		json.CopyTo(sector, 4);
-		"{}"u8.CopyTo(sector.AsSpan(4 + json.Length));
+		layoutJson.CopyTo(sector, 4 + json.Length);
 		var writer = new CvlArchiveWriter();
 		writer.SetSector(1, sector);
 		writer.SetSector(2, fat ? new byte[] { 1, 2, 3, 4 } : new byte[] { 3, 4 });

@@ -356,6 +356,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			IsMustUse = isMustUse,
 			MustUseMessage = mustUseMsg
 		};
+		symbol.MarkLayoutIncomplete();
 
 		context.StructTypes[mangledName] = symbol;
 		_pendingStructs.Add(new PendingStruct(unit, structDecl, symbol, appliedAttrs, isGenericTemplate));

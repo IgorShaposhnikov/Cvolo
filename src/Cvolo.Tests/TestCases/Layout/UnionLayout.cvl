@@ -1,0 +1,43 @@
+using System;
+
+// Runtime layout fixture for unions and null-pointer-optimized references.
+//
+// A safe tagged union is represented as one tag byte followed by an opaque byte payload that is
+// large enough for the widest variant. The payload begins at offset 1, so the whole object is
+// byte-aligned and an array uses a 9-byte stride rather than the payload's natural alignment.
+//
+// An unsafe union keeps C-style overlapping storage: its size and stride are rounded up to the
+// widest variant's alignment. Option<ref T> collapses to one pointer and must keep a pointer-sized
+// stride so arrays and field access observe the same flat representation as the producer.
+
+union TaggedValue
+{
+    int Small;
+    long Wide;
+}
+
+unsafe union RawValue
+{
+    byte Small;
+    long Wide;
+}
+
+int main()
+{
+    Console.WriteLine($"Tagged: {sizeof<TaggedValue>()}/{alignof<TaggedValue>()}/{sizeof<TaggedValue[2]>()}");
+
+    Console.WriteLine($"Raw: {sizeof<RawValue>()}/{alignof<RawValue>()}/{sizeof<RawValue[2]>()}");
+
+    val int payload = 77;
+    val Option<ref int> slot = Option<ref int> { Some: ref payload };
+    if (slot is Some observed)
+    {
+        Console.WriteLine($"Npo: {sizeof<Option<ref int>>()}/{alignof<Option<ref int>>()}/{sizeof<Option<ref int>[2]>()}/{observed}");
+    }
+    else
+    {
+        Console.WriteLine("Npo: unexpected none");
+    }
+
+    return 0;
+}

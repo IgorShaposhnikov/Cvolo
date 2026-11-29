@@ -115,10 +115,22 @@ public sealed class PackageBuildRestoreServiceTests : IDisposable
 			Dependencies = Array.Empty<PackageReference>(),
 			Slices = slices
 		});
-		var sector = new byte[json.Length + 6];
+		var layoutJson = new Cvolo.Packaging.PackageApiMetadata
+		{
+			TargetLayouts =
+			[
+				new Cvolo.Packaging.PackageApiTargetLayout
+				{
+					Target = TargetTriple.HostTriple(),
+					PointerBytes = IntPtr.Size,
+					LayoutRevision = Cvolo.Core.Layout.LayoutCompatibility.CurrentRevision,
+				},
+			],
+		}.Serialize();
+		var sector = new byte[4 + json.Length + layoutJson.Length];
 		BinaryPrimitives.WriteUInt32LittleEndian(sector, (uint)json.Length);
 		json.CopyTo(sector, 4);
-		"{}"u8.CopyTo(sector.AsSpan(4 + json.Length));
+		layoutJson.CopyTo(sector, 4 + json.Length);
 
 		var writer = new CvlArchiveWriter();
 		writer.SetSector(1, sector);

@@ -80,7 +80,17 @@ public sealed class PackageStructLayout
 
 		// Recompute the digest from the persisted facts. Passing the stored fingerprint here
 		// would make ValidateSelf's equality check tautological.
-		return new StructLayoutPlan(Name, Target, PointerBytes, policy, fields, Size, Alignment, PayloadSize, padding);
+		return new StructLayoutPlan(
+			Name,
+			Target,
+			PointerBytes,
+			policy,
+			fields,
+			Size,
+			Alignment,
+			PayloadSize,
+			padding,
+			canonicalIdentity: CanonicalIdentity);
 	}
 
 	/// <summary>

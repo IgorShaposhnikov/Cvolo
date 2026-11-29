@@ -1,5 +1,3 @@
-using Cvolo.Projects;
-
 namespace Cvolo.Compiler.Tooling;
 
 /// <summary>
@@ -79,6 +77,7 @@ public sealed record CapturedStructLayout(
 	long Alignment,
 	long PayloadSize,
 	string Fingerprint,
+	string? CanonicalIdentity,
 	IReadOnlyList<CapturedStructLayoutField> Fields,
 	IReadOnlyList<CapturedStructLayoutPadding> Padding);
 
@@ -126,7 +125,7 @@ public sealed record FrozenUniverseCapture(
 	/// <summary>
 	/// The capture schema version understood by this build of the tooling.
 	/// </summary>
-	public const int CurrentSchemaVersion = 1;
+	public const int CurrentSchemaVersion = 2;
 }
 
 /// <summary>

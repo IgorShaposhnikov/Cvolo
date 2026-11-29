@@ -330,9 +330,15 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		});
 		var layoutJson = new PackageApiMetadata
 		{
-			LayoutRevision = LayoutCompatibility.CurrentRevision,
-			LayoutTarget = triple,
-			LayoutPointerBytes = IntPtr.Size,
+			TargetLayouts =
+			[
+				new PackageApiTargetLayout
+				{
+					Target = triple,
+					PointerBytes = IntPtr.Size,
+					LayoutRevision = LayoutCompatibility.CurrentRevision,
+				},
+			],
 		}.Serialize();
 		var sector1 = new byte[4 + json.Length + layoutJson.Length];
 		BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)json.Length);

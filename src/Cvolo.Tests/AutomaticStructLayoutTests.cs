@@ -3,7 +3,7 @@ using Cvolo.Tests.Core;
 namespace Cvolo.Tests;
 
 /// <summary>
-/// End-to-end checks for INC 06: the authoritative plan drives sizeof/offsetof, field
+/// End-to-end checks for deterministic struct layout: the authoritative plan drives sizeof/offsetof, field
 /// access, nested aggregates, arrays, generic specializations and [SequentialLayout],
 /// identically at -O0 and -O3.
 /// </summary>

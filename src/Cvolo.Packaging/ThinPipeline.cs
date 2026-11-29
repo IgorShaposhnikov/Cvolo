@@ -32,10 +32,20 @@ public static class ThinPipeline
 			new CvlSliceEntry(triple, new(0, slice?.Sector2.Length ?? 0), new(0, slice?.Sector3.Length ?? 0))
 		});
 		var json = JsonSerializer.SerializeToUtf8Bytes(manifest);
-		var metadata = new byte[4 + json.Length + payload.Length - 4 - length];
+		var metadataObject = JsonNode.Parse(payload[(4 + length)..])?.AsObject();
+		if (metadataObject?["TargetLayouts"] is JsonArray targetLayouts)
+		{
+			metadataObject["TargetLayouts"] = JsonSerializer.SerializeToNode(
+				targetLayouts
+					.Where(entry => string.Equals(entry?["Target"]?.GetValue<string>(), triple, StringComparison.Ordinal))
+					.ToArray());
+		}
+
+		var trailing = metadataObject is null ? [] : JsonSerializer.SerializeToUtf8Bytes(metadataObject);
+		var metadata = new byte[4 + json.Length + trailing.Length];
 		BinaryPrimitives.WriteUInt32LittleEndian(metadata, (uint)json.Length);
 		json.CopyTo(metadata, 4);
-		payload[(4 + length)..].CopyTo(metadata.AsSpan(4 + json.Length));
+		trailing.CopyTo(metadata.AsSpan(4 + json.Length));
 		var writer = new CvlArchiveWriter
 		{
 			CompilerToolchainVersion = archive.Header.CompilerToolchainVersion,
@@ -50,6 +60,15 @@ public static class ThinPipeline
 		writer.Write(outputPath, key);
 	}
 
-	private static byte[] Extract(CvlArchive archive, int sector, CvlSectorRange range) =>
-		range.Length == 0 ? [] : archive.GetSectorPayload(sector).Slice(checked((int)range.Offset), checked((int)range.Length)).ToArray();
+	private static byte[] Extract(CvlArchive archive, int sector, CvlSectorRange range)
+	{
+		if (range.Length == 0)
+		{
+			return [];
+		}
+		else
+		{
+			return archive.GetSectorPayload(sector).Slice(checked((int)range.Offset), checked((int)range.Length)).ToArray();
+		}
+	}
 }

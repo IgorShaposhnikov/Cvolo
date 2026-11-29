@@ -15,9 +15,9 @@ using Cvolo.Syntax.Antlr;
 namespace Cvolo.Tests.Packaging;
 
 /// <summary>
-/// Producer/consumer regression coverage for INC 06 package layout metadata. Producer plans are
-/// serialized into Sector 1, validated on load, then registered into the consumer's single layout
-/// service so imported ABI types are never recomputed with different field order or offsets.
+/// Producer/consumer regression coverage for deterministic struct layout metadata. Producer plans
+/// are stored per target in Sector 1, validated on load, then registered into the consumer's single
+/// layout service so imported ABI types are never recomputed with different field order or offsets.
 /// </summary>
 public sealed class PackageLayoutCompatibilityTests
 {
@@ -31,12 +31,13 @@ public sealed class PackageLayoutCompatibilityTests
 		var metadata = CreateProducerMetadata(target);
 
 		var consumer = RoundTripThroughArchive(metadata, target);
+		var targetLayout = Assert.Single(consumer.TargetLayouts);
 
-		Assert.Equal(LayoutCompatibility.CurrentRevision, consumer.LayoutRevision);
-		Assert.Equal(target, consumer.LayoutTarget);
-		Assert.Equal(IntPtr.Size, consumer.LayoutPointerBytes);
+		Assert.Equal(LayoutCompatibility.CurrentRevision, targetLayout.LayoutRevision);
+		Assert.Equal(target, targetLayout.Target);
+		Assert.Equal(IntPtr.Size, targetLayout.PointerBytes);
 
-		var persisted = Assert.Single(consumer.StructLayouts);
+		var persisted = Assert.Single(targetLayout.StructLayouts);
 		Assert.Equal(TypeName, persisted.Name);
 		Assert.Equal(StructLayoutPolicy.Optimized.ToString(), persisted.Policy);
 		Assert.Equal(8, persisted.Size);
@@ -73,6 +74,7 @@ public sealed class PackageLayoutCompatibilityTests
 		var imported = Assert.Single(resolved);
 		Assert.Equal(TypeName, imported.Key);
 		Assert.Equal(ProducerPlan(target).Fingerprint, imported.Value.Fingerprint);
+		Assert.Equal(persisted.CanonicalIdentity, imported.Value.CanonicalIdentity);
 		Assert.Equal(8, imported.Value.Size);
 		Assert.Equal(4, imported.Value.Field("Kind").Offset);
 		Assert.Equal(0, imported.Value.Field("Value").Offset);
@@ -108,6 +110,7 @@ struct Data
 		var consumerPlan = binder.Context.LayoutService.GetStructPlan(symbol);
 
 		Assert.Equal(plan.Fingerprint, consumerPlan.Fingerprint);
+		Assert.Equal(plan.CanonicalIdentity, consumerPlan.CanonicalIdentity);
 		Assert.Equal(plan.Fields.Select(field => (field.Name, field.TypeDisplay, field.DeclarationIndex, field.PhysicalIndex, field.Offset)),
 			consumerPlan.Fields.Select(field => (field.Name, field.TypeDisplay, field.DeclarationIndex, field.PhysicalIndex, field.Offset)));
 	}
@@ -116,14 +119,15 @@ struct Data
 	[Fact]
 	public void Resolve_RejectsMissingOrUnsupportedLayoutRevision()
 	{
-		var metadata = CreateProducerMetadata(TargetTriple.HostTriple());
+		var target = TargetTriple.HostTriple();
+		var original = Assert.Single(CreateProducerMetadata(target).TargetLayouts);
 
-		var missing = Assert.Throws<PackageException>(() => WithRevision(metadata, null)
-			.ResolveStructLayouts(TargetTriple.HostTriple(), IntPtr.Size));
+		var missing = Assert.Throws<PackageException>(() => WithMissingRevision(original)
+			.ResolveStructLayouts(target, IntPtr.Size));
 		Assert.Equal(PackageDiagnosticIds.MissingLayoutRevision, missing.Code);
 
-		var unsupported = Assert.Throws<PackageException>(() => WithRevision(metadata, LayoutCompatibility.MaximumRevision + 1)
-			.ResolveStructLayouts(TargetTriple.HostTriple(), IntPtr.Size));
+		var unsupported = Assert.Throws<PackageException>(() => WithTargetLayout(original, revision: LayoutCompatibility.MaximumRevision + 1)
+			.ResolveStructLayouts(target, IntPtr.Size));
 		Assert.Equal(PackageDiagnosticIds.UnsupportedLayoutRevision, unsupported.Code);
 	}
 
@@ -134,9 +138,11 @@ struct Data
 		var target = TargetTriple.HostTriple();
 		var metadata = CreateProducerMetadata(target);
 
-		var exception = Assert.Throws<PackageException>(() => metadata.ResolveStructLayouts("not-the-producer-target", IntPtr.Size));
+		var tripleMismatch = Assert.Throws<PackageException>(() => metadata.ResolveStructLayouts("not-the-producer-target", IntPtr.Size));
+		Assert.Equal(PackageDiagnosticIds.LayoutTargetMismatch, tripleMismatch.Code);
 
-		Assert.Equal(PackageDiagnosticIds.LayoutTargetMismatch, exception.Code);
+		var pointerMismatch = Assert.Throws<PackageException>(() => metadata.ResolveStructLayouts(target, IntPtr.Size == 8 ? 4 : 8));
+		Assert.Equal(PackageDiagnosticIds.LayoutTargetMismatch, pointerMismatch.Code);
 	}
 
 	/// <summary>The persisted layout must describe the exact canonical API struct shape.</summary>
@@ -144,27 +150,54 @@ struct Data
 	public void Resolve_RejectsCanonicalIdentityMismatch()
 	{
 		var target = TargetTriple.HostTriple();
-		var metadata = CreateProducerMetadata(target);
-		var persisted = Assert.Single(metadata.StructLayouts);
-		var tampered = Clone(metadata, structLayouts:
-		[
-			new PackageStructLayout
-			{
-				Name = persisted.Name,
-				CanonicalIdentity = "tampered-identity",
-				Target = persisted.Target,
-				PointerBytes = persisted.PointerBytes,
-				Policy = persisted.Policy,
-				Size = persisted.Size,
-				Alignment = persisted.Alignment,
-				PayloadSize = persisted.PayloadSize,
-				Fingerprint = persisted.Fingerprint,
-				Fields = persisted.Fields,
-				Padding = persisted.Padding,
-			}
-		]);
+		var original = Assert.Single(CreateProducerMetadata(target).TargetLayouts);
+		var persisted = Assert.Single(original.StructLayouts);
+		var tampered = WithTargetLayout(original,
+			structLayouts:
+			[
+				new PackageStructLayout
+				{
+					Name = persisted.Name,
+					CanonicalIdentity = "tampered-identity",
+					Target = persisted.Target,
+					PointerBytes = persisted.PointerBytes,
+					Policy = persisted.Policy,
+					Size = persisted.Size,
+					Alignment = persisted.Alignment,
+					PayloadSize = persisted.PayloadSize,
+					Fingerprint = persisted.Fingerprint,
+					Fields = persisted.Fields,
+					Padding = persisted.Padding,
+				},
+			]);
 
 		var exception = Assert.Throws<PackageException>(() => tampered.ResolveStructLayouts(target, IntPtr.Size));
+
+		Assert.Equal(PackageDiagnosticIds.LayoutIdentityMismatch, exception.Code);
+	}
+
+	/// <summary>Bound field names may carry the producer namespace while the API keeps source spelling.</summary>
+	[Fact]
+	public void Resolve_AcceptsNamespaceQualifiedFieldTypeFromTheSameUnit()
+	{
+		var target = TargetTriple.HostTriple();
+		var metadata = CreateNestedProducerMetadata(target, "Layout.Data");
+
+		var resolved = metadata.ResolveStructLayouts(target, IntPtr.Size);
+		var container = resolved["Layout.Container"];
+
+		Assert.Equal("Layout.Data", container.Field("Item").TypeDisplay);
+		Assert.Equal(2, resolved.Count);
+	}
+
+	/// <summary>A field type from another namespace is still rejected as an identity mismatch.</summary>
+	[Fact]
+	public void Resolve_RejectsFieldTypeQualifiedWithADifferentNamespace()
+	{
+		var target = TargetTriple.HostTriple();
+		var metadata = CreateNestedProducerMetadata(target, "Other.Data");
+
+		var exception = Assert.Throws<PackageException>(() => metadata.ResolveStructLayouts(target, IntPtr.Size));
 
 		Assert.Equal(PackageDiagnosticIds.LayoutIdentityMismatch, exception.Code);
 	}
@@ -174,27 +207,42 @@ struct Data
 	public void Resolve_RejectsFingerprintThatDoesNotMatchPersistedFacts()
 	{
 		var target = TargetTriple.HostTriple();
-		var metadata = CreateProducerMetadata(target);
-		var persisted = Assert.Single(metadata.StructLayouts);
-		var tampered = Clone(metadata, structLayouts:
-		[
-			new PackageStructLayout
-			{
-				Name = persisted.Name,
-				CanonicalIdentity = persisted.CanonicalIdentity,
-				Target = persisted.Target,
-				PointerBytes = persisted.PointerBytes,
-				Policy = persisted.Policy,
-				Size = persisted.Size,
-				Alignment = persisted.Alignment,
-				PayloadSize = persisted.PayloadSize,
-				Fingerprint = new string('0', 64),
-				Fields = persisted.Fields,
-				Padding = persisted.Padding,
-			}
-		]);
+		var original = Assert.Single(CreateProducerMetadata(target).TargetLayouts);
+		var persisted = Assert.Single(original.StructLayouts);
+		var tampered = WithTargetLayout(original,
+			structLayouts:
+			[
+				new PackageStructLayout
+				{
+					Name = persisted.Name,
+					CanonicalIdentity = persisted.CanonicalIdentity,
+					Target = persisted.Target,
+					PointerBytes = persisted.PointerBytes,
+					Policy = persisted.Policy,
+					Size = persisted.Size,
+					Alignment = persisted.Alignment,
+					PayloadSize = persisted.PayloadSize,
+					Fingerprint = new string('0', 64),
+					Fields = persisted.Fields,
+					Padding = persisted.Padding,
+				},
+			]);
 
 		var exception = Assert.Throws<PackageException>(() => tampered.ResolveStructLayouts(target, IntPtr.Size));
+
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+	}
+
+	/// <summary>Duplicate persisted layouts for one type are rejected instead of silently overwriting.</summary>
+	[Fact]
+	public void Resolve_RejectsDuplicateLayoutEntriesForSameType()
+	{
+		var target = TargetTriple.HostTriple();
+		var original = Assert.Single(CreateProducerMetadata(target).TargetLayouts);
+		var persisted = Assert.Single(original.StructLayouts);
+		var duplicated = WithTargetLayout(original, structLayouts: [persisted, persisted]);
+
+		var exception = Assert.Throws<PackageException>(() => duplicated.ResolveStructLayouts(target, IntPtr.Size));
 
 		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
 	}
@@ -212,12 +260,18 @@ struct Data
     byte Flags;
 }
 """) };
+		var targetLayout = new PackageApiTargetLayout
+		{
+			Target = target,
+			PointerBytes = IntPtr.Size,
+			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			ProducerPlans = new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal)
+			{
+				[TypeName] = plan,
+			},
+		};
 
-		return PackageApiMetadata.FromCompilationUnits(
-			units,
-			structLayouts: new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal) { [TypeName] = plan },
-			layoutTarget: target,
-			layoutPointerBytes: IntPtr.Size);
+		return PackageApiMetadata.FromCompilationUnits(units, targetLayouts: [targetLayout]);
 	}
 
 	private static StructLayoutPlan ProducerPlan(string target)
@@ -232,28 +286,84 @@ struct Data
 		return service.GetStructPlan(type);
 	}
 
-	private static PackageApiMetadata Clone(
-		PackageApiMetadata source,
-		IReadOnlyList<PackageStructLayout>? structLayouts = null) =>
-		WithRevision(source, source.LayoutRevision, structLayouts);
-
-	private static PackageApiMetadata WithRevision(
-		PackageApiMetadata source,
-		int? layoutRevision,
-		IReadOnlyList<PackageStructLayout>? structLayouts = null)
+	private static PackageApiMetadata CreateNestedProducerMetadata(string target, string itemTypeDisplay)
 	{
-		var target = TargetTriple.HostTriple();
-		return new PackageApiMetadata
+		var service = new TypeLayoutService(IntPtr.Size, target);
+		var dataFields = new[] { new StructFieldSymbol("Value", TypeSymbol.Byte) };
+		var dataPlan = service.GetStructPlan(new StructTypeSymbol("Layout.Data", dataFields));
+		var itemType = new StructTypeSymbol(itemTypeDisplay, dataFields);
+		var containerPlan = service.GetStructPlan(new StructTypeSymbol("Layout.Container",
+		[
+			new StructFieldSymbol("Tag", TypeSymbol.Byte),
+			new StructFieldSymbol("Item", itemType),
+			new StructFieldSymbol("Tail", TypeSymbol.Byte),
+		]));
+
+		var units = new[] { Parse("""
+namespace Layout;
+
+struct Data
+{
+    byte Value;
+}
+
+struct Container
+{
+    byte Tag;
+    Data Item;
+    byte Tail;
+}
+""") };
+		var targetLayout = new PackageApiTargetLayout
 		{
-			Format = source.Format,
-			Units = source.Units,
-			NativeLibraries = source.NativeLibraries,
-			LayoutRevision = layoutRevision,
-			LayoutTarget = source.LayoutTarget ?? target,
-			LayoutPointerBytes = source.LayoutPointerBytes ?? IntPtr.Size,
-			StructLayouts = structLayouts ?? source.StructLayouts,
+			Target = target,
+			PointerBytes = IntPtr.Size,
+			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			ProducerPlans = new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal)
+			{
+				["Layout.Data"] = dataPlan,
+				["Layout.Container"] = containerPlan,
+			},
 		};
+
+		return PackageApiMetadata.FromCompilationUnits(units, targetLayouts: [targetLayout]);
 	}
+
+	private static PackageApiMetadata WithTargetLayout(
+		PackageApiTargetLayout targetLayout,
+		int? revision = null,
+		IReadOnlyList<PackageStructLayout>? structLayouts = null) => new()
+	{
+		Format = PackageApiMetadata.FormatId,
+		Units = CreateProducerMetadata(targetLayout.Target).Units,
+		TargetLayouts =
+		[
+			new PackageApiTargetLayout
+			{
+				Target = targetLayout.Target,
+				PointerBytes = targetLayout.PointerBytes,
+				LayoutRevision = revision ?? targetLayout.LayoutRevision,
+				StructLayouts = structLayouts ?? targetLayout.StructLayouts,
+			},
+		],
+	};
+
+	/// <summary>Emits a v3 metadata envelope with an explicit null revision to exercise the load-time gate.</summary>
+	private static PackageApiMetadata WithMissingRevision(PackageApiTargetLayout targetLayout) => new()
+	{
+		Format = PackageApiMetadata.FormatId,
+		Units = CreateProducerMetadata(targetLayout.Target).Units,
+		TargetLayouts =
+		[
+			new PackageApiTargetLayout
+			{
+				Target = targetLayout.Target,
+				PointerBytes = targetLayout.PointerBytes,
+				LayoutRevision = null,
+				StructLayouts = targetLayout.StructLayouts,
+			},
+		],
+	};
 
 	private static CompilationUnitSyntax Parse(string source)
 	{

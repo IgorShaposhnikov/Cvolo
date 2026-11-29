@@ -46,12 +46,20 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		LLVMSharp.Interop.LLVM.InitializeAllAsmPrinters();
 	}
 
-	public CodeGenerator(string moduleName, TargetLayout targetLayout, ILLVMOptimizer? optimizer = null, IRVerifier? irVerifier = null, bool enableTbaa = true, bool checkedFfiBounds = false, IReadOnlySet<string>? definedGlobalNames = null, DebugInfoOptions? debugInfo = null)
+	/// <summary>
+	/// Forces target registration for callers that need to resolve an ABI data layout before
+	/// constructing a generator.
+	/// </summary>
+	public static void EnsureTargetsInitialized()
+	{
+	}
+
+	public CodeGenerator(string moduleName, TargetLayout targetLayout, ILLVMOptimizer? optimizer = null, IRVerifier? irVerifier = null, bool enableTbaa = true, bool checkedFfiBounds = false, IReadOnlySet<string>? definedGlobalNames = null, DebugInfoOptions? debugInfo = null, string? targetTriple = null)
 	{
 		var llvmContext = LLVMContextRef.Global;
 		var module = llvmContext.CreateModuleWithName(moduleName);
 		var builder = llvmContext.CreateBuilder();
-		targetLayout.Apply(module, LLVMTargetRef.DefaultTriple);
+		targetLayout.Apply(module, targetTriple ?? LLVMTargetRef.DefaultTriple);
 
 		// Debug metadata sizes types against the active data layout, so its builder may only be
 		// created once TargetLayout.Apply has stamped the module. Nothing is allocated when the
