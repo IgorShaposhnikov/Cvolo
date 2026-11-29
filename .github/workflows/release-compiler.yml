@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+# Enabled unless the repository Actions variable is explicitly set to false.
+env:
+  CvoloReleaseSecurityGate: ${{ vars.CVOLO_RELEASE_SECURITY_GATE != 'false' }}
+
 jobs:
   validate:
     name: Validate release identity
@@ -42,7 +46,7 @@ jobs:
             Join-Path $env:ProgramFiles 'LLVM\bin' | Out-File -Append $env:GITHUB_PATH
           }
           clang --version
-      - name: Restore
+      - name: Restore and audit dependencies
         run: dotnet restore src/Cvolo.slnx --nologo
       - name: Build
         run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
@@ -105,6 +109,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'artifacts/release-assets' | Out-Null
           New-Item -ItemType Directory -Force -Path 'artifacts/release-smoke/${{ matrix.rid }}' | Out-Null
 
+      # The implicit restore uses the strict audit policy for this exact RID and
+      # NativeAOT configuration, not only the Windows source-validation graph.
       - name: Publish production compiler
         shell: pwsh
         run: |
