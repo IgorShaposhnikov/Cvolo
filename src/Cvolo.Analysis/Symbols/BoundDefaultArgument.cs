@@ -62,7 +62,13 @@ public sealed record BoundDefaultArgument(
 		var negative = Value.StartsWith('-');
 		var magnitude = ulong.Parse(negative ? Value[1..] : Value, CultureInfo.InvariantCulture);
 		var literal = new IntegerLiteralExpressionSyntax(span, magnitude, NumericLiteralType(TypeName));
-		return negative ? new UnaryExpressionSyntax(span, "-", literal) : literal;
+		ExpressionSyntax value = negative ? new UnaryExpressionSyntax(span, "-", literal) : literal;
+		if (TypeName is "nint" or "nuint")
+		{
+			return new UnaryExpressionSyntax(span, $"({TypeName})", value);
+		}
+
+		return value;
 	}
 
 	private static string? NumericLiteralType(string typeName)
@@ -71,8 +77,8 @@ public sealed record BoundDefaultArgument(
 			"uint" => "uint",
 			"long" => "long",
 			"ulong" => "ulong",
-			"nint" => "nint",
-			"nuint" => "nuint",
+			"nint" => "long",
+			"nuint" => "ulong",
 			_ => null,
 		};
 }

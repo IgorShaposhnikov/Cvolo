@@ -73,6 +73,18 @@ public class TypeSymbol(string name) : IEquatable<TypeSymbol>
 		_ => false,
 	};
 
+	/// <summary>Semantic type of an ordinary integer literal, including suffixes.</summary>
+	public static TypeSymbol IntegerLiteralType(ulong value, string? literalType)
+	{
+		return literalType switch
+		{
+			"uint" => UInt,
+			"long" => Long,
+			"ulong" => ULong,
+			_ => value <= (ulong)int.MaxValue ? Int : Long,
+		};
+	}
+
 	public static int IntegerBitWidth(TypeSymbol t) => t.Name switch
 	{
 		"sbyte" or "byte" or "char" => 8,

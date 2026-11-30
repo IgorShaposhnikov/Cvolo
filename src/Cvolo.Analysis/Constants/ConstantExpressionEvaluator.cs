@@ -1,3 +1,5 @@
+using System.Numerics;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
@@ -67,6 +69,159 @@ internal static class ConstantExpressionEvaluator
 
 		value = 0;
 		return false;
+	}
+
+
+	/// <summary>
+	/// Evaluates the restricted constant subset with ordinary integer expression semantics.
+	/// Unlike array extent evaluation, this preserves the source value's width and signedness.
+	/// </summary>
+	public static bool TryEvaluateTypedInteger(ExpressionSyntax expression, BindingContext context, out BigInteger value, out TypeSymbol type)
+	{
+		value = BigInteger.Zero;
+		type = TypeSymbol.Int;
+
+		switch (expression)
+		{
+			case IntegerLiteralExpressionSyntax literal:
+				type = TypeSymbol.IntegerLiteralType(literal.Value, literal.LiteralType);
+				value = Normalize(literal.Value, type, context);
+				return true;
+
+			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
+				if (TryEvaluateLayout(expression, context, out var layoutValue))
+				{
+					type = TypeSymbol.NUInt;
+					value = Normalize(layoutValue, type, context);
+					return true;
+				}
+
+				break;
+
+			case MemberAccessExpressionSyntax member:
+				if (TryEvaluateEnumMetadata(member, context, out var metadataValue))
+				{
+					value = Normalize(metadataValue, type, context);
+					return true;
+				}
+
+				break;
+
+			case UnaryExpressionSyntax unary:
+				if (!TryEvaluateTypedInteger(unary.Operand, context, out var operand, out var operandType)
+					|| context.FindOperatorOverload(unary.Operator, operandType) is not null)
+				{
+					break;
+				}
+
+				if (NumericConversionSemantics.TryParseCastOperator(unary.Operator, out var castName))
+				{
+					if (context.ResolveType(castName) is { } castType && TypeSymbol.IsNumericIntegerType(castType))
+					{
+						type = castType;
+						value = Normalize(operand, type, context);
+						return true;
+					}
+
+					break;
+				}
+
+				if (unary.Operator is "+" or "-" or "~")
+				{
+					type = operandType;
+					value = Normalize(unary.Operator switch
+					{
+						"-" => -operand,
+						"~" => ~operand,
+						_ => operand
+					}, type, context);
+					return true;
+				}
+
+				break;
+
+			case BinaryExpressionSyntax binary when binary.Operator is "+" or "-" or "*" or "/" or "%":
+				if (!TryEvaluateTypedInteger(binary.Left, context, out var left, out var leftType)
+					|| !TryEvaluateTypedInteger(binary.Right, context, out var right, out var rightType))
+				{
+					break;
+				}
+
+				var binding = BinaryExpressionBinder.Bind(context, binary, leftType, rightType);
+				if (!binding.IsSuccess || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.IntegerArithmetic
+					|| binding.OperationType is not { } operationType)
+				{
+					break;
+				}
+
+				type = operationType;
+				var width = IntegerWidth(type, context);
+				left = Normalize(left, type, context);
+				right = Normalize(right, type, context);
+
+				// The ordinary binder chooses unsigned arithmetic when either operand is unsigned.
+				// Interpret the converted bit patterns accordingly before division/remainder.
+				if (binding.UseUnsignedIntegerSemantics)
+				{
+					var modulus = BigInteger.One << width;
+					if (left.Sign < 0)
+					{
+						left += modulus;
+					}
+
+					if (right.Sign < 0)
+					{
+						right += modulus;
+					}
+				}
+
+				if (binary.Operator is "/" or "%")
+				{
+					if (right.IsZero || (!binding.UseUnsignedIntegerSemantics
+						&& left == -(BigInteger.One << (width - 1)) && right == -1))
+					{
+						break;
+					}
+				}
+
+				value = Normalize(binary.Operator switch
+				{
+					"+" => left + right,
+					"-" => left - right,
+					"*" => left * right,
+					"/" => left / right,
+					_ => left % right
+				}, type, context);
+				return true;
+		}
+
+		return false;
+	}
+
+	private static int IntegerWidth(TypeSymbol type, BindingContext context)
+	{
+		return type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)
+			? context.NativePointerBytes * 8
+			: TypeSymbol.IntegerBitWidth(type);
+	}
+
+	/// <summary>Canonical signed or unsigned value after the existing wrapping conversion.</summary>
+	public static BigInteger Normalize(BigInteger value, TypeSymbol type, BindingContext context)
+	{
+		var width = IntegerWidth(type, context);
+		var modulus = BigInteger.One << width;
+		var bits = value % modulus;
+		if (bits.Sign < 0)
+		{
+			bits += modulus;
+		}
+
+		if (TypeSymbol.IsSignedIntegerType(type) && bits >= (BigInteger.One << (width - 1)))
+		{
+			bits -= modulus;
+		}
+
+		return bits;
 	}
 
 	private static bool TryEvaluateLayout(ExpressionSyntax expression, BindingContext context, out long value)

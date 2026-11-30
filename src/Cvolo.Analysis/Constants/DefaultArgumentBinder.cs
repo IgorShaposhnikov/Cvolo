@@ -170,7 +170,7 @@ internal static class DefaultArgumentBinder
 				bound = new BoundDefaultArgument(
 					BoundDefaultArgumentKind.Floating,
 					targetType.Name,
-					number.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+					(number.IsFloat ? (double)(float)number.Value : number.Value).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
 				return true;
 
 			default:
@@ -196,30 +196,34 @@ internal static class DefaultArgumentBinder
 		bound = null;
 		if (!TypeSymbol.IsIntegerType(targetType) && !TypeSymbol.IsFloatingPointType(targetType))
 			return false;
-		if (!ConstantExpressionEvaluator.TryEvaluateInteger(expression, context, out var value))
+		if (!ConstantExpressionEvaluator.TryEvaluateTypedInteger(expression, context, out var value, out var source))
+		{
 			return false;
+		}
 
-		var source = InferSourceType(expression);
-		if (source is not null && !NumericConversionSemantics.IsImplicitConversionAllowed(targetType, source, expression, context))
+		if (TypeSymbol.IsFloatingPointType(targetType))
+		{
+			if (source.Equals(TypeSymbol.NInt) || source.Equals(TypeSymbol.NUInt)
+				|| !NumericConversionSemantics.IsExactlyRepresentable(value, targetType))
+			{
+				return false;
+			}
+
+			bound = new BoundDefaultArgument(BoundDefaultArgumentKind.Floating, targetType.Name,
+				((double)value).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+			return true;
+		}
+
+		if (!NumericConversionSemantics.IsImplicitConversionAllowed(targetType, source, expression, context))
+		{
 			return false;
+		}
 
-		bound = new BoundDefaultArgument(
-			TypeSymbol.IsFloatingPointType(targetType) ? BoundDefaultArgumentKind.Floating : BoundDefaultArgumentKind.Integer,
-			targetType.Name,
+		value = ConstantExpressionEvaluator.Normalize(value, targetType, context);
+		bound = new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, targetType.Name,
 			value.ToString(System.Globalization.CultureInfo.InvariantCulture));
 		return true;
 	}
-
-	private static TypeSymbol? InferSourceType(ExpressionSyntax expression)
-		=> expression switch
-		{
-			IntegerLiteralExpressionSyntax literal => TypeSymbol.FromName(literal.LiteralType)
-				?? (literal.Value > int.MaxValue ? TypeSymbol.ULong : TypeSymbol.Int),
-			SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax => TypeSymbol.Int,
-			UnaryExpressionSyntax or BinaryExpressionSyntax => TypeSymbol.Int,
-			MemberAccessExpressionSyntax => TypeSymbol.Int,
-			_ => null,
-		};
 
 	private static bool TryGetDottedName(ExpressionSyntax expression, out string name)
 	{

@@ -3002,13 +3002,7 @@ internal sealed class ExpressionValidator(
 		return expr switch
 		{
 			IdentifierExpressionSyntax id => (scope.Lookup(id.Name) as VariableSymbol)?.Type ?? context.ResolveGlobalReference(id.Name, out _)?.Type,
-			IntegerLiteralExpressionSyntax intLit => intLit.LiteralType switch
-			{
-				"uint" => TypeSymbol.UInt,
-				"long" => TypeSymbol.Long,
-				"ulong" => TypeSymbol.ULong,
-				_ => intLit.Value <= (ulong)int.MaxValue ? TypeSymbol.Int : TypeSymbol.Long,
-			},
+			IntegerLiteralExpressionSyntax intLit => TypeSymbol.IntegerLiteralType(intLit.Value, intLit.LiteralType),
 			DoubleLiteralExpressionSyntax dblLit => dblLit.IsFloat ? TypeSymbol.Float : TypeSymbol.Double,
 			BooleanLiteralExpressionSyntax => TypeSymbol.Bool,
 			NullLiteralExpressionSyntax => TypeSymbol.Null,

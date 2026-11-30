@@ -201,7 +201,7 @@ public static class NumericConversionSemantics
 		};
 	}
 
-	private static bool IsExactlyRepresentable(BigInteger value, TypeSymbol target)
+	internal static bool IsExactlyRepresentable(BigInteger value, TypeSymbol target)
 	{
 		var precision = target.Equals(TypeSymbol.Float) ? FloatPrecision : DoublePrecision;
 		var magnitude = BigInteger.Abs(value);

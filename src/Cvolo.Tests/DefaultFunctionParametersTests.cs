@@ -35,6 +35,7 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 	[InlineData("OperatorDefaultFail", "CVL4223")]
 	[InlineData("RestrictedKindDefaultFail", "CVL4226")]
 	[InlineData("RuntimeExpressionDefaultFail", "CVL4224")]
+	[InlineData("DefaultConstantDivisionByZeroFail", "CVL4224")]
 	public void InvalidDefaultDeclarations_ProduceStableDiagnostics(string caseName, string diagnosticId)
 	{
 		var fileName = $"DefaultFunctionParameters/{caseName}.cvl";
@@ -55,6 +56,19 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		var (runCode, runStdout) = ExecuteBinary("DelegatingConstructorDefaultRanking", "DefaultFunctionParameters");
 		Assert.Equal(0, runCode);
 		Assert.Equal("12:12", runStdout.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>Canonical defaults must behave like the same explicitly supplied integer expressions.</summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NumericDefaults_MatchExplicitWrappingExpressions(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/DefaultConstantArithmeticSemantics.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("DefaultConstantArithmeticSemantics", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
 	}
 
 }
