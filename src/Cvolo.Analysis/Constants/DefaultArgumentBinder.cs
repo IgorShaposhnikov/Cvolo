@@ -99,7 +99,8 @@ internal static class DefaultArgumentBinder
 
 		var enumName = dottedName[..dot];
 		var variantName = dottedName[(dot + 1)..];
-		if (!string.Equals(enumName, enumType.Name, StringComparison.Ordinal)
+		if (context.ResolveType(enumName) is not EnumTypeSymbol resolvedEnum
+			|| !resolvedEnum.Equals(enumType)
 			|| enumType.FindVariant(variantName) is null)
 		{
 			return false;

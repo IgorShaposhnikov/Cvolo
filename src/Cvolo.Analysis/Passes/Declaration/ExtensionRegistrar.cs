@@ -73,6 +73,16 @@ internal sealed class ExtensionRegistrar(
 
 			genericDefaultCopies.Validate(extDecl);
 
+			foreach (var method in extDecl.Methods)
+			{
+				DefaultArgumentBinder.ValidateTrailingRun(method.Parameters, context);
+			}
+
+			foreach (var constructor in extDecl.Constructors)
+			{
+				DefaultArgumentBinder.ValidateTrailingRun(constructor.Parameters, context);
+			}
+
 			// Operators are never generic, so a generic owner block cannot declare any of them
 			// (spec §15/§16). Reject explicitly instead of dropping them silently with the block.
 			RejectOperators(
@@ -177,7 +187,11 @@ internal sealed class ExtensionRegistrar(
 					context.GenericExtensionMethodTemplates[baseMangledName] = methodTemplates;
 				}
 
-				methodTemplates.Add(new GenericExtensionMethodTemplate(method, extendedType, baseMangledName));
+				DefaultArgumentBinder.ValidateTrailingRun(method.Parameters, context);
+				methodTemplates.Add(new GenericExtensionMethodTemplate(method, extendedType, baseMangledName)
+				{
+					DeclaringUnit = context.CurrentUnit
+				});
 				continue;
 			}
 

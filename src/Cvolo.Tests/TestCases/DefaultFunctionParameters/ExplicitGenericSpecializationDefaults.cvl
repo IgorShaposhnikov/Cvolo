@@ -1,0 +1,20 @@
+// Explicit generic specializations retain their declared ordinary defaults.
+// Omitted and explicitly supplied values must call the same specialization with full arity.
+
+using System;
+
+int Read<T>(T value, int offset = 2)
+{
+    return offset;
+}
+
+int Read<int>(int value, int offset = 2)
+{
+    return value + offset;
+}
+
+int main()
+{
+    Console.WriteLine($"{Read<int>(10)}:{Read<int>(10, 5)}");
+    return 0;
+}

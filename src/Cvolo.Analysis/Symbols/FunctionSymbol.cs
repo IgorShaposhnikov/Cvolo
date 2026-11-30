@@ -212,4 +212,7 @@ public sealed class FunctionSymbol(
 public sealed record GenericExtensionMethodTemplate(
 	FunctionDeclarationSyntax Method,
 	TypeSymbol OwnerType,
-	string BaseMangledName);
+	string BaseMangledName)
+{
+	public CompilationUnitSyntax? DeclaringUnit { get; init; }
+}

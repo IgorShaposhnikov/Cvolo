@@ -1,0 +1,12 @@
+// A generic declaration with a required parameter after a default is invalid even if unused.
+// The compiler must diagnose the declaration with CVL4225 rather than defer it until a call.
+
+int Pick<T>(int first = 1, T second)
+{
+    return first;
+}
+
+int main()
+{
+    return 0;
+}

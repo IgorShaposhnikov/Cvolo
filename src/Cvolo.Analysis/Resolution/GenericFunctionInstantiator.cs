@@ -110,7 +110,7 @@ internal sealed class GenericFunctionInstantiator(
 		foreach (var param in templateDecl.Parameters)
 		{
 			var paramType = ResolveSubstitutedType(param.Type);
-			var substituted = SubstituteParameter(param, paramType, substitutionMap);
+			var substituted = SubstituteParameter(param, paramType, substitutionMap, context.SymbolUnits.GetValueOrDefault(templateMangledName));
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
 		}
@@ -275,7 +275,7 @@ internal sealed class GenericFunctionInstantiator(
 			if (paramType is null)
 				return null;
 
-			var substituted = SubstituteParameter(param, paramType, substitutionMap);
+			var substituted = SubstituteParameter(param, paramType, substitutionMap, template.DeclaringUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
 		}
@@ -626,7 +626,7 @@ internal sealed class GenericFunctionInstantiator(
 		foreach (var param in templateDecl.Parameters)
 		{
 			var paramType = ResolveSubstitutedType(param.Type);
-			var substituted = SubstituteParameter(param, paramType, substitutionMap);
+			var substituted = SubstituteParameter(param, paramType, substitutionMap, context.SymbolUnits.GetValueOrDefault(templateMangledName));
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
 		}
@@ -937,7 +937,8 @@ internal sealed class GenericFunctionInstantiator(
 	private (ParameterSymbol Symbol, ParameterSyntax Syntax) SubstituteParameter(
 		ParameterSyntax parameter,
 		TypeSymbol parameterType,
-		Dictionary<string, TypeSymbol> substitutionMap)
+		Dictionary<string, TypeSymbol> substitutionMap,
+		CompilationUnitSyntax? declaringUnit)
 	{
 		var defaultExpression = parameter.DefaultValue is null
 			? null
@@ -948,8 +949,24 @@ internal sealed class GenericFunctionInstantiator(
 			parameter.Name,
 			parameter.Attributes,
 			defaultExpression);
-		var boundDefault = DefaultArgumentBinder.Bind(syntax, parameterType, context);
-		return (new ParameterSymbol(parameter.Name, parameterType, boundDefault), syntax);
+		var previousUnit = context.CurrentUnit;
+		var previousNamespace = context.CurrentNamespace;
+		try
+		{
+			if (declaringUnit is not null)
+			{
+				context.CurrentUnit = declaringUnit;
+				context.CurrentNamespace = declaringUnit.NamespaceDeclaration?.Name;
+			}
+
+			var boundDefault = DefaultArgumentBinder.Bind(syntax, parameterType, context);
+			return (new ParameterSymbol(parameter.Name, parameterType, boundDefault), syntax);
+		}
+		finally
+		{
+			context.CurrentUnit = previousUnit;
+			context.CurrentNamespace = previousNamespace;
+		}
 	}
 
 	/// <summary>

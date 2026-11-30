@@ -47,6 +47,8 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			? "main"
 			: context.GetMangledName(func.Name, context.CurrentNamespace);
 
+		DefaultArgumentBinder.ValidateTrailingRun(func.Parameters, context);
+
 		// If this is a generic function template, register it as a template
 		if (func.GenericParameters.Count > 0)
 		{
@@ -79,7 +81,8 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 						continue;
 					}
 
-					specParameters.Add(new ParameterSymbol(param.Name, paramType));
+					var boundDefault = DefaultArgumentBinder.Bind(param, paramType, context);
+					specParameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
 				}
 
 				var instSymbol = new FunctionSymbol(instName, returnType!, specParameters)
@@ -159,7 +162,6 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			func.Attributes.Any(a => _attributes.NormalizeName(a.Name) == "UnsafeBody")
 			? SafetyTier.Unsafe
 			: func.Modifier ?? SafetyTier.Safe;
-		DefaultArgumentBinder.ValidateTrailingRun(func.Parameters, context);
 		var parameters = new List<ParameterSymbol>();
 		foreach (var param in func.Parameters)
 		{
