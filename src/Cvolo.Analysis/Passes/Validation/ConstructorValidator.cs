@@ -126,7 +126,16 @@ internal sealed class ConstructorValidator(
 		// 2. Overload resolution: pick the sibling constructor (same type, by
 		//    construction) whose signature best matches the initializer arguments.
 		var writtenArgTypes = argTypes.Take(ctor.WrittenConstructorArgumentCount).ToList();
-		var target = ResolveInitializerTarget(extendedType, writtenArgTypes);
+		var target = ResolveInitializerTarget(extendedType, writtenArgTypes, out var ambiguous);
+		if (ambiguous)
+		{
+			context.Diagnostics.Report(
+				context.FileContexts[context.CurrentUnit!],
+				ctor.ConstructorInitializerSpan ?? ctor.NameSpan,
+				$"Constructor initializer for '{extendedType.Name}' is ambiguous between multiple overloads.",
+				DiagnosticIds.AmbiguousFunctionConversion);
+			return;
+		}
 
 		// 3. The delegating constructor's own registerable name (for the code generator).
 		var callerParams = new List<TypeSymbol> { new PointerTypeSymbol(extendedType, isMutable: true) };
@@ -229,7 +238,7 @@ internal sealed class ConstructorValidator(
 				nextArgs.Add(getExpressionType(arg, new SymbolTable(context.Globals)) ?? TypeSymbol.Int);
 			}
 
-			current = ResolveInitializerTarget(extendedType, nextArgs);
+			current = ResolveInitializerTarget(extendedType, nextArgs, out _);
 			steps++;
 		}
 
@@ -291,36 +300,18 @@ internal sealed class ConstructorValidator(
 		return true;
 	}
 
-	/// <summary>
-	/// Selects the registered sibling constructor whose explicit parameter signature best matches the
-	/// initializer argument types using the shared exact-signature scoring rules. Defaulted trailing
-	/// parameters extend applicability but never participate in scoring.
-	/// </summary>
-	private FunctionSymbol? ResolveInitializerTarget(StructTypeSymbol extendedType, IReadOnlyList<TypeSymbol> argTypes)
+	/// <summary>Uses the ordinary callable ranking contract for sibling constructors.</summary>
+	private FunctionSymbol? ResolveInitializerTarget(StructTypeSymbol extendedType, IReadOnlyList<TypeSymbol> argTypes, out bool ambiguous)
 	{
-		FunctionSymbol? target = null;
-		if (context.Constructors.TryGetValue(extendedType.Name, out var registeredCtors))
+		ambiguous = false;
+		if (!context.Constructors.TryGetValue(extendedType.Name, out var registeredCtors))
 		{
-			var bestScore = -1;
-			var bestOmittedDefaults = int.MaxValue;
-			foreach (var candidate in registeredCtors)
-			{
-				if (candidate is null || !candidate.IsApplicableWithDeclaredArgumentCount(argTypes.Count))
-					continue;
-
-				var candParams = candidate.Parameters.Skip(1).Select(p => p.Type).Take(argTypes.Count).ToList();
-				var score = overloads.CompareSignatureExactly(candParams, argTypes);
-				var omitted = candidate.OmittedDefaults(argTypes.Count).Count();
-				if (score > bestScore || (score == bestScore && omitted < bestOmittedDefaults))
-				{
-					bestScore = score;
-					bestOmittedDefaults = omitted;
-					target = candidate;
-				}
-			}
+			return null;
 		}
 
-		return target;
+		var adjustedArguments = new List<TypeSymbol> { new PointerTypeSymbol(extendedType, isMutable: true) };
+		adjustedArguments.AddRange(argTypes);
+		return overloads.SelectBestCandidate(registeredCtors, adjustedArguments, adjustedArguments.Count, null, out ambiguous);
 	}
 
 	/// <summary>

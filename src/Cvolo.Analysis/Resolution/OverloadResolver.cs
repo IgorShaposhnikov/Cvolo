@@ -285,6 +285,17 @@ internal sealed class OverloadResolver(BindingContext context)
 		var writtenParameterCount = call is null
 			? adjustedArgumentTypes.Count
 			: adjustedArgumentTypes.Count - call.Arguments.Count + call.WrittenArgumentCount;
+		return SelectBestCandidate(candidates, adjustedArgumentTypes, writtenParameterCount, call, out ambiguous);
+	}
+
+	/// <summary>Ranks already discovered callables using only source-written arguments.</summary>
+	internal FunctionSymbol? SelectBestCandidate(
+		IReadOnlyList<FunctionSymbol> candidates,
+		IReadOnlyList<TypeSymbol> adjustedArgumentTypes,
+		int writtenParameterCount,
+		CallExpressionSyntax? call,
+		out bool ambiguous)
+	{
 		var applicable = new List<(FunctionSymbol Candidate, List<int> Ranks, int OmittedDefaults)>();
 		var includeVectorDominance = true;
 		foreach (var candidate in candidates)
@@ -591,7 +602,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		int? writtenParameterCount = null)
 	{
 		var explicitCount = writtenParameterCount ?? argumentTypes.Count;
-		if (!isVariadic && (explicitCount > parameterTypes.Count || (call is null && explicitCount != parameterTypes.Count)))
+		if (!isVariadic && (explicitCount > parameterTypes.Count || (call is null && writtenParameterCount is null && explicitCount != parameterTypes.Count)))
 			return null;
 		if (isVariadic && explicitCount > argumentTypes.Count)
 			return null;

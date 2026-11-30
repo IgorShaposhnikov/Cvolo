@@ -27,6 +27,8 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 
 	[Theory]
 	[InlineData("NonTrailingDefaultFail", "CVL4225")]
+	[InlineData("DelegatingConstructorAmbiguousDefaultsFail", "CVL1303")]
+	[InlineData("DelegatingConstructorIncomparableConversionsFail", "CVL1303")]
 	[InlineData("ExternDefaultFail", "CVL4223")]
 	[InlineData("OperatorDefaultFail", "CVL4223")]
 	[InlineData("RestrictedKindDefaultFail", "CVL4226")]
@@ -39,4 +41,18 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains(diagnosticId, stderr, StringComparison.Ordinal);
 	}
+	/// <summary>Direct and delegating constructor calls share conversion-first ranking.</summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DelegatingConstructorDefaults_PreserveConversionRanking(string optimization)
+	{
+		const string fileName = "DefaultFunctionParameters/DelegatingConstructorDefaultRanking.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		var (runCode, runStdout) = ExecuteBinary("DelegatingConstructorDefaultRanking", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+		Assert.Equal("12:12", runStdout.Replace("\r\n", "\n").Trim());
+	}
+
 }

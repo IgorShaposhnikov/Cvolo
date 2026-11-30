@@ -1,0 +1,29 @@
+// Each candidate has a better conversion for a different written argument.
+// The initializer must remain ambiguous even though one constructor omits fewer defaults.
+
+struct Point
+{
+    int X;
+}
+
+extension Point
+{
+    Point(int x, long y)
+    {
+        X = x;
+    }
+
+    Point(long x, int y, int mode = 0)
+    {
+        X = y;
+    }
+
+    Point() : this(1, 2)
+    {
+    }
+}
+
+int main()
+{
+    return 0;
+}

@@ -1,0 +1,34 @@
+// A better explicit conversion wins even if it needs an omitted default.
+// Both direct construction and constructor delegation must select the same overload.
+
+using System;
+
+struct Point
+{
+    int X;
+}
+
+extension Point
+{
+    Point(long x)
+    {
+        X = 1;
+    }
+
+    Point(int x, int y = 7)
+    {
+        X = x + y;
+    }
+
+    Point() : this(5)
+    {
+    }
+}
+
+int main()
+{
+    var Point delegated = Point();
+    var Point direct = Point(5);
+    Console.WriteLine($"{delegated.X}:{direct.X}");
+    return 0;
+}
