@@ -9,6 +9,19 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	public IReadOnlyList<UnionFieldSymbol> Fields => _fields;
 
 	/// <summary>
+	/// Distinguishes a published declaration shell from a union with resolved storage variants.
+	/// </summary>
+	public bool IsLayoutComplete { get; private set; } = true;
+
+	/// <summary>
+	/// Marks the declaration shell before its variant types are resolved.
+	/// </summary>
+	public void MarkLayoutIncomplete()
+	{
+		IsLayoutComplete = false;
+	}
+
+	/// <summary>
 	/// Populates variants into a placeholder symbol registered by the declaration-order-independent
 	/// type predeclaration pass. Completing in place keeps references captured during forward
 	/// resolution (a struct field or delegate parameter that already points at this instance)
@@ -18,6 +31,7 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	{
 		_fields.Clear();
 		_fields.AddRange(fields);
+		IsLayoutComplete = true;
 	}
 
 	/// <summary>

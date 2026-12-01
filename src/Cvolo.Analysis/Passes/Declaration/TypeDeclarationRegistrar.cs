@@ -507,6 +507,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			IsCanonicalOption = IsCanonicalOptionDeclaration(unit, unionDecl)
 		};
 
+		symbol.MarkLayoutIncomplete();
 		context.UnionTypes[mangledName] = symbol;
 		_pendingUnions.Add(new PendingUnion(unit, unionDecl, symbol, isGenericTemplate));
 	}

@@ -3726,7 +3726,7 @@ internal sealed class ExpressionValidator(
 		if (type is not UnionTypeSymbol unionType)
 			return;
 
-		var size = Classification.CalculateByteSize(unionType);
+		var size = Classification.CalculateValuePassingSize(unionType);
 		if (size > 16)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];

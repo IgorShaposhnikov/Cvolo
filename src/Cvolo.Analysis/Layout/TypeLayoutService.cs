@@ -78,11 +78,11 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 
 		public bool IsValid(StructTypeSymbol symbol)
 		{
-			if (Generation != symbol.LayoutGeneration)
+			if (!symbol.IsLayoutComplete || Generation != symbol.LayoutGeneration)
 				return false;
 			foreach (var (dependency, generation) in Dependencies)
 			{
-				if (dependency.LayoutGeneration != generation)
+				if (!dependency.IsLayoutComplete || dependency.LayoutGeneration != generation)
 					return false;
 			}
 			return true;
@@ -159,17 +159,29 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	/// </summary>
 	public StructLayoutPlan GetStructPlan(StructTypeSymbol type)
 	{
+		return GetStructPlan(type, [type], out _);
+	}
+
+	/// <summary>
+	/// Shares the existing generation-checked plan cache with layout inspection and copy classification.
+	/// Recovery plans for unresolved shapes are never cached as completed physical facts.
+	/// </summary>
+	private StructLayoutPlan GetStructPlan(StructTypeSymbol type, HashSet<TypeSymbol> active, out bool isUnknown)
+	{
+		isUnknown = !type.IsLayoutComplete;
+
+		// Imported representations are final and must pass the producer compatibility check.
 		if (_importedPlans.TryGetValue(type.Name, out var imported))
 		{
-			RequireImportedPlanMatches(imported, type, [type]);
+			RequireImportedPlanMatches(imported, type, active);
 			return imported;
 		}
 
-		if (_planCache.TryGetValue(type, out var cached) && cached.IsValid(type))
+		if (!isUnknown && _planCache.TryGetValue(type, out var cached) && cached.IsValid(type))
 			return cached.Plan;
 
-		var plan = GetStructPlan(type, []);
-		if (TryCollectPlanDependencies(type, out var dependencies))
+		var plan = ComputeStructPlan(type, active, out isUnknown);
+		if (!isUnknown && TryCollectPlanDependencies(type, out var dependencies))
 		{
 			_planCache.Remove(type);
 			_planCache.Add(type, new PlanCacheEntry(plan, type.LayoutGeneration, dependencies));
@@ -178,17 +190,12 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 		return plan;
 	}
 
-	private StructLayoutPlan GetStructPlan(StructTypeSymbol type, HashSet<TypeSymbol> active)
+	/// <summary>
+	/// Selects the existing physical layout policy while tracking unresolved inline members.
+	/// </summary>
+	private StructLayoutPlan ComputeStructPlan(StructTypeSymbol type, HashSet<TypeSymbol> active, out bool isUnknown)
 	{
-		// Nested by-value fields must see the same imported representation as their producer.
-		// Import validation happens here too, so a declaration that no longer matches the producer
-		// fails before any local layout is computed for the enclosing aggregate.
-		if (_importedPlans.TryGetValue(type.Name, out var imported))
-		{
-			RequireImportedPlanMatches(imported, type, active);
-			return imported;
-		}
-
+		isUnknown = !type.IsLayoutComplete;
 		active.Add(type);
 
 		try
@@ -197,7 +204,9 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			for (var index = 0; index < type.Fields.Count; index++)
 			{
 				var field = type.Fields[index];
-				ordered.Add((field, Compute(field.Type, active), index));
+				var layout = Compute(field.Type, active);
+				isUnknown |= layout.IsUnknown;
+				ordered.Add((field, layout, index));
 			}
 
 			var baseline = BuildDraft(ordered);
@@ -364,8 +373,8 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			}
 
 			fields.Add(new StructLayoutField(field.Name, field.Type.Name, declarationIndex, physical, aligned, layout.Size, layout.Alignment));
-			offset = aligned + layout.Size;
-			payload += layout.Size;
+			offset = checked(aligned + layout.Size);
+			payload = checked(payload + layout.Size);
 			alignment = Math.Max(alignment, layout.Alignment);
 		}
 
@@ -382,6 +391,34 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	{
 		var node = Compute(type, new HashSet<TypeSymbol>());
 		return new TypeLayout(node.Size, node.Alignment);
+	}
+
+	/// <summary>
+	/// Obtains a concrete object layout from the same physical plans as the existing layout queries.
+	/// Unresolved shapes, inline recursion and unrepresentable sizes do not produce a successful
+	/// result. A genuinely empty object remains a successful zero-sized layout.
+	/// </summary>
+	public bool TryGetLayout(TypeSymbol type, out TypeLayout layout)
+	{
+		layout = default;
+		try
+		{
+			var node = Compute(type, new HashSet<TypeSymbol>());
+			if (node.IsUnknown || node.Size < 0 || node.Alignment <= 0)
+				return false;
+
+			// The current layout model stores sizes in signed 64-bit values, and a 32-bit
+			// target must additionally be able to represent the size in a native word.
+			if (_pointer == 4 && node.Size > uint.MaxValue)
+				return false;
+
+			layout = new TypeLayout(node.Size, node.Alignment);
+			return true;
+		}
+		catch (OverflowException)
+		{
+			return false;
+		}
 	}
 
 	/// <summary>
@@ -445,7 +482,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 						if (!plan.TryGetField(member, out var field))
 							return null;
 
-						offset += field.Offset;
+						offset = checked(offset + field.Offset);
 						current = structType.Fields[field.DeclarationIndex].Type;
 						break;
 					}
@@ -494,29 +531,36 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			if (type is EnumTypeSymbol enumType)
 			{
 				var storage = Compute(enumType.StorageType, active);
-				return new Node(storage.Size, storage.Alignment, storage.Size, [], []);
+				return new Node(storage.Size, storage.Alignment, storage.Size, [], [], storage.IsUnknown);
 			}
 
 			if (type is ArrayTypeSymbol arrayType)
 			{
+				if (arrayType.Size < 0)
+					return Node.Unknown();
+
 				var element = Compute(arrayType.ElementType, active);
-				return Node.Opaque(element.Size * arrayType.Size, element.Alignment);
+				return Node.Opaque(checked(element.Size * arrayType.Size), element.Alignment) with { IsUnknown = element.IsUnknown };
 			}
 
 			if (type is StructTypeSymbol structType)
 			{
-				var plan = GetStructPlan(structType, active);
+				var plan = GetStructPlan(structType, active, out var isUnknown);
 				var members = plan.PhysicalFields
 					.Select(field => new TypeLayoutMemberInfo(field.Name, field.TypeDisplay, field.Offset, field.Size, field.Alignment))
 					.ToArray();
-				return new Node(plan.Size, plan.Alignment, plan.PayloadSize, members, plan.Padding);
+				return new Node(plan.Size, plan.Alignment, plan.PayloadSize, members, plan.Padding, isUnknown);
 			}
 
 			if (type is UnionTypeSymbol unionType)
 			{
+				if (!unionType.IsLayoutComplete)
+					return Node.Unknown();
+
 				if (unionType.IsNpoEligible)
 					return Node.Opaque(_pointer, _pointer);
 
+				var isUnknown = false;
 				long maxSize = 0;
 				long maxAlignment = 1;
 				long payload = 0;
@@ -529,6 +573,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 						continue;
 
 					var fieldLayout = Compute(field.Type, active);
+					isUnknown |= fieldLayout.IsUnknown;
 					members.Add(new TypeLayoutMemberInfo(field.Name, field.Type.Name, 0, fieldLayout.Size, fieldLayout.Alignment));
 					maxSize = Math.Max(maxSize, fieldLayout.Size);
 					maxAlignment = Math.Max(maxAlignment, fieldLayout.Alignment);
@@ -543,7 +588,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 					if (size > payload)
 						padding.Add(new TypeLayoutPaddingInfo(payload, size - payload, TypeLayoutPaddingKind.Tail));
 
-					return new Node(size, maxAlignment, payload, members, padding);
+					return new Node(size, maxAlignment, payload, members, padding, isUnknown);
 				}
 
 				// The overlapping payload starts at offset zero, and the discriminator
@@ -564,7 +609,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 				};
 				safeMembers.AddRange(members);
 
-				return new Node(objectSize, maxAlignment, payload, safeMembers, padding);
+				return new Node(objectSize, maxAlignment, payload, safeMembers, padding, isUnknown);
 			}
 
 			if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt))
@@ -650,7 +695,8 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	private static long AlignUp(long value, long alignment)
 	{
 		var divisor = Math.Max(1, alignment);
-		return (value + divisor - 1) / divisor * divisor;
+		var remainder = value % divisor;
+		return remainder == 0 ? value : checked(value + (divisor - remainder));
 	}
 
 	/// <summary>

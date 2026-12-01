@@ -8,114 +8,174 @@ public enum CopyKind
 {
 	TrivialCopy,
 	LargeCopy,
-	ResourceMove
+	ResourceMove,
+
+	/// <summary>
+	/// The required semantic or physical type facts are not available for a concrete copy classification.
+	/// </summary>
+	Unavailable
 }
 
+/// <summary>
+/// Classifies existing copy families without deriving ownership from physical storage size.
+/// </summary>
 public sealed class ClassificationAnalyzer(BindingContext context)
 {
-	private readonly Dictionary<string, CopyKind> _cache = [];
-	private readonly HashSet<string> _inProgress = [];
+	private const int LargeCopyThreshold = 16;
 
+	private enum CopyPermission
+	{
+		Copyable,
+		ResourceMove,
+		Unavailable
+	}
+
+	/// <summary>
+	/// Returns the copy classification for the current target and completed declaration shape.
+	/// </summary>
 	public CopyKind Classify(TypeSymbol type)
 	{
-		if (type is StructTypeSymbol s)
-			return ClassifyStruct(s);
-		if (type is UnionTypeSymbol u)
-			return ClassifyUnion(u);
-		// A delegate is a plain two/one-word value: { invoke thunk, context } or a native
-		// function pointer. Copies share the stored context provenance but nothing is
-		// owned by the value, so it is always a trivial copy.
-		if (type is DelegateTypeSymbol)
+		return Classify(type, out _);
+	}
+
+	/// <summary>
+	/// Returns the selected physical size alongside the classification for size-classified copyable
+	/// aggregates. A fixed-classification family or unavailable fact has no size result.
+	/// </summary>
+	public CopyKind Classify(TypeSymbol type, out long? physicalSize)
+	{
+		physicalSize = null;
+		var permission = QueryCopyPermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		if (permission == CopyPermission.ResourceMove)
+			return CopyKind.ResourceMove;
+
+		if (permission == CopyPermission.Unavailable)
+			return CopyKind.Unavailable;
+
+		// Existing non-aggregate families (including safe/native delegate handles) retain
+		// their fixed classification; the size threshold applies only to structs and unions.
+		if (type is not (StructTypeSymbol or UnionTypeSymbol))
 			return CopyKind.TrivialCopy;
-		return CopyKind.TrivialCopy;
+
+		if (!context.LayoutService.TryGetLayout(type, out var layout))
+			return CopyKind.Unavailable;
+
+		physicalSize = layout.Size;
+		return layout.Size <= LargeCopyThreshold ? CopyKind.TrivialCopy : CopyKind.LargeCopy;
 	}
 
 	public CopyKind ClassifyStruct(StructTypeSymbol structType)
 	{
-		if (_cache.TryGetValue(structType.Name, out var cached))
-			return cached;
-
-		if (_inProgress.Contains(structType.Name))
-			return CopyKind.ResourceMove;
-
-		_inProgress.Add(structType.Name);
-		var result = ClassifyStructCore(structType);
-		_inProgress.Remove(structType.Name);
-		_cache[structType.Name] = result;
-		return result;
-	}
-
-	private CopyKind ClassifyStructCore(StructTypeSymbol structType)
-	{
-		if (context.Destructors.ContainsKey(structType.Name))
-			return CopyKind.ResourceMove;
-
-		foreach (var field in structType.Fields)
-		{
-			if (field.Type is PointerTypeSymbol)
-				return CopyKind.ResourceMove;
-
-			if (Classify(field.Type) == CopyKind.ResourceMove)
-				return CopyKind.ResourceMove;
-		}
-
-		var size = CalculateByteSize(structType);
-		return size <= 16 ? CopyKind.TrivialCopy : CopyKind.LargeCopy;
+		return Classify(structType);
 	}
 
 	public CopyKind ClassifyUnion(UnionTypeSymbol unionType)
 	{
-		if (_cache.TryGetValue(unionType.Name, out var cached))
-			return cached;
-
-		if (_inProgress.Contains(unionType.Name))
-			return CopyKind.ResourceMove;
-
-		_inProgress.Add(unionType.Name);
-		var result = ClassifyUnionCore(unionType);
-		_inProgress.Remove(unionType.Name);
-		_cache[unionType.Name] = result;
-		return result;
+		return Classify(unionType);
 	}
 
-	private CopyKind ClassifyUnionCore(UnionTypeSymbol unionType)
+	/// <summary>
+	/// Answers the existing move-only ownership question without demanding a layout.
+	/// </summary>
+	public bool IsResourceMove(TypeSymbol type)
 	{
-		// Unions inherit classification from variants (ResourceMove if any active variant is ResourceMove)
-		foreach (var field in unionType.Fields)
-		{
-			if (field.IsVoidVariant)
-				continue;
-
-			if (field.Type is PointerTypeSymbol)
-				return CopyKind.ResourceMove;
-
-			if (Classify(field.Type) == CopyKind.ResourceMove)
-				return CopyKind.ResourceMove;
-		}
-
-		var size = CalculateByteSize(unionType);
-		return size <= 16 ? CopyKind.TrivialCopy : CopyKind.LargeCopy;
+		return QueryCopyPermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance)) == CopyPermission.ResourceMove;
 	}
 
-	public int CalculateByteSize(TypeSymbol type)
+	/// <summary>
+	/// Traverses only the by-value edges covered by the existing copy policy. A reference member
+	/// and a declared destructor keep their existing move-only classification regardless of size.
+	/// The active set detects recursion within the current declaration graph, not semantic equality.
+	/// </summary>
+	private CopyPermission QueryCopyPermission(TypeSymbol type, HashSet<TypeSymbol> active)
+	{
+		if (type is TypeParameterSymbol)
+			return CopyPermission.Unavailable;
+
+		if (type is not (StructTypeSymbol or UnionTypeSymbol))
+			return CopyPermission.Copyable;
+
+		if (!active.Add(type))
+			return CopyPermission.Unavailable;
+
+		try
+		{
+			var permission = CopyPermission.Copyable;
+			if (type is StructTypeSymbol structType)
+			{
+				if (context.Destructors.ContainsKey(structType.Name))
+					return CopyPermission.ResourceMove;
+
+				if (!structType.IsLayoutComplete)
+					return CopyPermission.Unavailable;
+
+				foreach (var field in structType.Fields)
+				{
+					var fieldPermission = QueryFieldPermission(field.Type, active);
+					if (fieldPermission == CopyPermission.ResourceMove)
+						return CopyPermission.ResourceMove;
+
+					if (fieldPermission == CopyPermission.Unavailable)
+					{
+						permission = CopyPermission.Unavailable;
+					}
+				}
+			}
+			else if (type is UnionTypeSymbol unionType)
+			{
+				if (!unionType.IsLayoutComplete)
+					return CopyPermission.Unavailable;
+
+				foreach (var field in unionType.Fields)
+				{
+					if (field.IsVoidVariant)
+						continue;
+
+					var fieldPermission = QueryFieldPermission(field.Type, active);
+					if (fieldPermission == CopyPermission.ResourceMove)
+						return CopyPermission.ResourceMove;
+
+					if (fieldPermission == CopyPermission.Unavailable)
+					{
+						permission = CopyPermission.Unavailable;
+					}
+				}
+			}
+
+			return permission;
+		}
+		finally
+		{
+			active.Remove(type);
+		}
+	}
+
+	private CopyPermission QueryFieldPermission(TypeSymbol type, HashSet<TypeSymbol> active)
+	{
+		if (type is PointerTypeSymbol)
+			return CopyPermission.ResourceMove;
+
+		return QueryCopyPermission(type, active);
+	}
+
+	/// <summary>
+	/// Preserves the existing language-level union value-passing limit. This historical
+	/// payload-based metric is not a physical layout or the D01 copy-classification metric.
+	/// </summary>
+	public int CalculateValuePassingSize(TypeSymbol type)
 	{
 		return type switch
 		{
-			StructTypeSymbol s => s.Fields.Sum(f => CalculateByteSize(f.Type)),
+			StructTypeSymbol s => s.Fields.Sum(f => CalculateValuePassingSize(f.Type)),
 			UnionTypeSymbol u => u.IsNpoEligible
-				? 8 // Null-Pointer Optimization: a flat Option<ref T> / <refvar T> is a single 8-byte pointer.
-				: 1 + u.Fields.Where(f => !f.IsVoidVariant).Select(f => CalculateByteSize(f.Type)).DefaultIfEmpty(0).Max(),
-			EnumTypeSymbol e => CalculateByteSize(e.StorageType),
-			ArrayTypeSymbol a => CalculateByteSize(a.ElementType) * a.Size,
+				? 8
+				: 1 + u.Fields.Where(f => !f.IsVoidVariant).Select(f => CalculateValuePassingSize(f.Type)).DefaultIfEmpty(0).Max(),
+			EnumTypeSymbol e => CalculateValuePassingSize(e.StorageType),
+			ArrayTypeSymbol a => CalculateValuePassingSize(a.ElementType) * a.Size,
 			SliceTypeSymbol => 16,
 			PointerTypeSymbol => 8,
 			DelegateTypeSymbol d => d.IsNative ? 8 : DelegateTypeSymbol.SafeDelegateWordCount * 8,
-			_ => GetPrimitiveSize(type)
+			_ => TypeSymbol.PrimitiveByteSize(type)
 		};
-	}
-
-	private static int GetPrimitiveSize(TypeSymbol type)
-	{
-		return TypeSymbol.PrimitiveByteSize(type);
 	}
 }

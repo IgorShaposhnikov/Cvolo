@@ -239,6 +239,66 @@ public sealed class TypeLayoutServiceTests
 		Assert.Empty(layout.Members);
 	}
 
+	/// <summary>
+	/// Unresolved inline shapes cannot be mistaken for a concrete zero-sized object.
+	/// </summary>
+	[Fact]
+	public void ConcreteLayout_DistinguishesEmptyAndIncompleteShapes()
+	{
+		var service = Service();
+		var empty = Struct("Empty");
+		Assert.True(service.TryGetLayout(empty, out var emptyLayout));
+		Assert.Equal(new TypeLayout(0, 1), emptyLayout);
+
+		var pending = Struct("Pending");
+		pending.MarkLayoutIncomplete();
+		var outer = Struct("Outer", ("Field", pending));
+		Assert.False(service.TryGetLayout(pending, out _));
+		Assert.False(service.TryGetLayout(outer, out _));
+		Assert.False(service.TryGetLayout(new ArrayTypeSymbol(outer, 2), out _));
+
+		pending.PopulateFields([new StructFieldSymbol("Value", TypeSymbol.Long)]);
+		Assert.True(service.TryGetLayout(outer, out var completed));
+		Assert.Equal(new TypeLayout(8, 8), completed);
+	}
+
+	/// <summary>
+	/// An incomplete union and an open type parameter must propagate through by-value storage.
+	/// </summary>
+	[Fact]
+	public void ConcreteLayout_RejectsIncompleteUnionAndOpenArray()
+	{
+		var service = Service();
+		var pending = new UnionTypeSymbol("Pending", []);
+		pending.MarkLayoutIncomplete();
+		Assert.False(service.TryGetLayout(pending, out _));
+		Assert.False(service.TryGetLayout(Struct("Outer", ("Value", pending)), out _));
+
+		var openArray = new ArrayTypeSymbol(new TypeParameterSymbol("T"), 2);
+		Assert.False(service.TryGetLayout(openArray, out _));
+
+		pending.PopulateFields([new UnionFieldSymbol("Value", TypeSymbol.Long, false)]);
+		Assert.True(service.TryGetLayout(pending, out var layout));
+		Assert.Equal(new TypeLayout(16, 8), layout);
+	}
+
+	/// <summary>
+	/// A recursively embedded type or an overflowing allocation has no concrete layout result.
+	/// </summary>
+	[Fact]
+	public void ConcreteLayout_RejectsInlineRecursionAndOverflow()
+	{
+		var service = Service();
+		var recursive = Struct("Recursive");
+		recursive.PopulateFields([new StructFieldSymbol("Child", recursive)]);
+		Assert.False(service.TryGetLayout(recursive, out _));
+
+		var inner = new ArrayTypeSymbol(TypeSymbol.Long, int.MaxValue);
+		var overflowing = new ArrayTypeSymbol(inner, int.MaxValue);
+		Assert.False(service.TryGetLayout(overflowing, out _));
+		Assert.False(Service(pointerBytes: 4).TryGetLayout(inner, out _));
+	}
+
 	/// <summary>Inspect() and GetLayout() never disagree for any primitive or aggregate.</summary>
 	[Fact]
 	public void Inspection_Numbers_Always_Agree_With_The_Compact_Layout()
