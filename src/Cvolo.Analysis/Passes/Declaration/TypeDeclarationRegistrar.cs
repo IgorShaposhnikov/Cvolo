@@ -389,7 +389,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			// this symbol; instantiation still happens per use site as before.
 			var templateFields = new List<StructFieldSymbol>();
 			var templateFieldNames = new HashSet<string>();
-			context.PushGenericScope("struct", structDecl.Name, structDecl.GenericParameters);
+			context.PushGenericScope("struct", structDecl.Name, structDecl.GenericParameters, structDecl);
 			try
 			{
 				foreach (var field in structDecl.Fields)
@@ -565,7 +565,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			// without instantiating or emitting anything for it.
 			var templateFields = new List<UnionFieldSymbol>();
 			var templateFieldNames = new HashSet<string>();
-			context.PushGenericScope("union", unionDecl.Name, unionDecl.GenericParameters);
+			context.PushGenericScope("union", unionDecl.Name, unionDecl.GenericParameters, unionDecl);
 			try
 			{
 				foreach (var field in unionDecl.Fields)
@@ -798,8 +798,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		if (pending.IsGenericTemplate)
 		{
-			var activeParams = new HashSet<string>(delegateDecl.GenericParameters);
-			context.PushGenericScope("delegate", delegateDecl.Name, activeParams);
+			context.PushGenericScope("delegate", delegateDecl.Name, delegateDecl.GenericParameters, delegateDecl);
 			try
 			{
 				var templateReturn = context.ResolveType(delegateDecl.ReturnType);

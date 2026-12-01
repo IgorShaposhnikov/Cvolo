@@ -154,7 +154,7 @@ public static class CompletionQuery
 
 		foreach (var declaration in EnclosingGenericDeclarations(unit, position))
 		{
-			context.PushGenericScope(OwnerKind(declaration), OwnerName(declaration), GenericParametersOf(declaration));
+			context.PushGenericScope(OwnerKind(declaration), OwnerName(declaration), GenericParametersOf(declaration), declaration);
 		}
 
 		return depth;

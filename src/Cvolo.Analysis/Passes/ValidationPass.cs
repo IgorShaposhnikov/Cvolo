@@ -216,7 +216,7 @@ public sealed class ValidationPass(BindingContext context)
 					// their scope lets the members be checked instead of silently skipped.
 					var extensionScopeDepth = context.GenericParameterScopes.Count;
 					if (genericExtendedType)
-						context.PushGenericScope("extension", extDecl.ExtendedTypeName, extDecl.GenericParameters);
+						context.PushGenericScope("extension", extDecl.ExtendedTypeName, extDecl.GenericParameters, extDecl);
 
 					foreach (var method in extDecl.Methods
 						.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration()))
@@ -229,7 +229,7 @@ public sealed class ValidationPass(BindingContext context)
 						// own parameters can still be bound and checked.
 						var genericScopeDepth = context.GenericParameterScopes.Count;
 						if (method.GenericParameters.Count > 0)
-							context.PushGenericScope("method", method.Name, method.GenericParameters);
+							context.PushGenericScope("method", method.Name, method.GenericParameters, method);
 
 						try
 						{

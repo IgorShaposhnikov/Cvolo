@@ -107,7 +107,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			// dispatch template; it needs a concrete owner binding at each call before the scalar
 			// specialization can be cached or validated.
 			var hasInterfaceParameter = false;
-			context.PushGenericScope("function", func.Name, func.GenericParameters);
+			context.PushGenericScope("function", func.Name, func.GenericParameters, func);
 			try
 			{
 				hasInterfaceParameter = func.Parameters.Any(p => IsInterfaceTypedParameter(p));

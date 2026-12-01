@@ -39,9 +39,9 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 	}
 
 	/// <summary>Runs <paramref name="action"/> with a declaration's generic parameters in scope.</summary>
-	private void WithGenericScope(string kind, string name, IEnumerable<string> parameters, Action action)
+	private void WithGenericScope(string kind, string name, IEnumerable<string> parameters, SyntaxNode declaration, Action action)
 	{
-		context.PushGenericScope(kind, name, parameters);
+		context.PushGenericScope(kind, name, parameters, declaration);
 		try
 		{
 			action();
@@ -61,7 +61,7 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 		var mangledName = context.GetMangledName(protocolDecl.Name, context.CurrentNamespace);
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 
-		WithGenericScope("protocol", protocolDecl.Name, protocolDecl.GenericParameters, () =>
+		WithGenericScope("protocol", protocolDecl.Name, protocolDecl.GenericParameters, protocolDecl, () =>
 		{
 			foreach (var baseName in protocolDecl.Bases)
 			{
@@ -80,7 +80,7 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 		{
 			var visited = new HashSet<string>();
 			var stack = new HashSet<string>();
-			WithGenericScope("protocol", protocolDecl.Name, protocolDecl.GenericParameters, () =>
+			WithGenericScope("protocol", protocolDecl.Name, protocolDecl.GenericParameters, protocolDecl, () =>
 			{
 				foreach (var baseName in protocolDecl.Bases)
 					CollectProtocolBaseMembers(mangledName, baseName, visited, stack, effective, protocolDecl.Span);
@@ -163,7 +163,7 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 	private void LinkInterface(InterfaceDeclarationSyntax interfaceDecl)
 	{
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
-		WithGenericScope("interface", interfaceDecl.Name, interfaceDecl.GenericParameters, () =>
+		WithGenericScope("interface", interfaceDecl.Name, interfaceDecl.GenericParameters, interfaceDecl, () =>
 		{
 			foreach (var baseName in interfaceDecl.Bases)
 			{
