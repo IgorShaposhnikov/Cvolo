@@ -89,6 +89,7 @@ internal sealed class ExtensionRegistrar(
 				DiagnosticIds.OperatorGenericNotSupported);
 
 			templates.Add(extDecl);
+			context.RegisterGenericExtensionOwner(extDecl, extendedType);
 			context.GenericExtensionTemplateUnits[extDecl] = context.CurrentUnit!;
 			return;
 		}

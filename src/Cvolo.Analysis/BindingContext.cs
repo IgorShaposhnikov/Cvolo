@@ -377,6 +377,26 @@ public sealed class BindingContext
 	// monomorphized body resolves names, spans, and associated calls in the extension's own file.
 	public Dictionary<ExtensionDeclarationSyntax, CompilationUnitSyntax> GenericExtensionTemplateUnits { get; } = [];
 
+	private readonly Dictionary<ExtensionDeclarationSyntax, (SyntaxNode Declaration, IReadOnlyList<string> Parameters)> _genericExtensionOwners = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Links an extension header to its resolved owner declaration. The existing extension model
+	/// exposes the owner's named generic parameters; it does not introduce unrelated parameters
+	/// with the same spelling.
+	/// </summary>
+	internal void RegisterGenericExtensionOwner(ExtensionDeclarationSyntax extension, TypeSymbol owner)
+	{
+		if (GenericStructTemplates.TryGetValue(owner.Name, out var structure))
+		{
+			_genericExtensionOwners.Add(extension, (structure, structure.GenericParameters));
+		}
+		else if (GenericUnionTemplates.TryGetValue(owner.Name, out var union))
+		{
+			_genericExtensionOwners.Add(extension, (union, union.GenericParameters));
+		}
+	}
+
+
 	/// <summary>
 	/// Extension members that declare their own type parameters (<c>extension Box { Box .From&lt;T&gt;() }</c>),
 	/// keyed by the same base mangled name shape as <see cref="OverloadedFunctions"/>
@@ -493,8 +513,24 @@ public sealed class BindingContext
 	/// </summary>
 	public sealed record GenericParameterScope(string OwnerKind, string OwnerName, IReadOnlyList<string> ParameterNames, TypeIdentity OwnerIdentity)
 	{
-		public bool Contains(string name) =>
-			ParameterNames.Any(parameter => string.Equals(parameter, name, StringComparison.Ordinal));
+		internal IReadOnlyDictionary<string, TypeIdentity> OwnerParameterBindings { get; init; } = new Dictionary<string, TypeIdentity>(StringComparer.Ordinal);
+
+		public bool Contains(string name)
+		{
+			return ParameterNames.Any(parameter => string.Equals(parameter, name, StringComparison.Ordinal));
+		}
+
+		/// <summary>
+		/// Resolves an imported owner parameter or the scope's own parameter by declaration ordinal.
+		/// </summary>
+		internal TypeIdentity GetParameterIdentity(string name)
+		{
+			if (OwnerParameterBindings.TryGetValue(name, out var identity))
+				return identity;
+
+			var ordinal = ParameterNames.ToList().IndexOf(name);
+			return TypeIdentity.Parameter(OwnerIdentity, ordinal);
+		}
 	}
 
 	/// <summary>Owner scopes, innermost last.</summary>
@@ -510,6 +546,22 @@ public sealed class BindingContext
 	{
 		var names = parameterNames as IReadOnlyList<string> ?? parameterNames.ToList();
 		var scope = new GenericParameterScope(ownerKind, ownerName, names, owner is null ? TypeIdentity.NewDeclaration() : GetGenericOwner(owner));
+		if (owner is ExtensionDeclarationSyntax extension && _genericExtensionOwners.TryGetValue(extension, out var extended))
+		{
+			var bindings = new Dictionary<string, TypeIdentity>(StringComparer.Ordinal);
+			var ownerIdentity = GetGenericOwner(extended.Declaration);
+			for (var ordinal = 0; ordinal < extended.Parameters.Count; ordinal++)
+			{
+				var parameter = extended.Parameters[ordinal];
+				if (names.Contains(parameter, StringComparer.Ordinal))
+				{
+					bindings.Add(parameter, TypeIdentity.Parameter(ownerIdentity, ordinal));
+				}
+			}
+
+			scope = scope with { OwnerParameterBindings = bindings };
+		}
+
 		GenericParameterScopes.Push(scope);
 		ActiveGenericParametersStack.Push([.. names]);
 		return scope;
@@ -1296,8 +1348,7 @@ public sealed class BindingContext
 		var parameterScope = FindGenericParameterScope(name);
 		if (parameterScope is not null)
 		{
-			var ordinal = parameterScope.ParameterNames.ToList().IndexOf(name);
-			return new TypeParameterSymbol(name, TypeIdentity.Parameter(parameterScope.OwnerIdentity, ordinal));
+			return new TypeParameterSymbol(name, parameterScope.GetParameterIdentity(name));
 		}
 
 		// 6. Resolve Namespaced/Imported Structures/Unions nominal match (Hierarchical Scoping)
