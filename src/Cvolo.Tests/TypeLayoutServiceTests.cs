@@ -768,4 +768,43 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(0L, service.GetStructPlan(pending).Size);
 	}
 
+
+	/// <summary>
+	/// A layout query fixes the target of a binding snapshot. Replacing target properties used
+	/// to recreate the layout service while leaving cached semantic facts in the old target.
+	/// </summary>
+	[Fact]
+	public void BindingTargetCannotChangeAfterPublishingLayoutFacts()
+	{
+		var context = new Cvolo.Analysis.BindingContext();
+		var target = TargetContext.Create("x86_64-pc-windows-msvc", 8);
+		context.ConfigureTarget(target);
+		var layout = context.LayoutService;
+		Assert.Same(target, layout.Target);
+		Assert.Equal(new TypeLayout(8, 8), layout.GetLayout(TypeSymbol.NInt));
+
+		Assert.Throws<InvalidOperationException>(() => context.NativePointerBytes = 4);
+		Assert.Throws<InvalidOperationException>(() => context.NativeTargetDisplay = "i686-pc-linux-gnu");
+		Assert.Throws<InvalidOperationException>(() => context.NativeDataLayout = "e-p:32:32");
+		Assert.Throws<InvalidOperationException>(() => context.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4)));
+		Assert.Same(layout, context.LayoutService);
+	}
+
+	/// <summary>
+	/// The compiler must not interpret an unknown target, or a contradictory production
+	/// triple/width pair, as an ordinary host layout.
+	/// </summary>
+	[Theory]
+	[InlineData("unknown-pc-linux-gnu", 8)]
+	[InlineData("x86_64-pc-windows-msvc", 4)]
+	[InlineData("aarch64-unknown-none", 8)]
+	public void UnsupportedProductionTargetHasNoConcreteLayout(string triple, int pointerBytes)
+	{
+		var target = TargetContext.Create(triple, pointerBytes);
+		var layout = new TypeLayoutService(target);
+		Assert.False(target.IsLayoutSupported);
+		Assert.False(target.SupportsNativeAggregateAbi);
+		Assert.False(layout.TryGetLayout(TypeSymbol.Int, out _));
+	}
+
 }

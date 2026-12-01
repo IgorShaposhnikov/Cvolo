@@ -162,7 +162,7 @@ internal static class PackCompilation
 		var target = targetTriple ?? TargetTriple.HostTriple();
 		var layoutProbe = new TargetLayout();
 		var dataLayout = layoutProbe.ResolveDataLayout(target);
-		var pointerBytes = Math.Max(1, TargetLayout.ResolvePointerBits(dataLayout) / 8);
+		var pointerBytes = TargetLayout.ResolvePointerBits(dataLayout) / 8;
 
 		// 1. Disambiguate sources: everything still compiles with the standard library,
 		//    but only project files (non-stdlib) are shipped in the package source buffer.
@@ -210,9 +210,7 @@ internal static class PackCompilation
 		// 2. Parse.
 		var binder = new Binder();
 		binder.Context.SetProjectPackageModule(manifest.PackageId, manifest.Version);
-		binder.Context.NativePointerBytes = pointerBytes;
-		binder.Context.NativeTargetDisplay = target;
-		binder.Context.NativeDataLayout = dataLayout;
+		binder.Context.ConfigureTarget(TargetContext.Create(target, pointerBytes, dataLayout));
 		var asts = new List<CompilationUnitSyntax>();
 		var projectUnits = new HashSet<CompilationUnitSyntax>();
 		var projectFileSet = projectFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);

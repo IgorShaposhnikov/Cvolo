@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Cvolo.Analysis.Constants;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes;
@@ -21,12 +22,60 @@ namespace Cvolo.Analysis;
 
 public sealed partial class BindingContext
 {
-	/// <summary>Native pointer width in bytes for target-sensitive semantic ABI validation.</summary>
-	public int NativePointerBytes { get; set; } = IntPtr.Size;
-	/// <summary>Whether the active target family has a verified aggregate C-ABI lowering.</summary>
-	public bool NativeAggregateAbiSupported { get; set; } =
-		(System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture is System.Runtime.InteropServices.Architecture.X64 or System.Runtime.InteropServices.Architecture.Arm64)
-		&& (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS());
+	private TargetContext? _target;
+	private int _configuredPointerBytes = IntPtr.Size;
+	private string _configuredTargetDisplay = "host";
+	private string? _configuredDataLayout;
+	private bool _allowNativeAggregates = true;
+
+	/// <summary>
+	/// One target input for the entire binding snapshot. Access seals the pre-bind configuration;
+	/// facts and imported plans can never survive a target mutation within this snapshot.
+	/// </summary>
+	public TargetContext Target => _target ??= TargetContext.Create(_configuredTargetDisplay, _configuredPointerBytes, _configuredDataLayout, _allowNativeAggregates);
+
+	/// <summary>
+	/// Configures the resolved target before any semantic query or imported-plan registration.
+	/// Changing target requires a new binding context.
+	/// </summary>
+	public void ConfigureTarget(TargetContext target)
+	{
+		ArgumentNullException.ThrowIfNull(target);
+		if (_target is not null && !ReferenceEquals(_target, target))
+			throw new InvalidOperationException("The target is already fixed for this binding snapshot.");
+
+		_target = target;
+	}
+
+	private void RequireUnsealedTarget()
+	{
+		if (_target is not null)
+			throw new InvalidOperationException("The target is already fixed for this binding snapshot.");
+	}
+
+	/// <summary>
+	/// Pre-bind compatibility configuration for existing standalone binder clients.
+	/// Production clients supply one resolved TargetContext.
+	/// </summary>
+	public int NativePointerBytes
+	{
+		get => _target?.PointerBytes ?? _configuredPointerBytes;
+		set
+		{
+			RequireUnsealedTarget();
+			_configuredPointerBytes = value;
+		}
+	}
+
+	public bool NativeAggregateAbiSupported
+	{
+		get => Target.SupportsNativeAggregateAbi;
+		set
+		{
+			RequireUnsealedTarget();
+			_allowNativeAggregates = value;
+		}
+	}
 	public DiagnosticBag Diagnostics { get; } = new();
 	private ClassificationAnalyzer? _classification;
 	public ClassificationAnalyzer Classification => _classification ??= new ClassificationAnalyzer(this);
@@ -251,39 +300,37 @@ public sealed partial class BindingContext
 	public Dictionary<ExpressionSyntax, long> ResolvedLayoutConstants { get; } = [];
 
 	/// <summary>
-	/// The identity of the compilation target the semantic layout is computed for. It travels with
-	/// every layout result so a consumer can tell which target a size or offset belongs to; the
-	/// compiler driver sets it from the resolved target triple.
+	/// Pre-bind target spelling. After target publication this is a read-only projection.
 	/// </summary>
-	public string NativeTargetDisplay { get; set; } = "host";
-
-	/// <summary>LLVM ABI data layout supplied by target-aware package compilation.</summary>
-	public string? NativeDataLayout { get; set; }
-
-	private Cvolo.Analysis.Layout.TypeLayoutService? _layoutService;
-	private int _layoutServicePointerBytes = -1;
-	private string? _layoutServiceTarget;
-	private string? _layoutServiceDataLayout;
-
-	/// <summary>The shared target-aware semantic layout service for the active pointer width.</summary>
-	public Cvolo.Analysis.Layout.TypeLayoutService LayoutService
+	public string NativeTargetDisplay
 	{
-		get
+		get => _target?.Triple ?? _configuredTargetDisplay;
+		set
 		{
-			if (_layoutService is null
-				|| _layoutServicePointerBytes != NativePointerBytes
-				|| !string.Equals(_layoutServiceTarget, NativeTargetDisplay, StringComparison.Ordinal)
-				|| !string.Equals(_layoutServiceDataLayout, NativeDataLayout, StringComparison.Ordinal))
-			{
-				_layoutService = new Cvolo.Analysis.Layout.TypeLayoutService(NativePointerBytes, NativeTargetDisplay, NativeDataLayout);
-				_layoutServicePointerBytes = NativePointerBytes;
-				_layoutServiceTarget = NativeTargetDisplay;
-				_layoutServiceDataLayout = NativeDataLayout;
-			}
-
-			return _layoutService;
+			RequireUnsealedTarget();
+			_configuredTargetDisplay = value;
 		}
 	}
+
+	/// <summary>
+	/// Pre-bind native data-layout input, retained for existing binder clients.
+	/// </summary>
+	public string? NativeDataLayout
+	{
+		get => _target is null ? _configuredDataLayout : _target.DataLayout;
+		set
+		{
+			RequireUnsealedTarget();
+			_configuredDataLayout = value;
+		}
+	}
+
+	private TypeLayoutService? _layoutService;
+
+	/// <summary>
+	/// The layout authority for this snapshot's immutable target, including imported plans.
+	/// </summary>
+	public TypeLayoutService LayoutService => _layoutService ??= new TypeLayoutService(Target);
 
 	/// <summary>
 	/// Resolves a layout constant through the shared constant evaluator. An invalid or

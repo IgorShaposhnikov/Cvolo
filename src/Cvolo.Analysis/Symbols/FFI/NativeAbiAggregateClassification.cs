@@ -1,4 +1,3 @@
-using System.Runtime.InteropServices;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -26,14 +25,6 @@ public readonly record struct NativeAggregateAbiPlan(NativeAggregatePassKind Kin
 /// </summary>
 public static class NativeAbiAggregateClassification
 {
-	private enum TargetFamily
-	{
-		Unsupported,
-		WindowsX64,
-		SysVX64,
-		AArch64
-	}
-
 	public static bool RequiresTargetClassification(TypeSymbol type)
 	{
 		return type is StructTypeSymbol or UnionTypeSymbol { IsUnsafe: true };
@@ -63,8 +54,8 @@ public static class NativeAbiAggregateClassification
 		if (!RequiresTargetClassification(type) || !targetSupported || layout.PointerBytes != 8)
 			return false;
 
-		var family = ResolveFamily(layout.TargetDisplay);
-		if (family == TargetFamily.Unsupported || !layout.TryGetLayout(type, out var physical))
+		var family = layout.Target.NativeAggregateFamily;
+		if (family == NativeAggregateAbiFamily.Unsupported || !layout.TryGetLayout(type, out var physical))
 			return false;
 
 		if (physical.Size <= 0 || physical.Size > int.MaxValue || physical.Alignment > int.MaxValue)
@@ -77,13 +68,13 @@ public static class NativeAbiAggregateClassification
 			if (!IsIntegerClassAggregate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance)))
 				return false;
 
-			if (family == TargetFamily.WindowsX64 && size is not (1 or 2 or 4 or 8))
+			if (family == NativeAggregateAbiFamily.WindowsX64 && size is not (1 or 2 or 4 or 8))
 			{
 				plan = new NativeAggregateAbiPlan(NativeAggregatePassKind.Indirect, size, alignment, 0);
 				return true;
 			}
 
-			var bits = family == TargetFamily.AArch64 && !isReturn ? 64 : size * 8;
+			var bits = family == NativeAggregateAbiFamily.AArch64 && !isReturn ? 64 : size * 8;
 			plan = new NativeAggregateAbiPlan(NativeAggregatePassKind.DirectInteger, size, alignment, bits);
 			return true;
 		}
@@ -100,52 +91,7 @@ public static class NativeAbiAggregateClassification
 	/// </summary>
 	public static bool UsesSysVByVal(TypeLayoutService layout)
 	{
-		return ResolveFamily(layout.TargetDisplay) == TargetFamily.SysVX64;
-	}
-
-	/// <summary>
-	/// Resolves only the existing supported native families; an explicit unknown triple
-	/// never inherits the compiler host's calling convention.
-	/// </summary>
-	private static TargetFamily ResolveFamily(string target)
-	{
-		if (target == "host")
-		{
-			if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
-			{
-				if (OperatingSystem.IsWindows())
-					return TargetFamily.WindowsX64;
-
-				if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
-					return TargetFamily.SysVX64;
-			}
-
-			if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
-				(OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
-				return TargetFamily.AArch64;
-
-			return TargetFamily.Unsupported;
-		}
-
-		var architecture = target.Split('-')[0].ToLowerInvariant();
-		var windows = target.Contains("windows", StringComparison.OrdinalIgnoreCase);
-		var sysv = target.Contains("linux", StringComparison.OrdinalIgnoreCase)
-			|| target.Contains("darwin", StringComparison.OrdinalIgnoreCase)
-			|| target.Contains("apple", StringComparison.OrdinalIgnoreCase);
-
-		if (architecture is "x86_64" or "amd64")
-		{
-			if (windows)
-				return TargetFamily.WindowsX64;
-
-			if (sysv)
-				return TargetFamily.SysVX64;
-		}
-
-		if (architecture is "aarch64" or "arm64" && (windows || sysv))
-			return TargetFamily.AArch64;
-
-		return TargetFamily.Unsupported;
+		return layout.Target.NativeAggregateFamily == NativeAggregateAbiFamily.SysVX64;
 	}
 
 	private static bool IsIntegerClassAggregate(TypeSymbol type, HashSet<TypeSymbol> active)

@@ -60,10 +60,25 @@ public sealed record TypeLayoutInspection(
 /// well before codegen. Layout is parameterized by the active native pointer width so it
 /// never assumes the host process width implicitly.
 /// </summary>
-public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisplay = null, string? nativeDataLayout = null)
+public sealed class TypeLayoutService
 {
-	private readonly int _pointer = Math.Max(1, nativePointerBytes);
-	private readonly string? _nativeDataLayout = nativeDataLayout;
+	/// <summary>
+	/// Creates a standalone explicit-width inspection service. Binding snapshots use the
+	/// production constructor that accepts their resolved target context.
+	/// </summary>
+	public TypeLayoutService(int nativePointerBytes, string? targetDisplay = null, string? nativeDataLayout = null)
+		: this(TargetContext.CreateLayoutProbe(targetDisplay, nativePointerBytes, nativeDataLayout))
+	{
+	}
+
+	public TypeLayoutService(TargetContext target)
+	{
+		Target = target;
+	}
+
+	public TargetContext Target { get; }
+	private int PointerSize => Target.PointerBytes;
+	private int PointerAlignment => Target.PointerAlignment;
 	private readonly Dictionary<(PackageDeclarationKey? Declaration, string? LocalName), StructLayoutPlan> _importedPlans = [];
 	private readonly ConditionalWeakTable<StructTypeSymbol, PlanCacheEntry> _planCache = new();
 
@@ -94,12 +109,12 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	/// carry it so a consumer can tell which target a number belongs to; a target change replaces
 	/// the service and therefore invalidates every prior result.
 	/// </summary>
-	public string TargetDisplay { get; } = string.IsNullOrEmpty(targetDisplay) ? "host" : targetDisplay;
+	public string TargetDisplay => Target.Triple;
 
 	/// <summary>
 	/// Width of the native word for this immutable layout service instance.
 	/// </summary>
-	public int PointerBytes => _pointer;
+	public int PointerBytes => PointerSize;
 
 	/// <summary>
 	/// Registers a producer-authored plan for a type imported from a precompiled package. The
@@ -111,11 +126,11 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 		ArgumentNullException.ThrowIfNull(plan);
 		plan.ValidateSelf();
 
-		if (!string.Equals(plan.TargetDisplay, TargetDisplay, StringComparison.Ordinal) || plan.PointerBytes != _pointer)
+		if (!Target.IsLayoutSupported || !string.Equals(plan.TargetDisplay, TargetDisplay, StringComparison.Ordinal) || plan.PointerBytes != PointerSize)
 		{
 			throw new LayoutPlanConflictException(
 				plan.TypeName,
-				$"plan targets '{plan.TargetDisplay}' with {plan.PointerBytes}-byte pointers; this compilation targets '{TargetDisplay}' with {_pointer}-byte pointers",
+				$"plan targets '{plan.TargetDisplay}' with {plan.PointerBytes}-byte pointers; this compilation targets '{TargetDisplay}' with {PointerSize}-byte pointers",
 				newFingerprint: plan.Fingerprint);
 		}
 
@@ -178,7 +193,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	/// </summary>
 	public StructLayoutPlan GetStructPlan(StructTypeSymbol type)
 	{
-		if (type.OpenApplication is not null)
+		if (!Target.IsLayoutSupported || type.OpenApplication is not null)
 			throw new InvalidOperationException($"No concrete struct plan is available for '{type.Name}'.");
 
 		var plan = GetStructPlan(type, [type], out var isUnknown);
@@ -272,7 +287,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 
 	private void RequireImportedPlanMatches(StructLayoutPlan plan, StructTypeSymbol type, HashSet<TypeSymbol> active)
 	{
-		if (string.Equals(plan.TargetDisplay, TargetDisplay, StringComparison.Ordinal) && plan.PointerBytes == _pointer && ImportedPlanMatches(plan, type, active))
+		if (string.Equals(plan.TargetDisplay, TargetDisplay, StringComparison.Ordinal) && plan.PointerBytes == PointerSize && ImportedPlanMatches(plan, type, active))
 			return;
 
 		throw new LayoutPlanConflictException(
@@ -385,7 +400,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			StructTypeSymbol type,
 			TypeLayoutService service,
 			StructLayoutPolicy policy) =>
-			new(type.Name, service.TargetDisplay, service._pointer, policy, Fields, Size, Alignment, PayloadSize, Padding);
+			new(type.Name, service.TargetDisplay, service.PointerSize, policy, Fields, Size, Alignment, PayloadSize, Padding);
 	}
 
 	private static PlanDraft BuildDraft(IReadOnlyList<(StructFieldSymbol Field, Node Layout, int DeclarationIndex)> ordered)
@@ -451,6 +466,9 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	private bool TryComputeConcreteNode(TypeSymbol type, out Node node)
 	{
 		node = default;
+		if (!Target.IsLayoutSupported)
+			return false;
+
 		try
 		{
 			var computed = Compute(type, new HashSet<TypeSymbol>());
@@ -468,7 +486,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 
 	private bool IsRepresentable(long size, long alignment)
 	{
-		return size >= 0 && alignment > 0 && (_pointer != 4 || size <= uint.MaxValue);
+		return size >= 0 && alignment > 0 && (PointerSize != 4 || size <= uint.MaxValue);
 	}
 
 	/// <summary>
@@ -580,18 +598,20 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 		try
 		{
 			if (type.Equals(TypeSymbol.String) || type is PointerTypeSymbol or RawPointerTypeSymbol)
-				return Node.Opaque(_pointer, _pointer);
+				return Node.Opaque(AlignUp(PointerSize, PointerAlignment), PointerAlignment);
 
 			if (type is SliceTypeSymbol)
 			{
-				var alignment = Math.Max(_pointer, 4);
-				return Node.Opaque(AlignUp(_pointer + 4, alignment), alignment);
+				var length = ScalarLayout('i', 32);
+				var alignment = Math.Max(PointerAlignment, length.Alignment);
+				var offset = AlignUp(PointerSize, length.Alignment);
+				return Node.Opaque(AlignUp(checked(offset + length.Size), alignment), alignment);
 			}
 
 			if (type is DelegateTypeSymbol delegateType)
 			{
 				var words = delegateType.IsNative ? 1 : DelegateTypeSymbol.SafeDelegateWordCount;
-				return Node.Opaque(words * _pointer, _pointer);
+				return Node.Opaque(checked(words * AlignUp(PointerSize, PointerAlignment)), PointerAlignment);
 			}
 
 			if (type is EnumTypeSymbol enumType)
@@ -624,7 +644,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 					return Node.Unknown();
 
 				if (unionType.IsNpoEligible)
-					return Node.Opaque(_pointer, _pointer);
+					return Node.Opaque(AlignUp(PointerSize, PointerAlignment), PointerAlignment);
 
 				var isUnknown = false;
 				long maxSize = 0;
@@ -680,27 +700,27 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 
 			if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt))
 			{
-				return ScalarLayout('i', 32, 4);
+				return ScalarLayout('i', 32);
 			}
 
 			if (type.Equals(TypeSymbol.Float))
 			{
-				return ScalarLayout('f', 32, 4);
+				return ScalarLayout('f', 32);
 			}
 
 			if (type.Equals(TypeSymbol.Long) || type.Equals(TypeSymbol.ULong))
 			{
-				return ScalarLayout('i', 64, 4);
+				return ScalarLayout('i', 64);
 			}
 
 			if (type.Equals(TypeSymbol.Double))
 			{
-				return ScalarLayout('f', 64, 8);
+				return ScalarLayout('f', 64);
 			}
-			if (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)) return Node.Opaque(_pointer, _pointer);
+			if (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)) return ScalarLayout('i', PointerSize * 8);
 			if (type.Equals(TypeSymbol.Short) || type.Equals(TypeSymbol.UShort))
 			{
-				return ScalarLayout('i', 16, 2);
+				return ScalarLayout('i', 16);
 			}
 			if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte) || type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.Char)) return Node.Opaque(1, 1);
 
@@ -712,50 +732,13 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 		}
 	}
 
-	// LLVM data layout entries record ABI alignment before preferred alignment. The default
-	// i64 ABI alignment is four bytes; targets requiring eight override it explicitly.
-	// Host-only analysis without LLVM uses the established natural alignments, except for
-	// the known 32-bit x86 Unix ABI. Packaging supplies the actual LLVM data layout.
-	private Node ScalarLayout(char kind, int bits, int defaultAlignment)
+	/// <summary>
+	/// Materializes scalar storage from the immutable target's ABI alignment facts.
+	/// </summary>
+	private Node ScalarLayout(char kind, int bits)
 	{
-		var size = bits / 8;
-		var alignment = defaultAlignment;
-
-		if (string.IsNullOrEmpty(_nativeDataLayout))
-		{
-			var architecture = TargetDisplay.Split('-')[0];
-			var x86 = architecture is "i386" or "i486" or "i586" or "i686" or "x86";
-			var hostX86 = TargetDisplay == "host"
-				&& System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
-					== System.Runtime.InteropServices.Architecture.X86;
-			var windows = TargetDisplay.Contains("windows", StringComparison.OrdinalIgnoreCase)
-				|| TargetDisplay.Contains("mingw", StringComparison.OrdinalIgnoreCase)
-				|| (TargetDisplay == "host" && OperatingSystem.IsWindows());
-
-			alignment = bits == 64 && _pointer == 4 && (x86 || hostX86) && !windows ? 4 : size;
-		}
-		else
-		{
-			var prefix = $"{kind}{bits}:";
-			foreach (var component in _nativeDataLayout.Split('-'))
-			{
-				if (!component.StartsWith(prefix, StringComparison.Ordinal))
-				{
-					continue;
-				}
-
-				var abi = component[prefix.Length..].Split(':')[0];
-				if (!int.TryParse(abi, out var abiBits) || abiBits <= 0 || abiBits % 8 != 0)
-				{
-					throw new InvalidOperationException($"Invalid ABI alignment '{component}' for '{TargetDisplay}'.");
-				}
-
-				alignment = abiBits / 8;
-				break;
-			}
-		}
-
-		return Node.Opaque(AlignUp(size, alignment), alignment);
+		var alignment = Target.ScalarAlignment(kind, bits);
+		return Node.Opaque(AlignUp(bits / 8, alignment), alignment);
 	}
 
 	private static long AlignUp(long value, long alignment)

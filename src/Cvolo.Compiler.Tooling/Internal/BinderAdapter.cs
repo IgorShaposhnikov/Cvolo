@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -142,8 +143,7 @@ internal static class BinderAdapter
 				break;
 
 			var binder = new Binder();
-			binder.Context.NativePointerBytes = IntPtr.Size;
-			binder.Context.NativeTargetDisplay = TargetTriple.HostTriple();
+			binder.Context.ConfigureTarget(TargetContext.Create(TargetTriple.HostTriple(), IntPtr.Size));
 
 			// Map AST units to compilation contexts for the binder.
 			foreach (var unit in units)
