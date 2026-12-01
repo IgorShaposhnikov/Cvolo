@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Declarations;
@@ -192,6 +193,56 @@ public sealed class OpenGenericTypeResolutionTests
 			Assert.Equal(identity, application.Identity);
 			Assert.Equal(context.ResolveType("T"), Assert.Single(application.Fields).Type);
 			Assert.False(context.LayoutService.TryGetLayout(application, out _));
+		}
+		finally
+		{
+			context.PopGenericScope();
+		}
+	}
+
+	/// <summary>
+	/// Before the 0.0.21 architecture migration, generic delegate resolution returned the
+	/// declaration whenever an argument was dependent, losing the applied signature.
+	/// INC 11.1 section 8.3 keeps the defining declaration and ordered arguments in the key.
+	/// Signature completion remains independent of identity and concrete return eligibility.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void OpenDelegate_PreservesNominalFamilyAndProjectedSignature(bool isNative)
+	{
+		var context = new BindingContext();
+		var convention = isNative ? "C" : null;
+		var span = new TextSpan(0, 0);
+		var declaration = new DelegateDeclarationSyntax(span, "U", "Transform", ["T", "U"], [], isNative: isNative, callingConvention: convention);
+		var definition = new DelegateTypeSymbol("Transform", TypeSymbol.Void, [], declaration.GenericParameters, [], isNative, convention);
+		context.GenericDelegateTemplates["Transform"] = declaration;
+		context.DelegateTypes["Transform"] = definition;
+
+		context.PushGenericScope("delegate", "Transform", declaration.GenericParameters, declaration);
+		try
+		{
+			var first = Assert.IsType<DelegateTypeSymbol>(context.ResolveType("Transform<T, int>"));
+			var second = Assert.IsType<DelegateTypeSymbol>(context.ResolveType("Transform<int, T>"));
+			Assert.NotEqual(definition.Identity, first.Identity);
+			Assert.NotEqual(first.Identity, second.Identity);
+			Assert.Same(definition, first.OpenApplication!.Definition);
+			Assert.Same(first, context.ResolveType("Transform<T, int>"));
+
+			// Request identities before the signature is complete, then complete the definition.
+			var parameter = context.ResolveType("T")!;
+			definition.CompleteSignature(context.ResolveType("U")!, [new ParameterSymbol("value", parameter)]);
+
+			Assert.Same(TypeSymbol.Int, first.ReturnType);
+			Assert.Equal(parameter, Assert.Single(first.Parameters).Type);
+			Assert.Equal(parameter, second.ReturnType);
+			Assert.Same(TypeSymbol.Int, Assert.Single(second.Parameters).Type);
+			Assert.Equal(isNative, first.IsNative);
+			Assert.Equal(convention, first.CallingConvention);
+			Assert.False(first.IsInstantiation);
+			Assert.False(context.LayoutService.TryGetLayout(first, out _));
+			Assert.Single(context.DelegateTypes);
+			Assert.Empty(context.MonomorphizedExtensionDecls);
 		}
 		finally
 		{

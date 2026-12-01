@@ -28,19 +28,19 @@ public sealed partial class BindingContext
 				return definition;
 
 			var arguments = parameters.Select(parameter => (TypeSymbol)new TypeParameterSymbol(parameter, scope.GetParameterIdentity(parameter))).ToList();
-			return GetOrCreateOpenAggregate(definition, arguments);
+			return GetOrCreateOpenApplication(definition, arguments);
 		}
 
 		return definition;
 	}
 
 	/// <summary>
-	/// Interns an open aggregate by the same canonical key used for concrete applications.
+	/// Interns an open application by the same canonical key used for concrete applications.
 	/// Do not register it in the runtime type tables or schedule extension monomorphization.
 	/// Field projection reads the published definition when demanded, including definitions
 	/// completed after this identity was first requested.
 	/// </summary>
-	private TypeSymbol GetOrCreateOpenAggregate(TypeSymbol definition, IReadOnlyList<TypeSymbol> arguments)
+	private TypeSymbol GetOrCreateOpenApplication(TypeSymbol definition, IReadOnlyList<TypeSymbol> arguments)
 	{
 		var identity = TypeIdentity.Constructed(definition.Identity, arguments);
 		if (_constructedTypes.TryGetValue(identity, out var existing))
@@ -48,7 +48,7 @@ public sealed partial class BindingContext
 
 		var name = $"{definition.Name}<{string.Join(", ", arguments.Select(argument => argument.Name))}>";
 		var application = new OpenGenericApplication(definition, arguments);
-		var substitutions = GetOpenAggregateSubstitutions(application);
+		var substitutions = GetOpenApplicationSubstitutions(application);
 		TypeSymbol result;
 
 		if (definition is StructTypeSymbol structure)
@@ -82,9 +82,19 @@ public sealed partial class BindingContext
 			open.MarkLayoutIncomplete();
 			result = open;
 		}
+		else if (definition is DelegateTypeSymbol delegateType)
+		{
+			result = new DelegateTypeSymbol(name, TypeSymbol.Void, [], delegateType.GenericParameters, arguments, delegateType.IsNative, delegateType.CallingConvention, identity)
+			{
+				OpenApplication = application,
+				Visibility = delegateType.Visibility,
+				ProjectOpenReturnType = () => SubstituteOpenType(delegateType.ReturnType, substitutions),
+				ProjectOpenParameters = () => ProjectDelegateParameters(delegateType, substitutions)
+			};
+		}
 		else
 		{
-			throw new InvalidOperationException("An open aggregate requires a struct or union definition.");
+			throw new InvalidOperationException("An open application requires a supported generic definition.");
 		}
 
 		_constructedTypes.Add(identity, result);
@@ -105,13 +115,14 @@ public sealed partial class BindingContext
 	/// Matches the original parameter identities by owner and ordinal, never by parameter spelling.
 	/// This also permits an open application with a parameter from a different declaration.
 	/// </summary>
-	private Dictionary<TypeIdentity, TypeSymbol> GetOpenAggregateSubstitutions(OpenGenericApplication application)
+	private Dictionary<TypeIdentity, TypeSymbol> GetOpenApplicationSubstitutions(OpenGenericApplication application)
 	{
 		SyntaxNode declaration = application.Definition switch
 		{
 			StructTypeSymbol => GenericStructTemplates[application.Definition.Name],
 			UnionTypeSymbol => GenericUnionTemplates[application.Definition.Name],
-			_ => throw new InvalidOperationException("An aggregate definition is required.")
+			DelegateTypeSymbol => GenericDelegateTemplates[application.Definition.Name],
+			_ => throw new InvalidOperationException("A generic definition is required.")
 		};
 
 		var owner = GetGenericOwner(declaration);
@@ -158,6 +169,24 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Projects the current delegate signature without performing concrete return eligibility
+	/// checks. Those obligations remain with the existing concrete specialization gate.
+	/// </summary>
+	private IReadOnlyList<Symbols.ParameterSymbol> ProjectDelegateParameters(DelegateTypeSymbol definition, IReadOnlyDictionary<TypeIdentity, TypeSymbol> substitutions)
+	{
+		var result = new List<Symbols.ParameterSymbol>(definition.Parameters.Count);
+		foreach (var parameter in definition.Parameters)
+		{
+			result.Add(new Symbols.ParameterSymbol(parameter.Name, SubstituteOpenType(parameter.Type, substitutions), parameter.DefaultArgument)
+			{
+				IsNoAlias = parameter.IsNoAlias
+			});
+		}
+
+		return result;
+	}
+
+	/// <summary>
 	/// Substitutes only bound semantic components. Nested dependent applications keep their
 	/// definition and argument order; they are interned without expanding their fields.
 	/// </summary>
@@ -173,7 +202,7 @@ public sealed partial class BindingContext
 				return type;
 
 			if (arguments.Any(argument => argument.Identity.IsDependent || argument.OpenApplication is not null))
-				return GetOrCreateOpenAggregate(application.Definition, arguments);
+				return GetOrCreateOpenApplication(application.Definition, arguments);
 
 			// The nested application has become fully concrete. Use the existing concrete
 			// instantiation path, rather than publishing a second descriptor for its key.
@@ -181,7 +210,8 @@ public sealed partial class BindingContext
 			{
 				StructTypeSymbol => InstantiateGenericStruct(GenericStructTemplates[application.Definition.Name], application.Definition.Name, arguments),
 				UnionTypeSymbol => InstantiateGenericUnion(GenericUnionTemplates[application.Definition.Name], application.Definition.Name, arguments),
-				_ => throw new InvalidOperationException("An aggregate definition is required.")
+				DelegateTypeSymbol => InstantiateGenericDelegate(GenericDelegateTemplates[application.Definition.Name], application.Definition.Name, arguments) ?? throw new InvalidOperationException("Dependent delegate substitution has no valid signature."),
+				_ => throw new InvalidOperationException("A generic definition is required.")
 			};
 		}
 

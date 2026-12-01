@@ -1318,8 +1318,8 @@ public sealed partial class BindingContext
 				if (delegateTypeArgs.Count != delegateDecl.GenericParameters.Count)
 					return null;
 
-				if (delegateTypeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseDelegate;
+				if (delegateTypeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenApplication(baseDelegate, delegateTypeArgs);
 
 				var instantiatedType = InstantiateGenericDelegate(delegateDecl, baseDelegate.Name, delegateTypeArgs);
 				if (instantiatedType is not null)
