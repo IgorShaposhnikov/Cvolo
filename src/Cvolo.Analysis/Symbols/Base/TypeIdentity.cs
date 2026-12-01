@@ -21,7 +21,13 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		Primitive = 8
 	}
 
-	private static long _nextDeclaration;
+	private readonly object? _detachedDeclaration;
+
+	/// <summary>
+	/// Null for shared primitives and detached descriptors created outside a binder. Production
+	/// declaration handles always carry the universe that allocated them.
+	/// </summary>
+	internal TypeUniverse? Universe { get; }
 	private readonly Kind _kind;
 	private readonly long _value;
 	private readonly TypeIdentity[] _components;
@@ -40,17 +46,26 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal bool IsDependent { get; }
 
-	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components, PackageDeclarationKey? declarationKey = null)
+	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components, PackageDeclarationKey? declarationKey = null, TypeUniverse? universe = null)
 	{
 		_kind = kind;
 		_value = value;
 		DeclarationKey = declarationKey;
 		_components = components.ToArray();
+		Universe = universe ?? ResolveUniverse(_components);
+		if (kind == Kind.Declaration && Universe is null)
+		{
+			// Public symbol constructors also support standalone layout fixtures and recovery
+			// sentinels. Detached identities are unique but never become durable producer keys.
+			_detachedDeclaration = new object();
+		}
 		IsDependent = kind == Kind.Parameter || _components.Any(component => component.IsDependent);
 
 		var hash = new HashCode();
 		hash.Add(kind);
 		hash.Add(value);
+		hash.Add(Universe);
+		hash.Add(_detachedDeclaration);
 		foreach (var component in _components)
 		{
 			hash.Add(component);
@@ -62,9 +77,41 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// <summary>
 	/// Allocates a distinct declaration token before any dependent signature or field is resolved.
 	/// </summary>
-	internal static TypeIdentity NewDeclaration(PackageDeclarationKey? declarationKey = null)
+	internal static TypeIdentity NewDeclaration()
 	{
-		return new TypeIdentity(Kind.Declaration, Interlocked.Increment(ref _nextDeclaration), [], declarationKey);
+		return new TypeIdentity(Kind.Declaration, 0, []);
+	}
+
+	internal static TypeIdentity ForDeclaration(TypeUniverse universe, long ordinal, PackageDeclarationKey? declarationKey)
+	{
+		return new TypeIdentity(Kind.Declaration, ordinal, [], declarationKey, universe);
+	}
+
+	/// <summary>
+	/// Checks compound key boundaries before interning. Shared primitives and detached
+	/// descriptors have no allocated arena index; two different owned arenas must never mix.
+	/// </summary>
+	private static TypeUniverse? ResolveUniverse(IEnumerable<TypeIdentity> components)
+	{
+		TypeUniverse? owner = null;
+		foreach (var component in components)
+		{
+			if (component.Universe is not { } universe)
+				continue;
+
+			if (owner is not null && !ReferenceEquals(owner, universe))
+				throw new InvalidOperationException("A compound type cannot contain handles from different compilation universes.");
+
+			owner = universe;
+		}
+
+		return owner;
+	}
+
+	private static TypeIdentity InternCompound(Kind kind, long value, TypeIdentity[] components)
+	{
+		var identity = new TypeIdentity(kind, value, components);
+		return identity.Universe is { } universe ? universe.Intern(identity) : identity;
 	}
 
 	internal static TypeIdentity ForPrimitive(PrimitiveKind kind)
@@ -74,32 +121,32 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 
 	internal static TypeIdentity Parameter(TypeIdentity owner, int ordinal)
 	{
-		return new TypeIdentity(Kind.Parameter, ordinal, [owner]);
+		return InternCompound(Kind.Parameter, ordinal, [owner]);
 	}
 
 	internal static TypeIdentity Constructed(TypeIdentity definition, IEnumerable<TypeSymbol> arguments)
 	{
-		return new TypeIdentity(Kind.Constructed, 0, [definition, .. arguments.Select(argument => argument.Identity)]);
+		return InternCompound(Kind.Constructed, 0, [definition, .. arguments.Select(argument => argument.Identity)]);
 	}
 
 	internal static TypeIdentity Reference(TypeSymbol referent, bool isMutable)
 	{
-		return new TypeIdentity(Kind.Reference, isMutable ? 1 : 0, [referent.Identity]);
+		return InternCompound(Kind.Reference, isMutable ? 1 : 0, [referent.Identity]);
 	}
 
 	internal static TypeIdentity RawPointer(TypeSymbol element)
 	{
-		return new TypeIdentity(Kind.RawPointer, 0, [element.Identity]);
+		return InternCompound(Kind.RawPointer, 0, [element.Identity]);
 	}
 
 	internal static TypeIdentity Array(TypeSymbol element, int extent)
 	{
-		return new TypeIdentity(Kind.Array, extent, [element.Identity]);
+		return InternCompound(Kind.Array, extent, [element.Identity]);
 	}
 
 	internal static TypeIdentity Slice(TypeSymbol element)
 	{
-		return new TypeIdentity(Kind.Slice, 0, [element.Identity]);
+		return InternCompound(Kind.Slice, 0, [element.Identity]);
 	}
 
 	/// <summary>
@@ -163,6 +210,8 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 			return true;
 
 		return other is not null && _kind == other._kind && _value == other._value
+			&& ReferenceEquals(Universe, other.Universe)
+			&& ReferenceEquals(_detachedDeclaration, other._detachedDeclaration)
 			&& _components.SequenceEqual(other._components);
 	}
 

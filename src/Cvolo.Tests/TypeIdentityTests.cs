@@ -135,6 +135,24 @@ public sealed class TypeIdentityTests
 		Assert.NotEqual(integer, unsigned);
 	}
 
+	/// <summary>
+	/// Repeated compound keys are interned within one binding snapshot. A different snapshot's
+	/// handle must never enter the first snapshot's compound identity domain, even when both
+	/// handles denote the same external declaration.
+	/// </summary>
+	[Fact]
+	public void CompoundKeysAreInternedAndRejectForeignUniverseHandles()
+	{
+		var first = BindPackageType("Physics", "1.0.0", "same-hash", "first.cvl");
+		var second = BindPackageType("Physics", "1.0.0", "same-hash", "second.cvl");
+		Assert.NotNull(first.Identity.Universe);
+		Assert.NotSame(first.Identity.Universe, second.Identity.Universe);
+		Assert.Same(new PointerTypeSymbol(first, false).Identity, new PointerTypeSymbol(first, false).Identity);
+		Assert.Same(new ArrayTypeSymbol(first, 2).Identity, new ArrayTypeSymbol(first, 2).Identity);
+		Assert.Throws<InvalidOperationException>(() => TypeIdentity.Constructed(first.Identity, [second]));
+		Assert.Throws<InvalidOperationException>(() => first.Identity.Universe!.Intern(second.Identity));
+	}
+
 	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path)
 	{
 		var source = new CompilationContext("""

@@ -101,6 +101,7 @@ public sealed partial class BindingContext
 
 	// Canonical Type Cache (Phase 3: Ensuring structural equality)
 	private readonly Dictionary<(CompilationUnitSyntax? Unit, string? Namespace, GenericParameterScope? Scope, string Name), TypeSymbol> _typeCache = [];
+	private readonly TypeUniverse _typeUniverse = new();
 	private readonly Dictionary<TypeIdentity, TypeSymbol> _constructedTypes = [];
 	private readonly Dictionary<SyntaxNode, TypeIdentity> _genericOwners = new(ReferenceEqualityComparer.Instance);
 
@@ -546,7 +547,7 @@ public sealed partial class BindingContext
 	public GenericParameterScope PushGenericScope(string ownerKind, string ownerName, IEnumerable<string> parameterNames, SyntaxNode? owner = null)
 	{
 		var names = parameterNames as IReadOnlyList<string> ?? parameterNames.ToList();
-		var scope = new GenericParameterScope(ownerKind, ownerName, names, owner is null ? TypeIdentity.NewDeclaration() : GetGenericOwner(owner));
+		var scope = new GenericParameterScope(ownerKind, ownerName, names, owner is null ? _typeUniverse.AllocateDeclaration() : GetGenericOwner(owner));
 		if (owner is ExtensionDeclarationSyntax extension && _genericExtensionOwners.TryGetValue(extension, out var extended))
 		{
 			var bindings = new Dictionary<string, TypeIdentity>(StringComparer.Ordinal);
@@ -575,7 +576,7 @@ public sealed partial class BindingContext
 	{
 		if (!_genericOwners.TryGetValue(declaration, out var identity))
 		{
-			identity = TypeIdentity.NewDeclaration();
+			identity = _typeUniverse.AllocateDeclaration();
 			_genericOwners.Add(declaration, identity);
 		}
 
@@ -682,7 +683,7 @@ public sealed partial class BindingContext
 		}
 
 		var key = module is null ? null : new PackageDeclarationKey(module, kind, qualifiedName);
-		var identity = TypeIdentity.NewDeclaration(key);
+		var identity = _typeUniverse.AllocateDeclaration(key);
 		if (key is not null && !_packageDeclarationIdentities.TryAdd(key, identity))
 			throw new InvalidOperationException($"Duplicate registered producer declaration '{qualifiedName}' in '{key.Module.PackageId}'.");
 
