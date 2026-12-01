@@ -2,9 +2,14 @@ using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Analysis.Symbols.Base;
 
-public class TypeSymbol(string name) : IEquatable<TypeSymbol>
+public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable<TypeSymbol>
 {
 	public virtual string Name { get; } = name;
+
+	/// <summary>
+	/// Immutable semantic key; display names and completed declaration facts do not participate in equality.
+	/// </summary>
+	public TypeIdentity Identity { get; } = identity ?? TypeIdentity.NewDeclaration();
 
 	/// <summary>Effective visibility of this type declaration (struct/union/enum/interface/protocol).</summary>
 	public Visibility Visibility { get; set; } = Visibility.Internal;
@@ -103,8 +108,19 @@ public class TypeSymbol(string name) : IEquatable<TypeSymbol>
 		_ => 0,
 	};
 
-	public bool Equals(TypeSymbol? other) => other is not null && Name == other.Name;
-	public override bool Equals(object? obj) => Equals(obj as TypeSymbol);
-	public override int GetHashCode() => Name.GetHashCode();
+	public bool Equals(TypeSymbol? other)
+	{
+		return other is not null && Identity.Equals(other.Identity);
+	}
+
+	public sealed override bool Equals(object? obj)
+	{
+		return Equals(obj as TypeSymbol);
+	}
+
+	public sealed override int GetHashCode()
+	{
+		return Identity.GetHashCode();
+	}
 	public override string ToString() => Name;
 }

@@ -2,7 +2,7 @@ using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols.Structs;
 
-public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol> fields) : TypeSymbol(name)
+public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol> fields, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	private readonly List<UnionFieldSymbol> _fields = [.. fields];
 

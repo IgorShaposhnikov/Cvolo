@@ -19,7 +19,7 @@ public sealed class InterfaceTypeSymbol(
 	string name,
 	InterfaceDeclarationSyntax? declaration = null,
 	IReadOnlyList<TypeSymbol>? typeArguments = null,
-	string? templateName = null) : TypeSymbol(name)
+	string? templateName = null, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	/// <summary>The open declaration this symbol specializes; null for a synthesized marker.</summary>
 	public InterfaceDeclarationSyntax? Declaration { get; } = declaration;

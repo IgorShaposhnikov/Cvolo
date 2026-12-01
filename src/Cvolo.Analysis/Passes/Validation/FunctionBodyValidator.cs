@@ -330,7 +330,7 @@ internal sealed class FunctionBodyValidator(
 			// Upgrade the registered symbol's "this" parameter mutability
 			if (funcSymbol.Parameters[0].Type is PointerTypeSymbol thisParamType)
 			{
-				thisParamType.IsMutable = isMutating;
+				funcSymbol.Parameters[0].Type = new PointerTypeSymbol(thisParamType.ReferencedType, isMutating);
 			}
 		}
 

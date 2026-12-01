@@ -4,7 +4,7 @@ namespace Cvolo.Analysis.Symbols;
 
 public sealed class ParameterSymbol(string name, TypeSymbol type, BoundDefaultArgument? defaultArgument = null) : Symbol(name)
 {
-	public TypeSymbol Type { get; } = type;
+	public TypeSymbol Type { get; internal set; } = type;
 
 	/// <summary>Intrinsic [NoAlias] applied directly to this parameter.</summary>
 	public bool IsNoAlias { get; set; }

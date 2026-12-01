@@ -100,7 +100,9 @@ public sealed class BindingContext
 		=> MonomorphizationStates.TryGetValue(instName, out var state) && state == MonomorphizationState.Ready;
 
 	// Canonical Type Cache (Phase 3: Ensuring structural equality)
-	private readonly Dictionary<string, TypeSymbol> _typeCache = [];
+	private readonly Dictionary<(CompilationUnitSyntax? Unit, string? Namespace, GenericParameterScope? Scope, string Name), TypeSymbol> _typeCache = [];
+	private readonly Dictionary<TypeIdentity, TypeSymbol> _constructedTypes = [];
+	private readonly Dictionary<SyntaxNode, TypeIdentity> _genericOwners = new(ReferenceEqualityComparer.Instance);
 
 	// Per-compilation work budget for expanding specialization demands. The limit is a
 	// resource guard (not a language nesting limit): finite nesting is a handful of
@@ -509,7 +511,7 @@ public sealed class BindingContext
 	/// and go-to-definition can tell a type parameter apart from a real type of the same name, and
 	/// so the same mechanism serves every declaration kind instead of one special-cased form.
 	/// </summary>
-	public sealed record GenericParameterScope(string OwnerKind, string OwnerName, IReadOnlyList<string> ParameterNames)
+	public sealed record GenericParameterScope(string OwnerKind, string OwnerName, IReadOnlyList<string> ParameterNames, TypeIdentity OwnerIdentity)
 	{
 		public bool Contains(string name) =>
 			ParameterNames.Any(parameter => string.Equals(parameter, name, StringComparison.Ordinal));
@@ -524,13 +526,27 @@ public sealed class BindingContext
 	/// generic declaration: it does not instantiate the generic and emits no code, it only makes
 	/// the parameter names resolvable while the template body is bound.
 	/// </summary>
-	public GenericParameterScope PushGenericScope(string ownerKind, string ownerName, IEnumerable<string> parameterNames)
+	public GenericParameterScope PushGenericScope(string ownerKind, string ownerName, IEnumerable<string> parameterNames, SyntaxNode? owner = null)
 	{
 		var names = parameterNames as IReadOnlyList<string> ?? parameterNames.ToList();
-		var scope = new GenericParameterScope(ownerKind, ownerName, names);
+		var scope = new GenericParameterScope(ownerKind, ownerName, names, owner is null ? TypeIdentity.NewDeclaration() : GetGenericOwner(owner));
 		GenericParameterScopes.Push(scope);
 		ActiveGenericParametersStack.Push([.. names]);
 		return scope;
+	}
+
+	/// <summary>
+	/// Assigns one immutable parameter owner token to a declaration within this binding context.
+	/// </summary>
+	private TypeIdentity GetGenericOwner(SyntaxNode declaration)
+	{
+		if (!_genericOwners.TryGetValue(declaration, out var identity))
+		{
+			identity = TypeIdentity.NewDeclaration();
+			_genericOwners.Add(declaration, identity);
+		}
+
+		return identity;
 	}
 
 	/// <summary>Ends the innermost generic scope pushed by <see cref="PushGenericScope"/>.</summary>
@@ -1116,8 +1132,7 @@ public sealed class BindingContext
 				if (typeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
 					return baseStruct;
 
-				var instantiatedType = InstantiateGenericStruct(templateDecl, baseType.Name, typeArgs, name);
-				StructTypes[name] = instantiatedType;
+				var instantiatedType = InstantiateGenericStruct(templateDecl, baseType.Name, typeArgs);
 				_typeCache[cacheKey] = instantiatedType;
 				return instantiatedType;
 			}
@@ -1166,7 +1181,6 @@ public sealed class BindingContext
 					return baseUnion;
 
 				var instantiatedType = InstantiateGenericUnion(unionTemplateDecl, baseUnion.Name, unionTypeArgs);
-				UnionTypes[name] = instantiatedType;
 				_typeCache[cacheKey] = instantiatedType;
 				return instantiatedType;
 			}
@@ -1188,17 +1202,19 @@ public sealed class BindingContext
 					return baseInterface;
 
 				var canonicalInterfaceName = $"{baseInterface.Name}<{string.Join(", ", interfaceTypeArgs.Select(t => t.Name))}>";
-				if (InterfaceTypes.TryGetValue(canonicalInterfaceName, out var existingInterface))
+				var identity = TypeIdentity.Constructed(baseInterface.Identity, interfaceTypeArgs);
+				if (_constructedTypes.TryGetValue(identity, out var existingInterface))
 				{
 					_typeCache[cacheKey] = existingInterface;
 					return existingInterface;
 				}
 
-				var closedInterface = new InterfaceTypeSymbol(canonicalInterfaceName, interfaceDecl, interfaceTypeArgs, baseInterface.Name)
+				var closedInterface = new InterfaceTypeSymbol(canonicalInterfaceName, interfaceDecl, interfaceTypeArgs, baseInterface.Name, identity)
 				{
 					Visibility = baseInterface.Visibility
 				};
 				InterfaceTypes[canonicalInterfaceName] = closedInterface;
+				_constructedTypes.Add(identity, closedInterface);
 				_typeCache[cacheKey] = closedInterface;
 				return closedInterface;
 			}
@@ -1231,10 +1247,9 @@ public sealed class BindingContext
 				if (delegateTypeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
 					return baseDelegate;
 
-				var instantiatedType = InstantiateGenericDelegate(delegateDecl, baseDelegate.Name, delegateTypeArgs, name);
+				var instantiatedType = InstantiateGenericDelegate(delegateDecl, baseDelegate.Name, delegateTypeArgs);
 				if (instantiatedType is not null)
 				{
-					DelegateTypes[name] = instantiatedType;
 					_typeCache[cacheKey] = instantiatedType;
 				}
 
@@ -1251,14 +1266,11 @@ public sealed class BindingContext
 		}
 
 		// 5d. Check Active Generic Type Parameters (e.g., T, A)
-		foreach (var scopeSet in ActiveGenericParametersStack)
+		var parameterScope = FindGenericParameterScope(name);
+		if (parameterScope is not null)
 		{
-			if (scopeSet.Contains(name))
-			{
-				// Deliberately NOT cached: a type parameter is only valid while its owner's scope
-				// is active. Caching it would leak "T" into every later, unrelated resolution.
-				return new TypeParameterSymbol(name);
-			}
+			var ordinal = parameterScope.ParameterNames.ToList().IndexOf(name);
+			return new TypeParameterSymbol(name, TypeIdentity.Parameter(parameterScope.OwnerIdentity, ordinal));
 		}
 
 		// 6. Resolve Namespaced/Imported Structures/Unions nominal match (Hierarchical Scoping)
@@ -1821,7 +1833,8 @@ public sealed class BindingContext
 	/// </summary>
 	public void ReplaceTypeInCache(string name, TypeSymbol symbol)
 	{
-		_typeCache[name] = symbol;
+		_typeCache.Clear();
+		_typeCache[TypeCacheKey(name)] = symbol;
 	}
 
 	/// <summary>
@@ -1834,11 +1847,8 @@ public sealed class BindingContext
 	/// </summary>
 	public void InvalidateTypeCache(string name)
 	{
-		var names = new List<string> { name, GetMangledName(name, null) };
-		foreach (var key in names)
-		{
-			_typeCache.Remove(key);
-		}
+		// A spelling change can invalidate a compound or alias resolution in any lexical context.
+		_typeCache.Clear();
 	}
 
 	/// <summary>
@@ -1848,10 +1858,10 @@ public sealed class BindingContext
 	/// unqualified key — otherwise a `using`-imported `System.Result` cached under `Result`
 	/// would shadow a user's global `Result` declared in another namespace context.
 	/// </summary>
-	private string TypeCacheKey(string name) =>
-		string.IsNullOrEmpty(CurrentNamespace) || name.Contains('.')
-			? name
-			: CurrentNamespace + "\u001f" + name;
+	private (CompilationUnitSyntax? Unit, string? Namespace, GenericParameterScope? Scope, string Name) TypeCacheKey(string name)
+	{
+		return (CurrentUnit, CurrentNamespace, GenericParameterScopes.TryPeek(out var scope) ? scope : null, name);
+	}
 
 	private void CacheCandidate(string name, TypeSymbol candidate)
 	{
@@ -1860,8 +1870,12 @@ public sealed class BindingContext
 	}
 
 
-	private StructTypeSymbol InstantiateGenericStruct(StructDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs, string? sourceName = null)
+	private StructTypeSymbol InstantiateGenericStruct(StructDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
+		var identity = TypeIdentity.Constructed(StructTypes[templateMangledName].Identity, typeArgs);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (StructTypeSymbol)existing;
+
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 
 		// Save current active contexts
@@ -1900,7 +1914,7 @@ public sealed class BindingContext
 		// infinite recursion for self-referential generic structs (e.g. LinkedListNode<T>
 		// with a field of type Option<refvar LinkedListNode<T>>, whose instantiation
 		// re-enters this method for the same type argument while still in progress).
-		var instantiatedType = new StructTypeSymbol(instName, Array.Empty<StructFieldSymbol>())
+		var instantiatedType = new StructTypeSymbol(instName, Array.Empty<StructFieldSymbol>(), identity: identity)
 		{
 			Visibility = effectiveVisibility,
 			IsStrictMutability = isStrictMut,
@@ -1908,12 +1922,7 @@ public sealed class BindingContext
 		};
 		instantiatedType.MarkLayoutIncomplete();
 		StructTypes[instName] = instantiatedType;
-		_typeCache[instName] = instantiatedType;
-		if (sourceName is not null)
-		{
-			StructTypes[sourceName] = instantiatedType;
-			_typeCache[sourceName] = instantiatedType;
-		}
+		_constructedTypes.Add(identity, instantiatedType);
 
 		foreach (var field in templateDecl.Fields)
 		{
@@ -1958,8 +1967,12 @@ public sealed class BindingContext
 	/// Performs §3.2 provenance-independent re-validation on the instantiated return type
 	/// and erases aliases before caching. Mirror of InstantiateGenericStruct.
 	/// </summary>
-	private DelegateTypeSymbol? InstantiateGenericDelegate(DelegateDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs, string sourceName)
+	private DelegateTypeSymbol? InstantiateGenericDelegate(DelegateDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
+		var identity = TypeIdentity.Constructed(DelegateTypes[templateMangledName].Identity, typeArgs);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (DelegateTypeSymbol)existing;
+
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 
 		var prevUnit = CurrentUnit;
@@ -1980,12 +1993,12 @@ public sealed class BindingContext
 			templateDecl.GenericParameters,
 			typeArgs,
 			templateDecl.IsNative,
-			templateDecl.CallingConvention)
+			templateDecl.CallingConvention, identity)
 		{
 			Visibility = templateDecl.Visibility,
 		};
 		DelegateTypes[instName] = placeholder;
-		_typeCache[instName] = placeholder;
+		_constructedTypes.Add(identity, placeholder);
 
 		var returnTypeName = SubstituteTypeString(templateDecl.ReturnType, substitutionMap);
 		var returnType = ResolveType(returnTypeName);
@@ -2023,7 +2036,6 @@ public sealed class BindingContext
 		CurrentNamespace = prevNamespace;
 
 		placeholder.CompleteSignature(returnType, parameters);
-		_typeCache[sourceName] = placeholder;
 		return placeholder;
 	}
 
@@ -2051,7 +2063,7 @@ public sealed class BindingContext
 		for (var i = 0; i < decl.GenericParameters.Count; i++)
 		{
 			var name = decl.GenericParameters[i];
-			result[name] = i < iface.TypeArguments.Count ? iface.TypeArguments[i] : new TypeParameterSymbol(name);
+			result[name] = i < iface.TypeArguments.Count ? iface.TypeArguments[i] : new TypeParameterSymbol(name, TypeIdentity.Parameter(GetGenericOwner(decl), i));
 		}
 
 		return result;
@@ -2786,6 +2798,10 @@ public sealed class BindingContext
 
 	private UnionTypeSymbol InstantiateGenericUnion(UnionDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
+		var identity = TypeIdentity.Constructed(UnionTypes[templateMangledName].Identity, typeArgs);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (UnionTypeSymbol)existing;
+
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 
 		var prevUnit = CurrentUnit;
@@ -2845,7 +2861,7 @@ public sealed class BindingContext
 		}
 
 		var templateSymbol = UnionTypes.TryGetValue(templateMangledName, out var ts) ? ts : null;
-		var instantiatedType = new UnionTypeSymbol(instName, fields)
+		var instantiatedType = new UnionTypeSymbol(instName, fields, identity)
 		{
 			Visibility = effectiveVisibility,
 			// Carry the template's semantic identity: [Error] try/catch error unions and the
@@ -2863,7 +2879,7 @@ public sealed class BindingContext
 
 		// CRITICAL: Register in cache BEFORE calling the monomorphizer to break recursion cycles
 		UnionTypes[instName] = instantiatedType;
-		_typeCache[instName] = instantiatedType;
+		_constructedTypes.Add(identity, instantiatedType);
 
 		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName);
 
@@ -2879,11 +2895,17 @@ public sealed class BindingContext
 	/// </summary>
 	private ProtocolTypeSymbol InstantiateGenericProtocol(ProtocolDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
+		var identity = TypeIdentity.Constructed(ProtocolTypes[templateMangledName].Identity, typeArgs);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (ProtocolTypeSymbol)existing;
+
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 		var argNames = typeArgs.Select(t => t.Name).ToList();
 
 		var (members, canonicalMembers) = GetEffectiveProtocolShape(templateMangledName, argNames, templateDecl);
-		return new ProtocolTypeSymbol(instName, members, templateDecl.GenericParameters, templateDecl.Constraint, canonicalMembers, argNames);
+		var instantiated = new ProtocolTypeSymbol(instName, members, templateDecl.GenericParameters, templateDecl.Constraint, canonicalMembers, argNames, identity);
+		_constructedTypes.Add(identity, instantiated);
+		return instantiated;
 	}
 
 	/// <summary>

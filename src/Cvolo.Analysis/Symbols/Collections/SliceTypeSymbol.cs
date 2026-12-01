@@ -6,7 +6,7 @@ namespace Cvolo.Analysis.Symbols.Collections;
 /// Formally represents a dynamic slice type (e.g., int[]).
 /// internally compiled as the fat pointer structure { ptr, i32 }.
 /// </summary>
-public sealed class SliceTypeSymbol(TypeSymbol elementType) : TypeSymbol($"{elementType.Name}[]")
+public sealed class SliceTypeSymbol(TypeSymbol elementType) : TypeSymbol($"{elementType.Name}[]", TypeIdentity.Slice(elementType))
 {
 	public TypeSymbol ElementType { get; } = elementType;
 }

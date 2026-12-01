@@ -18,7 +18,7 @@ public sealed class ProtocolTypeSymbol(
 	IReadOnlyList<string> genericParameters,
 	string? constraint,
 	IReadOnlySet<string> canonicalMembers,
-	IReadOnlyList<string>? genericTypeArguments = null) : TypeSymbol(name)
+	IReadOnlyList<string>? genericTypeArguments = null, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	/// <summary>The required member signatures declared by this protocol.</summary>
 	public IReadOnlyList<ProtocolMethodDeclarationSyntax> Members { get; private set; } = members;

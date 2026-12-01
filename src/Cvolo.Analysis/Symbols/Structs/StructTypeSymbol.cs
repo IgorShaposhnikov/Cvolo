@@ -2,7 +2,7 @@ using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols.Structs;
 
-public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbol> fields, StructTypeSymbol? embeddedType = null) : TypeSymbol(name)
+public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbol> fields, StructTypeSymbol? embeddedType = null, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	private readonly List<StructFieldSymbol> _fields = [.. fields];
 	private bool _isSequentialLayout;
