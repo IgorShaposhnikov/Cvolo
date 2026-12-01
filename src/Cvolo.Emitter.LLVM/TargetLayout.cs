@@ -79,14 +79,21 @@ public sealed class TargetLayout
 		try
 		{
 			var dl = machine.CreateTargetDataLayout();
-			var dlNative = LLVMSharp.Interop.LLVM.CopyStringRepOfTargetData(dl);
 			try
 			{
-				return Marshal.PtrToStringAnsi((IntPtr)dlNative) ?? string.Empty;
+				var dlNative = LLVMSharp.Interop.LLVM.CopyStringRepOfTargetData(dl);
+				try
+				{
+					return Marshal.PtrToStringAnsi((IntPtr)dlNative) ?? string.Empty;
+				}
+				finally
+				{
+					LLVMSharp.Interop.LLVM.DisposeMessage(dlNative);
+				}
 			}
 			finally
 			{
-				LLVMSharp.Interop.LLVM.DisposeMessage(dlNative);
+				LLVMSharp.Interop.LLVM.DisposeTargetData(dl);
 			}
 		}
 		finally
@@ -108,19 +115,26 @@ public sealed class TargetLayout
 	}
 
 	/// <summary>
-	/// Reads the native pointer width, in bits, out of an ABI data-layout string. Empty or
-	/// unrecognized layouts fall back to the 64-bit default.
+	/// Reads the default address space pointer width from the actual LLVM target data.
+	/// Non-default address spaces do not affect native Cvolo pointer representation.
 	/// </summary>
-	public static int ResolvePointerBits(string? dataLayout)
+	public static unsafe int ResolvePointerBits(string? dataLayout)
 	{
-		if (string.IsNullOrEmpty(dataLayout))
-			return 64;
-		if (dataLayout.Contains("p:64", StringComparison.Ordinal))
-			return 64;
-		if (dataLayout.Contains("p:32", StringComparison.Ordinal))
-			return 32;
-		if (dataLayout.Contains("p:16", StringComparison.Ordinal))
-			return 16;
-		return 64;
+		if (string.IsNullOrWhiteSpace(dataLayout))
+			throw new InvalidOperationException("A resolved LLVM data layout is required.");
+
+		var targetData = LLVMTargetDataRef.FromStringRepresentation(dataLayout);
+		try
+		{
+			var pointerBytes = LLVMSharp.Interop.LLVM.PointerSize(targetData);
+			if (pointerBytes == 0)
+				throw new InvalidOperationException("LLVM returned an invalid native pointer width.");
+
+			return checked((int)pointerBytes * 8);
+		}
+		finally
+		{
+			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
+		}
 	}
 }
