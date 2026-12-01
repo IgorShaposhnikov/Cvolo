@@ -153,7 +153,28 @@ public sealed class TypeIdentityTests
 		Assert.Throws<InvalidOperationException>(() => first.Identity.Universe!.Intern(second.Identity));
 	}
 
-	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path)
+	/// <summary>
+	/// Package provenance alone does not establish a precompiled representation. The API-only
+	/// import path retains local layout; an actual compiled import without its own verified
+	/// plan must fail closed rather than borrowing an unrelated plan or recomputing it.
+	/// </summary>
+	[Fact]
+	public void OnlyPrecompiledDeclarationsRequireProducerLayout()
+	{
+		var apiOnly = BindPackageType("Api", "1.0.0", "api", "api.cvl");
+		var compiled = BindPackageType("Compiled", "1.0.0", "compiled", "compiled.cvl", requiresProducerLayout: true);
+		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		var unrelated = service.GetStructPlan(apiOnly);
+		service.RegisterImportedPlan(unrelated, apiOnly.Identity.DeclarationKey!.Module);
+
+		Assert.Equal(8L, service.GetStructPlan(apiOnly).Size);
+		Assert.Throws<Cvolo.Core.Layout.LayoutPlanConflictException>(() => service.GetStructPlan(compiled));
+
+		service.RegisterImportedPlan(unrelated, compiled.Identity.DeclarationKey!.Module);
+		Assert.Same(unrelated, service.GetStructPlan(compiled));
+	}
+
+	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
 	{
 		var source = new CompilationContext("""
 			namespace Shared;
@@ -170,7 +191,7 @@ public sealed class TypeIdentityTests
 		Assert.False(parser.Diagnostics.HasErrors);
 		var binder = new Binder();
 		binder.Context.FileContexts.Add(unit, source);
-		binder.Context.RegisterPackageUnit(source, packageId, version, fingerprint);
+		binder.Context.RegisterPackageUnit(source, packageId, version, fingerprint, requiresProducerLayout);
 		binder.Bind([unit]);
 		Assert.False(binder.Context.Diagnostics.HasErrors);
 		return binder.Context.StructTypes["Shared.Value"];

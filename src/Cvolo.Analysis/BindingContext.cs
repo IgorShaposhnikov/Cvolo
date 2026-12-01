@@ -739,13 +739,14 @@ public sealed partial class BindingContext
 	}
 
 	private readonly Dictionary<CompilationContext, PackageProducer> _packageProducers = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<CompilationContext> _unitsRequiringProducerLayouts = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<string, PackageProducer> _selectedProducers = new(StringComparer.OrdinalIgnoreCase);
 
 	/// <summary>
 	/// Registers a unit against the selected package graph rather than deriving identity from its file path.
 	/// An inconsistent producer cannot replace previously bound declarations.
 	/// </summary>
-	public void RegisterPackageUnit(CompilationContext unit, string packageId, string version, string? artifactFingerprint)
+	public void RegisterPackageUnit(CompilationContext unit, string packageId, string version, string? artifactFingerprint, bool requiresProducerLayout = false)
 	{
 		var producer = new PackageProducer(packageId, version, artifactFingerprint);
 		if (_selectedProducers.TryGetValue(packageId, out var selected))
@@ -768,6 +769,19 @@ public sealed partial class BindingContext
 
 		_packageProducers[unit] = producer;
 		UnitPackageIds[unit] = producer.PackageId;
+		if (requiresProducerLayout)
+		{
+			_unitsRequiringProducerLayouts.Add(unit);
+		}
+	}
+
+	/// <summary>
+	/// Only an API unit backed by a precompiled layout set is required to consume producer
+	/// plans. API-only archives and source rebuilds do not supply executable representations.
+	/// </summary>
+	internal bool RequiresProducerLayout(CompilationUnitSyntax unit)
+	{
+		return _unitsRequiringProducerLayouts.Contains(unit.Context);
 	}
 
 	/// <summary>

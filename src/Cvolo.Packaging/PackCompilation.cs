@@ -276,7 +276,7 @@ internal static class PackCompilation
 					binder.Context.ExternalPackageUnits.Add(packageUnit);
 					if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
 					{
-						binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint);
+						binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint, requiresProducerLayout: artifact.StructLayouts.Count > 0);
 					}
 				}
 

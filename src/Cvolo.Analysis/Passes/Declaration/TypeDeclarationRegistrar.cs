@@ -361,7 +361,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		// CompleteStruct later populates in place.
 		var symbol = new StructTypeSymbol(mangledName, [], identity: context.RegisterNominalIdentity(structDecl, NominalDeclarationKind.Struct, mangledName))
 		{
-			RequiresProducerLayout = !isGenericTemplate && context.ExternalPackageUnits.Contains(unit) && context.TryGetPackageProducer(unit, out _),
+			RequiresProducerLayout = !isGenericTemplate && context.RequiresProducerLayout(unit),
 			IsStrictMutability = appliedAttrs.Contains("StrictMutability"),
 			IsSequentialLayout = appliedAttrs.Contains("SequentialLayout"),
 			Visibility = structDecl.Visibility,

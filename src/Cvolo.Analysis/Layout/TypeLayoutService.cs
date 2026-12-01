@@ -604,7 +604,8 @@ public sealed class TypeLayoutService
 			{
 				var length = ScalarLayout('i', 32);
 				var alignment = Math.Max(PointerAlignment, length.Alignment);
-				var offset = AlignUp(PointerSize, length.Alignment);
+				var pointerStride = AlignUp(PointerSize, PointerAlignment);
+				var offset = AlignUp(pointerStride, length.Alignment);
 				return Node.Opaque(AlignUp(checked(offset + length.Size), alignment), alignment);
 			}
 

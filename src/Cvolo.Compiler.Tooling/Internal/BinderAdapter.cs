@@ -188,7 +188,7 @@ internal static class BinderAdapter
 					binder.Context.PackageTemplateUnits.Add(external.Unit);
 
 				if (external.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
-					binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint);
+					binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
 			}
 
 			binder.Context.BaseSourcePaths.UnionWith(snapshot.BaseSourceFiles.Select(Path.GetFullPath));
