@@ -807,4 +807,35 @@ public sealed class TypeLayoutServiceTests
 		Assert.False(layout.TryGetLayout(TypeSymbol.Int, out _));
 	}
 
+	/// <summary>
+	/// Union lowering must consume the semantic storage decision rather than independently
+	/// calculating the extent or selecting an alignment carrier.
+	/// </summary>
+	[Theory]
+	[InlineData(false, UnionRepresentation.Tagged, 9)]
+	[InlineData(true, UnionRepresentation.Raw, null)]
+	public void UnionPlanPreservesPayloadExtentAndAlignment(bool isUnsafe, UnionRepresentation representation, int? tagOffset)
+	{
+		var service = Service();
+		var union = new UnionTypeSymbol("Mixed",
+		[
+			new UnionFieldSymbol("Number", TypeSymbol.Long, false),
+			new UnionFieldSymbol("Buffer", new ArrayTypeSymbol(TypeSymbol.Byte, 9), false),
+		])
+		{
+			IsUnsafe = isUnsafe
+		};
+
+		var plan = service.GetUnionPlan(union);
+
+		Assert.Equal(representation, plan.Representation);
+		Assert.Equal(9, plan.PayloadExtent);
+		Assert.Equal(16, plan.Size);
+		Assert.Equal(8, plan.Alignment);
+		Assert.Equal<long?>(tagOffset, plan.TagOffset);
+		Assert.Same(TypeSymbol.Long, plan.AlignmentCarrier);
+		Assert.Same(service.Target, plan.Target);
+		Assert.Equal(new TypeLayout(plan.Size, plan.Alignment), service.GetLayout(union));
+	}
+
 }

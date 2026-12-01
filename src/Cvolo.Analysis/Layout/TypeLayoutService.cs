@@ -436,6 +436,20 @@ public sealed class TypeLayoutService
 		return new PlanDraft(fields, size, alignment, payload, padding);
 	}
 
+	/// <summary>
+	/// Exposes the union representation selected by the same computation as size and offsets.
+	/// An unfinished or unrepresentable union cannot reach physical lowering.
+	/// </summary>
+	public UnionLayoutPlan GetUnionPlan(UnionTypeSymbol type)
+	{
+		if (!TryComputeConcreteNode(type, out var node) || node.UnionPlan is not { } plan)
+		{
+			throw new InvalidOperationException($"No concrete union plan is available for '{type.Name}'.");
+		}
+
+		return plan;
+	}
+
 	public TypeLayout GetLayout(TypeSymbol type)
 	{
 		if (!TryGetLayout(type, out var layout))
@@ -645,11 +659,18 @@ public sealed class TypeLayoutService
 					return Node.Unknown();
 
 				if (unionType.IsNpoEligible)
-					return Node.Opaque(AlignUp(PointerSize, PointerAlignment), PointerAlignment);
+				{
+					var pointerExtent = AlignUp(PointerSize, PointerAlignment);
+					return Node.Opaque(pointerExtent, PointerAlignment) with
+					{
+						UnionPlan = new UnionLayoutPlan(Target, UnionRepresentation.NullPointer, pointerExtent, PointerAlignment, pointerExtent, null, null)
+					};
+				}
 
 				var isUnknown = false;
 				long maxSize = 0;
 				long maxAlignment = 1;
+				TypeSymbol? alignmentCarrier = null;
 				long payload = 0;
 				var members = new List<TypeLayoutMemberInfo>();
 				var padding = new List<TypeLayoutPaddingInfo>();
@@ -663,7 +684,11 @@ public sealed class TypeLayoutService
 					isUnknown |= fieldLayout.IsUnknown;
 					members.Add(new TypeLayoutMemberInfo(field.Name, field.Type.Name, 0, fieldLayout.Size, fieldLayout.Alignment));
 					maxSize = Math.Max(maxSize, fieldLayout.Size);
-					maxAlignment = Math.Max(maxAlignment, fieldLayout.Alignment);
+					if (fieldLayout.Alignment > maxAlignment)
+					{
+						maxAlignment = fieldLayout.Alignment;
+						alignmentCarrier = field.Type;
+					}
 				}
 
 				if (unionType.IsUnsafe)
@@ -675,7 +700,7 @@ public sealed class TypeLayoutService
 					if (size > payload)
 						padding.Add(new TypeLayoutPaddingInfo(payload, size - payload, TypeLayoutPaddingKind.Tail));
 
-					return new Node(size, maxAlignment, payload, members, padding, isUnknown);
+					return new Node(size, maxAlignment, payload, members, padding, isUnknown, new UnionLayoutPlan(Target, UnionRepresentation.Raw, size, maxAlignment, maxSize, null, alignmentCarrier));
 				}
 
 				// The overlapping payload starts at offset zero, and the discriminator
@@ -696,7 +721,7 @@ public sealed class TypeLayoutService
 				};
 				safeMembers.AddRange(members);
 
-				return new Node(objectSize, maxAlignment, payload, safeMembers, padding, isUnknown);
+				return new Node(objectSize, maxAlignment, payload, safeMembers, padding, isUnknown, new UnionLayoutPlan(Target, UnionRepresentation.Tagged, objectSize, maxAlignment, maxSize, tagOffset, alignmentCarrier));
 			}
 
 			if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt))
@@ -761,7 +786,8 @@ public sealed class TypeLayoutService
 		long PayloadSize,
 		IReadOnlyList<TypeLayoutMemberInfo> Members,
 		IReadOnlyList<TypeLayoutPaddingInfo> Padding,
-		bool IsUnknown = false)
+		bool IsUnknown = false,
+		UnionLayoutPlan? UnionPlan = null)
 	{
 		private static readonly IReadOnlyList<TypeLayoutMemberInfo> NoMembers = [];
 		private static readonly IReadOnlyList<TypeLayoutPaddingInfo> NoPadding = [];
