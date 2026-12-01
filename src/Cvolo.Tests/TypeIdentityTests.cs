@@ -3,7 +3,9 @@ using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using Cvolo.Syntax.Antlr;
+using LLVMSharp.Interop;
 
 namespace Cvolo.Tests;
 
@@ -20,6 +22,28 @@ public sealed class TypeIdentityTests
 		Assert.NotEqual<TypeSymbol>(first, second);
 		Assert.NotEqual<object>(first, second);
 		Assert.Equal(2, new HashSet<TypeSymbol> { first, second }.Count);
+	}
+
+	/// <summary>
+	/// Before the 0.0.21 identity migration, LLVM aggregate lookup could select storage
+	/// by display name or fall back to i32. A distinct declaration with the same name
+	/// must not acquire another declaration's representation. This fault injection
+	/// uses a placeholder handle because rejection occurs before any LLVM operation.
+	/// </summary>
+	[Fact]
+	public void MissingLlvmAggregateCannotBorrowSameNameStorage()
+	{
+		var registered = new StructTypeSymbol("Shared.Value", []);
+		var missing = new StructTypeSymbol("Shared.Value", []);
+		var registry = new Dictionary<TypeIdentity, LLVMTypeRef>
+		{
+			[registered.Identity] = default
+		};
+		var lowering = new LlvmTypeLowering(registry, 64);
+
+		var exception = Assert.Throws<InvalidOperationException>(() => lowering.Lower(missing));
+		Assert.Contains("No declared LLVM aggregate representation", exception.Message);
+		Assert.Contains(missing.Name, exception.Message);
 	}
 
 	[Fact]

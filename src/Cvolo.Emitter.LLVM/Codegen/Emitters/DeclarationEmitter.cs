@@ -103,9 +103,9 @@ internal sealed class DeclarationEmitter(
 		{
 			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
 				continue;
-			if (!codegen.LlvmStructTypes.ContainsKey(structType.Name))
+			if (!codegen.LlvmStructTypes.ContainsKey(structType.Identity))
 			{
-				codegen.LlvmStructTypes[structType.Name] = codegen.LLVMContext.CreateNamedStruct(structType.Name);
+				codegen.LlvmStructTypes[structType.Identity] = codegen.LLVMContext.CreateNamedStruct(structType.Name);
 			}
 		}
 
@@ -113,9 +113,9 @@ internal sealed class DeclarationEmitter(
 		{
 			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
 				continue;
-			if (!codegen.LlvmStructTypes.ContainsKey(unionType.Name))
+			if (!codegen.LlvmStructTypes.ContainsKey(unionType.Identity))
 			{
-				codegen.LlvmStructTypes[unionType.Name] = codegen.LLVMContext.CreateNamedStruct(unionType.Name);
+				codegen.LlvmStructTypes[unionType.Identity] = codegen.LLVMContext.CreateNamedStruct(unionType.Name);
 			}
 		}
 
@@ -123,7 +123,7 @@ internal sealed class DeclarationEmitter(
 		{
 			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
 				continue;
-			var llvmStruct = codegen.LlvmStructTypes[structType.Name];
+			var llvmStruct = codegen.LlvmStructTypes[structType.Identity];
 			// The LLVM body uses authoritative physical order; every field GEP resolves its
 			// index through the same plan, so semantic access stays source-order independent.
 			var fieldTypes = codegen.AggregateLayout.GetPhysicalFields(structType)
@@ -139,7 +139,7 @@ internal sealed class DeclarationEmitter(
 			if (plan.Representation == UnionRepresentation.NullPointer)
 				continue;
 
-			var llvmUnion = codegen.LlvmStructTypes[unionType.Name];
+			var llvmUnion = codegen.LlvmStructTypes[unionType.Identity];
 			if (plan.Representation == UnionRepresentation.Raw)
 			{
 				// Raw storage must preserve the alignment chosen by the semantic plan.
@@ -191,7 +191,7 @@ internal sealed class DeclarationEmitter(
 					continue;
 
 				var plan = BindingContext.LayoutService.GetStructPlan(structType);
-				var llvmType = codegen.LlvmStructTypes[structType.Name];
+				var llvmType = codegen.LlvmStructTypes[structType.Identity];
 				VerifySizeAndAlignment(targetData, structType.Name, llvmType, plan.Size, plan.Alignment);
 
 				foreach (var field in plan.Fields)

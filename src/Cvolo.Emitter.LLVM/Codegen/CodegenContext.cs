@@ -149,9 +149,10 @@ internal sealed class CodegenContext
 	/// </summary>
 	public Dictionary<string, LLVMTypeRef> FunctionTypes { get; } = [];
 	/// <summary>
-	/// Named LLVM aggregate types created for Cvolo structs and unions.
+	/// LLVM aggregate storage keyed by canonical semantic identity. The LLVM name is only
+	/// a display/linkage spelling; it cannot select a different declaration's storage.
 	/// </summary>
-	public Dictionary<string, LLVMTypeRef> LlvmStructTypes { get; } = [];
+	public Dictionary<TypeIdentity, LLVMTypeRef> LlvmStructTypes { get; } = [];
 	/// <summary>
 	/// Semantic parameter types for emitted functions, used by later call emission.
 	/// </summary>

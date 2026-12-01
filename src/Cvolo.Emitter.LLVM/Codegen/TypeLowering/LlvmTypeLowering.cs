@@ -17,14 +17,13 @@ namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 /// <c>bool -&gt; i1</c> choice is retained; native-sized integers (<c>nint</c>/<c>nuint</c>) are
 /// lowered to the target pointer width supplied at construction time.
 /// </remarks>
-internal sealed class LlvmTypeLowering(IReadOnlyDictionary<string, LLVMTypeRef> llvmStructTypes, int nativePointerBits)
+internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTypeRef> llvmStructTypes, int nativePointerBits)
 {
 	/// <summary>
-	/// Named LLVM aggregate types that were declared for semantic structs and unions.
-	/// The dictionary is shared with module-level code generation and is populated as declarations
-	/// are materialized.
+	/// LLVM aggregate representations belonging to canonical semantic declarations.
+	/// The registry is shared with module-level code generation and populated before body emission.
 	/// </summary>
-	private readonly IReadOnlyDictionary<string, LLVMTypeRef> _llvmStructTypes = llvmStructTypes;
+	private readonly IReadOnlyDictionary<TypeIdentity, LLVMTypeRef> _llvmStructTypes = llvmStructTypes;
 
 	private readonly int _nativePointerBits = nativePointerBits;
 
@@ -110,8 +109,12 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<string, LLVMTypeRef> 
 				return _formatterType;
 			}
 
-			if (_llvmStructTypes.TryGetValue(t.Name, out var typeRef))
-				return typeRef;
+			if (!_llvmStructTypes.TryGetValue(t.Identity, out var typeRef))
+			{
+				throw new InvalidOperationException($"No declared LLVM aggregate representation for '{t.Name}'.");
+			}
+
+			return typeRef;
 		}
 
 		// Keep the original primitive mapping and unknown-type fallback unchanged. Native-sized
@@ -128,7 +131,7 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<string, LLVMTypeRef> 
 			"double" => LLVMTypeRef.Double,
 			"bool" => LLVMTypeRef.Int1,
 			"string" or "ptr" => LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0),
-			_ => _llvmStructTypes.TryGetValue(t.Name, out var foundType) ? foundType : LLVMTypeRef.Int32
+			_ => LLVMTypeRef.Int32
 		};
 	}
 }
