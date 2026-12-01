@@ -225,18 +225,20 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			switch (fieldType)
 			{
 				case StructTypeSymbol structType:
-					if (!active.Add(structType.Name))
+					var structureKey = structType.OpenApplication?.Definition.Name ?? structType.Name;
+					if (!active.Add(structureKey))
 						return true;
 					if (AnyByValueFieldReaches(structType.Fields.Select(f => f.Type), active))
 						return true;
-					active.Remove(structType.Name);
+					active.Remove(structureKey);
 					break;
 				case UnionTypeSymbol unionType:
-					if (!active.Add(unionType.Name))
+					var unionKey = unionType.OpenApplication?.Definition.Name ?? unionType.Name;
+					if (!active.Add(unionKey))
 						return true;
 					if (AnyByValueFieldReaches(unionType.Fields.Where(f => !f.IsVoidVariant).Select(f => f.Type), active))
 						return true;
-					active.Remove(unionType.Name);
+					active.Remove(unionKey);
 					break;
 				case ArrayTypeSymbol arrayType:
 					if (AnyByValueFieldReaches([arrayType.ElementType], active))

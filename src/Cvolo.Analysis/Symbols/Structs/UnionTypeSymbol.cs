@@ -6,7 +6,12 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 {
 	private readonly List<UnionFieldSymbol> _fields = [.. fields];
 
-	public IReadOnlyList<UnionFieldSymbol> Fields => _fields;
+	/// <summary>
+	/// Open applications project variants from the current definition instead of materializing a runtime union.
+	/// </summary>
+	internal Func<IReadOnlyList<UnionFieldSymbol>>? ProjectOpenFields { get; init; }
+
+	public IReadOnlyList<UnionFieldSymbol> Fields => ProjectOpenFields is null ? _fields : ProjectOpenFields();
 
 	/// <summary>
 	/// Distinguishes a published declaration shell from a union with resolved storage variants.

@@ -11,6 +11,12 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 	/// </summary>
 	public TypeIdentity Identity { get; } = identity ?? TypeIdentity.NewDeclaration();
 
+	/// <summary>
+	/// The definition and bound arguments of a dependent application, separate from its display name.
+	/// Null for ordinary declarations and concrete runtime types.
+	/// </summary>
+	public OpenGenericApplication? OpenApplication { get; internal init; }
+
 	/// <summary>Effective visibility of this type declaration (struct/union/enum/interface/protocol).</summary>
 	public Visibility Visibility { get; set; } = Visibility.Internal;
 

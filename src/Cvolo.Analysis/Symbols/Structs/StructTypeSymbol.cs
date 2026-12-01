@@ -7,7 +7,12 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	private readonly List<StructFieldSymbol> _fields = [.. fields];
 	private bool _isSequentialLayout;
 
-	public List<StructFieldSymbol> Fields => _fields;
+	/// <summary>
+	/// Open applications project the current definition shape without publishing concrete fields or storage.
+	/// </summary>
+	internal Func<List<StructFieldSymbol>>? ProjectOpenFields { get; init; }
+
+	public List<StructFieldSymbol> Fields => ProjectOpenFields is null ? _fields : ProjectOpenFields();
 
 	/// <summary>
 	/// Increments whenever a mutation can change the authoritative physical layout. Layout caches

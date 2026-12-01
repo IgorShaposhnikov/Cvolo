@@ -164,6 +164,9 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	/// </summary>
 	public StructLayoutPlan GetStructPlan(StructTypeSymbol type)
 	{
+		if (type.OpenApplication is not null)
+			throw new InvalidOperationException($"No concrete struct plan is available for '{type.Name}'.");
+
 		var plan = GetStructPlan(type, [type], out var isUnknown);
 		if (isUnknown || !IsRepresentable(plan.Size, plan.Alignment))
 		{
@@ -548,7 +551,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 
 	private Node Compute(TypeSymbol type, HashSet<TypeSymbol> active)
 	{
-		if (type is null)
+		if (type is null || type.OpenApplication is not null)
 			return Node.Unknown();
 
 		if (!active.Add(type))

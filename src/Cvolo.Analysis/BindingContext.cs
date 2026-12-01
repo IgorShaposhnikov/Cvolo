@@ -19,7 +19,7 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis;
 
-public sealed class BindingContext
+public sealed partial class BindingContext
 {
 	/// <summary>Native pointer width in bytes for target-sensitive semantic ABI validation.</summary>
 	public int NativePointerBytes { get; set; } = IntPtr.Size;
@@ -377,7 +377,7 @@ public sealed class BindingContext
 	// monomorphized body resolves names, spans, and associated calls in the extension's own file.
 	public Dictionary<ExtensionDeclarationSyntax, CompilationUnitSyntax> GenericExtensionTemplateUnits { get; } = [];
 
-	private readonly Dictionary<ExtensionDeclarationSyntax, (SyntaxNode Declaration, IReadOnlyList<string> Parameters)> _genericExtensionOwners = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<ExtensionDeclarationSyntax, (TypeSymbol Definition, SyntaxNode Declaration, IReadOnlyList<string> Parameters)> _genericExtensionOwners = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Links an extension header to its resolved owner declaration. The existing extension model
@@ -388,11 +388,11 @@ public sealed class BindingContext
 	{
 		if (GenericStructTemplates.TryGetValue(owner.Name, out var structure))
 		{
-			_genericExtensionOwners.Add(extension, (structure, structure.GenericParameters));
+			_genericExtensionOwners.Add(extension, (owner, structure, structure.GenericParameters));
 		}
 		else if (GenericUnionTemplates.TryGetValue(owner.Name, out var union))
 		{
-			_genericExtensionOwners.Add(extension, (union, union.GenericParameters));
+			_genericExtensionOwners.Add(extension, (owner, union, union.GenericParameters));
 		}
 	}
 
@@ -513,6 +513,7 @@ public sealed class BindingContext
 	/// </summary>
 	public sealed record GenericParameterScope(string OwnerKind, string OwnerName, IReadOnlyList<string> ParameterNames, TypeIdentity OwnerIdentity)
 	{
+		internal TypeSymbol? ExtendedDefinition { get; init; }
 		internal IReadOnlyDictionary<string, TypeIdentity> OwnerParameterBindings { get; init; } = new Dictionary<string, TypeIdentity>(StringComparer.Ordinal);
 
 		public bool Contains(string name)
@@ -559,7 +560,7 @@ public sealed class BindingContext
 				}
 			}
 
-			scope = scope with { OwnerParameterBindings = bindings };
+			scope = scope with { ExtendedDefinition = extended.Definition, OwnerParameterBindings = bindings };
 		}
 
 		GenericParameterScopes.Push(scope);
@@ -1201,15 +1202,9 @@ public sealed class BindingContext
 					}
 				}
 
-				// Open generic template binding is semantic binding, not monomorphization.
-				// A name such as Result<T, E> while T/E are active TypeParameterSymbols must
-				// resolve to the template nominal symbol without creating a synthetic
-				// Result<T,E> runtime type. Otherwise generic extension bodies are queued
-				// for later validation after the generic scope has been popped, producing
-				// false undefined-parameter/overload diagnostics. Concrete call sites still
-				// take the normal instantiation path below.
-				if (typeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseStruct;
+				// An open application has its own canonical key, but is not a runtime specialization.
+				if (typeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenAggregate(baseStruct, typeArgs);
 
 				var instantiatedType = InstantiateGenericStruct(templateDecl, baseType.Name, typeArgs);
 				_typeCache[cacheKey] = instantiatedType;
@@ -1256,8 +1251,8 @@ public sealed class BindingContext
 					}
 				}
 
-				if (unionTypeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseUnion;
+				if (unionTypeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenAggregate(baseUnion, unionTypeArgs);
 
 				var instantiatedType = InstantiateGenericUnion(unionTemplateDecl, baseUnion.Name, unionTypeArgs);
 				_typeCache[cacheKey] = instantiatedType;

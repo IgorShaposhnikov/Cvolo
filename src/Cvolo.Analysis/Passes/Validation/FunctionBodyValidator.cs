@@ -196,7 +196,7 @@ internal sealed class FunctionBodyValidator(
 	/// </summary>
 	public void ValidateExtensionBody(string extendedTypeName, FunctionDeclarationSyntax method, bool forceMutableThis = false)
 	{
-		var extendedType = context.ResolveType(extendedTypeName);
+		var extendedType = context.ResolveExtensionBodyOwner(extendedTypeName);
 		if (extendedType != null && extendedType.GetType().Name == "ProtocolTypeSymbol")
 		{
 			// PROTOCOL DEFAULT BODIES: validated once at declaration against a

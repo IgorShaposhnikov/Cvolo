@@ -1069,16 +1069,16 @@ internal sealed class ExpressionValidator(
 
 	internal static bool ContainsTypeParameter(TypeSymbol type) => ContainsTypeParameter(type, [], 0);
 
-	private static bool ContainsTypeParameter(TypeSymbol type, HashSet<string> active, int depth)
+	private static bool ContainsTypeParameter(TypeSymbol type, HashSet<TypeIdentity> active, int depth)
 	{
 		// Expanding generic fields produce fresh symbols at every level, so cycle-cutting alone
 		// cannot stop an unbounded identity chain. Treat it as open so the caller defers the
 		// specialization; the demand budget reports the diagnostic before emission.
 		if (depth > 32)
 			return true;
-		if (type is TypeParameterSymbol)
+		if (type.Identity.IsDependent || type.OpenApplication is not null || type is TypeParameterSymbol)
 			return true;
-		if (!active.Add(type.Name))
+		if (!active.Add(type.Identity))
 			return false;
 
 		return type switch

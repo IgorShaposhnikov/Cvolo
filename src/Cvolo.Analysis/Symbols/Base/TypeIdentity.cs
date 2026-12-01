@@ -23,11 +23,17 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	private readonly TypeIdentity[] _components;
 	private readonly int _hashCode;
 
+	/// <summary>
+	/// True when the key contains a generic parameter, even when that parameter is not stored in any field.
+	/// </summary>
+	internal bool IsDependent { get; }
+
 	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components)
 	{
 		_kind = kind;
 		_value = value;
 		_components = components.ToArray();
+		IsDependent = kind == Kind.Parameter || _components.Any(component => component.IsDependent);
 
 		var hash = new HashCode();
 		hash.Add(kind);

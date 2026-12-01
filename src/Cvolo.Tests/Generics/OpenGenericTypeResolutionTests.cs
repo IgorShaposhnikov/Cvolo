@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
@@ -6,14 +7,29 @@ using Cvolo.Core.Diagnostics;
 namespace Cvolo.Tests.Generics;
 
 /// <summary>
-/// Open generic names are bound while a template scope is active, but they are not concrete
-/// runtime instantiations. Materializing them would enqueue synthetic bodies whose type parameters
-/// are no longer in scope when the later monomorphized-validation queue runs.
+/// Open generic applications retain canonical semantic identity without materializing runtime types.
 /// </summary>
+/// <remarks>
+/// Historical contract (before the 0.0.21 architecture migration, including baseline 243d157):
+/// <![CDATA[
+/// ResolveType("Box<T>") and ResolveType("Maybe<T>") returned the original template symbol.
+/// ]]>
+/// The old Assert.Same(templateSymbol, resolved) checks deliberately prevented premature
+/// monomorphization: registering an open runtime type would enqueue synthetic extension bodies
+/// whose type parameters were out of scope when the later validation queue ran.
+/// INC 11.1 v0.4.7 §§2, 8.3 and 16.2 separates a generic definition from every application.
+/// The definition plus ordered canonical arguments is now the identity; equality of display names
+/// or fields is insufficient. Author-approved migration replaces the two Assert.Same checks
+/// with distinct-identity, definition/argument and interning checks. The original prohibition on
+/// materialization remains and is strengthened with queue and layout assertions.
+/// No Cvolo source syntax, acceptance rule or execution result is changed by this migration.
+/// If this area regresses, retain the separation: fix dependent binding or its consumers rather
+/// than restoring the old template identity as a substitute for an open application.
+/// </remarks>
 public sealed class OpenGenericTypeResolutionTests
 {
 	[Fact]
-	public void OpenStructTypeArgument_ReturnsTemplateWithoutConcreteMaterialization()
+	public void OpenStructTypeArgument_ReturnsDependentApplicationWithoutConcreteMaterialization()
 	{
 		var context = new BindingContext();
 		var template = new StructDeclarationSyntax(
@@ -28,10 +44,21 @@ public sealed class OpenGenericTypeResolutionTests
 		context.PushGenericScope("test", "Box", new[] { "T" });
 		try
 		{
-			var resolved = context.ResolveType("Box<T>");
+			var resolved = Assert.IsType<StructTypeSymbol>(context.ResolveType("Box<T>"));
 
-			Assert.Same(templateSymbol, resolved);
+			// Before 0.0.21: Assert.Same(templateSymbol, resolved).
+			// The old check prevented runtime materialization, but also erased the applied arguments.
+			Assert.NotSame(templateSymbol, resolved);
+			Assert.NotEqual(templateSymbol.Identity, resolved.Identity);
+			var application = Assert.IsType<OpenGenericApplication>(resolved.OpenApplication);
+			Assert.Same(templateSymbol, application.Definition);
+			Assert.Equal(context.ResolveType("T"), Assert.Single(application.Arguments));
+			Assert.Same(resolved, context.ResolveType("Box<T>"));
+
+			// Preserve and strengthen the original non-materialization invariant.
 			Assert.DoesNotContain("Box<T>", context.StructTypes.Keys);
+			Assert.Empty(context.MonomorphizedExtensionDecls);
+			Assert.False(context.LayoutService.TryGetLayout(resolved, out _));
 		}
 		finally
 		{
@@ -40,7 +67,7 @@ public sealed class OpenGenericTypeResolutionTests
 	}
 
 	[Fact]
-	public void OpenUnionTypeArgument_ReturnsTemplateWithoutConcreteMaterialization()
+	public void OpenUnionTypeArgument_ReturnsDependentApplicationWithoutConcreteMaterialization()
 	{
 		var context = new BindingContext();
 		var template = new UnionDeclarationSyntax(
@@ -55,14 +82,121 @@ public sealed class OpenGenericTypeResolutionTests
 		context.PushGenericScope("test", "Maybe", new[] { "T" });
 		try
 		{
-			var resolved = context.ResolveType("Maybe<T>");
+			var resolved = Assert.IsType<UnionTypeSymbol>(context.ResolveType("Maybe<T>"));
 
-			Assert.Same(templateSymbol, resolved);
+			// Before 0.0.21: Assert.Same(templateSymbol, resolved).
+			// The old check prevented runtime materialization, but also erased the applied arguments.
+			Assert.NotSame(templateSymbol, resolved);
+			Assert.NotEqual(templateSymbol.Identity, resolved.Identity);
+			var application = Assert.IsType<OpenGenericApplication>(resolved.OpenApplication);
+			Assert.Same(templateSymbol, application.Definition);
+			Assert.Equal(context.ResolveType("T"), Assert.Single(application.Arguments));
+			Assert.Same(resolved, context.ResolveType("Maybe<T>"));
+
+			// Preserve and strengthen the original non-materialization invariant.
 			Assert.DoesNotContain("Maybe<T>", context.UnionTypes.Keys);
+			Assert.Empty(context.MonomorphizedExtensionDecls);
+			Assert.False(context.LayoutService.TryGetLayout(resolved, out _));
 		}
 		finally
 		{
 			context.PopGenericScope();
 		}
 	}
+	/// <summary>
+	/// Before 0.0.21 every open Pair spelling collapsed to the template and even an unused
+	/// parameter could disappear from dependency detection. INC 11.1 requires the full ordered
+	/// argument list and its declaring scope to survive without creating runtime instances.
+	/// </summary>
+	[Fact]
+	public void OpenApplications_PreserveArgumentOrderNestedIdentityAndParameterOwner()
+	{
+		var context = new BindingContext();
+		var template = new StructDeclarationSyntax(new TextSpan(0, 0), "Pair", ["T", "U"], []);
+		var definition = new StructTypeSymbol("Pair", []);
+		context.GenericStructTemplates["Pair"] = template;
+		context.StructTypes["Pair"] = definition;
+
+		context.PushGenericScope("struct", "Pair", template.GenericParameters, template);
+		try
+		{
+			definition.PopulateFields([new StructFieldSymbol("First", context.ResolveType("T")!), new StructFieldSymbol("Second", context.ResolveType("U")!)]);
+		}
+		finally
+		{
+			context.PopGenericScope();
+		}
+
+		context.PushGenericScope("test", "FirstOwner", ["T"]);
+		try
+		{
+			var parameter = context.ResolveType("T");
+			var first = Assert.IsType<StructTypeSymbol>(context.ResolveType("Pair<T, int>"));
+			var second = Assert.IsType<StructTypeSymbol>(context.ResolveType("Pair<int, T>"));
+			var nested = Assert.IsType<StructTypeSymbol>(context.ResolveType("Pair<Pair<T, int>, int>"));
+
+			Assert.NotEqual(first.Identity, second.Identity);
+			Assert.NotEqual(first.Identity, nested.Identity);
+			Assert.Same(first, context.ResolveType("Pair<T, int>"));
+			Assert.Equal(parameter, first.FindField("First")!.Type);
+			Assert.Same(TypeSymbol.Int, first.FindField("Second")!.Type);
+			Assert.Same(TypeSymbol.Int, second.FindField("First")!.Type);
+			Assert.Equal(parameter, second.FindField("Second")!.Type);
+			Assert.Same(first, nested.FindField("First")!.Type);
+
+			context.PushGenericScope("test", "SecondOwner", ["T"]);
+			try
+			{
+				var other = Assert.IsType<StructTypeSymbol>(context.ResolveType("Pair<T, int>"));
+				Assert.Equal(first.Name, other.Name);
+				Assert.NotEqual(first.Identity, other.Identity);
+			}
+			finally
+			{
+				context.PopGenericScope();
+			}
+
+			Assert.Same(first, context.ResolveType("Pair<T, int>"));
+			Assert.Single(context.StructTypes);
+			Assert.Empty(context.MonomorphizedExtensionDecls);
+			Assert.False(context.LayoutService.TryGetLayout(first, out _));
+		}
+		finally
+		{
+			context.PopGenericScope();
+		}
+	}
+
+	/// <summary>
+	/// The open key may be requested before declaration completion; subsequent member queries
+	/// must observe completed definition facts without replacing the dependent identity.
+	/// </summary>
+	[Fact]
+	public void OpenApplication_ObservesCompletedDefinition()
+	{
+		var context = new BindingContext();
+		var template = new StructDeclarationSyntax(new TextSpan(0, 0), "Box", ["T"], []);
+		var definition = new StructTypeSymbol("Box", []);
+		definition.MarkLayoutIncomplete();
+		context.GenericStructTemplates["Box"] = template;
+		context.StructTypes["Box"] = definition;
+		context.PushGenericScope("struct", "Box", template.GenericParameters, template);
+		try
+		{
+			var application = Assert.IsType<StructTypeSymbol>(context.ResolveType("Box<T>"));
+			var identity = application.Identity;
+			Assert.Empty(application.Fields);
+
+			definition.PopulateFields([new StructFieldSymbol("Value", context.ResolveType("T")!)]);
+			Assert.Same(application, context.ResolveType("Box<T>"));
+			Assert.Equal(identity, application.Identity);
+			Assert.Equal(context.ResolveType("T"), Assert.Single(application.Fields).Type);
+			Assert.False(context.LayoutService.TryGetLayout(application, out _));
+		}
+		finally
+		{
+			context.PopGenericScope();
+		}
+	}
+
 }
