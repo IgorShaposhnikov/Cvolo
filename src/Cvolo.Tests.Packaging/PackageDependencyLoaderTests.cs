@@ -71,6 +71,34 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		Assert.Empty(Directory.EnumerateFiles(buildDirectory, "*.bc", SearchOption.AllDirectories));
 	}
 
+	/// <summary>
+	/// An obsolete API cannot bypass the rebuild boundary through the source fallback path,
+	/// including after the installer has thinned a foreign implementation slice.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Load_ObsoleteApi_WithSourceFallback_RequiresRebuild(bool foreignSlice)
+	{
+		var project = CreateProject("obsolete-fallback-app", [new PackageReference("Foo", "1.0.0")]);
+		var triple = foreignSlice ? TargetTriple.HostTriple() + "-foreign" : TargetTriple.HostTriple();
+		byte[] bitcode = foreignSlice ? [0x42] : [];
+		var source = CreateArchive("Foo", "1.0.0", [0x10], bitcodeBytes: bitcode,
+			sourceBuffer: TestCases.ReadText("PackageDependencyLoader/SourceFallback/Implementation.cvl"),
+			triple: triple, apiFormat: "cvolo.package-api.v5");
+		var cache = new PackageCache(Path.Combine(_root, "cache-obsolete-fallback"));
+		var installer = new PackageInstaller(cache);
+		installer.InstallFromFile(source);
+		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
+		var loader = new PackageDependencyLoader(cache, installer);
+
+		var exception = Assert.Throws<PackageException>(() => loader.Load(project, lockFile));
+
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+		Assert.Contains("Rebuild the package", exception.Message);
+		Assert.Empty(Directory.EnumerateFiles(Path.Combine(project.ProjectDirectory, ".cvolo", "build"), "*", SearchOption.AllDirectories));
+	}
+
 	[Fact]
 	public void Load_Twice_ProducesByteIdenticalObjects()
 	{

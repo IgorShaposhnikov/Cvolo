@@ -98,6 +98,10 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			}
 
 			var archive = cached.Archive;
+			// Validate the API envelope before selecting the implementation path. Thinning a
+			// foreign slice or retaining its sources cannot turn an obsolete package into a
+			// current-format artifact.
+			var apiMetadata = PackageApiMetadata.Read(archive);
 			var triple = TargetTriple.HostTriple();
 			var slice = archive.Manifest.Slices.SingleOrDefault(s => string.Equals(s.Triple, triple, StringComparison.Ordinal));
 
@@ -126,7 +130,6 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 					packageId, locked.Resolved, null, null, new PackageApiMetadata(), [], [], fallbackUnits, UsesSourceFallback: true, fallbackSourceFiles, ArtifactFingerprint: Convert.ToHexStringLower(archive.MerkleRootHash));
 			}
 
-			var apiMetadata = PackageApiMetadata.Read(archive);
 			var structLayouts = apiMetadata.ResolveStructLayouts(triple, IntPtr.Size);
 			var templateUnits = PackageTemplateSource.Read(archive, packageId, locked.Resolved);
 			var packageDirectory = Path.Combine(extractionRoot, packageId.ToLowerInvariant(), locked.Resolved);
