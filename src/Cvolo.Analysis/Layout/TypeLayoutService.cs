@@ -64,7 +64,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 {
 	private readonly int _pointer = Math.Max(1, nativePointerBytes);
 	private readonly string? _nativeDataLayout = nativeDataLayout;
-	private readonly Dictionary<string, StructLayoutPlan> _importedPlans = new(StringComparer.Ordinal);
+	private readonly Dictionary<(PackageDeclarationKey? Declaration, string? LocalName), StructLayoutPlan> _importedPlans = [];
 	private readonly ConditionalWeakTable<StructTypeSymbol, PlanCacheEntry> _planCache = new();
 
 	private sealed class PlanCacheEntry(
@@ -106,7 +106,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	/// consumer never recomputes an imported ABI representation differently from its producer:
 	/// once identity and target agree, the persisted plan becomes authoritative for this type.
 	/// </summary>
-	public void RegisterImportedPlan(StructLayoutPlan plan)
+	public void RegisterImportedPlan(StructLayoutPlan plan, PackageModuleKey? module = null)
 	{
 		ArgumentNullException.ThrowIfNull(plan);
 		plan.ValidateSelf();
@@ -119,7 +119,8 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 				newFingerprint: plan.Fingerprint);
 		}
 
-		if (_importedPlans.TryGetValue(plan.TypeName, out var existing))
+		var key = ImportedPlanKey(module, plan.TypeName);
+		if (_importedPlans.TryGetValue(key, out var existing))
 		{
 			if (!SamePlan(existing, plan))
 			{
@@ -133,7 +134,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			return;
 		}
 
-		_importedPlans.Add(plan.TypeName, plan);
+		_importedPlans.Add(key, plan);
 		_planCache.Clear();
 	}
 
@@ -151,9 +152,22 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			&& left.Padding.SequenceEqual(right.Padding);
 	}
 
+	/// <summary>
+	/// The producer key is supplied by the verified package graph, not by the name stored in
+	/// another producer's plan. The unscoped form is retained for standalone layout fixtures;
+	/// package declarations never consult it.
+	/// </summary>
+	private static (PackageDeclarationKey? Declaration, string? LocalName) ImportedPlanKey(PackageModuleKey? module, string name)
+	{
+		if (module is null)
+			return (null, name);
+
+		return (new PackageDeclarationKey(module, NominalDeclarationKind.Struct, name), null);
+	}
+
 	public bool TryGetImportedPlan(string typeName, out StructLayoutPlan plan)
 	{
-		return _importedPlans.TryGetValue(typeName, out plan!);
+		return _importedPlans.TryGetValue(ImportedPlanKey(null, typeName), out plan!);
 	}
 
 	/// <summary>
@@ -185,10 +199,16 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 		isUnknown = !type.IsLayoutComplete;
 
 		// Imported representations are final and must pass the producer compatibility check.
-		if (_importedPlans.TryGetValue(type.Name, out var imported))
+		var key = type.Identity.DeclarationKey is { } declaration ? (declaration, (string?)null) : ImportedPlanKey(null, type.Name);
+		if (_importedPlans.TryGetValue(key, out var imported))
 		{
 			RequireImportedPlanMatches(imported, type, active);
 			return imported;
+		}
+
+		if (type.RequiresProducerLayout && !isUnknown)
+		{
+			throw new LayoutPlanConflictException(type.Name, "the verified producer layout is missing; rebuild the package");
 		}
 
 		if (!isUnknown && _planCache.TryGetValue(type, out var cached) && cached.IsValid(type))

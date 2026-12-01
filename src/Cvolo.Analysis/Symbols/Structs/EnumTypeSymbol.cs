@@ -7,7 +7,7 @@ public sealed record EnumVariantSymbol(string Name, long Value);
 public sealed class EnumTypeSymbol(
 	string name,
 	IReadOnlyList<EnumVariantSymbol> variants,
-	TypeSymbol storageType) : TypeSymbol(name)
+	TypeSymbol storageType, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	public TypeSymbol StorageType { get; } = storageType;
 	public IReadOnlyList<EnumVariantSymbol> Variants { get; } = variants;

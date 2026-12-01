@@ -648,6 +648,48 @@ public sealed partial class BindingContext
 	/// </summary>
 	public sealed record PackageProducer(string PackageId, string Version, string? ArtifactFingerprint);
 
+	private PackageModuleKey? _projectPackageModule;
+	private readonly Dictionary<PackageDeclarationKey, TypeIdentity> _packageDeclarationIdentities = [];
+
+	/// <summary>
+	/// Identifies this package being built, before declarations are registered. Unlike imported
+	/// producers it has no completed archive fingerprint, and its units keep project ownership.
+	/// </summary>
+	public void SetProjectPackageModule(string packageId, string version)
+	{
+		var module = new PackageModuleKey(packageId, version);
+		if (_projectPackageModule is not null && _projectPackageModule != module)
+			throw new InvalidOperationException("The project package module cannot change during binding.");
+
+		_projectPackageModule = module;
+	}
+
+	/// <summary>
+	/// Allocates the declaration identity once and shares it with its generic parameter owner.
+	/// Duplicate source declarations are rejected by the registrar before this publication.
+	/// A package key is derived from resolved producer facts, not the reconstructed unit path.
+	/// </summary>
+	internal TypeIdentity RegisterNominalIdentity(SyntaxNode declaration, NominalDeclarationKind kind, string qualifiedName)
+	{
+		PackageModuleKey? module = null;
+		if (TryGetPackageProducer(CurrentUnit, out var producer))
+		{
+			module = new PackageModuleKey(producer.PackageId, producer.Version);
+		}
+		else if (CurrentUnit?.Context.Origin == SourceOrigin.Project)
+		{
+			module = _projectPackageModule;
+		}
+
+		var key = module is null ? null : new PackageDeclarationKey(module, kind, qualifiedName);
+		var identity = TypeIdentity.NewDeclaration(key);
+		if (key is not null && !_packageDeclarationIdentities.TryAdd(key, identity))
+			throw new InvalidOperationException($"Duplicate registered producer declaration '{qualifiedName}' in '{key.Module.PackageId}'.");
+
+		_genericOwners.Add(declaration, identity);
+		return identity;
+	}
+
 	private readonly Dictionary<CompilationContext, PackageProducer> _packageProducers = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<string, PackageProducer> _selectedProducers = new(StringComparer.OrdinalIgnoreCase);
 

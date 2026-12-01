@@ -359,8 +359,9 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		// Publish the identity before any field is resolved so self-referential and
 		// cross-unit forward field types resolve to this exact instance, which
 		// CompleteStruct later populates in place.
-		var symbol = new StructTypeSymbol(mangledName, [])
+		var symbol = new StructTypeSymbol(mangledName, [], identity: context.RegisterNominalIdentity(structDecl, NominalDeclarationKind.Struct, mangledName))
 		{
+			RequiresProducerLayout = !isGenericTemplate && context.ExternalPackageUnits.Contains(unit) && context.TryGetPackageProducer(unit, out _),
 			IsStrictMutability = appliedAttrs.Contains("StrictMutability"),
 			IsSequentialLayout = appliedAttrs.Contains("SequentialLayout"),
 			Visibility = structDecl.Visibility,
@@ -507,7 +508,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (isGenericTemplate)
 			context.GenericUnionTemplates[mangledName] = unionDecl;
 
-		var symbol = new UnionTypeSymbol(mangledName, [])
+		var symbol = new UnionTypeSymbol(mangledName, [], context.RegisterNominalIdentity(unionDecl, NominalDeclarationKind.Union, mangledName))
 		{
 			Visibility = unionDecl.Visibility,
 			IsMustUse = isMustUse,
@@ -708,7 +709,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		context.SymbolUnits[mangledName] = unit;
 		context.ProtocolTemplates[mangledName] = protocolDecl;
 
-		var symbol = new ProtocolTypeSymbol(mangledName, protocolDecl.Members, protocolDecl.GenericParameters, protocolDecl.Constraint, new HashSet<string>())
+		var symbol = new ProtocolTypeSymbol(mangledName, protocolDecl.Members, protocolDecl.GenericParameters, protocolDecl.Constraint, new HashSet<string>(), identity: context.RegisterNominalIdentity(protocolDecl, NominalDeclarationKind.Protocol, mangledName))
 		{
 			Visibility = protocolDecl.Visibility
 		};
@@ -734,7 +735,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		context.SymbolUnits[mangledName] = context.CurrentUnit!;
 		context.InterfaceTemplates[mangledName] = interfaceDecl;
-		context.InterfaceTypes[mangledName] = new InterfaceTypeSymbol(mangledName, interfaceDecl)
+		context.InterfaceTypes[mangledName] = new InterfaceTypeSymbol(mangledName, interfaceDecl, identity: context.RegisterNominalIdentity(interfaceDecl, NominalDeclarationKind.Interface, mangledName))
 		{
 			Visibility = interfaceDecl.Visibility
 		};
@@ -789,7 +790,8 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			delegateDecl.GenericParameters,
 			Array.Empty<TypeSymbol>(),
 			isNative,
-			callingConvention)
+			callingConvention,
+			context.RegisterNominalIdentity(delegateDecl, isNative ? NominalDeclarationKind.NativeDelegate : NominalDeclarationKind.SafeDelegate, mangledName))
 		{
 			Visibility = delegateDecl.Visibility
 		};
@@ -1198,7 +1200,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		var (isMustUse, mustUseMsg) = _attributes.ExtractMustUse(enumDecl.Attributes);
 
-		var enumSymbol = new EnumTypeSymbol(mangledName, variants, storageType)
+		var enumSymbol = new EnumTypeSymbol(mangledName, variants, storageType, context.RegisterNominalIdentity(enumDecl, NominalDeclarationKind.Enum, mangledName))
 		{
 			HasExplicitStorageType = enumDecl.StorageType is not null,
 			IsFlags = isFlags,

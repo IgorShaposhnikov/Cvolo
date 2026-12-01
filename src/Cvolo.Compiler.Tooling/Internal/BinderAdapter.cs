@@ -1,5 +1,6 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -179,7 +180,7 @@ internal static class BinderAdapter
 					{
 						foreach (var (_, plan) in layouts)
 						{
-							binder.Context.LayoutService.RegisterImportedPlan(plan);
+							binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(external.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing.")));
 						}
 					}
 				}

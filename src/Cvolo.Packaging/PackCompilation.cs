@@ -209,6 +209,7 @@ internal static class PackCompilation
 
 		// 2. Parse.
 		var binder = new Binder();
+		binder.Context.SetProjectPackageModule(manifest.PackageId, manifest.Version);
 		binder.Context.NativePointerBytes = pointerBytes;
 		binder.Context.NativeTargetDisplay = target;
 		binder.Context.NativeDataLayout = dataLayout;
@@ -267,7 +268,7 @@ internal static class PackCompilation
 
 				foreach (var (typeName, plan) in artifact.StructLayouts)
 				{
-					binder.Context.LayoutService.RegisterImportedPlan(plan);
+					binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
 				}
 
 				foreach (var packageUnit in artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0))

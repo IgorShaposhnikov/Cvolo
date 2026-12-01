@@ -20,23 +20,23 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 	/// <summary>Effective visibility of this type declaration (struct/union/enum/interface/protocol).</summary>
 	public Visibility Visibility { get; set; } = Visibility.Internal;
 
-	public static readonly TypeSymbol Void = new("void");
-	public static readonly TypeSymbol Int = new("int");
-	public static readonly TypeSymbol UInt = new("uint");
-	public static readonly TypeSymbol Long = new("long");
-	public static readonly TypeSymbol ULong = new("ulong");
-	public static readonly TypeSymbol Short = new("short");
-	public static readonly TypeSymbol UShort = new("ushort");
-	public static readonly TypeSymbol Byte = new("byte");
-	public static readonly TypeSymbol SByte = new("sbyte");
-	public static readonly TypeSymbol NInt = new("nint");
-	public static readonly TypeSymbol NUInt = new("nuint");
-	public static readonly TypeSymbol Float = new("float");
-	public static readonly TypeSymbol Double = new("double");
-	public static readonly TypeSymbol Bool = new("bool");
-	public static readonly TypeSymbol String = new("string");
-	public static readonly TypeSymbol Char = new("char");
-	public static readonly TypeSymbol Null = new("null");
+	public static readonly TypeSymbol Void = new("void", TypeIdentity.ForPrimitive(PrimitiveKind.Void));
+	public static readonly TypeSymbol Int = new("int", TypeIdentity.ForPrimitive(PrimitiveKind.Int));
+	public static readonly TypeSymbol UInt = new("uint", TypeIdentity.ForPrimitive(PrimitiveKind.UInt));
+	public static readonly TypeSymbol Long = new("long", TypeIdentity.ForPrimitive(PrimitiveKind.Long));
+	public static readonly TypeSymbol ULong = new("ulong", TypeIdentity.ForPrimitive(PrimitiveKind.ULong));
+	public static readonly TypeSymbol Short = new("short", TypeIdentity.ForPrimitive(PrimitiveKind.Short));
+	public static readonly TypeSymbol UShort = new("ushort", TypeIdentity.ForPrimitive(PrimitiveKind.UShort));
+	public static readonly TypeSymbol Byte = new("byte", TypeIdentity.ForPrimitive(PrimitiveKind.Byte));
+	public static readonly TypeSymbol SByte = new("sbyte", TypeIdentity.ForPrimitive(PrimitiveKind.SByte));
+	public static readonly TypeSymbol NInt = new("nint", TypeIdentity.ForPrimitive(PrimitiveKind.NInt));
+	public static readonly TypeSymbol NUInt = new("nuint", TypeIdentity.ForPrimitive(PrimitiveKind.NUInt));
+	public static readonly TypeSymbol Float = new("float", TypeIdentity.ForPrimitive(PrimitiveKind.Float));
+	public static readonly TypeSymbol Double = new("double", TypeIdentity.ForPrimitive(PrimitiveKind.Double));
+	public static readonly TypeSymbol Bool = new("bool", TypeIdentity.ForPrimitive(PrimitiveKind.Bool));
+	public static readonly TypeSymbol String = new("string", TypeIdentity.ForPrimitive(PrimitiveKind.String));
+	public static readonly TypeSymbol Char = new("char", TypeIdentity.ForPrimitive(PrimitiveKind.Char));
+	public static readonly TypeSymbol Null = new("null", TypeIdentity.ForPrimitive(PrimitiveKind.Null));
 
 	public static TypeSymbol? FromName(string name) => name switch
 	{
@@ -60,29 +60,25 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 		_ => null,
 	};
 
-	public static bool IsSignedIntegerType(TypeSymbol t) => t.Name switch
+	public static bool IsSignedIntegerType(TypeSymbol t)
 	{
-		"sbyte" or "short" or "int" or "long" or "nint" => true,
-		_ => false,
-	};
+		return t.Identity.Primitive is PrimitiveKind.SByte or PrimitiveKind.Short or PrimitiveKind.Int or PrimitiveKind.Long or PrimitiveKind.NInt;
+	}
 
-	public static bool IsIntegerType(TypeSymbol t) => t.Name switch
+	public static bool IsIntegerType(TypeSymbol t)
 	{
-		"sbyte" or "byte" or "short" or "ushort" or "int" or "uint" or "long" or "ulong" or "nint" or "nuint" or "char" => true,
-		_ => false,
-	};
+		return IsNumericIntegerType(t) || t.Identity.Primitive == PrimitiveKind.Char;
+	}
 
-	public static bool IsNumericIntegerType(TypeSymbol t) => t.Name switch
+	public static bool IsNumericIntegerType(TypeSymbol t)
 	{
-		"sbyte" or "byte" or "short" or "ushort" or "int" or "uint" or "long" or "ulong" or "nint" or "nuint" => true,
-		_ => false,
-	};
+		return t.Identity.Primitive is PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Short or PrimitiveKind.UShort or PrimitiveKind.Int or PrimitiveKind.UInt or PrimitiveKind.Long or PrimitiveKind.ULong or PrimitiveKind.NInt or PrimitiveKind.NUInt;
+	}
 
-	public static bool IsFloatingPointType(TypeSymbol t) => t.Name switch
+	public static bool IsFloatingPointType(TypeSymbol t)
 	{
-		"float" or "double" => true,
-		_ => false,
-	};
+		return t.Identity.Primitive is PrimitiveKind.Float or PrimitiveKind.Double;
+	}
 
 	/// <summary>Semantic type of an ordinary integer literal, including suffixes.</summary>
 	public static TypeSymbol IntegerLiteralType(ulong value, string? literalType)
@@ -96,21 +92,21 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 		};
 	}
 
-	public static int IntegerBitWidth(TypeSymbol t) => t.Name switch
+	public static int IntegerBitWidth(TypeSymbol t) => t.Identity.Primitive switch
 	{
-		"sbyte" or "byte" or "char" => 8,
-		"short" or "ushort" => 16,
-		"int" or "uint" => 32,
-		"long" or "ulong" or "nint" or "nuint" => 64,
+		PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Char => 8,
+		PrimitiveKind.Short or PrimitiveKind.UShort => 16,
+		PrimitiveKind.Int or PrimitiveKind.UInt => 32,
+		PrimitiveKind.Long or PrimitiveKind.ULong or PrimitiveKind.NInt or PrimitiveKind.NUInt => 64,
 		_ => 0,
 	};
 
-	public static int PrimitiveByteSize(TypeSymbol t) => t.Name switch
+	public static int PrimitiveByteSize(TypeSymbol t) => t.Identity.Primitive switch
 	{
-		"bool" or "sbyte" or "byte" or "char" => 1,
-		"short" or "ushort" => 2,
-		"int" or "uint" or "float" => 4,
-		"long" or "ulong" or "nint" or "nuint" or "double" or "string" => 8,
+		PrimitiveKind.Bool or PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Char => 1,
+		PrimitiveKind.Short or PrimitiveKind.UShort => 2,
+		PrimitiveKind.Int or PrimitiveKind.UInt or PrimitiveKind.Float => 4,
+		PrimitiveKind.Long or PrimitiveKind.ULong or PrimitiveKind.NInt or PrimitiveKind.NUInt or PrimitiveKind.Double or PrimitiveKind.String => 8,
 		_ => 0,
 	};
 

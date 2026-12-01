@@ -189,7 +189,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				if (external.StructLayouts is { Count: > 0 } layouts)
 				{
 					foreach (var (_, plan) in layouts)
-						binder.Context.LayoutService.RegisterImportedPlan(plan);
+						binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(external.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing.")));
 				}
 			}
 			else

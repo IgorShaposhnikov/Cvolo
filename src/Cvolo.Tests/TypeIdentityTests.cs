@@ -2,6 +2,8 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Tests;
 
@@ -67,4 +69,93 @@ public sealed class TypeIdentityTests
 		Assert.Contains(symbol, keys);
 		Assert.Contains(new PointerTypeSymbol(symbol, false), keys);
 	}
+
+	/// <summary>
+	/// The same declaration reconstructed from package API/source in different snapshots
+	/// has a stable producer key, not a shared mutable symbol or a process allocation ID.
+	/// Case-insensitive package IDs retain the selected resolver policy.
+	/// </summary>
+	[Fact]
+	public void ProducerKeyIsStableAcrossSnapshotsAndIndependentOfArtifactBinding()
+	{
+		var first = BindPackageType("Physics", "1.0.0", "first-hash", "first.cvl");
+		var same = BindPackageType("PHYSICS", "1.0.0", "replacement-hash", "reconstructed.cvl");
+		var different = BindPackageType("Graphics", "1.0.0", "first-hash", "first.cvl");
+		var version = BindPackageType("Physics", "2.0.0", "first-hash", "first.cvl");
+
+		Assert.NotEqual(first.Identity, same.Identity);
+		Assert.Equal(first.Identity.DeclarationKey, same.Identity.DeclarationKey);
+		Assert.NotEqual(first.Identity.DeclarationKey, different.Identity.DeclarationKey);
+		Assert.NotEqual(first.Identity.DeclarationKey, version.Identity.DeclarationKey);
+		Assert.True(new PointerTypeSymbol(first, false).Identity.TryGetExternalKey(out var firstKey));
+		Assert.True(new PointerTypeSymbol(same, false).Identity.TryGetExternalKey(out var sameKey));
+		Assert.True(new PointerTypeSymbol(different, false).Identity.TryGetExternalKey(out var otherKey));
+		Assert.Equal(firstKey, sameKey);
+		Assert.NotEqual(firstKey, otherKey);
+		Assert.False(new StructTypeSymbol("Shared.Value", []).Identity.TryGetExternalKey(out _));
+	}
+
+	/// <summary>
+	/// A verified package plan belongs to the producer declaration rather than to its displayed
+	/// name. Two producers can publish different physical facts for the same qualified name.
+	/// A local declaration with that name must not inherit either package's plan.
+	/// </summary>
+	[Fact]
+	public void ImportedLayoutSelectionUsesProducerDeclaration()
+	{
+		var first = BindPackageType("Physics", "1.0.0", "first", "physics.cvl");
+		var second = BindPackageType("Graphics", "1.0.0", "second", "graphics.cvl");
+		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		var sequential = new StructTypeSymbol(first.Name, first.Fields) { IsSequentialLayout = true };
+		var firstPlan = service.GetStructPlan(sequential);
+		var secondPlan = service.GetStructPlan(second);
+		service.RegisterImportedPlan(firstPlan, first.Identity.DeclarationKey!.Module);
+		service.RegisterImportedPlan(secondPlan, second.Identity.DeclarationKey!.Module);
+
+		Assert.Same(firstPlan, service.GetStructPlan(first));
+		Assert.Same(secondPlan, service.GetStructPlan(second));
+		var local = new StructTypeSymbol(first.Name, first.Fields);
+		Assert.Equal(8L, service.GetStructPlan(local).Size);
+		Assert.Equal(12L, firstPlan.Size);
+	}
+
+	/// <summary>
+	/// An arbitrary symbol with a primitive spelling is not a primitive type. This also makes
+	/// primitive keys independent of the order in which declaration identities were allocated.
+	/// </summary>
+	[Fact]
+	public void PrimitiveFactsUseKindRatherThanSpelling()
+	{
+		var unrelated = new TypeSymbol("int");
+		Assert.NotEqual(TypeSymbol.Int, unrelated);
+		Assert.False(TypeSymbol.IsIntegerType(unrelated));
+		Assert.Equal(0, TypeSymbol.PrimitiveByteSize(unrelated));
+		Assert.True(TypeSymbol.Int.Identity.TryGetExternalKey(out var integer));
+		Assert.True(TypeSymbol.UInt.Identity.TryGetExternalKey(out var unsigned));
+		Assert.NotEqual(integer, unsigned);
+	}
+
+	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path)
+	{
+		var source = new CompilationContext("""
+			namespace Shared;
+
+			public struct Value
+			{
+				byte First;
+				int Wide;
+				byte Last;
+			}
+			""", path);
+		var parser = new AntlrSyntaxParser();
+		var unit = parser.Parse(source)!;
+		Assert.False(parser.Diagnostics.HasErrors);
+		var binder = new Binder();
+		binder.Context.FileContexts.Add(unit, source);
+		binder.Context.RegisterPackageUnit(source, packageId, version, fingerprint);
+		binder.Bind([unit]);
+		Assert.False(binder.Context.Diagnostics.HasErrors);
+		return binder.Context.StructTypes["Shared.Value"];
+	}
+
 }
