@@ -182,7 +182,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	{
 		foreach (var pending in _pendingStructs)
 		{
-			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Name]))
+			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Identity]))
 				continue;
 
 			UseUnit(pending.Unit);
@@ -195,7 +195,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		foreach (var pending in _pendingUnions)
 		{
-			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Name]))
+			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Identity]))
 				continue;
 
 			UseUnit(pending.Unit);
@@ -211,21 +211,31 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// Returns whether <paramref name="symbol"/> is reachable from itself by value. Only aggregates
 	/// contribute to size, so every other type kind ends the walk.
 	/// </summary>
-	private static bool ContainsByValueCycle(TypeSymbol symbol, HashSet<string> active) => symbol switch
+	private static bool ContainsByValueCycle(TypeSymbol symbol, HashSet<TypeIdentity> active) => symbol switch
 	{
 		StructTypeSymbol structType => AnyByValueFieldReaches(structType.Fields.Select(f => f.Type), active),
 		UnionTypeSymbol unionType => AnyByValueFieldReaches(unionType.Fields.Where(f => !f.IsVoidVariant).Select(f => f.Type), active),
 		_ => false,
 	};
 
-	private static bool AnyByValueFieldReaches(IEnumerable<TypeSymbol> fieldTypes, HashSet<string> active)
+	/// <summary>
+	/// Checks declaration dependencies while a generic shape is still open. Follow its defining
+	/// fields, not recursively expanded substitutions.
+	/// <![CDATA[
+	/// Holder<Holder<T>> is a finite application, not a recursive Holder declaration.
+	/// ]]>
+	/// The concrete layout query checks the
+	/// instantiated storage graph independently when its arguments are known.
+	/// </summary>
+	private static bool AnyByValueFieldReaches(IEnumerable<TypeSymbol> fieldTypes, HashSet<TypeIdentity> active)
 	{
 		foreach (var fieldType in fieldTypes)
 		{
-			switch (fieldType)
+			var declarationShape = fieldType.OpenApplication?.Definition ?? fieldType;
+			switch (declarationShape)
 			{
 				case StructTypeSymbol structType:
-					var structureKey = structType.OpenApplication?.Definition.Name ?? structType.Name;
+					var structureKey = structType.Identity;
 					if (!active.Add(structureKey))
 						return true;
 					if (AnyByValueFieldReaches(structType.Fields.Select(f => f.Type), active))
@@ -233,7 +243,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 					active.Remove(structureKey);
 					break;
 				case UnionTypeSymbol unionType:
-					var unionKey = unionType.OpenApplication?.Definition.Name ?? unionType.Name;
+					var unionKey = unionType.Identity;
 					if (!active.Add(unionKey))
 						return true;
 					if (AnyByValueFieldReaches(unionType.Fields.Where(f => !f.IsVoidVariant).Select(f => f.Type), active))
