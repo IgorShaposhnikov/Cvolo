@@ -114,13 +114,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// </summary>
 	private bool HasSatisfyingDefault(ProtocolMethodDeclarationSyntax member, ProtocolTypeSymbol protocol)
 	{
-		var protocolName = protocol.Name;
-		if (protocol.GenericTypeArguments is not null)
-		{
-			var openBracket = protocolName.IndexOf('<');
-			if (openBracket > 0)
-				protocolName = protocolName[..openBracket];
-		}
+		var protocolName = protocol.TemplateName;
 
 		var ownerName = protocolName;
 		var ownerGenerics = protocol.GenericParameters;
@@ -248,6 +242,15 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 
 		if (ProtocolCanonicalizer.StripWrappers(typeToken) == "Self")
 			return WrapReference(baseType, prefix);
+
+		if (protocol.OpenApplication is { } open)
+		{
+			for (var index = 0; index < protocol.GenericParameters.Count; index++)
+			{
+				if (typeToken == protocol.GenericParameters[index])
+					return WrapReference(open.Arguments[index], prefix);
+			}
+		}
 
 		if (protocol.GenericTypeArguments is not null)
 		{

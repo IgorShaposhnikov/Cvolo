@@ -1270,25 +1270,10 @@ public sealed partial class BindingContext
 					return null;
 				}
 
-				// An open spelling inside a generic declaration stays open until the owner is
-				// instantiated; concrete call sites then resolve the already-substituted name.
-				if (interfaceTypeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseInterface;
+				if (interfaceTypeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenApplication(baseInterface, interfaceTypeArgs);
 
-				var canonicalInterfaceName = $"{baseInterface.Name}<{string.Join(", ", interfaceTypeArgs.Select(t => t.Name))}>";
-				var identity = TypeIdentity.Constructed(baseInterface.Identity, interfaceTypeArgs);
-				if (_constructedTypes.TryGetValue(identity, out var existingInterface))
-				{
-					_typeCache[cacheKey] = existingInterface;
-					return existingInterface;
-				}
-
-				var closedInterface = new InterfaceTypeSymbol(canonicalInterfaceName, interfaceDecl, interfaceTypeArgs, baseInterface.Name, identity)
-				{
-					Visibility = baseInterface.Visibility
-				};
-				InterfaceTypes[canonicalInterfaceName] = closedInterface;
-				_constructedTypes.Add(identity, closedInterface);
+				var closedInterface = InstantiateGenericInterface(baseInterface, interfaceDecl, interfaceTypeArgs);
 				_typeCache[cacheKey] = closedInterface;
 				return closedInterface;
 			}
@@ -1298,8 +1283,8 @@ public sealed partial class BindingContext
 					return null;
 				if (protocolTypeArgs.Count != baseProtocol.GenericParameters.Count)
 					return null;
-				if (protocolTypeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseProtocol;
+				if (protocolTypeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenApplication(baseProtocol, protocolTypeArgs);
 
 				if (HasRefTypeArgument(protocolTypeArgs))
 				{
@@ -2123,6 +2108,26 @@ public sealed partial class BindingContext
 		return result;
 	}
 
+	/// <summary>
+	/// Publishes only a concrete interface specialization to the conformance registry.
+	/// Open applications share the key domain but remain semantic-only descriptors.
+	/// </summary>
+	private InterfaceTypeSymbol InstantiateGenericInterface(InterfaceTypeSymbol definition, InterfaceDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> arguments)
+	{
+		var identity = TypeIdentity.Constructed(definition.Identity, arguments);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (InterfaceTypeSymbol)existing;
+
+		var name = $"{definition.Name}<{string.Join(", ", arguments.Select(argument => argument.Name))}>";
+		var instantiated = new InterfaceTypeSymbol(name, declaration, arguments, definition.Name, identity)
+		{
+			Visibility = definition.Visibility
+		};
+		InterfaceTypes[name] = instantiated;
+		_constructedTypes.Add(identity, instantiated);
+		return instantiated;
+	}
+
 	private InterfaceDeclarationSyntax? GetInterfaceDeclaration(InterfaceTypeSymbol iface)
 		=> iface.Declaration ?? (InterfaceTemplates.TryGetValue(iface.TemplateName, out var decl) ? decl : null);
 
@@ -2170,7 +2175,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	public IReadOnlyList<InterfaceMethodDeclarationSyntax> GetEffectiveInterfaceMembers(InterfaceTypeSymbol iface)
 	{
-		if (InterfaceEffectiveMembers.TryGetValue(iface.Name, out var cached))
+		if (iface.OpenApplication is null && InterfaceEffectiveMembers.TryGetValue(iface.Name, out var cached))
 			return cached;
 		if (!_interfaceMemberCycles.Add(iface.Name))
 			return [];
@@ -2211,7 +2216,11 @@ public sealed partial class BindingContext
 		result.AddRange(own);
 
 		_interfaceMemberCycles.Remove(iface.Name);
-		InterfaceEffectiveMembers[iface.Name] = result;
+		if (iface.OpenApplication is null)
+		{
+			InterfaceEffectiveMembers[iface.Name] = result;
+		}
+
 		return result;
 	}
 
@@ -3661,7 +3670,7 @@ public sealed partial class BindingContext
 
 		// A type-parameter argument is evidence-satisfied by the enclosing generic's own
 		// declared bounds; concrete re-validation happens at the outer instantiation.
-		if (concreteType is TypeParameterSymbol)
+		if (concreteType is TypeParameterSymbol || contractType.OpenApplication is not null)
 			return new GenericConstraintEvaluation(Passed: true, Deferred: true, UnknownContract: false, substitutedText, paramName, concreteType.Name);
 
 		if (!SatisfiesConstraintConformance(concreteType, contractType))

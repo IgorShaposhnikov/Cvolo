@@ -25,13 +25,7 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 		if (baseType is not (StructTypeSymbol or UnionTypeSymbol))
 			return;
 
-		var protocolName = protocol.Name;
-		if (protocol.GenericTypeArguments is not null)
-		{
-			var openBracket = protocolName.IndexOf('<');
-			if (openBracket > 0)
-				protocolName = protocolName[..openBracket];
-		}
+		var protocolName = protocol.TemplateName;
 
 		var materializationKey = $"{baseType.Name}|{protocolName}";
 		if (!context.MaterializedProtocolDefaults.Add(materializationKey))

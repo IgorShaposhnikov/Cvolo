@@ -118,6 +118,8 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 		if (context.ResolveType(baseName) is not ProtocolTypeSymbol protoBase)
 			return;
 
+		// Hierarchy edges name declarations; the application retains its arguments separately.
+		var baseDefinitionName = protoBase.TemplateName;
 		var openBracket = baseName.IndexOf('<');
 		var closeBracket = baseName.LastIndexOf('>');
 		var baseArguments = openBracket > 0 && closeBracket > openBracket
@@ -126,33 +128,33 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 				: [];
 		context.ProtocolBaseEdges.TryGetValue(childMangledName, out var childEdges);
 		childEdges ??= [];
-		childEdges.Add((protoBase.Name, baseArguments));
+		childEdges.Add((baseDefinitionName, baseArguments));
 		context.ProtocolBaseEdges[childMangledName] = childEdges;
 
-		if (!stack.Add(protoBase.Name))
+		if (!stack.Add(baseDefinitionName))
 		{
 			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], span,
 				$"Circular protocol inheritance involving '{baseName}'.", DiagnosticIds.CircularProtocolInheritanceInvolving);
 			return;
 		}
 
-		if (visited.Add(protoBase.Name))
+		if (visited.Add(baseDefinitionName))
 		{
-			if (context.ProtocolTemplates.TryGetValue(protoBase.Name, out var baseDecl))
+			if (context.ProtocolTemplates.TryGetValue(baseDefinitionName, out var baseDecl))
 			{
 				foreach (var baseOfBase in baseDecl.Bases)
-					CollectProtocolBaseMembers(protoBase.Name, baseOfBase, visited, stack, effective, span);
+					CollectProtocolBaseMembers(baseDefinitionName, baseOfBase, visited, stack, effective, span);
 
 				foreach (var member in baseDecl.Members)
 				{
 					if (effective.Any(entry => entry.Member.Name == member.Name))
 						continue;
-					effective.Add((protoBase.Name, member));
+					effective.Add((baseDefinitionName, member));
 				}
 			}
 		}
 
-		stack.Remove(protoBase.Name);
+		stack.Remove(baseDefinitionName);
 	}
 
 	/// <summary>

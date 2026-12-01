@@ -250,4 +250,70 @@ public sealed class OpenGenericTypeResolutionTests
 		}
 	}
 
+	/// <summary>
+	/// Before 0.0.21 an open interface or protocol application resolved to its bare definition.
+	/// INC 11.1 section 8.3 retains argument order and owner identity independently of conformance.
+	/// Resolving a dependent contract must not publish a concrete conformance or physical layout.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void OpenContract_PreservesArgumentsWithoutPublishingConcreteConformance(bool isProtocol)
+	{
+		var context = new BindingContext();
+		var span = new TextSpan(0, 0);
+		TypeSymbol definition;
+		if (isProtocol)
+		{
+			var declaration = new ProtocolDeclarationSyntax(span, "Contract", ["A", "B"], []);
+			var protocol = new ProtocolTypeSymbol("Contract", [], declaration.GenericParameters, null, new HashSet<string>());
+			context.ProtocolTemplates["Contract"] = declaration;
+			context.ProtocolTypes["Contract"] = protocol;
+			definition = protocol;
+		}
+		else
+		{
+			var declaration = new InterfaceDeclarationSyntax(span, "Contract", ["A", "B"], []);
+			var interfaceType = new InterfaceTypeSymbol("Contract", declaration);
+			context.InterfaceTemplates["Contract"] = declaration;
+			context.InterfaceTypes["Contract"] = interfaceType;
+			definition = interfaceType;
+		}
+
+		context.PushGenericScope("test", "Owner", ["T"]);
+		try
+		{
+			var first = Assert.IsAssignableFrom<TypeSymbol>(context.ResolveType("Contract<T, int>"));
+			var second = Assert.IsAssignableFrom<TypeSymbol>(context.ResolveType("Contract<int, T>"));
+			Assert.NotEqual(definition.Identity, first.Identity);
+			Assert.NotEqual(first.Identity, second.Identity);
+			Assert.Same(first, context.ResolveType("Contract<T, int>"));
+			Assert.Same(definition, first.OpenApplication!.Definition);
+			Assert.Equal(context.ResolveType("T"), first.OpenApplication.Arguments[0]);
+			Assert.Same(TypeSymbol.Int, first.OpenApplication.Arguments[1]);
+
+			if (isProtocol)
+			{
+				var protocol = Assert.IsType<ProtocolTypeSymbol>(first);
+				Assert.Equal(definition.Name, protocol.TemplateName);
+				Assert.Null(protocol.GenericTypeArguments);
+				Assert.Single(context.ProtocolTypes);
+			}
+			else
+			{
+				var interfaceType = Assert.IsType<InterfaceTypeSymbol>(first);
+				Assert.False(interfaceType.IsClosed);
+				Assert.Equal(first.OpenApplication.Arguments, interfaceType.TypeArguments);
+				Assert.Single(context.InterfaceTypes);
+			}
+
+			Assert.Empty(context.Conformance);
+			Assert.False(context.LayoutService.TryGetLayout(first, out _));
+		}
+		finally
+		{
+			context.PopGenericScope();
+		}
+	}
+
 }

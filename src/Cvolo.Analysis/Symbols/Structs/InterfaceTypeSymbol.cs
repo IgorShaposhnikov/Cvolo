@@ -24,12 +24,14 @@ public sealed class InterfaceTypeSymbol(
 	/// <summary>The open declaration this symbol specializes; null for a synthesized marker.</summary>
 	public InterfaceDeclarationSyntax? Declaration { get; } = declaration;
 
-	/// <summary>Ordered canonical arguments for a closed interface, empty for an open template.</summary>
-	public IReadOnlyList<TypeSymbol> TypeArguments { get; } = typeArguments ?? [];
+	/// <summary>
+	/// Ordered bound arguments for an interface application, empty for the defining declaration.
+	/// </summary>
+	public IReadOnlyList<TypeSymbol> TypeArguments { get; } = Array.AsReadOnly(typeArguments?.ToArray() ?? []);
 
 	/// <summary>Name of the open declaration, used to find its template and base edges.</summary>
 	public string TemplateName { get; } = templateName ?? name;
 
 	/// <summary>Whether all declared parameters are bound, including a non-generic interface.</summary>
-	public bool IsClosed => Declaration is not null && Declaration.GenericParameters.Count == TypeArguments.Count;
+	public bool IsClosed => OpenApplication is null && Declaration is not null && Declaration.GenericParameters.Count == TypeArguments.Count;
 }

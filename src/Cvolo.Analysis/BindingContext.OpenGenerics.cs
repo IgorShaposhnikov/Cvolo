@@ -92,6 +92,24 @@ public sealed partial class BindingContext
 				ProjectOpenParameters = () => ProjectDelegateParameters(delegateType, substitutions)
 			};
 		}
+		else if (definition is InterfaceTypeSymbol interfaceType)
+		{
+			result = new InterfaceTypeSymbol(name, InterfaceTemplates[definition.Name], arguments, definition.Name, identity)
+			{
+				OpenApplication = application,
+				Visibility = interfaceType.Visibility
+			};
+		}
+		else if (definition is ProtocolTypeSymbol protocol)
+		{
+			result = new ProtocolTypeSymbol(name, [], protocol.GenericParameters, protocol.Constraint, new HashSet<string>(), identity: identity)
+			{
+				OpenApplication = application,
+				Visibility = protocol.Visibility,
+				ProjectOpenMembers = () => protocol.Members,
+				ProjectOpenCanonicalMembers = () => GetEffectiveProtocolShape(protocol.Name, arguments.Select(argument => argument.Name).ToList(), ProtocolTemplates[protocol.Name]).CanonicalMembers
+			};
+		}
 		else
 		{
 			throw new InvalidOperationException("An open application requires a supported generic definition.");
@@ -122,6 +140,8 @@ public sealed partial class BindingContext
 			StructTypeSymbol => GenericStructTemplates[application.Definition.Name],
 			UnionTypeSymbol => GenericUnionTemplates[application.Definition.Name],
 			DelegateTypeSymbol => GenericDelegateTemplates[application.Definition.Name],
+			InterfaceTypeSymbol => InterfaceTemplates[application.Definition.Name],
+			ProtocolTypeSymbol => ProtocolTemplates[application.Definition.Name],
 			_ => throw new InvalidOperationException("A generic definition is required.")
 		};
 
@@ -211,6 +231,8 @@ public sealed partial class BindingContext
 				StructTypeSymbol => InstantiateGenericStruct(GenericStructTemplates[application.Definition.Name], application.Definition.Name, arguments),
 				UnionTypeSymbol => InstantiateGenericUnion(GenericUnionTemplates[application.Definition.Name], application.Definition.Name, arguments),
 				DelegateTypeSymbol => InstantiateGenericDelegate(GenericDelegateTemplates[application.Definition.Name], application.Definition.Name, arguments) ?? throw new InvalidOperationException("Dependent delegate substitution has no valid signature."),
+				InterfaceTypeSymbol interfaceType => InstantiateGenericInterface(interfaceType, InterfaceTemplates[interfaceType.Name], arguments),
+				ProtocolTypeSymbol => InstantiateGenericProtocol(ProtocolTemplates[application.Definition.Name], application.Definition.Name, arguments),
 				_ => throw new InvalidOperationException("A generic definition is required.")
 			};
 		}
