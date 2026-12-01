@@ -1088,7 +1088,7 @@ public sealed class BindingContext
 							if (defaultType is null)
 								return null;
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
-								&& Classification.Classify(defaultType) != CopyKind.TrivialCopy)
+								&& Classification.Classify(defaultType) is CopyKind.LargeCopy or CopyKind.ResourceMove)
 							{
 								var currentFileContext = FileContexts[CurrentUnit!];
 								Diagnostics.Report(currentFileContext, new TextSpan(0, 0), $"Default value for generic parameter '{paramName}' must be a Trivial Copy Type", DiagnosticIds.DefaultMustBeTrivialCopy);
@@ -1144,7 +1144,7 @@ public sealed class BindingContext
 							if (defaultType is null)
 								return null;
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
-								&& Classification.Classify(defaultType) != CopyKind.TrivialCopy)
+								&& Classification.Classify(defaultType) is CopyKind.LargeCopy or CopyKind.ResourceMove)
 							{
 								var currentFileContext = FileContexts[CurrentUnit!];
 								Diagnostics.Report(currentFileContext, new TextSpan(0, 0), $"Default value for generic parameter '{paramName}' must be a Trivial Copy Type", DiagnosticIds.DefaultMustBeTrivialCopy);

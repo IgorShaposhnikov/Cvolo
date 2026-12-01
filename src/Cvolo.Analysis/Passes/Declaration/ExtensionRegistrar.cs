@@ -19,8 +19,7 @@ namespace Cvolo.Analysis.Passes.Declaration;
 internal sealed class ExtensionRegistrar(
 	BindingContext context,
 	FunctionDeclarationRegistrar functions,
-	DestructorValidator destructors,
-	GenericDefaultCopyValidator genericDefaultCopies)
+	DestructorValidator destructors)
 {
 	private readonly AttributeValidator _attributes = new(context);
 
@@ -71,7 +70,6 @@ internal sealed class ExtensionRegistrar(
 				context.GenericExtensionTemplates[extendedType.Name] = templates;
 			}
 
-			genericDefaultCopies.Validate(extDecl);
 
 			foreach (var method in extDecl.Methods)
 			{

@@ -28,7 +28,6 @@ namespace Cvolo.Analysis.Passes.Declaration;
 internal sealed class TypeDeclarationRegistrar(BindingContext context)
 {
 	private readonly AttributeValidator _attributes = new(context);
-	private readonly GenericDefaultCopyValidator _genericDefaultCopies = new(context);
 
 	/// <summary>
 	/// A struct identity published before its fields are resolved.
@@ -382,7 +381,6 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		// If this is a generic struct template (e.g. struct Point<T>)
 		if (pending.IsGenericTemplate)
 		{
-			_genericDefaultCopies.Validate(structDecl);
 
 			// A generic template is never instantiated for the editor, but its body must still
 			// be bound so that field types resolve to type parameters (e.g. `T* Ptr` where T is
@@ -561,7 +559,6 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		if (pending.IsGenericTemplate)
 		{
-			_genericDefaultCopies.Validate(unionDecl);
 
 			// Same editor-semantics contract as generic structs: bind the variant types inside a
 			// generic scope so the uninstantiated template resolves its own type parameters,
