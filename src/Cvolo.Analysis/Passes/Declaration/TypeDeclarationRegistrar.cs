@@ -343,7 +343,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, structDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, structDecl.Name, structDecl.Span), $"Duplicate type definition '{structDecl.Name}'", DiagnosticIds.DuplicateTypeDefinition);
+			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, structDecl.Name, structDecl.Span), DescribeTypeCollision(mangledName, $"Duplicate type definition '{structDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
 			return;
 		}
 
@@ -486,7 +486,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, unionDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, unionDecl.Name, unionDecl.Span), $"Duplicate type definition '{unionDecl.Name}'", DiagnosticIds.DuplicateTypeDefinition);
+			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, unionDecl.Name, unionDecl.Span), DescribeTypeCollision(mangledName, $"Duplicate type definition '{unionDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
 			return;
 		}
 
@@ -702,7 +702,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, protocolDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, protocolDecl.Span, $"Duplicate protocol definition '{protocolDecl.Name}'", DiagnosticIds.DuplicateProtocolDefinition);
+			context.Diagnostics.Report(currentFileContext, protocolDecl.Span, DescribeTypeCollision(mangledName, $"Duplicate protocol definition '{protocolDecl.Name}'"), DiagnosticIds.DuplicateProtocolDefinition);
 			return;
 		}
 
@@ -729,7 +729,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, interfaceDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, interfaceDecl.Span, $"Duplicate interface definition '{interfaceDecl.Name}'", DiagnosticIds.DuplicateInterfaceDefinition);
+			context.Diagnostics.Report(currentFileContext, interfaceDecl.Span, DescribeTypeCollision(mangledName, $"Duplicate interface definition '{interfaceDecl.Name}'"), DiagnosticIds.DuplicateInterfaceDefinition);
 			return;
 		}
 
@@ -752,7 +752,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, delegateDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, delegateDecl.NameSpan, $"Duplicate type definition '{delegateDecl.Name}'", DiagnosticIds.DuplicateTypeDefinition);
+			context.Diagnostics.Report(currentFileContext, delegateDecl.NameSpan, DescribeTypeCollision(mangledName, $"Duplicate type definition '{delegateDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
 			return;
 		}
 
@@ -1045,6 +1045,22 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		|| context.DelegateTypes.ContainsKey(mangledName)
 		|| TypeSymbol.FromName(declaredName) is not null;
 
+	/// <summary>
+	/// Keeps ordinary duplicate-type diagnostics intact while naming independent package
+	/// producers whose declarations cannot coexist in the current lookup slot.
+	/// </summary>
+	private string DescribeTypeCollision(string name, string message)
+	{
+		if (!context.SymbolUnits.TryGetValue(name, out var existing))
+			return message;
+
+		var conflict = context.DescribeProducerConflict(existing, context.CurrentUnit);
+		if (conflict is null)
+			return message;
+
+		return $"{message}. Declarations from {conflict} cannot be distinguished by current lookup.";
+	}
+
 	private static TextSpan DeclarationNameSpan(CompilationContext fileContext, string name, TextSpan declarationSpan)
 	{
 		var source = fileContext.Source;
@@ -1069,7 +1085,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, enumDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, enumDecl.Name, enumDecl.Span), $"Duplicate type definition '{enumDecl.Name}'", DiagnosticIds.DuplicateTypeDefinition);
+			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, enumDecl.Name, enumDecl.Span), DescribeTypeCollision(mangledName, $"Duplicate type definition '{enumDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
 			return;
 		}
 

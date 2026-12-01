@@ -793,6 +793,29 @@ public sealed partial class BindingContext
 		return unit is not null && _packageProducers.TryGetValue(unit.Context, out producer!);
 	}
 
+	/// <summary>
+	/// Describes a collision between independently resolved producers when the current
+	/// language lookup cannot distinguish their declarations. Ordinary same-module
+	/// duplicate diagnostics retain their existing wording and rules.
+	/// </summary>
+	internal string? DescribeProducerConflict(CompilationUnitSyntax? first, CompilationUnitSyntax? second)
+	{
+		if (first is null || second is null)
+			return null;
+
+		var firstImported = TryGetPackageProducer(first, out var firstProducer);
+		var secondImported = TryGetPackageProducer(second, out var secondProducer);
+		if (!firstImported && !secondImported)
+			return null;
+
+		if (firstImported && secondImported && string.Equals(firstProducer.PackageId, secondProducer.PackageId, StringComparison.OrdinalIgnoreCase))
+			return null;
+
+		var firstName = firstImported ? $"package '{firstProducer.PackageId}'" : "the current compilation";
+		var secondName = secondImported ? $"package '{secondProducer.PackageId}'" : "the current compilation";
+		return $"{firstName} and {secondName}";
+	}
+
 
 	/// <summary>
 	/// The owning package of a unit, if it came from a package rather than from project source.

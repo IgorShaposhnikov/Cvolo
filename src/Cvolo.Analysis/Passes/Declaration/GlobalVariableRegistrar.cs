@@ -43,10 +43,17 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		}
 
 		var qualifiedName = context.GetMangledName(globalDecl.Name, context.CurrentNamespace);
-		if (context.GlobalsByQualifiedName.ContainsKey(qualifiedName))
+		if (context.GlobalsByQualifiedName.TryGetValue(qualifiedName, out var existing))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, globalDecl.Span, $"Duplicate definition of global variable '{globalDecl.Name}'.", DiagnosticIds.DuplicateDefinitionOfGlobalVariable);
+			var conflict = context.DescribeProducerConflict(existing.DeclaringUnit, context.CurrentUnit);
+			var message = $"Duplicate definition of global variable '{globalDecl.Name}'.";
+			if (conflict is not null)
+			{
+				message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+			}
+
+			context.Diagnostics.Report(currentFileContext, globalDecl.Span, message, DiagnosticIds.DuplicateDefinitionOfGlobalVariable);
 			return;
 		}
 
@@ -429,10 +436,17 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		}
 
 		var qualifiedName = context.GetMangledName(globalDecl.Name, context.CurrentNamespace);
-		if (context.GlobalsByQualifiedName.ContainsKey(qualifiedName))
+		if (context.GlobalsByQualifiedName.TryGetValue(qualifiedName, out var existing))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, globalDecl.Span, $"Duplicate definition of global variable '{globalDecl.Name}'.", DiagnosticIds.DuplicateDefinitionOfGlobalVariable);
+			var conflict = context.DescribeProducerConflict(existing.DeclaringUnit, context.CurrentUnit);
+			var message = $"Duplicate definition of global variable '{globalDecl.Name}'.";
+			if (conflict is not null)
+			{
+				message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+			}
+
+			context.Diagnostics.Report(currentFileContext, globalDecl.Span, message, DiagnosticIds.DuplicateDefinitionOfGlobalVariable);
 			return;
 		}
 
