@@ -43,6 +43,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			return false;
 
 		_templateOwners[name] = context.CurrentUnit!;
+		context.RegisterFunctionTemplateUnit(declaration, context.CurrentUnit!);
 		return true;
 	}
 
@@ -87,13 +88,13 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		if (func.GenericParameters.Count > 0)
 		{
 			// Check if all generic parameters are concrete types (explicit specialization)
-			var isSpecialization = func.GenericParameters.All(p => context.ResolveType(p) != null);
+			var resolvedArguments = func.GenericParameters.Select(context.ResolveType).ToArray();
+			var isSpecialization = resolvedArguments.All(type => type is not null);
 
 			if (isSpecialization)
 			{
-				var rawName = $"{mangledName}<{string.Join(",", func.GenericParameters)}>";
-				// Canonical Name
-				var instName = context.NormalizeGenericName(rawName);
+				var typeArguments = resolvedArguments.Select(type => type!).ToArray();
+				var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(mangledName, typeArguments.Select(type => type.Name)).CanonicalKey);
 				if (context.MonomorphizedFunctions.TryGetValue(instName, out var existingSpecialization)
 					&& ReportProducerCollision(func, instName, existingSpecialization.DeclaringUnit))
 				{
@@ -130,10 +131,8 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 					SafetyTier = func.Modifier ?? SafetyTier.Safe,
 					DeclaringUnit = context.CurrentUnit
 				};
-				context.MonomorphizedFunctions[instName] = instSymbol;
-
 				var instDecl = new FunctionDeclarationSyntax(func.Span, func.ReturnType, instName, [], func.Parameters, func.Body, modifier: func.Modifier, visibility: func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind);
-				context.MonomorphizedFunctionDecls.Add(instDecl);
+				context.RegisterExplicitFunctionSpecialization(func, instDecl, mangledName, typeArguments, instSymbol);
 				return;
 			}
 

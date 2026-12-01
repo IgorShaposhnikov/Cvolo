@@ -61,16 +61,16 @@ internal sealed class GenericFunctionInstantiator(
 	/// <summary>
 	/// Materializes and validates one explicit generic function specialization for concrete type arguments.
 	/// </summary>
-	public FunctionSymbol InstantiateGenericFunction(FunctionDeclarationSyntax templateDecl, List<TypeSymbol> typeArgs, SymbolTable scope)
+	public FunctionSymbol? InstantiateGenericFunction(FunctionDeclarationSyntax templateDecl, List<TypeSymbol> typeArgs, string templateMangledName)
 	{
-		// Resolve the template's fully qualified mangled name (e.g. BankSystem.IO.PrintAccountInfo)
-		var templateMangledName = ResolveFunctionTemplateName(templateDecl.Name, scope)!;
-		// Canonical identity: the selected definition plus the ordered concrete type arguments.
-		var identity = MonomorphizationIdentity.For(templateMangledName, typeArgs.Select(t => t.Name));
-		var instName = context.NormalizeGenericName(identity.CanonicalKey);
-
-		if (context.MonomorphizedFunctions.TryGetValue(instName, out var existing))
+		// The caller already selected the declaration. Resolving its short name again can
+		// select an unrelated template in the caller's namespace.
+		var key = context.GetFunctionSpecializationKey(templateDecl, typeArgs);
+		var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateMangledName, typeArgs.Select(t => t.Name)).CanonicalKey);
+		if (context.TryGetFunctionSpecialization(key, instName, templateDecl, out var existing))
 			return existing;
+
+		var templateUnit = context.RequireFunctionTemplateUnit(templateDecl);
 
 		// Capture the diagnostic baseline before signature/constraint work so every failure in
 		// this specialization is accounted for before it can be promoted to Ready.
@@ -110,7 +110,7 @@ internal sealed class GenericFunctionInstantiator(
 		foreach (var param in templateDecl.Parameters)
 		{
 			var paramType = ResolveSubstitutedType(param.Type);
-			var substituted = SubstituteParameter(param, paramType, substitutionMap, context.SymbolUnits.GetValueOrDefault(templateMangledName));
+			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
 		}
@@ -120,10 +120,8 @@ internal sealed class GenericFunctionInstantiator(
 			Visibility = templateDecl.Visibility,
 			SafetyTier = templateDecl.Modifier ?? SafetyTier.Safe
 		};
-		var templateMangledNameForUnit = ResolveFunctionTemplateName(templateDecl.Name, scope);
-		if (templateMangledNameForUnit is not null && context.SymbolUnits.TryGetValue(templateMangledNameForUnit, out var declaringUnit))
-			instSymbol.DeclaringUnit = declaringUnit;
-		context.MonomorphizedFunctions[instName] = instSymbol;
+		instSymbol.DeclaringUnit = templateUnit;
+		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
 		context.MonomorphizationStates[instName] = MonomorphizationState.Pending;
 
@@ -133,10 +131,7 @@ internal sealed class GenericFunctionInstantiator(
 		context.MonomorphizedFunctionDecls.Add(instDecl);
 
 		// Map the monomorphized instance to the template's original file unit
-		if (context.SymbolUnits.TryGetValue(templateMangledName, out var templateUnit))
-		{
-			context.SymbolUnits[instName] = templateUnit;
-		}
+		context.SymbolUnits[instName] = templateUnit;
 
 		// Bind the newly generated function body under the template's original unit so its
 		// namespace imports are visible even when instantiation is triggered from another file.
@@ -400,7 +395,7 @@ internal sealed class GenericFunctionInstantiator(
 		// Substitution keys are the written annotation spellings; canonical closed-contract identities
 		// are tracked separately so qualified/aliased references still enforce the same-owner policy.
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
-		var ownerBindings = new Dictionary<string, TypeSymbol>();
+		var ownerBindings = new Dictionary<TypeIdentity, TypeSymbol>();
 		for (var i = 0; i < templateDecl.Parameters.Count; i++)
 		{
 			var param = templateDecl.Parameters[i];
@@ -442,8 +437,8 @@ internal sealed class GenericFunctionInstantiator(
 			// Same-owner enforcement uses canonical closed-contract identity so qualified and
 			// aliased references agree; rewriting still uses the written spelling because generic
 			// annotation keys are substituted by exact text match.
-			var canonicalKey = iface.Name;
-			if (ownerBindings.TryGetValue(canonicalKey, out var existing) && existing.Name != concrete.Name)
+			var canonicalKey = iface.Identity;
+			if (ownerBindings.TryGetValue(canonicalKey, out var existing) && !existing.Equals(concrete))
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Interface parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.InterfaceParameterRequiresASingleConcreteTypeButBothAndWereP);
@@ -457,7 +452,7 @@ internal sealed class GenericFunctionInstantiator(
 		if (substitutionMap.Count == 0)
 			return null;
 
-		return InstantiateInterfaceFunction(templateDecl, substitutionMap, scope);
+		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName);
 	}
 
 	/// <summary>
@@ -473,7 +468,7 @@ internal sealed class GenericFunctionInstantiator(
 		TextSpan callSpan)
 	{
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
-		var ownerBindings = new Dictionary<string, TypeSymbol>();
+		var ownerBindings = new Dictionary<TypeIdentity, TypeSymbol>();
 		for (var i = 0; i < templateDecl.GenericParameters.Count && i < scalarTypeArguments.Count; i++)
 			substitutionMap[templateDecl.GenericParameters[i]] = scalarTypeArguments[i];
 
@@ -507,8 +502,8 @@ internal sealed class GenericFunctionInstantiator(
 				return null;
 			}
 
-			var canonicalKey = iface.Name;
-			if (ownerBindings.TryGetValue(canonicalKey, out var existing) && existing.Name != concrete.Name)
+			var canonicalKey = iface.Identity;
+			if (ownerBindings.TryGetValue(canonicalKey, out var existing) && !existing.Equals(concrete))
 			{
 				context.Diagnostics.Report(currentFileContext, callSpan,
 					$"Interface parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.InterfaceParameterRequiresASingleConcreteTypeButBothAndWereP);
@@ -522,27 +517,7 @@ internal sealed class GenericFunctionInstantiator(
 		// Scalar bounds are validated by the shared dispatch instantiation path. They must be
 		// checked against the declared scalar arguments, never against the interface-to-owner
 		// rewrite in the substitution map.
-		return InstantiateDispatchFunction(templateDecl, substitutionMap, context.Globals, templateMangledName, scalarTypeArguments);
-	}
-
-	/// <summary>
-	/// Instantiates an interface-parameterized dispatch template using the concrete substitution map.
-	/// </summary>
-	private FunctionSymbol InstantiateInterfaceFunction(
-		FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, SymbolTable scope)
-	{
-		var templateMangledName = ResolveInterfaceFunctionTemplateName(templateDecl.Name, scope)!;
-		return InstantiateDispatchFunction(templateDecl, substitutionMap, scope, templateMangledName);
-	}
-
-	/// <summary>
-	/// Instantiates a protocol-parameterized dispatch template using the concrete substitution map.
-	/// </summary>
-	private FunctionSymbol InstantiateProtocolFunction(
-		FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, SymbolTable scope)
-	{
-		var templateMangledName = ResolveProtocolFunctionTemplateName(templateDecl.Name, scope)!;
-		return InstantiateDispatchFunction(templateDecl, substitutionMap, scope, templateMangledName);
+		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateMangledName, scalarTypeArguments);
 	}
 
 	/// <summary>
@@ -574,9 +549,7 @@ internal sealed class GenericFunctionInstantiator(
 	/// <summary>
 	/// Registers, substitutes, and validates the shared monomorphized body used by interface and protocol dispatch.
 	/// </summary>
-	private FunctionSymbol InstantiateDispatchFunction(
-		FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, SymbolTable scope,
-	string templateMangledName, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null)
+	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, string templateMangledName, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null)
 	{
 		// Substitution maps are built in different orders by the pure-interface and
 		// combined scalar/interface paths. Key the specialization by ordered scalar
@@ -584,16 +557,18 @@ internal sealed class GenericFunctionInstantiator(
 		// always has one canonical identity.
 		var orderedIdentityArguments = templateDecl.GenericParameters
 			.Where(substitutionMap.ContainsKey)
-			.Select(p => substitutionMap[p].Name)
+			.Select(p => substitutionMap[p])
 			.Concat(substitutionMap
 				.Where(kv => !templateDecl.GenericParameters.Contains(kv.Key))
 				.OrderBy(kv => kv.Key, StringComparer.Ordinal)
-				.Select(kv => kv.Value.Name));
-		var identity = MonomorphizationIdentity.For(templateMangledName, orderedIdentityArguments);
-		var instName = context.NormalizeGenericName(identity.CanonicalKey);
-
-		if (context.MonomorphizedFunctions.TryGetValue(instName, out var existing))
+				.Select(kv => kv.Value))
+			.ToArray();
+		var key = context.GetFunctionSpecializationKey(templateDecl, orderedIdentityArguments);
+		var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateMangledName, orderedIdentityArguments.Select(t => t.Name)).CanonicalKey);
+		if (context.TryGetFunctionSpecialization(key, instName, templateDecl, out var existing))
 			return existing;
+
+		var templateUnit = context.RequireFunctionTemplateUnit(templateDecl);
 
 		// Capture the diagnostic baseline before signature/body work so failed dispatch
 		// specializations are never promoted to Ready.
@@ -626,7 +601,7 @@ internal sealed class GenericFunctionInstantiator(
 		foreach (var param in templateDecl.Parameters)
 		{
 			var paramType = ResolveSubstitutedType(param.Type);
-			var substituted = SubstituteParameter(param, paramType, substitutionMap, context.SymbolUnits.GetValueOrDefault(templateMangledName));
+			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
 		}
@@ -637,9 +612,8 @@ internal sealed class GenericFunctionInstantiator(
 			SafetyTier = templateDecl.Modifier ?? SafetyTier.Safe
 		};
 
-		if (context.SymbolUnits.TryGetValue(templateMangledName, out var declaringUnit))
-			instSymbol.DeclaringUnit = declaringUnit;
-		context.MonomorphizedFunctions[instName] = instSymbol;
+		instSymbol.DeclaringUnit = templateUnit;
+		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
 		context.MonomorphizationStates[instName] = MonomorphizationState.Pending;
 
@@ -648,10 +622,7 @@ internal sealed class GenericFunctionInstantiator(
 
 		context.MonomorphizedFunctionDecls.Add(instDecl);
 
-		if (context.SymbolUnits.TryGetValue(templateMangledName, out var templateUnit))
-		{
-			context.SymbolUnits[instName] = templateUnit;
-		}
+		context.SymbolUnits[instName] = templateUnit;
 
 		var previousUnit = context.CurrentUnit;
 		var previousNamespace = context.CurrentNamespace;
@@ -832,7 +803,7 @@ internal sealed class GenericFunctionInstantiator(
 				return null;
 			}
 
-			if (substitutionMap.TryGetValue(protocolTypeName, out var existing) && existing.Name != concrete.Name)
+			if (substitutionMap.TryGetValue(protocolTypeName, out var existing) && !existing.Equals(concrete))
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Protocol parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.ProtocolParameterRequiresASingleConcreteTypeButBothAndWerePa);
@@ -851,7 +822,7 @@ internal sealed class GenericFunctionInstantiator(
 		foreach (var (conformed, conformedProto) in conformedPairs.Distinct())
 			protocolDefaults.Materialize(conformed, conformedProto);
 
-		return InstantiateProtocolFunction(templateDecl, substitutionMap, scope);
+		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName);
 	}
 
 	/// <summary>

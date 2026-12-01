@@ -172,10 +172,10 @@ public sealed class ValidationPass(BindingContext context)
 						// For explicit template specializations, validate the registered monomorphized version
 						if (func.GenericParameters.Count > 0)
 						{
-							var mangledName = context.GetMangledName(func.Name, context.CurrentNamespace);
-							var instName = $"{mangledName}<{string.Join(", ", func.GenericParameters)}>";
-							var instDecl = context.MonomorphizedFunctionDecls.First(d => d.Name == instName);
-							FunctionBodies.ValidateFunctionBody(instDecl);
+							if (context.ExplicitFunctionSpecializationDeclarations.TryGetValue(func, out var instDecl))
+							{
+								FunctionBodies.ValidateFunctionBody(instDecl);
+							}
 						}
 						else
 						{

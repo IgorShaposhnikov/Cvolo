@@ -1,0 +1,24 @@
+/// <summary>
+/// Feature: A qualified generic call preserves the selected declaration even when
+/// the caller's namespace contains another template with the same short name.
+/// A transparent alias of int must reuse the selected concrete specialization.
+/// </summary>
+namespace Alpha;
+
+using System;
+
+alias Number = int;
+
+int Read<T>(T value)
+{
+    return 11;
+}
+
+int main()
+{
+    val first = Read<int>(1);
+    val second = Beta.Read<int>(2);
+    val third = Beta.Read<Number>(3);
+    Console.WriteLine($"{first}:{second}:{third}");
+    return 0;
+}

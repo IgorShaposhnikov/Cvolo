@@ -360,7 +360,7 @@ internal sealed class ExpressionValidator(
 									var concreteTypeArgs = typeArgs.Select(static t => t!).ToList();
 									func = context.InterfaceFunctionTemplates.ContainsKey(templateName)
 										? Generics.InstantiateGenericInterfaceFunction(templateDecl, concreteTypeArgs, argTypes, templateName, call.Span)
-										: Generics.InstantiateGenericFunction(templateDecl, concreteTypeArgs, scope);
+										: Generics.InstantiateGenericFunction(templateDecl, concreteTypeArgs, templateName);
 								}
 							}
 						}
@@ -1706,7 +1706,7 @@ internal sealed class ExpressionValidator(
 			}
 		}
 
-		return Generics.InstantiateGenericFunction(templateDecl, typeArgs, scope);
+		return Generics.InstantiateGenericFunction(templateDecl, typeArgs, templateName);
 	}
 
 	/// <summary>

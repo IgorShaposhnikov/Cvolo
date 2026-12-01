@@ -319,8 +319,8 @@ internal sealed class DeclarationEmitter(
 				&& literalState is not MonomorphizationState.Ready)
 				continue;
 
-			var baseMangledName = instDecl.Name.Split('<')[0];
-			var originalUnit = (BindingContext.SymbolUnits.TryGetValue(baseMangledName, out var unit) ? unit : null) ?? units[0];
+			var originalUnit = BindingContext.MonomorphizedFunctions[BindingContext.NormalizeGenericName(instDecl.Name)].DeclaringUnit
+				?? throw new InvalidOperationException($"Specialization '{instDecl.Name}' has no declaring unit.");
 			BindingContext.CurrentUnit = originalUnit;
 			BindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
 			var isExternalUnit = originalUnit is not null && BindingContext.ExternalPackageUnits.Contains(originalUnit);

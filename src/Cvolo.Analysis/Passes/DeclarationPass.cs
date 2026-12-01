@@ -113,6 +113,10 @@ public sealed class DeclarationPass(BindingContext context)
 			}
 		}
 
+		// Resolve explicit specialization ownership only after every template is registered,
+		// including specializations written before their defining declaration.
+		context.BindExplicitFunctionSpecializations();
+
 		// Pass 1.1: interface conformances are staged until every requires-clause can be proved
 		// against the complete set of extensions, independent of declaration order.
 		context.PublishPendingInterfaceConformances();
