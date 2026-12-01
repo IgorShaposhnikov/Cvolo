@@ -100,15 +100,7 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 			canonical.Add(ProtocolCanonicalizer.BuildMemberToken(member, ownerGenerics, context, selfReplacement: null));
 		}
 
-		context.ProtocolTypes[mangledName] = new ProtocolTypeSymbol(
-			mangledName,
-			effective.Select(entry => entry.Member).ToList(),
-			protocolDecl.GenericParameters,
-			protocolDecl.Constraint,
-			canonical)
-		{
-			Visibility = protocolDecl.Visibility
-		};
+		context.ProtocolTypes[mangledName].CompleteHierarchy(effective.Select(entry => entry.Member).ToList(), canonical);
 	}
 
 	/// <summary>

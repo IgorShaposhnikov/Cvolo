@@ -44,8 +44,8 @@ internal sealed class EmbedLinker(BindingContext context)
 	}
 
 	/// <summary>
-	/// Recursively materializes the flattened field list for one struct and replaces its cached
-	/// symbol with a linked symbol whose embedded composition points at the resolved base struct.
+	/// Recursively materializes the flattened field list for one struct and completes its published
+	/// symbol with the resolved base struct.
 	/// </summary>
 	private List<StructFieldSymbol> FlattenStructFields(
 		string mangledName,
@@ -113,13 +113,7 @@ internal sealed class EmbedLinker(BindingContext context)
 		combined.AddRange(baseFields);
 		combined.AddRange(ownFields);
 
-		var rebuiltEmbed = baseType; // The embedded composition has already been flattened recursively.
-		var rebuilt = new StructTypeSymbol(mangledName, combined, rebuiltEmbed)
-		{
-			Visibility = decl.Visibility
-		};
-		context.StructTypes[mangledName] = rebuilt;
-		context.ReplaceTypeInCache(mangledName, rebuilt);
+		context.StructTypes[mangledName].CompleteEmbedding(baseType, combined);
 		flattened[mangledName] = combined;
 		return combined;
 	}

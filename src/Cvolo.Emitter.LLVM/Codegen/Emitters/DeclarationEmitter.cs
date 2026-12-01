@@ -100,7 +100,7 @@ internal sealed class DeclarationEmitter(
 	{
 		foreach (var structType in BindingContext.StructTypes.Values)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name))
+			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
 				continue;
 			if (!codegen.LlvmStructTypes.ContainsKey(structType.Name))
 			{
@@ -110,7 +110,7 @@ internal sealed class DeclarationEmitter(
 
 		foreach (var unionType in BindingContext.UnionTypes.Values)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name))
+			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
 				continue;
 			if (!codegen.LlvmStructTypes.ContainsKey(unionType.Name))
 			{
@@ -120,7 +120,7 @@ internal sealed class DeclarationEmitter(
 
 		foreach (var structType in BindingContext.StructTypes.Values)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name))
+			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
 				continue;
 			var llvmStruct = codegen.LlvmStructTypes[structType.Name];
 			// The LLVM body uses authoritative physical order; every field GEP resolves its
@@ -132,7 +132,7 @@ internal sealed class DeclarationEmitter(
 
 		foreach (var unionType in BindingContext.UnionTypes.Values)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name))
+			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
 				continue;
 			if (unionType.IsNpoEligible)
 			{

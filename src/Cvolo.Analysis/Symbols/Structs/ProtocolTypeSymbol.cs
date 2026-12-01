@@ -21,7 +21,7 @@ public sealed class ProtocolTypeSymbol(
 	IReadOnlyList<string>? genericTypeArguments = null) : TypeSymbol(name)
 {
 	/// <summary>The required member signatures declared by this protocol.</summary>
-	public IReadOnlyList<ProtocolMethodDeclarationSyntax> Members { get; } = members;
+	public IReadOnlyList<ProtocolMethodDeclarationSyntax> Members { get; private set; } = members;
 
 	/// <summary>The protocol's generic type parameters (e.g. ["T"] for IContainer&lt;T&gt;).</summary>
 	public IReadOnlyList<string> GenericParameters { get; } = genericParameters;
@@ -48,6 +48,15 @@ public sealed class ProtocolTypeSymbol(
 	/// matching is topological and independent of local parameter naming.
 	/// </summary>
 	public IReadOnlySet<string> CanonicalMembers { get; private set; } = canonicalMembers;
+
+	/// <summary>
+	/// Completes inherited members on the original declaration shell.
+	/// </summary>
+	internal void CompleteHierarchy(IReadOnlyList<ProtocolMethodDeclarationSyntax> effectiveMembers, IReadOnlySet<string> tokens)
+	{
+		Members = effectiveMembers;
+		CanonicalMembers = tokens;
+	}
 
 	/// <summary>Completes canonical member tokens of a predeclared protocol identity in place.</summary>
 	public void CompleteCanonicalMembers(IReadOnlySet<string> canonicalMembers)

@@ -2022,21 +2022,9 @@ public sealed class BindingContext
 		CurrentUnit = prevUnit;
 		CurrentNamespace = prevNamespace;
 
-		var instantiated = new DelegateTypeSymbol(
-			instName,
-			returnType,
-			parameters,
-			templateDecl.GenericParameters,
-			typeArgs,
-			templateDecl.IsNative,
-			templateDecl.CallingConvention)
-		{
-			Visibility = templateDecl.Visibility,
-		};
-		DelegateTypes[instName] = instantiated;
-		_typeCache[instName] = instantiated;
-		_typeCache[sourceName] = instantiated;
-		return instantiated;
+		placeholder.CompleteSignature(returnType, parameters);
+		_typeCache[sourceName] = placeholder;
+		return placeholder;
 	}
 
 	private static string SubstituteTypeString(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
