@@ -1204,7 +1204,7 @@ public sealed partial class BindingContext
 
 				// An open application has its own canonical key, but is not a runtime specialization.
 				if (typeArgs.Any(ExpressionValidator.ContainsTypeParameter))
-					return GetOrCreateOpenAggregate(baseStruct, typeArgs);
+					return GetOrCreateOpenApplication(baseStruct, typeArgs);
 
 				var instantiatedType = InstantiateGenericStruct(templateDecl, baseType.Name, typeArgs);
 				_typeCache[cacheKey] = instantiatedType;
@@ -1252,7 +1252,7 @@ public sealed partial class BindingContext
 				}
 
 				if (unionTypeArgs.Any(ExpressionValidator.ContainsTypeParameter))
-					return GetOrCreateOpenAggregate(baseUnion, unionTypeArgs);
+					return GetOrCreateOpenApplication(baseUnion, unionTypeArgs);
 
 				var instantiatedType = InstantiateGenericUnion(unionTemplateDecl, baseUnion.Name, unionTypeArgs);
 				_typeCache[cacheKey] = instantiatedType;
