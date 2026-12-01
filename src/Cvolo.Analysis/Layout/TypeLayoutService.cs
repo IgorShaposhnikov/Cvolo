@@ -97,6 +97,11 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	public string TargetDisplay { get; } = string.IsNullOrEmpty(targetDisplay) ? "host" : targetDisplay;
 
 	/// <summary>
+	/// Width of the native word for this immutable layout service instance.
+	/// </summary>
+	public int PointerBytes => _pointer;
+
+	/// <summary>
 	/// Registers a producer-authored plan for a type imported from a precompiled package. The
 	/// consumer never recomputes an imported ABI representation differently from its producer:
 	/// once identity and target agree, the persisted plan becomes authoritative for this type.

@@ -160,6 +160,23 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// </summary>
 	public string Emit(IReadOnlyList<CompilationUnitSyntax> units, CompilationContext context, BindingContext bindingContext)
 	{
+		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
+		{
+			throw new InvalidOperationException("The LLVM module pointer width differs from the bound target.");
+		}
+
+		if (!string.Equals(bindingContext.NativeTargetDisplay, "host", StringComparison.Ordinal)
+			&& !string.Equals(bindingContext.NativeTargetDisplay, _codegen.Module.Target, StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException("The LLVM module triple differs from the bound target.");
+		}
+
+		if (!string.IsNullOrEmpty(bindingContext.NativeDataLayout)
+			&& !string.Equals(bindingContext.NativeDataLayout, _codegen.Module.DataLayout, StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException("The LLVM module data layout differs from the bound target.");
+		}
+
 		_codegen.BindingContext = bindingContext;
 		_codegen.CompilationContext = context;
 

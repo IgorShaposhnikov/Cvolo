@@ -850,7 +850,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				return;
 			}
 
-			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.NativePointerBytes, context.NativeAggregateAbiSupported))
+			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.LayoutService, context.NativeAggregateAbiSupported))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(currentFileContext, delegateDecl.ReturnTypeSpan,
@@ -918,7 +918,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				continue;
 			}
 
-			if (isNative && !NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(paramType, context.NativePointerBytes, context.NativeAggregateAbiSupported))
+			if (isNative && !NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(paramType, context.LayoutService, context.NativeAggregateAbiSupported))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(currentFileContext, p.Span,

@@ -69,8 +69,20 @@ internal sealed class TbaaMetadata
 		return tag;
 	}
 
-	private ulong FieldOffset(StructTypeSymbol structType, int fieldIndex) =>
-		_targetData.Value.OffsetOfElement(_getLlvmType(structType), (uint)fieldIndex);
+	/// <summary>
+	/// Consumes the selected semantic offset and rejects a backend representation disagreement.
+	/// </summary>
+	private ulong FieldOffset(StructTypeSymbol structType, int fieldIndex)
+	{
+		var offset = checked((ulong)_layout.GetFieldOffset(structType, fieldIndex));
+		var actual = _targetData.Value.OffsetOfElement(_getLlvmType(structType), (uint)fieldIndex);
+		if (offset != actual)
+		{
+			throw new InvalidOperationException($"LLVM field offset disagrees with the layout plan for '{structType.Name}'.");
+		}
+
+		return offset;
+	}
 
 	private LLVMValueRef CreateOffsetTag(ulong offset)
 	{

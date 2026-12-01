@@ -777,7 +777,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 
 	private bool ValidateAggregateBoundaryClassification(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters, SyntaxNode node, string owner)
 	{
-		if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.NativePointerBytes, context.NativeAggregateAbiSupported))
+		if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.LayoutService, context.NativeAggregateAbiSupported))
 		{
 			ReportDeclarationDiagnostic(node, $"Return aggregate '{returnType.Name}' of {owner} has no verified target ABI classification.", DiagnosticIds.NativeAbiAggregateUnclassified);
 			return false;
@@ -785,7 +785,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 
 		foreach (var parameter in parameters)
 		{
-			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(parameter.Type, context.NativePointerBytes, context.NativeAggregateAbiSupported))
+			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(parameter.Type, context.LayoutService, context.NativeAggregateAbiSupported))
 			{
 				ReportDeclarationDiagnostic(node, $"Parameter aggregate '{parameter.Type.Name}' in {owner} has no verified target ABI classification.", DiagnosticIds.NativeAbiAggregateUnclassified);
 				return false;

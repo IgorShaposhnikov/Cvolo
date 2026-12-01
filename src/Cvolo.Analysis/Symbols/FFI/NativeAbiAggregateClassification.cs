@@ -1,3 +1,5 @@
+using System.Runtime.InteropServices;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -5,45 +7,145 @@ using Cvolo.Analysis.Symbols.Structs;
 namespace Cvolo.Analysis.Symbols.FFI;
 
 /// <summary>
-/// Separates semantic native-ABI admissibility from the target-specific aggregate lowering that
-/// is performed by the LLVM emitter.
+/// The currently supported physical transport of a native aggregate value.
 /// </summary>
-/// <remarks>
-/// The semantic pass deliberately admits only the aggregate shapes for which the backend has a
-/// verified x64 lowering rule. Small integer-class aggregates up to one eightbyte are coerced to
-/// an integer register. Aggregates larger than two eightbytes use the platform's indirect
-/// parameter / sret path. The difficult 9..16 byte mixed/two-register class remains fail-closed.
-/// This keeps unsupported signatures at CVLF2051 instead of silently using ordinary Cvolo ABI.
-/// </remarks>
+public enum NativeAggregatePassKind
+{
+	DirectInteger,
+	Indirect
+}
+
+/// <summary>
+/// Target-specific native aggregate transport, independent of LLVM handles.
+/// </summary>
+public readonly record struct NativeAggregateAbiPlan(NativeAggregatePassKind Kind, int Size, int Alignment, int IntegerBits);
+
+/// <summary>
+/// Selects the verified native aggregate transport from the authoritative physical layout.
+/// The existing unsupported 9..16-byte class and pure floating small aggregates remain rejected.
+/// </summary>
 public static class NativeAbiAggregateClassification
 {
-	public static bool RequiresTargetClassification(TypeSymbol type)
+	private enum TargetFamily
 	{
-		return type is StructTypeSymbol || type is UnionTypeSymbol { IsUnsafe: true };
+		Unsupported,
+		WindowsX64,
+		SysVX64,
+		AArch64
 	}
 
+	public static bool RequiresTargetClassification(TypeSymbol type)
+	{
+		return type is StructTypeSymbol or UnionTypeSymbol { IsUnsafe: true };
+	}
+
+	/// <summary>
+	/// Compatibility entry for callers supplying an explicit width without a target triple.
+	/// Production binding supplies its actual layout service instead.
+	/// </summary>
 	public static bool IsVerifiedForDirectBoundary(TypeSymbol type, int nativePointerBytes, bool targetSupported)
 	{
-		if (!RequiresTargetClassification(type))
-			return true;
+		return IsVerifiedForDirectBoundary(type, new TypeLayoutService(nativePointerBytes), targetSupported);
+	}
 
-		// Fail closed unless both the pointer width and target family are in the backend's
-		// verified aggregate-lowering set.
-		if (!targetSupported || nativePointerBytes != 8)
+	public static bool IsVerifiedForDirectBoundary(TypeSymbol type, TypeLayoutService layout, bool targetSupported)
+	{
+		return !RequiresTargetClassification(type) || TryGetPlan(type, layout, targetSupported, isReturn: false, out _);
+	}
+
+	/// <summary>
+	/// Produces the semantic transport plan used by both declaration admission and native lowering.
+	/// Unsupported targets, layouts and aggregate classes have no executable plan.
+	/// </summary>
+	public static bool TryGetPlan(TypeSymbol type, TypeLayoutService layout, bool targetSupported, bool isReturn, out NativeAggregateAbiPlan plan)
+	{
+		plan = default;
+		if (!RequiresTargetClassification(type) || !targetSupported || layout.PointerBytes != 8)
 			return false;
 
-		var layout = GetNaturalLayout(type, nativePointerBytes, []);
-		if (layout is null)
+		var family = ResolveFamily(layout.TargetDisplay);
+		if (family == TargetFamily.Unsupported || !layout.TryGetLayout(type, out var physical))
 			return false;
 
-		var (size, _) = layout.Value;
+		if (physical.Size <= 0 || physical.Size > int.MaxValue || physical.Alignment > int.MaxValue)
+			return false;
+
+		var size = (int)physical.Size;
+		var alignment = (int)physical.Alignment;
 		if (size <= 8)
-			return IsIntegerClassAggregate(type, []);
+		{
+			if (!IsIntegerClassAggregate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance)))
+				return false;
 
-		// x64 Windows passes all non-power-of-two/>8 aggregates indirectly; x86-64 SysV passes
-		// aggregates larger than 16 bytes indirectly.  We only claim the common verified large
-		// path here, leaving 9..16 bytes fail-closed until the split-register classifier exists.
-		return size > 16;
+			if (family == TargetFamily.WindowsX64 && size is not (1 or 2 or 4 or 8))
+			{
+				plan = new NativeAggregateAbiPlan(NativeAggregatePassKind.Indirect, size, alignment, 0);
+				return true;
+			}
+
+			var bits = family == TargetFamily.AArch64 && !isReturn ? 64 : size * 8;
+			plan = new NativeAggregateAbiPlan(NativeAggregatePassKind.DirectInteger, size, alignment, bits);
+			return true;
+		}
+
+		if (size <= 16)
+			return false;
+
+		plan = new NativeAggregateAbiPlan(NativeAggregatePassKind.Indirect, size, alignment, 0);
+		return true;
+	}
+
+	/// <summary>
+	/// The verified SysV x64 indirect parameter transport requires LLVM byval.
+	/// </summary>
+	public static bool UsesSysVByVal(TypeLayoutService layout)
+	{
+		return ResolveFamily(layout.TargetDisplay) == TargetFamily.SysVX64;
+	}
+
+	/// <summary>
+	/// Resolves only the existing supported native families; an explicit unknown triple
+	/// never inherits the compiler host's calling convention.
+	/// </summary>
+	private static TargetFamily ResolveFamily(string target)
+	{
+		if (target == "host")
+		{
+			if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+			{
+				if (OperatingSystem.IsWindows())
+					return TargetFamily.WindowsX64;
+
+				if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
+					return TargetFamily.SysVX64;
+			}
+
+			if (RuntimeInformation.ProcessArchitecture == Architecture.Arm64 &&
+				(OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
+				return TargetFamily.AArch64;
+
+			return TargetFamily.Unsupported;
+		}
+
+		var architecture = target.Split('-')[0].ToLowerInvariant();
+		var windows = target.Contains("windows", StringComparison.OrdinalIgnoreCase);
+		var sysv = target.Contains("linux", StringComparison.OrdinalIgnoreCase)
+			|| target.Contains("darwin", StringComparison.OrdinalIgnoreCase)
+			|| target.Contains("apple", StringComparison.OrdinalIgnoreCase);
+
+		if (architecture is "x86_64" or "amd64")
+		{
+			if (windows)
+				return TargetFamily.WindowsX64;
+
+			if (sysv)
+				return TargetFamily.SysVX64;
+		}
+
+		if (architecture is "aarch64" or "arm64" && (windows || sysv))
+			return TargetFamily.AArch64;
+
+		return TargetFamily.Unsupported;
 	}
 
 	private static bool IsIntegerClassAggregate(TypeSymbol type, HashSet<TypeSymbol> active)
@@ -102,95 +204,5 @@ public static class NativeAbiAggregateClassification
 			|| type.Equals(TypeSymbol.Long) || type.Equals(TypeSymbol.ULong)
 			|| type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)
 			|| type.Equals(TypeSymbol.Char) || type.Equals(TypeSymbol.Bool);
-	}
-
-	private static (int Size, int Alignment)? GetNaturalLayout(TypeSymbol type, int nativePointerBytes, HashSet<TypeSymbol> active)
-	{
-		if (type is EnumTypeSymbol enumType)
-			return GetNaturalLayout(enumType.StorageType, nativePointerBytes, active);
-		if (type is PointerTypeSymbol or RawPointerTypeSymbol)
-			return (nativePointerBytes, nativePointerBytes);
-		if (type is DelegateTypeSymbol delegateType)
-			return delegateType.IsNative ? (nativePointerBytes, nativePointerBytes) : null;
-		if (type is ArrayTypeSymbol array)
-		{
-			var element = GetNaturalLayout(array.ElementType, nativePointerBytes, active);
-			return element is null ? null : (element.Value.Size * array.Size, element.Value.Alignment);
-		}
-
-		if (type is StructTypeSymbol structure)
-		{
-			if (!active.Add(type))
-			{
-				return null;
-			}
-
-			try
-			{
-				var offset = 0;
-				var alignment = 1;
-				foreach (var field in structure.Fields)
-				{
-					var fieldLayout = GetNaturalLayout(field.Type, nativePointerBytes, active);
-					if (fieldLayout is null)
-					{
-						return null;
-					}
-
-					offset = AlignUp(offset, fieldLayout.Value.Alignment) + fieldLayout.Value.Size;
-					alignment = Math.Max(alignment, fieldLayout.Value.Alignment);
-				}
-
-				return (AlignUp(offset, alignment), alignment);
-			}
-			finally
-			{
-				active.Remove(type);
-			}
-		}
-
-		if (type is UnionTypeSymbol union && union.IsUnsafe)
-		{
-			if (!active.Add(type))
-			{
-				return null;
-			}
-
-			try
-			{
-				var size = 0;
-				var alignment = 1;
-				foreach (var field in union.Fields.Where(f => !f.IsVoidVariant))
-				{
-					var fieldLayout = GetNaturalLayout(field.Type, nativePointerBytes, active);
-					if (fieldLayout is null)
-					{
-						return null;
-					}
-
-					size = Math.Max(size, fieldLayout.Value.Size);
-					alignment = Math.Max(alignment, fieldLayout.Value.Alignment);
-				}
-
-				return (AlignUp(size, alignment), alignment);
-			}
-			finally
-			{
-				active.Remove(type);
-			}
-		}
-
-		if (type.Equals(TypeSymbol.SByte) || type.Equals(TypeSymbol.Byte)
-			|| type.Equals(TypeSymbol.Bool) || type.Equals(TypeSymbol.Char)) return (1, 1);
-		if (type.Equals(TypeSymbol.Short) || type.Equals(TypeSymbol.UShort)) return (2, 2);
-		if (type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.UInt) || type.Equals(TypeSymbol.Float)) return (4, 4);
-		if (type.Equals(TypeSymbol.Long) || type.Equals(TypeSymbol.ULong) || type.Equals(TypeSymbol.Double)) return (8, 8);
-		if (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)) return (nativePointerBytes, nativePointerBytes);
-		return null;
-	}
-
-	private static int AlignUp(int value, int alignment)
-	{
-		return ((value + alignment - 1) / Math.Max(1, alignment)) * Math.Max(1, alignment);
 	}
 }
