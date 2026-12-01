@@ -224,22 +224,24 @@ internal static class ConstantExpressionEvaluator
 		return bits;
 	}
 
-	private static bool TryEvaluateLayout(ExpressionSyntax expression, BindingContext context, out long value)
+	internal static bool TryEvaluateLayout(ExpressionSyntax expression, BindingContext context, out long value)
 	{
 		value = 0;
 
 		switch (expression)
 		{
 			case SizeofExpressionSyntax sizeofExpression:
-				if (!TryResolveLayoutType(sizeofExpression.TypeName, context, out var sizedType))
+				if (!TryResolveLayoutType(sizeofExpression.TypeName, context, out var sizedType)
+					|| !context.LayoutService.TryGetLayout(sizedType, out var sizedLayout))
 					return false;
-				value = context.LayoutService.GetLayout(sizedType).Size;
+				value = sizedLayout.Size;
 				return true;
 
 			case AlignofExpressionSyntax alignofExpression:
-				if (!TryResolveLayoutType(alignofExpression.TypeName, context, out var alignedType))
+				if (!TryResolveLayoutType(alignofExpression.TypeName, context, out var alignedType)
+					|| !context.LayoutService.TryGetLayout(alignedType, out var alignedLayout))
 					return false;
-				value = context.LayoutService.GetLayout(alignedType).Alignment;
+				value = alignedLayout.Alignment;
 				return true;
 
 			case OffsetofExpressionSyntax offsetofExpression:

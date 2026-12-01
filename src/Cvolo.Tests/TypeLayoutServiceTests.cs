@@ -730,4 +730,21 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(32, service.GetLayout(new ArrayTypeSymbol(union, 2)).Size);
 	}
 
+	/// <summary>
+	/// Layout consumers cannot mistake an unfinished declaration's first member for a valid zero offset.
+	/// </summary>
+	[Fact]
+	public void IncompleteLayoutCannotProduceAnOffset()
+	{
+		var service = new TypeLayoutService(8);
+		var pending = new StructTypeSymbol("Pending", [new StructFieldSymbol("first", TypeSymbol.Int)]);
+		pending.MarkLayoutIncomplete();
+
+		Assert.Null(service.TryGetFieldOffset(pending, ["first"]));
+		Assert.Throws<InvalidOperationException>(() => service.GetLayout(pending));
+
+		pending.PopulateFields([new StructFieldSymbol("first", TypeSymbol.Int)]);
+		Assert.Equal(0L, service.TryGetFieldOffset(pending, ["first"]));
+	}
+
 }

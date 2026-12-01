@@ -394,8 +394,10 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 
 	public TypeLayout GetLayout(TypeSymbol type)
 	{
-		var node = Compute(type, new HashSet<TypeSymbol>());
-		return new TypeLayout(node.Size, node.Alignment);
+		if (!TryGetLayout(type, out var layout))
+			throw new InvalidOperationException($"No concrete layout is available for '{type.Name}'.");
+
+		return layout;
 	}
 
 	/// <summary>
@@ -472,7 +474,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	/// </summary>
 	public long? TryGetFieldOffset(TypeSymbol aggregate, IReadOnlyList<string> memberPath)
 	{
-		if (memberPath.Count == 0)
+		if (memberPath.Count == 0 || !TryGetLayout(aggregate, out _))
 			return null;
 
 		long offset = 0;

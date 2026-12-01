@@ -285,38 +285,18 @@ public sealed class BindingContext
 	}
 
 	/// <summary>
-	/// Evaluates a compile-time layout operator (<c>sizeof</c>/<c>alignof</c>/<c>offsetof</c>)
-	/// against the current target layout, independent of the semantic validation pass.
+	/// Resolves a layout constant through the shared constant evaluator. An invalid or
+	/// dependent result must not become an executable zero constant.
 	/// </summary>
-	public long EvaluateLayoutConstant(ExpressionSyntax expression)
+	public long RequireLayoutConstant(ExpressionSyntax expression)
 	{
-		switch (expression)
-		{
-			case SizeofExpressionSyntax sizeofExpression:
-				{
-					var type = ResolveType(sizeofExpression.TypeName);
-					return type is null ? 0L : LayoutService.GetLayout(type).Size;
-				}
-			case AlignofExpressionSyntax alignofExpression:
-				{
-					var type = ResolveType(alignofExpression.TypeName);
-					return type is null ? 0L : LayoutService.GetLayout(type).Alignment;
-				}
-			case OffsetofExpressionSyntax offsetofExpression:
-				{
-					var type = ResolveType(offsetofExpression.TypeName);
-					if (type is null)
-						return 0L;
+		if (ResolvedLayoutConstants.TryGetValue(expression, out var value))
+			return value;
 
-					var path = new List<string>(offsetofExpression.Members.Count);
-					foreach (var member in offsetofExpression.Members)
-						path.Add(member.Name);
+		if (Constants.ConstantExpressionEvaluator.TryEvaluateLayout(expression, this, out value))
+			return value;
 
-					return LayoutService.TryGetFieldOffset(type, path) ?? 0L;
-				}
-			default:
-				return 0L;
-		}
+		throw new InvalidOperationException("No concrete layout constant is available for emission.");
 	}
 
 	/// <summary>

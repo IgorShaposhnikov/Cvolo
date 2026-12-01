@@ -196,7 +196,9 @@ internal sealed class GlobalEmitter
 	}
 
 	private long LayoutConstantOf(ExpressionSyntax expression)
-		=> BindingContext.ResolvedLayoutConstants.TryGetValue(expression, out var value) ? value : BindingContext.EvaluateLayoutConstant(expression);
+	{
+		return BindingContext.RequireLayoutConstant(expression);
+	}
 
 	/// <summary>Reduces a folded integer constant to its 64-bit two's-complement bit pattern.</summary>
 	private static ulong ToBitPattern(BigInteger value)

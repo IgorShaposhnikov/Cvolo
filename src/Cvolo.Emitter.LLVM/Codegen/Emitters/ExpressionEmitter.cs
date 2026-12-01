@@ -437,7 +437,7 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	private LLVMValueRef EmitLayoutConstant(ExpressionSyntax expr)
 	{
-		var value = BindingContext.ResolvedLayoutConstants.TryGetValue(expr, out var folded) ? folded : BindingContext.EvaluateLayoutConstant(expr);
+		var value = BindingContext.RequireLayoutConstant(expr);
 		return LLVMValueRef.CreateConstInt(LowerType(TypeSymbol.NUInt), (ulong)value);
 	}
 

@@ -190,6 +190,9 @@ internal static class TypeLayoutView
 		if (DependsOnOpenTypeParameter(type, []))
 			return false;
 
+		if (!context.LayoutService.TryGetLayout(type, out _))
+			return false;
+
 		var layout = context.LayoutService.Inspect(type);
 		if (layout is null)
 			return false;
@@ -452,7 +455,7 @@ internal static class TypeLayoutView
 			resolved = context.ResolveType(type.Name);
 		}
 
-		if (resolved is null || context.LayoutService.Inspect(resolved) is null)
+		if (resolved is null || !context.LayoutService.TryGetLayout(resolved, out _))
 			return null;
 
 		return Definition(navigation, document, type.SymbolId);

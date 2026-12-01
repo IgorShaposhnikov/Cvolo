@@ -1000,7 +1000,14 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
-		var layout = context.LayoutService.GetLayout(type);
+		if (!context.LayoutService.TryGetLayout(type, out var layout))
+		{
+			context.Diagnostics.Report(currentFileContext, node.Span,
+				$"Type '{typeName}' has no concrete runtime layout and cannot be used with {queryName}.",
+				DiagnosticIds.LayoutQueryIncompleteType);
+			return;
+		}
+
 		context.ResolvedLayoutConstants[node] = wantAlignment ? layout.Alignment : layout.Size;
 	}
 
