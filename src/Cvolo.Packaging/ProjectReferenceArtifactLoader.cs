@@ -66,6 +66,13 @@ public static class ProjectReferenceArtifactLoader
 					$"Rebuild '{manifest.ProjectPath}' for the current host before building its consumer.");
 			}
 
+			var metadata = PackageMetadata.Read(archive);
+			if (!string.Equals(metadata.PackageId, manifest.PackageId, StringComparison.OrdinalIgnoreCase)
+				|| !string.Equals(metadata.Version, manifest.Version, StringComparison.Ordinal))
+			{
+				throw new InvalidOperationException($"ProjectReference '{manifest.PackageId}@{manifest.Version}' contains an artifact for '{metadata.PackageId}@{metadata.Version}'. Rebuild the referenced project.");
+			}
+
 			var apiMetadata = PackageApiMetadata.Read(archive);
 			var structLayouts = apiMetadata.ResolveStructLayouts(triple, IntPtr.Size);
 			var templateUnits = PackageTemplateSource.Read(archive, manifest.PackageId, manifest.Version);
@@ -99,7 +106,8 @@ public static class ProjectReferenceArtifactLoader
 				[],
 				UsesSourceFallback: false,
 				sourceFiles,
-				structLayouts);
+				structLayouts,
+				projectKey);
 		}
 		catch (CvlFormatException ex)
 		{

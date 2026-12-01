@@ -32,6 +32,7 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		var artifact = Assert.Single(artifacts);
 		Assert.Equal("Foo", artifact.PackageId);
 		Assert.Equal("1.0.0", artifact.Version);
+		Assert.False(string.IsNullOrEmpty(artifact.ArtifactFingerprint));
 		Assert.NotNull(artifact.NativeObjectPath);
 		Assert.Equal(new byte[] { 0x10, 0x20, 0x30, 0x40 }, File.ReadAllBytes(artifact.NativeObjectPath!));
 		Assert.Equal(new byte[] { 0x42 }, File.ReadAllBytes(artifact.BitcodePath!));

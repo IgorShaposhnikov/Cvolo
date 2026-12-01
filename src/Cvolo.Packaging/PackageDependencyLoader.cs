@@ -21,7 +21,8 @@ public sealed record ResolvedPackageArtifacts(
 	IReadOnlyList<Cvolo.Core.AST.Base.CompilationUnitSyntax> SourceFallbackUnits,
 	bool UsesSourceFallback,
 	IReadOnlyList<PackageSourceFile>? SourceFiles = null,
-	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null);
+	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null,
+	string? ArtifactFingerprint = null);
 
 public sealed record PackageSourceFile(
 	string PackageId,
@@ -122,7 +123,7 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 				// Source fallback rebuilds the package with this compiler, so no imported layout
 				// revision is required: its declarations use the current authoritative layout.
 				return new ResolvedPackageArtifacts(
-					packageId, locked.Resolved, null, null, new PackageApiMetadata(), [], [], fallbackUnits, UsesSourceFallback: true, fallbackSourceFiles);
+					packageId, locked.Resolved, null, null, new PackageApiMetadata(), [], [], fallbackUnits, UsesSourceFallback: true, fallbackSourceFiles, ArtifactFingerprint: Convert.ToHexStringLower(archive.MerkleRootHash));
 			}
 
 			var apiMetadata = PackageApiMetadata.Read(archive);
@@ -144,7 +145,7 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			}
 
 			return new ResolvedPackageArtifacts(
-				packageId, locked.Resolved, objectPath, bitcodePath, apiMetadata, apiMetadata.NativeLibraries, templateUnits, [], UsesSourceFallback: false, sourceFiles, structLayouts);
+				packageId, locked.Resolved, objectPath, bitcodePath, apiMetadata, apiMetadata.NativeLibraries, templateUnits, [], UsesSourceFallback: false, sourceFiles, structLayouts, Convert.ToHexStringLower(archive.MerkleRootHash));
 		}
 		catch (CvlFormatException ex)
 		{

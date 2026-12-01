@@ -27,7 +27,8 @@ public sealed record ExternalSemanticUnit(
 	string? PackageVersion = null,
 	IReadOnlyDictionary<string, PackageApiDefaultability>? DefaultabilityCertificates = null,
 	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null,
-	IReadOnlyDictionary<string, BoundDefaultArgument>? CallableDefaults = null);
+	IReadOnlyDictionary<string, BoundDefaultArgument>? CallableDefaults = null,
+	string? ArtifactFingerprint = null);
 
 /// <summary>
 /// Inputs for building a project's semantic universe.
@@ -127,33 +128,10 @@ public static class ProjectUniverseLoader
 
 		if (request.LibraryPaths is { Count: > 0 })
 		{
-			foreach (var explicitArtifact in LoadExplicitLibraries(request.LibraryPaths))
-			{
-				var existing = artifacts.FirstOrDefault(candidate =>
-					string.Equals(candidate.PackageId, explicitArtifact.PackageId, StringComparison.OrdinalIgnoreCase));
-				if (existing is not null)
-				{
-					if (!string.Equals(existing.Version, explicitArtifact.Version, StringComparison.Ordinal))
-					{
-						throw new InvalidOperationException(
-							$"Explicit library '{explicitArtifact.PackageId}@{explicitArtifact.Version}' conflicts with project dependency '{existing.PackageId}@{existing.Version}'.");
-					}
-
-					continue;
-				}
-
-				artifacts.Add(explicitArtifact);
-			}
+			artifacts.AddRange(LoadExplicitLibraries(request.LibraryPaths));
 		}
 
-		if (artifacts.Count > 1)
-		{
-			artifacts = [.. artifacts
-				.DistinctBy(artifact => (
-					artifact.PackageId,
-					artifact.Version,
-					BitcodePath: artifact.BitcodePath is null ? string.Empty : Path.GetFullPath(artifact.BitcodePath)))];
-		}
+		artifacts = ResolvedPackageSelection.Select(artifacts);
 
 		var packageSystemNamespaces = PackageSdkDependencyResolver.Collect(artifacts);
 		if (packageSystemNamespaces.Count > 0)
@@ -178,7 +156,7 @@ public static class ProjectUniverseLoader
 				// implementation units. Marking them as package-template units keeps their public
 				// symbols internal to this module and avoids manufacturing a cross-package ABI.
 				foreach (var sourceUnit in artifact.SourceFallbackUnits)
-					externalUnits.Add(new ExternalSemanticUnit(sourceUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version));
+					externalUnits.Add(new ExternalSemanticUnit(sourceUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version, ArtifactFingerprint: artifact.ArtifactFingerprint));
 				continue;
 			}
 
@@ -192,10 +170,11 @@ public static class ProjectUniverseLoader
 					artifact.Version,
 					certificates,
 					artifact.StructLayouts,
-					callableDefaults));
+					callableDefaults,
+					artifact.ArtifactFingerprint));
 
 			foreach (var templateUnit in artifact.TemplateUnits)
-				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version));
+				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version, ArtifactFingerprint: artifact.ArtifactFingerprint));
 		}
 
 		return new ProjectUniverse(project, artifacts, externalUnits);
@@ -241,7 +220,8 @@ public static class ProjectUniverseLoader
 					TemplateUnits: templateUnits,
 					SourceFallbackUnits: [],
 					UsesSourceFallback: false,
-					StructLayouts: structLayouts));
+					StructLayouts: structLayouts,
+					ArtifactFingerprint: Convert.ToHexStringLower(archive.MerkleRootHash)));
 			}
 			catch (CvlFormatException ex)
 			{

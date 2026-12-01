@@ -258,7 +258,7 @@ internal static class PackCompilation
 			}
 
 			var projectReferenceArtifacts = ProjectReferenceArtifactLoader.Load(manifest.ProjectPath, configuration);
-			foreach (var artifact in projectReferenceArtifacts)
+			foreach (var artifact in ResolvedPackageSelection.Select(projectReferenceArtifacts))
 			{
 				foreach (var (typeName, cert) in artifact.ApiMetadata.GetDefaultabilityCertificates())
 				{
@@ -277,7 +277,7 @@ internal static class PackCompilation
 					binder.Context.ExternalPackageUnits.Add(packageUnit);
 					if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
 					{
-						binder.Context.UnitPackageIds[apiContext] = referencePackageId;
+						binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint);
 					}
 				}
 
@@ -288,7 +288,7 @@ internal static class PackCompilation
 					binder.Context.PackageTemplateUnits.Add(templateUnit);
 					if (artifact.PackageId is { } templatePackageId && templateUnit.Context is { } templateContext)
 					{
-						binder.Context.UnitPackageIds[templateContext] = templatePackageId;
+						binder.Context.RegisterPackageUnit(templateContext, templatePackageId, artifact.Version, artifact.ArtifactFingerprint);
 					}
 				}
 			}

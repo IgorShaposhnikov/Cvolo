@@ -591,6 +591,53 @@ public sealed class BindingContext
 	public Dictionary<CompilationContext, string> UnitPackageIds { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// The verified producer binding retained for each imported unit, separate from its source name.
+	/// </summary>
+	public sealed record PackageProducer(string PackageId, string Version, string? ArtifactFingerprint);
+
+	private readonly Dictionary<CompilationContext, PackageProducer> _packageProducers = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<string, PackageProducer> _selectedProducers = new(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>
+	/// Registers a unit against the selected package graph rather than deriving identity from its file path.
+	/// An inconsistent producer cannot replace previously bound declarations.
+	/// </summary>
+	public void RegisterPackageUnit(CompilationContext unit, string packageId, string version, string? artifactFingerprint)
+	{
+		var producer = new PackageProducer(packageId, version, artifactFingerprint);
+		if (_selectedProducers.TryGetValue(packageId, out var selected))
+		{
+			if (!string.Equals(selected.Version, version, StringComparison.Ordinal)
+				|| !string.Equals(selected.ArtifactFingerprint, artifactFingerprint, StringComparison.OrdinalIgnoreCase))
+			{
+				throw new InvalidOperationException($"Conflicting resolved producer for '{packageId}'.");
+			}
+
+			producer = selected;
+		}
+		else
+		{
+			_selectedProducers.Add(packageId, producer);
+		}
+
+		if (_packageProducers.TryGetValue(unit, out var existing) && existing != producer)
+			throw new InvalidOperationException($"Compilation unit '{unit.FilePath}' already has a different producer.");
+
+		_packageProducers[unit] = producer;
+		UnitPackageIds[unit] = producer.PackageId;
+	}
+
+	/// <summary>
+	/// Resolves provenance for the original context, including AST nodes produced by source rewriting.
+	/// </summary>
+	public bool TryGetPackageProducer(CompilationUnitSyntax? unit, out PackageProducer producer)
+	{
+		producer = null!;
+		return unit is not null && _packageProducers.TryGetValue(unit.Context, out producer!);
+	}
+
+
+	/// <summary>
 	/// The owning package of a unit, if it came from a package rather than from project source.
 	/// Keyed by the unit's source context so the answer survives the AST rewrites that produce the
 	/// unit the binding passes actually see.

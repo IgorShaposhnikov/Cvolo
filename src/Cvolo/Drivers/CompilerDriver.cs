@@ -196,7 +196,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				binder.Context.PackageTemplateUnits.Add(external.Unit);
 
 			if (external.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
-				binder.Context.UnitPackageIds[externalContext] = externalPackageId;
+				binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint);
 		}
 
 		// Cross-file declaration index feeding the try/catch lowering (function
