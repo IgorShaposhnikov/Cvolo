@@ -190,11 +190,7 @@ internal static class TypeLayoutView
 		if (DependsOnOpenTypeParameter(type, []))
 			return false;
 
-		if (!context.LayoutService.TryGetLayout(type, out _))
-			return false;
-
-		var layout = context.LayoutService.Inspect(type);
-		if (layout is null)
+		if (!context.LayoutService.TryInspect(type, out var layout))
 			return false;
 
 		inspection = TypeLayoutAdapter.ToTooling(layout);

@@ -747,4 +747,25 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(0L, service.TryGetFieldOffset(pending, ["first"]));
 	}
 
+	/// <summary>
+	/// A declaration shell has no publishable physical plan or detailed inspection.
+	/// Completion exposes the same legitimate zero layout through all query forms.
+	/// </summary>
+	[Fact]
+	public void IncompleteLayoutCannotProduceAConcretePlanOrInspection()
+	{
+		var service = new TypeLayoutService(8);
+		var pending = new StructTypeSymbol("Pending", []);
+		pending.MarkLayoutIncomplete();
+
+		Assert.False(service.TryInspect(pending, out _));
+		Assert.Throws<InvalidOperationException>(() => service.Inspect(pending));
+		Assert.Throws<InvalidOperationException>(() => service.GetStructPlan(pending));
+
+		pending.PopulateFields([]);
+		Assert.True(service.TryInspect(pending, out var inspection));
+		Assert.Equal(0L, inspection.Size);
+		Assert.Equal(0L, service.GetStructPlan(pending).Size);
+	}
+
 }

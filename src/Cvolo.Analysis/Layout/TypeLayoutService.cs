@@ -164,7 +164,13 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	/// </summary>
 	public StructLayoutPlan GetStructPlan(StructTypeSymbol type)
 	{
-		return GetStructPlan(type, [type], out _);
+		var plan = GetStructPlan(type, [type], out var isUnknown);
+		if (isUnknown || !IsRepresentable(plan.Size, plan.Alignment))
+		{
+			throw new InvalidOperationException($"No concrete struct plan is available for '{type.Name}'.");
+		}
+
+		return plan;
 	}
 
 	/// <summary>
@@ -408,24 +414,38 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	public bool TryGetLayout(TypeSymbol type, out TypeLayout layout)
 	{
 		layout = default;
+		if (!TryComputeConcreteNode(type, out var node))
+			return false;
+
+		layout = new TypeLayout(node.Size, node.Alignment);
+		return true;
+	}
+
+	/// <summary>
+	/// The compact, detailed and executable layout APIs share one availability check.
+	/// Incomplete, cyclic or overflowing facts cannot escape as concrete storage sizes.
+	/// </summary>
+	private bool TryComputeConcreteNode(TypeSymbol type, out Node node)
+	{
+		node = default;
 		try
 		{
-			var node = Compute(type, new HashSet<TypeSymbol>());
-			if (node.IsUnknown || node.Size < 0 || node.Alignment <= 0)
+			var computed = Compute(type, new HashSet<TypeSymbol>());
+			if (computed.IsUnknown || !IsRepresentable(computed.Size, computed.Alignment))
 				return false;
 
-			// The current layout model stores sizes in signed 64-bit values, and a 32-bit
-			// target must additionally be able to represent the size in a native word.
-			if (_pointer == 4 && node.Size > uint.MaxValue)
-				return false;
-
-			layout = new TypeLayout(node.Size, node.Alignment);
+			node = computed;
 			return true;
 		}
 		catch (OverflowException)
 		{
 			return false;
 		}
+	}
+
+	private bool IsRepresentable(long size, long alignment)
+	{
+		return size >= 0 && alignment > 0 && (_pointer != 4 || size <= uint.MaxValue);
 	}
 
 	/// <summary>
@@ -436,7 +456,22 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 	/// </summary>
 	public TypeLayoutInspection Inspect(TypeSymbol type)
 	{
-		var node = Compute(type, new HashSet<TypeSymbol>());
+		if (!TryInspect(type, out var inspection))
+			throw new InvalidOperationException($"No concrete layout is available for '{type.Name}'.");
+
+		return inspection;
+	}
+
+	/// <summary>
+	/// Returns detailed layout only when the same concrete fact is available to code generation.
+	/// Tooling may omit unavailable layout without manufacturing size, padding or member offsets.
+	/// </summary>
+	public bool TryInspect(TypeSymbol type, out TypeLayoutInspection inspection)
+	{
+		inspection = null!;
+		if (!TryComputeConcreteNode(type, out var node))
+			return false;
+
 		long? stride = null;
 		long? elementSize = null;
 		long? elementAlignment = null;
@@ -452,7 +487,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			elementAlignment = element.Alignment;
 		}
 
-		return new TypeLayoutInspection(
+		inspection = new TypeLayoutInspection(
 			type?.Name ?? "void",
 			TargetDisplay,
 			node.Size,
@@ -465,6 +500,7 @@ public sealed class TypeLayoutService(int nativePointerBytes, string? targetDisp
 			elementAlignment,
 			node.Members,
 			node.Padding);
+		return true;
 	}
 
 	/// <summary>
