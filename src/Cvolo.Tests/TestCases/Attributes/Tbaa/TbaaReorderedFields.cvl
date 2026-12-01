@@ -1,0 +1,30 @@
+/// <summary>
+/// Feature: TBAA field descriptors follow the physical order of an automatically laid out struct.
+/// The source order is byte/int/byte; the authoritative layout places X at offset 0,
+/// Kind at offset 4 and Flags at offset 5.
+/// </summary>
+/// <remarks>
+/// Compiler Target: LLVM.
+/// Memory Layout: optimized, 8 bytes with 4-byte alignment.
+/// </remarks>
+using System;
+
+struct ReorderedPoint
+{
+    byte Kind;
+    int X;
+    byte Flags;
+}
+
+int Sweep()
+{
+    var ReorderedPoint point(Kind: (byte)1, X: 39, Flags: (byte)2);
+    point.X = point.X + 3;
+    return point.X;
+}
+
+int main()
+{
+    Console.WriteLine($"Answer: {Sweep()}");
+    return 0;
+}

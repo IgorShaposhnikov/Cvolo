@@ -49,7 +49,7 @@ internal sealed class AggregateEmitter(
 	private FunctionCodegenContext Function => getFunction();
 	private BindingContext BindingContext => codegen.BindingContext ?? throw new InvalidOperationException("Aggregate emission requires an active binding context.");
 	private CompilationContext CompilationContext => codegen.CompilationContext ?? throw new InvalidOperationException("Aggregate emission requires an active compilation context.");
-	private TbaaMetadata Tbaa => _tbaa ??= new TbaaMetadata(codegen.LLVMContext, codegen.Module, type => codegen.Types.Lower(type), codegen.AggregateLayout);
+	private TbaaMetadata Tbaa => _tbaa ??= new TbaaMetadata(codegen.LLVMContext, codegen.AggregateLayout);
 
 	/// <summary>
 	/// Materializes a struct or union initializer into temporary storage and returns the expression

@@ -171,6 +171,28 @@ public sealed class AttributesTests : CompilerTestBase
 		Assert.Contains("Answer: 9", runStdout);
 	}
 
+	/// <summary>
+	/// Before 0.0.21, alias metadata could recover field offsets from LLVM independently.
+	/// The semantic layout plan now determines physical slots and offsets, and declaration
+	/// emission verifies that LLVM agrees before TBAA consumes those facts.
+	/// A reordered struct must describe its scalar fields in physical, not declaration, order.
+	/// </summary>
+	[Fact]
+	public void Tbaa_Reordered_Struct_Uses_Semantic_Field_Offsets()
+	{
+		const string fileName = "Attributes/Tbaa/TbaaReorderedFields.cvl";
+		var (exitCode, ir, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, ir, stderr, fileName);
+
+		Assert.Matches("""!\{!"ReorderedPoint", !\d+, i64 0, !\d+, i64 4, !\d+, i64 5\}""", ir);
+		var (runExitCode, stdout, runStderr) = RunCompiler(fileName);
+		AssertCompilationSucceeded(runExitCode, stdout, runStderr, fileName);
+
+		var (runCode, runStdout) = ExecuteBinary("TbaaReorderedFields", "Attributes/Tbaa");
+		Assert.Equal(0, runCode);
+		Assert.Contains("Answer: 42", runStdout);
+	}
+
 	[Fact]
 	public void Tbaa_Refvar_Access_Is_Tagged_In_IR()
 	{
