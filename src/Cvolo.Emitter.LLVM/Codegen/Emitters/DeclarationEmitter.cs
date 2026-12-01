@@ -508,11 +508,13 @@ internal sealed class DeclarationEmitter(
 
 			for (var i = 0; i < symbol.Parameters.Count; i++)
 			{
-				// Emit exactly the promise that validation gates at direct calls
-				// and safe function-group conversions.
-				if (symbol.EmitsNoAliasFor(symbol.Parameters[i]))
+				// An explicit unsafe assertion and a verified definition proof remain separate
+				// facts. LLVM consumes the real enum attribute, not a string with the same name.
+				var evidence = symbol.GetNoAliasEvidence(symbol.Parameters[i]);
+				if (evidence != NoAliasEvidence.None)
 				{
-					AddStringAttribute(llvmFunction, (LLVMAttributeIndex)(i + 1 + (nativePlan?.HasSRet == true ? 1 : 0)), "noalias");
+					var index = (LLVMAttributeIndex)(i + 1 + (nativePlan?.HasSRet == true ? 1 : 0));
+					NativeAbiAttributeEmitter.AddEnumFunctionAttribute(codegen.LLVMContext, llvmFunction, index, "noalias");
 				}
 			}
 

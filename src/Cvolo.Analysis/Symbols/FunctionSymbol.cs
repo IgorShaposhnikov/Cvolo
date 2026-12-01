@@ -28,6 +28,17 @@ public enum CallableKind
 	Associated
 }
 
+/// <summary>
+/// Independent sources of a definition-level LLVM noalias attribute.
+/// </summary>
+[Flags]
+public enum NoAliasEvidence
+{
+	None = 0,
+	ExplicitAssertion = 1,
+	ProvenDefinition = 2
+}
+
 public sealed class FunctionSymbol(
 	string name,
 	TypeSymbol returnType,
@@ -119,9 +130,25 @@ public sealed class FunctionSymbol(
 	/// Shared by call-site validation and LLVM emission so a newly supported
 	/// pointer kind cannot silently bypass the unsafe precondition.
 	/// </summary>
-	public bool EmitsNoAliasFor(ParameterSymbol parameter) =>
-		(IsNoAlias || parameter.IsNoAlias)
-		&& parameter.Type is (PointerTypeSymbol or RawPointerTypeSymbol);
+	public bool EmitsNoAliasFor(ParameterSymbol parameter)
+	{
+		return (IsNoAlias || parameter.IsNoAlias) && parameter.Type is (PointerTypeSymbol or RawPointerTypeSymbol);
+	}
+
+	/// <summary>
+	/// Returns the evidence for the emitted definition attribute without turning an inferred
+	/// guarantee into an unsafe source-level calling precondition.
+	/// </summary>
+	public NoAliasEvidence GetNoAliasEvidence(ParameterSymbol parameter)
+	{
+		var evidence = EmitsNoAliasFor(parameter) ? NoAliasEvidence.ExplicitAssertion : NoAliasEvidence.None;
+		if (parameter.HasProvenNoAlias)
+		{
+			evidence |= NoAliasEvidence.ProvenDefinition;
+		}
+
+		return evidence;
+	}
 
 	/// <summary>
 	/// An explicit noalias pointer promise is an unsafe calling precondition,

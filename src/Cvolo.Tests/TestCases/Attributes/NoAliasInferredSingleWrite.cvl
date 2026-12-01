@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: definition-level noalias is inferred only for a proved single write path.
+/// </summary>
+using System;
+
+void SetValue(refvar int value)
+{
+    value = 42;
+}
+
+void CompetingWrites(refvar int first, refvar int second)
+{
+    first = 20;
+    second = 22;
+}
+
+int main()
+{
+    var int left = 0;
+    var int right = 0;
+    CompetingWrites(refvar left, refvar right);
+    SetValue(refvar left);
+    Console.WriteLine(left);
+    return 0;
+}

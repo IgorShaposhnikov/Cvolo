@@ -13,8 +13,7 @@ namespace Cvolo.Analysis.Passes;
 
 public sealed class ValidationPass(BindingContext context)
 {
-	private ClassificationAnalyzer? _classification;
-	private ClassificationAnalyzer Classification => _classification ??= new ClassificationAnalyzer(context);
+	private ClassificationAnalyzer Classification => context.Classification;
 
 	private OverloadResolver? _overloadResolver;
 	/// <summary>Shared overload candidate discovery and signature scoring service.</summary>
@@ -310,6 +309,8 @@ public sealed class ValidationPass(BindingContext context)
 						: MonomorphizationState.Ready;
 			}
 		}
+
+		_validation.NoAlias.Complete(context);
 	}
 
 	/// <summary>

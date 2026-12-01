@@ -25,6 +25,11 @@ internal sealed class ValidationContext
 	/// operations are permitted at the current source location.
 	/// </summary>
 	public int UnsafeDepth { get; set; }
+
+	/// <summary>
+	/// Collects call observations and checks them against completed, locally bound effects.
+	/// </summary>
+	public NoAliasAnalyzer NoAlias { get; } = new();
 	/// <summary>
 	/// Indicates that the currently validated function body is operating under unbound semantics.
 	/// </summary>

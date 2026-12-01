@@ -10,6 +10,11 @@ public sealed class ParameterSymbol(string name, TypeSymbol type, BoundDefaultAr
 	public bool IsNoAlias { get; set; }
 
 	/// <summary>
+	/// A local body proof of the LLVM definition-level access contract, independent of explicit assertions.
+	/// </summary>
+	public bool HasProvenNoAlias { get; internal set; }
+
+	/// <summary>
 	/// The declaration-bound canonical default for an omitted ordinary argument. A receiver never
 	/// carries one, and restricted parameter kinds are rejected before this is set.
 	/// </summary>

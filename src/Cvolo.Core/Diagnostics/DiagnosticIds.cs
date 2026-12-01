@@ -49,6 +49,12 @@ public static class DiagnosticIds
 
 	/// <summary>A safe delegate cannot hide the unsafe precondition of an explicit noalias function.</summary>
 	public const string NoAliasSafeDelegateConversion = "CVL1015";
+
+	/// <summary>
+	/// A proven violation of an explicit LLVM noalias access contract at an unsafe call.
+	/// </summary>
+	public const string NoAliasContractViolation = "CVL1016";
+
 	/// <summary>Auto-inference chose mutability for an unmarked extension method.</summary>
 	public const string AutoInferMutationWarning = "CVL1011";
 

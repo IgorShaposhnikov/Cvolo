@@ -628,6 +628,11 @@ internal sealed class ExpressionValidator(
 						return;
 					}
 
+					if (_validation.UnsafeDepth > 0 && !isExtensionCall && !isVariadic && func.RequiresNoAliasPrecondition)
+					{
+						_validation.NoAlias.RecordCall(context, call, func, scope, _validation.EnclosingFunction);
+					}
+
 					if (!isVariadic)
 					{
 						for (var i = 0; i < call.Arguments.Count; i++)

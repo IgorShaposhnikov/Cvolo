@@ -281,8 +281,9 @@ public sealed class AttributesTests : CompilerTestBase
 			_ => "SetUnsafeBody"
 		};
 
-		Assert.Contains($"@{functionName}", ir);
-		Assert.Contains("noalias", ir);
+		var definition = Assert.Single(ir.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains($"@{functionName}", StringComparison.Ordinal));
+		Assert.Contains(" noalias ", definition);
+		Assert.DoesNotContain("\"noalias\"", definition);
 	}
 
 	/// <summary>
@@ -350,6 +351,55 @@ public sealed class AttributesTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
 
 		var (runCode, runStdout) = ExecuteBinary("NoAliasUnsafeDisjointArgs", "Attributes");
+		Assert.Equal(0, runCode);
+		Assert.Contains("42", runStdout);
+	}
+
+	/// <summary>
+	/// A proven violation is diagnosed, but the explicit unsafe assertion remains in the IR.
+	/// Never execute the undefined call.
+	/// </summary>
+	[Theory]
+	[InlineData("NoAliasProvenViolation", true)]
+	[InlineData("NoAliasUnusedOverlap", false)]
+	public void NoAlias_WarnsOnlyForProvenCompetingAccesses(string caseName, bool warns)
+	{
+		var fileName = $"Attributes/{caseName}.cvl";
+		var (exitCode, ir, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, ir, stderr, fileName);
+		Assert.Equal(warns, stderr.Contains("CVL1016", StringComparison.Ordinal));
+		var definition = Assert.Single(ir.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains("@SetValues", StringComparison.Ordinal));
+		Assert.Contains(" noalias ", definition);
+	}
+
+	/// <summary>
+	/// A single proven write path grants a definition attribute without imposing an unsafe
+	/// obligation on ordinary safe callers. A body with competing accesses grants no such proof.
+	/// </summary>
+	[Fact]
+	public void NoAlias_InferredAttributeIsScopedToProvenDefinition()
+	{
+		const string fileName = "Attributes/NoAliasInferredSingleWrite.cvl";
+		var (exitCode, ir, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, ir, stderr, fileName);
+		var definition = Assert.Single(ir.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains("@SetValue", StringComparison.Ordinal));
+		Assert.Contains(" noalias ", definition);
+		var competing = Assert.Single(ir.Split('\n'), line => line.TrimStart().StartsWith("define ", StringComparison.Ordinal) && line.Contains("@CompetingWrites", StringComparison.Ordinal));
+		Assert.DoesNotContain("noalias", competing);
+	}
+
+	/// <summary>
+	/// The inferred definition promise preserves the exact defined result at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NoAlias_InferredSingleWriteExecutes(string optimization)
+	{
+		const string fileName = "Attributes/NoAliasInferredSingleWrite.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		var (runCode, runStdout) = ExecuteBinary("NoAliasInferredSingleWrite", "Attributes");
 		Assert.Equal(0, runCode);
 		Assert.Contains("42", runStdout);
 	}
