@@ -78,9 +78,9 @@ public static class NumericConversionSemantics
 				break;
 
 			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
-				if (context is not null)
+				if (context is not null && Constants.ConstantExpressionEvaluator.TryEvaluateLayout(expression, context, out var layoutConstant))
 				{
-					value = context.EvaluateLayoutConstant(expression);
+					value = layoutConstant;
 					typedSource = null;
 					return true;
 				}
