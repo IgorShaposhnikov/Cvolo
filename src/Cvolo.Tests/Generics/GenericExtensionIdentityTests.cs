@@ -22,7 +22,7 @@ public sealed class GenericExtensionIdentityTests : CompilerTestBase
 
 		var owner = context.StructTypes["ScaleBox"];
 		var sameSpelling = new StructTypeSymbol(owner.Name, []);
-		var unit = owner.DeclaringUnit;
+		var unit = context.SymbolUnits[owner.Name];
 
 		Assert.Single(context.GetGenericExtensionMethodTemplates(owner, unit, "Scale"));
 		Assert.Empty(context.GetGenericExtensionMethodTemplates(sameSpelling, unit, "Scale"));
