@@ -319,7 +319,7 @@ internal sealed class DeclarationEmitter(
 				&& literalState is not MonomorphizationState.Ready)
 				continue;
 
-			var originalUnit = BindingContext.MonomorphizedFunctions[BindingContext.NormalizeGenericName(instDecl.Name)].DeclaringUnit
+			var originalUnit = BindingContext.GetGeneratedFunctionSymbol(instDecl).DeclaringUnit
 				?? throw new InvalidOperationException($"Specialization '{instDecl.Name}' has no declaring unit.");
 			BindingContext.CurrentUnit = originalUnit;
 			BindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;

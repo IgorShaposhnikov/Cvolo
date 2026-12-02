@@ -134,7 +134,7 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 		candidates.Add(symbol);
 
 		context.SymbolUnits[overloadedName] = context.CurrentUnit!;
-		context.MonomorphizedFunctionDecls.Add(new FunctionDeclarationSyntax(
+		var generated = new FunctionDeclarationSyntax(
 			declaration.Span,
 			declaration.ReturnType,
 			overloadedName,
@@ -143,6 +143,7 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 			declaration.Body,
 			declaration.Attributes,
 			declaration.Modifier,
-			visibility: declaration.Visibility));
+			visibility: declaration.Visibility);
+		context.RegisterGeneratedFunction(generated, symbol);
 	}
 }

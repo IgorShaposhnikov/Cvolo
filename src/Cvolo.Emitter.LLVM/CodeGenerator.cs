@@ -321,7 +321,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 				continue;
 
 			var canonicalName = bindingContext.NormalizeGenericName(instDecl.Name);
-			var originalUnit = bindingContext.MonomorphizedFunctions[canonicalName].DeclaringUnit
+			var originalUnit = bindingContext.GetGeneratedFunctionSymbol(instDecl).DeclaringUnit
 				?? throw new InvalidOperationException($"Specialization '{canonicalName}' has no declaring unit.");
 			if (bindingContext.ExternalPackageUnits.Contains(originalUnit))
 				continue;

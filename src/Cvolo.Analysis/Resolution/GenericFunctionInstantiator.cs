@@ -128,7 +128,7 @@ internal sealed class GenericFunctionInstantiator(
 		var instBody = SubstituteBlockGenerics(templateDecl.Body, substitutionMap);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
 
-		context.MonomorphizedFunctionDecls.Add(instDecl);
+		context.RegisterGeneratedFunction(instDecl, instSymbol);
 
 		// Map the monomorphized instance to the template's original file unit
 		context.SymbolUnits[instName] = templateUnit;
@@ -620,7 +620,7 @@ internal sealed class GenericFunctionInstantiator(
 		var instBody = SubstituteBlockGenerics(templateDecl.Body, substitutionMap);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
 
-		context.MonomorphizedFunctionDecls.Add(instDecl);
+		context.RegisterGeneratedFunction(instDecl, instSymbol);
 
 		context.SymbolUnits[instName] = templateUnit;
 

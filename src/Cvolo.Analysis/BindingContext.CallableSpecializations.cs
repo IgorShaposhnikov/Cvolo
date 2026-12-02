@@ -10,6 +10,7 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, CompilationUnitSyntax> _functionTemplateUnits = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<TypeIdentity, FunctionSymbol> _functionSpecializations = [];
+	private readonly Dictionary<FunctionDeclarationSyntax, FunctionSymbol> _generatedFunctionSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<string, ExplicitFunctionSpecialization> _explicitFunctionSpecializations = new(StringComparer.Ordinal);
 
 	private sealed record ExplicitFunctionSpecialization(string TemplateName, TypeSymbol[] Arguments, FunctionSymbol Symbol);
@@ -83,8 +84,29 @@ public sealed partial class BindingContext
 		_explicitFunctionSpecializations[symbol.Name] = new ExplicitFunctionSpecialization(templateName, arguments, symbol);
 		ExplicitFunctionSpecializationDeclarations[source] = generated;
 		MonomorphizedFunctions[symbol.Name] = symbol;
-		MonomorphizedFunctionDecls.Add(generated);
+		RegisterGeneratedFunction(generated, symbol);
 		SymbolUnits[symbol.Name] = symbol.DeclaringUnit!;
+	}
+
+	/// <summary>
+	/// Records the exact symbol of every generated free-function body, including
+	/// inherited protocol defaults that are ordinary overloads rather than generic
+	/// specializations. Emission must consume this binding instead of inferring
+	/// provenance from a name or assuming all generated bodies share one cache.
+	/// </summary>
+	internal void RegisterGeneratedFunction(FunctionDeclarationSyntax declaration, FunctionSymbol symbol)
+	{
+		_generatedFunctionSymbols.Add(declaration, symbol);
+		MonomorphizedFunctionDecls.Add(declaration);
+	}
+
+	/// <summary>
+	/// Gets the symbol recorded when this generated declaration was registered.
+	/// Missing bindings are compiler invariant violations, not name lookup requests.
+	/// </summary>
+	public FunctionSymbol GetGeneratedFunctionSymbol(FunctionDeclarationSyntax declaration)
+	{
+		return _generatedFunctionSymbols[declaration];
 	}
 
 	/// <summary>
