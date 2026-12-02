@@ -187,6 +187,7 @@ internal sealed class ExtensionRegistrar(
 				}
 
 				DefaultArgumentBinder.ValidateTrailingRun(method.Parameters, context);
+				context.RegisterFunctionTemplateUnit(method, context.CurrentUnit!);
 				methodTemplates.Add(new GenericExtensionMethodTemplate(method, extendedType, baseMangledName)
 				{
 					DeclaringUnit = context.CurrentUnit

@@ -3573,8 +3573,7 @@ public sealed partial class BindingContext
 			{
 				// The extended type recorded at registration is the authoritative owner; a prefix may match
 				// for a same-named type in another namespace, so re-check the resolved type identity.
-				if (!string.Equals(template.OwnerType.Name, ownerType.Name, StringComparison.Ordinal)
-					|| !seen.Add(template.Method))
+				if (!template.OwnerType.Equals(ownerType) || !seen.Add(template.Method))
 				{
 					continue;
 				}

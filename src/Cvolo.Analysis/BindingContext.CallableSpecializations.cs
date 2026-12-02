@@ -30,6 +30,9 @@ public sealed partial class BindingContext
 		_functionTemplateUnits.Add(declaration, unit);
 	}
 
+	/// <summary>
+	/// Gets the recorded declaration origin without repeating source lookup.
+	/// </summary>
 	internal CompilationUnitSyntax RequireFunctionTemplateUnit(FunctionDeclarationSyntax declaration)
 	{
 		return _functionTemplateUnits[declaration];
@@ -55,13 +58,21 @@ public sealed partial class BindingContext
 		if (_functionSpecializations.TryGetValue(key, out symbol))
 			return true;
 
-		if (!MonomorphizedFunctions.ContainsKey(name))
+		if (!MonomorphizedFunctions.TryGetValue(name, out var conflictingSymbol)
+			&& Globals.Lookup(name) is not FunctionSymbol)
+		{
 			return false;
+		}
 
 		var unit = RequireFunctionTemplateUnit(declaration);
-		Diagnostics.Report(FileContexts[unit], declaration.NameSpan,
-			$"Specialization '{name}' has a conflicting semantic identity; current linkage cannot distinguish the declarations.",
-			DiagnosticIds.DuplicateDefinitionOf);
+		var conflict = DescribeProducerConflict(conflictingSymbol?.DeclaringUnit, unit);
+		var message = $"Specialization '{name}' has a conflicting semantic identity; current linkage cannot distinguish the declarations.";
+		if (conflict is not null)
+		{
+			message += $" Conflicting declarations originate from {conflict}.";
+		}
+
+		Diagnostics.Report(FileContexts[unit], declaration.NameSpan, message, DiagnosticIds.DuplicateDefinitionOf);
 		return true;
 	}
 

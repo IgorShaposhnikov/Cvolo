@@ -215,21 +215,16 @@ internal sealed class GenericFunctionInstantiator(
 		if (typeArgs.Count != method.GenericParameters.Count)
 			return null;
 
-		// Canonical global name, shared by the symbol, the AST node the emitter consumes, and the
-		// per-node name table used to associate them.
-		var identity = MonomorphizationIdentity.For(template.BaseMangledName, typeArgs.Select(t => t.Name));
-		var instName = context.NormalizeGenericName(identity.CanonicalKey);
+		// The declaration identifies the member and its receiver form. The concrete owner
+		// is part of the semantic key even for receiverless members; linkage spelling is
+		// retained separately for the existing overload and emission consumers.
+		var key = context.GetFunctionSpecializationKey(method, [template.OwnerType, .. typeArgs]);
+		var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(template.BaseMangledName, typeArgs.Select(t => t.Name)).CanonicalKey);
+		if (context.TryGetFunctionSpecialization(key, instName, method, out var existing))
+			return existing;
 
 		var isAssociated = method.IsAssociated;
 		var overloadTable = isAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
-		var existing = context.MonomorphizedFunctions.TryGetValue(instName, out var cached)
-			? cached
-			: overloadTable.TryGetValue(template.BaseMangledName, out var existingCandidates)
-				? existingCandidates.FirstOrDefault(c => c.Name == instName)
-				: null;
-
-		if (existing is not null)
-			return existing;
 
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
 		for (var i = 0; i < method.GenericParameters.Count; i++)
@@ -292,7 +287,7 @@ internal sealed class GenericFunctionInstantiator(
 		if (method.Attributes.Any(a => a.Name.Contains("MustUse", StringComparison.Ordinal)))
 			instSymbol.IsMustUse = true;
 
-		context.MonomorphizedFunctions[instName] = instSymbol;
+		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Extension bodies are validated later (ValidationPass drains
 		// MonomorphizedExtensionDecls); mark the specialization Pending until that completes.
 		context.MonomorphizationStates[instName] = MonomorphizationState.Pending;
