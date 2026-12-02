@@ -303,10 +303,10 @@ public sealed class ValidationPass(BindingContext context)
 
 				// a specialization that produced new errors is Rejected and must not
 				// be emitted; otherwise it is Ready.
-				context.MonomorphizationStates[emitName] =
-					context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
-						? MonomorphizationState.Rejected
-						: MonomorphizationState.Ready;
+				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
+					? MonomorphizationState.Rejected
+					: MonomorphizationState.Ready;
+				context.SetMonomorphizationState(context.GetGeneratedFunctionSymbol(decl), state);
 			}
 		}
 

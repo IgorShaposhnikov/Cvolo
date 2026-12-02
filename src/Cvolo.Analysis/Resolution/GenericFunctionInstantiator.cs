@@ -123,7 +123,7 @@ internal sealed class GenericFunctionInstantiator(
 		instSymbol.DeclaringUnit = templateUnit;
 		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
-		context.MonomorphizationStates[instName] = MonomorphizationState.Pending;
+		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
 
 		var instBody = SubstituteBlockGenerics(templateDecl.Body, substitutionMap);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
@@ -155,7 +155,7 @@ internal sealed class GenericFunctionInstantiator(
 			// expanding identity chain stops with a diagnostic instead of a stack overflow.
 			if (!context.TryEnterGenericBodyInstantiation(instName, templateDecl.Span))
 			{
-				context.MonomorphizationStates[instName] = MonomorphizationState.Rejected;
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
 				return instSymbol;
 			}
 
@@ -171,10 +171,10 @@ internal sealed class GenericFunctionInstantiator(
 				// Complete the transaction. A body whose substituted default sites (or
 				// any other rule) produced new errors is rejected; otherwise the specialization is Ready
 				// and may be emitted.
-				context.MonomorphizationStates[instName] =
-					context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
-						? MonomorphizationState.Rejected
-						: MonomorphizationState.Ready;
+				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
+					? MonomorphizationState.Rejected
+					: MonomorphizationState.Ready;
+				context.SetMonomorphizationState(instSymbol, state);
 			}
 			finally
 			{
@@ -183,8 +183,8 @@ internal sealed class GenericFunctionInstantiator(
 		}
 		finally
 		{
-			if (context.MonomorphizationStates[instName] == MonomorphizationState.Pending)
-				context.MonomorphizationStates[instName] = MonomorphizationState.Rejected;
+			if (context.GetMonomorphizationState(instSymbol) == MonomorphizationState.Pending)
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
 			context.CurrentUnit = previousUnit;
 			context.CurrentNamespace = previousNamespace;
 		}
@@ -290,7 +290,7 @@ internal sealed class GenericFunctionInstantiator(
 		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Extension bodies are validated later (ValidationPass drains
 		// MonomorphizedExtensionDecls); mark the specialization Pending until that completes.
-		context.MonomorphizationStates[instName] = MonomorphizationState.Pending;
+		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
 		context.Globals.Declare(instSymbol);
 		context.SymbolUnits[instName] = context.CurrentUnit!;
 
@@ -322,9 +322,7 @@ internal sealed class GenericFunctionInstantiator(
 			method.CallingConvention,
 			method.BindingKind);
 
-		context.MonomorphizedExtensionDecls.Add(instDecl);
-		context.MonomorphizedExtensionExtendedTypes[instName] = template.OwnerType.Name;
-		context.MonomorphizedExtensionNames[instDecl] = instName;
+		context.RegisterGeneratedExtension(instDecl, instSymbol, template.OwnerType);
 
 		return instSymbol;
 	}
@@ -610,7 +608,7 @@ internal sealed class GenericFunctionInstantiator(
 		instSymbol.DeclaringUnit = templateUnit;
 		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
-		context.MonomorphizationStates[instName] = MonomorphizationState.Pending;
+		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
 
 		var instBody = SubstituteBlockGenerics(templateDecl.Body, substitutionMap);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
@@ -633,7 +631,7 @@ internal sealed class GenericFunctionInstantiator(
 			// specializations. Use one balanced budget frame for the whole transaction.
 			if (!context.TryEnterGenericBodyInstantiation(instName, templateDecl.Span))
 			{
-				context.MonomorphizationStates[instName] = MonomorphizationState.Rejected;
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
 				return instSymbol;
 			}
 
@@ -658,10 +656,10 @@ internal sealed class GenericFunctionInstantiator(
 
 				validateBlock(instBody, localScope, instDecl);
 				// Complete the transaction for the dispatch specialization.
-				context.MonomorphizationStates[instName] =
-					context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
-						? MonomorphizationState.Rejected
-						: MonomorphizationState.Ready;
+				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
+					? MonomorphizationState.Rejected
+					: MonomorphizationState.Ready;
+				context.SetMonomorphizationState(instSymbol, state);
 			}
 			finally
 			{
@@ -670,8 +668,8 @@ internal sealed class GenericFunctionInstantiator(
 		}
 		finally
 		{
-			if (context.MonomorphizationStates[instName] == MonomorphizationState.Pending)
-				context.MonomorphizationStates[instName] = MonomorphizationState.Rejected;
+			if (context.GetMonomorphizationState(instSymbol) == MonomorphizationState.Pending)
+				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
 			context.CurrentUnit = previousUnit;
 			context.CurrentNamespace = previousNamespace;
 		}

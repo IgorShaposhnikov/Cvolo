@@ -314,14 +314,15 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		foreach (var instDecl in bindingContext.MonomorphizedFunctionDecls)
 		{
-			// Only a validated Ready specialization may be declared or emitted. Pending,
-			// Rejected and Invalidated entries remain registered so failures are reported once.
-			if (bindingContext.MonomorphizationStates.TryGetValue(instDecl.Name, out var literalState)
-				&& literalState is not MonomorphizationState.Ready)
+			// Pending, Rejected and Invalidated bodies must not be emitted. Explicit
+			// specializations and protocol defaults still use their existing validation path.
+			var symbol = bindingContext.GetGeneratedFunctionSymbol(instDecl);
+			var state = bindingContext.GetMonomorphizationState(symbol);
+			if (state is not (MonomorphizationState.Absent or MonomorphizationState.Ready))
 				continue;
 
 			var canonicalName = bindingContext.NormalizeGenericName(instDecl.Name);
-			var originalUnit = bindingContext.GetGeneratedFunctionSymbol(instDecl).DeclaringUnit
+			var originalUnit = symbol.DeclaringUnit
 				?? throw new InvalidOperationException($"Specialization '{canonicalName}' has no declaring unit.");
 			if (bindingContext.ExternalPackageUnits.Contains(originalUnit))
 				continue;

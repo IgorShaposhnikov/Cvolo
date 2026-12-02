@@ -136,18 +136,6 @@ public sealed partial class BindingContext
 	public Dictionary<string, FunctionSymbol> MonomorphizedFunctions { get; } = [];
 	public List<FunctionDeclarationSyntax> MonomorphizedFunctionDecls { get; } = [];
 
-	// Transaction lifecycle for each monomorphized specialization, keyed by the
-	// same canonical instantiation name used in MonomorphizedFunctions. See MonomorphizationState.
-	public Dictionary<string, MonomorphizationState> MonomorphizationStates { get; } = new(StringComparer.Ordinal);
-
-	/// <summary>
-	/// Reports whether <paramref name="instName"/> currently names an emittable, validated
-	/// specialization. Only <see cref="MonomorphizationState.Ready"/> is usable; a missing entry
-	/// is treated as <see cref="MonomorphizationState.Absent"/>.
-	/// </summary>
-	public bool IsMonomorphizationReady(string instName)
-		=> MonomorphizationStates.TryGetValue(instName, out var state) && state == MonomorphizationState.Ready;
-
 	// Canonical Type Cache (Phase 3: Ensuring structural equality)
 	private readonly Dictionary<(CompilationUnitSyntax? Unit, string? Namespace, GenericParameterScope? Scope, string Name), TypeSymbol> _typeCache = [];
 	private readonly TypeUniverse _typeUniverse = new();
@@ -2897,9 +2885,7 @@ public sealed partial class BindingContext
 					method.CallingConvention,
 					method.BindingKind);
 
-				MonomorphizedExtensionDecls.Add(instDecl);
-				MonomorphizedExtensionExtendedTypes[overloadedName] = instantiatedType.Name;
-				MonomorphizedExtensionNames[instDecl] = overloadedName;
+				RegisterGeneratedExtension(instDecl, newSymbol, instantiatedType);
 			}
 
 			// Monomorphize Constructors
@@ -2993,9 +2979,7 @@ public sealed partial class BindingContext
 					ctorDecl.SyntacticVisibility,
 					writtenConstructorArgumentCount: ctorDecl.WrittenConstructorArgumentCount);
 
-				MonomorphizedExtensionDecls.Add(instDecl);
-				MonomorphizedExtensionExtendedTypes[ctorOverloadedName] = instantiatedType.Name;
-				MonomorphizedExtensionNames[instDecl] = ctorOverloadedName;
+				RegisterGeneratedExtension(instDecl, ctorSymbol, instantiatedType);
 			}
 
 			extensionResolutionUnit = null;

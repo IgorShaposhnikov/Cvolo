@@ -314,12 +314,14 @@ internal sealed class DeclarationEmitter(
 	{
 		foreach (var instDecl in BindingContext.MonomorphizedFunctionDecls)
 		{
-			// Only a validated Ready specialization is declared; pending/failed work is skipped.
-			if (BindingContext.MonomorphizationStates.TryGetValue(instDecl.Name, out var literalState)
-				&& literalState is not MonomorphizationState.Ready)
+			// Pending and failed bodies are skipped. Explicit specializations and protocol
+			// defaults still use their existing validation path.
+			var symbol = BindingContext.GetGeneratedFunctionSymbol(instDecl);
+			var state = BindingContext.GetMonomorphizationState(symbol);
+			if (state is not (MonomorphizationState.Absent or MonomorphizationState.Ready))
 				continue;
 
-			var originalUnit = BindingContext.GetGeneratedFunctionSymbol(instDecl).DeclaringUnit
+			var originalUnit = symbol.DeclaringUnit
 				?? throw new InvalidOperationException($"Specialization '{instDecl.Name}' has no declaring unit.");
 			BindingContext.CurrentUnit = originalUnit;
 			BindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;

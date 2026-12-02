@@ -155,9 +155,7 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 					context.SymbolUnits[overloadedName] = outerUnit;
 
 					var copiedDecl = new FunctionDeclarationSyntax(method.Span, method.ReturnType, overloadedName, [], method.Parameters, method.Body, method.Attributes, method.Modifier, visibility: method.Visibility);
-					context.MonomorphizedExtensionDecls.Add(copiedDecl);
-					context.MonomorphizedExtensionNames[copiedDecl] = overloadedName;
-					context.MonomorphizedExtensionExtendedTypes[overloadedName] = outerStruct.Name;
+					context.RegisterGeneratedExtension(copiedDecl, newSymbol, outerStruct);
 				}
 			}
 		}

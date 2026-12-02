@@ -10,7 +10,8 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, CompilationUnitSyntax> _functionTemplateUnits = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<TypeIdentity, FunctionSymbol> _functionSpecializations = [];
-	private readonly Dictionary<FunctionDeclarationSyntax, FunctionSymbol> _generatedFunctionSymbols = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<SyntaxNode, FunctionSymbol> _generatedFunctionSymbols = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionSymbol, MonomorphizationState> _monomorphizationStates = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<string, ExplicitFunctionSpecialization> _explicitFunctionSpecializations = new(StringComparer.Ordinal);
 
 	private sealed record ExplicitFunctionSpecialization(string TemplateName, TypeSymbol[] Arguments, FunctionSymbol Symbol);
@@ -115,9 +116,66 @@ public sealed partial class BindingContext
 	/// Gets the symbol recorded when this generated declaration was registered.
 	/// Missing bindings are compiler invariant violations, not name lookup requests.
 	/// </summary>
-	public FunctionSymbol GetGeneratedFunctionSymbol(FunctionDeclarationSyntax declaration)
+	public FunctionSymbol GetGeneratedFunctionSymbol(SyntaxNode declaration)
 	{
 		return _generatedFunctionSymbols[declaration];
+	}
+
+	/// <summary>
+	/// Registers a materialized extension member, constructor or promoted embedded method.
+	/// The exact generated symbol is retained even when multiple declarations share a
+	/// linkage spelling. Existing owner and linkage indexes serve name-based consumers.
+	/// </summary>
+	internal void RegisterGeneratedExtension(SyntaxNode declaration, FunctionSymbol symbol, TypeSymbol ownerType)
+	{
+		_generatedFunctionSymbols.Add(declaration, symbol);
+		MonomorphizedExtensionDecls.Add(declaration);
+		MonomorphizedExtensionNames[declaration] = symbol.Name;
+		MonomorphizedExtensionExtendedTypes[symbol.Name] = ownerType.Name;
+	}
+
+	/// <summary>
+	/// Retrieves body validation state for the bound specialization symbol. The canonical
+	/// specialization cache returns the same symbol for equivalent semantic demands.
+	/// Absence remains distinct from a pending, rejected or validated body.
+	/// </summary>
+	public MonomorphizationState GetMonomorphizationState(FunctionSymbol symbol)
+	{
+		return _monomorphizationStates.GetValueOrDefault(symbol, MonomorphizationState.Absent);
+	}
+
+	/// <summary>
+	/// Updates the body state of the exact specialization, not any other callable with
+	/// the same emitted name.
+	/// </summary>
+	internal void SetMonomorphizationState(FunctionSymbol symbol, MonomorphizationState state)
+	{
+		_monomorphizationStates[symbol] = state;
+	}
+
+	/// <summary>
+	/// Read-only diagnostic and compatibility snapshot indexed by existing linkage names.
+	/// Ambiguous names are omitted rather than selecting one symbol's state arbitrarily.
+	/// Semantic consumers query the bound symbol instead of this projection.
+	/// </summary>
+	public IReadOnlyDictionary<string, MonomorphizationState> MonomorphizationStates
+	{
+		get
+		{
+			return _monomorphizationStates
+				.GroupBy(entry => entry.Key.Name, StringComparer.Ordinal)
+				.Where(group => group.Count() == 1)
+				.ToDictionary(group => group.Key, group => group.Single().Value, StringComparer.Ordinal);
+		}
+	}
+
+	/// <summary>
+	/// Compatibility lookup for clients that only have the emitted name. Internal
+	/// consumers of a specialization use its bound symbol directly.
+	/// </summary>
+	public bool IsMonomorphizationReady(string instName)
+	{
+		return MonomorphizationStates.TryGetValue(instName, out var state) && state == MonomorphizationState.Ready;
 	}
 
 	/// <summary>
