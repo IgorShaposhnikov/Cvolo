@@ -144,4 +144,25 @@ public sealed class SnapshotTests
 		Assert.False(typeof(IDisposable).IsAssignableFrom(documentType));
 		Assert.False(typeof(IAsyncDisposable).IsAssignableFrom(documentType));
 	}
+
+	/// <summary>
+	/// Unchanged source documents must not share live syntax nodes between binding generations.
+	/// </summary>
+	[Fact]
+	public async Task UnchangedDocumentsHaveIndependentBoundSyntax()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", OriginalText), ("Lib.cvl", "int Helper() { return 42; }\n"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var main = project.GetDocumentId("Main.cvl");
+		var library = project.GetDocumentId("Lib.cvl");
+		var edited = original.WithDocument(main, SourceText.From(EditedText));
+
+		var results = await Task.WhenAll(Task.Run(original.GetAnalysis), Task.Run(edited.GetAnalysis));
+		Assert.NotNull(results[0].BinderContext);
+		Assert.NotNull(results[1].BinderContext);
+		Assert.NotNull(results[0].UnitsByDocument[library]);
+		Assert.NotSame(results[0].UnitsByDocument[library], results[1].UnitsByDocument[library]);
+		Assert.NotSame(results[0].BinderContext, results[1].BinderContext);
+	}
 }

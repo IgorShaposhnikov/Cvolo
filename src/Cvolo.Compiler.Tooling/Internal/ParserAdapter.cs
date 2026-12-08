@@ -11,45 +11,16 @@ namespace Cvolo.Compiler.Tooling.Internal;
 /// </summary>
 internal static class ParserAdapter
 {
-	// Parsing dominates a cold project analysis (all documents re-parsed). The tooling re-parses the
-	// whole snapshot on every edit and for each completion recovery probe, but only a single document
-	// actually changes between snapshots. Caching the parse by (path, text) lets unchanged documents
-	// reuse their AST unit and compilation context; the binder reads the parsed unit and only mutates
-	// it deterministically (ResolvedStructTypeName), so a cached unit is safe to re-bind.
-	private static readonly object CacheLock = new();
-	private static readonly Dictionary<(string FilePath, string Text), (CompilationUnitSyntax? Unit, DiagnosticBag Diagnostics)> ParseCache = new();
-	private const int ParseCacheLimit = 256;
-
-	private static (CompilationUnitSyntax? Unit, DiagnosticBag Diagnostics) ParseOne(string filePath, string text, bool useCache)
+	/// <summary>
+	/// Parses a generation-owned syntax tree. Binder mutations must never reach another
+	/// snapshot through a process-wide cache of live AST nodes.
+	/// </summary>
+	private static (CompilationUnitSyntax? Unit, DiagnosticBag Diagnostics) ParseOne(string filePath, string text)
 	{
-		var key = (filePath, text);
-
-		if (useCache)
-		{
-			lock (CacheLock)
-			{
-				if (ParseCache.TryGetValue(key, out var cached))
-					return cached;
-			}
-		}
-
 		var context = new CompilationContext(text, filePath);
 		var parser = new AntlrSyntaxParser();
 		var unit = parser.Parse(context);
-		var entry = (unit, parser.Diagnostics);
-
-		if (useCache)
-		{
-			lock (CacheLock)
-			{
-				if (ParseCache.Count >= ParseCacheLimit)
-					ParseCache.Clear();
-
-				ParseCache[key] = entry;
-			}
-		}
-
-		return entry;
+		return (unit, parser.Diagnostics);
 	}
 
 	/// <summary>
@@ -58,26 +29,25 @@ internal static class ParserAdapter
 	/// parse), and the combined parse diagnostics across all documents.
 	/// </summary>
 	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents)
-		=> Parse(documents, useCache: true, NoopCompilerObserver.Instance);
+		=> Parse(documents, NoopCompilerObserver.Instance);
 
 	/// <summary>Parses all documents with observability: one <c>parse.document</c> span per
 	/// document inside a <c>parse.project</c> span (§38). Never changes parse results.</summary>
 	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer)
-		=> Parse(documents, useCache: true, observer);
+		=> Parse(documents, observer);
 
 	/// <summary>
-	/// Parses all <paramref name="documents"/> without consulting or populating the process-wide parse
-	/// cache. Every call allocates fresh <see cref="CompilationUnitSyntax"/> instances so that no live
+	/// Parses all <paramref name="documents"/> into generation-owned syntax. Every call allocates fresh <see cref="CompilationUnitSyntax"/> instances so that no live
 	/// syntax object is shared between two independently bindable generations.
 	/// </summary>
 	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseFresh(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents)
-		=> Parse(documents, useCache: false, NoopCompilerObserver.Instance);
+		=> Parse(documents, NoopCompilerObserver.Instance);
 
 	/// <summary>Parses all documents fresh with observability (same results as <see cref="ParseFresh(IReadOnlyDictionary{DocumentId, DocumentSnapshot})"/>).</summary>
 	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseFresh(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer)
-		=> Parse(documents, useCache: false, observer);
+		=> Parse(documents, observer);
 
-	private static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) Parse(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, bool useCache, ICompilerObserver observer)
+	private static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) Parse(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer)
 	{
 		var units = new List<CompilationUnitSyntax>();
 		var unitsByDocument = new Dictionary<DocumentId, CompilationUnitSyntax?>();
@@ -110,7 +80,7 @@ internal static class ParserAdapter
 				ParentOperationId = projectScope.OperationId,
 			});
 
-			var (unit, diagnostics) = ParseOne(doc.FilePath, doc.Text.ToString(), useCache);
+			var (unit, diagnostics) = ParseOne(doc.FilePath, doc.Text.ToString());
 
 			unitsByDocument[docId] = unit;
 

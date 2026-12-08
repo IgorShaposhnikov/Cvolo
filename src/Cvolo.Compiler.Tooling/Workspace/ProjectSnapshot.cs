@@ -119,8 +119,8 @@ public sealed class ProjectSnapshot
 
 	/// <summary>
 	/// Returns the parsed syntax for every document in this snapshot. When the snapshot was built
-	/// from a frozen capture its generation-owned parse is returned directly; otherwise the
-	/// process-wide parse cache is consulted.
+	/// from a frozen capture its generation-owned parse is returned directly; otherwise a fresh
+	/// parse is created without sharing AST objects across snapshots.
 	/// </summary>
 	internal (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll()
 	{
