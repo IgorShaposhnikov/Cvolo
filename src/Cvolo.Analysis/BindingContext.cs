@@ -1573,85 +1573,92 @@ public sealed partial class BindingContext
 			return new TypeParameterSymbol(name, parameterScope.GetParameterIdentity(name));
 		}
 
-		// 6. Resolve Namespaced/Imported Structures/Unions nominal match (Hierarchical Scoping)
-		var candidates = new List<TypeSymbol>();
+		return ResolveNominalType(name);
+	}
 
-		// Priority 1: Local Namespace Match (Highest Priority)
-		if (CurrentNamespace != null)
+	private static readonly QueryDefinition<NominalLookupKey, int?> NominalLookup = new("lookup.type.nominal", EvaluateNominalLookup, revisionIndependent: true);
+
+	/// <summary>
+	/// Captures the explicit lookup environment and candidate sets. Only the selected
+	/// index is reusable; the actual type always comes from the current binding universe.
+	/// </summary>
+	private TypeSymbol? ResolveNominalType(string name)
+	{
+		var local = new List<TypeSymbol>();
+		var global = new List<TypeSymbol>();
+		var imported = new List<TypeSymbol>();
+		var spellings = new List<string>();
+		if (CurrentNamespace is not null)
 		{
-			var localMangled = GetMangledName(name, CurrentNamespace);
-			if (StructTypes.TryGetValue(localMangled, out var localStruct))
-				candidates.Add(localStruct);
-			if (UnionTypes.TryGetValue(localMangled, out var localUnion))
-				candidates.Add(localUnion);
-			if (InterfaceTypes.TryGetValue(localMangled, out var localInterface))
-				candidates.Add(localInterface);
-			if (ProtocolTypes.TryGetValue(localMangled, out var localProtocol))
-				candidates.Add(localProtocol);
-			if (EnumTypes.TryGetValue(localMangled, out var localEnum))
-				candidates.Add(localEnum);
-			if (DelegateTypes.TryGetValue(localMangled, out var localDelegate))
-				candidates.Add(localDelegate);
+			var mangled = GetMangledName(name, CurrentNamespace);
+			spellings.Add(mangled);
+			AppendNominalCandidates(mangled, local);
 		}
 
-		// Priority 2: Exact/Global Match (Only used if no local namespace match is found)
-		if (candidates.Count == 0)
-		{
-			if (StructTypes.TryGetValue(name, out var exactMatch))
-				candidates.Add(exactMatch);
-			if (UnionTypes.TryGetValue(name, out var exactUnionMatch))
-				candidates.Add(exactUnionMatch);
-			if (InterfaceTypes.TryGetValue(name, out var exactInterfaceMatch))
-				candidates.Add(exactInterfaceMatch);
-			if (ProtocolTypes.TryGetValue(name, out var exactProtocolMatch))
-				candidates.Add(exactProtocolMatch);
-			if (EnumTypes.TryGetValue(name, out var exactEnumMatch))
-				candidates.Add(exactEnumMatch);
-			if (DelegateTypes.TryGetValue(name, out var exactDelegateMatch))
-				candidates.Add(exactDelegateMatch);
-		}
+		spellings.Add(name);
+		AppendNominalCandidates(name, global);
 
-		if (candidates.Count == 1)
+		if (CurrentUnit is not null)
 		{
-			CacheCandidate(name, candidates[0]);
-			return candidates[0];
-		}
-		else if (candidates.Count > 1)
-		{
-			// Ambiguous match between global/local definitions
-			return null;
-		}
-
-		// Priority 3: Imported usings (Consulted ONLY IF no local or global match was found)
-		if (candidates.Count == 0 && CurrentUnit is not null)
-		{
-			var activeUsings = GetActiveUsings(CurrentUnit);
-
-			foreach (var ns in activeUsings)
+			foreach (var ns in GetActiveUsings(CurrentUnit))
 			{
-				var candidateMangled = GetMangledName(name, ns);
-				if (StructTypes.TryGetValue(candidateMangled, out var match))
-					candidates.Add(match);
-				if (UnionTypes.TryGetValue(candidateMangled, out var unionMatch))
-					candidates.Add(unionMatch);
-				if (InterfaceTypes.TryGetValue(candidateMangled, out var interfaceMatch))
-					candidates.Add(interfaceMatch);
-				if (ProtocolTypes.TryGetValue(candidateMangled, out var protocolMatch))
-					candidates.Add(protocolMatch);
-				if (EnumTypes.TryGetValue(candidateMangled, out var enumMatch))
-					candidates.Add(enumMatch);
-				if (DelegateTypes.TryGetValue(candidateMangled, out var delegateMatch))
-					candidates.Add(delegateMatch);
+				var mangled = GetMangledName(name, ns);
+				spellings.Add(mangled);
+				AppendNominalCandidates(mangled, imported);
 			}
 		}
 
-		if (candidates.Count == 1)
-		{
-			CacheCandidate(name, candidates[0]);
-			return candidates[0];
-		}
+		// The priority boundaries are part of the key, including empty local/import sets.
+		var environment = string.Concat(spellings.Select(spelling => spelling.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + spelling));
+		var key = new NominalLookupKey(name, CurrentNamespace, environment);
+		var input = new QueryInput<NominalLookupCounts>("lookup.type.nominal:" + key.InputName);
+		SemanticQueries.SetBindingInput(input, new NominalLookupCounts(local.Count, global.Count, imported.Count));
+		var selected = SemanticQueries.Get(NominalLookup, key);
+		if (selected is not { } index)
+			return null;
 
-		return null;
+		return local.Concat(global).Concat(imported).ElementAt(index);
+	}
+
+	private void AppendNominalCandidates(string name, List<TypeSymbol> candidates)
+	{
+		if (StructTypes.TryGetValue(name, out var structure))
+			candidates.Add(structure);
+		if (UnionTypes.TryGetValue(name, out var union))
+			candidates.Add(union);
+		if (InterfaceTypes.TryGetValue(name, out var contract))
+			candidates.Add(contract);
+		if (ProtocolTypes.TryGetValue(name, out var protocol))
+			candidates.Add(protocol);
+		if (EnumTypes.TryGetValue(name, out var enumeration))
+			candidates.Add(enumeration);
+		if (DelegateTypes.TryGetValue(name, out var callable))
+			candidates.Add(callable);
+	}
+
+	private sealed record NominalLookupKey(string Name, string? Namespace, string Environment)
+	{
+		public string InputName => Name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + Name
+			+ (Namespace is null ? "-" : Namespace.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + Namespace)
+			+ Environment;
+	}
+
+	private readonly record struct NominalLookupCounts(int Local, int Global, int Imported);
+
+	/// <summary>
+	/// Resolves the first nonempty priority group. Multiple declarations in that
+	/// group are ambiguous, and an empty result is a tracked negative lookup.
+	/// </summary>
+	private static int? EvaluateNominalLookup(QueryContext query, NominalLookupKey key)
+	{
+		var counts = query.Read(new QueryInput<NominalLookupCounts>("lookup.type.nominal:" + key.InputName));
+		if (counts.Local != 0)
+			return counts.Local == 1 ? 0 : null;
+
+		if (counts.Global != 0)
+			return counts.Global == 1 ? 0 : null;
+
+		return counts.Imported == 1 ? 0 : null;
 	}
 
 	/// <summary>
@@ -2152,23 +2159,12 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Stores a resolved candidate in the flyweight type cache. Only bare-name (unqualified)
-	/// resolutions are cached under their own key; a namespaced symbol (whose mangled name
-	/// differs from the lookup name) is context-dependent and must not poison the shared
-	/// unqualified key — otherwise a `using`-imported `System.Result` cached under `Result`
-	/// would shadow a user's global `Result` declared in another namespace context.
+	/// Scope-local construction cache key. Nominal lookup is handled by the query runtime.
 	/// </summary>
 	private (CompilationUnitSyntax? Unit, string? Namespace, GenericParameterScope? Scope, string Name) TypeCacheKey(string name)
 	{
 		return (CurrentUnit, CurrentNamespace, GenericParameterScopes.TryPeek(out var scope) ? scope : null, name);
 	}
-
-	private void CacheCandidate(string name, TypeSymbol candidate)
-	{
-		if (candidate.Name == name)
-			_typeCache[TypeCacheKey(name)] = candidate;
-	}
-
 
 	private StructTypeSymbol InstantiateGenericStruct(StructDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{

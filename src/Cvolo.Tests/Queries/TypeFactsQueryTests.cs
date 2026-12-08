@@ -76,4 +76,25 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(24L, size);
 		Assert.False(context.Classification.IsResourceMove(type));
 	}
+
+	/// <summary>
+	/// A negative nominal lookup is invalidated when a declaration appears. Cached
+	/// selection indices always resolve against the currently registered type symbol.
+	/// </summary>
+	[Fact]
+	public void NominalLookupTracksRegistrationAndReplacement()
+	{
+		var context = new BindingContext();
+		Assert.Null(context.ResolveType("QueryNominal"));
+		var first = new StructTypeSymbol("QueryNominal", []);
+		context.StructTypes["QueryNominal"] = first;
+		Assert.Same(first, context.ResolveType("QueryNominal"));
+
+		var replacement = new StructTypeSymbol("QueryNominal", []);
+		context.StructTypes["QueryNominal"] = replacement;
+		Assert.Same(replacement, context.ResolveType("QueryNominal"));
+
+		context.StructTypes.Remove("QueryNominal");
+		Assert.Null(context.ResolveType("QueryNominal"));
+	}
 }
