@@ -269,6 +269,12 @@ public sealed class SnapshotTests
 			Assert.Equal("Read", entry.Key.FunctionName);
 			Assert.Equal(0, entry.Key.WrittenArgumentCount);
 			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(entry.Key.Arguments)).Value);
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.call-plans" });
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.call-effects" });
 			return entry.Key;
 		}
 
@@ -276,6 +282,7 @@ public sealed class SnapshotTests
 		var unchanged = original.WithDocument(libraryId, SourceText.From(library));
 		Assert.NotSame(oldCall, ReadCall(unchanged, 5));
 		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("call.defaults").Reuses > 0);
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Reuses > 0);
 
 		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
 		{
@@ -283,6 +290,7 @@ public sealed class SnapshotTests
 			Assert.NotSame(oldCall, ReadCall(edited, 7));
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Computations > 0);
+			Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations > 0);
 		}
 
 		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(oldCall.Arguments)).Value);
@@ -406,6 +414,45 @@ public sealed class SnapshotTests
 		}
 
 		Assert.Empty(FlowDiagnostics(original));
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// A mutable borrow is not an initialization guarantee. The complete
+	/// flow query preserves the loop exit rule and diagnostics in all modes.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowPreservesLoopAndMutableBorrowRules()
+	{
+		const string main = "int main() { var int value; while (true) { value = 1; break; } Observe(ref value); return value; }";
+		const string invalid = "int main() { var int value; while (false) { value = 1; break; } Observe(ref value); return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "void Observe(refvar int value) { }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+
+		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.call-effects" });
+			return flow.Diagnostics;
+		}
+
+		Assert.Empty(ReadFlow(original));
+		var id = project.GetDocumentId("Main.cvl");
+		var changed = original.WithDocument(id, SourceText.From(invalid));
+		var diagnostics = ReadFlow(changed);
+		Assert.Contains(diagnostics, diagnostic => diagnostic.Id == "CVL4139");
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From(invalid), mode);
+			Assert.Equal(diagnostics.ToArray(), ReadFlow(reference).ToArray());
+		}
+
+		Assert.Empty(ReadFlow(original));
 		GC.KeepAlive(original);
 	}
 }

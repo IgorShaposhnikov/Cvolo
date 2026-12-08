@@ -98,11 +98,12 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// symbol belongs to this computation and no binder is available.
 	/// </summary>
 	internal static void AnalyzeClosed(QueryContext query, BlockStatementSyntax body, SymbolTable scope,
-		IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol> variables, string filePath)
+		IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol> variables, IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> calls, string filePath)
 	{
 		var analyzer = new DefiniteAssignmentAnalyzer(null)
 		{
 			_closedVariables = variables,
+			_callPlans = calls,
 			_closedFile = filePath,
 			_closedQuery = query
 		};
@@ -1144,6 +1145,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 	private void CollectAssignedPaths(SyntaxNode node, List<MovePath> paths)
 	{
+		_closedQuery?.CheckCancellation();
 		switch (node)
 		{
 			case BinaryExpressionSyntax { Operator: "=" } assign

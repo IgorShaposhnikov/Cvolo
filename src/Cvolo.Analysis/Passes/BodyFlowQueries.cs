@@ -69,7 +69,7 @@ internal static class BodyFlowQueries
 		return context.SemanticQueries.Get(CallEffects, Capture(context, call));
 	}
 
-	private static CallKey Capture(BindingContext context, CallExpressionSyntax call)
+	internal static CallKey Capture(BindingContext context, CallExpressionSyntax call)
 	{
 		context.ResolvedCalls.TryGetValue(call, out var callable);
 		var parameters = callable is null
@@ -91,6 +91,15 @@ internal static class BodyFlowQueries
 		return new CallFlowPlan(effects);
 	}
 
+	/// <summary>
+	/// Supplies the same body-wide effects to a closed flow query as to the
+	/// ordinary binder-local adapter, with actual graph dependencies.
+	/// </summary>
+	internal static IReadOnlyList<CallFlowPlan> RequirePlans(QueryContext query, BodyKey key)
+	{
+		return query.Require(BodyEffects, key);
+	}
+
 	private static IReadOnlyList<CallFlowPlan> EvaluateBody(QueryContext query, BodyKey key)
 	{
 		var plans = new List<CallFlowPlan>();
@@ -100,9 +109,9 @@ internal static class BodyFlowQueries
 		return plans.AsReadOnly();
 	}
 
-	private sealed record ParameterEffect(bool MutableReference, BoundDefaultArgument? Default);
+	internal sealed record ParameterEffect(bool MutableReference, BoundDefaultArgument? Default);
 
-	private sealed class CallKey(string? target, int written, int argumentCount, IEnumerable<ParameterEffect> parameters) : IEquatable<CallKey>
+	internal sealed class CallKey(string? target, int written, int argumentCount, IEnumerable<ParameterEffect> parameters) : IEquatable<CallKey>
 	{
 		private string? Target { get; } = target;
 		private int Written { get; } = written;
@@ -133,7 +142,7 @@ internal static class BodyFlowQueries
 		}
 	}
 
-	private sealed class BodyKey(IEnumerable<CallKey> calls) : IEquatable<BodyKey>
+	internal sealed class BodyKey(IEnumerable<CallKey> calls) : IEquatable<BodyKey>
 	{
 		public IReadOnlyList<CallKey> Calls { get; } = Array.AsReadOnly(calls.ToArray());
 
