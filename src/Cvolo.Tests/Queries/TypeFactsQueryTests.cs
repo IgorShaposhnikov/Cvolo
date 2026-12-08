@@ -612,4 +612,60 @@ public sealed class TypeFactsQueryTests
 		Assert.NotSame(first, current);
 		Assert.Same(original, first.ElementType);
 	}
+
+	/// <summary>
+	/// Existing definition-only noalias proof depends on actual bound stores
+	/// and current implementation, not only on the callable signature. The
+	/// ABI consumer sees the current proof, without an inferred precondition.
+	/// </summary>
+	[Fact]
+	public void DefinitionNoAliasTracksImplementationWithoutChangingSignature()
+	{
+		const string single = "void Write(refvar int first, refvar int second) { first = 1; } int main() { return 0; }";
+		const string both = "void Write(refvar int first, refvar int second) { first = 1; second = 2; } int main() { return 0; }";
+		const string unknown = "void Write(refvar int first, refvar int second) { first = second; } int main() { return 0; }";
+
+		(FunctionSymbol Function, IReadOnlyList<AbiNoAliasPlan> Evidence) Bind(QuerySnapshot snapshot, string source)
+		{
+			var binder = new Binder(snapshot);
+			var context = binder.Context;
+			var unit = new AntlrSyntaxParser().Parse(new CompilationContext(source, "Effect.cvl"))!;
+			context.FileContexts[unit] = unit.Context;
+			binder.Bind([unit]);
+			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+			var symbol = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Write").Value;
+			Assert.False(symbol.RequiresNoAliasPrecondition);
+			return (symbol, new AbiPlanService(context.LayoutService).GetDefinitionNoAlias(symbol, null));
+		}
+
+		var original = new QuerySnapshot(new QueryInputs());
+		var first = Bind(original, single);
+		var evidence = Assert.Single(first.Evidence);
+		Assert.Equal(1, evidence.Index);
+		Assert.Equal(NoAliasEvidence.ProvenDefinition, evidence.Evidence);
+
+		var unchanged = original.ApplyChanges(new QueryInputs());
+		var reused = Bind(unchanged, single.Replace("return 0;", "return 1;", StringComparison.Ordinal));
+		Assert.NotSame(first.Function, reused.Function);
+		Assert.Equal(first.Evidence.ToArray(), reused.Evidence.ToArray());
+		Assert.Equal(1, unchanged.GetFamilyStatistics("effect.noalias.definition").Reuses);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			foreach (var source in new[] { both, unknown })
+			{
+				var changed = original.ApplyChanges(new QueryInputs(), mode);
+				var current = Bind(changed, source);
+				Assert.Empty(current.Evidence);
+				Assert.Equal(1, changed.GetFamilyStatistics("effect.noalias.definition").Computations);
+
+				var restored = Bind(changed.ApplyChanges(new QueryInputs(), mode), single);
+				Assert.Equal(first.Evidence.ToArray(), restored.Evidence.ToArray());
+			}
+		}
+
+		Assert.Equal(NoAliasEvidence.ProvenDefinition, first.Function.GetNoAliasEvidence(first.Function.Parameters[0]));
+		GC.KeepAlive(original);
+	}
+
 }
