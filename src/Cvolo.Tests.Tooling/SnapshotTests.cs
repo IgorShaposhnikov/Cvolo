@@ -924,8 +924,8 @@ public sealed class SnapshotTests
 	}
 
 	/// <summary>
-	/// The reused binding result must publish a fresh symbol for the actual
-	/// current declaration. A new conflicting global forces ordinary binding.
+	/// The reused binding result publishes a fresh symbol for the current
+	/// declaration. Global shadowing remains legal; duplicate locals do not.
 	/// </summary>
 	[Fact]
 	public void ScalarBodyBindingReusesAndReattachesCurrentLocals()
@@ -958,7 +958,12 @@ public sealed class SnapshotTests
 		Assert.NotSame(first.Declaration, reused.Declaration);
 		Assert.NotSame(first.Symbol, reused.Symbol);
 
-		var conflict = original.WithDocument(id, SourceText.From("global var int value = 1;"));
+		var shadowed = original.WithDocument(id, SourceText.From("global var int value = 1;"));
+		Assert.Same(first.Binding.Stamp, Read(shadowed).Binding.Stamp);
+		Assert.Empty(shadowed.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics());
+
+		var mainId = project.GetDocumentId("Main.cvl");
+		var conflict = original.WithDocument(mainId, SourceText.From("int main() { val int value = 1; val int value = 2; return value; }"));
 		var conflictContext = conflict.GetAnalysis().BinderContext!;
 		var function = Assert.Single(conflictContext.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 		var rejected = Assert.Single(conflictContext.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
@@ -1017,6 +1022,47 @@ public sealed class SnapshotTests
 		Assert.NotSame(first.Stamp, Read(changed).Stamp);
 		Assert.Contains(changed.GetDocument(id).GetDiagnostics(), diagnostic =>
 			diagnostic.Message.Contains("Cannot assign to immutable variable", StringComparison.Ordinal));
+		Assert.Same(first.Stamp, Read(original).Stamp);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// Sibling blocks may reuse local names, but a nested declaration cannot
+	/// shadow a visible local. Loop initializers have their own lexical scope.
+	/// </summary>
+	[Fact]
+	public void ScalarBodyBindingPreservesNestedLexicalScopes()
+	{
+		const string main = "int main() { var int total = 0; if (true) { int item = 1; total = total + item; } else { int item = 2; total = total + item; } while (total < 3) { int step = 1; total = total + step; break; } for (var int i = 0; i < 2; i = i + 1) { int item = i; total = total + item; } int i = 5; return total + i; }";
+		const string invalid = "int main() { var int total = 0; if (true) { int total = 1; } return total; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "int Helper() { return 1; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var id = project.GetDocumentId("Main.cvl");
+
+		QueryDependency Read(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var locals = context.VariableSymbols.Where(pair => pair.Key.Name == "item").ToArray();
+			Assert.Equal(3, locals.Length);
+			Assert.All(locals, pair => Assert.Equal("int", pair.Value.Type.Name));
+			Assert.Equal(3, locals.Select(pair => pair.Value).Distinct(ReferenceEqualityComparer.Instance).Count());
+			Assert.Empty(snapshot.GetDocument(id).GetDiagnostics());
+			return Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		}
+
+		var first = Read(original);
+		var unchanged = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From("int Helper() { return 2; }"));
+		Assert.Same(first.Stamp, Read(unchanged).Stamp);
+		var changed = original.WithDocument(id, SourceText.From(invalid));
+		var context = changed.GetAnalysis().BinderContext!;
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var rejected = Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		Assert.Equal(first.Key, rejected.Key);
+		Assert.NotSame(first.Stamp, rejected.Stamp);
+		Assert.Contains(changed.GetDocument(id).GetDiagnostics(), diagnostic =>
+			diagnostic.Message.Contains("already declared in this scope", StringComparison.Ordinal));
 		Assert.Same(first.Stamp, Read(original).Stamp);
 		GC.KeepAlive(original);
 	}
