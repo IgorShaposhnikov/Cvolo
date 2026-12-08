@@ -3,6 +3,7 @@ using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -11,7 +12,7 @@ using Cvolo.Core.AST.Statements;
 namespace Cvolo.Analysis.Passes.Validation;
 
 /// <summary>
-/// Binds the closed subset with primitive locals, lexical blocks and canonical
+/// Binds the closed subset with primitive and fixed-array locals, lexical blocks and canonical
 /// builtin binary operations. The query proves exact-type compatibility
 /// and lexical name availability. Any other case uses ordinary validation,
 /// including every diagnostic and conversion outside this subset.
@@ -49,7 +50,7 @@ internal static class ScalarBodyBindingQueries
 		foreach (var local in result.Locals.Items)
 		{
 			var declaration = declarations[local.Index];
-			StatementValidator.PublishLocal(context, declaration, TypeSymbol.FromName(local.Type)!);
+			StatementValidator.PublishLocal(context, declaration, local.Type.Restore());
 		}
 
 		foreach (var operation in result.Binaries.Items)
@@ -92,8 +93,9 @@ internal static class ScalarBodyBindingQueries
 			if (scope.Lookup(parameter.Name) is not VariableSymbol symbol || !IsScalar(symbol.Type))
 				return null;
 
-			parameters.Add(new ParameterFact(parameter.Name, symbol.Type.Name));
-			calls.Names.TryAdd(parameter.Name, symbol.Type.Name);
+			var type = new StorageType(symbol.Type.Name);
+			parameters.Add(new ParameterFact(parameter.Name, type));
+			calls.Names.TryAdd(parameter.Name, type);
 		}
 
 		var body = CaptureBlock(context, function.Body, scope, binaries, declarations, calls);
@@ -108,7 +110,7 @@ internal static class ScalarBodyBindingQueries
 		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
 		var parentNames = calls.Names;
-		calls.Names = new Dictionary<string, string>(parentNames, StringComparer.Ordinal);
+		calls.Names = new Dictionary<string, StorageType>(parentNames, StringComparer.Ordinal);
 		try
 		{
 			var statements = new List<StatementFact>();
@@ -170,7 +172,7 @@ internal static class ScalarBodyBindingQueries
 			case ForStatementSyntax { Label: null, Body: BlockStatementSyntax body, Increment: BinaryExpressionSyntax increment } loop:
 			{
 				var parentNames = calls.Names;
-				calls.Names = new Dictionary<string, string>(parentNames, StringComparer.Ordinal);
+				calls.Names = new Dictionary<string, StorageType>(parentNames, StringComparer.Ordinal);
 				try
 				{
 					var initializer = CaptureLocal(context, loop.Initializer, scope, binaries, declarations, calls);
@@ -198,7 +200,7 @@ internal static class ScalarBodyBindingQueries
 	private static LocalFact? CaptureLocal(BindingContext context, VariableDeclarationSyntax declaration, SymbolTable scope,
 		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
-		var declared = declaration.Type is null ? null : ResolveScalar(context, declaration.Type);
+		var declared = declaration.Type is null ? null : ResolveStorage(context, declaration.Type);
 		if (declaration.Type is not null && declared is null)
 			return null;
 
@@ -233,13 +235,41 @@ internal static class ScalarBodyBindingQueries
 		return new AssignmentFact(identifier.Name, right, index);
 	}
 
-	private static string? ResolveScalar(BindingContext context, string name)
+	private static StorageType? ResolveScalar(BindingContext context, string name)
 	{
 		var type = TypeSymbol.FromName(name);
 		if (!IsScalar(type) || !ReferenceEquals(context.ResolveType(name), type))
 			return null;
 
-		return type!.Name;
+		return new StorageType(type!.Name);
+	}
+
+	/// <summary>
+	/// Admits only fixed, one-dimensional arrays of the supported primitives.
+	/// Capture the resolved extent, not the source spelling or a nominal symbol.
+	/// </summary>
+	private static StorageType? ResolveStorage(BindingContext context, string name)
+	{
+		var scalar = ResolveScalar(context, name);
+		if (scalar is not null)
+			return scalar;
+
+		if (!name.StartsWith("int[", StringComparison.Ordinal) && !name.StartsWith("bool[", StringComparison.Ordinal))
+			return null;
+
+		if (context.ResolveType(name) is not ArrayTypeSymbol array || !IsScalar(array.ElementType))
+			return null;
+
+		return CreateArrayType(array.ElementType.Name, array.Size);
+	}
+
+	private static StorageType? CreateArrayType(string element, int length)
+	{
+		var primitive = TypeSymbol.FromName(element);
+		if (!IsScalar(primitive) || length <= 0 || (long)length * TypeSymbol.PrimitiveByteSize(primitive!) > 1_048_576)
+			return null;
+
+		return new StorageType(element, length);
 	}
 
 	/// <summary>
@@ -253,6 +283,37 @@ internal static class ScalarBodyBindingQueries
 
 	private static ValueFact? CaptureValue(BindingContext context, ExpressionSyntax? expression, List<BinaryExpressionSyntax> binaries, CallCapture calls)
 	{
+		if (expression is ArrayInitializationExpressionSyntax array)
+		{
+			var elements = new List<ValueFact>();
+			foreach (var element in array.Elements)
+			{
+				var fact = CaptureValue(context, element, binaries, calls);
+				if (fact is null)
+					return null;
+
+				elements.Add(fact);
+			}
+
+			return elements.Count == 0 ? null : new ArrayFact(new Sequence<ValueFact>(elements));
+		}
+
+		if (expression is ArrayReplicationExpressionSyntax replication)
+		{
+			if (replication.Count is not IntegerLiteralExpressionSyntax { Value: > 0 and <= int.MaxValue } count
+				|| !ReferenceEquals(TypeSymbol.IntegerLiteralType(count.Value, count.LiteralType), TypeSymbol.Int))
+				return null;
+
+			var value = CaptureValue(context, replication.Value, binaries, calls);
+			return value is null ? null : new ReplicationFact(value, (int)count.Value);
+		}
+
+		if (expression is IndexExpressionSyntax { Left: IdentifierExpressionSyntax receiver } indexExpression)
+		{
+			var index = CaptureValue(context, indexExpression.Index, binaries, calls);
+			return index is null ? null : new IndexFact(receiver.Name, index);
+		}
+
 		if (expression is CallExpressionSyntax call)
 			return CaptureCall(context, call, binaries, calls);
 
@@ -312,11 +373,11 @@ internal static class ScalarBodyBindingQueries
 			if (fact is null)
 				return null;
 
-			var typeName = ValueType(null, fact, calls.Names, []);
-			if (typeName is null)
+			var type = ValueType(null, fact, calls.Names, []);
+			if (type is not { Length: null })
 				return null;
 
-			argumentTypes.Add(TypeSymbol.FromName(typeName)!);
+			argumentTypes.Add(type.Restore());
 			arguments.Add(fact);
 		}
 
@@ -356,8 +417,8 @@ internal static class ScalarBodyBindingQueries
 				return null;
 		}
 
-		var callFact = new CallFact(calls.Targets.Count, target.Name, target.DeclaringUnit.Context.FilePath, target.ReturnType.Name,
-			new Sequence<ValueFact>(arguments), new Sequence<string>(argumentTypes.Select(type => type.Name)),
+		var callFact = new CallFact(calls.Targets.Count, target.Name, target.DeclaringUnit.Context.FilePath, new StorageType(target.ReturnType.Name),
+			new Sequence<ValueFact>(arguments), new Sequence<StorageType>(argumentTypes.Select(type => new StorageType(type.Name))),
 			new Sequence<BoundDefaultArgument>(defaults));
 		calls.Targets.Add((call, target));
 		calls.Facts.Add(callFact);
@@ -370,7 +431,7 @@ internal static class ScalarBodyBindingQueries
 		if (input is null)
 			return null;
 
-		var names = new Dictionary<string, string>(StringComparer.Ordinal);
+		var names = new Dictionary<string, StorageType>(StringComparer.Ordinal);
 		foreach (var parameter in input.Parameters.Items)
 		{
 			query.CheckCancellation();
@@ -391,11 +452,11 @@ internal static class ScalarBodyBindingQueries
 	/// Each lexical block inherits visible names but cannot publish them into
 	/// its parent. Binding visits all branches, regardless of runtime reachability.
 	/// </summary>
-	private static bool BindBlock(QueryContext query, BlockFact block, string returnType,
-		Dictionary<string, string> parentNames, HashSet<string> parentMutable,
+	private static bool BindBlock(QueryContext query, BlockFact block, StorageType returnType,
+		Dictionary<string, StorageType> parentNames, HashSet<string> parentMutable,
 		List<LocalBinding> locals, List<BinaryBinding> binaries, int loopDepth)
 	{
-		var names = new Dictionary<string, string>(parentNames, StringComparer.Ordinal);
+		var names = new Dictionary<string, StorageType>(parentNames, StringComparer.Ordinal);
 		var mutable = new HashSet<string>(parentMutable, StringComparer.Ordinal);
 		foreach (var statement in block.Statements.Items)
 		{
@@ -427,7 +488,7 @@ internal static class ScalarBodyBindingQueries
 					break;
 
 				case IfFact conditional:
-					if (ValueType(query, conditional.Condition, names, binaries) != "bool"
+					if (ValueType(query, conditional.Condition, names, binaries) != new StorageType("bool")
 						|| !BindBlock(query, conditional.Then, returnType, names, mutable, locals, binaries, loopDepth)
 						|| (conditional.Else is not null && !BindBlock(query, conditional.Else, returnType, names, mutable, locals, binaries, loopDepth)))
 						return false;
@@ -435,7 +496,7 @@ internal static class ScalarBodyBindingQueries
 					break;
 
 				case WhileFact loop:
-					if (ValueType(query, loop.Condition, names, binaries) != "bool"
+					if (ValueType(query, loop.Condition, names, binaries) != new StorageType("bool")
 						|| !BindBlock(query, loop.Body, returnType, names, mutable, locals, binaries, loopDepth + 1))
 						return false;
 
@@ -443,10 +504,10 @@ internal static class ScalarBodyBindingQueries
 
 				case ForFact loop:
 				{
-					var loopNames = new Dictionary<string, string>(names, StringComparer.Ordinal);
+					var loopNames = new Dictionary<string, StorageType>(names, StringComparer.Ordinal);
 					var loopMutable = new HashSet<string>(mutable, StringComparer.Ordinal);
 					if (!BindLocal(query, loop.Initializer, loopNames, loopMutable, locals, binaries)
-						|| ValueType(query, loop.Condition, loopNames, binaries) != "bool"
+						|| ValueType(query, loop.Condition, loopNames, binaries) != new StorageType("bool")
 						|| !BindAssignment(query, loop.Increment, loopNames, loopMutable, binaries)
 						|| !BindBlock(query, loop.Body, returnType, loopNames, loopMutable, locals, binaries, loopDepth + 1))
 						return false;
@@ -468,7 +529,7 @@ internal static class ScalarBodyBindingQueries
 		return true;
 	}
 
-	private static bool BindLocal(QueryContext query, LocalFact local, Dictionary<string, string> names,
+	private static bool BindLocal(QueryContext query, LocalFact local, Dictionary<string, StorageType> names,
 		HashSet<string> mutable, List<LocalBinding> locals, List<BinaryBinding> binaries)
 	{
 		if (local.Occupied || names.ContainsKey(local.Name))
@@ -490,7 +551,7 @@ internal static class ScalarBodyBindingQueries
 		return true;
 	}
 
-	private static bool BindAssignment(QueryContext query, AssignmentFact assignment, Dictionary<string, string> names,
+	private static bool BindAssignment(QueryContext query, AssignmentFact assignment, Dictionary<string, StorageType> names,
 		HashSet<string> mutable, List<BinaryBinding> binaries)
 	{
 		if (!mutable.Contains(assignment.Name) || !names.TryGetValue(assignment.Name, out var type))
@@ -505,9 +566,39 @@ internal static class ScalarBodyBindingQueries
 	/// already captured parameters or locals; global lookup and all recovery
 	/// remain the responsibility of the ordinary binder.
 	/// </summary>
-	private static string? ValueType(QueryContext? query, ValueFact? value, Dictionary<string, string> names, List<BinaryBinding> binaries)
+	private static StorageType? ValueType(QueryContext? query, ValueFact? value, Dictionary<string, StorageType> names, List<BinaryBinding> binaries)
 	{
 		query?.CheckCancellation();
+		if (value is ArrayFact array)
+		{
+			StorageType? elementType = null;
+			foreach (var element in array.Elements.Items)
+			{
+				var actual = ValueType(query, element, names, binaries);
+				if (actual is not { Length: null } || (elementType is not null && actual != elementType))
+					return null;
+
+				elementType = actual;
+			}
+
+			return elementType is null ? null : CreateArrayType(elementType.Element, array.Elements.Items.Count);
+		}
+
+		if (value is ReplicationFact replication)
+		{
+			var element = ValueType(query, replication.Value, names, binaries);
+			return element is { Length: null } ? CreateArrayType(element.Element, replication.Count) : null;
+		}
+
+		if (value is IndexFact index)
+		{
+			if (!names.TryGetValue(index.Receiver, out var arrayType) || arrayType.Length is null
+				|| ValueType(query, index.Index, names, binaries) != new StorageType("int"))
+				return null;
+
+			return new StorageType(arrayType.Element);
+		}
+
 		if (value is CallFact call)
 		{
 			for (var index = 0; index < call.Arguments.Items.Count; index++)
@@ -530,8 +621,8 @@ internal static class ScalarBodyBindingQueries
 		return value switch
 		{
 			IntegerFact integer when integer.Value <= int.MaxValue
-				&& ReferenceEquals(TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType), TypeSymbol.Int) => "int",
-			BooleanFact => "bool",
+				&& ReferenceEquals(TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType), TypeSymbol.Int) => new StorageType("int"),
+			BooleanFact => new StorageType("bool"),
 			IdentifierFact identifier => names.GetValueOrDefault(identifier.Name),
 			_ => null
 		};
@@ -541,9 +632,12 @@ internal static class ScalarBodyBindingQueries
 	/// Computes the canonical operation on temporary syntax and retains only
 	/// its immutable primitive facts. No syntax or mutable symbol is cached.
 	/// </summary>
-	private static string? BindOperation(int index, string spelling, string typeName, List<BinaryBinding> binaries)
+	private static StorageType? BindOperation(int index, string spelling, StorageType storage, List<BinaryBinding> binaries)
 	{
-		var type = TypeSymbol.FromName(typeName)!;
+		if (storage.Length is not null)
+			return null;
+
+		var type = storage.Restore();
 		var operand = new IdentifierExpressionSyntax(default, "operand");
 		var syntax = new BinaryExpressionSyntax(default, operand, spelling, operand);
 		var bound = BinaryExpressionBinder.BindScalarBuiltin(syntax, type);
@@ -552,14 +646,14 @@ internal static class ScalarBodyBindingQueries
 			OperationType: { } operation, ResultType: { } result } || !IsScalar(operation) || !IsScalar(result))
 			return null;
 
-		binaries.Add(new BinaryBinding(index, typeName, operation.Name, result.Name, bound.BuiltinOperatorKind));
-		return result.Name;
+		binaries.Add(new BinaryBinding(index, storage.Element, operation.Name, result.Name, bound.BuiltinOperatorKind));
+		return new StorageType(result.Name);
 	}
 
-	private sealed record BodyInput(string ReturnType, Sequence<ParameterFact> Parameters, BlockFact Body, Sequence<CallFact> Calls);
-	private sealed record ParameterFact(string Name, string Type);
+	private sealed record BodyInput(StorageType ReturnType, Sequence<ParameterFact> Parameters, BlockFact Body, Sequence<CallFact> Calls);
+	private sealed record ParameterFact(string Name, StorageType Type);
 	private abstract record StatementFact;
-	private sealed record LocalFact(int Index, string Name, string? DeclaredType, ValueFact? Value, bool Occupied, bool Mutable) : StatementFact;
+	private sealed record LocalFact(int Index, string Name, StorageType? DeclaredType, ValueFact? Value, bool Occupied, bool Mutable) : StatementFact;
 	private sealed record BlockFact(Sequence<StatementFact> Statements) : StatementFact;
 	private sealed record IfFact(ValueFact Condition, BlockFact Then, BlockFact? Else) : StatementFact;
 	private sealed record WhileFact(ValueFact Condition, BlockFact Body) : StatementFact;
@@ -572,8 +666,11 @@ internal static class ScalarBodyBindingQueries
 	private sealed record BooleanFact(bool Value) : ValueFact;
 	private sealed record IdentifierFact(string Name) : ValueFact;
 	private sealed record BinaryFact(int Index, string Operator, ValueFact Left, ValueFact Right) : ValueFact;
-	private sealed record CallFact(int Index, string Target, string FilePath, string ReturnType, Sequence<ValueFact> Arguments,
-		Sequence<string> ArgumentTypes, Sequence<BoundDefaultArgument> Defaults) : ValueFact;
+	private sealed record ArrayFact(Sequence<ValueFact> Elements) : ValueFact;
+	private sealed record ReplicationFact(ValueFact Value, int Count) : ValueFact;
+	private sealed record IndexFact(string Receiver, ValueFact Index) : ValueFact;
+	private sealed record CallFact(int Index, string Target, string FilePath, StorageType ReturnType, Sequence<ValueFact> Arguments,
+		Sequence<StorageType> ArgumentTypes, Sequence<BoundDefaultArgument> Defaults) : ValueFact;
 	private sealed record BindingPlan(Sequence<LocalBinding> Locals, Sequence<BinaryBinding> Binaries, Sequence<CallFact> Calls);
 
 	/// <summary>
@@ -582,12 +679,25 @@ internal static class ScalarBodyBindingQueries
 	private sealed class CallCapture(SymbolTable scope)
 	{
 		public SymbolTable Scope { get; } = scope;
-		public Dictionary<string, string> Names { get; set; } = new(StringComparer.Ordinal);
+		public Dictionary<string, StorageType> Names { get; set; } = new(StringComparer.Ordinal);
 		public List<(CallExpressionSyntax Syntax, FunctionSymbol Target)> Targets { get; } = [];
 		public List<CallFact> Facts { get; } = [];
 	}
 	private sealed record BinaryBinding(int Index, string OperandType, string OperationType, string ResultType, BuiltinBinaryOperatorKind Kind);
-	private sealed record LocalBinding(int Index, string Type);
+	private sealed record LocalBinding(int Index, StorageType Type);
+
+	/// <summary>
+	/// Immutable storage identity for the admitted primitive and fixed-array
+	/// domain. Compound symbols are recreated for the current revision.
+	/// </summary>
+	private sealed record StorageType(string Element, int? Length = null)
+	{
+		internal TypeSymbol Restore()
+		{
+			var primitive = TypeSymbol.FromName(Element)!;
+			return Length is { } size ? new ArrayTypeSymbol(primitive, size) : primitive;
+		}
+	}
 
 	/// <summary>
 	/// Ordered immutable input and result sequences compare by complete value.

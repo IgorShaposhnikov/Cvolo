@@ -1124,4 +1124,68 @@ public sealed class SnapshotTests
 		Assert.Same(first.Stamp, Read(original, 5).Stamp);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Fixed-array binding retains concrete extents and element types, while
+	/// current locals and index expressions use the actual revision's syntax.
+	/// </summary>
+	[Theory]
+	[InlineData("int[3] values = { 1, 2, 3 };", "int[4] values = { 1, 2, 3, 4 };")]
+	[InlineData("var int[3] values(42);", "var int[4] values(42);")]
+	public void ScalarBodyBindingTracksFixedArrayShape(string declaration, string editedDeclaration)
+	{
+		var main = "int main() { " + declaration + " return values[1] + 1; }";
+		var editedMain = "int main() { " + editedDeclaration + " return values[1] + 1; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "int Helper() { return 1; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var mainId = project.GetDocumentId("Main.cvl");
+
+		(QueryDependency Binding, Cvolo.Analysis.Symbols.VariableSymbol Symbol) Read(ProjectSnapshot snapshot, int expectedSize)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var symbol = context.VariableSymbols[local];
+			var array = Assert.IsType<Cvolo.Analysis.Symbols.Collections.ArrayTypeSymbol>(symbol.Type);
+			Assert.Equal(expectedSize, array.Size);
+			Assert.Equal("int", array.ElementType.Name);
+			var ret = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(function.Body.Statements[1]);
+			var operation = context.ResolvedBinaryExpressions[Assert.IsType<BinaryExpressionSyntax>(ret.Expression)];
+			Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, operation.BuiltinOperatorKind);
+			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
+			return (Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" }), symbol);
+		}
+
+		var first = Read(original, 3);
+		var unchanged = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From("int Helper() { return 2; }"));
+		var reused = Read(unchanged, 3);
+		Assert.Same(first.Binding.Stamp, reused.Binding.Stamp);
+		Assert.NotSame(first.Symbol, reused.Symbol);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = original.WithDocument(mainId, SourceText.From(editedMain), mode);
+			var replacement = Read(edited, 4);
+			Assert.Equal(first.Binding.Key, replacement.Binding.Key);
+			Assert.NotSame(first.Binding.Stamp, replacement.Binding.Stamp);
+		}
+
+		Assert.Same(first.Symbol, Read(original, 3).Symbol);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// Mixed array elements remain on the ordinary diagnostic-producing path.
+	/// </summary>
+	[Fact]
+	public void ScalarBodyBindingRejectsMixedArrayElements()
+	{
+		const string main = "int main() { int[2] values = { 1, true }; return values[0]; }";
+		using var fixture = TempProject.Create(("Main.cvl", main));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		Assert.Contains(snapshot.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics(), diagnostic =>
+			diagnostic.Message.Contains("Array elements must have the same type", StringComparison.Ordinal));
+	}
 }
