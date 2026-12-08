@@ -50,7 +50,7 @@ public sealed class ValidationPass(BindingContext context)
 		Intrinsics,
 		CheckBlock,
 		Generics,
-		FunctionBodyValidator.EndsWithReturn);
+		node => BodyReturnQueries.EndsWithReturn(context.SemanticQueries, node));
 
 	private SwitchValidator? _switchValidator;
 	/// <summary>Shared enum/union switch semantic validator.</summary>

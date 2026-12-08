@@ -287,4 +287,29 @@ public sealed class SnapshotTests
 		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(oldCall.Arguments)).Value);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// The return fact can be reused after a source shift, but the reported
+	/// diagnostic must refer to the current declaration. Repair removes the error.
+	/// </summary>
+	[Fact]
+	public void ReturnContractDiagnosticTracksEditedBody()
+	{
+		const string missing = "int Read() { val int value = 1; }\nint main() { return 0; }";
+		using var fixture = TempProject.Create(("Main.cvl", missing));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var id = project.GetDocumentId("Main.cvl");
+		var original = project.InitialSnapshot;
+		var error = Assert.Single(original.GetDocument(id).GetDiagnostics().Where(d => d.Message.Contains("is missing a return statement.", StringComparison.Ordinal)));
+
+		var shifted = original.WithDocument(id, SourceText.From("\n\n" + missing));
+		var shiftedError = Assert.Single(shifted.GetDocument(id).GetDiagnostics().Where(d => d.Id == error.Id));
+		Assert.NotEqual(error.Location, shiftedError.Location);
+		Assert.True(shifted.SemanticQueries.GetFamilyStatistics("body.terminal-return").Reuses > 0);
+
+		var corrected = shifted.WithDocument(id, SourceText.From(missing.Replace("val int value = 1;", "return 1;", StringComparison.Ordinal)));
+		Assert.DoesNotContain(corrected.GetDocument(id).GetDiagnostics(), d => d.Id == error.Id);
+		Assert.Contains(original.GetDocument(id).GetDiagnostics(), d => d.Id == error.Id);
+		GC.KeepAlive(original);
+	}
 }
