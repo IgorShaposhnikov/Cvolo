@@ -84,8 +84,15 @@ internal sealed class FunctionBodyValidator(
 			}
 		}
 
-		if (!ScalarBodyBindingQueries.TryBind(context, func, localScope))
-			statements.CheckBlock(func.Body!, localScope, func);
+		// Both admitted and rejected fast-path demands are actual binding
+		// observations. Retain them together with any ordinary block reads.
+		using (var bodyReads = context.SemanticQueries.BeginReadCapture())
+		{
+			if (!ScalarBodyBindingQueries.TryBind(context, func, localScope))
+				statements.CheckBlock(func.Body!, localScope, func);
+
+			context.RecordBodyBindingReads(func, bodyReads.Complete());
+		}
 
 		// Guard: Ensure non-void functions end with a return statement
 		CheckRequiredReturn(func, isMethod: false);

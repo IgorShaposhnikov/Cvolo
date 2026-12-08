@@ -29,7 +29,6 @@ internal static class ScalarBodyBindingQueries
 		if (identity is null)
 			return false;
 
-		using var reads = context.SemanticQueries.BeginReadCapture();
 		var input = Capture(context, function, scope);
 		context.SemanticQueries.SetBindingInput(Input(identity), input);
 		if (input is null)
@@ -47,7 +46,6 @@ internal static class ScalarBodyBindingQueries
 			StatementValidator.PublishLocal(context, scope, declaration, TypeSymbol.FromName(local.Type)!);
 		}
 
-		context.RecordBodyBindingReads(function, reads.Complete());
 		return true;
 	}
 

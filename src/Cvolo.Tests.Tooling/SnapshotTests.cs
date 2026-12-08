@@ -935,11 +935,11 @@ public sealed class SnapshotTests
 		var original = project.InitialSnapshot;
 		var id = project.GetDocumentId("Lib.cvl");
 
-		(Cvolo.Core.AST.Statements.VariableDeclarationSyntax Declaration, Cvolo.Analysis.Symbols.VariableSymbol Symbol, QueryDependency Binding) Read(ProjectSnapshot snapshot)
+		(Cvolo.Core.AST.Declarations.VariableDeclarationSyntax Declaration, Cvolo.Analysis.Symbols.VariableSymbol Symbol, QueryDependency Binding) Read(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var local = Assert.IsType<Cvolo.Core.AST.Statements.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
 			var symbol = context.VariableSymbols[local];
 			Assert.True(symbol.IsExplicitVal);
 			Assert.True(symbol.IsInitialized);
@@ -960,7 +960,9 @@ public sealed class SnapshotTests
 		var conflict = original.WithDocument(id, SourceText.From("global var int value = 1;"));
 		var conflictContext = conflict.GetAnalysis().BinderContext!;
 		var function = Assert.Single(conflictContext.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-		Assert.DoesNotContain(conflictContext.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		var rejected = Assert.Single(conflictContext.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		Assert.Equal(first.Binding.Key, rejected.Key);
+		Assert.NotSame(first.Binding.Stamp, rejected.Stamp);
 		var diagnostics = conflict.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics();
 		Assert.Contains(diagnostics, diagnostic => diagnostic.Message.Contains("already declared in this scope", StringComparison.Ordinal));
 		Assert.Same(first.Symbol, Read(original).Symbol);
