@@ -7,7 +7,7 @@ namespace Cvolo.Analysis.Symbols.Structs;
 /// { invoke thunk pointer, context pointer }; a native delegate is a
 /// single C function pointer. Only the safe family gets the uniform
 /// thunk ABI (see the ''Safe Delegates &amp; Borrowed Closures'' increment).
-/// Nominal identity is the fully-qualified mangled name plus generic arity;
+/// Nominal identity is the defining declaration plus canonical type arguments;
 /// two distinct declarations remain distinct types even with identical
 /// signatures, so identity must never reduce to signature shape.
 /// </summary>
@@ -18,9 +18,18 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 
 	/// <summary>The required uniform thunk signature parameter list (context pointer first).</summary>
 	private static readonly string[] ThunkContextPrefix = ["void*"];
-	public TypeSymbol ReturnType { get; private set; }
+	private TypeSymbol _returnType;
+	private IReadOnlyList<ParameterSymbol> _parameters;
 
-	public IReadOnlyList<ParameterSymbol> Parameters { get; private set; }
+	/// <summary>
+	/// Dependent signatures read completed definition facts on demand. Publishing the type key
+	/// does not require a concrete signature or runtime representation.
+	/// </summary>
+	internal Func<TypeSymbol>? ProjectOpenReturnType { get; init; }
+	internal Func<IReadOnlyList<ParameterSymbol>>? ProjectOpenParameters { get; init; }
+
+	public TypeSymbol ReturnType => ProjectOpenReturnType is null ? _returnType : ProjectOpenReturnType();
+	public IReadOnlyList<ParameterSymbol> Parameters => ProjectOpenParameters is null ? _parameters : ProjectOpenParameters();
 
 	/// <summary>True for the 'unsafe "C"' native function-pointer family.</summary>
 	public bool IsNative { get; }
@@ -31,14 +40,16 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 	/// <summary>Generic parameter names for template declarations (empty for non-generic).</summary>
 	public IReadOnlyList<string> GenericParameters { get; }
 
-	/// <summary>Concrete type arguments for an instantiated generic delegate (empty otherwise).</summary>
+	/// <summary>
+	/// Ordered bound arguments for a generic application; empty for a declaration.
+	/// </summary>
 	public IReadOnlyList<TypeSymbol> GenericTypeArguments { get; }
 
 	/// <summary>True when this symbol is the uninstantiated generic template declaration.</summary>
 	public bool IsTemplate => GenericParameters.Count > 0;
 
 	/// <summary>True when this symbol is a fully-applied generic instantiation.</summary>
-	public bool IsInstantiation => GenericTypeArguments.Count > 0;
+	public bool IsInstantiation => GenericTypeArguments.Count > 0 && OpenApplication is null;
 
 	public DelegateTypeSymbol(
 		string name,
@@ -47,13 +58,13 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 		IReadOnlyList<string> genericParameters,
 		IReadOnlyList<TypeSymbol> genericTypeArguments,
 		bool isNative,
-		string? callingConvention)
-		: base(name)
+		string? callingConvention, TypeIdentity? identity = null)
+		: base(name, identity)
 	{
-		ReturnType = returnType;
-		Parameters = parameters;
+		_returnType = returnType;
+		_parameters = parameters;
 		GenericParameters = genericParameters;
-		GenericTypeArguments = genericTypeArguments;
+		GenericTypeArguments = Array.AsReadOnly(genericTypeArguments.ToArray());
 		IsNative = isNative;
 		CallingConvention = callingConvention;
 	}
@@ -66,19 +77,9 @@ public sealed class DelegateTypeSymbol : TypeSymbol
 	/// </summary>
 	public void CompleteSignature(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters)
 	{
-		ReturnType = returnType;
-		Parameters = parameters;
+		_returnType = returnType;
+		_parameters = parameters;
 	}
-
-	/// <summary>
-	/// Stable nominal identity: fully-qualified mangled name + generic arity.
-	/// Independent of signature shape and of the name-only base equality.
-	/// </summary>
-	private string NominalIdentity => $"{Name}|arity:{GenericParameters.Count}";
-
-	public override bool Equals(object? obj) => obj is DelegateTypeSymbol other && NominalIdentity == other.NominalIdentity;
-
-	public override int GetHashCode() => NominalIdentity.GetHashCode();
 
 	public override string ToString() => $"delegate {ReturnType.Name} {Name}";
 

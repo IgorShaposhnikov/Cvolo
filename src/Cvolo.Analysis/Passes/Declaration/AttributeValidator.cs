@@ -47,7 +47,8 @@ internal sealed class AttributeValidator(BindingContext context)
 		DiagnosticIds.AutoInferMutationWarning,
 		DiagnosticIds.MustUseIgnoredWarning,
 		DiagnosticIds.InlineOnRecursiveFunction,
-		DiagnosticIds.LargeCopyWarning
+		DiagnosticIds.LargeCopyWarning,
+		DiagnosticIds.NoAliasContractViolation
 	];
 
 	/// <summary>

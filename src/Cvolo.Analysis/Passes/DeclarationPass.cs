@@ -21,7 +21,7 @@ public sealed class DeclarationPass(BindingContext context)
 	private readonly NativeAbiPostDeclarationValidator _nativeAbiPost = new(context);
 	private readonly BuiltinValidator _builtins = new(context);
 	private ExtensionRegistrar? _extensions;
-	private ExtensionRegistrar Extensions => _extensions ??= new(context, _functions, _destructors, _genericDefaultCopies);
+	private ExtensionRegistrar Extensions => _extensions ??= new(context, _functions, _destructors);
 	/// <summary>
 	/// The compiler's built-in attribute names, without the optional <c>Attribute</c> suffix, in
 	/// declaration order. Tooling surfaces use this forwarding property to preserve the existing
@@ -113,6 +113,10 @@ public sealed class DeclarationPass(BindingContext context)
 			}
 		}
 
+		// Resolve explicit specialization ownership only after every template is registered,
+		// including specializations written before their defining declaration.
+		context.BindExplicitFunctionSpecializations();
+
 		// Pass 1.1: interface conformances are staged until every requires-clause can be proved
 		// against the complete set of extensions, independent of declaration order.
 		context.PublishPendingInterfaceConformances();
@@ -139,6 +143,7 @@ public sealed class DeclarationPass(BindingContext context)
 		// constraints (CVL1042). This must run AFTER Pass 1 registers extension methods —
 		// structural protocol conformance is proven by the presence of the extended methods
 		// on the concrete type — so it cannot live inside Pass 0a's DeclareStruct.
+		_genericDefaultCopies.Validate(units);
 		_genericDefaults.Validate(units);
 	}
 }

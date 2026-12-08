@@ -9,25 +9,35 @@ namespace Cvolo.Analysis.Passes.Declaration;
 /// </summary>
 internal sealed class GenericDefaultCopyValidator(BindingContext context)
 {
-	private readonly ClassificationAnalyzer _classification = new(context);
-
 	/// <summary>
-	/// Validates default generic arguments declared by a generic struct template.
+	/// Checks defaults only after storage, embedded fields and destructor declarations have
+	/// been registered. A declaration shell is not evidence of a trivial copy.
 	/// </summary>
-	public void Validate(StructDeclarationSyntax declaration)
-		=> ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+	public void Validate(IEnumerable<CompilationUnitSyntax> units)
+	{
+		foreach (var unit in units)
+		{
+			context.CurrentUnit = unit;
+			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			var members = unit.NamespaceDeclaration is null ? unit.Members : unit.NamespaceDeclaration.Members;
 
-	/// <summary>
-	/// Validates default generic arguments declared by a generic union template.
-	/// </summary>
-	public void Validate(UnionDeclarationSyntax declaration)
-		=> ValidateDefaults(declaration.GenericParameterDefaults, declaration);
-
-	/// <summary>
-	/// Validates default generic arguments declared by a generic extension template.
-	/// </summary>
-	public void Validate(ExtensionDeclarationSyntax declaration)
-		=> ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+			foreach (var member in members)
+			{
+				switch (member)
+				{
+					case StructDeclarationSyntax declaration:
+						ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+						break;
+					case UnionDeclarationSyntax declaration:
+						ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+						break;
+					case ExtensionDeclarationSyntax declaration:
+						ValidateDefaults(declaration.GenericParameterDefaults, declaration);
+						break;
+				}
+			}
+		}
+	}
 
 	/// <summary>
 	/// Reports CVL1040 for each known default type whose copy classification is not
@@ -39,7 +49,7 @@ internal sealed class GenericDefaultCopyValidator(BindingContext context)
 		foreach (var (parameterName, defaultTypeName) in defaults)
 		{
 			var defaultType = context.ResolveType(defaultTypeName);
-			if (defaultType is null || _classification.Classify(defaultType) == CopyKind.TrivialCopy)
+			if (defaultType is null || context.Classification.Classify(defaultType) is CopyKind.TrivialCopy or CopyKind.Unavailable)
 				continue;
 
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];

@@ -13,8 +13,7 @@ namespace Cvolo.Analysis.Passes;
 
 public sealed class ValidationPass(BindingContext context)
 {
-	private ClassificationAnalyzer? _classification;
-	private ClassificationAnalyzer Classification => _classification ??= new ClassificationAnalyzer(context);
+	private ClassificationAnalyzer Classification => context.Classification;
 
 	private OverloadResolver? _overloadResolver;
 	/// <summary>Shared overload candidate discovery and signature scoring service.</summary>
@@ -173,10 +172,10 @@ public sealed class ValidationPass(BindingContext context)
 						// For explicit template specializations, validate the registered monomorphized version
 						if (func.GenericParameters.Count > 0)
 						{
-							var mangledName = context.GetMangledName(func.Name, context.CurrentNamespace);
-							var instName = $"{mangledName}<{string.Join(", ", func.GenericParameters)}>";
-							var instDecl = context.MonomorphizedFunctionDecls.First(d => d.Name == instName);
-							FunctionBodies.ValidateFunctionBody(instDecl);
+							if (context.ExplicitFunctionSpecializationDeclarations.TryGetValue(func, out var instDecl))
+							{
+								FunctionBodies.ValidateFunctionBody(instDecl);
+							}
 						}
 						else
 						{
@@ -217,7 +216,7 @@ public sealed class ValidationPass(BindingContext context)
 					// their scope lets the members be checked instead of silently skipped.
 					var extensionScopeDepth = context.GenericParameterScopes.Count;
 					if (genericExtendedType)
-						context.PushGenericScope("extension", extDecl.ExtendedTypeName, extDecl.GenericParameters);
+						context.PushGenericScope("extension", extDecl.ExtendedTypeName, extDecl.GenericParameters, extDecl);
 
 					foreach (var method in extDecl.Methods
 						.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration()))
@@ -230,7 +229,7 @@ public sealed class ValidationPass(BindingContext context)
 						// own parameters can still be bound and checked.
 						var genericScopeDepth = context.GenericParameterScopes.Count;
 						if (method.GenericParameters.Count > 0)
-							context.PushGenericScope("method", method.Name, method.GenericParameters);
+							context.PushGenericScope("method", method.Name, method.GenericParameters, method);
 
 						try
 						{
@@ -304,12 +303,14 @@ public sealed class ValidationPass(BindingContext context)
 
 				// a specialization that produced new errors is Rejected and must not
 				// be emitted; otherwise it is Ready.
-				context.MonomorphizationStates[emitName] =
-					context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
-						? MonomorphizationState.Rejected
-						: MonomorphizationState.Ready;
+				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
+					? MonomorphizationState.Rejected
+					: MonomorphizationState.Ready;
+				context.SetMonomorphizationState(context.GetGeneratedFunctionSymbol(decl), state);
 			}
 		}
+
+		_validation.NoAlias.Complete(context);
 	}
 
 	/// <summary>

@@ -2,12 +2,23 @@ using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols.Structs;
 
-public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbol> fields, StructTypeSymbol? embeddedType = null) : TypeSymbol(name)
+public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbol> fields, StructTypeSymbol? embeddedType = null, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	private readonly List<StructFieldSymbol> _fields = [.. fields];
 	private bool _isSequentialLayout;
 
-	public List<StructFieldSymbol> Fields => _fields;
+	/// <summary>
+	/// A concrete precompiled API declaration must use its own verified producer plan.
+	/// Source-backed templates and local declarations compute their current layout instead.
+	/// </summary>
+	internal bool RequiresProducerLayout { get; init; }
+
+	/// <summary>
+	/// Open applications project the current definition shape without publishing concrete fields or storage.
+	/// </summary>
+	internal Func<List<StructFieldSymbol>>? ProjectOpenFields { get; init; }
+
+	public List<StructFieldSymbol> Fields => ProjectOpenFields is null ? _fields : ProjectOpenFields();
 
 	/// <summary>
 	/// Increments whenever a mutation can change the authoritative physical layout. Layout caches
@@ -30,7 +41,17 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	/// The resolved, flattened embedded type composition this struct
 	/// inherits fields from (via the `struct T embed Base` clause), if any.
 	/// </summary>
-	public StructTypeSymbol? EmbeddedType { get; } = embeddedType;
+	public StructTypeSymbol? EmbeddedType { get; private set; } = embeddedType;
+
+	/// <summary>
+	/// Completes embedding without replacing the declaration referenced by earlier type resolutions.
+	/// </summary>
+	internal void CompleteEmbedding(StructTypeSymbol baseType, IEnumerable<StructFieldSymbol> fields)
+	{
+		EmbeddedType = baseType;
+		PopulateFields(fields);
+	}
+
 	/// <summary>
 	/// If true, disables auto-inference for extension methods. 
 	/// Every extension method must explicitly mark 'ref this' or 'refvar this'.

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
@@ -127,17 +128,19 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 
 		// 3. Syntactic parsing pass
 		var binder = new Binder();
-		binder.Context.NativePointerBytes = IntPtr.Size;
-		// Layout is target-parameterized, so the layout results this run produces (sizeof, alignof,
-		// offsetof, emitted data layout) carry the target they were computed for.
-		binder.Context.NativeTargetDisplay = TargetTriple.HostTriple();
-		// Keep semantic-only checks independent of native LLVM, like editor tooling. A
-		// native compilation uses the same actual target data layout as package emission.
+		var targetTriple = TargetTriple.HostTriple();
+		var pointerBytes = IntPtr.Size;
+		string? dataLayout = null;
+		// Semantic-only checks use the managed profile. Native compilation resolves the
+		// actual backend input once, before binding or registering package plans.
 		if (!checkOnly && !emitLowered)
 		{
 			CodeGenerator.EnsureTargetsInitialized();
-			binder.Context.NativeDataLayout = new TargetLayout().ResolveDataLayout(binder.Context.NativeTargetDisplay);
+			dataLayout = new TargetLayout().ResolveDataLayout(targetTriple);
+			pointerBytes = TargetLayout.ResolvePointerBits(dataLayout) / 8;
 		}
+
+		binder.Context.ConfigureTarget(TargetContext.Create(targetTriple, pointerBytes, dataLayout));
 		var asts = new List<CompilationUnitSyntax>();
 		var sourceNativeLibraryUsages = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
 		ISyntaxParser parser = new AntlrSyntaxParser();
@@ -189,14 +192,14 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				if (external.StructLayouts is { Count: > 0 } layouts)
 				{
 					foreach (var (_, plan) in layouts)
-						binder.Context.LayoutService.RegisterImportedPlan(plan);
+						binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(external.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing.")));
 				}
 			}
 			else
 				binder.Context.PackageTemplateUnits.Add(external.Unit);
 
 			if (external.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
-				binder.Context.UnitPackageIds[externalContext] = externalPackageId;
+				binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
 		}
 
 		// Cross-file declaration index feeding the try/catch lowering (function

@@ -1,0 +1,22 @@
+/// <summary>
+/// Feature: nested open aggregate applications retain a finite declaration shape.
+/// </summary>
+/// <remarks>
+/// Before 0.0.21 open applications collapsed to the generic definition. INC 11.1
+/// gives each application its own semantic key. Distinct nested applications of
+/// one definition must not be mistaken for an inline recursive declaration.
+/// </remarks>
+struct Holder<T>
+{
+    T Value;
+}
+
+struct Outer<T>
+{
+    Holder<Holder<T>> Nested;
+}
+
+int main()
+{
+    return 0;
+}

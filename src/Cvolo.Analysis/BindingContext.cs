@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Cvolo.Analysis.Constants;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Passes;
@@ -19,14 +20,62 @@ using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis;
 
-public sealed class BindingContext
+public sealed partial class BindingContext
 {
-	/// <summary>Native pointer width in bytes for target-sensitive semantic ABI validation.</summary>
-	public int NativePointerBytes { get; set; } = IntPtr.Size;
-	/// <summary>Whether the active target family has a verified aggregate C-ABI lowering.</summary>
-	public bool NativeAggregateAbiSupported { get; set; } =
-		(System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture is System.Runtime.InteropServices.Architecture.X64 or System.Runtime.InteropServices.Architecture.Arm64)
-		&& (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS());
+	private TargetContext? _target;
+	private int _configuredPointerBytes = IntPtr.Size;
+	private string _configuredTargetDisplay = "host";
+	private string? _configuredDataLayout;
+	private bool _allowNativeAggregates = true;
+
+	/// <summary>
+	/// One target input for the entire binding snapshot. Access seals the pre-bind configuration;
+	/// facts and imported plans can never survive a target mutation within this snapshot.
+	/// </summary>
+	public TargetContext Target => _target ??= TargetContext.Create(_configuredTargetDisplay, _configuredPointerBytes, _configuredDataLayout, _allowNativeAggregates);
+
+	/// <summary>
+	/// Configures the resolved target before any semantic query or imported-plan registration.
+	/// Changing target requires a new binding context.
+	/// </summary>
+	public void ConfigureTarget(TargetContext target)
+	{
+		ArgumentNullException.ThrowIfNull(target);
+		if (_target is not null && !ReferenceEquals(_target, target))
+			throw new InvalidOperationException("The target is already fixed for this binding snapshot.");
+
+		_target = target;
+	}
+
+	private void RequireUnsealedTarget()
+	{
+		if (_target is not null)
+			throw new InvalidOperationException("The target is already fixed for this binding snapshot.");
+	}
+
+	/// <summary>
+	/// Pre-bind compatibility configuration for existing standalone binder clients.
+	/// Production clients supply one resolved TargetContext.
+	/// </summary>
+	public int NativePointerBytes
+	{
+		get => _target?.PointerBytes ?? _configuredPointerBytes;
+		set
+		{
+			RequireUnsealedTarget();
+			_configuredPointerBytes = value;
+		}
+	}
+
+	public bool NativeAggregateAbiSupported
+	{
+		get => Target.SupportsNativeAggregateAbi;
+		set
+		{
+			RequireUnsealedTarget();
+			_allowNativeAggregates = value;
+		}
+	}
 	public DiagnosticBag Diagnostics { get; } = new();
 	private ClassificationAnalyzer? _classification;
 	public ClassificationAnalyzer Classification => _classification ??= new ClassificationAnalyzer(this);
@@ -87,20 +136,11 @@ public sealed class BindingContext
 	public Dictionary<string, FunctionSymbol> MonomorphizedFunctions { get; } = [];
 	public List<FunctionDeclarationSyntax> MonomorphizedFunctionDecls { get; } = [];
 
-	// Transaction lifecycle for each monomorphized specialization, keyed by the
-	// same canonical instantiation name used in MonomorphizedFunctions. See MonomorphizationState.
-	public Dictionary<string, MonomorphizationState> MonomorphizationStates { get; } = new(StringComparer.Ordinal);
-
-	/// <summary>
-	/// Reports whether <paramref name="instName"/> currently names an emittable, validated
-	/// specialization. Only <see cref="MonomorphizationState.Ready"/> is usable; a missing entry
-	/// is treated as <see cref="MonomorphizationState.Absent"/>.
-	/// </summary>
-	public bool IsMonomorphizationReady(string instName)
-		=> MonomorphizationStates.TryGetValue(instName, out var state) && state == MonomorphizationState.Ready;
-
 	// Canonical Type Cache (Phase 3: Ensuring structural equality)
-	private readonly Dictionary<string, TypeSymbol> _typeCache = [];
+	private readonly Dictionary<(CompilationUnitSyntax? Unit, string? Namespace, GenericParameterScope? Scope, string Name), TypeSymbol> _typeCache = [];
+	private readonly TypeUniverse _typeUniverse = new();
+	private readonly Dictionary<TypeIdentity, TypeSymbol> _constructedTypes = [];
+	private readonly Dictionary<SyntaxNode, TypeIdentity> _genericOwners = new(ReferenceEqualityComparer.Instance);
 
 	// Per-compilation work budget for expanding specialization demands. The limit is a
 	// resource guard (not a language nesting limit): finite nesting is a handful of
@@ -248,73 +288,51 @@ public sealed class BindingContext
 	public Dictionary<ExpressionSyntax, long> ResolvedLayoutConstants { get; } = [];
 
 	/// <summary>
-	/// The identity of the compilation target the semantic layout is computed for. It travels with
-	/// every layout result so a consumer can tell which target a size or offset belongs to; the
-	/// compiler driver sets it from the resolved target triple.
+	/// Pre-bind target spelling. After target publication this is a read-only projection.
 	/// </summary>
-	public string NativeTargetDisplay { get; set; } = "host";
-
-	/// <summary>LLVM ABI data layout supplied by target-aware package compilation.</summary>
-	public string? NativeDataLayout { get; set; }
-
-	private Cvolo.Analysis.Layout.TypeLayoutService? _layoutService;
-	private int _layoutServicePointerBytes = -1;
-	private string? _layoutServiceTarget;
-	private string? _layoutServiceDataLayout;
-
-	/// <summary>The shared target-aware semantic layout service for the active pointer width.</summary>
-	public Cvolo.Analysis.Layout.TypeLayoutService LayoutService
+	public string NativeTargetDisplay
 	{
-		get
+		get => _target?.Triple ?? _configuredTargetDisplay;
+		set
 		{
-			if (_layoutService is null
-				|| _layoutServicePointerBytes != NativePointerBytes
-				|| !string.Equals(_layoutServiceTarget, NativeTargetDisplay, StringComparison.Ordinal)
-				|| !string.Equals(_layoutServiceDataLayout, NativeDataLayout, StringComparison.Ordinal))
-			{
-				_layoutService = new Cvolo.Analysis.Layout.TypeLayoutService(NativePointerBytes, NativeTargetDisplay, NativeDataLayout);
-				_layoutServicePointerBytes = NativePointerBytes;
-				_layoutServiceTarget = NativeTargetDisplay;
-				_layoutServiceDataLayout = NativeDataLayout;
-			}
-
-			return _layoutService;
+			RequireUnsealedTarget();
+			_configuredTargetDisplay = value;
 		}
 	}
 
 	/// <summary>
-	/// Evaluates a compile-time layout operator (<c>sizeof</c>/<c>alignof</c>/<c>offsetof</c>)
-	/// against the current target layout, independent of the semantic validation pass.
+	/// Pre-bind native data-layout input, retained for existing binder clients.
 	/// </summary>
-	public long EvaluateLayoutConstant(ExpressionSyntax expression)
+	public string? NativeDataLayout
 	{
-		switch (expression)
+		get => _target is null ? _configuredDataLayout : _target.DataLayout;
+		set
 		{
-			case SizeofExpressionSyntax sizeofExpression:
-				{
-					var type = ResolveType(sizeofExpression.TypeName);
-					return type is null ? 0L : LayoutService.GetLayout(type).Size;
-				}
-			case AlignofExpressionSyntax alignofExpression:
-				{
-					var type = ResolveType(alignofExpression.TypeName);
-					return type is null ? 0L : LayoutService.GetLayout(type).Alignment;
-				}
-			case OffsetofExpressionSyntax offsetofExpression:
-				{
-					var type = ResolveType(offsetofExpression.TypeName);
-					if (type is null)
-						return 0L;
-
-					var path = new List<string>(offsetofExpression.Members.Count);
-					foreach (var member in offsetofExpression.Members)
-						path.Add(member.Name);
-
-					return LayoutService.TryGetFieldOffset(type, path) ?? 0L;
-				}
-			default:
-				return 0L;
+			RequireUnsealedTarget();
+			_configuredDataLayout = value;
 		}
+	}
+
+	private TypeLayoutService? _layoutService;
+
+	/// <summary>
+	/// The layout authority for this snapshot's immutable target, including imported plans.
+	/// </summary>
+	public TypeLayoutService LayoutService => _layoutService ??= new TypeLayoutService(Target);
+
+	/// <summary>
+	/// Resolves a layout constant through the shared constant evaluator. An invalid or
+	/// dependent result must not become an executable zero constant.
+	/// </summary>
+	public long RequireLayoutConstant(ExpressionSyntax expression)
+	{
+		if (ResolvedLayoutConstants.TryGetValue(expression, out var value))
+			return value;
+
+		if (Constants.ConstantExpressionEvaluator.TryEvaluateLayout(expression, this, out value))
+			return value;
+
+		throw new InvalidOperationException("No concrete layout constant is available for emission.");
 	}
 
 	/// <summary>
@@ -378,8 +396,25 @@ public sealed class BindingContext
 	// Delegating-constructor targets (this(...) initializer), keyed by the delegating
 	// constructor's overloaded name; used by the code generator to emit the chained call.
 	public Dictionary<string, FunctionSymbol> ConstructorDelegationTargets { get; } = [];
-	// Destructors registered via '~T()' extension members, keyed by the extended type name
-	public Dictionary<string, FunctionSymbol> Destructors { get; } = [];
+	/// <summary>
+	/// Destructors bound to the exact owner declaration or concrete specialization.
+	/// The callable's linkage name is not a key for ownership facts.
+	/// </summary>
+	public Dictionary<TypeIdentity, FunctionSymbol> Destructors { get; } = [];
+
+	/// <summary>
+	/// Registers a bound destructor and publishes the corresponding struct fact for
+	/// consumers that inspect a type without access to the binding context.
+	/// </summary>
+	internal void RegisterDestructor(TypeSymbol owner, FunctionSymbol symbol)
+	{
+		Destructors[owner.Identity] = symbol;
+		if (owner is StructTypeSymbol structType)
+		{
+			structType.HasDestructor = true;
+		}
+	}
+
 	// Data-segment globals in declaration order
 	public List<(GlobalVariableDeclarationSyntax Node, VariableSymbol Symbol)> GlobalVariables { get; } = [];
 	// Globals keyed by fully-qualified name ("Ns.Sub.Name"); the declaration-time collision check.
@@ -388,21 +423,41 @@ public sealed class BindingContext
 	public Dictionary<string, List<VariableSymbol>> GlobalsByShortName { get; } = new(StringComparer.Ordinal);
 	// Constructors registered via 'T(...)' extension members, keyed by the struct type name
 	public Dictionary<string, List<FunctionSymbol>> Constructors { get; } = [];
-	// Store generic extension templates, keyed by the extended template struct name (mangled).
-	public Dictionary<string, List<ExtensionDeclarationSyntax>> GenericExtensionTemplates { get; } = [];
+	// Generic extension templates belong to the resolved nominal definition.
+	public Dictionary<TypeIdentity, List<ExtensionDeclarationSyntax>> GenericExtensionTemplates { get; } = [];
 	// Generic extensions can live in a different source unit than the generic owner (for example
 	// user code extending System.Result<T, E>). Keep the declaration unit per template so a later
 	// monomorphized body resolves names, spans, and associated calls in the extension's own file.
 	public Dictionary<ExtensionDeclarationSyntax, CompilationUnitSyntax> GenericExtensionTemplateUnits { get; } = [];
 
+	private readonly Dictionary<ExtensionDeclarationSyntax, (TypeSymbol Definition, SyntaxNode Declaration, IReadOnlyList<string> Parameters)> _genericExtensionOwners = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Links an extension header to its resolved owner declaration. The existing extension model
+	/// exposes the owner's named generic parameters; it does not introduce unrelated parameters
+	/// with the same spelling.
+	/// </summary>
+	internal void RegisterGenericExtensionOwner(ExtensionDeclarationSyntax extension, TypeSymbol owner)
+	{
+		if (GenericStructTemplates.TryGetValue(owner.Name, out var structure))
+		{
+			_genericExtensionOwners.Add(extension, (owner, structure, structure.GenericParameters));
+		}
+		else if (GenericUnionTemplates.TryGetValue(owner.Name, out var union))
+		{
+			_genericExtensionOwners.Add(extension, (owner, union, union.GenericParameters));
+		}
+	}
+
+
 	/// <summary>
 	/// Extension members that declare their own type parameters (<c>extension Box { Box .From&lt;T&gt;() }</c>),
-	/// keyed by the same base mangled name shape as <see cref="OverloadedFunctions"/>
+	/// keyed by semantic owner and the base mangled name used by <see cref="OverloadedFunctions"/>
 	/// (<c>Namespace.Type.Member</c>). The owner type is retained so a call site can resolve the owner
 	/// semantically, substitute the type arguments, and only then register a concrete candidate in the
 	/// associated or instance overload table. A template never becomes a callable symbol on its own.
 	/// </summary>
-	public Dictionary<string, List<GenericExtensionMethodTemplate>> GenericExtensionMethodTemplates { get; } = [];
+	public Dictionary<(TypeIdentity Owner, string LookupName), List<GenericExtensionMethodTemplate>> GenericExtensionMethodTemplates { get; } = [];
 
 	// Store monomorphized extension method/constructor declarations
 	public List<SyntaxNode> MonomorphizedExtensionDecls { get; } = [];
@@ -445,8 +500,28 @@ public sealed class BindingContext
 	public Dictionary<string, InterfaceDeclarationSyntax> InterfaceTemplates { get; } = [];
 	public Dictionary<string, InterfaceTypeSymbol> InterfaceTypes { get; } = [];
 
-	// Concrete type name (mangled) -> set of canonical closed interface names it conforms to.
-	public Dictionary<string, HashSet<string>> Conformance { get; } = [];
+	// Published nominal conformance evidence belongs to the exact concrete and interface identities.
+	private readonly Dictionary<TypeIdentity, HashSet<TypeIdentity>> _conformance = [];
+
+	/// <summary>
+	/// Read-only snapshot of published nominal evidence for inspection and verification.
+	/// Neither the dictionary nor its sets expose mutable registry state.
+	/// </summary>
+	internal IReadOnlyDictionary<TypeIdentity, IReadOnlySet<TypeIdentity>> Conformance
+	{
+		get
+		{
+			return _conformance.ToDictionary(entry => entry.Key, entry => (IReadOnlySet<TypeIdentity>)new HashSet<TypeIdentity>(entry.Value));
+		}
+	}
+
+	/// <summary>
+	/// Tests published nominal conformance without repeating source-name resolution.
+	/// </summary>
+	public bool HasInterfaceConformance(TypeSymbol owner, InterfaceTypeSymbol iface)
+	{
+		return _conformance.TryGetValue(owner.Identity, out var interfaces) && interfaces.Contains(iface.Identity);
+	}
 
 	// A conformance is only published after its members and requires-clause are validated.
 	// Records stay pending while a required contract may still be proved by a later extension.
@@ -458,11 +533,11 @@ public sealed class BindingContext
 		IReadOnlyDictionary<string, TypeSymbol> OwnerSubstitution);
 
 	private readonly List<PendingInterfaceConformance> _pendingInterfaceConformances = [];
-	private readonly HashSet<string> _pendingInterfaceConformanceKeys = [];
-	private readonly HashSet<string> _publishedInterfaceConformanceKeys = [];
-	public Dictionary<string, IReadOnlyList<InterfaceMethodDeclarationSyntax>> InterfaceEffectiveMembers { get; } = [];
-	private readonly HashSet<string> _interfaceMemberCycles = [];
-	private readonly HashSet<string> _interfaceAncestorCycles = [];
+	private readonly HashSet<(TypeIdentity Owner, TypeIdentity Interface)> _pendingInterfaceConformanceKeys = [];
+	private readonly HashSet<(TypeIdentity Owner, TypeIdentity Interface)> _publishedInterfaceConformanceKeys = [];
+	public Dictionary<TypeIdentity, IReadOnlyList<InterfaceMethodDeclarationSyntax>> InterfaceEffectiveMembers { get; } = [];
+	private readonly HashSet<TypeIdentity> _interfaceMemberCycles = [];
+	private readonly HashSet<TypeIdentity> _interfaceAncestorCycles = [];
 
 	// Interface-parameterized function templates (implicit generics, e.g. void Draw(IWidget w)),
 	// keyed by the mangled base name. Monomorphized per call site with a concrete conforming type.
@@ -509,10 +584,27 @@ public sealed class BindingContext
 	/// and go-to-definition can tell a type parameter apart from a real type of the same name, and
 	/// so the same mechanism serves every declaration kind instead of one special-cased form.
 	/// </summary>
-	public sealed record GenericParameterScope(string OwnerKind, string OwnerName, IReadOnlyList<string> ParameterNames)
+	public sealed record GenericParameterScope(string OwnerKind, string OwnerName, IReadOnlyList<string> ParameterNames, TypeIdentity OwnerIdentity)
 	{
-		public bool Contains(string name) =>
-			ParameterNames.Any(parameter => string.Equals(parameter, name, StringComparison.Ordinal));
+		internal TypeSymbol? ExtendedDefinition { get; init; }
+		internal IReadOnlyDictionary<string, TypeIdentity> OwnerParameterBindings { get; init; } = new Dictionary<string, TypeIdentity>(StringComparer.Ordinal);
+
+		public bool Contains(string name)
+		{
+			return ParameterNames.Any(parameter => string.Equals(parameter, name, StringComparison.Ordinal));
+		}
+
+		/// <summary>
+		/// Resolves an imported owner parameter or the scope's own parameter by declaration ordinal.
+		/// </summary>
+		internal TypeIdentity GetParameterIdentity(string name)
+		{
+			if (OwnerParameterBindings.TryGetValue(name, out var identity))
+				return identity;
+
+			var ordinal = ParameterNames.ToList().IndexOf(name);
+			return TypeIdentity.Parameter(OwnerIdentity, ordinal);
+		}
 	}
 
 	/// <summary>Owner scopes, innermost last.</summary>
@@ -524,13 +616,43 @@ public sealed class BindingContext
 	/// generic declaration: it does not instantiate the generic and emits no code, it only makes
 	/// the parameter names resolvable while the template body is bound.
 	/// </summary>
-	public GenericParameterScope PushGenericScope(string ownerKind, string ownerName, IEnumerable<string> parameterNames)
+	public GenericParameterScope PushGenericScope(string ownerKind, string ownerName, IEnumerable<string> parameterNames, SyntaxNode? owner = null)
 	{
 		var names = parameterNames as IReadOnlyList<string> ?? parameterNames.ToList();
-		var scope = new GenericParameterScope(ownerKind, ownerName, names);
+		var scope = new GenericParameterScope(ownerKind, ownerName, names, owner is null ? _typeUniverse.AllocateDeclaration() : GetGenericOwner(owner));
+		if (owner is ExtensionDeclarationSyntax extension && _genericExtensionOwners.TryGetValue(extension, out var extended))
+		{
+			var bindings = new Dictionary<string, TypeIdentity>(StringComparer.Ordinal);
+			var ownerIdentity = GetGenericOwner(extended.Declaration);
+			for (var ordinal = 0; ordinal < extended.Parameters.Count; ordinal++)
+			{
+				var parameter = extended.Parameters[ordinal];
+				if (names.Contains(parameter, StringComparer.Ordinal))
+				{
+					bindings.Add(parameter, TypeIdentity.Parameter(ownerIdentity, ordinal));
+				}
+			}
+
+			scope = scope with { ExtendedDefinition = extended.Definition, OwnerParameterBindings = bindings };
+		}
+
 		GenericParameterScopes.Push(scope);
 		ActiveGenericParametersStack.Push([.. names]);
 		return scope;
+	}
+
+	/// <summary>
+	/// Assigns one immutable parameter owner token to a declaration within this binding context.
+	/// </summary>
+	private TypeIdentity GetGenericOwner(SyntaxNode declaration)
+	{
+		if (!_genericOwners.TryGetValue(declaration, out var identity))
+		{
+			identity = _typeUniverse.AllocateDeclaration();
+			_genericOwners.Add(declaration, identity);
+		}
+
+		return identity;
 	}
 
 	/// <summary>Ends the innermost generic scope pushed by <see cref="PushGenericScope"/>.</summary>
@@ -593,6 +715,132 @@ public sealed class BindingContext
 	/// project source are absent, because a project is its own ownership scope.
 	/// </summary>
 	public Dictionary<CompilationContext, string> UnitPackageIds { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// The verified producer binding retained for each imported unit, separate from its source name.
+	/// </summary>
+	public sealed record PackageProducer(string PackageId, string Version, string? ArtifactFingerprint);
+
+	private PackageModuleKey? _projectPackageModule;
+	private readonly Dictionary<PackageDeclarationKey, TypeIdentity> _packageDeclarationIdentities = [];
+
+	/// <summary>
+	/// Identifies this package being built, before declarations are registered. Unlike imported
+	/// producers it has no completed archive fingerprint, and its units keep project ownership.
+	/// </summary>
+	public void SetProjectPackageModule(string packageId, string version)
+	{
+		var module = new PackageModuleKey(packageId, version);
+		if (_projectPackageModule is not null && _projectPackageModule != module)
+			throw new InvalidOperationException("The project package module cannot change during binding.");
+
+		_projectPackageModule = module;
+	}
+
+	/// <summary>
+	/// Allocates the declaration identity once and shares it with its generic parameter owner.
+	/// Duplicate source declarations are rejected by the registrar before this publication.
+	/// A package key is derived from resolved producer facts, not the reconstructed unit path.
+	/// </summary>
+	internal TypeIdentity RegisterNominalIdentity(SyntaxNode declaration, NominalDeclarationKind kind, string qualifiedName)
+	{
+		PackageModuleKey? module = null;
+		if (TryGetPackageProducer(CurrentUnit, out var producer))
+		{
+			module = new PackageModuleKey(producer.PackageId, producer.Version);
+		}
+		else if (CurrentUnit?.Context.Origin == SourceOrigin.Project)
+		{
+			module = _projectPackageModule;
+		}
+
+		var key = module is null ? null : new PackageDeclarationKey(module, kind, qualifiedName);
+		var identity = _typeUniverse.AllocateDeclaration(key);
+		if (key is not null && !_packageDeclarationIdentities.TryAdd(key, identity))
+			throw new InvalidOperationException($"Duplicate registered producer declaration '{qualifiedName}' in '{key.Module.PackageId}'.");
+
+		_genericOwners.Add(declaration, identity);
+		return identity;
+	}
+
+	private readonly Dictionary<CompilationContext, PackageProducer> _packageProducers = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<CompilationContext> _unitsRequiringProducerLayouts = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<string, PackageProducer> _selectedProducers = new(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>
+	/// Registers a unit against the selected package graph rather than deriving identity from its file path.
+	/// An inconsistent producer cannot replace previously bound declarations.
+	/// </summary>
+	public void RegisterPackageUnit(CompilationContext unit, string packageId, string version, string? artifactFingerprint, bool requiresProducerLayout = false)
+	{
+		var producer = new PackageProducer(packageId, version, artifactFingerprint);
+		if (_selectedProducers.TryGetValue(packageId, out var selected))
+		{
+			if (!string.Equals(selected.Version, version, StringComparison.Ordinal)
+				|| !string.Equals(selected.ArtifactFingerprint, artifactFingerprint, StringComparison.OrdinalIgnoreCase))
+			{
+				throw new InvalidOperationException($"Conflicting resolved producer for '{packageId}'.");
+			}
+
+			producer = selected;
+		}
+		else
+		{
+			_selectedProducers.Add(packageId, producer);
+		}
+
+		if (_packageProducers.TryGetValue(unit, out var existing) && existing != producer)
+			throw new InvalidOperationException($"Compilation unit '{unit.FilePath}' already has a different producer.");
+
+		_packageProducers[unit] = producer;
+		UnitPackageIds[unit] = producer.PackageId;
+		if (requiresProducerLayout)
+		{
+			_unitsRequiringProducerLayouts.Add(unit);
+		}
+	}
+
+	/// <summary>
+	/// Only an API unit backed by a precompiled layout set is required to consume producer
+	/// plans. API-only archives and source rebuilds do not supply executable representations.
+	/// </summary>
+	internal bool RequiresProducerLayout(CompilationUnitSyntax unit)
+	{
+		return _unitsRequiringProducerLayouts.Contains(unit.Context);
+	}
+
+	/// <summary>
+	/// Resolves provenance for the original context, including AST nodes produced by source rewriting.
+	/// </summary>
+	public bool TryGetPackageProducer(CompilationUnitSyntax? unit, out PackageProducer producer)
+	{
+		producer = null!;
+		return unit is not null && _packageProducers.TryGetValue(unit.Context, out producer!);
+	}
+
+	/// <summary>
+	/// Describes a collision between independently resolved producers when the current
+	/// language lookup cannot distinguish their declarations. Ordinary same-module
+	/// duplicate diagnostics retain their existing wording and rules.
+	/// </summary>
+	internal string? DescribeProducerConflict(CompilationUnitSyntax? first, CompilationUnitSyntax? second)
+	{
+		if (first is null || second is null)
+			return null;
+
+		var firstImported = TryGetPackageProducer(first, out var firstProducer);
+		var secondImported = TryGetPackageProducer(second, out var secondProducer);
+		if (!firstImported && !secondImported)
+			return null;
+
+		if (firstImported && secondImported && string.Equals(firstProducer.PackageId, secondProducer.PackageId, StringComparison.OrdinalIgnoreCase))
+			return null;
+
+		var firstName = firstImported ? $"package '{firstProducer.PackageId}'" : "the current compilation";
+		var secondName = secondImported ? $"package '{secondProducer.PackageId}'" : "the current compilation";
+		return $"{firstName} and {secondName}";
+	}
+
 
 	/// <summary>
 	/// The owning package of a unit, if it came from a package rather than from project source.
@@ -1088,7 +1336,7 @@ public sealed class BindingContext
 							if (defaultType is null)
 								return null;
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
-								&& Classification.Classify(defaultType) != CopyKind.TrivialCopy)
+								&& Classification.Classify(defaultType) is CopyKind.LargeCopy or CopyKind.ResourceMove)
 							{
 								var currentFileContext = FileContexts[CurrentUnit!];
 								Diagnostics.Report(currentFileContext, new TextSpan(0, 0), $"Default value for generic parameter '{paramName}' must be a Trivial Copy Type", DiagnosticIds.DefaultMustBeTrivialCopy);
@@ -1106,18 +1354,11 @@ public sealed class BindingContext
 					}
 				}
 
-				// Open generic template binding is semantic binding, not monomorphization.
-				// A name such as Result<T, E> while T/E are active TypeParameterSymbols must
-				// resolve to the template nominal symbol without creating a synthetic
-				// Result<T,E> runtime type. Otherwise generic extension bodies are queued
-				// for later validation after the generic scope has been popped, producing
-				// false undefined-parameter/overload diagnostics. Concrete call sites still
-				// take the normal instantiation path below.
-				if (typeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseStruct;
+				// An open application has its own canonical key, but is not a runtime specialization.
+				if (typeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenApplication(baseStruct, typeArgs);
 
-				var instantiatedType = InstantiateGenericStruct(templateDecl, baseType.Name, typeArgs, name);
-				StructTypes[name] = instantiatedType;
+				var instantiatedType = InstantiateGenericStruct(templateDecl, baseType.Name, typeArgs);
 				_typeCache[cacheKey] = instantiatedType;
 				return instantiatedType;
 			}
@@ -1144,7 +1385,7 @@ public sealed class BindingContext
 							if (defaultType is null)
 								return null;
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
-								&& Classification.Classify(defaultType) != CopyKind.TrivialCopy)
+								&& Classification.Classify(defaultType) is CopyKind.LargeCopy or CopyKind.ResourceMove)
 							{
 								var currentFileContext = FileContexts[CurrentUnit!];
 								Diagnostics.Report(currentFileContext, new TextSpan(0, 0), $"Default value for generic parameter '{paramName}' must be a Trivial Copy Type", DiagnosticIds.DefaultMustBeTrivialCopy);
@@ -1162,11 +1403,10 @@ public sealed class BindingContext
 					}
 				}
 
-				if (unionTypeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseUnion;
+				if (unionTypeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenApplication(baseUnion, unionTypeArgs);
 
 				var instantiatedType = InstantiateGenericUnion(unionTemplateDecl, baseUnion.Name, unionTypeArgs);
-				UnionTypes[name] = instantiatedType;
 				_typeCache[cacheKey] = instantiatedType;
 				return instantiatedType;
 			}
@@ -1182,23 +1422,10 @@ public sealed class BindingContext
 					return null;
 				}
 
-				// An open spelling inside a generic declaration stays open until the owner is
-				// instantiated; concrete call sites then resolve the already-substituted name.
-				if (interfaceTypeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseInterface;
+				if (interfaceTypeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenApplication(baseInterface, interfaceTypeArgs);
 
-				var canonicalInterfaceName = $"{baseInterface.Name}<{string.Join(", ", interfaceTypeArgs.Select(t => t.Name))}>";
-				if (InterfaceTypes.TryGetValue(canonicalInterfaceName, out var existingInterface))
-				{
-					_typeCache[cacheKey] = existingInterface;
-					return existingInterface;
-				}
-
-				var closedInterface = new InterfaceTypeSymbol(canonicalInterfaceName, interfaceDecl, interfaceTypeArgs, baseInterface.Name)
-				{
-					Visibility = baseInterface.Visibility
-				};
-				InterfaceTypes[canonicalInterfaceName] = closedInterface;
+				var closedInterface = InstantiateGenericInterface(baseInterface, interfaceDecl, interfaceTypeArgs);
 				_typeCache[cacheKey] = closedInterface;
 				return closedInterface;
 			}
@@ -1208,8 +1435,8 @@ public sealed class BindingContext
 					return null;
 				if (protocolTypeArgs.Count != baseProtocol.GenericParameters.Count)
 					return null;
-				if (protocolTypeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseProtocol;
+				if (protocolTypeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenApplication(baseProtocol, protocolTypeArgs);
 
 				if (HasRefTypeArgument(protocolTypeArgs))
 				{
@@ -1228,13 +1455,12 @@ public sealed class BindingContext
 				if (delegateTypeArgs.Count != delegateDecl.GenericParameters.Count)
 					return null;
 
-				if (delegateTypeArgs.Any(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter))
-					return baseDelegate;
+				if (delegateTypeArgs.Any(ExpressionValidator.ContainsTypeParameter))
+					return GetOrCreateOpenApplication(baseDelegate, delegateTypeArgs);
 
-				var instantiatedType = InstantiateGenericDelegate(delegateDecl, baseDelegate.Name, delegateTypeArgs, name);
+				var instantiatedType = InstantiateGenericDelegate(delegateDecl, baseDelegate.Name, delegateTypeArgs);
 				if (instantiatedType is not null)
 				{
-					DelegateTypes[name] = instantiatedType;
 					_typeCache[cacheKey] = instantiatedType;
 				}
 
@@ -1251,14 +1477,10 @@ public sealed class BindingContext
 		}
 
 		// 5d. Check Active Generic Type Parameters (e.g., T, A)
-		foreach (var scopeSet in ActiveGenericParametersStack)
+		var parameterScope = FindGenericParameterScope(name);
+		if (parameterScope is not null)
 		{
-			if (scopeSet.Contains(name))
-			{
-				// Deliberately NOT cached: a type parameter is only valid while its owner's scope
-				// is active. Caching it would leak "T" into every later, unrelated resolution.
-				return new TypeParameterSymbol(name);
-			}
+			return new TypeParameterSymbol(name, parameterScope.GetParameterIdentity(name));
 		}
 
 		// 6. Resolve Namespaced/Imported Structures/Unions nominal match (Hierarchical Scoping)
@@ -1821,7 +2043,8 @@ public sealed class BindingContext
 	/// </summary>
 	public void ReplaceTypeInCache(string name, TypeSymbol symbol)
 	{
-		_typeCache[name] = symbol;
+		_typeCache.Clear();
+		_typeCache[TypeCacheKey(name)] = symbol;
 	}
 
 	/// <summary>
@@ -1834,11 +2057,8 @@ public sealed class BindingContext
 	/// </summary>
 	public void InvalidateTypeCache(string name)
 	{
-		var names = new List<string> { name, GetMangledName(name, null) };
-		foreach (var key in names)
-		{
-			_typeCache.Remove(key);
-		}
+		// A spelling change can invalidate a compound or alias resolution in any lexical context.
+		_typeCache.Clear();
 	}
 
 	/// <summary>
@@ -1848,10 +2068,10 @@ public sealed class BindingContext
 	/// unqualified key — otherwise a `using`-imported `System.Result` cached under `Result`
 	/// would shadow a user's global `Result` declared in another namespace context.
 	/// </summary>
-	private string TypeCacheKey(string name) =>
-		string.IsNullOrEmpty(CurrentNamespace) || name.Contains('.')
-			? name
-			: CurrentNamespace + "\u001f" + name;
+	private (CompilationUnitSyntax? Unit, string? Namespace, GenericParameterScope? Scope, string Name) TypeCacheKey(string name)
+	{
+		return (CurrentUnit, CurrentNamespace, GenericParameterScopes.TryPeek(out var scope) ? scope : null, name);
+	}
 
 	private void CacheCandidate(string name, TypeSymbol candidate)
 	{
@@ -1860,8 +2080,12 @@ public sealed class BindingContext
 	}
 
 
-	private StructTypeSymbol InstantiateGenericStruct(StructDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs, string? sourceName = null)
+	private StructTypeSymbol InstantiateGenericStruct(StructDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
+		var identity = TypeIdentity.Constructed(StructTypes[templateMangledName].Identity, typeArgs);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (StructTypeSymbol)existing;
+
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 
 		// Save current active contexts
@@ -1900,7 +2124,7 @@ public sealed class BindingContext
 		// infinite recursion for self-referential generic structs (e.g. LinkedListNode<T>
 		// with a field of type Option<refvar LinkedListNode<T>>, whose instantiation
 		// re-enters this method for the same type argument while still in progress).
-		var instantiatedType = new StructTypeSymbol(instName, Array.Empty<StructFieldSymbol>())
+		var instantiatedType = new StructTypeSymbol(instName, Array.Empty<StructFieldSymbol>(), identity: identity)
 		{
 			Visibility = effectiveVisibility,
 			IsStrictMutability = isStrictMut,
@@ -1908,12 +2132,7 @@ public sealed class BindingContext
 		};
 		instantiatedType.MarkLayoutIncomplete();
 		StructTypes[instName] = instantiatedType;
-		_typeCache[instName] = instantiatedType;
-		if (sourceName is not null)
-		{
-			StructTypes[sourceName] = instantiatedType;
-			_typeCache[sourceName] = instantiatedType;
-		}
+		_constructedTypes.Add(identity, instantiatedType);
 
 		foreach (var field in templateDecl.Fields)
 		{
@@ -1948,7 +2167,7 @@ public sealed class BindingContext
 		CurrentUnit = prevUnit;
 		CurrentNamespace = prevNamespace;
 
-		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName);
+		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName, StructTypes[templateMangledName].Identity);
 
 		return instantiatedType;
 	}
@@ -1958,8 +2177,12 @@ public sealed class BindingContext
 	/// Performs §3.2 provenance-independent re-validation on the instantiated return type
 	/// and erases aliases before caching. Mirror of InstantiateGenericStruct.
 	/// </summary>
-	private DelegateTypeSymbol? InstantiateGenericDelegate(DelegateDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs, string sourceName)
+	private DelegateTypeSymbol? InstantiateGenericDelegate(DelegateDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
+		var identity = TypeIdentity.Constructed(DelegateTypes[templateMangledName].Identity, typeArgs);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (DelegateTypeSymbol)existing;
+
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 
 		var prevUnit = CurrentUnit;
@@ -1980,12 +2203,12 @@ public sealed class BindingContext
 			templateDecl.GenericParameters,
 			typeArgs,
 			templateDecl.IsNative,
-			templateDecl.CallingConvention)
+			templateDecl.CallingConvention, identity)
 		{
 			Visibility = templateDecl.Visibility,
 		};
 		DelegateTypes[instName] = placeholder;
-		_typeCache[instName] = placeholder;
+		_constructedTypes.Add(identity, placeholder);
 
 		var returnTypeName = SubstituteTypeString(templateDecl.ReturnType, substitutionMap);
 		var returnType = ResolveType(returnTypeName);
@@ -2022,21 +2245,8 @@ public sealed class BindingContext
 		CurrentUnit = prevUnit;
 		CurrentNamespace = prevNamespace;
 
-		var instantiated = new DelegateTypeSymbol(
-			instName,
-			returnType,
-			parameters,
-			templateDecl.GenericParameters,
-			typeArgs,
-			templateDecl.IsNative,
-			templateDecl.CallingConvention)
-		{
-			Visibility = templateDecl.Visibility,
-		};
-		DelegateTypes[instName] = instantiated;
-		_typeCache[instName] = instantiated;
-		_typeCache[sourceName] = instantiated;
-		return instantiated;
+		placeholder.CompleteSignature(returnType, parameters);
+		return placeholder;
 	}
 
 	private static string SubstituteTypeString(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
@@ -2048,6 +2258,26 @@ public sealed class BindingContext
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// Publishes only a concrete interface specialization to the conformance registry.
+	/// Open applications share the key domain but remain semantic-only descriptors.
+	/// </summary>
+	private InterfaceTypeSymbol InstantiateGenericInterface(InterfaceTypeSymbol definition, InterfaceDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> arguments)
+	{
+		var identity = TypeIdentity.Constructed(definition.Identity, arguments);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (InterfaceTypeSymbol)existing;
+
+		var name = $"{definition.Name}<{string.Join(", ", arguments.Select(argument => argument.Name))}>";
+		var instantiated = new InterfaceTypeSymbol(name, declaration, arguments, definition.Name, identity)
+		{
+			Visibility = definition.Visibility
+		};
+		InterfaceTypes[name] = instantiated;
+		_constructedTypes.Add(identity, instantiated);
+		return instantiated;
 	}
 
 	private InterfaceDeclarationSyntax? GetInterfaceDeclaration(InterfaceTypeSymbol iface)
@@ -2063,7 +2293,7 @@ public sealed class BindingContext
 		for (var i = 0; i < decl.GenericParameters.Count; i++)
 		{
 			var name = decl.GenericParameters[i];
-			result[name] = i < iface.TypeArguments.Count ? iface.TypeArguments[i] : new TypeParameterSymbol(name);
+			result[name] = i < iface.TypeArguments.Count ? iface.TypeArguments[i] : new TypeParameterSymbol(name, TypeIdentity.Parameter(GetGenericOwner(decl), i));
 		}
 
 		return result;
@@ -2097,15 +2327,15 @@ public sealed class BindingContext
 	/// </summary>
 	public IReadOnlyList<InterfaceMethodDeclarationSyntax> GetEffectiveInterfaceMembers(InterfaceTypeSymbol iface)
 	{
-		if (InterfaceEffectiveMembers.TryGetValue(iface.Name, out var cached))
+		if (iface.OpenApplication is null && InterfaceEffectiveMembers.TryGetValue(iface.Identity, out var cached))
 			return cached;
-		if (!_interfaceMemberCycles.Add(iface.Name))
+		if (!_interfaceMemberCycles.Add(iface.Identity))
 			return [];
 
 		var decl = GetInterfaceDeclaration(iface);
 		if (decl is null)
 		{
-			_interfaceMemberCycles.Remove(iface.Name);
+			_interfaceMemberCycles.Remove(iface.Identity);
 			return [];
 		}
 
@@ -2137,8 +2367,12 @@ public sealed class BindingContext
 			&& NormalizeGenericName(string.Join(",", o.Parameters.Select(p => p.Type))) == NormalizeGenericName(string.Join(",", m.Parameters.Select(p => p.Type)))));
 		result.AddRange(own);
 
-		_interfaceMemberCycles.Remove(iface.Name);
-		InterfaceEffectiveMembers[iface.Name] = result;
+		_interfaceMemberCycles.Remove(iface.Identity);
+		if (iface.OpenApplication is null)
+		{
+			InterfaceEffectiveMembers[iface.Identity] = result;
+		}
+
 		return result;
 	}
 
@@ -2150,16 +2384,16 @@ public sealed class BindingContext
 			NormalizeGenericName(string.Join(",", m.Parameters.Select(p => p.Type))))).ToList();
 
 	/// <summary>All transitive closed interface ancestors, using the specialization's own bindings.</summary>
-	public HashSet<string> GetInterfaceAncestors(InterfaceTypeSymbol iface)
+	private HashSet<TypeIdentity> GetInterfaceAncestors(InterfaceTypeSymbol iface)
 	{
-		var result = new HashSet<string>();
+		var result = new HashSet<TypeIdentity>();
 		CollectInterfaceAncestors(iface, result);
 		return result;
 	}
 
-	private void CollectInterfaceAncestors(InterfaceTypeSymbol iface, HashSet<string> result)
+	private void CollectInterfaceAncestors(InterfaceTypeSymbol iface, HashSet<TypeIdentity> result)
 	{
-		if (!_interfaceAncestorCycles.Add(iface.Name))
+		if (!_interfaceAncestorCycles.Add(iface.Identity))
 			return;
 
 		var decl = GetInterfaceDeclaration(iface);
@@ -2171,15 +2405,18 @@ public sealed class BindingContext
 			{
 				if (ResolveDeclaredTypeInUnit(SubstituteTypeString(baseName, substitution), unit) is not InterfaceTypeSymbol baseIface)
 					continue;
-				if (result.Add(baseIface.Name))
+				if (result.Add(baseIface.Identity))
 					CollectInterfaceAncestors(baseIface, result);
 			}
 		}
 
-		_interfaceAncestorCycles.Remove(iface.Name);
+		_interfaceAncestorCycles.Remove(iface.Identity);
 	}
 
-	private static string ConformanceKey(TypeSymbol owner, InterfaceTypeSymbol iface) => $"{owner.Name}|{iface.Name}";
+	private static (TypeIdentity Owner, TypeIdentity Interface) ConformanceKey(TypeSymbol owner, InterfaceTypeSymbol iface)
+	{
+		return (owner.Identity, iface.Identity);
+	}
 
 	/// <summary>
 	/// Validates the members declared by an extension and stages its conformance. Evidence is
@@ -2260,8 +2497,7 @@ public sealed class BindingContext
 
 		return contract switch
 		{
-			InterfaceTypeSymbol requiredInterface => Conformance.TryGetValue(pending.Owner.Name, out var ifaces)
-				&& ifaces.Contains(requiredInterface.Name),
+			InterfaceTypeSymbol requiredInterface => HasInterfaceConformance(pending.Owner, requiredInterface),
 			// A generic structural requirement is a capability proof, not a direct
 			// protocol dispatch slot. Preserve legacy non-generic requires semantics;
 			// constructed requirements must check substituted signatures without width-lock.
@@ -2291,13 +2527,13 @@ public sealed class BindingContext
 		if (!_publishedInterfaceConformanceKeys.Add(key))
 			return;
 
-		if (!Conformance.TryGetValue(owner.Name, out var interfaces))
+		if (!_conformance.TryGetValue(owner.Identity, out var interfaces))
 		{
 			interfaces = [];
-			Conformance[owner.Name] = interfaces;
+			_conformance[owner.Identity] = interfaces;
 		}
 
-		interfaces.Add(iface.Name);
+		interfaces.Add(iface.Identity);
 		foreach (var ancestor in GetInterfaceAncestors(iface))
 			interfaces.Add(ancestor);
 	}
@@ -2334,9 +2570,9 @@ public sealed class BindingContext
 				   .Replace("ref", "ref");
 	}
 
-	public void MonomorphizeExtensionsForType(TypeSymbol instantiatedType, List<TypeSymbol> typeArgs, string templateMangledName)
+	private void MonomorphizeExtensionsForType(TypeSymbol instantiatedType, List<TypeSymbol> typeArgs, string templateMangledName, TypeIdentity definitionIdentity)
 	{
-		if (!GenericExtensionTemplates.TryGetValue(templateMangledName, out var templates))
+		if (!GenericExtensionTemplates.TryGetValue(definitionIdentity, out var templates))
 			return;
 
 		IReadOnlyList<string> genericParams;
@@ -2668,7 +2904,7 @@ public sealed class BindingContext
 
 				if (method.Name.StartsWith('~'))
 				{
-					Destructors[instantiatedType.Name] = newSymbol;
+					RegisterDestructor(instantiatedType, newSymbol);
 				}
 
 				var instBody = SubstituteBlockGenerics(method.Body);
@@ -2688,9 +2924,7 @@ public sealed class BindingContext
 					method.CallingConvention,
 					method.BindingKind);
 
-				MonomorphizedExtensionDecls.Add(instDecl);
-				MonomorphizedExtensionExtendedTypes[overloadedName] = instantiatedType.Name;
-				MonomorphizedExtensionNames[instDecl] = overloadedName;
+				RegisterGeneratedExtension(instDecl, newSymbol, instantiatedType);
 			}
 
 			// Monomorphize Constructors
@@ -2784,9 +3018,7 @@ public sealed class BindingContext
 					ctorDecl.SyntacticVisibility,
 					writtenConstructorArgumentCount: ctorDecl.WrittenConstructorArgumentCount);
 
-				MonomorphizedExtensionDecls.Add(instDecl);
-				MonomorphizedExtensionExtendedTypes[ctorOverloadedName] = instantiatedType.Name;
-				MonomorphizedExtensionNames[instDecl] = ctorOverloadedName;
+				RegisterGeneratedExtension(instDecl, ctorSymbol, instantiatedType);
 			}
 
 			extensionResolutionUnit = null;
@@ -2798,6 +3030,10 @@ public sealed class BindingContext
 
 	private UnionTypeSymbol InstantiateGenericUnion(UnionDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
+		var identity = TypeIdentity.Constructed(UnionTypes[templateMangledName].Identity, typeArgs);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (UnionTypeSymbol)existing;
+
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 
 		var prevUnit = CurrentUnit;
@@ -2857,7 +3093,7 @@ public sealed class BindingContext
 		}
 
 		var templateSymbol = UnionTypes.TryGetValue(templateMangledName, out var ts) ? ts : null;
-		var instantiatedType = new UnionTypeSymbol(instName, fields)
+		var instantiatedType = new UnionTypeSymbol(instName, fields, identity)
 		{
 			Visibility = effectiveVisibility,
 			// Carry the template's semantic identity: [Error] try/catch error unions and the
@@ -2875,9 +3111,9 @@ public sealed class BindingContext
 
 		// CRITICAL: Register in cache BEFORE calling the monomorphizer to break recursion cycles
 		UnionTypes[instName] = instantiatedType;
-		_typeCache[instName] = instantiatedType;
+		_constructedTypes.Add(identity, instantiatedType);
 
-		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName);
+		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName, UnionTypes[templateMangledName].Identity);
 
 		return instantiatedType;
 	}
@@ -2891,11 +3127,17 @@ public sealed class BindingContext
 	/// </summary>
 	private ProtocolTypeSymbol InstantiateGenericProtocol(ProtocolDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
+		var identity = TypeIdentity.Constructed(ProtocolTypes[templateMangledName].Identity, typeArgs);
+		if (_constructedTypes.TryGetValue(identity, out var existing))
+			return (ProtocolTypeSymbol)existing;
+
 		var instName = $"{templateMangledName}<{string.Join(", ", typeArgs.Select(t => t.Name))}>";
 		var argNames = typeArgs.Select(t => t.Name).ToList();
 
 		var (members, canonicalMembers) = GetEffectiveProtocolShape(templateMangledName, argNames, templateDecl);
-		return new ProtocolTypeSymbol(instName, members, templateDecl.GenericParameters, templateDecl.Constraint, canonicalMembers, argNames);
+		var instantiated = new ProtocolTypeSymbol(instName, members, templateDecl.GenericParameters, templateDecl.Constraint, canonicalMembers, argNames, identity);
+		_constructedTypes.Add(identity, instantiated);
+		return instantiated;
 	}
 
 	/// <summary>
@@ -3354,8 +3596,7 @@ public sealed class BindingContext
 			{
 				// The extended type recorded at registration is the authoritative owner; a prefix may match
 				// for a same-named type in another namespace, so re-check the resolved type identity.
-				if (!string.Equals(template.OwnerType.Name, ownerType.Name, StringComparison.Ordinal)
-					|| !seen.Add(template.Method))
+				if (!template.OwnerType.Equals(ownerType) || !seen.Add(template.Method))
 				{
 					continue;
 				}
@@ -3368,7 +3609,7 @@ public sealed class BindingContext
 		{
 			foreach (var prefix in prefixes)
 			{
-				if (GenericExtensionMethodTemplates.TryGetValue($"{prefix}.{memberName}", out var templates))
+				if (GenericExtensionMethodTemplates.TryGetValue((ownerType.Identity, $"{prefix}.{memberName}"), out var templates))
 					AddFromEntry($"{prefix}.{memberName}", templates);
 			}
 
@@ -3376,13 +3617,14 @@ public sealed class BindingContext
 		}
 
 		var allowedPrefixes = new HashSet<string>(prefixes, StringComparer.Ordinal);
-		foreach (var entry in GenericExtensionMethodTemplates.OrderBy(e => e.Key, StringComparer.Ordinal))
+		foreach (var entry in GenericExtensionMethodTemplates.Where(e => e.Key.Owner.Equals(ownerType.Identity)).OrderBy(e => e.Key.LookupName, StringComparer.Ordinal))
 		{
-			var separator = entry.Key.LastIndexOf('.');
-			if (separator < 0 || !allowedPrefixes.Contains(entry.Key[..separator]))
+			var lookupName = entry.Key.LookupName;
+			var separator = lookupName.LastIndexOf('.');
+			if (separator < 0 || !allowedPrefixes.Contains(lookupName[..separator]))
 				continue;
 
-			AddFromEntry(entry.Key, entry.Value);
+			AddFromEntry(lookupName, entry.Value);
 		}
 
 		return results;
@@ -3578,7 +3820,7 @@ public sealed class BindingContext
 
 		// A type-parameter argument is evidence-satisfied by the enclosing generic's own
 		// declared bounds; concrete re-validation happens at the outer instantiation.
-		if (concreteType is TypeParameterSymbol)
+		if (concreteType is TypeParameterSymbol || contractType.OpenApplication is not null)
 			return new GenericConstraintEvaluation(Passed: true, Deferred: true, UnknownContract: false, substitutedText, paramName, concreteType.Name);
 
 		if (!SatisfiesConstraintConformance(concreteType, contractType))
@@ -3702,7 +3944,7 @@ public sealed class BindingContext
 		// 1. Nominal Interface Check
 		if (contract is InterfaceTypeSymbol iface)
 		{
-			return Conformance.TryGetValue(baseType.Name, out var ifaces) && ifaces.Contains(iface.Name);
+			return HasInterfaceConformance(baseType, iface);
 		}
 
 		// 2. Structural Protocol Check

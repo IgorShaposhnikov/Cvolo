@@ -1,0 +1,29 @@
+/// <summary>
+/// Feature: copy classification uses the smaller optimized physical layout.
+/// </summary>
+using System;
+
+struct Data
+{
+    byte Kind;
+    long Value;
+    int Count;
+}
+
+void Process(Data data)
+{
+    Console.WriteLine(data.Count);
+}
+
+int main()
+{
+    val data = Data
+    {
+        Kind: (byte)1,
+        Value: 2L,
+        Count: 3
+    };
+
+    Process(data);
+    return 0;
+}

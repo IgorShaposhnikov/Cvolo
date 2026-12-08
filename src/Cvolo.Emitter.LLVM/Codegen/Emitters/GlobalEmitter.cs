@@ -155,9 +155,11 @@ internal sealed class GlobalEmitter
 				}
 
 				return LLVMValueRef.CreateConstNull(llvmType);
-			case StructInitializationExpressionSyntax structInitializer when typeSymbol is StructTypeSymbol structType
-				&& _codegen.LlvmStructTypes.TryGetValue(structType.Name, out var namedStruct):
+			case StructInitializationExpressionSyntax structInitializer when typeSymbol is StructTypeSymbol structType:
 				{
+					// A bound struct initializer requires the declaration's own storage. Missing
+					// storage is an emission invariant violation, not a zero initializer.
+					var namedStruct = _codegen.LlvmStructTypes[structType.Identity];
 					var fieldValues = new List<LLVMValueRef>();
 					foreach (var field in _codegen.AggregateLayout.GetPhysicalFields(structType))
 					{
@@ -196,7 +198,9 @@ internal sealed class GlobalEmitter
 	}
 
 	private long LayoutConstantOf(ExpressionSyntax expression)
-		=> BindingContext.ResolvedLayoutConstants.TryGetValue(expression, out var value) ? value : BindingContext.EvaluateLayoutConstant(expression);
+	{
+		return BindingContext.RequireLayoutConstant(expression);
+	}
 
 	/// <summary>Reduces a folded integer constant to its 64-bit two's-complement bit pattern.</summary>
 	private static ulong ToBitPattern(BigInteger value)

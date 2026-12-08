@@ -19,8 +19,11 @@ namespace Cvolo.Packaging;
 /// </summary>
 public sealed class PackageApiMetadata
 {
-	// Reject experimental packages written with the old tag-first ABI.
-	public const string FormatId = "cvolo.package-api.v5";
+	/// <summary>
+	/// The package API revision at the INC 11 compatibility boundary.
+	/// Earlier compiled artifacts must be rebuilt rather than interpreted as current metadata.
+	/// </summary>
+	public const string FormatId = "cvolo.package-api.v6";
 
 	public string Format { get; init; } = FormatId;
 	public IReadOnlyList<PackageApiUnit> Units { get; init; } = [];
@@ -472,26 +475,75 @@ public sealed class PackageApiMetadata
 
 	public byte[] Serialize() => JsonSerializer.SerializeToUtf8Bytes(this);
 
+	/// <summary>
+	/// Reads the explicitly versioned API envelope before any package declarations are reconstructed.
+	/// Missing, obsolete and malformed metadata cannot stand in for a valid empty API.
+	/// </summary>
 	public static PackageApiMetadata Read(Cvolo.Core.Packages.CvlArchive archive)
 	{
 		ArgumentNullException.ThrowIfNull(archive);
-		var metadata = archive.Manifest.LayoutMetadata.Span;
+		var metadata = archive.Manifest.LayoutMetadata;
 		if (metadata.IsEmpty)
-			return new PackageApiMetadata();
+		{
+			throw InvalidApiMetadata("The API metadata envelope is missing.");
+		}
 
 		try
 		{
-			var api = JsonSerializer.Deserialize<PackageApiMetadata>(metadata);
-			return api is not null && string.Equals(api.Format, FormatId, StringComparison.Ordinal)
-				? api
-				: new PackageApiMetadata();
+			// The producer-side Format initializer must not supply a missing on-disk version.
+			using var document = JsonDocument.Parse(metadata);
+			var root = document.RootElement;
+			if (root.ValueKind != JsonValueKind.Object)
+			{
+				throw InvalidApiMetadata("The API metadata envelope must be a JSON object.");
+			}
+
+			var hasFormat = false;
+			foreach (var property in root.EnumerateObject())
+			{
+				if (!property.NameEquals(nameof(Format)))
+					continue;
+
+				if (hasFormat || property.Value.ValueKind != JsonValueKind.String)
+				{
+					throw InvalidApiMetadata("The API metadata envelope has an invalid or duplicate format identifier.");
+				}
+
+				hasFormat = true;
+				if (!string.Equals(property.Value.GetString(), FormatId, StringComparison.Ordinal))
+				{
+					throw InvalidApiMetadata($"Unsupported API metadata format '{property.Value.GetString()}'.");
+				}
+			}
+
+			if (!hasFormat)
+			{
+				throw InvalidApiMetadata("The API metadata format identifier is missing.");
+			}
+
+			var api = root.Deserialize<PackageApiMetadata>();
+			if (api is null || api.Units is null || api.NativeLibraries is null || api.TargetLayouts is null)
+			{
+				throw InvalidApiMetadata("The API metadata envelope contains invalid declaration or layout collections.");
+			}
+
+			return api;
 		}
-		catch (JsonException)
+		catch (JsonException exception)
 		{
-			// Older packages used "{}" as the layout metadata placeholder. Treat unknown
-			// metadata as having no language API rather than turning it into a container error.
-			return new PackageApiMetadata();
+			throw InvalidApiMetadata($"Malformed API metadata: {exception.Message}");
 		}
+	}
+
+	/// <summary>
+	/// Reports an incompatible semantic envelope without changing the archive container format.
+	/// </summary>
+	private static PackageException InvalidApiMetadata(string detail)
+	{
+		return new PackageException(
+			PackageDiagnosticIds.LayoutMetadataInvalid,
+			$"Package API metadata is incompatible. Rebuild the package with the current compiler (expected '{FormatId}').",
+			detail);
 	}
 
 	public IReadOnlyList<CompilationUnitSyntax> CreateCompilationUnits(string packageId, string version, bool skipGenericTemplates = false)

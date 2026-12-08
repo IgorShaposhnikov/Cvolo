@@ -35,7 +35,7 @@ internal sealed class ConstructorValidator(
 	/// <param name="ctor">Constructor declaration encountered by the validation traversal.</param>
 	public void ValidateBody(string extendedTypeName, ConstructorDeclarationSyntax ctor)
 	{
-		var extendedType = context.ResolveType(extendedTypeName) as StructTypeSymbol;
+		var extendedType = context.ResolveExtensionBodyOwner(extendedTypeName) as StructTypeSymbol;
 		if (extendedType is null)
 			return;
 

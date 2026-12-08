@@ -162,7 +162,7 @@ internal static class PackCompilation
 		var target = targetTriple ?? TargetTriple.HostTriple();
 		var layoutProbe = new TargetLayout();
 		var dataLayout = layoutProbe.ResolveDataLayout(target);
-		var pointerBytes = Math.Max(1, TargetLayout.ResolvePointerBits(dataLayout) / 8);
+		var pointerBytes = TargetLayout.ResolvePointerBits(dataLayout) / 8;
 
 		// 1. Disambiguate sources: everything still compiles with the standard library,
 		//    but only project files (non-stdlib) are shipped in the package source buffer.
@@ -209,9 +209,8 @@ internal static class PackCompilation
 
 		// 2. Parse.
 		var binder = new Binder();
-		binder.Context.NativePointerBytes = pointerBytes;
-		binder.Context.NativeTargetDisplay = target;
-		binder.Context.NativeDataLayout = dataLayout;
+		binder.Context.SetProjectPackageModule(manifest.PackageId, manifest.Version);
+		binder.Context.ConfigureTarget(TargetContext.Create(target, pointerBytes, dataLayout));
 		var asts = new List<CompilationUnitSyntax>();
 		var projectUnits = new HashSet<CompilationUnitSyntax>();
 		var projectFileSet = projectFiles.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -258,7 +257,7 @@ internal static class PackCompilation
 			}
 
 			var projectReferenceArtifacts = ProjectReferenceArtifactLoader.Load(manifest.ProjectPath, configuration);
-			foreach (var artifact in projectReferenceArtifacts)
+			foreach (var artifact in ResolvedPackageSelection.Select(projectReferenceArtifacts))
 			{
 				foreach (var (typeName, cert) in artifact.ApiMetadata.GetDefaultabilityCertificates())
 				{
@@ -267,7 +266,7 @@ internal static class PackCompilation
 
 				foreach (var (typeName, plan) in artifact.StructLayouts)
 				{
-					binder.Context.LayoutService.RegisterImportedPlan(plan);
+					binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(artifact.PackageId, artifact.Version));
 				}
 
 				foreach (var packageUnit in artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0))
@@ -277,7 +276,7 @@ internal static class PackCompilation
 					binder.Context.ExternalPackageUnits.Add(packageUnit);
 					if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
 					{
-						binder.Context.UnitPackageIds[apiContext] = referencePackageId;
+						binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint, requiresProducerLayout: artifact.StructLayouts.Count > 0);
 					}
 				}
 
@@ -288,7 +287,7 @@ internal static class PackCompilation
 					binder.Context.PackageTemplateUnits.Add(templateUnit);
 					if (artifact.PackageId is { } templatePackageId && templateUnit.Context is { } templateContext)
 					{
-						binder.Context.UnitPackageIds[templateContext] = templatePackageId;
+						binder.Context.RegisterPackageUnit(templateContext, templatePackageId, artifact.Version, artifact.ArtifactFingerprint);
 					}
 				}
 			}

@@ -160,6 +160,23 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// </summary>
 	public string Emit(IReadOnlyList<CompilationUnitSyntax> units, CompilationContext context, BindingContext bindingContext)
 	{
+		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
+		{
+			throw new InvalidOperationException("The LLVM module pointer width differs from the bound target.");
+		}
+
+		if (!string.Equals(bindingContext.NativeTargetDisplay, "host", StringComparison.Ordinal)
+			&& !string.Equals(bindingContext.NativeTargetDisplay, _codegen.Module.Target, StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException("The LLVM module triple differs from the bound target.");
+		}
+
+		if (!string.IsNullOrEmpty(bindingContext.NativeDataLayout)
+			&& !string.Equals(bindingContext.NativeDataLayout, _codegen.Module.DataLayout, StringComparison.Ordinal))
+		{
+			throw new InvalidOperationException("The LLVM module data layout differs from the bound target.");
+		}
+
 		_codegen.BindingContext = bindingContext;
 		_codegen.CompilationContext = context;
 
@@ -297,15 +314,16 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		foreach (var instDecl in bindingContext.MonomorphizedFunctionDecls)
 		{
-			// Only a validated Ready specialization may be declared or emitted. Pending,
-			// Rejected and Invalidated entries remain registered so failures are reported once.
-			if (bindingContext.MonomorphizationStates.TryGetValue(instDecl.Name, out var literalState)
-				&& literalState is not MonomorphizationState.Ready)
+			// Pending, Rejected and Invalidated bodies must not be emitted. Explicit
+			// specializations and protocol defaults still use their existing validation path.
+			var symbol = bindingContext.GetGeneratedFunctionSymbol(instDecl);
+			var state = bindingContext.GetMonomorphizationState(symbol);
+			if (state is not (MonomorphizationState.Absent or MonomorphizationState.Ready))
 				continue;
 
 			var canonicalName = bindingContext.NormalizeGenericName(instDecl.Name);
-			var baseMangledName = instDecl.Name.Split('<')[0];
-			var originalUnit = (bindingContext.SymbolUnits.TryGetValue(baseMangledName, out var u) ? u : null) ?? units[0];
+			var originalUnit = symbol.DeclaringUnit
+				?? throw new InvalidOperationException($"Specialization '{canonicalName}' has no declaring unit.");
 			if (bindingContext.ExternalPackageUnits.Contains(originalUnit))
 				continue;
 

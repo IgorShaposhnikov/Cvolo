@@ -239,6 +239,66 @@ public sealed class TypeLayoutServiceTests
 		Assert.Empty(layout.Members);
 	}
 
+	/// <summary>
+	/// Unresolved inline shapes cannot be mistaken for a concrete zero-sized object.
+	/// </summary>
+	[Fact]
+	public void ConcreteLayout_DistinguishesEmptyAndIncompleteShapes()
+	{
+		var service = Service();
+		var empty = Struct("Empty");
+		Assert.True(service.TryGetLayout(empty, out var emptyLayout));
+		Assert.Equal(new TypeLayout(0, 1), emptyLayout);
+
+		var pending = Struct("Pending");
+		pending.MarkLayoutIncomplete();
+		var outer = Struct("Outer", ("Field", pending));
+		Assert.False(service.TryGetLayout(pending, out _));
+		Assert.False(service.TryGetLayout(outer, out _));
+		Assert.False(service.TryGetLayout(new ArrayTypeSymbol(outer, 2), out _));
+
+		pending.PopulateFields([new StructFieldSymbol("Value", TypeSymbol.Long)]);
+		Assert.True(service.TryGetLayout(outer, out var completed));
+		Assert.Equal(new TypeLayout(8, 8), completed);
+	}
+
+	/// <summary>
+	/// An incomplete union and an open type parameter must propagate through by-value storage.
+	/// </summary>
+	[Fact]
+	public void ConcreteLayout_RejectsIncompleteUnionAndOpenArray()
+	{
+		var service = Service();
+		var pending = new UnionTypeSymbol("Pending", []);
+		pending.MarkLayoutIncomplete();
+		Assert.False(service.TryGetLayout(pending, out _));
+		Assert.False(service.TryGetLayout(Struct("Outer", ("Value", pending)), out _));
+
+		var openArray = new ArrayTypeSymbol(new TypeParameterSymbol("T"), 2);
+		Assert.False(service.TryGetLayout(openArray, out _));
+
+		pending.PopulateFields([new UnionFieldSymbol("Value", TypeSymbol.Long, false)]);
+		Assert.True(service.TryGetLayout(pending, out var layout));
+		Assert.Equal(new TypeLayout(16, 8), layout);
+	}
+
+	/// <summary>
+	/// A recursively embedded type or an overflowing allocation has no concrete layout result.
+	/// </summary>
+	[Fact]
+	public void ConcreteLayout_RejectsInlineRecursionAndOverflow()
+	{
+		var service = Service();
+		var recursive = Struct("Recursive");
+		recursive.PopulateFields([new StructFieldSymbol("Child", recursive)]);
+		Assert.False(service.TryGetLayout(recursive, out _));
+
+		var inner = new ArrayTypeSymbol(TypeSymbol.Long, int.MaxValue);
+		var overflowing = new ArrayTypeSymbol(inner, int.MaxValue);
+		Assert.False(service.TryGetLayout(overflowing, out _));
+		Assert.False(Service(pointerBytes: 4).TryGetLayout(inner, out _));
+	}
+
 	/// <summary>Inspect() and GetLayout() never disagree for any primitive or aggregate.</summary>
 	[Fact]
 	public void Inspection_Numbers_Always_Agree_With_The_Compact_Layout()
@@ -668,6 +728,114 @@ public sealed class TypeLayoutServiceTests
 		Assert.All(layout.Members.Where(member => member.Name != "tag"), member => Assert.Equal(0, member.Offset));
 		Assert.Equal(new TypeLayoutPaddingInfo(10, 6, TypeLayoutPaddingKind.Tail), Assert.Single(layout.Padding));
 		Assert.Equal(32, service.GetLayout(new ArrayTypeSymbol(union, 2)).Size);
+	}
+
+	/// <summary>
+	/// Layout consumers cannot mistake an unfinished declaration's first member for a valid zero offset.
+	/// </summary>
+	[Fact]
+	public void IncompleteLayoutCannotProduceAnOffset()
+	{
+		var service = new TypeLayoutService(8);
+		var pending = new StructTypeSymbol("Pending", [new StructFieldSymbol("first", TypeSymbol.Int)]);
+		pending.MarkLayoutIncomplete();
+
+		Assert.Null(service.TryGetFieldOffset(pending, ["first"]));
+		Assert.Throws<InvalidOperationException>(() => service.GetLayout(pending));
+
+		pending.PopulateFields([new StructFieldSymbol("first", TypeSymbol.Int)]);
+		Assert.Equal(0L, service.TryGetFieldOffset(pending, ["first"]));
+	}
+
+	/// <summary>
+	/// A declaration shell has no publishable physical plan or detailed inspection.
+	/// Completion exposes the same legitimate zero layout through all query forms.
+	/// </summary>
+	[Fact]
+	public void IncompleteLayoutCannotProduceAConcretePlanOrInspection()
+	{
+		var service = new TypeLayoutService(8);
+		var pending = new StructTypeSymbol("Pending", []);
+		pending.MarkLayoutIncomplete();
+
+		Assert.False(service.TryInspect(pending, out _));
+		Assert.Throws<InvalidOperationException>(() => service.Inspect(pending));
+		Assert.Throws<InvalidOperationException>(() => service.GetStructPlan(pending));
+
+		pending.PopulateFields([]);
+		Assert.True(service.TryInspect(pending, out var inspection));
+		Assert.Equal(0L, inspection.Size);
+		Assert.Equal(0L, service.GetStructPlan(pending).Size);
+	}
+
+
+	/// <summary>
+	/// A layout query fixes the target of a binding snapshot. Replacing target properties used
+	/// to recreate the layout service while leaving cached semantic facts in the old target.
+	/// </summary>
+	[Fact]
+	public void BindingTargetCannotChangeAfterPublishingLayoutFacts()
+	{
+		var context = new Cvolo.Analysis.BindingContext();
+		var target = TargetContext.Create("x86_64-pc-windows-msvc", 8);
+		context.ConfigureTarget(target);
+		var layout = context.LayoutService;
+		Assert.Same(target, layout.Target);
+		Assert.Equal(new TypeLayout(8, 8), layout.GetLayout(TypeSymbol.NInt));
+
+		Assert.Throws<InvalidOperationException>(() => context.NativePointerBytes = 4);
+		Assert.Throws<InvalidOperationException>(() => context.NativeTargetDisplay = "i686-pc-linux-gnu");
+		Assert.Throws<InvalidOperationException>(() => context.NativeDataLayout = "e-p:32:32");
+		Assert.Throws<InvalidOperationException>(() => context.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4)));
+		Assert.Same(layout, context.LayoutService);
+	}
+
+	/// <summary>
+	/// The compiler must not interpret an unknown target, or a contradictory production
+	/// triple/width pair, as an ordinary host layout.
+	/// </summary>
+	[Theory]
+	[InlineData("unknown-pc-linux-gnu", 8)]
+	[InlineData("x86_64-pc-windows-msvc", 4)]
+	[InlineData("aarch64-unknown-none", 8)]
+	public void UnsupportedProductionTargetHasNoConcreteLayout(string triple, int pointerBytes)
+	{
+		var target = TargetContext.Create(triple, pointerBytes);
+		var layout = new TypeLayoutService(target);
+		Assert.False(target.IsLayoutSupported);
+		Assert.False(target.SupportsNativeAggregateAbi);
+		Assert.False(layout.TryGetLayout(TypeSymbol.Int, out _));
+	}
+
+	/// <summary>
+	/// Union lowering must consume the semantic storage decision rather than independently
+	/// calculating the extent or selecting an alignment carrier.
+	/// </summary>
+	[Theory]
+	[InlineData(false, UnionRepresentation.Tagged, 9)]
+	[InlineData(true, UnionRepresentation.Raw, null)]
+	public void UnionPlanPreservesPayloadExtentAndAlignment(bool isUnsafe, UnionRepresentation representation, int? tagOffset)
+	{
+		var service = Service();
+		var union = new UnionTypeSymbol("Mixed",
+		[
+			new UnionFieldSymbol("Number", TypeSymbol.Long, false),
+			new UnionFieldSymbol("Buffer", new ArrayTypeSymbol(TypeSymbol.Byte, 9), false),
+		])
+		{
+			IsUnsafe = isUnsafe
+		};
+
+		var plan = service.GetUnionPlan(union);
+
+		Assert.Equal(representation, plan.Representation);
+		Assert.Equal(9, plan.PayloadExtent);
+		Assert.Equal(16, plan.Size);
+		Assert.Equal(8, plan.Alignment);
+		Assert.Equal<long?>(tagOffset, plan.TagOffset);
+		Assert.Same(TypeSymbol.Long, plan.AlignmentCarrier);
+		Assert.Same(service.Target, plan.Target);
+		Assert.Equal(new TypeLayout(plan.Size, plan.Alignment), service.GetLayout(union));
 	}
 
 }

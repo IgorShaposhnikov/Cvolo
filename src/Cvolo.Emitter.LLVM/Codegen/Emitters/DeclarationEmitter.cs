@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -100,29 +101,29 @@ internal sealed class DeclarationEmitter(
 	{
 		foreach (var structType in BindingContext.StructTypes.Values)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name))
+			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
 				continue;
-			if (!codegen.LlvmStructTypes.ContainsKey(structType.Name))
+			if (!codegen.LlvmStructTypes.ContainsKey(structType.Identity))
 			{
-				codegen.LlvmStructTypes[structType.Name] = codegen.LLVMContext.CreateNamedStruct(structType.Name);
+				codegen.LlvmStructTypes[structType.Identity] = codegen.LLVMContext.CreateNamedStruct(structType.Name);
 			}
 		}
 
 		foreach (var unionType in BindingContext.UnionTypes.Values)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name))
+			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
 				continue;
-			if (!codegen.LlvmStructTypes.ContainsKey(unionType.Name))
+			if (!codegen.LlvmStructTypes.ContainsKey(unionType.Identity))
 			{
-				codegen.LlvmStructTypes[unionType.Name] = codegen.LLVMContext.CreateNamedStruct(unionType.Name);
+				codegen.LlvmStructTypes[unionType.Identity] = codegen.LLVMContext.CreateNamedStruct(unionType.Name);
 			}
 		}
 
 		foreach (var structType in BindingContext.StructTypes.Values)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name))
+			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
 				continue;
-			var llvmStruct = codegen.LlvmStructTypes[structType.Name];
+			var llvmStruct = codegen.LlvmStructTypes[structType.Identity];
 			// The LLVM body uses authoritative physical order; every field GEP resolves its
 			// index through the same plan, so semantic access stays source-order independent.
 			var fieldTypes = codegen.AggregateLayout.GetPhysicalFields(structType)
@@ -132,55 +133,110 @@ internal sealed class DeclarationEmitter(
 
 		foreach (var unionType in BindingContext.UnionTypes.Values)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name))
+			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
 				continue;
-			if (unionType.IsNpoEligible)
+			var plan = BindingContext.LayoutService.GetUnionPlan(unionType);
+			if (plan.Representation == UnionRepresentation.NullPointer)
+				continue;
+
+			var llvmUnion = codegen.LlvmStructTypes[unionType.Identity];
+			if (plan.Representation == UnionRepresentation.Raw)
 			{
+				// Raw storage must preserve the alignment chosen by the semantic plan.
+				// An actual variant is a better alignment carrier than guessing an integer
+				// from the byte alignment (which can differ on 32-bit targets).
+				var payload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)plan.Size));
+				if (plan.AlignmentCarrier is { } rawCarrier)
+				{
+					var carrier = LLVMTypeRef.CreateArray(codegen.Types.Lower(rawCarrier), 0);
+					llvmUnion.StructSetBody([payload, carrier], false);
+				}
+				else
+				{
+					llvmUnion.StructSetBody([payload], false);
+				}
 				continue;
 			}
 
-			var llvmUnion = codegen.LlvmStructTypes[unionType.Name];
-
-			if (unionType.IsUnsafe)
+			var taggedPayload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)plan.PayloadExtent));
+			if (plan.AlignmentCarrier is { } taggedCarrier)
 			{
-				// Raw 'unsafe union' backing preserves the C natural size and alignment via an array
-				// of largest-alignment integers. All fields live at byte offset 0.
-				var (byteSize, alignment) = codegen.AggregateLayout.GetRawUnionLayout(unionType);
-				var elementType = alignment switch
-				{
-					1 => LLVMTypeRef.Int8,
-					2 => LLVMTypeRef.Int16,
-					4 => LLVMTypeRef.Int32,
-					_ => LLVMTypeRef.Int64,
-				};
-				llvmUnion.StructSetBody(
-					[LLVMTypeRef.CreateArray(elementType, (uint)(byteSize / alignment))],
-					false);
-				continue;
+				// The zero-length final field imposes the required alignment without
+				// rounding the payload before the discriminator.
+				var carrier = LLVMTypeRef.CreateArray(codegen.Types.Lower(taggedCarrier), 0);
+				llvmUnion.StructSetBody([taggedPayload, LLVMTypeRef.Int8, carrier], false);
 			}
-
-			var variants = unionType.Fields
-				.Where(field => !field.IsVoidVariant)
-				.Select(field => (Field: field, Layout: codegen.AggregateLayout.GetNativeLayout(field.Type)))
-				.ToArray();
-			var maxPayloadSize = variants.Select(variant => variant.Layout.Size).DefaultIfEmpty(0).Max();
-			var payload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)maxPayloadSize));
-
-			if (variants.Length > 0)
+			else
 			{
-				var carrier = variants.OrderByDescending(variant => variant.Layout.Alignment).First();
-				if (carrier.Layout.Alignment > 1)
-				{
-					// The final zero-length array imposes the variant's ABI alignment on the
-					// whole object. It must not wrap the payload: that would round the payload
-					// size before the tag and waste an additional alignment unit.
-					var alignmentCarrier = LLVMTypeRef.CreateArray(codegen.Types.Lower(carrier.Field.Type), 0);
-					llvmUnion.StructSetBody([payload, LLVMTypeRef.Int8, alignmentCarrier], false);
+				llvmUnion.StructSetBody([taggedPayload, LLVMTypeRef.Int8], false);
+			}
+		}
+
+		VerifyAggregateLayouts();
+	}
+
+	/// <summary>
+	/// Checks the backend's actual ABI layout after all aggregate bodies are complete.
+	/// The semantic plans remain authoritative; disagreement is a compiler error, not
+	/// a reason to silently change storage or omit alias metadata.
+	/// </summary>
+	private unsafe void VerifyAggregateLayouts()
+	{
+		var targetData = LLVMTargetDataRef.FromStringRepresentation(codegen.Module.DataLayout);
+		try
+		{
+			foreach (var structType in BindingContext.StructTypes.Values)
+			{
+				if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
 					continue;
+
+				var plan = BindingContext.LayoutService.GetStructPlan(structType);
+				var llvmType = codegen.LlvmStructTypes[structType.Identity];
+				VerifySizeAndAlignment(targetData, structType.Name, llvmType, plan.Size, plan.Alignment);
+
+				foreach (var field in plan.Fields)
+				{
+					var offset = targetData.OffsetOfElement(llvmType, checked((uint)field.PhysicalIndex));
+					if (offset != checked((ulong)field.Offset))
+					{
+						throw new InvalidOperationException($"LLVM layout disagrees with '{structType.Name}.{field.Name}': expected offset {field.Offset}, actual {offset}.");
+					}
 				}
 			}
 
-			llvmUnion.StructSetBody([payload, LLVMTypeRef.Int8], false);
+			foreach (var unionType in BindingContext.UnionTypes.Values)
+			{
+				if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
+					continue;
+
+				var plan = BindingContext.LayoutService.GetUnionPlan(unionType);
+				var llvmType = codegen.Types.Lower(unionType);
+				VerifySizeAndAlignment(targetData, unionType.Name, llvmType, plan.Size, plan.Alignment);
+				if (plan.TagOffset is { } tagOffset && targetData.OffsetOfElement(llvmType, 1) != checked((ulong)tagOffset))
+				{
+					throw new InvalidOperationException($"LLVM layout disagrees with discriminator offset of '{unionType.Name}': expected {tagOffset}.");
+				}
+			}
+		}
+		finally
+		{
+			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
+		}
+	}
+
+	/// <summary>
+	/// Rejects opaque or mismatched backend storage before code generation can use it.
+	/// </summary>
+	private static void VerifySizeAndAlignment(LLVMTargetDataRef targetData, string name, LLVMTypeRef llvmType, long size, long alignment)
+	{
+		if (!llvmType.IsSized)
+			throw new InvalidOperationException($"LLVM type '{name}' has no complete storage representation.");
+
+		var actualSize = targetData.ABISizeOfType(llvmType);
+		var actualAlignment = targetData.ABIAlignmentOfType(llvmType);
+		if (actualSize != checked((ulong)size) || actualAlignment != checked((uint)alignment))
+		{
+			throw new InvalidOperationException($"LLVM layout disagrees with '{name}': expected size/alignment {size}/{alignment}, actual {actualSize}/{actualAlignment}.");
 		}
 	}
 
@@ -258,13 +314,15 @@ internal sealed class DeclarationEmitter(
 	{
 		foreach (var instDecl in BindingContext.MonomorphizedFunctionDecls)
 		{
-			// Only a validated Ready specialization is declared; pending/failed work is skipped.
-			if (BindingContext.MonomorphizationStates.TryGetValue(instDecl.Name, out var literalState)
-				&& literalState is not MonomorphizationState.Ready)
+			// Pending and failed bodies are skipped. Explicit specializations and protocol
+			// defaults still use their existing validation path.
+			var symbol = BindingContext.GetGeneratedFunctionSymbol(instDecl);
+			var state = BindingContext.GetMonomorphizationState(symbol);
+			if (state is not (MonomorphizationState.Absent or MonomorphizationState.Ready))
 				continue;
 
-			var baseMangledName = instDecl.Name.Split('<')[0];
-			var originalUnit = (BindingContext.SymbolUnits.TryGetValue(baseMangledName, out var unit) ? unit : null) ?? units[0];
+			var originalUnit = symbol.DeclaringUnit
+				?? throw new InvalidOperationException($"Specialization '{instDecl.Name}' has no declaring unit.");
 			BindingContext.CurrentUnit = originalUnit;
 			BindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
 			var isExternalUnit = originalUnit is not null && BindingContext.ExternalPackageUnits.Contains(originalUnit);
@@ -508,11 +566,13 @@ internal sealed class DeclarationEmitter(
 
 			for (var i = 0; i < symbol.Parameters.Count; i++)
 			{
-				// Emit exactly the promise that validation gates at direct calls
-				// and safe function-group conversions.
-				if (symbol.EmitsNoAliasFor(symbol.Parameters[i]))
+				// An explicit unsafe assertion and a verified definition proof remain separate
+				// facts. LLVM consumes the real enum attribute, not a string with the same name.
+				var evidence = symbol.GetNoAliasEvidence(symbol.Parameters[i]);
+				if (evidence != NoAliasEvidence.None)
 				{
-					AddStringAttribute(llvmFunction, (LLVMAttributeIndex)(i + 1 + (nativePlan?.HasSRet == true ? 1 : 0)), "noalias");
+					var index = (LLVMAttributeIndex)(i + 1 + (nativePlan?.HasSRet == true ? 1 : 0));
+					NativeAbiAttributeEmitter.AddEnumFunctionAttribute(codegen.LLVMContext, llvmFunction, index, "noalias");
 				}
 			}
 

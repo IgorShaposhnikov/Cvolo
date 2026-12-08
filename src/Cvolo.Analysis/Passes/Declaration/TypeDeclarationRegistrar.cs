@@ -28,7 +28,6 @@ namespace Cvolo.Analysis.Passes.Declaration;
 internal sealed class TypeDeclarationRegistrar(BindingContext context)
 {
 	private readonly AttributeValidator _attributes = new(context);
-	private readonly GenericDefaultCopyValidator _genericDefaultCopies = new(context);
 
 	/// <summary>
 	/// A struct identity published before its fields are resolved.
@@ -183,7 +182,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	{
 		foreach (var pending in _pendingStructs)
 		{
-			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Name]))
+			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Identity]))
 				continue;
 
 			UseUnit(pending.Unit);
@@ -196,7 +195,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		foreach (var pending in _pendingUnions)
 		{
-			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Name]))
+			if (!ContainsByValueCycle(pending.Symbol, [pending.Symbol.Identity]))
 				continue;
 
 			UseUnit(pending.Unit);
@@ -212,32 +211,44 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// Returns whether <paramref name="symbol"/> is reachable from itself by value. Only aggregates
 	/// contribute to size, so every other type kind ends the walk.
 	/// </summary>
-	private static bool ContainsByValueCycle(TypeSymbol symbol, HashSet<string> active) => symbol switch
+	private static bool ContainsByValueCycle(TypeSymbol symbol, HashSet<TypeIdentity> active) => symbol switch
 	{
 		StructTypeSymbol structType => AnyByValueFieldReaches(structType.Fields.Select(f => f.Type), active),
 		UnionTypeSymbol unionType => AnyByValueFieldReaches(unionType.Fields.Where(f => !f.IsVoidVariant).Select(f => f.Type), active),
 		_ => false,
 	};
 
-	private static bool AnyByValueFieldReaches(IEnumerable<TypeSymbol> fieldTypes, HashSet<string> active)
+	/// <summary>
+	/// Checks declaration dependencies while a generic shape is still open. Follow its defining
+	/// fields, not recursively expanded substitutions.
+	/// <![CDATA[
+	/// Holder<Holder<T>> is a finite application, not a recursive Holder declaration.
+	/// ]]>
+	/// The concrete layout query checks the
+	/// instantiated storage graph independently when its arguments are known.
+	/// </summary>
+	private static bool AnyByValueFieldReaches(IEnumerable<TypeSymbol> fieldTypes, HashSet<TypeIdentity> active)
 	{
 		foreach (var fieldType in fieldTypes)
 		{
-			switch (fieldType)
+			var declarationShape = fieldType.OpenApplication?.Definition ?? fieldType;
+			switch (declarationShape)
 			{
 				case StructTypeSymbol structType:
-					if (!active.Add(structType.Name))
+					var structureKey = structType.Identity;
+					if (!active.Add(structureKey))
 						return true;
 					if (AnyByValueFieldReaches(structType.Fields.Select(f => f.Type), active))
 						return true;
-					active.Remove(structType.Name);
+					active.Remove(structureKey);
 					break;
 				case UnionTypeSymbol unionType:
-					if (!active.Add(unionType.Name))
+					var unionKey = unionType.Identity;
+					if (!active.Add(unionKey))
 						return true;
 					if (AnyByValueFieldReaches(unionType.Fields.Where(f => !f.IsVoidVariant).Select(f => f.Type), active))
 						return true;
-					active.Remove(unionType.Name);
+					active.Remove(unionKey);
 					break;
 				case ArrayTypeSymbol arrayType:
 					if (AnyByValueFieldReaches([arrayType.ElementType], active))
@@ -332,7 +343,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, structDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, structDecl.Name, structDecl.Span), $"Duplicate type definition '{structDecl.Name}'", DiagnosticIds.DuplicateTypeDefinition);
+			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, structDecl.Name, structDecl.Span), DescribeTypeCollision(mangledName, $"Duplicate type definition '{structDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
 			return;
 		}
 
@@ -348,8 +359,9 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		// Publish the identity before any field is resolved so self-referential and
 		// cross-unit forward field types resolve to this exact instance, which
 		// CompleteStruct later populates in place.
-		var symbol = new StructTypeSymbol(mangledName, [])
+		var symbol = new StructTypeSymbol(mangledName, [], identity: context.RegisterNominalIdentity(structDecl, NominalDeclarationKind.Struct, mangledName))
 		{
+			RequiresProducerLayout = !isGenericTemplate && context.RequiresProducerLayout(unit),
 			IsStrictMutability = appliedAttrs.Contains("StrictMutability"),
 			IsSequentialLayout = appliedAttrs.Contains("SequentialLayout"),
 			Visibility = structDecl.Visibility,
@@ -382,7 +394,6 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		// If this is a generic struct template (e.g. struct Point<T>)
 		if (pending.IsGenericTemplate)
 		{
-			_genericDefaultCopies.Validate(structDecl);
 
 			// A generic template is never instantiated for the editor, but its body must still
 			// be bound so that field types resolve to type parameters (e.g. `T* Ptr` where T is
@@ -391,7 +402,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			// this symbol; instantiation still happens per use site as before.
 			var templateFields = new List<StructFieldSymbol>();
 			var templateFieldNames = new HashSet<string>();
-			context.PushGenericScope("struct", structDecl.Name, structDecl.GenericParameters);
+			context.PushGenericScope("struct", structDecl.Name, structDecl.GenericParameters, structDecl);
 			try
 			{
 				foreach (var field in structDecl.Fields)
@@ -475,7 +486,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, unionDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, unionDecl.Name, unionDecl.Span), $"Duplicate type definition '{unionDecl.Name}'", DiagnosticIds.DuplicateTypeDefinition);
+			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, unionDecl.Name, unionDecl.Span), DescribeTypeCollision(mangledName, $"Duplicate type definition '{unionDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
 			return;
 		}
 
@@ -497,7 +508,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (isGenericTemplate)
 			context.GenericUnionTemplates[mangledName] = unionDecl;
 
-		var symbol = new UnionTypeSymbol(mangledName, [])
+		var symbol = new UnionTypeSymbol(mangledName, [], context.RegisterNominalIdentity(unionDecl, NominalDeclarationKind.Union, mangledName))
 		{
 			Visibility = unionDecl.Visibility,
 			IsMustUse = isMustUse,
@@ -507,6 +518,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			IsCanonicalOption = IsCanonicalOptionDeclaration(unit, unionDecl)
 		};
 
+		symbol.MarkLayoutIncomplete();
 		context.UnionTypes[mangledName] = symbol;
 		_pendingUnions.Add(new PendingUnion(unit, unionDecl, symbol, isGenericTemplate));
 	}
@@ -560,14 +572,13 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		if (pending.IsGenericTemplate)
 		{
-			_genericDefaultCopies.Validate(unionDecl);
 
 			// Same editor-semantics contract as generic structs: bind the variant types inside a
 			// generic scope so the uninstantiated template resolves its own type parameters,
 			// without instantiating or emitting anything for it.
 			var templateFields = new List<UnionFieldSymbol>();
 			var templateFieldNames = new HashSet<string>();
-			context.PushGenericScope("union", unionDecl.Name, unionDecl.GenericParameters);
+			context.PushGenericScope("union", unionDecl.Name, unionDecl.GenericParameters, unionDecl);
 			try
 			{
 				foreach (var field in unionDecl.Fields)
@@ -691,14 +702,14 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, protocolDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, protocolDecl.Span, $"Duplicate protocol definition '{protocolDecl.Name}'", DiagnosticIds.DuplicateProtocolDefinition);
+			context.Diagnostics.Report(currentFileContext, protocolDecl.Span, DescribeTypeCollision(mangledName, $"Duplicate protocol definition '{protocolDecl.Name}'"), DiagnosticIds.DuplicateProtocolDefinition);
 			return;
 		}
 
 		context.SymbolUnits[mangledName] = unit;
 		context.ProtocolTemplates[mangledName] = protocolDecl;
 
-		var symbol = new ProtocolTypeSymbol(mangledName, protocolDecl.Members, protocolDecl.GenericParameters, protocolDecl.Constraint, new HashSet<string>())
+		var symbol = new ProtocolTypeSymbol(mangledName, protocolDecl.Members, protocolDecl.GenericParameters, protocolDecl.Constraint, new HashSet<string>(), identity: context.RegisterNominalIdentity(protocolDecl, NominalDeclarationKind.Protocol, mangledName))
 		{
 			Visibility = protocolDecl.Visibility
 		};
@@ -718,13 +729,13 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, interfaceDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, interfaceDecl.Span, $"Duplicate interface definition '{interfaceDecl.Name}'", DiagnosticIds.DuplicateInterfaceDefinition);
+			context.Diagnostics.Report(currentFileContext, interfaceDecl.Span, DescribeTypeCollision(mangledName, $"Duplicate interface definition '{interfaceDecl.Name}'"), DiagnosticIds.DuplicateInterfaceDefinition);
 			return;
 		}
 
 		context.SymbolUnits[mangledName] = context.CurrentUnit!;
 		context.InterfaceTemplates[mangledName] = interfaceDecl;
-		context.InterfaceTypes[mangledName] = new InterfaceTypeSymbol(mangledName, interfaceDecl)
+		context.InterfaceTypes[mangledName] = new InterfaceTypeSymbol(mangledName, interfaceDecl, identity: context.RegisterNominalIdentity(interfaceDecl, NominalDeclarationKind.Interface, mangledName))
 		{
 			Visibility = interfaceDecl.Visibility
 		};
@@ -741,7 +752,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, delegateDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, delegateDecl.NameSpan, $"Duplicate type definition '{delegateDecl.Name}'", DiagnosticIds.DuplicateTypeDefinition);
+			context.Diagnostics.Report(currentFileContext, delegateDecl.NameSpan, DescribeTypeCollision(mangledName, $"Duplicate type definition '{delegateDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
 			return;
 		}
 
@@ -779,7 +790,8 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			delegateDecl.GenericParameters,
 			Array.Empty<TypeSymbol>(),
 			isNative,
-			callingConvention)
+			callingConvention,
+			context.RegisterNominalIdentity(delegateDecl, isNative ? NominalDeclarationKind.NativeDelegate : NominalDeclarationKind.SafeDelegate, mangledName))
 		{
 			Visibility = delegateDecl.Visibility
 		};
@@ -800,8 +812,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		if (pending.IsGenericTemplate)
 		{
-			var activeParams = new HashSet<string>(delegateDecl.GenericParameters);
-			context.PushGenericScope("delegate", delegateDecl.Name, activeParams);
+			context.PushGenericScope("delegate", delegateDecl.Name, delegateDecl.GenericParameters, delegateDecl);
 			try
 			{
 				var templateReturn = context.ResolveType(delegateDecl.ReturnType);
@@ -852,7 +863,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				return;
 			}
 
-			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.NativePointerBytes, context.NativeAggregateAbiSupported))
+			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.LayoutService, context.NativeAggregateAbiSupported))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(currentFileContext, delegateDecl.ReturnTypeSpan,
@@ -920,7 +931,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				continue;
 			}
 
-			if (isNative && !NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(paramType, context.NativePointerBytes, context.NativeAggregateAbiSupported))
+			if (isNative && !NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(paramType, context.LayoutService, context.NativeAggregateAbiSupported))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(currentFileContext, p.Span,
@@ -1034,6 +1045,22 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		|| context.DelegateTypes.ContainsKey(mangledName)
 		|| TypeSymbol.FromName(declaredName) is not null;
 
+	/// <summary>
+	/// Keeps ordinary duplicate-type diagnostics intact while naming independent package
+	/// producers whose declarations cannot coexist in the current lookup slot.
+	/// </summary>
+	private string DescribeTypeCollision(string name, string message)
+	{
+		if (!context.SymbolUnits.TryGetValue(name, out var existing))
+			return message;
+
+		var conflict = context.DescribeProducerConflict(existing, context.CurrentUnit);
+		if (conflict is null)
+			return message;
+
+		return $"{message}. Declarations from {conflict} cannot be distinguished by current lookup.";
+	}
+
 	private static TextSpan DeclarationNameSpan(CompilationContext fileContext, string name, TextSpan declarationSpan)
 	{
 		var source = fileContext.Source;
@@ -1058,7 +1085,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (IsTypeNameTaken(mangledName, enumDecl.Name))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, enumDecl.Name, enumDecl.Span), $"Duplicate type definition '{enumDecl.Name}'", DiagnosticIds.DuplicateTypeDefinition);
+			context.Diagnostics.Report(currentFileContext, DeclarationNameSpan(currentFileContext, enumDecl.Name, enumDecl.Span), DescribeTypeCollision(mangledName, $"Duplicate type definition '{enumDecl.Name}'"), DiagnosticIds.DuplicateTypeDefinition);
 			return;
 		}
 
@@ -1189,7 +1216,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 
 		var (isMustUse, mustUseMsg) = _attributes.ExtractMustUse(enumDecl.Attributes);
 
-		var enumSymbol = new EnumTypeSymbol(mangledName, variants, storageType)
+		var enumSymbol = new EnumTypeSymbol(mangledName, variants, storageType, context.RegisterNominalIdentity(enumDecl, NominalDeclarationKind.Enum, mangledName))
 		{
 			HasExplicitStorageType = enumDecl.StorageType is not null,
 			IsFlags = isFlags,

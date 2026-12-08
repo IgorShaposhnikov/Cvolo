@@ -18,9 +18,8 @@ internal sealed class MoveAnalyzer(
 	BorrowTracker borrows,
 	Func<ExpressionSyntax, SymbolTable, TypeSymbol?> resolveExpressionType)
 {
-	private ClassificationAnalyzer? _classification;
 	private readonly Func<ExpressionSyntax, SymbolTable, TypeSymbol?> _resolveExpressionType = resolveExpressionType;
-	private ClassificationAnalyzer Classification => _classification ??= new ClassificationAnalyzer(context);
+	private ClassificationAnalyzer Classification => context.Classification;
 
 	/// <summary>Reports a read of a local or global value that has already been moved.</summary>
 	public void VerifyReadable(IdentifierExpressionSyntax identifier, SymbolTable scope)
@@ -37,7 +36,10 @@ internal sealed class MoveAnalyzer(
 	}
 
 	/// <summary>Returns whether the type uses move-only resource semantics.</summary>
-	public bool IsMoveOnly(TypeSymbol type) => Classification.Classify(type) == CopyKind.ResourceMove;
+	public bool IsMoveOnly(TypeSymbol type)
+	{
+		return Classification.IsResourceMove(type);
+	}
 
 	/// <summary>Marks a value as moved without adding any additional policy checks.</summary>
 	public void MarkMoved(VariableSymbol symbol) => symbol.IsMoved = true;
@@ -59,7 +61,7 @@ internal sealed class MoveAnalyzer(
 
 		if (type is StructTypeSymbol or UnionTypeSymbol)
 		{
-			var kind = Classification.Classify(type);
+			var kind = Classification.Classify(type, out var size);
 			switch (kind)
 			{
 				case CopyKind.ResourceMove:
@@ -70,7 +72,6 @@ internal sealed class MoveAnalyzer(
 					}
 					break;
 				case CopyKind.LargeCopy:
-					var size = Classification.CalculateByteSize(type);
 					context.Diagnostics.ReportWarning(
 						context.CurrentUnit!.Context, argument.Span,
 						$"'{type.Name}' is {size} bytes. Copying by value duplicates the payload. Consider passing by 'ref'.",
@@ -100,10 +101,9 @@ internal sealed class MoveAnalyzer(
 		var type = _resolveExpressionType(expression, scope);
 		if (type is StructTypeSymbol structType)
 		{
-			var kind = Classification.Classify(structType);
+			var kind = Classification.Classify(structType, out var size);
 			if (kind == CopyKind.LargeCopy)
 			{
-				var size = Classification.CalculateByteSize(structType);
 				context.Diagnostics.ReportWarning(
 					context.CurrentUnit!.Context, expression.Span,
 					$"'{structType.Name}' is {size} bytes. Copying by value duplicates the payload. Consider passing by 'ref'.",
@@ -122,10 +122,9 @@ internal sealed class MoveAnalyzer(
 		if (rightSymbol == null || rightSymbol.Type is not StructTypeSymbol rightStruct)
 			return;
 
-		var kind = Classification.Classify(rightStruct);
+		var kind = Classification.Classify(rightStruct, out var size);
 		if (kind == CopyKind.LargeCopy)
 		{
-			var size = Classification.CalculateByteSize(rightStruct);
 			context.Diagnostics.ReportWarning(
 				context.CurrentUnit!.Context, identifier.Span,
 				$"'{identifier.Name}' is {size} bytes. Copying by value duplicates the payload. Consider passing by 'ref'.",

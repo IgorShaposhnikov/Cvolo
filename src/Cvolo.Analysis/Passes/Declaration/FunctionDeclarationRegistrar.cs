@@ -23,10 +23,45 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 {
 	private readonly AttributeValidator _attributes = new(context);
 
+	// Template lookup and specialization storage still share a base-name slot. Keep
+	// its actual declaration origin during registration, independently of SymbolUnits,
+	// which ordinary overloads can also update.
+	private readonly Dictionary<string, CompilationUnitSyntax> _templateOwners = new(StringComparer.Ordinal);
+
 	/// <summary>
 	/// Export symbol names already claimed by an <c>expose extern</c> function in this module.
 	/// </summary>
 	private readonly HashSet<string> _exportSymbolNames = [];
+
+	/// <summary>
+	/// Protects the currently shared template slot from replacement by an independent
+	/// package declaration. Same-module overload and specialization policy is unchanged.
+	/// </summary>
+	private bool TryRegisterTemplateOwner(FunctionDeclarationSyntax declaration, string name)
+	{
+		if (_templateOwners.TryGetValue(name, out var existing) && ReportProducerCollision(declaration, name, existing))
+			return false;
+
+		_templateOwners[name] = context.CurrentUnit!;
+		context.RegisterFunctionTemplateUnit(declaration, context.CurrentUnit!);
+		return true;
+	}
+
+	/// <summary>
+	/// Diagnoses a producer collision before publication into a name-keyed callable table.
+	/// The existing source language has no producer-qualified selection for this slot.
+	/// </summary>
+	private bool ReportProducerCollision(FunctionDeclarationSyntax declaration, string name, CompilationUnitSyntax? existing)
+	{
+		var conflict = context.DescribeProducerConflict(existing, context.CurrentUnit);
+		if (conflict is null)
+			return false;
+
+		context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], declaration.NameSpan,
+			$"Callable '{name}' is ambiguous between {conflict}; current lookup cannot distinguish the declarations.",
+			DiagnosticIds.DuplicateDefinitionOf);
+		return true;
+	}
 
 	/// <summary>
 	/// Registers an ordinary free-function declaration, including generic/interface/protocol templates,
@@ -53,13 +88,18 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		if (func.GenericParameters.Count > 0)
 		{
 			// Check if all generic parameters are concrete types (explicit specialization)
-			var isSpecialization = func.GenericParameters.All(p => context.ResolveType(p) != null);
+			var resolvedArguments = func.GenericParameters.Select(context.ResolveType).ToArray();
+			var isSpecialization = resolvedArguments.All(type => type is not null);
 
 			if (isSpecialization)
 			{
-				var rawName = $"{mangledName}<{string.Join(",", func.GenericParameters)}>";
-				// Canonical Name
-				var instName = context.NormalizeGenericName(rawName);
+				var typeArguments = resolvedArguments.Select(type => type!).ToArray();
+				var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(mangledName, typeArguments.Select(type => type.Name)).CanonicalKey);
+				if (context.MonomorphizedFunctions.TryGetValue(instName, out var existingSpecialization)
+					&& ReportProducerCollision(func, instName, existingSpecialization.DeclaringUnit))
+				{
+					return;
+				}
 
 				var returnType = context.ResolveType(func.ReturnType);
 				context.SymbolUnits[mangledName] = context.CurrentUnit!;
@@ -91,12 +131,13 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 					SafetyTier = func.Modifier ?? SafetyTier.Safe,
 					DeclaringUnit = context.CurrentUnit
 				};
-				context.MonomorphizedFunctions[instName] = instSymbol;
-
 				var instDecl = new FunctionDeclarationSyntax(func.Span, func.ReturnType, instName, [], func.Parameters, func.Body, modifier: func.Modifier, visibility: func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind);
-				context.MonomorphizedFunctionDecls.Add(instDecl);
+				context.RegisterExplicitFunctionSpecialization(func, instDecl, mangledName, typeArguments, instSymbol);
 				return;
 			}
+
+			if (!TryRegisterTemplateOwner(func, mangledName))
+				return;
 
 			// Record the original template file unit
 			context.SymbolUnits[mangledName] = context.CurrentUnit!;
@@ -107,7 +148,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 			// dispatch template; it needs a concrete owner binding at each call before the scalar
 			// specialization can be cached or validated.
 			var hasInterfaceParameter = false;
-			context.PushGenericScope("function", func.Name, func.GenericParameters);
+			context.PushGenericScope("function", func.Name, func.GenericParameters, func);
 			try
 			{
 				hasInterfaceParameter = func.Parameters.Any(p => IsInterfaceTypedParameter(p));
@@ -130,6 +171,9 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		// with the concrete conforming argument type (static-only dispatch, no vtable).
 		if (func.Parameters.Any(p => IsInterfaceTypedParameter(p)))
 		{
+			if (!TryRegisterTemplateOwner(func, mangledName))
+				return;
+
 			context.SymbolUnits[mangledName] = context.CurrentUnit!;
 			context.InterfaceFunctionTemplates[mangledName] = func;
 			return;
@@ -141,12 +185,14 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		// concrete argument type (static-only dispatch, no vtable).
 		if (func.Parameters.Any(p => IsProtocolTypedParameter(p)))
 		{
+			if (!TryRegisterTemplateOwner(func, mangledName))
+				return;
+
 			context.SymbolUnits[mangledName] = context.CurrentUnit!;
 			context.ProtocolFunctionTemplates[mangledName] = func;
 			return;
 		}
 
-		context.SymbolUnits[mangledName] = context.CurrentUnit!;
 		var type = context.ResolveType(func.ReturnType);
 		if (type is null)
 		{
@@ -181,9 +227,18 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		if (existing is not null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, func.NameSpan, $"Duplicate definition of function '{func.Name}' with a matching parameter signature.", DiagnosticIds.DuplicateDefinitionOfFunctionWithAMatchingParameterSignature);
+			var conflict = context.DescribeProducerConflict(existing.DeclaringUnit, context.CurrentUnit);
+			var message = $"Duplicate definition of function '{func.Name}' with a matching parameter signature.";
+			if (conflict is not null)
+			{
+				message += $" Declarations from {conflict} cannot be distinguished by current lookup.";
+			}
+
+			context.Diagnostics.Report(currentFileContext, func.NameSpan, message, DiagnosticIds.DuplicateDefinitionOfFunctionWithAMatchingParameterSignature);
 			return;
 		}
+
+		context.SymbolUnits[mangledName] = context.CurrentUnit!;
 
 		// Determine safety tier from function modifier
 		var safetyTier = func.Modifier ?? SafetyTier.Safe;
@@ -777,7 +832,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 
 	private bool ValidateAggregateBoundaryClassification(TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters, SyntaxNode node, string owner)
 	{
-		if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.NativePointerBytes, context.NativeAggregateAbiSupported))
+		if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(returnType, context.LayoutService, context.NativeAggregateAbiSupported))
 		{
 			ReportDeclarationDiagnostic(node, $"Return aggregate '{returnType.Name}' of {owner} has no verified target ABI classification.", DiagnosticIds.NativeAbiAggregateUnclassified);
 			return false;
@@ -785,7 +840,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 
 		foreach (var parameter in parameters)
 		{
-			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(parameter.Type, context.NativePointerBytes, context.NativeAggregateAbiSupported))
+			if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(parameter.Type, context.LayoutService, context.NativeAggregateAbiSupported))
 			{
 				ReportDeclarationDiagnostic(node, $"Parameter aggregate '{parameter.Type.Name}' in {owner} has no verified target ABI classification.", DiagnosticIds.NativeAbiAggregateUnclassified);
 				return false;

@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
@@ -37,6 +38,7 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 {
 	private readonly CodegenContext _codegen = codegen;
 	private readonly Func<TypeSymbol, LLVMTypeRef> _lowerScalar = lowerScalar;
+	private TypeLayoutService Layout => _codegen.BindingContext?.LayoutService ?? throw new InvalidOperationException("Native ABI emission requires semantic target layout.");
 
 	public NativeAbiFunctionPlan Build(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameterTypes)
 	{
@@ -54,7 +56,7 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 			ret.Kind == NativeAbiValuePassKind.IndirectAggregate ? LLVMTypeRef.Void : ret.AbiType,
 			llvmParameters,
 			ret.Kind == NativeAbiValuePassKind.IndirectAggregate,
-			IsSysVX64());
+			NativeAbiAggregateClassification.UsesSysVByVal(Layout));
 	}
 
 	public NativeAbiValuePlan Classify(TypeSymbol type, bool isReturn)
@@ -62,45 +64,18 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		if (type is not (StructTypeSymbol or UnionTypeSymbol { IsUnsafe: true }))
 			return new NativeAbiValuePlan(type, NativeAbiValuePassKind.Scalar, _lowerScalar(type), 0, 0);
 
-		if (!NativeAbiAggregateClassification.IsVerifiedForDirectBoundary(type, _codegen.NativePointerBytes, IsSupportedAggregateTarget()))
+		var binding = _codegen.BindingContext ?? throw new InvalidOperationException("Native ABI emission requires semantic binding.");
+		if (!NativeAbiAggregateClassification.TryGetPlan(type, Layout, binding.NativeAggregateAbiSupported, isReturn, out var plan))
+		{
 			throw new InvalidOperationException($"Native aggregate ABI for '{type.Name}' is not in the verified lowering subset.");
-
-		EnsureSupportedTarget();
-		var (size, alignment) = _codegen.AggregateLayout.GetNativeLayout(type);
-
-		if (IsWindowsX64() && size <= 8 && size is not (1 or 2 or 4 or 8))
-		{
-			return new NativeAbiValuePlan(
-				type,
-				NativeAbiValuePassKind.IndirectAggregate,
-				LLVMTypeRef.CreatePointer(_codegen.Types.Lower(type), 0),
-				size,
-				alignment);
 		}
 
-		if (size <= 8)
+		if (plan.Kind == NativeAggregatePassKind.DirectInteger)
 		{
-			var bits = IsAArch64() && !isReturn ? 64u : (uint)Math.Max(8, size * 8);
-			return new NativeAbiValuePlan(
-				type,
-				NativeAbiValuePassKind.DirectIntegerAggregate,
-				_codegen.LLVMContext.GetIntType(bits),
-				size,
-				alignment);
+			return new NativeAbiValuePlan(type, NativeAbiValuePassKind.DirectIntegerAggregate, _codegen.LLVMContext.GetIntType((uint)plan.IntegerBits), plan.Size, plan.Alignment);
 		}
 
-		if (size > 16 || IsWindowsX64())
-		{
-			return new NativeAbiValuePlan(
-				type,
-				NativeAbiValuePassKind.IndirectAggregate,
-				LLVMTypeRef.CreatePointer(_codegen.Types.Lower(type), 0),
-				size,
-				alignment);
-		}
-
-		throw new InvalidOperationException(
-			$"Native aggregate ABI for '{type.Name}' ({size} bytes) is not verified for target '{_codegen.Module.Target}'.");
+		return new NativeAbiValuePlan(type, NativeAbiValuePassKind.IndirectAggregate, LLVMTypeRef.CreatePointer(_codegen.Types.Lower(type), 0), plan.Size, plan.Alignment);
 	}
 
 	public LLVMValueRef PackDirectAggregate(LLVMBuilderRef builder, NativeAbiValuePlan plan, LLVMValueRef value, string name)
@@ -194,51 +169,5 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 				NativeAbiAttributeEmitter.AddTypeCallSiteAttribute(_codegen.LLVMContext, call, (LLVMAttributeIndex)llvmIndex, "byval", _codegen.Types.Lower(parameter.SemanticType));
 			llvmIndex++;
 		}
-	}
-
-	private void EnsureSupportedTarget()
-	{
-		var target = _codegen.Module.Target ?? string.Empty;
-		if (!IsSupportedAggregateTarget())
-		{
-			throw new InvalidOperationException(
-				$"Verified native aggregate ABI lowering is available for x86-64 and AArch64 targets; active target is '{target}'.");
-		}
-	}
-
-	private bool IsSupportedAggregateTarget()
-	{
-		var target = _codegen.Module.Target ?? string.Empty;
-		var supportedOs = target.Contains("windows", StringComparison.OrdinalIgnoreCase)
-			|| target.Contains("linux", StringComparison.OrdinalIgnoreCase)
-			|| target.Contains("darwin", StringComparison.OrdinalIgnoreCase)
-			|| target.Contains("apple", StringComparison.OrdinalIgnoreCase);
-		return supportedOs && (IsX64() || IsAArch64());
-	}
-
-	private bool IsX64()
-	{
-		var target = _codegen.Module.Target ?? string.Empty;
-		return target.Contains("x86_64", StringComparison.OrdinalIgnoreCase)
-			|| target.Contains("amd64", StringComparison.OrdinalIgnoreCase);
-	}
-
-	private bool IsAArch64()
-	{
-		var target = _codegen.Module.Target ?? string.Empty;
-		return target.Contains("aarch64", StringComparison.OrdinalIgnoreCase)
-			|| target.Contains("arm64", StringComparison.OrdinalIgnoreCase);
-	}
-
-	private bool IsWindowsX64()
-		=> IsX64() && (_codegen.Module.Target ?? string.Empty).Contains("win", StringComparison.OrdinalIgnoreCase);
-
-	private bool IsSysVX64()
-	{
-		var target = _codegen.Module.Target ?? string.Empty;
-		return IsX64() && !IsWindowsX64()
-			&& (target.Contains("linux", StringComparison.OrdinalIgnoreCase)
-				|| target.Contains("darwin", StringComparison.OrdinalIgnoreCase)
-				|| target.Contains("apple", StringComparison.OrdinalIgnoreCase));
 	}
 }

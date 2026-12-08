@@ -17,6 +17,30 @@ public sealed class CopyMoveTests : CompilerTestBase
 		Assert.Contains("CVL1003", stderr);
 	}
 
+	/// <summary>
+	/// Copy warnings use the selected physical layout, not the sum of member widths.
+	/// </summary>
+	[Theory]
+	[InlineData("SequentialPaddedCopy", 24)]
+	[InlineData("OptimizedPaddedCopy", 0)]
+	public void PhysicalCopySize_UsesFinalLayout(string caseName, int warningSize)
+	{
+		var fileName = $"CopyMove/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		if (warningSize == 0)
+		{
+			Assert.DoesNotContain("CVL1003", stderr);
+		}
+		else
+		{
+			Assert.Contains($"is {warningSize} bytes", stderr);
+			var warnings = System.Text.RegularExpressions.Regex.Matches(stderr, "CVL1003");
+			Assert.Single(warnings);
+		}
+	}
+
 	[Theory]
 	[InlineData("LargeCopyRefSilent")]
 	[InlineData("LargeCopyInitNowarn", "--nowarn", "CVL1003")]

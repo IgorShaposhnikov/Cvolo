@@ -49,7 +49,7 @@ internal sealed class AggregateEmitter(
 	private FunctionCodegenContext Function => getFunction();
 	private BindingContext BindingContext => codegen.BindingContext ?? throw new InvalidOperationException("Aggregate emission requires an active binding context.");
 	private CompilationContext CompilationContext => codegen.CompilationContext ?? throw new InvalidOperationException("Aggregate emission requires an active compilation context.");
-	private TbaaMetadata Tbaa => _tbaa ??= new TbaaMetadata(codegen.LLVMContext, codegen.Module, type => codegen.Types.Lower(type), codegen.AggregateLayout);
+	private TbaaMetadata Tbaa => _tbaa ??= new TbaaMetadata(codegen.LLVMContext, codegen.AggregateLayout);
 
 	/// <summary>
 	/// Materializes a struct or union initializer into temporary storage and returns the expression
@@ -510,7 +510,7 @@ internal sealed class AggregateEmitter(
 
 		if (type is StructTypeSymbol structType)
 		{
-			if (BindingContext.OverloadedFunctions.ContainsKey($"{structType.Name}.~{structType.Name}"))
+			if (BindingContext.Destructors.ContainsKey(structType.Identity))
 				return false;
 			return structType.Fields.All(f => TypeIsZeroInitSafe(f.Type));
 		}
@@ -938,8 +938,8 @@ internal sealed class AggregateEmitter(
 	{
 		var storageTy = codegen.Types.Lower(enumType.StorageType);
 		var normalized = operand;
-		var operandWidth = TypeSymbol.IntegerBitWidth(operandType);
-		var storageWidth = TypeSymbol.IntegerBitWidth(enumType.StorageType);
+		var operandWidth = BindingContext.Target.GetIntegerBitWidth(operandType);
+		var storageWidth = BindingContext.Target.GetIntegerBitWidth(enumType.StorageType);
 		if (operandWidth > storageWidth)
 			normalized = Builder.BuildTrunc(normalized, storageTy, "ecast_trunc");
 		else if (operandWidth < storageWidth)

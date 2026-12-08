@@ -32,11 +32,71 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		var artifact = Assert.Single(artifacts);
 		Assert.Equal("Foo", artifact.PackageId);
 		Assert.Equal("1.0.0", artifact.Version);
+		Assert.False(string.IsNullOrEmpty(artifact.ArtifactFingerprint));
 		Assert.NotNull(artifact.NativeObjectPath);
 		Assert.Equal(new byte[] { 0x10, 0x20, 0x30, 0x40 }, File.ReadAllBytes(artifact.NativeObjectPath!));
 		Assert.Equal(new byte[] { 0x42 }, File.ReadAllBytes(artifact.BitcodePath!));
 		Assert.StartsWith(Path.Combine(project.ProjectDirectory, ".cvolo", "build"), artifact.BitcodePath!, StringComparison.OrdinalIgnoreCase);
 		Assert.EndsWith(Path.Combine("foo", "1.0.0", "Foo.bc"), artifact.BitcodePath!, StringComparison.OrdinalIgnoreCase);
+	}
+
+	/// <summary>
+	/// Rejects obsolete compiled API metadata before extracting executable artifacts,
+	/// including packages that still carry source files.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Load_ObsoleteCompiledApi_RequiresRebuild(bool includeSource)
+	{
+		var project = CreateProject("obsolete-api-app", [new PackageReference("Foo", "1.0.0")]);
+		var sourceBuffer = includeSource ? TestCases.ReadText("PackageDependencyLoader/SourceFallback/Implementation.cvl") : null;
+		var source = CreateArchive("Foo", "1.0.0", [0x10], sourceBuffer: sourceBuffer, apiFormat: "cvolo.package-api.v5");
+		var cache = new PackageCache(Path.Combine(_root, "cache-obsolete-api"));
+		var installer = new PackageInstaller(cache);
+		installer.InstallFromFile(source);
+		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
+		var loader = new PackageDependencyLoader(cache, installer);
+
+		void Load()
+		{
+			loader.Load(project, lockFile);
+		}
+
+		var exception = Assert.Throws<PackageException>(Load);
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+		Assert.Contains("Rebuild the package", exception.Message);
+
+		var buildDirectory = Path.Combine(project.ProjectDirectory, ".cvolo", "build");
+		Assert.Empty(Directory.EnumerateFiles(buildDirectory, "*.bc", SearchOption.AllDirectories));
+	}
+
+	/// <summary>
+	/// An obsolete API cannot bypass the rebuild boundary through the source fallback path,
+	/// including after the installer has thinned a foreign implementation slice.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Load_ObsoleteApi_WithSourceFallback_RequiresRebuild(bool foreignSlice)
+	{
+		var project = CreateProject("obsolete-fallback-app", [new PackageReference("Foo", "1.0.0")]);
+		var triple = foreignSlice ? TargetTriple.HostTriple() + "-foreign" : TargetTriple.HostTriple();
+		byte[] bitcode = foreignSlice ? [0x42] : [];
+		var source = CreateArchive("Foo", "1.0.0", [0x10], bitcodeBytes: bitcode,
+			sourceBuffer: TestCases.ReadText("PackageDependencyLoader/SourceFallback/Implementation.cvl"),
+			triple: triple, apiFormat: "cvolo.package-api.v5");
+		var cache = new PackageCache(Path.Combine(_root, "cache-obsolete-fallback"));
+		var installer = new PackageInstaller(cache);
+		installer.InstallFromFile(source);
+		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
+		var loader = new PackageDependencyLoader(cache, installer);
+
+		var exception = Assert.Throws<PackageException>(() => loader.Load(project, lockFile));
+
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+		Assert.Contains("Rebuild the package", exception.Message);
+		Assert.Empty(Directory.EnumerateFiles(Path.Combine(project.ProjectDirectory, ".cvolo", "build"), "*", SearchOption.AllDirectories));
 	}
 
 	[Fact]
@@ -314,7 +374,8 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		byte[] objectBytes,
 		byte[]? bitcodeBytes = null,
 		string? sourceBuffer = null,
-		string? triple = null)
+		string? triple = null,
+		string apiFormat = PackageApiMetadata.FormatId)
 	{
 		var path = Path.Combine(_root, $"{id}.{version}.{Guid.NewGuid():N}.cvlib");
 		bitcodeBytes ??= [0x42];
@@ -330,6 +391,7 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		});
 		var layoutJson = new PackageApiMetadata
 		{
+			Format = apiFormat,
 			TargetLayouts =
 			[
 				new PackageApiTargetLayout

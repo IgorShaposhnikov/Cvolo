@@ -2,11 +2,29 @@ using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols.Structs;
 
-public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol> fields) : TypeSymbol(name)
+public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol> fields, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	private readonly List<UnionFieldSymbol> _fields = [.. fields];
 
-	public IReadOnlyList<UnionFieldSymbol> Fields => _fields;
+	/// <summary>
+	/// Open applications project variants from the current definition instead of materializing a runtime union.
+	/// </summary>
+	internal Func<IReadOnlyList<UnionFieldSymbol>>? ProjectOpenFields { get; init; }
+
+	public IReadOnlyList<UnionFieldSymbol> Fields => ProjectOpenFields is null ? _fields : ProjectOpenFields();
+
+	/// <summary>
+	/// Distinguishes a published declaration shell from a union with resolved storage variants.
+	/// </summary>
+	public bool IsLayoutComplete { get; private set; } = true;
+
+	/// <summary>
+	/// Marks the declaration shell before its variant types are resolved.
+	/// </summary>
+	public void MarkLayoutIncomplete()
+	{
+		IsLayoutComplete = false;
+	}
 
 	/// <summary>
 	/// Populates variants into a placeholder symbol registered by the declaration-order-independent
@@ -18,6 +36,7 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	{
 		_fields.Clear();
 		_fields.AddRange(fields);
+		IsLayoutComplete = true;
 	}
 
 	/// <summary>

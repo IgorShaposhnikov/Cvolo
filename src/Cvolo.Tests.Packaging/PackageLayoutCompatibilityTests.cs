@@ -131,6 +131,32 @@ struct Data
 		Assert.Equal(PackageDiagnosticIds.UnsupportedLayoutRevision, unsupported.Code);
 	}
 
+	/// <summary>
+	/// A compiled artifact must explicitly identify its current API format before semantic import.
+	/// </summary>
+	[Theory]
+	[InlineData("")]
+	[InlineData("{}")]
+	[InlineData("null")]
+	[InlineData("[]")]
+	[InlineData("{")]
+	[InlineData("{\"Format\":null}")]
+	[InlineData("{\"Format\":\"cvolo.package-api.v5\"}")]
+	[InlineData("{\"Format\":\"cvolo.package-api.v999\"}")]
+	[InlineData("{\"Format\":\"" + PackageApiMetadata.FormatId + "\",\"Format\":\"" + PackageApiMetadata.FormatId + "\"}")]
+	public void Read_RejectsMissingMalformedOrObsoleteApiFormat(string metadata)
+	{
+		var target = TargetTriple.HostTriple();
+		PackageApiMetadata ReadArchive()
+		{
+			return RoundTripThroughArchive(System.Text.Encoding.UTF8.GetBytes(metadata), target);
+		}
+
+		var exception = Assert.Throws<PackageException>(ReadArchive);
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+		Assert.Contains("Rebuild the package", exception.Message);
+	}
+
 	/// <summary>A package built for another triple or pointer width cannot be consumed.</summary>
 	[Fact]
 	public void Resolve_RejectsTargetMismatch()
@@ -377,6 +403,14 @@ struct Container
 
 	private static PackageApiMetadata RoundTripThroughArchive(PackageApiMetadata metadata, string target)
 	{
+		return RoundTripThroughArchive(metadata.Serialize(), target);
+	}
+
+	/// <summary>
+	/// Writes raw API metadata through the archive container so invalid envelopes exercise the real reader.
+	/// </summary>
+	private static PackageApiMetadata RoundTripThroughArchive(byte[] api, string target)
+	{
 		var path = Path.Combine(Path.GetTempPath(), $"cvolo-layout-compat-{Guid.NewGuid():N}.cvlib");
 		try
 		{
@@ -388,7 +422,6 @@ struct Container
 				Dependencies = Array.Empty<object>(),
 				Slices = new[] { new CvlSliceEntry(target, new(0, 1), new(0, 1)) },
 			});
-			var api = metadata.Serialize();
 			var sector1 = new byte[4 + manifest.Length + api.Length];
 			BinaryPrimitives.WriteUInt32LittleEndian(sector1, (uint)manifest.Length);
 			manifest.CopyTo(sector1, 4);

@@ -1,5 +1,7 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -141,8 +143,7 @@ internal static class BinderAdapter
 				break;
 
 			var binder = new Binder();
-			binder.Context.NativePointerBytes = IntPtr.Size;
-			binder.Context.NativeTargetDisplay = TargetTriple.HostTriple();
+			binder.Context.ConfigureTarget(TargetContext.Create(TargetTriple.HostTriple(), IntPtr.Size));
 
 			// Map AST units to compilation contexts for the binder.
 			foreach (var unit in units)
@@ -179,7 +180,7 @@ internal static class BinderAdapter
 					{
 						foreach (var (_, plan) in layouts)
 						{
-							binder.Context.LayoutService.RegisterImportedPlan(plan);
+							binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(external.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing.")));
 						}
 					}
 				}
@@ -187,7 +188,7 @@ internal static class BinderAdapter
 					binder.Context.PackageTemplateUnits.Add(external.Unit);
 
 				if (external.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
-					binder.Context.UnitPackageIds[externalContext] = externalPackageId;
+					binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
 			}
 
 			binder.Context.BaseSourcePaths.UnionWith(snapshot.BaseSourceFiles.Select(Path.GetFullPath));

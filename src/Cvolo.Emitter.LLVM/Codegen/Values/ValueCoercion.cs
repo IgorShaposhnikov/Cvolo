@@ -33,8 +33,8 @@ internal sealed class ValueCoercion(CodegenContext codegen)
 		if (!TypeSymbol.IsIntegerType(fromType) || !TypeSymbol.IsIntegerType(toType))
 			return value;
 
-		var fromWidth = TypeSymbol.IntegerBitWidth(fromType) is var fw ? fw : 0;
-		var toWidth = TypeSymbol.IntegerBitWidth(toType) is var tw ? tw : 0;
+		var fromWidth = (codegen.BindingContext ?? throw new InvalidOperationException("Integer coercion requires an active binding context.")).Target.GetIntegerBitWidth(fromType);
+		var toWidth = codegen.BindingContext!.Target.GetIntegerBitWidth(toType);
 
 		if (fromWidth == toWidth)
 			return value;

@@ -740,7 +740,7 @@ internal sealed class StatementValidator(
 				&& resolvedType is not null
 				&& TypeSymbol.IsNumericIntegerType(resolvedType))
 			{
-				var width = TypeSymbol.IntegerBitWidth(resolvedType);
+				var width = context.Target.GetIntegerBitWidth(resolvedType);
 				var maxValue = TypeSymbol.IsSignedIntegerType(resolvedType)
 					? (1UL << (width - 1)) - 1
 					: width == 64 ? ulong.MaxValue : (1UL << width) - 1;
@@ -849,11 +849,11 @@ internal sealed class StatementValidator(
 
 			// >16B union value-passing restriction (Memory spec §6 Rule 5)
 			if (expectedType is UnionTypeSymbol retUnion && !retUnion.IsNpoEligible &&
-				Classification.CalculateByteSize(retUnion) > 16)
+				Classification.CalculateValuePassingSize(retUnion) > 16)
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(currentFileContext, ret.Expression.Span,
-					$"Union '{retUnion.Name}' is {Classification.CalculateByteSize(retUnion)} bytes. Returning by value is forbidden for unions larger than 16 bytes; return a 'ref'/'refvar' instead.", DiagnosticIds.UnionIsBytesReturningByValueIsForbiddenForUnionsLargerThan16);
+					$"Union '{retUnion.Name}' is {Classification.CalculateValuePassingSize(retUnion)} bytes. Returning by value is forbidden for unions larger than 16 bytes; return a 'ref'/'refvar' instead.", DiagnosticIds.UnionIsBytesReturningByValueIsForbiddenForUnionsLargerThan16);
 				return;
 			}
 

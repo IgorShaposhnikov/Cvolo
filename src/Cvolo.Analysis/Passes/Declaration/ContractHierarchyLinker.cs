@@ -39,9 +39,9 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 	}
 
 	/// <summary>Runs <paramref name="action"/> with a declaration's generic parameters in scope.</summary>
-	private void WithGenericScope(string kind, string name, IEnumerable<string> parameters, Action action)
+	private void WithGenericScope(string kind, string name, IEnumerable<string> parameters, SyntaxNode declaration, Action action)
 	{
-		context.PushGenericScope(kind, name, parameters);
+		context.PushGenericScope(kind, name, parameters, declaration);
 		try
 		{
 			action();
@@ -61,7 +61,7 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 		var mangledName = context.GetMangledName(protocolDecl.Name, context.CurrentNamespace);
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 
-		WithGenericScope("protocol", protocolDecl.Name, protocolDecl.GenericParameters, () =>
+		WithGenericScope("protocol", protocolDecl.Name, protocolDecl.GenericParameters, protocolDecl, () =>
 		{
 			foreach (var baseName in protocolDecl.Bases)
 			{
@@ -80,7 +80,7 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 		{
 			var visited = new HashSet<string>();
 			var stack = new HashSet<string>();
-			WithGenericScope("protocol", protocolDecl.Name, protocolDecl.GenericParameters, () =>
+			WithGenericScope("protocol", protocolDecl.Name, protocolDecl.GenericParameters, protocolDecl, () =>
 			{
 				foreach (var baseName in protocolDecl.Bases)
 					CollectProtocolBaseMembers(mangledName, baseName, visited, stack, effective, protocolDecl.Span);
@@ -100,15 +100,7 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 			canonical.Add(ProtocolCanonicalizer.BuildMemberToken(member, ownerGenerics, context, selfReplacement: null));
 		}
 
-		context.ProtocolTypes[mangledName] = new ProtocolTypeSymbol(
-			mangledName,
-			effective.Select(entry => entry.Member).ToList(),
-			protocolDecl.GenericParameters,
-			protocolDecl.Constraint,
-			canonical)
-		{
-			Visibility = protocolDecl.Visibility
-		};
+		context.ProtocolTypes[mangledName].CompleteHierarchy(effective.Select(entry => entry.Member).ToList(), canonical);
 	}
 
 	/// <summary>
@@ -126,6 +118,8 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 		if (context.ResolveType(baseName) is not ProtocolTypeSymbol protoBase)
 			return;
 
+		// Hierarchy edges name declarations; the application retains its arguments separately.
+		var baseDefinitionName = protoBase.TemplateName;
 		var openBracket = baseName.IndexOf('<');
 		var closeBracket = baseName.LastIndexOf('>');
 		var baseArguments = openBracket > 0 && closeBracket > openBracket
@@ -134,33 +128,33 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 				: [];
 		context.ProtocolBaseEdges.TryGetValue(childMangledName, out var childEdges);
 		childEdges ??= [];
-		childEdges.Add((protoBase.Name, baseArguments));
+		childEdges.Add((baseDefinitionName, baseArguments));
 		context.ProtocolBaseEdges[childMangledName] = childEdges;
 
-		if (!stack.Add(protoBase.Name))
+		if (!stack.Add(baseDefinitionName))
 		{
 			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], span,
 				$"Circular protocol inheritance involving '{baseName}'.", DiagnosticIds.CircularProtocolInheritanceInvolving);
 			return;
 		}
 
-		if (visited.Add(protoBase.Name))
+		if (visited.Add(baseDefinitionName))
 		{
-			if (context.ProtocolTemplates.TryGetValue(protoBase.Name, out var baseDecl))
+			if (context.ProtocolTemplates.TryGetValue(baseDefinitionName, out var baseDecl))
 			{
 				foreach (var baseOfBase in baseDecl.Bases)
-					CollectProtocolBaseMembers(protoBase.Name, baseOfBase, visited, stack, effective, span);
+					CollectProtocolBaseMembers(baseDefinitionName, baseOfBase, visited, stack, effective, span);
 
 				foreach (var member in baseDecl.Members)
 				{
 					if (effective.Any(entry => entry.Member.Name == member.Name))
 						continue;
-					effective.Add((protoBase.Name, member));
+					effective.Add((baseDefinitionName, member));
 				}
 			}
 		}
 
-		stack.Remove(protoBase.Name);
+		stack.Remove(baseDefinitionName);
 	}
 
 	/// <summary>
@@ -171,7 +165,7 @@ internal sealed class ContractHierarchyLinker(BindingContext context)
 	private void LinkInterface(InterfaceDeclarationSyntax interfaceDecl)
 	{
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
-		WithGenericScope("interface", interfaceDecl.Name, interfaceDecl.GenericParameters, () =>
+		WithGenericScope("interface", interfaceDecl.Name, interfaceDecl.GenericParameters, interfaceDecl, () =>
 		{
 			foreach (var baseName in interfaceDecl.Bases)
 			{

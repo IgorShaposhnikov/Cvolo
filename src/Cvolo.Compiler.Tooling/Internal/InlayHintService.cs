@@ -309,7 +309,8 @@ internal static class InlayHintService
 			return cached;
 
 		var inspected = TypeOf(context, new Dictionary<SyntaxNode, TypeSymbol?>(), declaration) is { } type
-			? TypeLayoutAdapter.ToTooling(context.LayoutService.Inspect(type))
+			&& context.LayoutService.TryInspect(type, out var layout)
+			? TypeLayoutAdapter.ToTooling(layout)
 			: null;
 
 		cache[declaration] = inspected;

@@ -25,7 +25,7 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// Validates a destructor declaration before its ordinary extension-method symbol is built.
 	/// The destructor name must match the extended type and each type may own only one destructor.
 	/// </summary>
-	public bool ValidateDeclaration(string extendedTypeName, FunctionDeclarationSyntax method)
+	public bool ValidateDeclaration(string extendedTypeName, TypeSymbol extendedType, FunctionDeclarationSyntax method)
 	{
 		if (method.Name[1..] != extendedTypeName)
 		{
@@ -37,7 +37,7 @@ internal sealed class DestructorValidator(BindingContext context)
 			return false;
 		}
 
-		if (context.Destructors.ContainsKey(extendedTypeName))
+		if (context.Destructors.ContainsKey(extendedType.Identity))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
 			context.Diagnostics.Report(
@@ -53,13 +53,9 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// <summary>
 	/// Records the successfully registered destructor symbol for later cleanup and depth analysis.
 	/// </summary>
-	public void Register(string extendedTypeName, FunctionSymbol symbol, TypeSymbol extendedType)
+	public void Register(TypeSymbol extendedType, FunctionSymbol symbol)
 	{
-		context.Destructors[extendedTypeName] = symbol;
-		if (extendedType is StructTypeSymbol structType)
-		{
-			structType.HasDestructor = true;
-		}
+		context.RegisterDestructor(extendedType, symbol);
 	}
 
 	/// <summary>
@@ -90,7 +86,7 @@ internal sealed class DestructorValidator(BindingContext context)
 				if (!context.StructTypes.TryGetValue(mangledName, out var structType))
 					continue;
 
-				if (DestructorDepth(structType, new HashSet<string>()) > MaxDestructorNestingDepth)
+				if (DestructorDepth(structType, new HashSet<TypeIdentity>()) > MaxDestructorNestingDepth)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
 					context.Diagnostics.Report(currentFileContext, structDecl.Span, CyclicDestructorDepthError, DiagnosticIds.CyclicDestructorDepthError);
@@ -110,9 +106,9 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// Aggregate payload graphs may be cyclic by value across declaration units, so the walk carries
 	/// the active aggregate path. A type already on that path contributes no further cleanup and the
 	/// branch is cut, which keeps the probe terminating instead of recursing until the stack is
-	/// exhausted. Mangled names are used so the guard cannot collide across namespaces.
+	/// exhausted. Semantic identities distinguish declarations even when their names coincide.
 	/// </summary>
-	private bool DestructorNeedsCleanup(TypeSymbol type, HashSet<string> active)
+	private bool DestructorNeedsCleanup(TypeSymbol type, HashSet<TypeIdentity> active)
 	{
 		switch (type)
 		{
@@ -123,16 +119,16 @@ internal sealed class DestructorValidator(BindingContext context)
 			case StructTypeSymbol structType:
 				if (HasOwnDestructor(structType))
 					return true;
-				if (!active.Add(structType.Name))
+				if (!active.Add(structType.Identity))
 					return false;
 				var structOwned = structType.Fields.Any(f => DestructorNeedsCleanup(f.Type, active));
-				active.Remove(structType.Name);
+				active.Remove(structType.Identity);
 				return structOwned;
 			case UnionTypeSymbol unionType:
-				if (!active.Add(unionType.Name))
+				if (!active.Add(unionType.Identity))
 					return false;
 				var unionOwned = unionType.Fields.Any(f => !f.IsVoidVariant && DestructorNeedsCleanup(f.Type, active));
-				active.Remove(unionType.Name);
+				active.Remove(unionType.Identity);
 				return unionOwned;
 			default:
 				return false;
@@ -143,23 +139,23 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// Returns whether the struct has an explicitly registered destructor that owns cleanup for its
 	/// complete payload.
 	/// </summary>
-	private bool HasOwnDestructor(StructTypeSymbol structType) => context.Destructors.ContainsKey(structType.Name);
+	private bool HasOwnDestructor(StructTypeSymbol structType) => context.Destructors.ContainsKey(structType.Identity);
 
 	/// <summary>
 	/// Computes the maximum cleanup-recursion depth reachable from <paramref name="type"/> through
 	/// owned fields. A struct with its own destructor is a base case because that destructor takes
 	/// responsibility for the complete payload. The path set is a defensive cycle guard.
 	/// </summary>
-	private int DestructorDepth(TypeSymbol type, HashSet<string> path)
+	private int DestructorDepth(TypeSymbol type, HashSet<TypeIdentity> path)
 	{
 		if (type is ArrayTypeSymbol arr)
 		{
 			if (!DestructorNeedsCleanup(arr.ElementType))
 				return 0;
-			if (!path.Add(type.Name))
+			if (!path.Add(type.Identity))
 				return 0;
 			var depth = 1 + DestructorDepth(arr.ElementType, path);
-			path.Remove(type.Name);
+			path.Remove(type.Identity);
 			return depth;
 		}
 
@@ -167,10 +163,10 @@ internal sealed class DestructorValidator(BindingContext context)
 		{
 			if (!DestructorNeedsCleanup(slice.ElementType))
 				return 0;
-			if (!path.Add(type.Name))
+			if (!path.Add(type.Identity))
 				return 0;
 			var depth = 1 + DestructorDepth(slice.ElementType, path);
-			path.Remove(type.Name);
+			path.Remove(type.Identity);
 			return depth;
 		}
 
@@ -179,10 +175,10 @@ internal sealed class DestructorValidator(BindingContext context)
 			var variants = unionType.Fields.Where(f => !f.IsVoidVariant && DestructorNeedsCleanup(f.Type)).ToList();
 			if (variants.Count == 0)
 				return 0;
-			if (!path.Add(type.Name))
+			if (!path.Add(type.Identity))
 				return 0;
 			var depth = 1 + variants.Max(f => DestructorDepth(f.Type, path));
-			path.Remove(type.Name);
+			path.Remove(type.Identity);
 			return depth;
 		}
 
@@ -195,10 +191,10 @@ internal sealed class DestructorValidator(BindingContext context)
 			var fields = structType.Fields.Where(f => DestructorNeedsCleanup(f.Type)).ToList();
 			if (fields.Count == 0)
 				return 0;
-			if (!path.Add(type.Name))
+			if (!path.Add(type.Identity))
 				return 0;
 			var result = 1 + fields.Max(f => DestructorDepth(f.Type, path));
-			path.Remove(type.Name);
+			path.Remove(type.Identity);
 			return result;
 		}
 

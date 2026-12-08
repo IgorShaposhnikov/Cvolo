@@ -19,4 +19,19 @@ public sealed class GenericExtensionTemplateTests : CompilerTestBase
 		Assert.DoesNotContain("Undefined variable 'value'", stderr);
 		Assert.DoesNotContain("No overload of function 'Result'", stderr);
 	}
+	/// <summary>
+	/// Before 0.0.21, open generic applications returned the definition and the declaration
+	/// cycle walk saw Holder's single dependent field. With distinct open keys and projected
+	/// fields, a finite Holder of another Holder must still be accepted. Only concrete storage
+	/// cycles or recursive declaration dependencies justify a recursive-layout diagnostic.
+	/// </summary>
+	[Fact]
+	public void NestedOpenApplication_DoesNotIntroduceADeclarationCycle()
+	{
+		const string fileName = "Generics/Templates/NestedOpenApplication.cvl";
+		var (exitCode, stdout, stderr) = RunCompilerCheck(fileName);
+
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+	}
+
 }

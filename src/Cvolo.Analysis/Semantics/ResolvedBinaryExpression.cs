@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Expressions;
@@ -193,6 +194,21 @@ public sealed class ResolvedBinaryExpression
 			: IntegerEdgeCheckDivisorNonZero && OperationType is { } edgeType
 				? TypeSymbol.IntegerBitWidth(edgeType)
 				: 0;
+
+	/// <summary>
+	/// Returns the edge domain on the actual target, preserving the bound left-value
+	/// contract for shifts independently of temporary LLVM widening.
+	/// </summary>
+	public int GetIntegerEdgeValueBitWidth(TargetContext target)
+	{
+		if (IntegerEdgeCheckShiftCountDomain && LeftConversion is { } shiftConversion)
+			return target.GetIntegerBitWidth(shiftConversion.ValueType);
+
+		if (IntegerEdgeCheckDivisorNonZero && OperationType is { } edgeType)
+			return target.GetIntegerBitWidth(edgeType);
+
+		return 0;
+	}
 
 	/// <summary>Whether any integer-edge runtime guard applies to this bound operation.</summary>
 	public bool HasIntegerEdgeGuards =>

@@ -6,7 +6,7 @@ namespace Cvolo.Analysis.Symbols.Structs;
 /// Represents a raw pointer type (T*) — distinct from PointerTypeSymbol (ref/refvar T).
 /// Only valid inside unsafe contexts.
 /// </summary>
-public sealed class RawPointerTypeSymbol(TypeSymbol elementType) : TypeSymbol($"{elementType.Name}*")
+public sealed class RawPointerTypeSymbol(TypeSymbol elementType) : TypeSymbol($"{elementType.Name}*", TypeIdentity.RawPointer(elementType))
 {
 	public TypeSymbol ElementType { get; } = elementType;
 

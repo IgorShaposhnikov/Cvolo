@@ -19,8 +19,7 @@ namespace Cvolo.Analysis.Passes.Declaration;
 internal sealed class ExtensionRegistrar(
 	BindingContext context,
 	FunctionDeclarationRegistrar functions,
-	DestructorValidator destructors,
-	GenericDefaultCopyValidator genericDefaultCopies)
+	DestructorValidator destructors)
 {
 	private readonly AttributeValidator _attributes = new(context);
 
@@ -65,13 +64,12 @@ internal sealed class ExtensionRegistrar(
 		// DEFER: Check if this is a generic struct OR generic union template
 		if (context.GenericStructTemplates.ContainsKey(extendedType.Name) || context.GenericUnionTemplates.ContainsKey(extendedType.Name))
 		{
-			if (!context.GenericExtensionTemplates.TryGetValue(extendedType.Name, out var templates))
+			if (!context.GenericExtensionTemplates.TryGetValue(extendedType.Identity, out var templates))
 			{
 				templates = [];
-				context.GenericExtensionTemplates[extendedType.Name] = templates;
+				context.GenericExtensionTemplates[extendedType.Identity] = templates;
 			}
 
-			genericDefaultCopies.Validate(extDecl);
 
 			foreach (var method in extDecl.Methods)
 			{
@@ -91,6 +89,7 @@ internal sealed class ExtensionRegistrar(
 				DiagnosticIds.OperatorGenericNotSupported);
 
 			templates.Add(extDecl);
+			context.RegisterGenericExtensionOwner(extDecl, extendedType);
 			context.GenericExtensionTemplateUnits[extDecl] = context.CurrentUnit!;
 			return;
 		}
@@ -144,7 +143,7 @@ internal sealed class ExtensionRegistrar(
 			.Concat(operatorFunctions))
 		{
 			var isDestructor = method.Name.StartsWith('~');
-			if (isDestructor && !destructors.ValidateDeclaration(extDecl.ExtendedTypeName, method))
+			if (isDestructor && !destructors.ValidateDeclaration(extDecl.ExtendedTypeName, extendedType, method))
 				continue;
 
 			// An associated function has no receiver at all: no synthetic 'this', no receiver
@@ -181,13 +180,15 @@ internal sealed class ExtensionRegistrar(
 			// into the correct overload table (associated or instance) with the arguments already substituted.
 			if (method.GenericParameters.Count > 0 && method.GenericParameters.Any(p => context.ResolveType(p) is null))
 			{
-				if (!context.GenericExtensionMethodTemplates.TryGetValue(baseMangledName, out var methodTemplates))
+				var templateKey = (extendedType.Identity, baseMangledName);
+				if (!context.GenericExtensionMethodTemplates.TryGetValue(templateKey, out var methodTemplates))
 				{
 					methodTemplates = [];
-					context.GenericExtensionMethodTemplates[baseMangledName] = methodTemplates;
+					context.GenericExtensionMethodTemplates[templateKey] = methodTemplates;
 				}
 
 				DefaultArgumentBinder.ValidateTrailingRun(method.Parameters, context);
+				context.RegisterFunctionTemplateUnit(method, context.CurrentUnit!);
 				methodTemplates.Add(new GenericExtensionMethodTemplate(method, extendedType, baseMangledName)
 				{
 					DeclaringUnit = context.CurrentUnit
@@ -280,7 +281,7 @@ internal sealed class ExtensionRegistrar(
 
 			if (isDestructor)
 			{
-				destructors.Register(extDecl.ExtendedTypeName, newSymbol, extendedType);
+				destructors.Register(extendedType, newSymbol);
 			}
 		}
 

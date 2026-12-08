@@ -11,7 +11,7 @@ namespace Cvolo.Analysis.Symbols.Structs;
 /// </summary>
 /// <remarks>
 /// A closed specialization keeps its declaration identity and ordered canonical
-/// arguments. <see cref="Name"/> is the canonical key used by conformance evidence,
+/// arguments. <see cref="TypeSymbol.Identity"/> is the canonical key used by conformance evidence,
 /// so `IBook&lt;int&gt;` and `IBook&lt;long&gt;` are distinct even when their member
 /// shapes happen to be identical.
 /// </remarks>
@@ -19,17 +19,19 @@ public sealed class InterfaceTypeSymbol(
 	string name,
 	InterfaceDeclarationSyntax? declaration = null,
 	IReadOnlyList<TypeSymbol>? typeArguments = null,
-	string? templateName = null) : TypeSymbol(name)
+	string? templateName = null, TypeIdentity? identity = null) : TypeSymbol(name, identity)
 {
 	/// <summary>The open declaration this symbol specializes; null for a synthesized marker.</summary>
 	public InterfaceDeclarationSyntax? Declaration { get; } = declaration;
 
-	/// <summary>Ordered canonical arguments for a closed interface, empty for an open template.</summary>
-	public IReadOnlyList<TypeSymbol> TypeArguments { get; } = typeArguments ?? [];
+	/// <summary>
+	/// Ordered bound arguments for an interface application, empty for the defining declaration.
+	/// </summary>
+	public IReadOnlyList<TypeSymbol> TypeArguments { get; } = Array.AsReadOnly(typeArguments?.ToArray() ?? []);
 
 	/// <summary>Name of the open declaration, used to find its template and base edges.</summary>
 	public string TemplateName { get; } = templateName ?? name;
 
 	/// <summary>Whether all declared parameters are bound, including a non-generic interface.</summary>
-	public bool IsClosed => Declaration is not null && Declaration.GenericParameters.Count == TypeArguments.Count;
+	public bool IsClosed => OpenApplication is null && Declaration is not null && Declaration.GenericParameters.Count == TypeArguments.Count;
 }

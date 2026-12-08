@@ -4,10 +4,15 @@ namespace Cvolo.Analysis.Symbols;
 
 public sealed class ParameterSymbol(string name, TypeSymbol type, BoundDefaultArgument? defaultArgument = null) : Symbol(name)
 {
-	public TypeSymbol Type { get; } = type;
+	public TypeSymbol Type { get; internal set; } = type;
 
 	/// <summary>Intrinsic [NoAlias] applied directly to this parameter.</summary>
 	public bool IsNoAlias { get; set; }
+
+	/// <summary>
+	/// A local body proof of the LLVM definition-level access contract, independent of explicit assertions.
+	/// </summary>
+	public bool HasProvenNoAlias { get; internal set; }
 
 	/// <summary>
 	/// The declaration-bound canonical default for an omitted ordinary argument. A receiver never

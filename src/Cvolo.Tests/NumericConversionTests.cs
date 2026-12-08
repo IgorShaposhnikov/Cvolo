@@ -1,3 +1,9 @@
+using System.Numerics;
+using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -48,5 +54,59 @@ public sealed class NumericConversionTests : CompilerTestBase
 
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains(expectedDiagnostic, stderr);
+	}
+
+	/// <summary>
+	/// Native integer casts must wrap at the binding target width before explicit
+	/// floating conversion, without changing implicit conversion eligibility.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, "nint", 4294967295UL, -1L)]
+	[InlineData("x86_64-pc-linux-gnu", 8, "nint", 4294967295UL, 4294967295L)]
+	[InlineData("i686-pc-linux-gnu", 4, "nuint", 4294967296UL, 0L)]
+	[InlineData("x86_64-pc-linux-gnu", 8, "nuint", 4294967296UL, 4294967296L)]
+	public void NativeIntegerConstantCastsFollowBindingTarget(string triple, int pointerBytes, string typeName, ulong magnitude, long expected)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+
+		var literal = new IntegerLiteralExpressionSyntax(default, magnitude, "ulong");
+		var cast = new UnaryExpressionSyntax(default, $"({typeName})", literal);
+		var nativeType = typeName == "nint" ? TypeSymbol.NInt : TypeSymbol.NUInt;
+
+		Assert.True(NumericConversionSemantics.TryEvaluateIntegerConstant(cast, context, out var integer, out var typedSource));
+		Assert.Equal(new BigInteger(expected), integer);
+		Assert.Equal(nativeType, typedSource);
+		Assert.False(NumericConversionSemantics.IsImplicitConversionAllowed(TypeSymbol.Double, nativeType, cast, context));
+
+		var floatingCast = new UnaryExpressionSyntax(default, "(double)", cast);
+		Assert.True(NumericConversionSemantics.TryGetFloatingConstant(floatingCast, TypeSymbol.Double, context, out var floating));
+		Assert.Equal((double)expected, floating);
+	}
+
+	/// <summary>
+	/// Exercises normalization of an already bound native integer operation independently
+	/// of explicit integer cast normalization.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, "nint", 2147483647UL, -2147483648L)]
+	[InlineData("x86_64-pc-linux-gnu", 8, "nint", 2147483647UL, 2147483648L)]
+	[InlineData("i686-pc-linux-gnu", 4, "nuint", 4294967295UL, 0L)]
+	[InlineData("x86_64-pc-linux-gnu", 8, "nuint", 4294967295UL, 4294967296L)]
+	public void BoundNativeIntegerArithmeticFollowsBindingTarget(string triple, int pointerBytes, string typeName, ulong magnitude, long expected)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+
+		var nativeType = typeName == "nint" ? TypeSymbol.NInt : TypeSymbol.NUInt;
+		var left = new IntegerLiteralExpressionSyntax(default, magnitude, typeName);
+		var right = new IntegerLiteralExpressionSyntax(default, 1, typeName);
+		var binary = new BinaryExpressionSyntax(default, left, "+", right);
+		var conversion = new BinaryOperandConversion(nativeType, nativeType, nativeType, false, BinaryNumericConversionKind.None);
+		context.ResolvedBinaryExpressions.Add(binary, new ResolvedBinaryExpression(binary, BinaryBindingState.Success, nativeType, nativeType, conversion, conversion, nativeType, nativeType, BuiltinBinaryOperatorKind.IntegerArithmetic, useUnsignedIntegerSemantics: nativeType.Equals(TypeSymbol.NUInt)));
+
+		Assert.True(NumericConversionSemantics.TryEvaluateIntegerConstant(binary, context, out var integer, out var typedSource));
+		Assert.Equal(new BigInteger(expected), integer);
+		Assert.Equal(nativeType, typedSource);
 	}
 }

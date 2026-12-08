@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
@@ -309,6 +310,32 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.Equal(cWin64, systemWin64);
 		Assert.NotEqual(cWin32, systemWin32);
 		Assert.Equal(cLinux, systemLinux);
+	}
+
+	/// <summary>
+	/// The target-specific transport is selected from the authoritative object plan.
+	/// </summary>
+	[Theory]
+	[InlineData("x86_64-pc-windows-msvc", false, NativeAggregatePassKind.Indirect, 0)]
+	[InlineData("x86_64-pc-linux-gnu", false, NativeAggregatePassKind.DirectInteger, 24)]
+	[InlineData("aarch64-pc-linux-gnu", false, NativeAggregatePassKind.DirectInteger, 64)]
+	[InlineData("aarch64-pc-linux-gnu", true, NativeAggregatePassKind.DirectInteger, 24)]
+	public void AggregateSemanticPlan_SelectsTransport(string target, bool isReturn, NativeAggregatePassKind kind, int bits)
+	{
+		var type = new StructTypeSymbol("ThreeBytes", [new StructFieldSymbol("A", TypeSymbol.Byte), new StructFieldSymbol("B", TypeSymbol.Byte), new StructFieldSymbol("C", TypeSymbol.Byte)]);
+		var layout = new TypeLayoutService(8, target);
+		Assert.True(NativeAbiAggregateClassification.TryGetPlan(type, layout, true, isReturn, out var plan));
+		Assert.Equal(new NativeAggregateAbiPlan(kind, 3, 1, bits), plan);
+	}
+
+	/// <summary>
+	/// A known pointer width does not authorize a native ABI for an unknown target.
+	/// </summary>
+	[Fact]
+	public void AggregateSemanticPlan_RejectsUnknownTarget()
+	{
+		var type = new StructTypeSymbol("Value", [new StructFieldSymbol("A", TypeSymbol.Int)]);
+		Assert.False(NativeAbiAggregateClassification.TryGetPlan(type, new TypeLayoutService(8, "unknown-pc-linux-gnu"), true, false, out _));
 	}
 
 	[Fact]

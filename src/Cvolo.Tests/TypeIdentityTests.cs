@@ -1,0 +1,332 @@
+using Cvolo.Analysis;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
+using Cvolo.Syntax.Antlr;
+using LLVMSharp.Interop;
+
+namespace Cvolo.Tests;
+
+/// <summary>
+/// Verifies semantic equality independently of display spelling, declaration completion and storage.
+/// </summary>
+public sealed class TypeIdentityTests
+{
+	[Fact]
+	public void NominalDeclarationsWithIdenticalNamesRemainDistinct()
+	{
+		var first = new StructTypeSymbol("Box", []);
+		var second = new StructTypeSymbol("Box", []);
+		Assert.NotEqual<TypeSymbol>(first, second);
+		Assert.NotEqual<object>(first, second);
+		Assert.Equal(2, new HashSet<TypeSymbol> { first, second }.Count);
+	}
+
+	/// <summary>
+	/// Before the 0.0.21 identity migration, LLVM aggregate lookup could select storage
+	/// by display name or fall back to i32. A distinct declaration with the same name
+	/// must not acquire another declaration's representation. This fault injection
+	/// uses a placeholder handle because rejection occurs before any LLVM operation.
+	/// </summary>
+	[Fact]
+	public void MissingLlvmAggregateCannotBorrowSameNameStorage()
+	{
+		var registered = new StructTypeSymbol("Shared.Value", []);
+		var missing = new StructTypeSymbol("Shared.Value", []);
+		var registry = new Dictionary<TypeIdentity, LLVMTypeRef>
+		{
+			[registered.Identity] = default
+		};
+		var lowering = new LlvmTypeLowering(registry, 64);
+
+		var exception = Assert.Throws<InvalidOperationException>(() => lowering.Lower(missing));
+		Assert.Contains("No declared LLVM aggregate representation", exception.Message);
+		Assert.Contains(missing.Name, exception.Message);
+	}
+
+	[Fact]
+	public void CompoundIdentityUsesReferentAndQualifier()
+	{
+		var first = new StructTypeSymbol("Box", []);
+		var second = new StructTypeSymbol("Box", []);
+		var reference = new PointerTypeSymbol(first, false);
+		var equivalent = new PointerTypeSymbol(first, false);
+
+		Assert.Equal<TypeSymbol>(reference, equivalent);
+		Assert.Equal(reference.GetHashCode(), equivalent.GetHashCode());
+		Assert.NotEqual<TypeSymbol>(reference, new PointerTypeSymbol(first, true));
+		Assert.NotEqual<TypeSymbol>(reference, new PointerTypeSymbol(second, false));
+		Assert.NotEqual<TypeSymbol>(reference, new RawPointerTypeSymbol(first));
+		Assert.Equal<TypeSymbol>(new ArrayTypeSymbol(first, 2), new ArrayTypeSymbol(first, 2));
+		Assert.NotEqual<TypeSymbol>(new ArrayTypeSymbol(first, 2), new ArrayTypeSymbol(first, 3));
+		Assert.NotEqual<TypeSymbol>(new SliceTypeSymbol(first), new SliceTypeSymbol(second));
+	}
+
+	[Fact]
+	public void ParameterIdentityIsScopedToItsOwner()
+	{
+		var context = new BindingContext();
+		context.PushGenericScope("struct", "First", ["T"]);
+		var first = context.ResolveType("T");
+		Assert.Equal(first, context.ResolveType("T"));
+		var firstArray = context.ResolveType("T[2]");
+		context.PushGenericScope("struct", "Second", ["T"]);
+		Assert.NotEqual(first, context.ResolveType("T"));
+		Assert.NotEqual(firstArray, context.ResolveType("T[2]"));
+		context.PopGenericScope();
+		Assert.Equal(first, context.ResolveType("T"));
+		Assert.Equal(firstArray, context.ResolveType("T[2]"));
+		context.PopGenericScope();
+	}
+
+	[Fact]
+	public void CompletingDeclarationDoesNotChangeHash()
+	{
+		var symbol = new StructTypeSymbol("Box", []);
+		symbol.MarkLayoutIncomplete();
+		var reference = new PointerTypeSymbol(symbol, false);
+		var keys = new HashSet<TypeSymbol> { symbol, reference };
+
+		symbol.PopulateFields([new StructFieldSymbol("value", TypeSymbol.Int)]);
+		Assert.Contains(symbol, keys);
+		Assert.Contains(new PointerTypeSymbol(symbol, false), keys);
+	}
+
+	/// <summary>
+	/// The same declaration reconstructed from package API/source in different snapshots
+	/// has a stable producer key, not a shared mutable symbol or a process allocation ID.
+	/// Case-insensitive package IDs retain the selected resolver policy.
+	/// </summary>
+	[Fact]
+	public void ProducerKeyIsStableAcrossSnapshotsAndIndependentOfArtifactBinding()
+	{
+		var first = BindPackageType("Physics", "1.0.0", "first-hash", "first.cvl");
+		var same = BindPackageType("PHYSICS", "1.0.0", "replacement-hash", "reconstructed.cvl");
+		var different = BindPackageType("Graphics", "1.0.0", "first-hash", "first.cvl");
+		var version = BindPackageType("Physics", "2.0.0", "first-hash", "first.cvl");
+
+		Assert.NotEqual(first.Identity, same.Identity);
+		Assert.Equal(first.Identity.DeclarationKey, same.Identity.DeclarationKey);
+		Assert.NotEqual(first.Identity.DeclarationKey, different.Identity.DeclarationKey);
+		Assert.NotEqual(first.Identity.DeclarationKey, version.Identity.DeclarationKey);
+		Assert.True(new PointerTypeSymbol(first, false).Identity.TryGetExternalKey(out var firstKey));
+		Assert.True(new PointerTypeSymbol(same, false).Identity.TryGetExternalKey(out var sameKey));
+		Assert.True(new PointerTypeSymbol(different, false).Identity.TryGetExternalKey(out var otherKey));
+		Assert.Equal(firstKey, sameKey);
+		Assert.NotEqual(firstKey, otherKey);
+		Assert.False(new StructTypeSymbol("Shared.Value", []).Identity.TryGetExternalKey(out _));
+	}
+
+	/// <summary>
+	/// A verified package plan belongs to the producer declaration rather than to its displayed
+	/// name. Two producers can publish different physical facts for the same qualified name.
+	/// A local declaration with that name must not inherit either package's plan.
+	/// </summary>
+	[Fact]
+	public void ImportedLayoutSelectionUsesProducerDeclaration()
+	{
+		var first = BindPackageType("Physics", "1.0.0", "first", "physics.cvl");
+		var second = BindPackageType("Graphics", "1.0.0", "second", "graphics.cvl");
+		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		var sequential = new StructTypeSymbol(first.Name, first.Fields) { IsSequentialLayout = true };
+		var firstPlan = service.GetStructPlan(sequential);
+		var secondPlan = service.GetStructPlan(second);
+		service.RegisterImportedPlan(firstPlan, first.Identity.DeclarationKey!.Module);
+		service.RegisterImportedPlan(secondPlan, second.Identity.DeclarationKey!.Module);
+
+		Assert.Same(firstPlan, service.GetStructPlan(first));
+		Assert.Same(secondPlan, service.GetStructPlan(second));
+		var local = new StructTypeSymbol(first.Name, first.Fields);
+		Assert.Equal(8L, service.GetStructPlan(local).Size);
+		Assert.Equal(12L, firstPlan.Size);
+	}
+
+	/// <summary>
+	/// An arbitrary symbol with a primitive spelling is not a primitive type. This also makes
+	/// primitive keys independent of the order in which declaration identities were allocated.
+	/// </summary>
+	[Fact]
+	public void PrimitiveFactsUseKindRatherThanSpelling()
+	{
+		var unrelated = new TypeSymbol("int");
+		Assert.NotEqual(TypeSymbol.Int, unrelated);
+		Assert.False(TypeSymbol.IsIntegerType(unrelated));
+		Assert.Equal(0, TypeSymbol.PrimitiveByteSize(unrelated));
+		Assert.True(TypeSymbol.Int.Identity.TryGetExternalKey(out var integer));
+		Assert.True(TypeSymbol.UInt.Identity.TryGetExternalKey(out var unsigned));
+		Assert.NotEqual(integer, unsigned);
+	}
+
+	/// <summary>
+	/// Repeated compound keys are interned within one binding snapshot. A different snapshot's
+	/// handle must never enter the first snapshot's compound identity domain, even when both
+	/// handles denote the same external declaration.
+	/// </summary>
+	[Fact]
+	public void CompoundKeysAreInternedAndRejectForeignUniverseHandles()
+	{
+		var first = BindPackageType("Physics", "1.0.0", "same-hash", "first.cvl");
+		var second = BindPackageType("Physics", "1.0.0", "same-hash", "second.cvl");
+		Assert.NotNull(first.Identity.Universe);
+		Assert.NotSame(first.Identity.Universe, second.Identity.Universe);
+		Assert.Same(new PointerTypeSymbol(first, false).Identity, new PointerTypeSymbol(first, false).Identity);
+		Assert.Same(new ArrayTypeSymbol(first, 2).Identity, new ArrayTypeSymbol(first, 2).Identity);
+		Assert.Throws<InvalidOperationException>(() => TypeIdentity.Constructed(first.Identity, [second]));
+		Assert.Throws<InvalidOperationException>(() => first.Identity.Universe!.Intern(second.Identity));
+	}
+
+	/// <summary>
+	/// Package provenance alone does not establish a precompiled representation. The API-only
+	/// import path retains local layout; an actual compiled import without its own verified
+	/// plan must fail closed rather than borrowing an unrelated plan or recomputing it.
+	/// </summary>
+	[Fact]
+	public void OnlyPrecompiledDeclarationsRequireProducerLayout()
+	{
+		var apiOnly = BindPackageType("Api", "1.0.0", "api", "api.cvl");
+		var compiled = BindPackageType("Compiled", "1.0.0", "compiled", "compiled.cvl", requiresProducerLayout: true);
+		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		var unrelated = service.GetStructPlan(apiOnly);
+		service.RegisterImportedPlan(unrelated, apiOnly.Identity.DeclarationKey!.Module);
+
+		Assert.Equal(8L, service.GetStructPlan(apiOnly).Size);
+		Assert.Throws<Cvolo.Core.Layout.LayoutPlanConflictException>(() => service.GetStructPlan(compiled));
+
+		service.RegisterImportedPlan(unrelated, compiled.Identity.DeclarationKey!.Module);
+		Assert.Same(unrelated, service.GetStructPlan(compiled));
+	}
+
+	/// <summary>
+	/// A nested nominal declaration with the same display name is not a cycle in
+	/// the ownership graph. Its owning descendants still require destruction.
+	/// </summary>
+	[Fact]
+	public void OwnershipRecursionDoesNotMergeDistinctDeclarationsWithEqualNames()
+	{
+		var context = new BindingContext();
+		var resource = new StructTypeSymbol("Resource", []);
+		var destructor = new Cvolo.Analysis.Symbols.FunctionSymbol("Resource.~Resource", TypeSymbol.Void, []);
+		context.RegisterDestructor(resource, destructor);
+		var nested = new StructTypeSymbol("Shared", [new StructFieldSymbol("resource", resource)]);
+		var outer = new StructTypeSymbol("Shared", [new StructFieldSymbol("nested", nested)]);
+
+		Assert.True(Cvolo.Analysis.Ownership.OwnershipTypeFacts.NeedsDestruction(outer, context));
+	}
+
+	/// <summary>
+	/// Destructor ownership is nominal and cannot leak into a distinct same-name
+	/// declaration through classification or the native eligibility predicate.
+	/// </summary>
+	[Fact]
+	public void DestructorFactsBelongToTheRegisteredOwner()
+	{
+		var context = new BindingContext();
+		var owner = new StructTypeSymbol("Shared.Value", []);
+		var other = new StructTypeSymbol("Shared.Value", []);
+		var destructor = new Cvolo.Analysis.Symbols.FunctionSymbol("Shared.Value.~Value", TypeSymbol.Void, []);
+		context.RegisterDestructor(owner, destructor);
+
+		Assert.Same(destructor, context.Destructors[owner.Identity]);
+		Assert.False(context.Destructors.ContainsKey(other.Identity));
+		Assert.True(Cvolo.Analysis.Ownership.OwnershipTypeFacts.NeedsDestruction(owner, context));
+		Assert.False(Cvolo.Analysis.Ownership.OwnershipTypeFacts.NeedsDestruction(other, context));
+		var classification = new Cvolo.Analysis.Passes.ClassificationAnalyzer(context);
+		Assert.Equal(Cvolo.Analysis.Passes.CopyKind.ResourceMove, classification.Classify(owner));
+		Assert.Equal(Cvolo.Analysis.Passes.CopyKind.TrivialCopy, classification.Classify(other));
+		Assert.True(Cvolo.Analysis.Symbols.FFI.NativeAbiSemanticSafety.ContainsResourceBearingValue(context, owner));
+		Assert.False(Cvolo.Analysis.Symbols.FFI.NativeAbiSemanticSafety.ContainsResourceBearingValue(context, other));
+	}
+
+	/// <summary>
+	/// Published conformance must not authorize a distinct owner or interface with
+	/// the same display spelling, even when their member shapes are identical.
+	/// </summary>
+	[Fact]
+	public void NominalConformanceDoesNotLeakAcrossEqualNames()
+	{
+		var path = Path.Combine(AppContext.BaseDirectory, "TestCases", "Interfaces", "NominalConformanceIdentity.cvl");
+		var source = new CompilationContext(File.ReadAllText(path), path);
+		var parser = new AntlrSyntaxParser();
+		var unit = parser.Parse(source)!;
+		Assert.False(parser.Diagnostics.HasErrors);
+		var binder = new Binder();
+		binder.Context.FileContexts.Add(unit, source);
+		binder.Bind([unit]);
+		Assert.False(binder.Context.Diagnostics.HasErrors);
+
+		var context = binder.Context;
+		var owner = context.StructTypes["Value"];
+		var contract = context.InterfaceTypes["IValue"];
+		var unrelatedOwner = new StructTypeSymbol(owner.Name, []);
+		var unrelatedContract = new InterfaceTypeSymbol(contract.Name, contract.Declaration);
+
+		Assert.True(context.HasInterfaceConformance(owner, contract));
+		Assert.False(context.HasInterfaceConformance(unrelatedOwner, contract));
+		Assert.False(context.HasInterfaceConformance(owner, unrelatedContract));
+	}
+
+	/// <summary>
+	/// Target width is independent of host width and fixed-width integer categories.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, 32)]
+	[InlineData("x86_64-pc-linux-gnu", 8, 64)]
+	public void IntegerValueWidthFollowsTarget(string triple, int pointerBytes, int expected)
+	{
+		var target = Cvolo.Analysis.Layout.TargetContext.Create(triple, pointerBytes);
+		Assert.Equal(expected, target.GetIntegerBitWidth(TypeSymbol.NInt));
+		Assert.Equal(expected, target.GetIntegerBitWidth(TypeSymbol.NUInt));
+		Assert.Equal(64, target.GetIntegerBitWidth(TypeSymbol.Long));
+		Assert.Equal(8, target.GetIntegerBitWidth(TypeSymbol.Byte));
+	}
+
+	/// <summary>
+	/// Empty storage, unresolved parameters and invalid inline recursion cannot
+	/// be confused by physical layout consumers.
+	/// </summary>
+	[Fact]
+	public void LayoutQueryDistinguishesConcreteDependentAndInvalid()
+	{
+		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		var empty = new StructTypeSymbol("Empty", []);
+		var recursive = new StructTypeSymbol("Recursive", []);
+		recursive.PopulateFields([new StructFieldSymbol("Self", recursive)]);
+
+		var concrete = service.QueryLayout(empty);
+		var dependent = service.QueryLayout(new TypeParameterSymbol("T"));
+		var invalid = service.QueryLayout(recursive);
+
+		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Concrete, concrete.Status);
+		Assert.Equal(0L, concrete.Layout!.Value.Size);
+		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Dependent, dependent.Status);
+		Assert.Null(dependent.Layout);
+		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Invalid, invalid.Status);
+		Assert.Null(invalid.Layout);
+	}
+
+	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
+	{
+		var source = new CompilationContext("""
+			namespace Shared;
+
+			public struct Value
+			{
+				byte First;
+				int Wide;
+				byte Last;
+			}
+			""", path);
+		var parser = new AntlrSyntaxParser();
+		var unit = parser.Parse(source)!;
+		Assert.False(parser.Diagnostics.HasErrors);
+		var binder = new Binder();
+		binder.Context.FileContexts.Add(unit, source);
+		binder.Context.RegisterPackageUnit(source, packageId, version, fingerprint, requiresProducerLayout);
+		binder.Bind([unit]);
+		Assert.False(binder.Context.Diagnostics.HasErrors);
+		return binder.Context.StructTypes["Shared.Value"];
+	}
+
+}

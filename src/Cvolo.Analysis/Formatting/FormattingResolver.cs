@@ -257,7 +257,7 @@ internal sealed class FormattingResolver(
 		Func<FunctionSymbol, bool> signatureMatches)
 	{
 		_ = scope;
-		if (!ConformedInterfaces(valueType).Contains(interfaceName))
+		if (!ConformsToFormattingInterface(valueType, interfaceName))
 			return null;
 
 		foreach (var (_, function) in context.GetExtensionMethodCandidates(valueType, context.CurrentUnit, memberName))
@@ -267,10 +267,10 @@ internal sealed class FormattingResolver(
 		}
 
 		var baseName = BaseTypeName(valueType.Name);
-		if (baseName == valueType.Name)
+		if (baseName == valueType.Name || context.ResolveType(baseName) is not { } baseType)
 			return null;
 
-		foreach (var (_, function) in context.GetExtensionMethodCandidates(new TypeSymbol(baseName), context.CurrentUnit, memberName))
+		foreach (var (_, function) in context.GetExtensionMethodCandidates(baseType, context.CurrentUnit, memberName))
 		{
 			if (signatureMatches(function))
 				return function;
@@ -295,19 +295,20 @@ internal sealed class FormattingResolver(
 		=> function.Parameters.Count == 1 && function.Parameters[0].Name == "this";
 
 	/// <summary>
-	/// Interfaces a type explicitly conforms to, considering instantiated (<c>Option&lt;int&gt;</c>)
-	/// and base (<c>Option</c>) conformance table keys.
+	/// Queries published nominal evidence for the formatting contract. Retains the
+	/// existing generic-definition fallback using the resolved definition identity.
 	/// </summary>
-	private IReadOnlyCollection<string> ConformedInterfaces(TypeSymbol type)
+	private bool ConformsToFormattingInterface(TypeSymbol type, string interfaceName)
 	{
-		if (context.Conformance.TryGetValue(type.Name, out var direct))
-			return direct;
+		if (!context.InterfaceTypes.TryGetValue(interfaceName, out var contract))
+			return false;
+
+		if (context.HasInterfaceConformance(type, contract))
+			return true;
 
 		var baseName = BaseTypeName(type.Name);
-		if (baseName != type.Name && context.Conformance.TryGetValue(baseName, out var viaBase))
-			return viaBase;
-
-		return [];
+		return baseName != type.Name && context.ResolveType(baseName) is { } definition
+			&& context.HasInterfaceConformance(definition, contract);
 	}
 
 	private static string BaseTypeName(string name)

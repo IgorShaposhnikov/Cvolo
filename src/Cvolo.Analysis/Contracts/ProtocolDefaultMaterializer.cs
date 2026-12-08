@@ -25,13 +25,7 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 		if (baseType is not (StructTypeSymbol or UnionTypeSymbol))
 			return;
 
-		var protocolName = protocol.Name;
-		if (protocol.GenericTypeArguments is not null)
-		{
-			var openBracket = protocolName.IndexOf('<');
-			if (openBracket > 0)
-				protocolName = protocolName[..openBracket];
-		}
+		var protocolName = protocol.TemplateName;
 
 		var materializationKey = $"{baseType.Name}|{protocolName}";
 		if (!context.MaterializedProtocolDefaults.Add(materializationKey))
@@ -140,7 +134,7 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 		candidates.Add(symbol);
 
 		context.SymbolUnits[overloadedName] = context.CurrentUnit!;
-		context.MonomorphizedFunctionDecls.Add(new FunctionDeclarationSyntax(
+		var generated = new FunctionDeclarationSyntax(
 			declaration.Span,
 			declaration.ReturnType,
 			overloadedName,
@@ -149,6 +143,7 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 			declaration.Body,
 			declaration.Attributes,
 			declaration.Modifier,
-			visibility: declaration.Visibility));
+			visibility: declaration.Visibility);
+		context.RegisterGeneratedFunction(generated, symbol);
 	}
 }

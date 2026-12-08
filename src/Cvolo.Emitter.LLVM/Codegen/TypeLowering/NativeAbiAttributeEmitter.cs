@@ -76,7 +76,7 @@ internal static class NativeAbiAttributeEmitter
 		}
 	}
 
-	private static void AddEnumFunctionAttribute(LLVMContextRef context, LLVMValueRef function, LLVMAttributeIndex index, string name)
+	internal static void AddEnumFunctionAttribute(LLVMContextRef context, LLVMValueRef function, LLVMAttributeIndex index, string name)
 	{
 		function.AddAttributeAtIndex(index, CreateEnumAttribute(context, name));
 	}

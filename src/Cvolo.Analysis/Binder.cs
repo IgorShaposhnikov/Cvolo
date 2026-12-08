@@ -29,6 +29,8 @@ public sealed class Binder
 	public void Bind(IReadOnlyList<CompilationUnitSyntax> units, ICompilerObserver observer, string? parentOperationId = null)
 	{
 		ArgumentNullException.ThrowIfNull(observer);
+		// Seal target inputs before any pass can publish a target-sensitive fact.
+		_ = _context.Target;
 
 		void RunPass(string passName, Action run)
 		{

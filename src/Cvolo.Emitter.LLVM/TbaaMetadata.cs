@@ -18,23 +18,19 @@ namespace Cvolo.Emitter.LLVM;
 internal sealed class TbaaMetadata
 {
 	private readonly LLVMContextRef _context;
-	private readonly LLVMModuleRef _module;
-	private readonly Func<StructTypeSymbol, LLVMTypeRef> _getLlvmType;
 	private readonly AggregateLayout _layout;
-	private readonly Lazy<LLVMTargetDataRef> _targetData;
-	private readonly Dictionary<string, LLVMValueRef> _typeNodes = [];
-	private readonly Dictionary<string, LLVMValueRef> _structNodes = [];
-	private readonly Dictionary<(string StructName, int FieldIndex), LLVMValueRef> _fieldNodes = [];
+	// A display name is not a semantic type identity. Physical slots are stable within
+	// this module's already verified target layout.
+	private readonly Dictionary<TypeIdentity, LLVMValueRef> _typeNodes = [];
+	private readonly Dictionary<TypeIdentity, LLVMValueRef> _structNodes = [];
+	private readonly Dictionary<(TypeIdentity StructIdentity, int FieldIndex), LLVMValueRef> _fieldNodes = [];
 	private LLVMValueRef? _scalarRoot;
 	private uint? _tbaaKindId;
 
-	public TbaaMetadata(LLVMContextRef context, LLVMModuleRef module, Func<StructTypeSymbol, LLVMTypeRef> getLlvmType, AggregateLayout layout)
+	public TbaaMetadata(LLVMContextRef context, AggregateLayout layout)
 	{
 		_context = context;
-		_module = module;
-		_getLlvmType = getLlvmType;
 		_layout = layout;
-		_targetData = new Lazy<LLVMTargetDataRef>(() => LLVMTargetDataRef.FromStringRepresentation(_module.DataLayout));
 	}
 
 	public uint TbaaKindId => _tbaaKindId ??= GetMdKindId("tbaa");
@@ -56,7 +52,7 @@ internal sealed class TbaaMetadata
 		if (HasReferenceField(structType))
 			return null;
 
-		var key = (structType.Name, fieldIndex);
+		var key = (structType.Identity, fieldIndex);
 		if (_fieldNodes.TryGetValue(key, out var cached))
 			return cached;
 
@@ -69,8 +65,14 @@ internal sealed class TbaaMetadata
 		return tag;
 	}
 
-	private ulong FieldOffset(StructTypeSymbol structType, int fieldIndex) =>
-		_targetData.Value.OffsetOfElement(_getLlvmType(structType), (uint)fieldIndex);
+	/// <summary>
+	/// Reads the authoritative offset. Declaration emission has already verified the complete
+	/// aggregate representation against LLVM target data before any field accesses are emitted.
+	/// </summary>
+	private ulong FieldOffset(StructTypeSymbol structType, int fieldIndex)
+	{
+		return checked((ulong)_layout.GetFieldOffset(structType, fieldIndex));
+	}
 
 	private LLVMValueRef CreateOffsetTag(ulong offset)
 	{
@@ -90,7 +92,7 @@ internal sealed class TbaaMetadata
 	/// </summary>
 	private LLVMValueRef GetStructNode(StructTypeSymbol structType)
 	{
-		if (_structNodes.TryGetValue(structType.Name, out var node))
+		if (_structNodes.TryGetValue(structType.Identity, out var node))
 			return node;
 
 		var operands = new List<LLVMValueRef> { MdString(structType.Name) };
@@ -105,7 +107,7 @@ internal sealed class TbaaMetadata
 		}
 
 		node = LLVMValueRef.CreateMDNode([.. operands]);
-		_structNodes[structType.Name] = node;
+		_structNodes[structType.Identity] = node;
 		return node;
 	}
 
@@ -146,10 +148,10 @@ internal sealed class TbaaMetadata
 
 	private LLVMValueRef GetTypeNode(TypeSymbol type)
 	{
-		if (!_typeNodes.TryGetValue(type.Name, out var node))
+		if (!_typeNodes.TryGetValue(type.Identity, out var node))
 		{
 			node = LLVMValueRef.CreateMDNode(new[] { MdString(type.Name), ScalarRoot() });
-			_typeNodes[type.Name] = node;
+			_typeNodes[type.Identity] = node;
 		}
 
 		return node;

@@ -196,7 +196,7 @@ internal sealed class FunctionBodyValidator(
 	/// </summary>
 	public void ValidateExtensionBody(string extendedTypeName, FunctionDeclarationSyntax method, bool forceMutableThis = false)
 	{
-		var extendedType = context.ResolveType(extendedTypeName);
+		var extendedType = context.ResolveExtensionBodyOwner(extendedTypeName);
 		if (extendedType != null && extendedType.GetType().Name == "ProtocolTypeSymbol")
 		{
 			// PROTOCOL DEFAULT BODIES: validated once at declaration against a
@@ -330,7 +330,7 @@ internal sealed class FunctionBodyValidator(
 			// Upgrade the registered symbol's "this" parameter mutability
 			if (funcSymbol.Parameters[0].Type is PointerTypeSymbol thisParamType)
 			{
-				thisParamType.IsMutable = isMutating;
+				funcSymbol.Parameters[0].Type = new PointerTypeSymbol(thisParamType.ReferencedType, isMutating);
 			}
 		}
 

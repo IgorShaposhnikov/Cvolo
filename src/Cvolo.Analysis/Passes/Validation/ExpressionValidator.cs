@@ -360,7 +360,7 @@ internal sealed class ExpressionValidator(
 									var concreteTypeArgs = typeArgs.Select(static t => t!).ToList();
 									func = context.InterfaceFunctionTemplates.ContainsKey(templateName)
 										? Generics.InstantiateGenericInterfaceFunction(templateDecl, concreteTypeArgs, argTypes, templateName, call.Span)
-										: Generics.InstantiateGenericFunction(templateDecl, concreteTypeArgs, scope);
+										: Generics.InstantiateGenericFunction(templateDecl, concreteTypeArgs, templateName);
 								}
 							}
 						}
@@ -626,6 +626,11 @@ internal sealed class ExpressionValidator(
 						var currentFileContext = context.FileContexts[context.CurrentUnit!];
 						context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan, $"Function '{call.FunctionName}' expects at least {requiredParamCount} arguments but received {argCount}", DiagnosticIds.FunctionExpectsAtLeastArgumentsButReceived);
 						return;
+					}
+
+					if (_validation.UnsafeDepth > 0 && !isExtensionCall && !isVariadic && func.RequiresNoAliasPrecondition)
+					{
+						_validation.NoAlias.RecordCall(context, call, func, scope, _validation.EnclosingFunction);
 					}
 
 					if (!isVariadic)
@@ -995,7 +1000,14 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
-		var layout = context.LayoutService.GetLayout(type);
+		if (!context.LayoutService.TryGetLayout(type, out var layout))
+		{
+			context.Diagnostics.Report(currentFileContext, node.Span,
+				$"Type '{typeName}' has no concrete runtime layout and cannot be used with {queryName}.",
+				DiagnosticIds.LayoutQueryIncompleteType);
+			return;
+		}
+
 		context.ResolvedLayoutConstants[node] = wantAlignment ? layout.Alignment : layout.Size;
 	}
 
@@ -1057,16 +1069,16 @@ internal sealed class ExpressionValidator(
 
 	internal static bool ContainsTypeParameter(TypeSymbol type) => ContainsTypeParameter(type, [], 0);
 
-	private static bool ContainsTypeParameter(TypeSymbol type, HashSet<string> active, int depth)
+	private static bool ContainsTypeParameter(TypeSymbol type, HashSet<TypeIdentity> active, int depth)
 	{
 		// Expanding generic fields produce fresh symbols at every level, so cycle-cutting alone
 		// cannot stop an unbounded identity chain. Treat it as open so the caller defers the
 		// specialization; the demand budget reports the diagnostic before emission.
 		if (depth > 32)
 			return true;
-		if (type is TypeParameterSymbol)
+		if (type.Identity.IsDependent || type.OpenApplication is not null || type is TypeParameterSymbol)
 			return true;
-		if (!active.Add(type.Name))
+		if (!active.Add(type.Identity))
 			return false;
 
 		return type switch
@@ -1437,7 +1449,7 @@ internal sealed class ExpressionValidator(
 		return HasLeaf(context.OverloadedFunctions.Keys, memberName)
 			|| HasLeaf(context.AssociatedFunctions.Keys, memberName)
 			|| HasLeaf(context.GenericFunctionTemplates.Keys, memberName)
-			|| HasLeaf(context.GenericExtensionMethodTemplates.Keys, memberName)
+			|| HasLeaf(context.GenericExtensionMethodTemplates.Keys.Select(k => k.LookupName), memberName)
 			|| HasLeaf(context.InterfaceFunctionTemplates.Keys, memberName)
 			|| HasLeaf(context.ProtocolFunctionTemplates.Keys, memberName);
 	}
@@ -1475,7 +1487,7 @@ internal sealed class ExpressionValidator(
 		return context.OverloadedFunctions.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.AssociatedFunctions.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.GenericFunctionTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-			|| context.GenericExtensionMethodTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
+			|| context.GenericExtensionMethodTemplates.Keys.Any(k => k.LookupName.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.InterfaceFunctionTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.ProtocolFunctionTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.StructTypes.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
@@ -1694,7 +1706,7 @@ internal sealed class ExpressionValidator(
 			}
 		}
 
-		return Generics.InstantiateGenericFunction(templateDecl, typeArgs, scope);
+		return Generics.InstantiateGenericFunction(templateDecl, typeArgs, templateName);
 	}
 
 	/// <summary>
@@ -3726,7 +3738,7 @@ internal sealed class ExpressionValidator(
 		if (type is not UnionTypeSymbol unionType)
 			return;
 
-		var size = Classification.CalculateByteSize(unionType);
+		var size = Classification.CalculateValuePassingSize(unionType);
 		if (size > 16)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];

@@ -67,20 +67,20 @@ public static class NumericConversionSemantics
 				break;
 
 			case UnaryExpressionSyntax cast when TryParseCastOperator(cast.Operator, out var castTypeName):
-				if (context?.ResolveType(castTypeName) is { } castTarget
+				if (context is not null && context.ResolveType(castTypeName) is { } castTarget
 					&& TypeSymbol.IsNumericIntegerType(castTarget)
 					&& TryEvaluateIntegerConstant(cast.Operand, context, out var castOperand, out _))
 				{
-					value = TruncateIntegerToType(castOperand, castTarget);
+					value = TruncateIntegerToType(castOperand, castTarget, context);
 					typedSource = castTarget;
 					return true;
 				}
 				break;
 
 			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
-				if (context is not null)
+				if (context is not null && Constants.ConstantExpressionEvaluator.TryEvaluateLayout(expression, context, out var layoutConstant))
 				{
-					value = context.EvaluateLayoutConstant(expression);
+					value = layoutConstant;
 					typedSource = null;
 					return true;
 				}
@@ -109,13 +109,13 @@ public static class NumericConversionSemantics
 				// Post-overflow signed normalization (§8.2.1): truncate the magnitude to the resolved
 				// operand width and reinterpret it under the operands' signedness, so a legal wrapping
 				// operation yields the semantically correct value before exactness is checked.
-				if (context?.ResolvedBinaryExpressions.TryGetValue(binary, out var binaryBinding) == true
+				if (context is not null && context.ResolvedBinaryExpressions.TryGetValue(binary, out var binaryBinding)
 					&& binaryBinding.IsSuccess
 					&& binaryBinding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.IntegerArithmetic
 					&& binaryBinding.OperationType is { } operationType
 					&& TypeSymbol.IsNumericIntegerType(operationType))
 				{
-					value = TruncateIntegerToType(value, operationType);
+					value = TruncateIntegerToType(value, operationType, context);
 					typedSource = operationType;
 				}
 				else
@@ -193,10 +193,10 @@ public static class NumericConversionSemantics
 			return false;
 
 		var precision = target.Equals(TypeSymbol.Float) ? FloatPrecision : DoublePrecision;
-		return source.Name switch
+		return source.Identity.Primitive switch
 		{
-			"sbyte" or "byte" or "short" or "ushort" => true,
-			"int" or "uint" => precision >= 53,
+			PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Short or PrimitiveKind.UShort => true,
+			PrimitiveKind.Int or PrimitiveKind.UInt => precision >= DoublePrecision,
 			_ => false,
 		};
 	}
@@ -251,7 +251,17 @@ public static class NumericConversionSemantics
 	/// </summary>
 	public static BigInteger TruncateIntegerToType(BigInteger value, TypeSymbol type)
 	{
-		var width = TypeSymbol.IntegerBitWidth(type);
+		return TruncateIntegerToType(value, type, null);
+	}
+
+	/// <summary>
+	/// Normalizes bound integer constants using the compilation target for native integers.
+	/// The context-free overload retains its existing behavior until its callers are migrated.
+	/// </summary>
+	private static BigInteger TruncateIntegerToType(BigInteger value, TypeSymbol type, BindingContext? context)
+	{
+		var width = context is null ? TypeSymbol.IntegerBitWidth(type) : context.Target.GetIntegerBitWidth(type);
+
 		var modulus = BigInteger.One << width;
 		var truncated = value % modulus;
 		if (truncated.Sign < 0)
