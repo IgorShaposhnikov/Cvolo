@@ -23,8 +23,13 @@ internal sealed class QueryInputs
 
 	public QueryInputs With<T>(QueryInput<T> key, T value)
 	{
+		return WithEntry(key, new InputEntry(value, new object()));
+	}
+
+	internal QueryInputs WithEntry(object key, InputEntry entry)
+	{
 		var entries = new Dictionary<object, InputEntry>(_entries);
-		entries[key] = new InputEntry(value, new object());
+		entries[key] = entry;
 		return new QueryInputs(entries);
 	}
 
@@ -56,6 +61,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private readonly WeakReference<QuerySnapshot>? _parent = parent is null ? null : new(parent);
 	private readonly ICompilerObserver _observer = observer ?? NoopCompilerObserver.Instance;
 	private readonly Dictionary<QueryRequest, QueryEntry> _entries = new();
+	private readonly Dictionary<object, HashSet<QueryRequest>> _dependents = new();
 	private long _hits;
 	private long _computations;
 	private long _reuses;
@@ -74,22 +80,60 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			if (Inputs.TryRead(key, out var existing) && EqualityComparer<T>.Default.Equals((T)existing.Value!, value))
 				return;
 
-			Inputs = Inputs.With(key, value);
-			var dirty = new HashSet<object> { key };
-			bool changed;
-			do
-			{
-				changed = false;
-				foreach (var (request, entry) in _entries)
-				{
-					if (entry.Dependencies.Any(dependency => dirty.Contains(dependency.Key)) && dirty.Add(request))
-						changed = true;
-				}
-			}
-			while (changed);
+			// An ancestor's stamp is reusable only after comparing the complete immutable
+			// input value. An absent input is never inherited without a current capture.
+			var ancestor = FindAncestorInput(key);
+			var entry = ancestor is not null && EqualityComparer<T>.Default.Equals((T)ancestor.Value!, value)
+				? ancestor
+				: new InputEntry(value, new object());
+			Inputs = Inputs.WithEntry(key, entry);
+			InvalidateDependents(key);
+		}
+	}
 
-			foreach (var request in dirty.OfType<QueryRequest>())
-				_entries.Remove(request);
+	private InputEntry? FindAncestorInput(object key)
+	{
+		return _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindInput(key) : null;
+	}
+
+	private InputEntry? FindInput(object key)
+	{
+		lock (_gate)
+		{
+			return Inputs.TryRead(key, out var entry) ? entry : null;
+		}
+	}
+
+	/// <summary>
+	/// Walks reverse edges from a changed input, removing each affected publication once.
+	/// Unrelated query families and ancestor publications remain intact.
+	/// </summary>
+	private void InvalidateDependents(object key)
+	{
+		var pending = new Queue<object>();
+		pending.Enqueue(key);
+		while (pending.TryDequeue(out var changed))
+		{
+			if (!_dependents.Remove(changed, out var affected))
+				continue;
+
+			foreach (var request in affected.ToArray())
+			{
+				if (!_entries.Remove(request, out var entry))
+					continue;
+
+				foreach (var dependency in entry.Dependencies)
+				{
+					if (!_dependents.TryGetValue(dependency.Key, out var readers))
+						continue;
+
+					readers.Remove(request);
+					if (readers.Count == 0)
+						_dependents.Remove(dependency.Key);
+				}
+
+				pending.Enqueue(request);
+			}
 		}
 	}
 
@@ -161,6 +205,16 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		var reads = Array.AsReadOnly(dependencies.Select(read => new QueryDependency(read.Key, read.Value)).ToArray());
 		var entry = new QueryEntry(value, stamp, reads);
 		_entries.Add(request, entry);
+		foreach (var read in reads)
+		{
+			if (!_dependents.TryGetValue(read.Key, out var readers))
+			{
+				readers = new HashSet<QueryRequest>();
+				_dependents.Add(read.Key, readers);
+			}
+
+			readers.Add(request);
+		}
 
 		if (reused)
 			_reuses++;

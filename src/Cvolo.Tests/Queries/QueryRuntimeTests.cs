@@ -124,4 +124,36 @@ public sealed class QueryRuntimeTests
 		Assert.Throws<QueryCycleException>(() => snapshot.Get(recursive, 0));
 		Assert.Equal(0, snapshot.Statistics.Entries);
 	}
+
+	/// <summary>
+	/// Binding input changes invalidate a diamond once and replace its reverse edges.
+	/// Identical current captures may validate the previous revision without inheriting stale inputs.
+	/// </summary>
+	[Fact]
+	public void BindingInputChangesInvalidateOnlyAffectedQueries()
+	{
+		var input = new QueryInput<int>("binding");
+		var leaf = new QueryDefinition<int, int>("leaf", (query, _) => query.Read(input), revisionIndependent: true);
+		var left = new QueryDefinition<int, int>("left", (query, key) => query.Require(leaf, key) + 1, revisionIndependent: true);
+		var right = new QueryDefinition<int, int>("right", (query, key) => query.Require(leaf, key) + 2, revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("root", (query, key) => query.Require(left, key) + query.Require(right, key), revisionIndependent: true);
+		var unrelated = new QueryDefinition<int, int>("unrelated", (_, _) => 7, revisionIndependent: true);
+		var old = new QuerySnapshot(new QueryInputs());
+		old.SetBindingInput(input, 5);
+		Assert.Equal(13, old.Get(root, 0));
+		Assert.Equal(7, old.Get(unrelated, 0));
+
+		var current = old.ApplyChanges(new QueryInputs());
+		current.SetBindingInput(input, 5);
+		Assert.Equal(13, current.Get(root, 0));
+		Assert.Equal(4, current.Statistics.Reuses);
+		Assert.Equal(7, current.Get(unrelated, 0));
+
+		current.SetBindingInput(input, 10);
+		Assert.Equal(1, current.Statistics.Entries);
+		Assert.Equal(23, current.Get(root, 0));
+		Assert.Equal(4, current.Statistics.Computations);
+		Assert.Equal(7, current.Get(unrelated, 0));
+		Assert.Equal(13, old.Get(root, 0));
+	}
 }
