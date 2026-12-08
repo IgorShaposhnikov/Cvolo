@@ -30,6 +30,15 @@ internal static class ScalarBodyBindingQueries
 		return new QueryInput<BodyInput?>("body.bind.scalar-inputs", identity);
 	}
 
+	/// <summary>
+	/// Recognizes the actual versioned input in a binding consumer's ledger,
+	/// including absence when the current body is not admitted.
+	/// </summary>
+	internal static bool IsPlanInput(object key)
+	{
+		return key is QueryInput<BodyInput?> { Name: "body.bind.scalar-inputs" };
+	}
+
 	internal static bool TryBind(BindingContext context, FunctionDeclarationSyntax function, SymbolTable scope)
 	{
 		var identity = SourceBodyIdentity.TryGet(context, function);
@@ -42,7 +51,12 @@ internal static class ScalarBodyBindingQueries
 		var input = Capture(context, function, scope, binaries, declarations, calls);
 		context.SemanticQueries.SetBindingInput(Input(identity), input);
 		if (input is null)
+		{
+			// Falling back is an actual read of the unavailable plan, not
+			// a successful body computation. Preserve that negative dependency.
+			context.SemanticQueries.ObserveBindingInput(Input(identity), input);
 			return false;
+		}
 
 		var result = context.SemanticQueries.Get(Bind, identity);
 		if (result is null)

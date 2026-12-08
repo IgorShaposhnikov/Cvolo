@@ -1,6 +1,7 @@
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Passes;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Compiler.Tooling.Internal;
@@ -361,6 +362,8 @@ public sealed class SnapshotTests
 				Assert.Contains(reads, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
 			else
 				Assert.DoesNotContain(reads, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+
+			Assert.Single(reads, read => ScalarBodyBindingQueries.IsPlanInput(read.Key));
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.call-plans" });
@@ -1205,7 +1208,7 @@ public sealed class SnapshotTests
 		var mainId = project.GetDocumentId("Main.cvl");
 		var libraryId = project.GetDocumentId("Lib.cvl");
 
-		(QueryDependency Binding, Cvolo.Analysis.Symbols.Structs.StructTypeSymbol Type) Read(ProjectSnapshot snapshot)
+		(QueryDependency Binding, QueryDependency Input, Cvolo.Analysis.Symbols.Structs.StructTypeSymbol Type) Read(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
@@ -1214,13 +1217,16 @@ public sealed class SnapshotTests
 			Assert.Same(context.StructTypes[type.Name], type);
 			Assert.Equal(2, type.Fields.Count);
 			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
-			return (Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" }), type);
+			var reads = context.GetBodyBindingReads(function);
+			return (Assert.Single(reads, read => read.Key is QueryRequest { Name: "body.bind.scalar" }),
+				Assert.Single(reads, read => ScalarBodyBindingQueries.IsPlanInput(read.Key)), type);
 		}
 
 		var first = Read(original);
 		var unrelated = original.WithDocument(libraryId, SourceText.From(library + " int Helper() { return 1; }"));
 		var reused = Read(unrelated);
 		Assert.Same(first.Binding.Stamp, reused.Binding.Stamp);
+		Assert.Same(first.Input.Stamp, reused.Input.Stamp);
 		Assert.NotSame(first.Type, reused.Type);
 
 		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
@@ -1228,14 +1234,25 @@ public sealed class SnapshotTests
 			var edited = original.WithDocument(libraryId, SourceText.From(expanded), mode);
 			var context = edited.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
-			var rejected = Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
-			Assert.Equal(first.Binding.Key, rejected.Key);
-			Assert.NotSame(first.Binding.Stamp, rejected.Stamp);
+			var reads = context.GetBodyBindingReads(function);
+			Assert.DoesNotContain(reads, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			var unavailable = Assert.Single(reads, read => ScalarBodyBindingQueries.IsPlanInput(read.Key));
+			Assert.Equal(first.Input.Key, unavailable.Key);
+			Assert.NotSame(first.Input.Stamp, unavailable.Stamp);
 			Assert.Contains(edited.GetDocument(mainId).GetDiagnostics(), diagnostic =>
 				diagnostic.Message.Contains("Missing initializer for field 'Z'", StringComparison.Ordinal));
+
+			var repaired = edited.WithDocument(libraryId, SourceText.From(library), mode);
+			var recovered = Read(repaired);
+			Assert.Equal(first.Binding.Key, recovered.Binding.Key);
+			Assert.Equal(first.Input.Key, recovered.Input.Key);
+			Assert.NotSame(unavailable.Stamp, recovered.Input.Stamp);
 		}
 
-		Assert.Same(first.Type, Read(original).Type);
+		var retained = Read(original);
+		Assert.Same(first.Type, retained.Type);
+		Assert.Same(first.Binding.Stamp, retained.Binding.Stamp);
+		Assert.Same(first.Input.Stamp, retained.Input.Stamp);
 		GC.KeepAlive(original);
 	}
 

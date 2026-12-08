@@ -50,7 +50,10 @@ internal static class ClosedBodyFlowQueries
 		var plan = CapturePlan(context, function);
 		context.SemanticQueries.SetBindingInput(PlanInput(identity), plan);
 		if (plan is null)
+		{
+			context.SemanticQueries.ObserveBindingInput(PlanInput(identity), plan);
 			return false;
+		}
 
 		result = context.SemanticQueries.GetResult(Analysis, identity);
 		return true;
