@@ -2,6 +2,7 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
+using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis.ABI;
 
