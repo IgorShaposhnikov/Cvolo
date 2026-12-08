@@ -27,6 +27,7 @@ public sealed class AbiSignaturePlan
 		IsVariadic = isVariadic;
 		Return = returnPlan;
 		Parameters = Array.AsReadOnly(parameters.ToArray());
+		Identity = new AbiSignatureIdentity(target, kind, callingConvention, isVariadic, returnPlan.SemanticType.Identity, Parameters.Select(parameter => parameter.SemanticType.Identity));
 
 		var attributes = new List<AbiAttributePlan>();
 		if (HasSRet)
@@ -58,7 +59,23 @@ public sealed class AbiSignaturePlan
 		Attributes = Array.AsReadOnly(attributes.ToArray());
 	}
 
+	public const int ContractRevision = 1;
+
+	public AbiSignatureIdentity Identity { get; }
+
 	public TargetContext Target { get; }
+
+	/// <summary>
+	/// Checks complete transport compatibility, not merely equal display names
+	/// or equal parameter counts. Definition identity remains separate.
+	/// </summary>
+	public bool IsCompatibleWith(AbiSignaturePlan other)
+	{
+		return Identity.Equals(other.Identity)
+			&& Return.Equals(other.Return)
+			&& Parameters.SequenceEqual(other.Parameters)
+			&& Attributes.SequenceEqual(other.Attributes);
+	}
 	public AbiSignatureKind Kind { get; }
 	public string? CallingConvention { get; }
 	public bool IsVariadic { get; }

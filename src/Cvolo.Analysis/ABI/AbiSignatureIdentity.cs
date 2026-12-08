@@ -1,0 +1,67 @@
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols.Base;
+
+namespace Cvolo.Analysis.ABI;
+
+/// <summary>
+/// Snapshot-local identity of a concrete transport signature. This does not
+/// identify a callable declaration or provide a durable package fingerprint.
+/// </summary>
+public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
+{
+	private readonly TargetContext _target;
+	private readonly AbiSignatureKind _kind;
+	private readonly string? _callingConvention;
+	private readonly bool _isVariadic;
+	private readonly TypeIdentity _returnType;
+	private readonly TypeIdentity[] _parameters;
+	private readonly int _hashCode;
+
+	internal AbiSignatureIdentity(TargetContext target, AbiSignatureKind kind, string? callingConvention, bool isVariadic, TypeIdentity returnType, IEnumerable<TypeIdentity> parameters)
+	{
+		_target = target;
+		_kind = kind;
+		_callingConvention = callingConvention;
+		_isVariadic = isVariadic;
+		_returnType = returnType;
+		_parameters = parameters.ToArray();
+
+		var hash = new HashCode();
+		hash.Add(_target);
+		hash.Add(_kind);
+		hash.Add(_callingConvention, StringComparer.Ordinal);
+		hash.Add(_isVariadic);
+		hash.Add(_returnType);
+		hash.Add(AbiSignaturePlan.ContractRevision);
+		foreach (var parameter in _parameters)
+		{
+			hash.Add(parameter);
+		}
+
+		_hashCode = hash.ToHashCode();
+	}
+
+	public bool Equals(AbiSignatureIdentity? other)
+	{
+		if (ReferenceEquals(this, other))
+			return true;
+
+		return other is not null
+			&& ReferenceEquals(_target, other._target)
+			&& _kind == other._kind
+			&& string.Equals(_callingConvention, other._callingConvention, StringComparison.Ordinal)
+			&& _isVariadic == other._isVariadic
+			&& _returnType.Equals(other._returnType)
+			&& _parameters.SequenceEqual(other._parameters);
+	}
+
+	public override bool Equals(object? obj)
+	{
+		return Equals(obj as AbiSignatureIdentity);
+	}
+
+	public override int GetHashCode()
+	{
+		return _hashCode;
+	}
+}

@@ -28,6 +28,9 @@ internal static class InternalAbiLowering
 			physicalParameters.Add(codegen.Types.Lower(parameter.SemanticType));
 		}
 
+		if (physicalParameters.Count != plan.PhysicalParameterCount)
+			throw new InvalidOperationException("LLVM parameter count disagrees with managed internal ABI signature.");
+
 		return LLVMTypeRef.CreateFunction(codegen.Types.Lower(plan.Return.SemanticType), physicalParameters.ToArray());
 	}
 }
