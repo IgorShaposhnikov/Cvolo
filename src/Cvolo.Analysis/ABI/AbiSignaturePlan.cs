@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.ABI;
 
@@ -26,6 +27,35 @@ public sealed class AbiSignaturePlan
 		IsVariadic = isVariadic;
 		Return = returnPlan;
 		Parameters = Array.AsReadOnly(parameters.ToArray());
+
+		var attributes = new List<AbiAttributePlan>();
+		if (HasSRet)
+		{
+			attributes.Add(new AbiAttributePlan(1, AbiAttributeKind.StructureReturn, Return.SemanticType));
+		}
+
+		var boolZeroExtension = Kind == AbiSignatureKind.Native && NativeBoolAbiPolicy.UsesZeroExtension(Target.Triple);
+		if (boolZeroExtension && Return.SemanticType.Equals(TypeSymbol.Bool))
+		{
+			attributes.Add(new AbiAttributePlan(0, AbiAttributeKind.ZeroExtend));
+		}
+
+		for (var i = 0; i < Parameters.Count; i++)
+		{
+			var parameter = Parameters[i];
+			var index = GetParameterAttributeIndex(i);
+			if (UsesSysVByVal && parameter.PassingMode == AbiPassingMode.IndirectAggregate)
+			{
+				attributes.Add(new AbiAttributePlan(index, AbiAttributeKind.ByValue, parameter.SemanticType));
+			}
+
+			if (boolZeroExtension && parameter.SemanticType.Equals(TypeSymbol.Bool))
+			{
+				attributes.Add(new AbiAttributePlan(index, AbiAttributeKind.ZeroExtend));
+			}
+		}
+
+		Attributes = Array.AsReadOnly(attributes.ToArray());
 	}
 
 	public TargetContext Target { get; }
@@ -34,6 +64,25 @@ public sealed class AbiSignaturePlan
 	public bool IsVariadic { get; }
 	public AbiValuePlan Return { get; }
 	public IReadOnlyList<AbiValuePlan> Parameters { get; }
+	public IReadOnlyList<AbiAttributePlan> Attributes { get; }
+
+	/// <summary>
+	/// Number of fixed physical parameters, including hidden ABI pieces.
+	/// </summary>
+	public int PhysicalParameterCount => Parameters.Count + (HasSRet ? 1 : 0) + (HasHiddenContext ? 1 : 0);
+
+	/// <summary>
+	/// Returns the one-based backend attribute position of a logical parameter.
+	/// Position zero is reserved for return attributes.
+	/// </summary>
+	public int GetParameterAttributeIndex(int logicalIndex)
+	{
+		if (logicalIndex < 0 || logicalIndex >= Parameters.Count)
+			throw new ArgumentOutOfRangeException(nameof(logicalIndex));
+
+		return logicalIndex + 1 + (HasSRet ? 1 : 0) + (HasHiddenContext ? 1 : 0);
+	}
+
 	public bool HasSRet => Return.PassingMode == AbiPassingMode.IndirectAggregate;
 	public bool HasHiddenContext => Kind == AbiSignatureKind.SafeDelegateThunk;
 	public bool UsesSysVByVal => Kind == AbiSignatureKind.Native && Target.NativeAggregateFamily == NativeAggregateAbiFamily.SysVX64;

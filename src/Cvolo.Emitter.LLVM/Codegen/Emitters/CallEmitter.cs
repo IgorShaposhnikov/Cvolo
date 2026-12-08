@@ -515,7 +515,7 @@ internal sealed class CallEmitter(
 		if (nativePlan is not null)
 			_nativeAggregates.ApplyCallSiteAggregateAttributes(directCall, nativePlan);
 
-		if (resolvedFunc is not null
+		if (nativePlan is null && resolvedFunc is not null
 			&& (resolvedFunc.IsExtern || resolvedFunc.IsExported || resolvedFunc.IsNativeAbi))
 		{
 			NativeAbiAttributeEmitter.ApplyBoolCallSiteAttributes(
@@ -672,13 +672,6 @@ internal sealed class CallEmitter(
 				nativePlan.HasSRet || nativePlan.FunctionReturnType.Kind == LLVMTypeKind.LLVMVoidTypeKind ? "" : "$native_del_call");
 			nativeCall.FunctionCallConv = CallingConventionResolver.Resolve(delegateType.CallingConvention, codegen.Module.Target);
 			_nativeAggregates.ApplyCallSiteAggregateAttributes(nativeCall, nativePlan);
-			NativeAbiAttributeEmitter.ApplyBoolCallSiteAttributes(
-				codegen.LLVMContext,
-				nativeCall,
-				codegen.Module.Target,
-				delegateType.ReturnType,
-				semanticParamTypes,
-				nativePlan.HasSRet ? 1 : 0);
 
 			if (nativePlan.Return.Kind == NativeAbiValuePassKind.IndirectAggregate)
 				return nativeSRetStorage ?? throw new InvalidOperationException("Native delegate sret call did not allocate result storage.");

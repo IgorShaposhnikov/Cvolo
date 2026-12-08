@@ -428,13 +428,6 @@ internal sealed class DeclarationEmitter(
 			: LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray());
 		var function = codegen.Module.AddFunction(declaration.Name, functionType);
 		_nativeAggregates.ApplyFunctionAggregateAttributes(function, nativePlan);
-		NativeAbiAttributeEmitter.ApplyBoolFunctionAttributes(
-			codegen.LLVMContext,
-			function,
-			codegen.Module.Target,
-			returnTypeSymbol,
-			parameterSymbols,
-			nativePlan.HasSRet ? 1 : 0);
 		codegen.Globals[declaration.Name] = function;
 		codegen.FunctionTypes[declaration.Name] = functionType;
 	}
@@ -465,13 +458,6 @@ internal sealed class DeclarationEmitter(
 		var function = codegen.Module.AddFunction(nativeName, functionType);
 		function.FunctionCallConv = CallingConventionResolver.Resolve(symbol.CallingConvention, codegen.Module.Target);
 		_nativeAggregates.ApplyFunctionAggregateAttributes(function, nativePlan);
-		NativeAbiAttributeEmitter.ApplyBoolFunctionAttributes(
-			codegen.LLVMContext,
-			function,
-			codegen.Module.Target,
-			returnTypeSymbol,
-			parameterSymbols,
-			nativePlan.HasSRet ? 1 : 0);
 		codegen.Globals[symbol.Name] = function;
 		codegen.FunctionTypes[symbol.Name] = functionType;
 	}
@@ -556,14 +542,9 @@ internal sealed class DeclarationEmitter(
 			if (isNativeBoundary)
 			{
 				if (nativePlan is not null)
+				{
 					_nativeAggregates.ApplyFunctionAggregateAttributes(llvmFunction, nativePlan);
-				NativeAbiAttributeEmitter.ApplyBoolFunctionAttributes(
-					codegen.LLVMContext,
-					llvmFunction,
-					codegen.Module.Target,
-					returnTypeSymbol,
-					parameterSymbols,
-					nativePlan?.HasSRet == true ? 1 : 0);
+				}
 			}
 
 			for (var i = 0; i < symbol.Parameters.Count; i++)
@@ -573,7 +554,7 @@ internal sealed class DeclarationEmitter(
 				var evidence = symbol.GetNoAliasEvidence(symbol.Parameters[i]);
 				if (evidence != NoAliasEvidence.None)
 				{
-					var index = (LLVMAttributeIndex)(i + 1 + (nativePlan?.HasSRet == true ? 1 : 0));
+					var index = (LLVMAttributeIndex)(nativePlan?.SemanticPlan.GetParameterAttributeIndex(i) ?? (i + 1));
 					NativeAbiAttributeEmitter.AddEnumFunctionAttribute(codegen.LLVMContext, llvmFunction, index, "noalias");
 				}
 			}

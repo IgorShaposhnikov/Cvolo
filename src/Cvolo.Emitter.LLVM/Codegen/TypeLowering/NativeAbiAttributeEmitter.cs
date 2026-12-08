@@ -1,3 +1,4 @@
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Symbols.Base;
 using LLVMSharp.Interop;
 
@@ -61,6 +62,39 @@ internal static class NativeAbiAttributeEmitter
 			}
 
 			AddEnumCallSiteAttribute(context, call, (LLVMAttributeIndex)(i + 1 + parameterIndexOffset), "zeroext");
+		}
+	}
+
+	/// <summary>
+	/// Materializes the attributes selected by the managed signature at a declaration or call.
+	/// </summary>
+	internal static void ApplyPlanAttributes(CodegenContext codegen, LLVMValueRef value, AbiSignaturePlan plan, bool isCallSite)
+	{
+		foreach (var attribute in plan.Attributes)
+		{
+			var index = (LLVMAttributeIndex)attribute.Index;
+			if (attribute.Kind == AbiAttributeKind.ZeroExtend)
+			{
+				if (isCallSite)
+					AddEnumCallSiteAttribute(codegen.LLVMContext, value, index, "zeroext");
+				else
+					AddEnumFunctionAttribute(codegen.LLVMContext, value, index, "zeroext");
+
+				continue;
+			}
+
+			var name = attribute.Kind switch
+			{
+				AbiAttributeKind.StructureReturn => "sret",
+				AbiAttributeKind.ByValue => "byval",
+				_ => throw new InvalidOperationException("Unknown managed ABI attribute.")
+			};
+
+			var type = codegen.Types.Lower(attribute.StorageType ?? throw new InvalidOperationException("ABI storage attribute requires a type."));
+			if (isCallSite)
+				AddTypeCallSiteAttribute(codegen.LLVMContext, value, index, name, type);
+			else
+				AddTypeFunctionAttribute(codegen.LLVMContext, value, index, name, type);
 		}
 	}
 

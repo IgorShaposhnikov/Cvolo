@@ -54,6 +54,8 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 			llvmParameters.Add(ret.AbiType);
 
 		llvmParameters.AddRange(parameters.Select(p => p.AbiType));
+		if (llvmParameters.Count != semantic.PhysicalParameterCount)
+			throw new InvalidOperationException("LLVM parameter count disagrees with managed ABI signature.");
 
 		return new NativeAbiFunctionPlan(ret, parameters, semantic.HasSRet ? LLVMTypeRef.Void : ret.AbiType, llvmParameters, semantic.HasSRet, semantic.UsesSysVByVal, semantic);
 	}
@@ -144,37 +146,19 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		return copy;
 	}
 
+	/// <summary>
+	/// Applies all managed native ABI attributes to the function declaration.
+	/// </summary>
 	public void ApplyFunctionAggregateAttributes(LLVMValueRef function, NativeAbiFunctionPlan plan)
 	{
-		if (plan.HasSRet)
-			NativeAbiAttributeEmitter.AddTypeFunctionAttribute(_codegen.LLVMContext, function, (LLVMAttributeIndex)1, "sret", _codegen.Types.Lower(plan.Return.SemanticType));
-
-		if (!plan.UsesSysVByVal)
-			return;
-
-		var llvmIndex = plan.HasSRet ? 2 : 1;
-		foreach (var parameter in plan.Parameters)
-		{
-			if (parameter.Kind == NativeAbiValuePassKind.IndirectAggregate)
-				NativeAbiAttributeEmitter.AddTypeFunctionAttribute(_codegen.LLVMContext, function, (LLVMAttributeIndex)llvmIndex, "byval", _codegen.Types.Lower(parameter.SemanticType));
-			llvmIndex++;
-		}
+		NativeAbiAttributeEmitter.ApplyPlanAttributes(_codegen, function, plan.SemanticPlan, isCallSite: false);
 	}
 
+	/// <summary>
+	/// Applies the same managed ABI attributes at a native call boundary.
+	/// </summary>
 	public void ApplyCallSiteAggregateAttributes(LLVMValueRef call, NativeAbiFunctionPlan plan)
 	{
-		if (plan.HasSRet)
-			NativeAbiAttributeEmitter.AddTypeCallSiteAttribute(_codegen.LLVMContext, call, (LLVMAttributeIndex)1, "sret", _codegen.Types.Lower(plan.Return.SemanticType));
-
-		if (!plan.UsesSysVByVal)
-			return;
-
-		var llvmIndex = plan.HasSRet ? 2 : 1;
-		foreach (var parameter in plan.Parameters)
-		{
-			if (parameter.Kind == NativeAbiValuePassKind.IndirectAggregate)
-				NativeAbiAttributeEmitter.AddTypeCallSiteAttribute(_codegen.LLVMContext, call, (LLVMAttributeIndex)llvmIndex, "byval", _codegen.Types.Lower(parameter.SemanticType));
-			llvmIndex++;
-		}
+		NativeAbiAttributeEmitter.ApplyPlanAttributes(_codegen, call, plan.SemanticPlan, isCallSite: true);
 	}
 }
