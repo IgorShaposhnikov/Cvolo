@@ -600,4 +600,80 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(10, original.Get(definition, "body"));
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Inconsistent staged observations do not become cached Unsupported
+	/// results. The ordinary producer can retry with a complete current
+	/// read set, even when query retention is disabled.
+	/// </summary>
+	[Theory]
+	[InlineData((int)QueryCacheMode.Warm, false)]
+	[InlineData((int)QueryCacheMode.Cold, false)]
+	[InlineData((int)QueryCacheMode.Uncached, false)]
+	[InlineData((int)QueryCacheMode.Warm, true)]
+	[InlineData((int)QueryCacheMode.Cold, true)]
+	[InlineData((int)QueryCacheMode.Uncached, true)]
+	public void StalePreparedReadsDoNotPublish(int cacheMode, bool observeBothVersions)
+	{
+		var mode = (QueryCacheMode)cacheMode;
+		var input = new QueryInput<int>("prepared.version");
+		var definition = new QueryDefinition<string, int>("prepared.stale", (query, _) => query.ReadPrepared<int>(), revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 1), mode: mode);
+		IReadOnlyList<QueryDependency> stale;
+		using (var capture = snapshot.BeginReadCapture())
+		{
+			snapshot.ObserveBindingInput(input, 1);
+			snapshot.SetBindingInput(input, 2);
+			if (observeBothVersions)
+			{
+				snapshot.ObserveBindingInput(input, 2);
+			}
+
+			stale = capture.Complete();
+		}
+
+		var rejected = snapshot.GetPreparedResult(definition, "body", 10, QueryResultStatus.Success, stale);
+		Assert.Equal(QueryResultStatus.Unsupported, rejected.Status);
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(0, snapshot.GetFamilyStatistics("prepared.stale").Computations);
+		Assert.False(snapshot.TryGetPreparedResult(definition, "body", out _));
+
+		IReadOnlyList<QueryDependency> current;
+		using (var capture = snapshot.BeginReadCapture())
+		{
+			snapshot.ObserveBindingInput(input, 2);
+			current = capture.Complete();
+		}
+
+		var completed = snapshot.GetPreparedResult(definition, "body", 20, QueryResultStatus.Success, current);
+		Assert.Equal(QueryResultStatus.Success, completed.Status);
+		Assert.Equal(20, completed.Value);
+		Assert.Equal(1, snapshot.GetFamilyStatistics("prepared.stale").Computations);
+	}
+
+	/// <summary>
+	/// An explicit Unsupported result with a complete dependency set remains
+	/// a legitimate publication and is invalidated when its input changes.
+	/// </summary>
+	[Fact]
+	public void CompleteUnsupportedPreparedResultRetainsDependencies()
+	{
+		var input = new QueryInput<int>("prepared.domain");
+		var definition = new QueryDefinition<string, string?>("prepared.domain", (query, _) => query.ReadPrepared<string?>(), revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 1));
+		IReadOnlyList<QueryDependency> reads;
+		using (var capture = snapshot.BeginReadCapture())
+		{
+			snapshot.ObserveBindingInput(input, 1);
+			reads = capture.Complete();
+		}
+
+		Assert.Equal(QueryResultStatus.Unsupported, snapshot.GetPreparedResult(definition, "body", null, QueryResultStatus.Unsupported, reads).Status);
+		Assert.True(snapshot.TryGetPreparedResult(definition, "body", out var existing));
+		Assert.Equal(QueryResultStatus.Unsupported, existing.Status);
+		Assert.Equal(input, Assert.Single(snapshot.InspectDependencies(definition, "body")).Key);
+		snapshot.SetBindingInput(input, 2);
+		Assert.False(snapshot.TryGetPreparedResult(definition, "body", out _));
+	}
+
 }

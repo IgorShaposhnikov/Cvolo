@@ -276,7 +276,16 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	{
 		var request = definition.Request(key);
 		var prepared = new PreparedQueryValue(request, value, status, reads);
-		return GetResultCore<TResult>(request, prepared, cancellation);
+		try
+		{
+			return GetResultCore<TResult>(request, prepared, cancellation);
+		}
+		catch (StalePreparedQueryException)
+		{
+			// The ordinary producer already ran. Its local output remains
+			// authoritative, but a partial read set cannot authorize retention.
+			return new QueryResult<TResult>(default!, QueryResultStatus.Unsupported, Array.Empty<QueryDiagnostic>());
+		}
 	}
 
 	private QueryResult<TResult> GetResultCore<TResult>(QueryRequest request, PreparedQueryValue? prepared, CancellationToken cancellation)

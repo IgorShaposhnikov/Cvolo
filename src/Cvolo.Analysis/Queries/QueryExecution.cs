@@ -61,16 +61,10 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 		{
 			CheckCancellation();
 			if (reads.TryGetValue(dependency.Key, out var previous) && !ReferenceEquals(previous, dependency.Stamp))
-			{
-				SetStatus(QueryResultStatus.Unsupported);
-				return default!;
-			}
+				throw new StalePreparedQueryException();
 
 			if (!execution.Snapshot.IsCurrentObservation(dependency))
-			{
-				SetStatus(QueryResultStatus.Unsupported);
-				return default!;
-			}
+				throw new StalePreparedQueryException();
 
 			reads[dependency.Key] = dependency.Stamp;
 		}
@@ -112,6 +106,15 @@ internal sealed class MissingQueryInputException(string name) : InvalidOperation
 /// not a semantic error, and never publishes an entry.
 /// </summary>
 internal sealed class PreparedQueryUnavailableException : InvalidOperationException
+{
+}
+
+/// <summary>
+/// The staged builder observed incompatible or obsolete dependency versions.
+/// Unlike an explicitly unsupported semantic result, this incomplete transfer
+/// must not publish a query entry or its partial dependency collector.
+/// </summary>
+internal sealed class StalePreparedQueryException : InvalidOperationException
 {
 }
 

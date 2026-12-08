@@ -1005,7 +1005,12 @@ internal static class ScalarBodyBindingQueries
 					context.ContextualDefaultTypes.Count, context.BuiltinBindings.Count, context.MonomorphizedFunctions.Count,
 					context.MonomorphizedExtensionNames.Count, context.MaterializedProtocolDefaults.Count,
 					context.DeclaredFunctionSymbols.Count, context.StructTypes.Count, context.UnionTypes.Count, context.EnumTypes.Count,
-					context.DelegateTypes.Count, context.InterfaceTypes.Count, context.ProtocolTypes.Count
+					context.DelegateTypes.Count, context.InterfaceTypes.Count, context.ProtocolTypes.Count,
+					context.ResolvedDynamicMoves.Count, context.ResolvedAssignments.Count, context.ResolvedReferenceRebinds.Count,
+					context.ResolvedDeclarationMoves.Count, context.MonomorphizedFunctionDecls.Count, context.MonomorphizedExtensionDecls.Count,
+					context.MonomorphizedExtensionExtendedTypes.Count, context.ConstructorDelegationTargets.Count,
+					context.NativeLibraryUsages.Sum(pair => pair.Value.Count), context.ReportedAliasCycles.Count,
+					context.ReportedVisibilityLeaks.Count, context.ReportedRefTypeArgumentInstantiations.Count
 				]));
 		}
 
