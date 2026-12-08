@@ -396,6 +396,31 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.False(service.MatchesNativeCallable(declaration, variadic));
 	}
 
+	/// <summary>
+	/// Durable signature descriptors survive independent binding snapshots and
+	/// reject local nominal declarations without a producer key.
+	/// </summary>
+	[Fact]
+	public void ExternalAbiContractIsStableAndRejectsLocalIdentity()
+	{
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-p:64:64-i64:64");
+		var first = new AbiPlanService(new TypeLayoutService(target));
+		var second = new AbiPlanService(new TypeLayoutService(TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-p:64:64-i64:64")));
+		Assert.True(first.TryGetSignature(TypeSymbol.Bool, [TypeSymbol.Int], AbiSignatureKind.Native, "C", false, out var a));
+		Assert.True(second.TryGetSignature(TypeSymbol.Bool, [TypeSymbol.Int], AbiSignatureKind.Native, "C", false, out var b));
+		Assert.True(a.TryGetExternalContract(out var firstContract));
+		Assert.True(b.TryGetExternalContract(out var secondContract));
+		Assert.Equal(firstContract, secondContract);
+
+		Assert.True(first.TryGetSignature(TypeSymbol.Bool, [TypeSymbol.Int], AbiSignatureKind.Native, "C", true, out var variadic));
+		Assert.True(variadic.TryGetExternalContract(out var variadicContract));
+		Assert.NotEqual(firstContract, variadicContract);
+
+		var local = new StructTypeSymbol("Local", []);
+		Assert.True(first.TryGetSignature(TypeSymbol.Void, [local], AbiSignatureKind.Internal, null, false, out var localPlan));
+		Assert.False(localPlan.TryGetExternalContract(out _));
+	}
+
 	[Theory]
 	[InlineData("i686-pc-linux-gnu", 4)]
 	[InlineData("unknown-pc-linux-gnu", 8)]

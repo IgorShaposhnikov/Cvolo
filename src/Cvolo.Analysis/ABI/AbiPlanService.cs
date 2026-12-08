@@ -49,6 +49,29 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	}
 
 	/// <summary>
+	/// Selects definition-only alias attributes from established evidence.
+	/// Inferred definition facts never become call-site preconditions.
+	/// </summary>
+	public IReadOnlyList<AbiNoAliasPlan> GetDefinitionNoAlias(FunctionSymbol callable, AbiSignaturePlan? signature)
+	{
+		if (signature is not null && signature.Parameters.Count != callable.Parameters.Count)
+			throw new InvalidOperationException("Alias evidence does not match the callable signature.");
+
+		var result = new List<AbiNoAliasPlan>();
+		for (var i = 0; i < callable.Parameters.Count; i++)
+		{
+			var evidence = callable.GetNoAliasEvidence(callable.Parameters[i]);
+			if (evidence == NoAliasEvidence.None)
+				continue;
+
+			var index = signature?.GetParameterAttributeIndex(i) ?? i + 1;
+			result.Add(new AbiNoAliasPlan(index, evidence));
+		}
+
+		return Array.AsReadOnly(result.ToArray());
+	}
+
+	/// <summary>
 	/// Selects the position-dependent transport without introducing new ABI families.
 	/// </summary>
 	public bool TryGetValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn, out AbiValuePlan plan)

@@ -61,6 +61,15 @@ public sealed class AbiSignaturePlan
 
 	public const int ContractRevision = 1;
 
+	/// <summary>
+	/// Creates a durable descriptor only for signatures with external semantic type keys
+	/// and an explicit target data layout. Local identities cannot cross package boundaries.
+	/// </summary>
+	public bool TryGetExternalContract(out string contract)
+	{
+		return AbiExternalContract.TryEncode(this, out contract);
+	}
+
 	public AbiSignatureIdentity Identity { get; }
 
 	public TargetContext Target { get; }

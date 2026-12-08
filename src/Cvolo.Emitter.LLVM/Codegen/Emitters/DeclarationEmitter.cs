@@ -547,16 +547,9 @@ internal sealed class DeclarationEmitter(
 				}
 			}
 
-			for (var i = 0; i < symbol.Parameters.Count; i++)
+			foreach (var attribute in BindingContext.AbiPlans.GetDefinitionNoAlias(symbol, nativePlan?.SemanticPlan))
 			{
-				// An explicit unsafe assertion and a verified definition proof remain separate
-				// facts. LLVM consumes the real enum attribute, not a string with the same name.
-				var evidence = symbol.GetNoAliasEvidence(symbol.Parameters[i]);
-				if (evidence != NoAliasEvidence.None)
-				{
-					var index = (LLVMAttributeIndex)(nativePlan?.SemanticPlan.GetParameterAttributeIndex(i) ?? (i + 1));
-					NativeAbiAttributeEmitter.AddEnumFunctionAttribute(codegen.LLVMContext, llvmFunction, index, "noalias");
-				}
+				NativeAbiAttributeEmitter.AddEnumFunctionAttribute(codegen.LLVMContext, llvmFunction, (LLVMAttributeIndex)attribute.Index, "noalias");
 			}
 
 			if (symbol.IsInline)
