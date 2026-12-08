@@ -24,6 +24,23 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	/// </summary>
 	internal Func<List<StructFieldSymbol>>? ProjectOpenFields { get; init; }
 
+	/// <summary>
+	/// Compiler-owned storage slots are separate from source-visible members.
+	/// Formatter's empty source declaration describes an opaque sink carrier,
+	/// not a zero-sized runtime object.
+	/// </summary>
+	private static readonly IReadOnlyList<StructFieldSymbol> FormatterStorageFields = Array.AsReadOnly(new[]
+	{
+		new StructFieldSymbol("$sinkContext", new RawPointerTypeSymbol(TypeSymbol.Void)),
+		new StructFieldSymbol("$sinkWrite", new RawPointerTypeSymbol(TypeSymbol.Void))
+	});
+
+	/// <summary>
+	/// Physical input fields in logical storage order, including hidden builtin slots.
+	/// Source member lookup must continue to use Fields.
+	/// </summary>
+	public IReadOnlyList<StructFieldSymbol> StorageFields => IsCanonicalFormatter ? FormatterStorageFields : Fields;
+
 	public List<StructFieldSymbol> Fields => ProjectOpenFields is null ? _fields : ProjectOpenFields();
 
 	/// <summary>

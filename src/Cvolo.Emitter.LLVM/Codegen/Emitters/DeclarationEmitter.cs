@@ -85,7 +85,9 @@ internal sealed class DeclarationEmitter(
 				continue;
 			if (!codegen.LlvmStructTypes.ContainsKey(structType.Identity))
 			{
-				codegen.LlvmStructTypes[structType.Identity] = codegen.LLVMContext.CreateNamedStruct(structType.Name);
+				codegen.LlvmStructTypes[structType.Identity] = structType.IsCanonicalFormatter
+					? codegen.Types.Lower(structType)
+					: codegen.LLVMContext.CreateNamedStruct(structType.Name);
 			}
 		}
 
@@ -103,6 +105,11 @@ internal sealed class DeclarationEmitter(
 		{
 			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
 				continue;
+			// The opaque SDK carrier is already materialized from its storage fields.
+			// Literal LLVM structs cannot be completed a second time.
+			if (structType.IsCanonicalFormatter)
+				continue;
+
 			var llvmStruct = codegen.LlvmStructTypes[structType.Identity];
 			// The LLVM body uses authoritative physical order; every field GEP resolves its
 			// index through the same plan, so semantic access stays source-order independent.

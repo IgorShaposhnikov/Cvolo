@@ -53,6 +53,13 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		var physical = lowering.Lower(formatter);
 		Assert.Equal(LLVMSharp.Interop.LLVMTypeKind.LLVMStructTypeKind, physical.Kind);
 		Assert.Equal(2u, physical.StructElementTypesCount);
+		Assert.Empty(formatter.Fields);
+		var plan = service.GetStructPlan(formatter);
+		Assert.Equal(2, plan.PhysicalFields.Count);
+		Assert.Equal(0L, plan.PhysicalFields[0].Offset);
+		Assert.Equal((long)pointerBytes, plan.PhysicalFields[1].Offset);
+		Assert.Null(service.TryGetFieldOffset(formatter, [plan.PhysicalFields[0].Name]));
+		Assert.Equal(new TypeLayout(4 * pointerBytes, pointerBytes), service.GetLayout(new Cvolo.Analysis.Symbols.Collections.ArrayTypeSymbol(formatter, 2)));
 	}
 
 	[Fact]
