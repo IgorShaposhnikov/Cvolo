@@ -37,4 +37,34 @@ public sealed class OverloadQueryTests
 		Assert.Null(resolver.SelectBestCandidate([exact, replacement], arguments, 1, null, out ambiguous));
 		Assert.True(ambiguous);
 	}
+
+	/// <summary>
+	/// The production lookup observes empty buckets and reattaches the current symbols.
+	/// A later registration is visible even after a cached negative result.
+	/// </summary>
+	[Fact]
+	public void LookupObservesPreviouslyEmptyBucket()
+	{
+		var context = new BindingContext();
+		var resolver = new OverloadResolver(context);
+		Assert.False(resolver.HasCandidates("Read"));
+		var before = context.SemanticQueries.Statistics;
+		Assert.False(resolver.HasCandidates("Read"));
+		Assert.True(context.SemanticQueries.Statistics.Hits > before.Hits);
+
+		var first = new FunctionSymbol("Read", TypeSymbol.Int, []);
+		context.OverloadedFunctions["Read"] = [first];
+		var candidates = new List<FunctionSymbol>();
+		resolver.GatherCandidates("Read", candidates);
+		Assert.Same(first, Assert.Single(candidates));
+
+		var replacement = new FunctionSymbol("Read", TypeSymbol.Long, []);
+		context.OverloadedFunctions["Read"] = [replacement];
+		candidates.Clear();
+		resolver.GatherCandidates("Read", candidates);
+		Assert.Same(replacement, Assert.Single(candidates));
+
+		context.OverloadedFunctions.Remove("Read");
+		Assert.False(resolver.HasCandidates("Read"));
+	}
 }

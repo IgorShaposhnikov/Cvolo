@@ -657,33 +657,126 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// </summary>
 	public void GatherCandidates(string name, List<FunctionSymbol> targetList)
 	{
-		GatherCandidatesForSpelling(name, targetList);
+		var names = new List<string>();
+		GatherLookupNames(name, names);
 
-		// 'using Alias = Namespace.Path;' rewrites the namespace prefix of a qualified call path, so
-		// the canonical spelling is searched as well. The alias never imports unqualified members, so
-		// only the dotted spelling gains candidates.
 		var canonicalName = context.ExpandNamespaceAlias(context.CurrentUnit, name);
 		if (!string.Equals(canonicalName, name, StringComparison.Ordinal))
-			GatherCandidatesForSpelling(canonicalName, targetList);
+			GatherLookupNames(canonicalName, names);
+
+		var buckets = new List<LookupBucket>();
+		var symbols = new List<FunctionSymbol>();
+		var identities = new Dictionary<FunctionSymbol, int>(ReferenceEqualityComparer.Instance);
+		foreach (var lookupName in names)
+		{
+			var indices = new List<int>();
+			if (context.OverloadedFunctions.TryGetValue(lookupName, out var matches))
+			{
+				foreach (var match in matches)
+				{
+					if (!identities.TryGetValue(match, out var index))
+					{
+						index = symbols.Count;
+						identities.Add(match, index);
+						symbols.Add(match);
+					}
+
+					indices.Add(index);
+				}
+			}
+
+			// Empty buckets are evidence too: later declarations under this spelling
+			// must not inherit the previous negative lookup result.
+			buckets.Add(new LookupBucket(lookupName, indices));
+		}
+
+		var selected = context.SemanticQueries.Get(LookupQuery, new LookupShape(buckets));
+		foreach (var index in selected)
+			AddRangeUnique(targetList, [symbols[index]]);
 	}
 
-	private void GatherCandidatesForSpelling(string name, List<FunctionSymbol> targetList)
+	private void GatherLookupNames(string name, List<string> names)
 	{
-		if (context.OverloadedFunctions.TryGetValue(name, out var directMatches))
-			AddRangeUnique(targetList, directMatches);
-
-		var localMangled = context.GetMangledName(name, context.CurrentNamespace);
-		if (context.OverloadedFunctions.TryGetValue(localMangled, out var localMatches))
-			AddRangeUnique(targetList, localMatches);
+		names.Add(name);
+		names.Add(context.GetMangledName(name, context.CurrentNamespace));
 
 		if (context.CurrentUnit is null)
 			return;
 
 		foreach (var importedNamespace in context.GetActiveUsings(context.CurrentUnit))
+			names.Add(context.GetMangledName(name, importedNamespace));
+	}
+
+	private static readonly QueryDefinition<LookupBucket, IReadOnlyList<int>> BucketQuery = new("lookup.overload.bucket", (_, bucket) => bucket.Indices, revisionIndependent: true);
+	private static readonly QueryDefinition<LookupShape, IReadOnlyList<int>> LookupQuery = new("lookup.overload.visible", EvaluateLookup, revisionIndependent: true);
+
+	/// <summary>
+	/// Combines the searched buckets in discovery order, including empty buckets.
+	/// The cached result contains only indices into the current capture, never symbols.
+	/// </summary>
+	private static IReadOnlyList<int> EvaluateLookup(QueryContext query, LookupShape shape)
+	{
+		var seen = new HashSet<int>();
+		var result = new List<int>();
+		foreach (var bucket in shape.Buckets)
 		{
-			var candidateMangled = context.GetMangledName(name, importedNamespace);
-			if (context.OverloadedFunctions.TryGetValue(candidateMangled, out var matches))
-				AddRangeUnique(targetList, matches);
+			foreach (var index in query.Require(BucketQuery, bucket))
+			{
+				if (seen.Add(index))
+					result.Add(index);
+			}
+		}
+
+		return result.AsReadOnly();
+	}
+
+	private sealed class LookupBucket(string name, IEnumerable<int> indices) : IEquatable<LookupBucket>
+	{
+		public string Name { get; } = name;
+		public IReadOnlyList<int> Indices { get; } = Array.AsReadOnly(indices.ToArray());
+
+		public bool Equals(LookupBucket? other)
+		{
+			return other is not null && Name == other.Name && Indices.SequenceEqual(other.Indices);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is LookupBucket other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			hash.Add(Name, StringComparer.Ordinal);
+			foreach (var index in Indices)
+				hash.Add(index);
+
+			return hash.ToHashCode();
+		}
+	}
+
+	private sealed class LookupShape(IEnumerable<LookupBucket> buckets) : IEquatable<LookupShape>
+	{
+		public IReadOnlyList<LookupBucket> Buckets { get; } = Array.AsReadOnly(buckets.ToArray());
+
+		public bool Equals(LookupShape? other)
+		{
+			return other is not null && Buckets.SequenceEqual(other.Buckets);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is LookupShape other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var bucket in Buckets)
+				hash.Add(bucket);
+
+			return hash.ToHashCode();
 		}
 	}
 
