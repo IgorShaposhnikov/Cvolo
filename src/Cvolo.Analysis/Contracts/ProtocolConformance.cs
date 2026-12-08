@@ -132,32 +132,44 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			}
 		}
 
+		// Capture only defaults for this requirement. Resolve their canonical signatures in
+		// the current context before publishing immutable evidence to the query runtime.
 		if (!context.ProtocolDefaults.TryGetValue(ownerName, out var defaults))
-			return false;
+		{
+			return context.SemanticQueries.Get(DefaultMemberMatch,
+				new DefaultMatchKey(ownerName, member.Name, null, new CanonicalSignatureSet([])));
+		}
 
 		var memberToken = ProtocolCanonicalizer.BuildMemberToken(
-			member,
-			ownerGenerics,
-			context,
-			selfReplacement: null,
-			protocol.GenericTypeArguments);
-
+			member, ownerGenerics, context, selfReplacement: null, protocol.GenericTypeArguments);
+		var tokens = new List<string>();
 		foreach (var (defaultName, declaration) in defaults)
 		{
 			if (defaultName != member.Name)
 				continue;
 
-			var defaultToken = ProtocolCanonicalizer.BuildFunctionToken(
-				declaration,
-				ownerGenerics,
-				context,
-				protocol.GenericTypeArguments);
-			if (defaultToken == memberToken)
-				return true;
+			var token = ProtocolCanonicalizer.BuildFunctionToken(declaration, ownerGenerics, context, protocol.GenericTypeArguments);
+			tokens.Add(token);
+			if (token == memberToken)
+				break;
 		}
 
-		return false;
+		var signatures = new CanonicalSignatureSet(tokens);
+		var key = new DefaultMatchKey(ownerName, member.Name, memberToken, signatures);
+		return context.SemanticQueries.Get(DefaultMemberMatch, key);
 	}
+
+	private sealed record DefaultMatchKey(string Owner, string Member, string? RequiredToken, CanonicalSignatureSet Signatures);
+
+	/// <summary>
+	/// Determines default applicability from the observed signature set, including
+	/// an empty set. A change in an inherited default's signature changes the key.
+	/// No default body or declaration from another universe is retained.
+	/// </summary>
+	private static readonly QueryDefinition<DefaultMatchKey, bool> DefaultMemberMatch = new("conformance.protocol.default", (query, key) =>
+	{
+		return key.RequiredToken is not null && key.Signatures.Tokens.Contains(key.RequiredToken, StringComparer.Ordinal);
+	}, revisionIndependent: true);
 
 	/// <summary>
 	/// Returns the declared generic arity of a concrete generic struct or union instance.

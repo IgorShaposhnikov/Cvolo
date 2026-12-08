@@ -197,5 +197,8 @@ public sealed class ProtocolsTests : CompilerTestBase
 		var key = Assert.Single(context.OverloadedFunctions.Keys.Where(key => key == "Point.Contains"));
 		context.OverloadedFunctions.Remove(key);
 		Assert.False(contracts.ConformsToProtocol(owner, protocol));
+		var missing = context.SemanticQueries.GetFamilyStatistics("conformance.protocol.default");
+		Assert.False(contracts.ConformsToProtocol(owner, protocol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol.default").Hits > missing.Hits);
 	}
 }
