@@ -40,6 +40,66 @@ public sealed partial class BindingContext
 		return _functionTemplateUnits[declaration];
 	}
 
+	internal enum CallableTemplateKind
+	{
+		Generic,
+		Interface,
+		Protocol
+	}
+
+	/// <summary>
+	/// Resolves a template in the current lexical environment using the actual
+	/// ordered candidate buckets. Empty buckets and replaced declaration identities
+	/// participate in invalidation. The result is interpreted in the current table.
+	/// </summary>
+	internal string? ResolveCallableTemplate(string name, CallableTemplateKind kind)
+	{
+		var templates = kind switch
+		{
+			CallableTemplateKind.Generic => GenericFunctionTemplates,
+			CallableTemplateKind.Interface => InterfaceFunctionTemplates,
+			CallableTemplateKind.Protocol => ProtocolFunctionTemplates,
+			_ => throw new ArgumentOutOfRangeException(nameof(kind))
+		};
+
+		var names = new List<string> { GetMangledName(name, CurrentNamespace) };
+		if (CurrentUnit is not null)
+		{
+			foreach (var import in GetActiveUsings(CurrentUnit))
+				names.Add(GetMangledName(name, import));
+		}
+
+		names.Add(name);
+		var key = new TemplateLookupKey(kind, new OrderedLookupNames(names.Distinct(StringComparer.Ordinal)));
+		foreach (var candidate in key.Candidates.Names)
+		{
+			var identity = templates.TryGetValue(candidate, out var declaration) ? GetGenericOwner(declaration) : null;
+			SemanticQueries.SetBindingInput(TemplateBucket(kind, candidate), identity);
+			if (identity is not null)
+				break;
+		}
+
+		return SemanticQueries.Get(TemplateLookup, key);
+	}
+
+	private sealed record TemplateLookupKey(CallableTemplateKind Kind, OrderedLookupNames Candidates);
+
+	private static QueryInput<TypeIdentity?> TemplateBucket(CallableTemplateKind kind, string name)
+	{
+		return new QueryInput<TypeIdentity?>($"lookup.callable.template:{kind}", name);
+	}
+
+	private static readonly QueryDefinition<TemplateLookupKey, string?> TemplateLookup = new("lookup.callable.template", (query, key) =>
+	{
+		foreach (var name in key.Candidates.Names)
+		{
+			if (query.Read(TemplateBucket(key.Kind, name)) is not null)
+				return name;
+		}
+
+		return null;
+	}, revisionIndependent: true);
+
 	/// <summary>
 	/// The specialization belongs to the exact defining declaration and ordered semantic
 	/// arguments in this universe. Neither its display name nor its signature is its identity.
