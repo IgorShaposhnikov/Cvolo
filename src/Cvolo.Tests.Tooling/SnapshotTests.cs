@@ -1188,4 +1188,54 @@ public sealed class SnapshotTests
 		Assert.Contains(snapshot.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics(), diagnostic =>
 			diagnostic.Message.Contains("Array elements must have the same type", StringComparison.Ordinal));
 	}
+
+	/// <summary>
+	/// A reused nominal binding references the current registered structure.
+	/// Adding a field invalidates an unchanged caller's complete initializer.
+	/// </summary>
+	[Fact]
+	public void ScalarBodyBindingRemapsCurrentStructureAndTracksFields()
+	{
+		const string main = "int main() { var point = Point { X = 1, Y = 2 }; return point.X + point.Y; }";
+		const string library = "public struct Point { public int X; public int Y; }";
+		const string expanded = "public struct Point { public int X; public int Y; public int Z; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var mainId = project.GetDocumentId("Main.cvl");
+		var libraryId = project.GetDocumentId("Lib.cvl");
+
+		(QueryDependency Binding, Cvolo.Analysis.Symbols.Structs.StructTypeSymbol Type) Read(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var type = Assert.IsType<Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>(context.VariableSymbols[local].Type);
+			Assert.Same(context.Globals.Lookup(type.Name), type);
+			Assert.Equal(2, type.Fields.Count);
+			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
+			return (Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" }), type);
+		}
+
+		var first = Read(original);
+		var unrelated = original.WithDocument(libraryId, SourceText.From(library + " int Helper() { return 1; }"));
+		var reused = Read(unrelated);
+		Assert.Same(first.Binding.Stamp, reused.Binding.Stamp);
+		Assert.NotSame(first.Type, reused.Type);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = original.WithDocument(libraryId, SourceText.From(expanded), mode);
+			var context = edited.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var rejected = Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			Assert.Equal(first.Binding.Key, rejected.Key);
+			Assert.NotSame(first.Binding.Stamp, rejected.Stamp);
+			Assert.Contains(edited.GetDocument(mainId).GetDiagnostics(), diagnostic =>
+				diagnostic.Message.Contains("Missing initializer for field 'Z'", StringComparison.Ordinal));
+		}
+
+		Assert.Same(first.Type, Read(original).Type);
+		GC.KeepAlive(original);
+	}
 }
