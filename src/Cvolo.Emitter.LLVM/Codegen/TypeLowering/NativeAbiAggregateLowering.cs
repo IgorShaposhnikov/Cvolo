@@ -83,7 +83,9 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		switch (plan.PassingMode)
 		{
 			case AbiPassingMode.Direct:
-				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.Scalar, _lowerScalar(type), 0, 0, plan);
+				var scalar = _lowerScalar(type);
+				AbiStorageVerifier.VerifyDirectValue(_codegen, plan, scalar);
+				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.Scalar, scalar, 0, 0, plan);
 			case AbiPassingMode.IntegerAggregate:
 				if (plan.AggregateStorageBits <= 0 || plan.IntegerBits < plan.AggregateStorageBits)
 					throw new InvalidOperationException("Invalid aggregate register coercion in managed ABI plan.");
@@ -101,25 +103,10 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 	/// an aggregate as native argument or result storage. LLVM is a verifier,
 	/// not a second producer of the semantic ABI plan.
 	/// </summary>
-	private unsafe void VerifyAggregateStorage(AbiValuePlan plan)
+	private void VerifyAggregateStorage(AbiValuePlan plan)
 	{
 		var storage = _codegen.Types.Lower(plan.SemanticType);
-		var targetData = LLVMTargetDataRef.FromStringRepresentation(_codegen.Module.DataLayout);
-		try
-		{
-			var size = LLVMSharp.Interop.LLVM.ABISizeOfType(targetData, storage);
-			var alignment = LLVMSharp.Interop.LLVM.ABIAlignmentOfType(targetData, storage);
-			if (size != (ulong)plan.ObjectSize || alignment != (uint)plan.RequiredAlignment)
-			{
-				throw new InvalidOperationException(
-					$"LLVM storage for '{plan.SemanticType.Name}' disagrees with the managed ABI plan: " +
-					$"expected size {plan.ObjectSize}, alignment {plan.RequiredAlignment}; actual size {size}, alignment {alignment}.");
-			}
-		}
-		finally
-		{
-			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
-		}
+		AbiStorageVerifier.Verify(_codegen, plan.SemanticType.Name, storage, plan.ObjectSize, plan.RequiredAlignment);
 	}
 
 	public LLVMValueRef PackDirectAggregate(LLVMBuilderRef builder, NativeAbiValuePlan plan, LLVMValueRef value, string name)
