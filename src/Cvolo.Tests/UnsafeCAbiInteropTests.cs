@@ -431,6 +431,24 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.False(service.TryGetSignature(TypeSymbol.Void, [aggregate], AbiSignatureKind.Native, "C", false, out _));
 	}
 
+	/// <summary>
+	/// Register coercion preserves the natural object width independently of the target register.
+	/// </summary>
+	[Theory]
+	[InlineData("aarch64-pc-linux-gnu", false, 64, true)]
+	[InlineData("aarch64-pc-linux-gnu", true, 24, false)]
+	[InlineData("x86_64-pc-linux-gnu", false, 24, false)]
+	public void ManagedAggregateConversionSeparatesStorageAndRegisterWidth(string triple, bool isReturn, int registerBits, bool requiresConversion)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, triple));
+		var type = new StructTypeSymbol("ThreeBytes", [new StructFieldSymbol("A", TypeSymbol.Byte), new StructFieldSymbol("B", TypeSymbol.Byte), new StructFieldSymbol("C", TypeSymbol.Byte)]);
+
+		Assert.True(service.TryGetValue(type, AbiSignatureKind.Native, isReturn, out var plan));
+		Assert.Equal(24, plan.AggregateStorageBits);
+		Assert.Equal(registerBits, plan.IntegerBits);
+		Assert.Equal(requiresConversion, plan.RequiresAggregateWidthConversion);
+	}
+
 	[Fact]
 	public void AggregateSemanticPlan_RejectsUnknownTarget()
 	{

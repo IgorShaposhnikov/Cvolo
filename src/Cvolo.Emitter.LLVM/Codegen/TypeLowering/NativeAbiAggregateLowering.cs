@@ -16,7 +16,8 @@ internal sealed record NativeAbiValuePlan(
 	NativeAbiValuePassKind Kind,
 	LLVMTypeRef AbiType,
 	int Size,
-	int Alignment);
+	int Alignment,
+	AbiValuePlan SemanticPlan);
 
 internal sealed record NativeAbiFunctionPlan(
 	NativeAbiValuePlan Return,
@@ -77,11 +78,14 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		switch (plan.PassingMode)
 		{
 			case AbiPassingMode.Direct:
-				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.Scalar, _lowerScalar(type), 0, 0);
+				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.Scalar, _lowerScalar(type), 0, 0, plan);
 			case AbiPassingMode.IntegerAggregate:
-				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.DirectIntegerAggregate, _codegen.LLVMContext.GetIntType((uint)plan.IntegerBits), plan.ObjectSize, plan.RequiredAlignment);
+				if (plan.AggregateStorageBits <= 0 || plan.IntegerBits < plan.AggregateStorageBits)
+					throw new InvalidOperationException("Invalid aggregate register coercion in managed ABI plan.");
+
+				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.DirectIntegerAggregate, _codegen.LLVMContext.GetIntType((uint)plan.IntegerBits), plan.ObjectSize, plan.RequiredAlignment, plan);
 			case AbiPassingMode.IndirectAggregate:
-				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.IndirectAggregate, LLVMTypeRef.CreatePointer(_codegen.Types.Lower(type), 0), plan.ObjectSize, plan.RequiredAlignment);
+				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.IndirectAggregate, LLVMTypeRef.CreatePointer(_codegen.Types.Lower(type), 0), plan.ObjectSize, plan.RequiredAlignment, plan);
 			default:
 				throw new InvalidOperationException("Unknown managed ABI transport.");
 		}
@@ -103,12 +107,13 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 			builder.BuildStore(value, storage);
 		}
 
-		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)Math.Max(8, plan.Size * 8));
+		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)plan.SemanticPlan.AggregateStorageBits);
 		var intPtr = builder.BuildBitCast(storage, LLVMTypeRef.CreatePointer(naturalIntType, 0), name + ".abi.ptr");
 		var packed = builder.BuildLoad2(naturalIntType, intPtr, name + ".abi");
-		if (plan.AbiType.Kind == LLVMTypeKind.LLVMIntegerTypeKind
-			&& naturalIntType.IntWidth < plan.AbiType.IntWidth)
+		if (plan.SemanticPlan.RequiresAggregateWidthConversion)
+		{
 			packed = builder.BuildZExt(packed, plan.AbiType, name + ".abi.extend");
+		}
 		return packed;
 	}
 
@@ -116,11 +121,15 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 	{
 		var aggregateType = _codegen.Types.Lower(plan.SemanticType);
 		var storage = builder.BuildAlloca(aggregateType, name + ".agg");
-		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)Math.Max(8, plan.Size * 8));
+		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)plan.SemanticPlan.AggregateStorageBits);
 		var materialized = abiValue;
-		if (materialized.TypeOf.Kind == LLVMTypeKind.LLVMIntegerTypeKind
-			&& materialized.TypeOf.IntWidth > naturalIntType.IntWidth)
+		if (abiValue.TypeOf != plan.AbiType)
+			throw new InvalidOperationException("Incoming aggregate register does not match the managed ABI plan.");
+
+		if (plan.SemanticPlan.RequiresAggregateWidthConversion)
+		{
 			materialized = builder.BuildTrunc(materialized, naturalIntType, name + ".abi.trunc");
+		}
 		var intPtr = builder.BuildBitCast(storage, LLVMTypeRef.CreatePointer(naturalIntType, 0), name + ".abi.ptr");
 		builder.BuildStore(materialized, intPtr);
 		return storage;
