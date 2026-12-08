@@ -365,4 +365,47 @@ public sealed class SnapshotTests
 
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// The real workspace reuses a completed scalar flow result after an unrelated
+	/// edit, and computes a changed body's diagnostics in every retention mode.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowReusesCompleteResultAcrossUnrelatedEdit()
+	{
+		const string main = "int main() { var int value; if (true) { value = 1; } return value; }";
+		const string invalid = "int main() { var int value; if (false) { value = 1; } return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "int Helper() { return 1; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+
+		IReadOnlyList<QueryDiagnostic> FlowDiagnostics(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(function => function.Name == "main"));
+			var flow = context.GetBodyFlowAnalysis(declaration);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			return flow.Diagnostics;
+		}
+
+		Assert.Empty(FlowDiagnostics(original));
+		var edited = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From("int Helper() { return 2; }"));
+		Assert.Empty(FlowDiagnostics(edited));
+		Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.flow.complete").Reuses > 0);
+
+		var mainId = project.GetDocumentId("Main.cvl");
+		var changed = edited.WithDocument(mainId, SourceText.From(invalid));
+		var diagnostics = FlowDiagnostics(changed);
+		Assert.NotEmpty(diagnostics);
+		Assert.True(changed.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations > 0);
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = edited.WithDocument(mainId, SourceText.From(invalid), mode);
+			Assert.Equal(diagnostics.ToArray(), FlowDiagnostics(reference).ToArray());
+		}
+
+		Assert.Empty(FlowDiagnostics(original));
+		GC.KeepAlive(original);
+	}
 }
