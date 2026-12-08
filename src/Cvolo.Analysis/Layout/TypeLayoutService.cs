@@ -112,7 +112,14 @@ public sealed class TypeLayoutService
 	/// </summary>
 	internal StorageQueryKey CaptureStorageQuery(TypeSymbol type)
 	{
-		return new StorageQueryKey(Target.IsLayoutSupported ? CaptureShape(type, new HashSet<TypeSymbol>()) : new UnknownShape(), PointerSize);
+		try
+		{
+			return new StorageQueryKey(Target.IsLayoutSupported ? CaptureShape(type, new HashSet<TypeSymbol>()) : new UnknownShape(), PointerSize);
+		}
+		catch (OverflowException)
+		{
+			return new StorageQueryKey(new UnknownShape(), PointerSize);
+		}
 	}
 
 	internal static readonly QueryDefinition<StorageQueryKey, TypeLayout?> ConcreteStorage = new("layout.concrete", EvaluateConcreteStorage, revisionIndependent: true);

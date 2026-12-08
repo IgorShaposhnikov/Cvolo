@@ -1,3 +1,5 @@
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Queries;
 using System.Numerics;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
@@ -231,18 +233,10 @@ internal static class ConstantExpressionEvaluator
 		switch (expression)
 		{
 			case SizeofExpressionSyntax sizeofExpression:
-				if (!TryResolveLayoutType(sizeofExpression.TypeName, context, out var sizedType)
-					|| !context.LayoutService.TryGetLayout(sizedType, out var sizedLayout))
-					return false;
-				value = sizedLayout.Size;
-				return true;
+				return TryEvaluateStorageConstant(sizeofExpression.TypeName, context, alignment: false, out value);
 
 			case AlignofExpressionSyntax alignofExpression:
-				if (!TryResolveLayoutType(alignofExpression.TypeName, context, out var alignedType)
-					|| !context.LayoutService.TryGetLayout(alignedType, out var alignedLayout))
-					return false;
-				value = alignedLayout.Alignment;
-				return true;
+				return TryEvaluateStorageConstant(alignofExpression.TypeName, context, alignment: true, out value);
 
 			case OffsetofExpressionSyntax offsetofExpression:
 				if (!TryResolveLayoutType(offsetofExpression.TypeName, context, out var offsetType))
@@ -263,6 +257,33 @@ internal static class ConstantExpressionEvaluator
 				return false;
 		}
 	}
+
+	/// <summary>
+	/// Resolves the operand in the current lexical environment and demands the
+	/// authoritative concrete storage query. The result is a value-only constant.
+	/// </summary>
+	private static bool TryEvaluateStorageConstant(string typeName, BindingContext context, bool alignment, out long value)
+	{
+		value = 0;
+		if (!TryResolveLayoutType(typeName, context, out var type))
+			return false;
+
+		var key = new StorageConstantKey(context.LayoutService.CaptureStorageQuery(type), alignment);
+		var result = context.SemanticQueries.Get(StorageConstant, key);
+		if (result is not { } constant)
+			return false;
+
+		value = constant;
+		return true;
+	}
+
+	private sealed record StorageConstantKey(TypeLayoutService.StorageQueryKey Storage, bool Alignment);
+
+	private static readonly QueryDefinition<StorageConstantKey, long?> StorageConstant = new("constant.storage", (query, key) =>
+	{
+		var storage = query.Require(TypeLayoutService.ConcreteStorage, key.Storage);
+		return storage is { } value ? key.Alignment ? value.Alignment : value.Size : null;
+	}, revisionIndependent: true);
 
 	private static bool TryResolveLayoutType(string typeName, BindingContext context, out TypeSymbol type)
 	{

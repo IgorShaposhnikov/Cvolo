@@ -1,3 +1,5 @@
+using Cvolo.Analysis.Constants;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Directives;
 using Cvolo.Syntax.Antlr;
 using Cvolo.Core.AST.Declarations;
@@ -232,5 +234,35 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal("ref int", context.QuerySubstitutedSignature("ref IContainer<int>", arguments, matchConstructedTokens: true));
 		Assert.Equal("ref int", context.QuerySubstitutedSignature("ref IContainer<int>", arguments, matchConstructedTokens: true));
 		Assert.Equal(1, context.SemanticQueries.GetFamilyStatistics("signature.substitution").Hits);
+	}
+
+	/// <summary>
+	/// Compile-time size queries depend on the physical shape, not the operand's
+	/// spelling. An unchanged snapshot reuses the fact; field changes recompute it.
+	/// </summary>
+	[Fact]
+	public void StorageConstantTracksLayoutChanges()
+	{
+		var first = new BindingContext();
+		var type = new StructTypeSymbol("QueryStorage", [new StructFieldSymbol("A", TypeSymbol.Int)]);
+		first.StructTypes[type.Name] = type;
+		var expression = new SizeofExpressionSyntax(new TextSpan(0, 0), type.Name);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, first, out var size));
+		Assert.Equal(4L, size);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var current = new StructTypeSymbol(type.Name, [new StructFieldSymbol("A", TypeSymbol.Int)]);
+		next.StructTypes[current.Name] = current;
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, next, out size));
+		Assert.Equal(4L, size);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Reuses);
+
+		current.PopulateFields([new StructFieldSymbol("A", TypeSymbol.Long)]);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, next, out size));
+		Assert.Equal(8L, size);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Computations);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, first, out size));
+		Assert.Equal(4L, size);
+		GC.KeepAlive(first);
 	}
 }
