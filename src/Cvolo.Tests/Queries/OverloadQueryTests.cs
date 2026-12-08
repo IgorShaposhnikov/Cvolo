@@ -116,4 +116,32 @@ public sealed class OverloadQueryTests
 		Assert.Empty(Lookup("QueryMember"));
 		Assert.Empty(Lookup(null));
 	}
+
+	/// <summary>
+	/// Replacing an overload with one of the same arity and types but a changed
+	/// declaration-bound default must invalidate its lookup evidence.
+	/// </summary>
+	[Fact]
+	public void LookupTracksChangedDefaultWithoutChangingArity()
+	{
+		var context = new BindingContext();
+		var resolver = new OverloadResolver(context);
+		FunctionSymbol Create(string value)
+		{
+			return new FunctionSymbol("Read", TypeSymbol.Int,
+				[new ParameterSymbol("value", TypeSymbol.Int, new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, "int", value))]);
+		}
+
+		context.OverloadedFunctions["Read"] = [Create("5")];
+		var candidates = new List<FunctionSymbol>();
+		resolver.GatherCandidates("Read", candidates);
+		Assert.Equal("5", Assert.Single(candidates).Parameters[0].DefaultArgument!.Value);
+		var before = context.SemanticQueries.GetFamilyStatistics("lookup.overload.visible");
+
+		context.OverloadedFunctions["Read"] = [Create("7")];
+		candidates.Clear();
+		resolver.GatherCandidates("Read", candidates);
+		Assert.Equal("7", Assert.Single(candidates).Parameters[0].DefaultArgument!.Value);
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("lookup.overload.visible").Computations > before.Computations);
+	}
 }

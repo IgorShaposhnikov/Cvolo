@@ -670,6 +670,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		foreach (var lookupName in names)
 		{
 			var indices = new List<int>();
+			var signatures = new List<CallableLookupEvidence>();
 			if (context.OverloadedFunctions.TryGetValue(lookupName, out var matches))
 			{
 				foreach (var match in matches)
@@ -682,12 +683,13 @@ internal sealed class OverloadResolver(BindingContext context)
 					}
 
 					indices.Add(index);
+					signatures.Add(CallableLookupEvidence.Capture(match));
 				}
 			}
 
 			// Empty buckets are evidence too: later declarations under this spelling
 			// must not inherit the previous negative lookup result.
-			buckets.Add(new LookupBucket(lookupName, indices));
+			buckets.Add(new LookupBucket(lookupName, indices, signatures));
 		}
 
 		// The stable lookup identity is the ordered list of searched spellings.
@@ -736,14 +738,72 @@ internal sealed class OverloadResolver(BindingContext context)
 		return result.AsReadOnly();
 	}
 
-	private sealed class LookupBucket(string name, IEnumerable<int> indices) : IEquatable<LookupBucket>
+	/// <summary>
+	/// Captures immutable callable evidence, including bound default values and
+	/// the exact semantic type identities. The lookup result still contains only
+	/// indices into the current registration table.
+	/// </summary>
+	private sealed class CallableLookupEvidence(FunctionSymbol symbol) : IEquatable<CallableLookupEvidence>
+	{
+		private readonly string _name = symbol.Name;
+		private readonly string? _file = symbol.DeclaringUnit?.Context.FilePath;
+		private readonly TypeIdentity _returnType = symbol.ReturnType.Identity;
+		private readonly bool _variadic = symbol.IsVariadic;
+		private readonly bool _extern = symbol.IsExtern;
+		private readonly bool _associated = symbol.IsAssociated;
+		private readonly string _visibility = symbol.Visibility.ToString();
+		private readonly string _safety = symbol.SafetyTier.ToString();
+		private readonly ParameterEvidence[] _parameters = symbol.Parameters.Select(parameter =>
+			new ParameterEvidence(parameter.Name, parameter.Type.Identity, parameter.DefaultArgument)).ToArray();
+
+		public static CallableLookupEvidence Capture(FunctionSymbol symbol)
+		{
+			return new CallableLookupEvidence(symbol);
+		}
+
+		public bool Equals(CallableLookupEvidence? other)
+		{
+			return other is not null && _name == other._name && _file == other._file
+				&& _returnType.Equals(other._returnType) && _variadic == other._variadic
+				&& _extern == other._extern && _associated == other._associated
+				&& _visibility == other._visibility && _safety == other._safety
+				&& _parameters.SequenceEqual(other._parameters);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is CallableLookupEvidence other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			hash.Add(_name, StringComparer.Ordinal);
+			hash.Add(_file, StringComparer.Ordinal);
+			hash.Add(_returnType);
+			hash.Add(_variadic);
+			hash.Add(_extern);
+			hash.Add(_associated);
+			hash.Add(_visibility, StringComparer.Ordinal);
+			hash.Add(_safety, StringComparer.Ordinal);
+			foreach (var parameter in _parameters)
+				hash.Add(parameter);
+
+			return hash.ToHashCode();
+		}
+
+		private sealed record ParameterEvidence(string Name, TypeIdentity Type, BoundDefaultArgument? Default);
+	}
+
+	private sealed class LookupBucket(string name, IEnumerable<int> indices, IEnumerable<CallableLookupEvidence> signatures) : IEquatable<LookupBucket>
 	{
 		public string Name { get; } = name;
 		public IReadOnlyList<int> Indices { get; } = Array.AsReadOnly(indices.ToArray());
+		public IReadOnlyList<CallableLookupEvidence> Signatures { get; } = Array.AsReadOnly(signatures.ToArray());
 
 		public bool Equals(LookupBucket? other)
 		{
-			return other is not null && Name == other.Name && Indices.SequenceEqual(other.Indices);
+			return other is not null && Name == other.Name && Indices.SequenceEqual(other.Indices) && Signatures.SequenceEqual(other.Signatures);
 		}
 
 		public override bool Equals(object? obj)
@@ -757,6 +817,8 @@ internal sealed class OverloadResolver(BindingContext context)
 			hash.Add(Name, StringComparer.Ordinal);
 			foreach (var index in Indices)
 				hash.Add(index);
+			foreach (var signature in Signatures)
+				hash.Add(signature);
 
 			return hash.ToHashCode();
 		}
