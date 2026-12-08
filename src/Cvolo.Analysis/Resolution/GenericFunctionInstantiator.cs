@@ -86,11 +86,7 @@ internal sealed class GenericFunctionInstantiator(
 		TypeSymbol ResolveSubstitutedType(string typeName)
 		{
 			// Substitute placeholders inside type name strings first
-			var substitutedTypeName = typeName;
-			foreach (var kv in substitutionMap)
-			{
-				substitutedTypeName = SubstituteTypeToken(substitutedTypeName, kv.Key, kv.Value.Name);
-			}
+			var substitutedTypeName = context.QuerySubstitutedSignature(typeName, substitutionMap, matchConstructedTokens: true);
 
 			if (substitutedTypeName.StartsWith("refvar ") || substitutedTypeName.StartsWith("ref "))
 			{
@@ -233,7 +229,7 @@ internal sealed class GenericFunctionInstantiator(
 		// Resolves one template signature type after applying the current substitution map.
 		TypeSymbol? ResolveSubstitutedType(string typeName)
 		{
-			var substitutedTypeName = SubstituteTypeName(typeName, substitutionMap);
+			var substitutedTypeName = context.QuerySubstitutedSignature(typeName, substitutionMap, matchConstructedTokens: true);
 
 			if (substitutedTypeName.StartsWith("refvar ", StringComparison.Ordinal)
 				|| substitutedTypeName.StartsWith("ref ", StringComparison.Ordinal))
@@ -570,11 +566,7 @@ internal sealed class GenericFunctionInstantiator(
 		// Resolves one dispatch signature type after applying the current substitution map.
 		TypeSymbol ResolveSubstitutedType(string typeName)
 		{
-			var substitutedTypeName = typeName;
-			foreach (var kv in substitutionMap)
-			{
-				substitutedTypeName = SubstituteTypeToken(substitutedTypeName, kv.Key, kv.Value.Name);
-			}
+			var substitutedTypeName = context.QuerySubstitutedSignature(typeName, substitutionMap, matchConstructedTokens: true);
 
 			if (substitutedTypeName.StartsWith("refvar ") || substitutedTypeName.StartsWith("ref "))
 			{

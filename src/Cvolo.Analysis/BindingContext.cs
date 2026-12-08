@@ -2471,12 +2471,12 @@ public sealed partial class BindingContext
 	/// Only immutable textual evidence is reusable; binding the resulting spelling
 	/// to a concrete type remains the responsibility of the current universe.
 	/// </summary>
-	internal string QuerySubstitutedSignature(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
+	internal string QuerySubstitutedSignature(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap, bool matchConstructedTokens = false)
 	{
 		if (substitutionMap.Count == 0)
 			return typeName;
 
-		var key = new SignatureSubstitutionKey(typeName, new OrderedLookupNames(substitutionMap.SelectMany(pair => new[] { pair.Key, pair.Value.Name })));
+		var key = new SignatureSubstitutionKey(typeName, new OrderedLookupNames(substitutionMap.SelectMany(pair => new[] { pair.Key, pair.Value.Name })), matchConstructedTokens);
 		return SemanticQueries.Get(SignatureSubstitution, key);
 	}
 
@@ -2491,7 +2491,7 @@ public sealed partial class BindingContext
 		return result;
 	}
 
-	private sealed record SignatureSubstitutionKey(string Text, OrderedLookupNames Arguments);
+	private sealed record SignatureSubstitutionKey(string Text, OrderedLookupNames Arguments, bool MatchConstructedTokens);
 
 	private static readonly QueryDefinition<SignatureSubstitutionKey, string> SignatureSubstitution = new("signature.substitution", (query, key) =>
 	{
@@ -2500,7 +2500,11 @@ public sealed partial class BindingContext
 		for (var index = 0; index < arguments.Count; index += 2)
 		{
 			query.CheckCancellation();
-			result = Regex.Replace(result, $@"\b{Regex.Escape(arguments[index])}\b", arguments[index + 1]);
+			var parameter = arguments[index];
+			var argument = arguments[index + 1];
+			result = key.MatchConstructedTokens && parameter.Contains('<')
+				? result.Replace(parameter, argument)
+				: Regex.Replace(result, $@"\b{Regex.Escape(parameter)}\b", argument);
 		}
 
 		return result;

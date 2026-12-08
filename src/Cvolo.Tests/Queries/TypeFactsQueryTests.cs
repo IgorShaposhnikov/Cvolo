@@ -217,4 +217,20 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(1, next.SemanticQueries.GetFamilyStatistics("signature.substitution").Reuses);
 		GC.KeepAlive(context);
 	}
+
+	/// <summary>
+	/// Contract dispatch substitutes constructed owner tokens literally, whereas
+	/// ordinary signature substitution retains its original word-boundary semantics.
+	/// The two policies must never share a cached answer.
+	/// </summary>
+	[Fact]
+	public void ConstructedSignatureSubstitutionSeparatesPolicies()
+	{
+		var context = new BindingContext();
+		var arguments = new Dictionary<string, TypeSymbol> { ["IContainer<int>"] = TypeSymbol.Int };
+		Assert.Equal("ref IContainer<int>", context.QuerySubstitutedSignature("ref IContainer<int>", arguments));
+		Assert.Equal("ref int", context.QuerySubstitutedSignature("ref IContainer<int>", arguments, matchConstructedTokens: true));
+		Assert.Equal("ref int", context.QuerySubstitutedSignature("ref IContainer<int>", arguments, matchConstructedTokens: true));
+		Assert.Equal(1, context.SemanticQueries.GetFamilyStatistics("signature.substitution").Hits);
+	}
 }
