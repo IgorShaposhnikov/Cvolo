@@ -676,4 +676,32 @@ public sealed class QueryRuntimeTests
 		Assert.False(snapshot.TryGetPreparedResult(definition, "body", out _));
 	}
 
+	/// <summary>
+	/// In uncached mode repeated logical queries have different transient
+	/// publication stamps. Identical input observations still authorize a
+	/// completed, non-retained staged result.
+	/// </summary>
+	[Fact]
+	public void UncachedPreparedResultAcceptsRepeatedTransientQueryStamps()
+	{
+		var input = new QueryInput<int>("prepared.transient-input");
+		var leaf = new QueryDefinition<int, int>("prepared.transient-leaf", (query, _) => query.Read(input), revisionIndependent: true);
+		var body = new QueryDefinition<int, int>("prepared.transient-body", (query, _) => query.ReadPrepared<int>(), revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 5), mode: QueryCacheMode.Uncached);
+		IReadOnlyList<QueryDependency> reads;
+		using (var capture = snapshot.BeginReadCapture())
+		{
+			Assert.Equal(5, snapshot.Get(leaf, 0));
+			Assert.Equal(5, snapshot.Get(leaf, 0));
+			reads = capture.Complete();
+		}
+
+		Assert.Equal(2, reads.Count(read => Equals(read.Key, leaf.Request(0))));
+		var result = snapshot.GetPreparedResult(body, 0, 10, QueryResultStatus.Success, reads);
+		Assert.Equal(QueryResultStatus.Success, result.Status);
+		Assert.Equal(10, result.Value);
+		Assert.Equal(1, snapshot.GetFamilyStatistics("prepared.transient-body").Computations);
+		Assert.Equal(0, snapshot.Statistics.Entries);
+	}
+
 }

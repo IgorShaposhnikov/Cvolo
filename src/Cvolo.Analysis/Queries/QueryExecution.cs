@@ -60,7 +60,12 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 		foreach (var dependency in prepared.Reads)
 		{
 			CheckCancellation();
-			if (reads.TryGetValue(dependency.Key, out var previous) && !ReferenceEquals(previous, dependency.Stamp))
+			// Uncached root demands deliberately discard their publications.
+			// The same logical query may therefore be computed more than once
+			// with different stamps while a builder observes unchanged inputs.
+			// All flattened input observations still require exact agreement.
+			var transientQuery = execution.Snapshot.Mode == QueryCacheMode.Uncached && dependency.Key is QueryRequest;
+			if (!transientQuery && reads.TryGetValue(dependency.Key, out var previous) && !ReferenceEquals(previous, dependency.Stamp))
 				throw new StalePreparedQueryException();
 
 			if (!execution.Snapshot.IsCurrentObservation(dependency))
