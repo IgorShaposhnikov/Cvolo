@@ -429,4 +429,31 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Computations);
 		GC.KeepAlive(first);
 	}
+
+	/// <summary>
+	/// Compound symbol interning must not add an arena-local query dependency
+	/// to a reusable body. The element lookup and extent are still resolved
+	/// before interning, including when a declaration is replaced.
+	/// </summary>
+	[Fact]
+	public void CompoundInterningRetainsSemanticLookupDependencies()
+	{
+		var context = new BindingContext();
+		var original = new StructTypeSymbol("QueryElement", []);
+		context.StructTypes["QueryElement"] = original;
+
+		using var reads = context.SemanticQueries.BeginReadCapture();
+		var first = Assert.IsType<RawPointerTypeSymbol>(context.ResolveType("QueryElement*"));
+		Assert.Same(first, context.ResolveType("QueryElement*"));
+		var dependencies = reads.Complete();
+		Assert.Contains(dependencies, dependency => dependency.Key is QueryRequest { Name: "lookup.type.nominal" });
+		Assert.DoesNotContain(dependencies, dependency => dependency.Key is QueryRequest { Reusable: false });
+
+		var replacement = new StructTypeSymbol("QueryElement", []);
+		context.StructTypes["QueryElement"] = replacement;
+		var current = Assert.IsType<RawPointerTypeSymbol>(context.ResolveType("QueryElement*"));
+		Assert.Same(replacement, current.ElementType);
+		Assert.NotSame(first, current);
+		Assert.Same(original, first.ElementType);
+	}
 }

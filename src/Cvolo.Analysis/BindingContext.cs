@@ -1599,13 +1599,31 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Constructs compound symbols only after resolving their current element and extent.
-	/// The key retains a generation-local operand reference, never a reusable symbol from
-	/// an ancestor. Structural type identity remains owned by TypeUniverse.
+	/// Interns a current-revision compound symbol after semantic resolution of its
+	/// element and extent. Construction is a representation operation, not an
+	/// independent semantic fact: callers retain the actual lookup/extent reads.
+	/// The local table owns only wrappers over current symbol references.
 	/// </summary>
+	private readonly Dictionary<CompoundKey, TypeSymbol> _compoundSymbols = [];
+
 	private TypeSymbol ConstructCompound(CompoundKind kind, TypeSymbol element, int extent = 0)
 	{
-		return SemanticQueries.Get(CompoundType, new CompoundKey(kind, element, extent));
+		var key = new CompoundKey(kind, element, extent);
+		if (_compoundSymbols.TryGetValue(key, out var existing))
+			return existing;
+
+		TypeSymbol symbol = kind switch
+		{
+			CompoundKind.RawPointer => new RawPointerTypeSymbol(element),
+			CompoundKind.Reference => new PointerTypeSymbol(element, false),
+			CompoundKind.MutableReference => new PointerTypeSymbol(element, true),
+			CompoundKind.Array => new ArrayTypeSymbol(element, extent),
+			CompoundKind.Slice => new SliceTypeSymbol(element),
+			_ => throw new InvalidOperationException("Unknown compound type kind.")
+		};
+
+		_compoundSymbols.Add(key, symbol);
+		return symbol;
 	}
 
 	private enum CompoundKind
@@ -1638,19 +1656,6 @@ public sealed partial class BindingContext
 			return HashCode.Combine(Kind, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Element), Extent);
 		}
 	}
-
-	private static readonly QueryDefinition<CompoundKey, TypeSymbol> CompoundType = new("type.compound", (_, key) =>
-	{
-		return key.Kind switch
-		{
-			CompoundKind.RawPointer => new RawPointerTypeSymbol(key.Element),
-			CompoundKind.Reference => new PointerTypeSymbol(key.Element, false),
-			CompoundKind.MutableReference => new PointerTypeSymbol(key.Element, true),
-			CompoundKind.Array => new ArrayTypeSymbol(key.Element, key.Extent),
-			CompoundKind.Slice => new SliceTypeSymbol(key.Element),
-			_ => throw new InvalidOperationException("Unknown compound type kind.")
-		};
-	});
 
 	private static readonly QueryDefinition<NominalLookupKey, string?> NominalLookup = new("lookup.type.nominal", EvaluateNominalLookup, revisionIndependent: true);
 
