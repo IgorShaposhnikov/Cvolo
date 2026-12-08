@@ -22,6 +22,16 @@ internal static class AggregateAssignmentQueries
 	/// </summary>
 	internal static bool TryEvaluate(QuerySnapshot snapshot, MovePath path, TypeSymbol? type, IEnumerable<MovePath> assigned, out bool result)
 	{
+		return TryEvaluate(path, type, assigned, key => snapshot.Get(Coverage, key), out result);
+	}
+
+	internal static bool TryEvaluate(QueryContext query, MovePath path, TypeSymbol? type, IEnumerable<MovePath> assigned, out bool result)
+	{
+		return TryEvaluate(path, type, assigned, key => query.Require(Coverage, key), out result);
+	}
+
+	private static bool TryEvaluate(MovePath path, TypeSymbol? type, IEnumerable<MovePath> assigned, Func<CoverageKey, bool> evaluate, out bool result)
+	{
 		result = false;
 		if (type is not (StructTypeSymbol or ArrayTypeSymbol))
 			return false;
@@ -39,7 +49,7 @@ internal static class AggregateAssignmentQueries
 				relative.Add(new MovePath(string.Empty, item.Steps.Skip(path.Depth).ToArray()));
 		}
 
-		result = snapshot.Get(Coverage, new CoverageKey(shape, new AssignedPaths(relative)));
+		result = evaluate(new CoverageKey(shape, new AssignedPaths(relative)));
 		return true;
 	}
 

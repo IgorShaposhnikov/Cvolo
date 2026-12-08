@@ -68,6 +68,16 @@ internal static class BodyFlowTypeQueries
 	/// </summary>
 	internal static TypeSymbol? GetMemberType(QuerySnapshot snapshot, TypeSymbol? type, string? name)
 	{
+		return GetMemberType(type, name, key => snapshot.Get(MemberIndex, key));
+	}
+
+	internal static TypeSymbol? GetMemberType(QueryContext query, TypeSymbol? type, string? name)
+	{
+		return GetMemberType(type, name, key => query.Require(MemberIndex, key));
+	}
+
+	private static TypeSymbol? GetMemberType(TypeSymbol? type, string? name, Func<MemberKey, int> select)
+	{
 		var members = type switch
 		{
 			StructTypeSymbol structure => structure.Fields.Select(field => (field.Name, field.Type)).ToArray(),
@@ -79,7 +89,7 @@ internal static class BodyFlowTypeQueries
 			return null;
 
 		var key = new MemberKey(new BindingContext.OrderedLookupNames(members.Select(member => member.Name)), name);
-		var index = snapshot.Get(MemberIndex, key);
+		var index = select(key);
 		return index < 0 ? null : members[index].Type;
 	}
 

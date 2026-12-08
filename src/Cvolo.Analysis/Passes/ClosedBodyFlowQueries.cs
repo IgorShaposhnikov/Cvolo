@@ -1,6 +1,8 @@
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -10,7 +12,7 @@ using Cvolo.Core.Diagnostics;
 namespace Cvolo.Analysis.Passes;
 
 /// <summary>
-/// Complete definite assignment for closed scalar bodies. The immutable plan
+/// Complete definite assignment for closed bodies with finite captured types. The immutable plan
 /// captures exact source locations, binding facts and control-flow syntax.
 /// Other bodies continue through the existing revision-local solver.
 /// </summary>
@@ -20,7 +22,7 @@ internal static class ClosedBodyFlowQueries
 		new("body.flow.complete", Evaluate, revisionIndependent: true);
 
 	/// <summary>
-	/// Only the explicitly supported syntax and primitive types can enter this
+	/// Only the explicitly supported syntax and finite type shapes can enter this
 	/// query. Check global absence for every referenced or declared name before
 	/// running without a binder; a changed environment must use current evidence.
 	/// </summary>
@@ -57,7 +59,7 @@ internal static class ClosedBodyFlowQueries
 			if (!IsScalar(type))
 				return false;
 
-			parameters.Add(new VariableFact(parameter.Name, type!.Name, false, true, OriginKind.Parameter));
+			parameters.Add(new VariableFact(parameter.Name, new ScalarType(type!.Name), false, true, OriginKind.Parameter));
 		}
 
 		var key = new BodyPlan(context.FileContexts[unit].FilePath, body, new Sequence<VariableFact>(parameters), new BodyFlowQueries.BodyKey(calls));
@@ -96,7 +98,11 @@ internal static class ClosedBodyFlowQueries
 
 			case VariableDeclarationSyntax variable:
 			{
-				if (!context.VariableSymbols.TryGetValue(variable, out var symbol) || !IsScalar(symbol.Type))
+				if (!context.VariableSymbols.TryGetValue(variable, out var symbol))
+					return null;
+
+				var type = CaptureType(symbol.Type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+				if (type is null)
 					return null;
 
 				if (variable.Type is "ref" or "refvar" || variable.Type?.StartsWith("ref ", StringComparison.Ordinal) == true
@@ -109,7 +115,7 @@ internal static class ClosedBodyFlowQueries
 
 				names.Add(variable.Name);
 				names.Add(symbol.Name);
-				var fact = new VariableFact(symbol.Name, symbol.Type.Name, symbol.IsMutable, symbol.IsInitialized, symbol.Origin);
+				var fact = new VariableFact(symbol.Name, type, symbol.IsMutable, symbol.IsInitialized, symbol.Origin);
 				return new DeclarationPlan(variable.Span, variable.Name, variable.Type, variable.IsMutable, variable.IsExplicitVal, fact, initializer);
 			}
 
@@ -204,7 +210,35 @@ internal static class ClosedBodyFlowQueries
 			case BooleanLiteralExpressionSyntax boolean:
 				return new BooleanPlan(boolean.Span, boolean.Value);
 
-			case BinaryExpressionSyntax binary when binary.Operator != "=" || binary.Left is IdentifierExpressionSyntax:
+			case MemberAccessExpressionSyntax member:
+			{
+				var receiver = Capture(context, member.Expression, names, calls);
+				return receiver is null ? null : new MemberPlan(member.Span, receiver, member.MemberName, member.Operator);
+			}
+
+			case IndexExpressionSyntax index:
+			{
+				var receiver = Capture(context, index.Left, names, calls);
+				var subscript = Capture(context, index.Index, names, calls);
+				return receiver is null || subscript is null ? null : new IndexPlan(index.Span, receiver, subscript);
+			}
+
+			case ArrayInitializationExpressionSyntax array:
+			{
+				var elements = new List<PlanNode>();
+				foreach (var element in array.Elements)
+				{
+					var child = Capture(context, element, names, calls);
+					if (child is null)
+						return null;
+
+					elements.Add(child);
+				}
+
+				return new ArrayPlan(array.Span, new Sequence<PlanNode>(elements));
+			}
+
+			case BinaryExpressionSyntax binary when binary.Operator != "=" || binary.Left is IdentifierExpressionSyntax or MemberAccessExpressionSyntax or IndexExpressionSyntax:
 			{
 				var left = Capture(context, binary.Left, names, calls);
 				var right = Capture(context, binary.Right, names, calls);
@@ -312,6 +346,15 @@ internal static class ClosedBodyFlowQueries
 			case BooleanPlan boolean:
 				return new BooleanLiteralExpressionSyntax(boolean.Span, boolean.Value);
 
+			case MemberPlan member:
+				return new MemberAccessExpressionSyntax(member.Span, Expression(member.Receiver), member.Name, member.Operator);
+
+			case IndexPlan index:
+				return new IndexExpressionSyntax(index.Span, Expression(index.Receiver), Expression(index.Subscript));
+
+			case ArrayPlan array:
+				return new ArrayInitializationExpressionSyntax(array.Span, array.Elements.Items.Select(Expression).ToArray());
+
 			case BinaryPlan binary:
 				return new BinaryExpressionSyntax(binary.Span, Expression(binary.Left), binary.Operator, Expression(binary.Right));
 
@@ -322,13 +365,76 @@ internal static class ClosedBodyFlowQueries
 
 	private sealed record BodyPlan(string FilePath, PlanNode Body, Sequence<VariableFact> Parameters, BodyFlowQueries.BodyKey Calls);
 
-	private sealed record VariableFact(string Name, string TypeName, bool Mutable, bool Initialized, OriginKind Origin)
+	private sealed record VariableFact(string Name, TypeFact Type, bool Mutable, bool Initialized, OriginKind Origin)
 	{
 		public VariableSymbol Create()
 		{
-			return new VariableSymbol(Name, TypeSymbol.FromName(TypeName)!, Mutable) { IsInitialized = Initialized, Origin = Origin };
+			return new VariableSymbol(Name, RestoreType(Type), Mutable) { IsInitialized = Initialized, Origin = Origin };
 		}
 	}
+
+	/// <summary>
+	/// Captures exactly the finite source storage shape used by the flow solver.
+	/// Unresolved, open and recursive types are not admitted to closed execution.
+	/// </summary>
+	private static TypeFact? CaptureType(TypeSymbol type, HashSet<TypeSymbol> active)
+	{
+		if (IsScalar(type))
+			return new ScalarType(type.Name);
+
+		if (type.OpenApplication is not null || type.Identity.IsDependent || !active.Add(type))
+			return null;
+
+		try
+		{
+			if (type is ArrayTypeSymbol array && array.Size >= 0)
+			{
+				var element = CaptureType(array.ElementType, active);
+				return element is null ? null : new ArrayType(element, array.Size);
+			}
+
+			if (type is not StructTypeSymbol { IsLayoutComplete: true } structure)
+				return null;
+
+			var fields = new List<FieldFact>();
+			foreach (var field in structure.Fields)
+			{
+				var child = CaptureType(field.Type, active);
+				if (child is null)
+					return null;
+
+				fields.Add(new FieldFact(field.Name, child));
+			}
+
+			return new StructureType(structure.Name, new Sequence<FieldFact>(fields));
+		}
+		finally
+		{
+			active.Remove(type);
+		}
+	}
+
+	/// <summary>
+	/// Recreates only query-local types. The solver uses their source fields
+	/// and extents, not nominal identity or physical storage layout.
+	/// </summary>
+	private static TypeSymbol RestoreType(TypeFact type)
+	{
+		return type switch
+		{
+			ScalarType scalar => TypeSymbol.FromName(scalar.Name)!,
+			ArrayType array => new ArrayTypeSymbol(RestoreType(array.Element), array.Size),
+			StructureType structure => new StructTypeSymbol(structure.Name,
+				structure.Fields.Items.Select(field => new StructFieldSymbol(field.Name, RestoreType(field.Type))).ToArray()),
+			_ => throw new InvalidOperationException("Unsupported closed type fact.")
+		};
+	}
+
+	private abstract record TypeFact;
+	private sealed record ScalarType(string Name) : TypeFact;
+	private sealed record ArrayType(TypeFact Element, int Size) : TypeFact;
+	private sealed record StructureType(string Name, Sequence<FieldFact> Fields) : TypeFact;
+	private sealed record FieldFact(string Name, TypeFact Type);
 
 	private abstract record PlanNode(TextSpan Span);
 	private sealed record BlockPlan(TextSpan Span, Sequence<PlanNode> Statements) : PlanNode(Span);
@@ -346,6 +452,9 @@ internal static class ClosedBodyFlowQueries
 	private sealed record IdentifierPlan(TextSpan Span, string Name) : PlanNode(Span);
 	private sealed record IntegerPlan(TextSpan Span, ulong Value, string? LiteralType) : PlanNode(Span);
 	private sealed record BooleanPlan(TextSpan Span, bool Value) : PlanNode(Span);
+	private sealed record MemberPlan(TextSpan Span, PlanNode Receiver, string Name, string Operator) : PlanNode(Span);
+	private sealed record IndexPlan(TextSpan Span, PlanNode Receiver, PlanNode Subscript) : PlanNode(Span);
+	private sealed record ArrayPlan(TextSpan Span, Sequence<PlanNode> Elements) : PlanNode(Span);
 	private sealed record BinaryPlan(TextSpan Span, PlanNode Left, string Operator, PlanNode Right) : PlanNode(Span);
 
 	/// <summary>

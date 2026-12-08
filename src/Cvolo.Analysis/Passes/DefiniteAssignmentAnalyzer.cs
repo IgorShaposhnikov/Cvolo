@@ -706,7 +706,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 					var evaluated = AnalyzeExpression(ip.Operand, scope, state);
 					var testedUnion = GetTaggedUnionType(ip.Operand, scope);
 					var testedPath = testedUnion is not null ? ResolveMovePath(ip.Operand) : null;
-					if (testedPath is not null && BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, testedUnion, ip.VariantName) is not null)
+					if (testedPath is not null && GetMemberType(testedUnion, ip.VariantName) is not null)
 					{
 						// The true edge proves the tested variant; the false edge only rules it out,
 						// leaving an already-known different variant intact.
@@ -796,7 +796,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		if (lvalue is MemberAccessExpressionSyntax member
 			&& GetTaggedUnionType(member.Expression, scope) is { } union
 			&& ResolveMovePath(member.Expression) is { } unionRoot
-			&& BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, union, member.MemberName) is not null)
+			&& GetMemberType(union, member.MemberName) is not null)
 		{
 			state = AddAssigned(state, unionRoot);
 			return SetActiveVariant(state, unionRoot, member.MemberName);
@@ -835,6 +835,14 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	{
 		if (type is not (StructTypeSymbol or ArrayTypeSymbol))
 			return false;
+
+		if (_closedQuery is { } query)
+		{
+			if (AggregateAssignmentQueries.TryEvaluate(query, path, type, state.Assigned, out var covered))
+				return covered;
+
+			throw new InvalidOperationException("Closed aggregate shape was not captured.");
+		}
 
 		if (AggregateAssignmentQueries.TryEvaluate(Context.SemanticQueries, path, type, state.Assigned, out var assigned))
 			return assigned;
@@ -927,7 +935,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private TypeSymbol? ResolveCaseVariableType(SwitchCaseSyntax @case, SwitchStatementSyntax s, SymbolTable scope)
 		=> ResolveType(s.Expression, scope) switch
 		{
-			UnionTypeSymbol unionType => BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, unionType, @case.VariantName),
+			UnionTypeSymbol unionType => GetMemberType(unionType, @case.VariantName),
 			EnumTypeSymbol enumType => enumType.StorageType,
 			_ => null
 		};
@@ -987,7 +995,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 		if (typeName is null || BodyFlowTypeQueries.GetTaggedUnion(Context.SemanticQueries, Context.ResolveType(typeName)) is not { } union)
 			return false;
-		if (BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, union, initializers[0].MemberName) is null)
+		if (GetMemberType(union, initializers[0].MemberName) is null)
 			return false;
 
 		variant = initializers[0].MemberName;
@@ -1044,7 +1052,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 		if (GetTaggedUnionType(member.Expression, scope) is not { } unionType)
 			return;
-		if (BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, unionType, member.MemberName) is null)
+		if (GetMemberType(unionType, member.MemberName) is null)
 			return; // The validator already reports unknown variants.
 
 		var unionPath = ResolveMovePath(member.Expression);
@@ -1191,6 +1199,17 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		return path;
 	}
 
+	/// <summary>
+	/// Both execution paths use the same member selection query. Closed bodies
+	/// demand it through their active parent rather than starting another root.
+	/// </summary>
+	private TypeSymbol? GetMemberType(TypeSymbol? type, string? name)
+	{
+		return _closedQuery is { } query
+			? BodyFlowTypeQueries.GetMemberType(query, type, name)
+			: BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, type, name);
+	}
+
 	private TypeSymbol? ResolveType(ExpressionSyntax expr, SymbolTable scope)
 	{
 		switch (expr)
@@ -1203,9 +1222,9 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			case MemberAccessExpressionSyntax m:
 				return ResolveType(m.Expression, scope) switch
 				{
-					StructTypeSymbol structure => BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, structure, m.MemberName),
-					UnionTypeSymbol union => BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, union, m.MemberName),
-					PointerTypeSymbol p when p.ReferencedType is StructTypeSymbol ps => BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, ps, m.MemberName),
+					StructTypeSymbol structure => GetMemberType(structure, m.MemberName),
+					UnionTypeSymbol union => GetMemberType(union, m.MemberName),
+					PointerTypeSymbol p when p.ReferencedType is StructTypeSymbol ps => GetMemberType(ps, m.MemberName),
 					_ => null
 				};
 
@@ -1245,7 +1264,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			type = step.Kind == ProjectionStepKind.Field
 				? type switch
 				{
-					StructTypeSymbol or UnionTypeSymbol => BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, type, step.Name),
+					StructTypeSymbol or UnionTypeSymbol => GetMemberType(type, step.Name),
 					_ => null
 				}
 				: type switch
