@@ -1,4 +1,5 @@
 using System.Threading;
+using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling.Completion;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Core.AST.Base;
@@ -25,6 +26,8 @@ public sealed class ProjectSnapshot
 	private readonly ObservedLazy<OccurrenceIndex> _lazyOccurrences;
 	private readonly ObservedLazy<IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?>> _lazyParsedUnits;
 	private string? _snapshotId;
+
+	internal QuerySnapshot SemanticQueries { get; }
 
 	/// <summary>
 	/// The identifier of the project this snapshot belongs to.
@@ -74,7 +77,8 @@ public sealed class ProjectSnapshot
 		IReadOnlyList<PackageSourceDocument> packageSources,
 		IReadOnlyList<string> baseSourceFiles,
 		(IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? preparsed,
-		ICompilerObserver? observer)
+		ICompilerObserver? observer,
+		ProjectSnapshot? previous)
 	{
 		ProjectId = projectId;
 		_documents = documents;
@@ -83,6 +87,7 @@ public sealed class ProjectSnapshot
 		BaseSourceFiles = baseSourceFiles;
 		_preparsed = preparsed;
 		Observer = observer ?? NoopCompilerObserver.Instance;
+		SemanticQueries = new QuerySnapshot(new QueryInputs(), previous?.SemanticQueries, Observer);
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;
 		DocumentIds = [.. documents.Keys];
@@ -101,9 +106,10 @@ public sealed class ProjectSnapshot
 		IReadOnlyList<PackageSourceDocument>? packageSources = null,
 		IReadOnlyList<string>? baseSourceFiles = null,
 		(IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? preparsed = null,
-		ICompilerObserver? observer = null)
+		ICompilerObserver? observer = null,
+		ProjectSnapshot? previous = null)
 	{
-		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer);
+		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous);
 
 		foreach (var document in snapshot.Documents.Values)
 			document.OwningSnapshot = snapshot;
@@ -418,6 +424,6 @@ public sealed class ProjectSnapshot
 			newDocuments[id] = new DocumentSnapshot(id, old.FilePath, text, null);
 		}
 
-		return CreateOwned(ProjectId, newDocuments, _externalUnits, _packageSources, BaseSourceFiles, observer: Observer);
+		return CreateOwned(ProjectId, newDocuments, _externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this);
 	}
 }

@@ -1,4 +1,5 @@
 using System.Threading;
+using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Analysis.Queries;
 
@@ -42,9 +43,13 @@ internal readonly record struct QueryStatistics(long Hits, long Computations, lo
 /// Owns one revision's publication store. Evaluation is synchronous and serialized per
 /// snapshot; ancestor locks are only acquired to copy an already published candidate.
 /// </summary>
-internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null)
+internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null)
 {
 	private readonly object _gate = new();
+	// A weak ancestor link permits reuse while the previous revision is live without
+	// pinning an unbounded chain of obsolete compilation snapshots.
+	private readonly WeakReference<QuerySnapshot>? _parent = parent is null ? null : new(parent);
+	private readonly ICompilerObserver _observer = observer ?? NoopCompilerObserver.Instance;
 	private readonly Dictionary<QueryRequest, QueryEntry> _entries = new();
 	private long _hits;
 	private long _computations;
@@ -54,7 +59,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 
 	public QuerySnapshot ApplyChanges(QueryInputs nextInputs)
 	{
-		return new QuerySnapshot(nextInputs, this);
+		return new QuerySnapshot(nextInputs, this, _observer);
 	}
 
 	public TResult Get<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
@@ -92,15 +97,16 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			return false;
 
 		_hits++;
+		Observe(request, "hit", entry.Dependencies.Count);
 		return true;
 	}
 
 	internal QueryEntry? FindCandidate(QueryRequest request)
 	{
-		if (!request.Reusable || parent is null)
+		if (!request.Reusable || _parent is null || !_parent.TryGetTarget(out var ancestor))
 			return null;
 
-		return parent.FindPublished(request);
+		return ancestor.FindPublished(request);
 	}
 
 	private QueryEntry? FindPublished(QueryRequest request)
@@ -111,7 +117,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				return entry;
 		}
 
-		return parent?.FindPublished(request);
+		return _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindPublished(request) : null;
 	}
 
 	internal QueryEntry Publish(QueryRequest request, object? value, object stamp, Dictionary<object, object> dependencies, bool reused)
@@ -125,6 +131,38 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		else
 			_computations++;
 
+		Observe(request, reused ? "reuse" : "computed", reads.Count);
 		return entry;
+	}
+
+	/// <summary>
+	/// Emits only family and work counts, never source text or query keys.
+	/// A defective observer cannot affect query publication or semantic output.
+	/// </summary>
+	private void Observe(QueryRequest request, string outcome, int dependencies)
+	{
+		try
+		{
+			if (!_observer.IsEnabled(CompilerEventKind.Phase, DiagnosticDetail.L1))
+				return;
+
+			_observer.Emit(new CompilerEvent
+			{
+				Event = "semantic.query.completed",
+				Stage = "semantic.query",
+				Kind = CompilerEventKind.Phase,
+				Detail = DiagnosticDetail.L1,
+				Outcome = outcome,
+				Attributes =
+				[
+					new("family", request.Name),
+					new("dependencyCount", dependencies.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+				],
+			});
+		}
+		catch (Exception)
+		{
+			// Observation is not part of semantic evaluation.
+		}
 	}
 }

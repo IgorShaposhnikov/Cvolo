@@ -142,7 +142,7 @@ internal static class BinderAdapter
 			if (units.Count == 0 && snapshot.ExternalUnits.Count == 0)
 				break;
 
-			var binder = new Binder();
+			var binder = new Binder(snapshot.SemanticQueries);
 			binder.Context.ConfigureTarget(TargetContext.Create(TargetTriple.HostTriple(), IntPtr.Size));
 
 			// Map AST units to compilation contexts for the binder.

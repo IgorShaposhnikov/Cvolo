@@ -2,6 +2,8 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Cvolo.Tests" />
+		<InternalsVisibleTo Include="Cvolo.Compiler.Tooling" />
+		<InternalsVisibleTo Include="Cvolo.Tests.Tooling" />
 	</ItemGroup>
 
 	<ItemGroup>
