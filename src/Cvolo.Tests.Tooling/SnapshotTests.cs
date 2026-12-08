@@ -1,3 +1,4 @@
+using Cvolo.Analysis;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Passes;
