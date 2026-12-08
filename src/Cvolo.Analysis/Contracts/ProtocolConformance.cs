@@ -43,26 +43,88 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			return false;
 		}
 
+		var requirements = new List<RequirementKey>();
 		foreach (var member in protocol.Members)
 		{
+			var candidates = context.GetExtensionMethodCandidates(baseType, context.CurrentUnit, member.Name, out var lookup);
+			var probes = new List<MemberMatchKey>();
 			var matched = false;
-			foreach (var (_, candidate) in context.GetExtensionMethodCandidates(baseType, context.CurrentUnit, member.Name))
+			foreach (var (_, candidate) in candidates)
 			{
-				if (MemberMatches(member, candidate, protocol, baseType))
+				var probe = CaptureMemberMatch(member, candidate, protocol, baseType);
+				probes.Add(probe);
+				if (context.SemanticQueries.Get(MemberMatch, probe))
 				{
 					matched = true;
 					break;
 				}
 			}
 
-			if (!matched && HasSatisfyingDefault(member, protocol))
-				matched = true;
+			var defaultKey = matched ? null : CaptureDefault(member, protocol);
+			var requirement = new RequirementKey(lookup, new EvidenceList<MemberMatchKey>(probes), defaultKey);
+			requirements.Add(requirement);
+			if (!context.SemanticQueries.Get(RequirementMatch, requirement))
+				break;
+		}
 
-			if (!matched)
+		var key = new ConformanceKey(baseType.Identity, protocol.Identity, enforceWidthLock, protocol.Members.Count, new EvidenceList<RequirementKey>(requirements));
+		return context.SemanticQueries.Get(StructuralConformance, key);
+	}
+
+	/// <summary>
+	/// Conformance consumes the actual consulted lookup sets, candidate matches and
+	/// fallback defaults. Incomplete requirement prefixes can only represent failure.
+	/// The owner and contract identities are local to the current semantic universe.
+	/// </summary>
+	private sealed record ConformanceKey(TypeIdentity Subject, TypeIdentity Protocol, bool WidthLock, int RequirementCount, EvidenceList<RequirementKey> Requirements);
+
+	private sealed record RequirementKey(BindingContext.MemberLookupKey Lookup, EvidenceList<MemberMatchKey> Candidates, DefaultMatchKey? Default);
+
+	private static readonly QueryDefinition<ConformanceKey, bool> StructuralConformance = new("conformance.protocol", (query, key) =>
+	{
+		foreach (var requirement in key.Requirements.Items)
+		{
+			if (!query.Require(RequirementMatch, requirement))
 				return false;
 		}
 
-		return true;
+		return key.Requirements.Items.Count == key.RequirementCount;
+	});
+
+	private static readonly QueryDefinition<RequirementKey, bool> RequirementMatch = new("conformance.protocol.requirement", (query, key) =>
+	{
+		query.Require(BindingContext.MemberLookup, key.Lookup);
+		foreach (var candidate in key.Candidates.Items)
+		{
+			if (query.Require(MemberMatch, candidate))
+				return true;
+		}
+
+		return key.Default is not null && query.Require(DefaultMemberMatch, key.Default);
+	});
+
+	private sealed class EvidenceList<T>(IEnumerable<T> items) : IEquatable<EvidenceList<T>>
+	{
+		public IReadOnlyList<T> Items { get; } = Array.AsReadOnly(items.ToArray());
+
+		public bool Equals(EvidenceList<T>? other)
+		{
+			return other is not null && Items.SequenceEqual(other.Items);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is EvidenceList<T> other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var item in Items)
+				hash.Add(item);
+
+			return hash.ToHashCode();
+		}
 	}
 
 	/// <summary>
@@ -113,7 +175,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// Returns whether the protocol or the owning base protocol supplies a canonical default
 	/// implementation for the requested member.
 	/// </summary>
-	private bool HasSatisfyingDefault(ProtocolMethodDeclarationSyntax member, ProtocolTypeSymbol protocol)
+	private DefaultMatchKey CaptureDefault(ProtocolMethodDeclarationSyntax member, ProtocolTypeSymbol protocol)
 	{
 		var protocolName = protocol.TemplateName;
 
@@ -136,8 +198,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		// the current context before publishing immutable evidence to the query runtime.
 		if (!context.ProtocolDefaults.TryGetValue(ownerName, out var defaults))
 		{
-			return context.SemanticQueries.Get(DefaultMemberMatch,
-				new DefaultMatchKey(ownerName, member.Name, null, new CanonicalSignatureSet([])));
+			return new DefaultMatchKey(ownerName, member.Name, null, new CanonicalSignatureSet([]));
 		}
 
 		var memberToken = ProtocolCanonicalizer.BuildMemberToken(
@@ -155,8 +216,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		}
 
 		var signatures = new CanonicalSignatureSet(tokens);
-		var key = new DefaultMatchKey(ownerName, member.Name, memberToken, signatures);
-		return context.SemanticQueries.Get(DefaultMemberMatch, key);
+		return new DefaultMatchKey(ownerName, member.Name, memberToken, signatures);
 	}
 
 	private sealed record DefaultMatchKey(string Owner, string Member, string? RequiredToken, CanonicalSignatureSet Signatures);
@@ -194,44 +254,61 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// Returns whether one resolved concrete extension method satisfies a protocol member exactly
 	/// under canonical-token and deferred semantic comparison rules.
 	/// </summary>
-	private bool MemberMatches(
-		ProtocolMethodDeclarationSyntax member,
-		FunctionSymbol candidate,
-		ProtocolTypeSymbol protocol,
-		TypeSymbol baseType)
+	private bool MemberMatches(ProtocolMethodDeclarationSyntax member, FunctionSymbol candidate, ProtocolTypeSymbol protocol, TypeSymbol baseType)
 	{
-		if (candidate.Parameters.Count == 0 || candidate.Parameters[0].Name != "this")
+		return context.SemanticQueries.Get(MemberMatch, CaptureMemberMatch(member, candidate, protocol, baseType));
+	}
+
+	private sealed record TypeComparison(TypeIdentity? Required, TypeIdentity Actual, bool AllowUnresolved);
+
+	private sealed record MemberMatchKey(CanonicalMatchKey? Canonical, bool MatchesSelf, EvidenceList<TypeComparison> Comparisons);
+
+	private static readonly QueryDefinition<MemberMatchKey, bool> MemberMatch = new("conformance.protocol.member", (query, key) =>
+	{
+		if (key.Canonical is null)
 			return false;
-		if (candidate.Parameters.Count - 1 != member.Parameters.Count)
-			return false;
+
+		if (query.Require(CanonicalMemberMatch, key.Canonical) || key.MatchesSelf)
+			return true;
+
+		return key.Comparisons.Items.All(comparison =>
+			comparison.Required is null ? comparison.AllowUnresolved : comparison.Required.Equals(comparison.Actual));
+	});
+
+	/// <summary>
+	/// Captures deferred type comparisons in the current binding context. Stop at
+	/// the first mismatch as before; a speculative candidate must not resolve
+	/// further types or introduce unrelated diagnostics.
+	/// </summary>
+	private MemberMatchKey CaptureMemberMatch(ProtocolMethodDeclarationSyntax member, FunctionSymbol candidate, ProtocolTypeSymbol protocol, TypeSymbol baseType)
+	{
+		if (candidate.Parameters.Count == 0 || candidate.Parameters[0].Name != "this" || candidate.Parameters.Count - 1 != member.Parameters.Count)
+			return new MemberMatchKey(null, false, new EvidenceList<TypeComparison>([]));
 
 		var concreteToken = BuildConcreteCanonicalToken(candidate, member.Name);
-		if (context.SemanticQueries.Get(CanonicalMemberMatch, new CanonicalMatchKey(new CanonicalSignatureSet(protocol.CanonicalMembers), concreteToken)))
-			return true;
+		var canonical = new CanonicalMatchKey(new CanonicalSignatureSet(protocol.CanonicalMembers), concreteToken);
+		if (context.SemanticQueries.Get(CanonicalMemberMatch, canonical))
+			return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>([]));
 
-		if (MemberReferencesSelf(member)
-			&& ProtocolCanonicalizer.BuildMemberToken(
-				member,
-				protocol.GenericParameters,
-				context,
-				baseType.Name,
-				protocol.GenericTypeArguments) == concreteToken)
-		{
-			return true;
-		}
+		var matchesSelf = MemberReferencesSelf(member)
+			&& ProtocolCanonicalizer.BuildMemberToken(member, protocol.GenericParameters, context, baseType.Name, protocol.GenericTypeArguments) == concreteToken;
 
+		if (matchesSelf)
+			return new MemberMatchKey(canonical, true, new EvidenceList<TypeComparison>([]));
+
+		var comparisons = new List<TypeComparison>();
 		for (var i = 0; i < member.Parameters.Count; i++)
 		{
-			var protocolParameterType = ResolveMemberType(member.Parameters[i].Type, baseType, protocol);
-			if (protocolParameterType is null || !protocolParameterType.Equals(candidate.Parameters[i + 1].Type))
-				return false;
+			var required = ResolveMemberType(member.Parameters[i].Type, baseType, protocol);
+			var actual = candidate.Parameters[i + 1].Type;
+			comparisons.Add(new TypeComparison(required?.Identity, actual.Identity, false));
+			if (required is null || !required.Equals(actual))
+				return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>(comparisons));
 		}
 
-		var protocolReturnType = ResolveMemberType(member.ReturnType, baseType, protocol);
-		if (protocolReturnType is not null && !protocolReturnType.Equals(candidate.ReturnType))
-			return false;
-
-		return true;
+		var returnType = ResolveMemberType(member.ReturnType, baseType, protocol);
+		comparisons.Add(new TypeComparison(returnType?.Identity, candidate.ReturnType.Identity, true));
+		return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>(comparisons));
 	}
 
 	/// <summary>

@@ -2180,7 +2180,7 @@ public sealed partial class BindingContext
 		return null;
 	}
 
-	private sealed class OrderedLookupNames(IEnumerable<string> names) : IEquatable<OrderedLookupNames>
+	internal sealed class OrderedLookupNames(IEnumerable<string> names) : IEquatable<OrderedLookupNames>
 	{
 		public IReadOnlyList<string> Names { get; } = Array.AsReadOnly(names.ToArray());
 
@@ -3531,10 +3531,15 @@ public sealed partial class BindingContext
 		CompilationUnitSyntax? unit,
 		string? memberName = null)
 	{
+		return GetExtensionMethodCandidates(baseType, unit, memberName, out _);
+	}
+
+	internal IReadOnlyList<(string MemberName, FunctionSymbol Function)> GetExtensionMethodCandidates(TypeSymbol baseType, CompilationUnitSyntax? unit, string? memberName, out MemberLookupKey lookup)
+	{
 		if (baseType is PointerTypeSymbol pointer)
 			baseType = pointer.ReferencedType;
 
-		return GetMemberCandidates(BuildOwnerTypePrefixes(baseType, unit), memberName, OverloadedFunctions, false, function => IsExtensionReceiverFor(baseType, function));
+		return GetMemberCandidates(BuildOwnerTypePrefixes(baseType, unit), memberName, OverloadedFunctions, false, function => IsExtensionReceiverFor(baseType, function), out lookup);
 	}
 
 	/// <summary>
@@ -3543,7 +3548,7 @@ public sealed partial class BindingContext
 	/// is evaluated against the current owner instead of retaining symbols from an ancestor.
 	/// </summary>
 	private IReadOnlyList<(string MemberName, FunctionSymbol Function)> GetMemberCandidates(
-		List<string> prefixes, string? memberName, Dictionary<string, List<FunctionSymbol>> table, bool associated, Func<FunctionSymbol, bool> accepts)
+		List<string> prefixes, string? memberName, Dictionary<string, List<FunctionSymbol>> table, bool associated, Func<FunctionSymbol, bool> accepts, out MemberLookupKey lookup)
 	{
 		var key = new MemberLookupKey(associated, new OrderedLookupNames(prefixes), memberName);
 		var bucketNames = new List<string>();
@@ -3574,6 +3579,7 @@ public sealed partial class BindingContext
 			SemanticQueries.SetBindingInput(MemberBucket(associated, name), evidence);
 		}
 
+		lookup = key;
 		var visible = SemanticQueries.Get(MemberLookup, key);
 		var results = new List<(string MemberName, FunctionSymbol Function)>();
 		var seen = new HashSet<FunctionSymbol>();
@@ -3590,7 +3596,7 @@ public sealed partial class BindingContext
 		return results;
 	}
 
-	private sealed record MemberLookupKey(bool Associated, OrderedLookupNames Prefixes, string? MemberName);
+	internal sealed record MemberLookupKey(bool Associated, OrderedLookupNames Prefixes, string? MemberName);
 
 	private static QueryInput<MemberBucketEvidence> MemberBucket(bool associated, string name)
 	{
@@ -3633,7 +3639,7 @@ public sealed partial class BindingContext
 		return new QueryInput<OrderedLookupNames>($"lookup.member.inventory:{key.Associated}:{prefixes}");
 	}
 
-	private static readonly QueryDefinition<MemberLookupKey, OrderedLookupNames> MemberLookup = new("lookup.member.visible", EvaluateMemberLookup, revisionIndependent: true);
+	internal static readonly QueryDefinition<MemberLookupKey, OrderedLookupNames> MemberLookup = new("lookup.member.visible", EvaluateMemberLookup, revisionIndependent: true);
 
 	private static OrderedLookupNames EvaluateMemberLookup(QueryContext query, MemberLookupKey key)
 	{
@@ -3737,7 +3743,7 @@ public sealed partial class BindingContext
 		CompilationUnitSyntax? unit,
 		string? memberName = null)
 	{
-		return GetMemberCandidates(BuildOwnerTypePrefixes(ownerType, unit), memberName, AssociatedFunctions, true, function => function.IsAssociated);
+		return GetMemberCandidates(BuildOwnerTypePrefixes(ownerType, unit), memberName, AssociatedFunctions, true, function => function.IsAssociated, out _);
 	}
 
 	/// <summary>

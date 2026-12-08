@@ -195,10 +195,20 @@ public sealed class ProtocolsTests : CompilerTestBase
 		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol.canonical").Hits > before.Hits);
 
 		var key = Assert.Single(context.OverloadedFunctions.Keys.Where(key => key == "Point.Contains"));
+		var original = context.OverloadedFunctions[key];
+		var beforeRemoval = context.SemanticQueries.GetFamilyStatistics("conformance.protocol");
 		context.OverloadedFunctions.Remove(key);
 		Assert.False(contracts.ConformsToProtocol(owner, protocol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol").Computations > beforeRemoval.Computations);
 		var missing = context.SemanticQueries.GetFamilyStatistics("conformance.protocol.default");
 		Assert.False(contracts.ConformsToProtocol(owner, protocol));
-		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol.default").Hits > missing.Hits);
+		// The requirement and complete conformance now own the cached negative result.
+		Assert.Equal(missing.Computations, context.SemanticQueries.GetFamilyStatistics("conformance.protocol.default").Computations);
+
+		context.OverloadedFunctions[key] = original;
+		Assert.True(contracts.ConformsToProtocol(owner, protocol));
+		var beforeHit = context.SemanticQueries.GetFamilyStatistics("conformance.protocol");
+		Assert.True(contracts.ConformsToProtocol(owner, protocol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol").Hits > beforeHit.Hits);
 	}
 }
