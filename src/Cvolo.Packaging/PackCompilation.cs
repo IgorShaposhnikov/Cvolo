@@ -1,5 +1,6 @@
 using System.Text;
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
@@ -28,7 +29,8 @@ public sealed class PackCompileResult : IDisposable
 		IReadOnlyDictionary<string, StructLayoutPlan>? structLayouts = null,
 		IReadOnlyDictionary<string, BoundDefaultArgument>? callableDefaults = null,
 		string? layoutTarget = null,
-		int? layoutPointerBytes = null)
+		int? layoutPointerBytes = null,
+		IReadOnlyDictionary<string, string>? abiContracts = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -40,6 +42,7 @@ public sealed class PackCompileResult : IDisposable
 		CallableDefaults = callableDefaults ?? new Dictionary<string, BoundDefaultArgument>(StringComparer.Ordinal);
 		LayoutTarget = layoutTarget ?? "host";
 		LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size;
+		AbiContracts = abiContracts ?? new Dictionary<string, string>(StringComparer.Ordinal);
 	}
 
 	/// <summary>The emitted LLVM IR as text.</summary>
@@ -76,6 +79,11 @@ public sealed class PackCompileResult : IDisposable
 	/// <summary>Target triple and pointer width used for <see cref="StructLayouts"/>.</summary>
 	public string LayoutTarget { get; }
 	public int LayoutPointerBytes { get; }
+
+	/// <summary>
+	/// Durable ABI descriptors for concrete public callables produced by this target compilation.
+	/// </summary>
+	public IReadOnlyDictionary<string, string> AbiContracts { get; }
 
 	/// <summary>The scratch workspace directory (cleaned up on Dispose).</summary>
 	public string WorkingDirectory { get; }
@@ -375,6 +383,8 @@ internal static class PackCompilation
 				string.Join(Environment.NewLine, FormatDiagnostics(binder.Diagnostics.Diagnostics)));
 		}
 
+		var abiContracts = ComputeAbiContracts(binder.Context, asts.Where(projectUnits.Contains));
+
 		// 5. Foreach lowering (source-level) after binding.
 		{
 			var expandedAsts = new List<CompilationUnitSyntax>();
@@ -465,7 +475,43 @@ internal static class PackCompilation
 			structLayouts,
 			callableDefaults,
 			binder.Context.NativeTargetDisplay,
-			binder.Context.NativePointerBytes);
+			binder.Context.NativePointerBytes,
+			abiContracts);
+	}
+
+	/// <summary>
+	/// Captures the concrete public callable transport before declaration nodes are cloned.
+	/// Source-backed generic declarations do not have a single executable signature.
+	/// </summary>
+	private static IReadOnlyDictionary<string, string> ComputeAbiContracts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
+	{
+		var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
+		foreach (var unit in projectUnits)
+		{
+			var ns = unit.NamespaceDeclaration;
+			var members = ns is null ? unit.Members : ns.Members;
+			foreach (var function in members.OfType<FunctionDeclarationSyntax>())
+			{
+				if (function.Visibility != Visibility.Public || function.GenericParameters.Count != 0)
+					continue;
+
+				if (!context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
+					continue;
+
+				var kind = symbol.IsNativeAbi || symbol.IsExported ? AbiSignatureKind.Native : AbiSignatureKind.Internal;
+				if (!context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan))
+					continue;
+
+				if (!plan.TryGetExternalContract(out var contract))
+					continue;
+
+				var key = PackageApiMetadata.DefaultArgumentKey(ns?.Name, function.Name, function.Parameters.Select(parameter => parameter.Type).ToArray(), -1);
+				if (!result.TryAdd(key, contract))
+					throw new PackageException("ANALYSIS", $"Duplicate public ABI contract for '{key}'.");
+			}
+		}
+
+		return result;
 	}
 
 	/// <summary>

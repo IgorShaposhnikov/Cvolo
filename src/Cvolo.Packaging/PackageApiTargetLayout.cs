@@ -29,6 +29,12 @@ public sealed class PackageApiTargetLayout
 	public IReadOnlyList<PackageStructLayout> StructLayouts { get; init; } = [];
 
 	/// <summary>
+	/// Versioned callable transport descriptors for this particular target slice.
+	/// </summary>
+	public int? AbiRevision { get; init; }
+	public IReadOnlyDictionary<string, string> AbiContracts { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+	/// <summary>
 	/// Producer-side plans. Never persisted; the projected DTOs above are.
 	/// </summary>
 	[JsonIgnore]
@@ -66,6 +72,8 @@ public sealed class PackageApiTargetLayout
 			PointerBytes = source.PointerBytes,
 			LayoutRevision = source.LayoutRevision,
 			StructLayouts = result,
+			AbiRevision = source.AbiRevision,
+			AbiContracts = source.AbiContracts,
 		};
 	}
 
@@ -101,6 +109,8 @@ public sealed class PackageApiTargetLayout
 				$"Layout metadata targets '{Target}' with {PointerBytes}-byte pointers; consumer target is '{targetDisplay}' with {pointerBytes}-byte pointers.",
 				"Rebuild the package for the consumer target.");
 		}
+
+		ValidateAbiContracts();
 
 		var structs = new Dictionary<string, (PackageApiStruct Type, string? Namespace)>(StringComparer.Ordinal);
 		foreach (var unit in units)
@@ -168,6 +178,28 @@ public sealed class PackageApiTargetLayout
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// Rejects unsupported descriptor revisions before imported layout facts are published.
+	/// Semantic comparison against reconstructed callable symbols is performed separately.
+	/// </summary>
+	private void ValidateAbiContracts()
+	{
+		if (AbiRevision is not null && AbiRevision != Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision)
+			throw Invalid($"unsupported callable ABI revision {AbiRevision}");
+
+		if (AbiContracts.Count == 0)
+			return;
+
+		if (AbiRevision is null)
+			throw Invalid("callable ABI contracts have no revision");
+
+		foreach (var (key, contract) in AbiContracts)
+		{
+			if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(contract) || !contract.StartsWith("abi-signature:", StringComparison.Ordinal))
+				throw Invalid("invalid callable ABI contract descriptor");
+		}
 	}
 
 	private static void VerifyFieldShape(PackageStructLayout layout, PackageApiStruct type, string? ns)
