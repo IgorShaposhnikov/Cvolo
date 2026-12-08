@@ -53,4 +53,29 @@ public sealed class SpecializationStateIdentityTests : CompilerTestBase
 			Assert.Equal(MonomorphizationState.Ready, context.GetMonomorphizationState(symbol));
 		}
 	}
+
+	/// <summary>
+	/// A recursive caller may observe a provisional signature, but a state query
+	/// must observe the later completion or rejection rather than its prior answer.
+	/// </summary>
+	[Theory]
+	[InlineData(MonomorphizationState.Ready)]
+	[InlineData(MonomorphizationState.Rejected)]
+	public void SpecializationStateQueryTracksCompletion(MonomorphizationState finalState)
+	{
+		var context = new BindingContext();
+		var symbol = new FunctionSymbol("Query.Read<int>", TypeSymbol.Int, []);
+		Assert.Equal(MonomorphizationState.Absent, context.GetMonomorphizationState(symbol));
+
+		context.SetMonomorphizationState(symbol, MonomorphizationState.Pending);
+		Assert.Equal(MonomorphizationState.Pending, context.GetMonomorphizationState(symbol));
+		var before = context.SemanticQueries.GetFamilyStatistics("specialization.state");
+		Assert.Equal(MonomorphizationState.Pending, context.GetMonomorphizationState(symbol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("specialization.state").Hits > before.Hits);
+
+		context.SetMonomorphizationState(symbol, finalState);
+		Assert.Equal(finalState, context.GetMonomorphizationState(symbol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("specialization.state").Computations > before.Computations);
+		Assert.Equal(finalState == MonomorphizationState.Ready, context.IsMonomorphizationReady(symbol.Name));
+	}
 }
