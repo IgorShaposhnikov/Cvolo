@@ -35,8 +35,9 @@ public sealed partial class BindingContext
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyFlowAnalysisResult> _bodyFlowResults = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
-	/// Associates the completed root-block observations with its exact current
-	/// declaration. A failed binding never publishes the observation scope.
+	/// Associates completed callable validation observations, including entry
+	/// resolution, body and exit checks, with the exact current declaration.
+	/// An abandoned validation never publishes a partial observation scope.
 	/// </summary>
 	internal void RecordBodyBindingReads(FunctionDeclarationSyntax declaration, IReadOnlyList<QueryDependency> reads)
 	{

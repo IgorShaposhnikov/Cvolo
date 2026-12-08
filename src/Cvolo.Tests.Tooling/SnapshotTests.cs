@@ -253,6 +253,31 @@ public sealed class SnapshotTests
 	}
 
 	/// <summary>
+	/// The callable ledger includes receiver resolution and return checks for
+	/// ordinary instance and associated extension bodies.
+	/// </summary>
+	[Fact]
+	public void CallableBindingLedgerIncludesExtensionEntryAndExitReads()
+	{
+		const string source = "public struct Layout { public int Size; } public extension Layout { public int .AlignUp(int value) { return value; } public int Scaled(int factor) { return Size * factor; } } int main() { return 0; }";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var context = snapshot.GetAnalysis().BinderContext!;
+		Assert.Empty(snapshot.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics());
+
+		var extension = Assert.Single(context.FileContexts.Keys.SelectMany(unit => unit.Members)
+			.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>(), declaration => declaration.ExtendedTypeName == "Layout");
+		Assert.Equal(2, extension.Methods.Count);
+		foreach (var declaration in extension.Methods)
+		{
+			var reads = context.GetBodyBindingReads(declaration);
+			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "lookup.type.nominal" });
+			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "body.return-contract" });
+		}
+	}
+
+	/// <summary>
 	/// Editing only a callee's default must change the already selected caller's
 	/// materialized argument, without mutating the old revision's call syntax.
 	/// </summary>
@@ -278,6 +303,7 @@ public sealed class SnapshotTests
 			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
 			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "call.resolve.visible" });
 			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "call.defaults" });
+			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "body.return-contract" });
 			Assert.Same(context.Globals.Lookup(entry.Value.Name), entry.Value);
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
