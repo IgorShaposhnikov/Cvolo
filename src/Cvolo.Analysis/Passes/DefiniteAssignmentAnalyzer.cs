@@ -25,7 +25,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private BindingContext Context => context ?? throw new InvalidOperationException("Closed body analysis cannot read the binder.");
 	private IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol>? _closedVariables;
 	private string? _closedFile;
-	private IReadOnlyDictionary<string, TypeSymbol>? _closedInitializerTypes;
+	private IReadOnlyDictionary<string, TypeSymbol>? _closedResolvedTypes;
 	private IReadOnlyDictionary<string, VariableSymbol?>? _closedGlobals;
 	private QueryContext? _closedQuery;
 
@@ -101,13 +101,13 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// </summary>
 	internal static void AnalyzeClosed(QueryContext query, BlockStatementSyntax body, SymbolTable scope,
 		IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol> variables, IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> calls,
-		IReadOnlyDictionary<string, TypeSymbol> initializerTypes, IReadOnlyDictionary<string, VariableSymbol?> globals, string filePath)
+		IReadOnlyDictionary<string, TypeSymbol> resolvedTypes, IReadOnlyDictionary<string, VariableSymbol?> globals, string filePath)
 	{
 		var analyzer = new DefiniteAssignmentAnalyzer(null)
 		{
 			_closedVariables = variables,
 			_callPlans = calls,
-			_closedInitializerTypes = initializerTypes,
+			_closedResolvedTypes = resolvedTypes,
 			_closedGlobals = globals,
 			_closedFile = filePath,
 			_closedQuery = query
@@ -306,8 +306,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		var entry = AnalyzeExpression(fe.Collection, scope, state);
 
 		var bodyScope = new SymbolTable(scope);
-		var itemType = Context.ResolveType(fe.ItemBindingTypeName ?? fe.ItemTypeName ?? string.Empty)
-			?? TypeSymbol.Int;
+		var itemTypeName = fe.ItemBindingTypeName ?? fe.ItemTypeName ?? string.Empty;
+		var itemType = ResolveNamedType(itemTypeName) ?? TypeSymbol.Int;
 		bodyScope.Declare(new VariableSymbol(fe.ItemName, itemType, isMutable: false) { IsInitialized = true });
 
 		var frame = new LoopFrame();
@@ -981,6 +981,15 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			: null;
 	}
 
+	/// <summary>
+	/// Reads the captured type spelling in closed execution and the current
+	/// binder otherwise. An uncaptured closed lookup is a contract violation.
+	/// </summary>
+	private TypeSymbol? ResolveNamedType(string name)
+	{
+		return _closedResolvedTypes is { } types ? types[name] : Context.ResolveType(name);
+	}
+
 	private bool TryGetInitializerVariant(ExpressionSyntax expr, out string? variant)
 	{
 		variant = null;
@@ -1004,7 +1013,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		if (typeName is null)
 			return false;
 
-		var type = _closedInitializerTypes is { } types ? types[typeName] : Context.ResolveType(typeName);
+		var type = ResolveNamedType(typeName);
 		if (GetTaggedUnion(type) is not { } union)
 			return false;
 

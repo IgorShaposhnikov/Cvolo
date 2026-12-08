@@ -711,4 +711,45 @@ public sealed class SnapshotTests
 		Assert.Same(first.Stamp, ReadFlow(original).Stamp);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Iteration binding and ternary expressions participate in complete body
+	/// reuse. A changed expression must compute a new result in every cache mode.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowReusesIterationAndConditionalExpressions()
+	{
+		const string main = "int main() { int[2] values = { 1, 2 }; var int sum = 0; foreach (val item in values) { sum = sum + item; } return true ? sum : 0; }";
+		const string editedMain = "int main() { int[2] values = { 1, 2 }; var int sum = 0; foreach (val item in values) { sum = sum + item; } return false ? sum : 0; }";
+		const string library = "int Helper() { return 1; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+
+		QueryDependency ReadFlow(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Empty(flow.Diagnostics);
+			return Assert.Single(flow.Reads.Where(read => read.Key is QueryRequest { Name: "body.flow.complete" }));
+		}
+
+		var first = ReadFlow(original);
+		var unchanged = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From("int Helper() { return 2; }"));
+		Assert.Same(first.Stamp, ReadFlow(unchanged).Stamp);
+		var id = project.GetDocumentId("Main.cvl");
+		var changed = original.WithDocument(id, SourceText.From(editedMain));
+		var current = ReadFlow(changed);
+		Assert.NotEqual(first.Key, current.Key);
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From(editedMain), mode);
+			Assert.Equal(current.Key, ReadFlow(reference).Key);
+		}
+
+		Assert.Same(first.Stamp, ReadFlow(original).Stamp);
+		GC.KeepAlive(original);
+	}
 }
