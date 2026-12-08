@@ -450,4 +450,34 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(1, first.Get(dependent, 0));
 		GC.KeepAlive(first);
 	}
+
+	/// <summary>
+	/// Validation may encounter an old child before the input selecting a new
+	/// branch. An absent historical input is a reuse miss, not a compiler fault.
+	/// A genuinely missing input on the fresh path still fails.
+	/// </summary>
+	[Fact]
+	public void HistoricalChildWithMissingInputDoesNotPoisonFreshEvaluation()
+	{
+		var oldInput = new QueryInput<int>("historical");
+		var currentInput = new QueryInput<int>("current");
+		var child = new QueryDefinition<int, int>("historical.child", (query, _) => query.Read(oldInput), revisionIndependent: true);
+		var captureHistorical = true;
+		var parent = new QueryDefinition<int, int>("historical.parent", (query, _) =>
+		{
+			// Test-only adapter selecting the captured current branch. Its old
+			// child is deliberately the first historical dependency.
+			return captureHistorical ? query.Require(child, 0) : query.Read(currentInput);
+		}, revisionIndependent: true);
+		var first = new QuerySnapshot(new QueryInputs().With(oldInput, 5));
+		Assert.Equal(5, first.Get(parent, 0));
+
+		captureHistorical = false;
+		var next = first.ApplyChanges(new QueryInputs().With(currentInput, 9));
+		Assert.Equal(9, next.Get(parent, 0));
+		Assert.Equal(currentInput, Assert.Single(next.InspectDependencies(parent, 0)).Key);
+		Assert.Throws<MissingQueryInputException>(() => next.Get(child, 0));
+		Assert.Equal(5, first.Get(parent, 0));
+		GC.KeepAlive(first);
+	}
 }

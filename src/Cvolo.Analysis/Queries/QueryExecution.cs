@@ -15,7 +15,8 @@ internal sealed class QueryContext(QueryExecution execution, Dictionary<object, 
 	public T Read<T>(QueryInput<T> input)
 	{
 		CheckCancellation();
-		var entry = execution.Snapshot.Inputs.Read(input);
+		if (!execution.Snapshot.Inputs.TryRead(input, out var entry))
+			throw new MissingQueryInputException(input.Name);
 		reads[input] = entry.Stamp;
 		return (T)entry.Value!;
 	}
@@ -69,8 +70,15 @@ internal sealed class QueryContext(QueryExecution execution, Dictionary<object, 
 }
 
 /// <summary>
+/// A historical child may require an input that the current binding stage has not captured.
+/// Fresh evaluation still treats a missing required input as an internal contract violation.
+/// </summary>
+internal sealed class MissingQueryInputException(string name) : InvalidOperationException($"Semantic query input '{name}' has not been captured.")
+{
+}
+
+/// <summary>
 /// An actual unresolved dependency cycle, distinct from speculative validation recursion.
-/// Domain callers must translate this into their own semantic diagnostic where appropriate.
 /// </summary>
 internal sealed class QueryCycleException(string chain) : InvalidOperationException(chain)
 {
@@ -158,6 +166,11 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 				catch (ValidationCycleException exception) when (ReferenceEquals(exception.Owner, frame))
 				{
 					// The old edge is not evidence of a cycle in the current program.
+				}
+				catch (MissingQueryInputException)
+				{
+					// Historical dependencies can refer to inputs captured only on the
+					// previous branch. Fresh evaluation decides which current inputs it needs.
 				}
 			}
 
