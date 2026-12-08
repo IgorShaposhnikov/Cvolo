@@ -5,6 +5,7 @@ using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using Cvolo.Emitter.LLVM.Codegen.Values;
 using LLVMSharp.Interop;
 
@@ -383,14 +384,7 @@ internal sealed class DelegateEmitter(
 		IReadOnlyList<(string Name, TypeSymbol Type)> visibleParameters,
 		Action<LLVMValueRef> emitBody)
 	{
-		var i8PtrTy = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-		var parameterTypes = new List<LLVMTypeRef> { i8PtrTy };
-		foreach (var (_, type) in visibleParameters)
-		{
-			parameterTypes.Add(codegen.Types.Lower(type));
-		}
-
-		var functionType = LLVMTypeRef.CreateFunction(codegen.Types.Lower(returnType), [.. parameterTypes]);
+		var functionType = InternalAbiLowering.Build(codegen, returnType, visibleParameters.Select(parameter => parameter.Type).ToArray(), isThunk: true);
 		var function = Module.AddFunction(thunkName, functionType);
 		codegen.Globals[thunkName] = function;
 		codegen.FunctionTypes[thunkName] = functionType;

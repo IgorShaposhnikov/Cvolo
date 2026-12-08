@@ -1,0 +1,123 @@
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.FFI;
+
+namespace Cvolo.Analysis.ABI;
+
+/// <summary>
+/// Composes concrete signature transport from the existing managed aggregate
+/// classifier. No LLVM types or host-dependent layout decisions enter this service.
+/// </summary>
+public sealed class AbiPlanService(TypeLayoutService layout)
+{
+	/// <summary>
+	/// Produces a signature only when every required native aggregate position is
+	/// supported. The caller must resolve the callable and its substitution first.
+	/// </summary>
+	public bool TryGetSignature(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind, string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
+	{
+		plan = null!;
+		if (!TryGetValue(returnType, kind, true, out var result))
+			return false;
+
+		var values = new List<AbiValuePlan>(parameters.Count);
+		foreach (var parameter in parameters)
+		{
+			if (!TryGetValue(parameter, kind, false, out var value))
+				return false;
+
+			values.Add(value);
+		}
+
+		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
+		plan = new AbiSignaturePlan(layout.Target, kind, convention, isVariadic, result, values);
+		return true;
+	}
+
+	/// <summary>
+	/// Verifies that a bound callable agrees with the signature selected for its
+	/// emitted declaration. A linkage name alone cannot authorize a different signature.
+	/// </summary>
+	public bool MatchesNativeCallable(AbiSignaturePlan declaration, FunctionSymbol callable)
+	{
+		var convention = callable.CallingConvention ?? "C";
+		if (!TryGetSignature(callable.ReturnType, callable.Parameters.Select(parameter => parameter.Type).ToArray(), AbiSignatureKind.Native, convention, callable.IsVariadic, out var expected))
+			return false;
+
+		return declaration.IsCompatibleWith(expected);
+	}
+
+	/// <summary>
+	/// Checks the native callback transport against the bound target signature.
+	/// A callback cannot acquire a hidden context or a variadic tail.
+	/// </summary>
+	public bool MatchesNativeCallback(FunctionSymbol callable, TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, string? convention)
+	{
+		if (callable.IsVariadic)
+			return false;
+
+		if (!TryGetSignature(returnType, parameters, AbiSignatureKind.Native, convention, false, out var expected))
+			return false;
+
+		return MatchesNativeCallable(expected, callable);
+	}
+
+	/// <summary>
+	/// Selects definition-only alias attributes from established evidence.
+	/// Inferred definition facts never become call-site preconditions.
+	/// </summary>
+	public IReadOnlyList<AbiNoAliasPlan> GetDefinitionNoAlias(FunctionSymbol callable, AbiSignaturePlan? signature)
+	{
+		if (signature is not null && signature.Parameters.Count != callable.Parameters.Count)
+			throw new InvalidOperationException("Alias evidence does not match the callable signature.");
+
+		var result = new List<AbiNoAliasPlan>();
+		for (var i = 0; i < callable.Parameters.Count; i++)
+		{
+			var evidence = callable.GetNoAliasEvidence(callable.Parameters[i]);
+			if (evidence == NoAliasEvidence.None)
+				continue;
+
+			var index = signature?.GetParameterAttributeIndex(i) ?? i + 1;
+			result.Add(new AbiNoAliasPlan(index, evidence));
+		}
+
+		return Array.AsReadOnly(result.ToArray());
+	}
+
+	/// <summary>
+	/// Describes the existing scalar promotions for native variadic arguments.
+	/// Fixed arguments are governed by their declared parameter types instead.
+	/// </summary>
+	public static AbiScalarConversion GetVariadicScalarConversion(TypeSymbol type)
+	{
+		if (type.Identity.Equals(TypeSymbol.Bool.Identity) || type.Identity.Equals(TypeSymbol.Char.Identity))
+			return AbiScalarConversion.ZeroExtendToInt32;
+
+		return AbiScalarConversion.None;
+	}
+
+	/// <summary>
+	/// Selects the position-dependent transport without introducing new ABI families.
+	/// </summary>
+	public bool TryGetValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn, out AbiValuePlan plan)
+	{
+		plan = null!;
+		if (type.Identity.IsDependent || type.OpenApplication is not null)
+			return false;
+
+		if (kind != AbiSignatureKind.Native || !NativeAbiAggregateClassification.RequiresTargetClassification(type))
+		{
+			plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, 0, 0);
+			return true;
+		}
+
+		if (!NativeAbiAggregateClassification.TryGetPlan(type, layout, layout.Target.SupportsNativeAggregateAbi, isReturn, out var aggregate))
+			return false;
+
+		var mode = aggregate.Kind == NativeAggregatePassKind.DirectInteger ? AbiPassingMode.IntegerAggregate : AbiPassingMode.IndirectAggregate;
+		plan = new AbiValuePlan(type, mode, aggregate.IntegerBits, aggregate.Size, aggregate.Alignment);
+		return true;
+	}
+}

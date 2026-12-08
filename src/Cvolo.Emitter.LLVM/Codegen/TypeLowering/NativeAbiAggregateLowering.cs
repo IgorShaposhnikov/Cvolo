@@ -1,7 +1,5 @@
-using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Analysis.Symbols.FFI;
-using Cvolo.Analysis.Symbols.Structs;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
@@ -18,7 +16,8 @@ internal sealed record NativeAbiValuePlan(
 	NativeAbiValuePassKind Kind,
 	LLVMTypeRef AbiType,
 	int Size,
-	int Alignment);
+	int Alignment,
+	AbiValuePlan SemanticPlan);
 
 internal sealed record NativeAbiFunctionPlan(
 	NativeAbiValuePlan Return,
@@ -26,7 +25,8 @@ internal sealed record NativeAbiFunctionPlan(
 	LLVMTypeRef FunctionReturnType,
 	IReadOnlyList<LLVMTypeRef> FunctionParameterTypes,
 	bool HasSRet,
-	bool UsesSysVByVal);
+	bool UsesSysVByVal,
+	AbiSignaturePlan SemanticPlan);
 
 /// <summary>
 /// Verified x64 aggregate ABI lowering for the conservative aggregate shapes admitted by
@@ -38,44 +38,88 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 {
 	private readonly CodegenContext _codegen = codegen;
 	private readonly Func<TypeSymbol, LLVMTypeRef> _lowerScalar = lowerScalar;
-	private TypeLayoutService Layout => _codegen.BindingContext?.LayoutService ?? throw new InvalidOperationException("Native ABI emission requires semantic target layout.");
+	private AbiPlanService Plans => _codegen.BindingContext?.AbiPlans ?? throw new InvalidOperationException("Native ABI emission requires semantic binding.");
 
-	public NativeAbiFunctionPlan Build(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameterTypes)
+	/// <summary>
+	/// Materializes the managed signature. LLVM never selects aggregate transport.
+	/// </summary>
+	public NativeAbiFunctionPlan Build(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameterTypes, string? callingConvention = null, bool isVariadic = false)
 	{
-		var ret = Classify(returnType, isReturn: true);
-		var parameters = parameterTypes.Select(type => Classify(type, isReturn: false)).ToArray();
+		if (!Plans.TryGetSignature(returnType, parameterTypes, AbiSignatureKind.Native, callingConvention, isVariadic, out var semantic))
+			throw new InvalidOperationException("Native signature is not in the verified lowering subset.");
 
+		var ret = Lower(semantic.Return);
+		var parameters = semantic.Parameters.Select(Lower).ToArray();
 		var llvmParameters = new List<LLVMTypeRef>();
-		if (ret.Kind == NativeAbiValuePassKind.IndirectAggregate)
-			llvmParameters.Add(LLVMTypeRef.CreatePointer(_codegen.Types.Lower(returnType), 0));
-		llvmParameters.AddRange(parameters.Select(p => p.AbiType));
+		if (semantic.HasSRet)
+			llvmParameters.Add(ret.AbiType);
 
-		return new NativeAbiFunctionPlan(
-			ret,
-			parameters,
-			ret.Kind == NativeAbiValuePassKind.IndirectAggregate ? LLVMTypeRef.Void : ret.AbiType,
-			llvmParameters,
-			ret.Kind == NativeAbiValuePassKind.IndirectAggregate,
-			NativeAbiAggregateClassification.UsesSysVByVal(Layout));
+		llvmParameters.AddRange(parameters.Select(p => p.AbiType));
+		if (llvmParameters.Count != semantic.PhysicalParameterCount)
+			throw new InvalidOperationException("LLVM parameter count disagrees with managed ABI signature.");
+
+		return new NativeAbiFunctionPlan(ret, parameters, semantic.HasSRet ? LLVMTypeRef.Void : ret.AbiType, llvmParameters, semantic.HasSRet, semantic.UsesSysVByVal, semantic);
 	}
 
 	public NativeAbiValuePlan Classify(TypeSymbol type, bool isReturn)
 	{
-		if (type is not (StructTypeSymbol or UnionTypeSymbol { IsUnsafe: true }))
-			return new NativeAbiValuePlan(type, NativeAbiValuePassKind.Scalar, _lowerScalar(type), 0, 0);
-
-		var binding = _codegen.BindingContext ?? throw new InvalidOperationException("Native ABI emission requires semantic binding.");
-		if (!NativeAbiAggregateClassification.TryGetPlan(type, Layout, binding.NativeAggregateAbiSupported, isReturn, out var plan))
-		{
+		if (!Plans.TryGetValue(type, AbiSignatureKind.Native, isReturn, out var plan))
 			throw new InvalidOperationException($"Native aggregate ABI for '{type.Name}' is not in the verified lowering subset.");
-		}
 
-		if (plan.Kind == NativeAggregatePassKind.DirectInteger)
+		return Lower(plan);
+	}
+
+	/// <summary>
+	/// Converts the selected transport to LLVM types without reclassifying the value.
+	/// </summary>
+	private NativeAbiValuePlan Lower(AbiValuePlan plan)
+	{
+		var type = plan.SemanticType;
+		if (plan.PassingMode != AbiPassingMode.Direct)
 		{
-			return new NativeAbiValuePlan(type, NativeAbiValuePassKind.DirectIntegerAggregate, _codegen.LLVMContext.GetIntType((uint)plan.IntegerBits), plan.Size, plan.Alignment);
+			VerifyAggregateStorage(plan);
 		}
 
-		return new NativeAbiValuePlan(type, NativeAbiValuePassKind.IndirectAggregate, LLVMTypeRef.CreatePointer(_codegen.Types.Lower(type), 0), plan.Size, plan.Alignment);
+		switch (plan.PassingMode)
+		{
+			case AbiPassingMode.Direct:
+				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.Scalar, _lowerScalar(type), 0, 0, plan);
+			case AbiPassingMode.IntegerAggregate:
+				if (plan.AggregateStorageBits <= 0 || plan.IntegerBits < plan.AggregateStorageBits)
+					throw new InvalidOperationException("Invalid aggregate register coercion in managed ABI plan.");
+
+				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.DirectIntegerAggregate, _codegen.LLVMContext.GetIntType((uint)plan.IntegerBits), plan.ObjectSize, plan.RequiredAlignment, plan);
+			case AbiPassingMode.IndirectAggregate:
+				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.IndirectAggregate, LLVMTypeRef.CreatePointer(_codegen.Types.Lower(type), 0), plan.ObjectSize, plan.RequiredAlignment, plan);
+			default:
+				throw new InvalidOperationException("Unknown managed ABI transport.");
+		}
+	}
+
+	/// <summary>
+	/// Verifies the actual LLVM allocation size and ABI alignment before using
+	/// an aggregate as native argument or result storage. LLVM is a verifier,
+	/// not a second producer of the semantic ABI plan.
+	/// </summary>
+	private unsafe void VerifyAggregateStorage(AbiValuePlan plan)
+	{
+		var storage = _codegen.Types.Lower(plan.SemanticType);
+		var targetData = LLVMTargetDataRef.FromStringRepresentation(_codegen.Module.DataLayout);
+		try
+		{
+			var size = LLVMSharp.Interop.LLVM.ABISizeOfType(targetData, storage);
+			var alignment = LLVMSharp.Interop.LLVM.ABIAlignmentOfType(targetData, storage);
+			if (size != (ulong)plan.ObjectSize || alignment != (uint)plan.RequiredAlignment)
+			{
+				throw new InvalidOperationException(
+					$"LLVM storage for '{plan.SemanticType.Name}' disagrees with the managed ABI plan: " +
+					$"expected size {plan.ObjectSize}, alignment {plan.RequiredAlignment}; actual size {size}, alignment {alignment}.");
+			}
+		}
+		finally
+		{
+			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
+		}
 	}
 
 	public LLVMValueRef PackDirectAggregate(LLVMBuilderRef builder, NativeAbiValuePlan plan, LLVMValueRef value, string name)
@@ -94,12 +138,13 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 			builder.BuildStore(value, storage);
 		}
 
-		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)Math.Max(8, plan.Size * 8));
+		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)plan.SemanticPlan.AggregateStorageBits);
 		var intPtr = builder.BuildBitCast(storage, LLVMTypeRef.CreatePointer(naturalIntType, 0), name + ".abi.ptr");
 		var packed = builder.BuildLoad2(naturalIntType, intPtr, name + ".abi");
-		if (plan.AbiType.Kind == LLVMTypeKind.LLVMIntegerTypeKind
-			&& naturalIntType.IntWidth < plan.AbiType.IntWidth)
+		if (plan.SemanticPlan.RequiresAggregateWidthConversion)
+		{
 			packed = builder.BuildZExt(packed, plan.AbiType, name + ".abi.extend");
+		}
 		return packed;
 	}
 
@@ -107,11 +152,15 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 	{
 		var aggregateType = _codegen.Types.Lower(plan.SemanticType);
 		var storage = builder.BuildAlloca(aggregateType, name + ".agg");
-		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)Math.Max(8, plan.Size * 8));
+		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)plan.SemanticPlan.AggregateStorageBits);
 		var materialized = abiValue;
-		if (materialized.TypeOf.Kind == LLVMTypeKind.LLVMIntegerTypeKind
-			&& materialized.TypeOf.IntWidth > naturalIntType.IntWidth)
+		if (abiValue.TypeOf != plan.AbiType)
+			throw new InvalidOperationException("Incoming aggregate register does not match the managed ABI plan.");
+
+		if (plan.SemanticPlan.RequiresAggregateWidthConversion)
+		{
 			materialized = builder.BuildTrunc(materialized, naturalIntType, name + ".abi.trunc");
+		}
 		var intPtr = builder.BuildBitCast(storage, LLVMTypeRef.CreatePointer(naturalIntType, 0), name + ".abi.ptr");
 		builder.BuildStore(materialized, intPtr);
 		return storage;
@@ -137,37 +186,19 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		return copy;
 	}
 
+	/// <summary>
+	/// Applies all managed native ABI attributes to the function declaration.
+	/// </summary>
 	public void ApplyFunctionAggregateAttributes(LLVMValueRef function, NativeAbiFunctionPlan plan)
 	{
-		if (plan.HasSRet)
-			NativeAbiAttributeEmitter.AddTypeFunctionAttribute(_codegen.LLVMContext, function, (LLVMAttributeIndex)1, "sret", _codegen.Types.Lower(plan.Return.SemanticType));
-
-		if (!plan.UsesSysVByVal)
-			return;
-
-		var llvmIndex = plan.HasSRet ? 2 : 1;
-		foreach (var parameter in plan.Parameters)
-		{
-			if (parameter.Kind == NativeAbiValuePassKind.IndirectAggregate)
-				NativeAbiAttributeEmitter.AddTypeFunctionAttribute(_codegen.LLVMContext, function, (LLVMAttributeIndex)llvmIndex, "byval", _codegen.Types.Lower(parameter.SemanticType));
-			llvmIndex++;
-		}
+		NativeAbiAttributeEmitter.ApplyPlanAttributes(_codegen, function, plan.SemanticPlan, isCallSite: false);
 	}
 
+	/// <summary>
+	/// Applies the same managed ABI attributes at a native call boundary.
+	/// </summary>
 	public void ApplyCallSiteAggregateAttributes(LLVMValueRef call, NativeAbiFunctionPlan plan)
 	{
-		if (plan.HasSRet)
-			NativeAbiAttributeEmitter.AddTypeCallSiteAttribute(_codegen.LLVMContext, call, (LLVMAttributeIndex)1, "sret", _codegen.Types.Lower(plan.Return.SemanticType));
-
-		if (!plan.UsesSysVByVal)
-			return;
-
-		var llvmIndex = plan.HasSRet ? 2 : 1;
-		foreach (var parameter in plan.Parameters)
-		{
-			if (parameter.Kind == NativeAbiValuePassKind.IndirectAggregate)
-				NativeAbiAttributeEmitter.AddTypeCallSiteAttribute(_codegen.LLVMContext, call, (LLVMAttributeIndex)llvmIndex, "byval", _codegen.Types.Lower(parameter.SemanticType));
-			llvmIndex++;
-		}
+		NativeAbiAttributeEmitter.ApplyPlanAttributes(_codegen, call, plan.SemanticPlan, isCallSite: true);
 	}
 }

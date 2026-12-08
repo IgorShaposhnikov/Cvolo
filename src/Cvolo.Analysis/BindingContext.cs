@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Contracts;
@@ -22,6 +23,70 @@ namespace Cvolo.Analysis;
 
 public sealed partial class BindingContext
 {
+	private readonly Dictionary<CompilationContext, IReadOnlyDictionary<string, string>> _importedAbiContracts = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Associates persisted callable contracts with the selected producer unit.
+	/// Source-backed units do not require precompiled transport descriptors.
+	/// </summary>
+	public void RegisterImportedAbiContracts(CompilationContext unit, IReadOnlyDictionary<string, string> contracts)
+	{
+		_importedAbiContracts.Add(unit, contracts);
+	}
+
+	/// <summary>
+	/// Validates reconstructed concrete signatures after binding and before lowering.
+	/// A recorded contract cannot be replaced by a locally guessed ABI.
+	/// </summary>
+	public void ValidateImportedAbiContracts()
+	{
+		foreach (var (declaration, symbol) in DeclaredFunctionSymbols)
+		{
+			var unit = symbol.DeclaringUnit;
+			if (unit is null || !_importedAbiContracts.TryGetValue(unit.Context, out var contracts))
+				continue;
+
+			var key = CallableAbiContractKey(unit.NamespaceDeclaration?.Name, declaration);
+			if (declaration.GenericParameters.Count != 0)
+				continue;
+
+			if (!contracts.TryGetValue(key, out var expected))
+			{
+				Diagnostics.Report(unit.Context, declaration.NameSpan, $"Imported callable '{symbol.Name}' has no producer ABI contract. Rebuild the package.", DiagnosticIds.ImportedCallableAbiMismatch);
+				continue;
+			}
+
+			var kind = symbol.IsNativeAbi || symbol.IsExported ? ABI.AbiSignatureKind.Native : ABI.AbiSignatureKind.Internal;
+			if (AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan)
+				&& plan.TryGetExternalContract(out var actual)
+				&& string.Equals(expected, actual, StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			Diagnostics.Report(unit.Context, declaration.NameSpan, $"Imported callable '{symbol.Name}' has an incompatible ABI contract. Rebuild the package for this compiler and target.", DiagnosticIds.ImportedCallableAbiMismatch);
+		}
+	}
+
+	/// <summary>
+	/// Locates a serialized callable declaration within its producer unit.
+	/// The actual compatibility proof uses bound semantic identities, not this lookup key.
+	/// </summary>
+	public static string CallableAbiContractKey(string? namespaceName, FunctionDeclarationSyntax declaration)
+	{
+		return CallableAbiContractKey(namespaceName, declaration.Name, declaration.Parameters.Select(parameter => parameter.Type));
+	}
+
+	/// <summary>
+	/// Builds the same declaration lookup key for syntax and serialized API metadata.
+	/// Length prefixes preserve parameter boundaries, including nested generic arguments.
+	/// </summary>
+	public static string CallableAbiContractKey(string? namespaceName, string name, IEnumerable<string> parameterTypes)
+	{
+		var parts = new[] { namespaceName ?? string.Empty, name }.Concat(parameterTypes);
+		return string.Concat(parts.Select(part => part.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + part));
+	}
+
 	private TargetContext? _target;
 	private int _configuredPointerBytes = IntPtr.Size;
 	private string _configuredTargetDisplay = "host";
@@ -319,6 +384,13 @@ public sealed partial class BindingContext
 	/// The layout authority for this snapshot's immutable target, including imported plans.
 	/// </summary>
 	public TypeLayoutService LayoutService => _layoutService ??= new TypeLayoutService(Target);
+
+	private AbiPlanService? _abiPlans;
+
+	/// <summary>
+	/// Managed callable transport producer bound to this snapshot's target and layout service.
+	/// </summary>
+	public AbiPlanService AbiPlans => _abiPlans ??= new AbiPlanService(LayoutService);
 
 	/// <summary>
 	/// Resolves a layout constant through the shared constant evaluator. An invalid or

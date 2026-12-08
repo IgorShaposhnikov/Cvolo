@@ -144,6 +144,8 @@ public sealed class PackPipeline
 					PointerBytes = compile.LayoutPointerBytes,
 					LayoutRevision = LayoutCompatibility.CurrentRevision,
 					ProducerPlans = compile.StructLayouts,
+					AbiRevision = Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision,
+					AbiContracts = compile.AbiContracts,
 				})
 				.ToArray();
 			var layoutMetadata = PackageApiMetadata

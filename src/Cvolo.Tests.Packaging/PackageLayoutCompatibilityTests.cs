@@ -8,6 +8,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Core.Layout;
+using Cvolo.Analysis.ABI;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
 using Cvolo.Syntax.Antlr;
@@ -291,6 +292,7 @@ struct Data
 			Target = target,
 			PointerBytes = IntPtr.Size,
 			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			AbiRevision = AbiSignaturePlan.ContractRevision,
 			ProducerPlans = new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal)
 			{
 				[TypeName] = plan,
@@ -345,6 +347,7 @@ struct Container
 			Target = target,
 			PointerBytes = IntPtr.Size,
 			LayoutRevision = LayoutCompatibility.CurrentRevision,
+			AbiRevision = AbiSignaturePlan.ContractRevision,
 			ProducerPlans = new Dictionary<string, StructLayoutPlan>(StringComparer.Ordinal)
 			{
 				["Layout.Data"] = dataPlan,
@@ -369,6 +372,8 @@ struct Container
 				Target = targetLayout.Target,
 				PointerBytes = targetLayout.PointerBytes,
 				LayoutRevision = revision ?? targetLayout.LayoutRevision,
+				AbiRevision = targetLayout.AbiRevision,
+				AbiContracts = targetLayout.AbiContracts,
 				StructLayouts = structLayouts ?? targetLayout.StructLayouts,
 			},
 		],
@@ -386,6 +391,8 @@ struct Container
 				Target = targetLayout.Target,
 				PointerBytes = targetLayout.PointerBytes,
 				LayoutRevision = null,
+				AbiRevision = targetLayout.AbiRevision,
+				AbiContracts = targetLayout.AbiContracts,
 				StructLayouts = targetLayout.StructLayouts,
 			},
 		],

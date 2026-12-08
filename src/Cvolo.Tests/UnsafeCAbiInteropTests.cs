@@ -1,4 +1,6 @@
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
@@ -331,6 +333,144 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 	/// <summary>
 	/// A known pointer width does not authorize a native ABI for an unknown target.
 	/// </summary>
+	[Theory]
+	[InlineData("x86_64-pc-linux-gnu", true)]
+	[InlineData("x86_64-pc-windows-msvc", false)]
+	public void ManagedSignatureIncludesHiddenReturnAndNativeAttributes(string triple, bool byValue)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, triple));
+		var aggregate = new StructTypeSymbol("Large", [new StructFieldSymbol("A", TypeSymbol.Long), new StructFieldSymbol("B", TypeSymbol.Long), new StructFieldSymbol("C", TypeSymbol.Long)]);
+
+		Assert.True(service.TryGetSignature(aggregate, [TypeSymbol.Bool, aggregate], AbiSignatureKind.Native, "C", false, out var plan));
+		Assert.True(plan.HasSRet);
+		Assert.Equal(3, plan.PhysicalParameterCount);
+		Assert.Equal(2, plan.GetParameterAttributeIndex(0));
+		Assert.Equal(3, plan.GetParameterAttributeIndex(1));
+		Assert.Contains(new AbiAttributePlan(1, AbiAttributeKind.StructureReturn, aggregate), plan.Attributes);
+		Assert.Contains(new AbiAttributePlan(2, AbiAttributeKind.ZeroExtend), plan.Attributes);
+		Assert.Equal(byValue, plan.Attributes.Contains(new AbiAttributePlan(3, AbiAttributeKind.ByValue, aggregate)));
+	}
+
+	/// <summary>
+	/// The hidden context belongs to the thunk ABI, not the visible callable shape.
+	/// Repeated plans compare by ordered semantic identity, never display spelling.
+	/// </summary>
+	[Fact]
+	public void ManagedSignatureIdentitySeparatesThunkAndNominalTypes()
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var first = new StructTypeSymbol("Same", []);
+		var second = new StructTypeSymbol("Same", []);
+
+		Assert.True(service.TryGetSignature(TypeSymbol.Int, [first, TypeSymbol.Bool], AbiSignatureKind.Internal, null, false, out var ordinary));
+		Assert.True(service.TryGetSignature(TypeSymbol.Int, [first, TypeSymbol.Bool], AbiSignatureKind.Internal, null, false, out var repeated));
+		Assert.True(service.TryGetSignature(TypeSymbol.Int, [second, TypeSymbol.Bool], AbiSignatureKind.Internal, null, false, out var distinct));
+		Assert.True(service.TryGetSignature(TypeSymbol.Int, [first, TypeSymbol.Bool], AbiSignatureKind.SafeDelegateThunk, null, false, out var thunk));
+
+		Assert.True(ordinary.IsCompatibleWith(repeated));
+		Assert.Equal(ordinary.Identity.GetHashCode(), repeated.Identity.GetHashCode());
+		Assert.False(ordinary.IsCompatibleWith(distinct));
+		Assert.False(ordinary.IsCompatibleWith(thunk));
+		Assert.Equal(2, ordinary.PhysicalParameterCount);
+		Assert.Equal(3, thunk.PhysicalParameterCount);
+		Assert.Equal(2, thunk.GetParameterAttributeIndex(0));
+		Assert.Empty(thunk.Attributes);
+	}
+
+	/// <summary>
+	/// Legacy default C conventions and explicit C agree; distinct bound result
+	/// types and variadic contracts cannot borrow the declared physical signature.
+	/// </summary>
+	[Fact]
+	public void NativeCallableMustMatchDeclaredSignature()
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		Assert.True(service.TryGetSignature(TypeSymbol.Int, [], AbiSignatureKind.Native, null, false, out var declaration));
+
+		var matching = new FunctionSymbol("Native", TypeSymbol.Int, [], isExtern: true);
+		var wrongResult = new FunctionSymbol("Native", TypeSymbol.Long, [], isExtern: true);
+		var variadic = new FunctionSymbol("Native", TypeSymbol.Int, [], isExtern: true, isVariadic: true);
+
+		Assert.True(service.MatchesNativeCallable(declaration, matching));
+		Assert.False(service.MatchesNativeCallable(declaration, wrongResult));
+		Assert.False(service.MatchesNativeCallable(declaration, variadic));
+	}
+
+	/// <summary>
+	/// Durable signature descriptors survive independent binding snapshots and
+	/// reject local nominal declarations without a producer key.
+	/// </summary>
+	[Fact]
+	public void ExternalAbiContractIsStableAndRejectsLocalIdentity()
+	{
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-p:64:64-i64:64");
+		var first = new AbiPlanService(new TypeLayoutService(target));
+		var second = new AbiPlanService(new TypeLayoutService(TargetContext.Create("x86_64-pc-linux-gnu", 8, "e-p:64:64-i64:64")));
+		Assert.True(first.TryGetSignature(TypeSymbol.Bool, [TypeSymbol.Int], AbiSignatureKind.Native, "C", false, out var a));
+		Assert.True(second.TryGetSignature(TypeSymbol.Bool, [TypeSymbol.Int], AbiSignatureKind.Native, "C", false, out var b));
+		Assert.True(a.TryGetExternalContract(out var firstContract));
+		Assert.True(b.TryGetExternalContract(out var secondContract));
+		Assert.Equal(firstContract, secondContract);
+
+		Assert.True(first.TryGetSignature(TypeSymbol.Bool, [TypeSymbol.Int], AbiSignatureKind.Native, "C", true, out var variadic));
+		Assert.True(variadic.TryGetExternalContract(out var variadicContract));
+		Assert.NotEqual(firstContract, variadicContract);
+
+		var local = new StructTypeSymbol("Local", []);
+		Assert.True(first.TryGetSignature(TypeSymbol.Void, [local], AbiSignatureKind.Internal, null, false, out var localPlan));
+		Assert.False(localPlan.TryGetExternalContract(out _));
+	}
+
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4)]
+	[InlineData("unknown-pc-linux-gnu", 8)]
+	public void ManagedSignatureRejectsUnsupportedNativeAggregate(string triple, int pointerBytes)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(pointerBytes, triple));
+		var aggregate = new StructTypeSymbol("Value", [new StructFieldSymbol("A", TypeSymbol.Int)]);
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [aggregate], AbiSignatureKind.Native, "C", false, out _));
+	}
+
+	/// <summary>
+	/// Register coercion preserves the natural object width independently of the target register.
+	/// </summary>
+	[Theory]
+	[InlineData("aarch64-pc-linux-gnu", false, 64, true)]
+	[InlineData("aarch64-pc-linux-gnu", true, 24, false)]
+	[InlineData("x86_64-pc-linux-gnu", false, 24, false)]
+	public void ManagedAggregateConversionSeparatesStorageAndRegisterWidth(string triple, bool isReturn, int registerBits, bool requiresConversion)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, triple));
+		var type = new StructTypeSymbol("ThreeBytes", [new StructFieldSymbol("A", TypeSymbol.Byte), new StructFieldSymbol("B", TypeSymbol.Byte), new StructFieldSymbol("C", TypeSymbol.Byte)]);
+
+		Assert.True(service.TryGetValue(type, AbiSignatureKind.Native, isReturn, out var plan));
+		Assert.Equal(24, plan.AggregateStorageBits);
+		Assert.Equal(registerBits, plan.IntegerBits);
+		Assert.Equal(requiresConversion, plan.RequiresAggregateWidthConversion);
+	}
+
+	/// <summary>
+	/// Native variadic promotions remain distinct from fixed boolean value transport.
+	/// </summary>
+	[Theory]
+	[InlineData("bool", true)]
+	[InlineData("char", true)]
+	[InlineData("int", false)]
+	[InlineData("float", false)]
+	public void ManagedVariadicScalarConversionPreservesExistingPolicy(string name, bool promotes)
+	{
+		var type = name switch
+		{
+			"bool" => TypeSymbol.Bool,
+			"char" => TypeSymbol.Char,
+			"int" => TypeSymbol.Int,
+			"float" => TypeSymbol.Float,
+			_ => throw new ArgumentOutOfRangeException(nameof(name))
+		};
+
+		Assert.Equal(promotes ? AbiScalarConversion.ZeroExtendToInt32 : AbiScalarConversion.None, AbiPlanService.GetVariadicScalarConversion(type));
+	}
+
 	[Fact]
 	public void AggregateSemanticPlan_RejectsUnknownTarget()
 	{

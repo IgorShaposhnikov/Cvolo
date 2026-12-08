@@ -28,7 +28,8 @@ public sealed record ExternalSemanticUnit(
 	IReadOnlyDictionary<string, PackageApiDefaultability>? DefaultabilityCertificates = null,
 	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null,
 	IReadOnlyDictionary<string, BoundDefaultArgument>? CallableDefaults = null,
-	string? ArtifactFingerprint = null);
+	string? ArtifactFingerprint = null,
+	IReadOnlyDictionary<string, string>? AbiContracts = null);
 
 /// <summary>
 /// Inputs for building a project's semantic universe.
@@ -171,7 +172,8 @@ public static class ProjectUniverseLoader
 					certificates,
 					artifact.StructLayouts,
 					callableDefaults,
-					artifact.ArtifactFingerprint));
+					artifact.ArtifactFingerprint,
+					artifact.ApiMetadata.GetAbiContracts(TargetTriple.HostTriple(), IntPtr.Size)));
 
 			foreach (var templateUnit in artifact.TemplateUnits)
 				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version, ArtifactFingerprint: artifact.ArtifactFingerprint));

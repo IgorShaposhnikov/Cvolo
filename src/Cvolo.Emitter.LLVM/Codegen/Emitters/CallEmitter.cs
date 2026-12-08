@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -196,6 +197,11 @@ internal sealed class CallEmitter(
 		var funcType = codegen.FunctionTypes[emitName];
 		var args = new List<LLVMValueRef>();
 		codegen.NativeAbiFunctionPlans.TryGetValue(emitName, out var nativePlan);
+		if (nativePlan is not null && resolvedFunc is not null && !BindingContext.AbiPlans.MatchesNativeCallable(nativePlan.SemanticPlan, resolvedFunc))
+		{
+			throw new InvalidOperationException($"Bound native call '{emitName}' disagrees with the declared ABI signature.");
+		}
+
 		LLVMValueRef? nativeSRetStorage = null;
 		if (nativePlan?.HasSRet == true)
 		{
@@ -422,17 +428,19 @@ internal sealed class CallEmitter(
 				continue;
 			}
 
-			var isVariadic = (astExterns.TryGetValue(emitName, out var ext) && ext.IsVariadic)
-				|| (astExternBlockFunctions.TryGetValue(emitName, out var blockFn) && blockFn.IsVariadic);
-			var declaredParamCount = codegen.FunctionParameterTypes.TryGetValue(emitName, out var fpt) ? fpt.Count : 0;
+			var isVariadic = nativePlan?.SemanticPlan.IsVariadic
+				?? ((astExterns.TryGetValue(emitName, out var ext) && ext.IsVariadic)
+					|| (astExternBlockFunctions.TryGetValue(emitName, out var blockFn) && blockFn.IsVariadic));
+			var declaredParamCount = nativePlan?.SemanticPlan.Parameters.Count
+				?? (codegen.FunctionParameterTypes.TryGetValue(emitName, out var fpt) ? fpt.Count : 0);
 			var isVariadicArg = isVariadic && (i + actualParamOffset >= declaredParamCount);
 
 			if (isVariadicArg)
 			{
-				if (valTy.Equals(TypeSymbol.Bool))
-					val = Builder.BuildZExt(val, LLVMTypeRef.Int32, "prom_bool");
-				else if (valTy.Equals(TypeSymbol.Char))
-					val = Builder.BuildZExt(val, LLVMTypeRef.Int32, "prom_char");
+				if (AbiPlanService.GetVariadicScalarConversion(valTy) == AbiScalarConversion.ZeroExtendToInt32)
+				{
+					val = Builder.BuildZExt(val, LLVMTypeRef.Int32, valTy.Equals(TypeSymbol.Bool) ? "prom_bool" : "prom_char");
+				}
 			}
 			else if (paramTy is not null)
 			{
@@ -509,13 +517,14 @@ internal sealed class CallEmitter(
 		var instName = (nativePlan?.HasSRet == true || retTypeSymbol.Equals(TypeSymbol.Void)) ? "" : "call_val";
 
 		var directCall = Builder.BuildCall2(funcType, callee, args.ToArray(), instName);
-		if (resolvedFunc?.CallingConvention is not null)
-			directCall.FunctionCallConv = CallingConventionResolver.Resolve(resolvedFunc.CallingConvention, codegen.Module.Target);
+		var callingConvention = nativePlan?.SemanticPlan.CallingConvention ?? resolvedFunc?.CallingConvention;
+		if (callingConvention is not null)
+			directCall.FunctionCallConv = CallingConventionResolver.Resolve(callingConvention, codegen.Module.Target);
 
 		if (nativePlan is not null)
 			_nativeAggregates.ApplyCallSiteAggregateAttributes(directCall, nativePlan);
 
-		if (resolvedFunc is not null
+		if (nativePlan is null && resolvedFunc is not null
 			&& (resolvedFunc.IsExtern || resolvedFunc.IsExported || resolvedFunc.IsNativeAbi))
 		{
 			NativeAbiAttributeEmitter.ApplyBoolCallSiteAttributes(
@@ -537,7 +546,7 @@ internal sealed class CallEmitter(
 
 		if (resolvedFunc is not null
 			&& (resolvedFunc.IsExtern || resolvedFunc.IsExported || resolvedFunc.IsNativeAbi)
-			&& retTypeSymbol.Equals(TypeSymbol.Bool)
+			&& (nativePlan?.SemanticPlan.Return.IsBooleanValue ?? retTypeSymbol.Equals(TypeSymbol.Bool))
 			&& directCall.TypeOf.Kind == LLVMTypeKind.LLVMIntegerTypeKind
 			&& directCall.TypeOf.IntWidth > 1)
 		{
@@ -620,7 +629,7 @@ internal sealed class CallEmitter(
 		if (delegateType.IsNative)
 		{
 			var semanticParamTypes = delegateType.Parameters.Select(p => p.Type).ToArray();
-			var nativePlan = _nativeAggregates.Build(delegateType.ReturnType, semanticParamTypes);
+			var nativePlan = _nativeAggregates.Build(delegateType.ReturnType, semanticParamTypes, delegateType.CallingConvention);
 			var nativeFnTy = LLVMTypeRef.CreateFunction(
 				nativePlan.FunctionReturnType,
 				nativePlan.FunctionParameterTypes.ToArray());
@@ -670,22 +679,15 @@ internal sealed class CallEmitter(
 				nativeFnPtr,
 				nativeArgs.ToArray(),
 				nativePlan.HasSRet || nativePlan.FunctionReturnType.Kind == LLVMTypeKind.LLVMVoidTypeKind ? "" : "$native_del_call");
-			nativeCall.FunctionCallConv = CallingConventionResolver.Resolve(delegateType.CallingConvention, codegen.Module.Target);
+			nativeCall.FunctionCallConv = CallingConventionResolver.Resolve(nativePlan.SemanticPlan.CallingConvention, codegen.Module.Target);
 			_nativeAggregates.ApplyCallSiteAggregateAttributes(nativeCall, nativePlan);
-			NativeAbiAttributeEmitter.ApplyBoolCallSiteAttributes(
-				codegen.LLVMContext,
-				nativeCall,
-				codegen.Module.Target,
-				delegateType.ReturnType,
-				semanticParamTypes,
-				nativePlan.HasSRet ? 1 : 0);
 
 			if (nativePlan.Return.Kind == NativeAbiValuePassKind.IndirectAggregate)
 				return nativeSRetStorage ?? throw new InvalidOperationException("Native delegate sret call did not allocate result storage.");
 			if (nativePlan.Return.Kind == NativeAbiValuePassKind.DirectIntegerAggregate)
 				return _nativeAggregates.MaterializeDirectAggregate(Builder, nativePlan.Return, nativeCall, "native_del_ret");
 
-			if (delegateType.ReturnType.Equals(TypeSymbol.Bool)
+			if (nativePlan.SemanticPlan.Return.IsBooleanValue
 				&& nativeCall.TypeOf.Kind == LLVMTypeKind.LLVMIntegerTypeKind
 				&& nativeCall.TypeOf.IntWidth > 1)
 			{
@@ -704,10 +706,7 @@ internal sealed class CallEmitter(
 		var invokeWord = Builder.BuildLoad2(i8PtrTy, invokeSlot, "invoke_word");
 		var contextWord = Builder.BuildLoad2(i8PtrTy, ctxSlot, "ctx_word");
 
-		var thunkParamTys = new List<LLVMTypeRef> { i8PtrTy };
-		foreach (var parameter in delegateType.Parameters)
-			thunkParamTys.Add(codegen.Types.Lower(parameter.Type));
-		var thunkTy = LLVMTypeRef.CreateFunction(codegen.Types.Lower(delegateType.ReturnType), [.. thunkParamTys]);
+		var thunkTy = InternalAbiLowering.Build(codegen, delegateType.ReturnType, delegateType.Parameters.Select(parameter => parameter.Type).ToArray(), isThunk: true);
 		var invokeFn = Builder.BuildPointerCast(invokeWord, LLVMTypeRef.CreatePointer(thunkTy, 0), "invoke_fn");
 
 		var args = new List<LLVMValueRef> { contextWord };

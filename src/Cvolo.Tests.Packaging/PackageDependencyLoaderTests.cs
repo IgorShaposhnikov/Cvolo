@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text.Json;
 using Cvolo.Core.Layout;
+using Cvolo.Analysis.ABI;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
 using Cvolo.Projects;
@@ -399,6 +400,7 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 					Target = triple,
 					PointerBytes = IntPtr.Size,
 					LayoutRevision = LayoutCompatibility.CurrentRevision,
+					AbiRevision = AbiSignaturePlan.ContractRevision,
 				},
 			],
 		}.Serialize();

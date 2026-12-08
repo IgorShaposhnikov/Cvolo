@@ -29,6 +29,12 @@ public sealed class PackageApiTargetLayout
 	public IReadOnlyList<PackageStructLayout> StructLayouts { get; init; } = [];
 
 	/// <summary>
+	/// Versioned callable transport descriptors for this particular target slice.
+	/// </summary>
+	public int? AbiRevision { get; init; }
+	public IReadOnlyDictionary<string, string> AbiContracts { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+	/// <summary>
 	/// Producer-side plans. Never persisted; the projected DTOs above are.
 	/// </summary>
 	[JsonIgnore]
@@ -42,6 +48,8 @@ public sealed class PackageApiTargetLayout
 			throw Invalid("pointer width is invalid");
 		if (source.LayoutRevision != LayoutCompatibility.CurrentRevision)
 			throw Invalid($"layout revision {source.LayoutRevision?.ToString() ?? "missing"} is not the producer revision");
+
+		source.ValidateAbiContracts(units);
 
 		var result = new List<PackageStructLayout>();
 		foreach (var unit in units)
@@ -66,6 +74,8 @@ public sealed class PackageApiTargetLayout
 			PointerBytes = source.PointerBytes,
 			LayoutRevision = source.LayoutRevision,
 			StructLayouts = result,
+			AbiRevision = source.AbiRevision,
+			AbiContracts = source.AbiContracts,
 		};
 	}
 
@@ -101,6 +111,8 @@ public sealed class PackageApiTargetLayout
 				$"Layout metadata targets '{Target}' with {PointerBytes}-byte pointers; consumer target is '{targetDisplay}' with {pointerBytes}-byte pointers.",
 				"Rebuild the package for the consumer target.");
 		}
+
+		ValidateAbiContracts(units);
 
 		var structs = new Dictionary<string, (PackageApiStruct Type, string? Namespace)>(StringComparer.Ordinal);
 		foreach (var unit in units)
@@ -168,6 +180,30 @@ public sealed class PackageApiTargetLayout
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// Rejects unsupported descriptor revisions before imported layout facts are published.
+	/// Semantic comparison against reconstructed callable symbols is performed separately.
+	/// </summary>
+	private void ValidateAbiContracts(IReadOnlyList<PackageApiUnit> units)
+	{
+		if (AbiRevision != Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision)
+			throw Invalid($"missing or unsupported callable ABI revision {AbiRevision}; rebuild the package");
+
+		var expected = units.SelectMany(unit => unit.Functions
+			.Where(function => function.GenericParameters.Count == 0)
+			.Select(function => Cvolo.Analysis.BindingContext.CallableAbiContractKey(unit.Namespace, function.Name, function.Parameters.Select(parameter => parameter.Type))))
+			.ToHashSet(StringComparer.Ordinal);
+
+		if (!expected.SetEquals(AbiContracts.Keys))
+			throw Invalid("callable ABI contracts do not cover the concrete package API exactly");
+
+		foreach (var (key, contract) in AbiContracts)
+		{
+			if (string.IsNullOrWhiteSpace(key) || string.IsNullOrWhiteSpace(contract) || !contract.StartsWith("abi-signature:", StringComparison.Ordinal))
+				throw Invalid("invalid callable ABI contract descriptor");
+		}
 	}
 
 	private static void VerifyFieldShape(PackageStructLayout layout, PackageApiStruct type, string? ns)

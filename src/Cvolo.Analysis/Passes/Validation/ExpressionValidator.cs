@@ -3405,7 +3405,16 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
-		context.ResolvedNativeFunctionAddresses[address] = (conventionMatches[0], delegateType);
+		var selected = conventionMatches[0];
+		if (!context.AbiPlans.MatchesNativeCallback(selected, delegateType.ReturnType, delegateType.Parameters.Select(parameter => parameter.Type).ToArray(), delegateType.CallingConvention))
+		{
+			context.Diagnostics.Report(currentFileContext, address.Span,
+				$"Function transport does not match native delegate '{delegateType.Name}' on the selected target.",
+				DiagnosticIds.FunctionAddressSignatureMismatch);
+			return;
+		}
+
+		context.ResolvedNativeFunctionAddresses[address] = (selected, delegateType);
 	}
 
 	private static bool NativeFunctionSignatureMatches(FunctionSymbol function, DelegateTypeSymbol delegateType)
@@ -3413,12 +3422,12 @@ internal sealed class ExpressionValidator(
 		if (function.IsVariadic || function.Parameters.Count != delegateType.Parameters.Count)
 			return false;
 
-		if (!function.ReturnType.Equals(delegateType.ReturnType))
+		if (!function.ReturnType.Identity.Equals(delegateType.ReturnType.Identity))
 			return false;
 
 		for (var i = 0; i < function.Parameters.Count; i++)
 		{
-			if (!function.Parameters[i].Type.Equals(delegateType.Parameters[i].Type))
+			if (!function.Parameters[i].Type.Identity.Equals(delegateType.Parameters[i].Type.Identity))
 				return false;
 		}
 

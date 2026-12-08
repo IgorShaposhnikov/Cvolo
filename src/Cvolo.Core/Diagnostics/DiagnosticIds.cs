@@ -505,6 +505,11 @@ public static class DiagnosticIds
 
 	/// <summary>A native-ABI function's signature is not representable across the C ABI boundary.</summary>
 	public const string NativeAbiFunctionSignatureInvalid = "CVLF2061";
+
+	/// <summary>
+	/// A reconstructed package callable disagrees with its producer ABI contract.
+	/// </summary>
+	public const string ImportedCallableAbiMismatch = "CVLF2063";
 	public const string NativeDelegateGenericUnsupported = "CVLF2062";
 
 	/// <summary>'unsafe union' requires at least one field.</summary>

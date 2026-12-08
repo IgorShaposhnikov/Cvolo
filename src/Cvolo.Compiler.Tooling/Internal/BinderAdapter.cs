@@ -188,7 +188,11 @@ internal static class BinderAdapter
 					binder.Context.PackageTemplateUnits.Add(external.Unit);
 
 				if (external.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
-					binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
+					{
+						binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
+						if (external.AbiContracts is not null)
+							binder.Context.RegisterImportedAbiContracts(externalContext, external.AbiContracts);
+					}
 			}
 
 			binder.Context.BaseSourcePaths.UnionWith(snapshot.BaseSourceFiles.Select(Path.GetFullPath));
@@ -198,6 +202,7 @@ internal static class BinderAdapter
 				lock (BindLock)
 				{
 					binder.Bind(allUnits, observer, bindOperationId);
+					binder.Context.ValidateImportedAbiContracts();
 				}
 				binderContext = binder.Context;
 			}
