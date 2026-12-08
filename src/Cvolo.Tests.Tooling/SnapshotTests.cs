@@ -1487,4 +1487,65 @@ public sealed class SnapshotTests
 		Assert.Same(first.Type, Read(original, true).Type);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Borrowed aggregate fields retain the current nominal owner, and
+	/// borrowing a projection uses the root's mutable-borrow capability.
+	/// </summary>
+	[Theory]
+	[InlineData("refvar current = refvar point;", "current.X")]
+	[InlineData("refvar int current = refvar point.X;", "current")]
+	[InlineData("refvar current = refvar values[0];", "current")]
+	public void ScalarBodyBindingReusesAggregateBorrows(string borrow, string target)
+	{
+		const string library = "public struct Point { public int X; }";
+		var main = "int main() { var Point point = Point { X = 1 }; var int[2] values = { 1, 2 }; "
+			+ borrow + " " + target + " = 3; return " + target + "; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var mainId = project.GetDocumentId("Main.cvl");
+
+		(QueryDependency Binding, PointerTypeSymbol Reference) Read(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var declaration = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[2]);
+			var reference = Assert.IsType<PointerTypeSymbol>(context.VariableSymbols[declaration].Type);
+			Assert.True(reference.IsMutable);
+			if (target == "current.X")
+				Assert.Same(context.StructTypes["Point"], reference.ReferencedType);
+			else
+				Assert.Equal("int", reference.ReferencedType.Name);
+
+			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[3]);
+			var operation = context.ResolvedBinaryExpressions[Assert.IsType<BinaryExpressionSyntax>(statement.Expression)];
+			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, operation.BuiltinOperatorKind);
+			return (Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" }), reference);
+		}
+
+		var first = Read(original);
+		var unrelated = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From(library + " int Helper() { return 1; }"));
+		var reused = Read(unrelated);
+		Assert.Same(first.Binding.Stamp, reused.Binding.Stamp);
+		Assert.NotSame(first.Reference, reused.Reference);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var invalid = main.Replace("var Point point", "val Point point", StringComparison.Ordinal)
+				.Replace("var int[2] values", "val int[2] values", StringComparison.Ordinal);
+			var edited = original.WithDocument(mainId, SourceText.From(invalid), mode);
+			var context = edited.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var rejected = Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			Assert.Equal(first.Binding.Key, rejected.Key);
+			Assert.NotSame(first.Binding.Stamp, rejected.Stamp);
+			Assert.Contains(edited.GetDocument(mainId).GetDiagnostics(), diagnostic =>
+				diagnostic.Message.Contains("Cannot take a mutable reference", StringComparison.Ordinal));
+		}
+
+		Assert.Same(first.Reference, Read(original).Reference);
+		GC.KeepAlive(original);
+	}
 }

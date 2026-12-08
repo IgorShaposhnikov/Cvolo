@@ -236,9 +236,20 @@ internal static class ScalarBodyBindingQueries
 		if (declaration.Type is not null && referenceInference is null && declared is null)
 			return null;
 
-		var value = declaration.Initializer is BorrowExpressionSyntax { Expression: IdentifierExpressionSyntax source } borrow
-			? new BorrowFact(source.Name, borrow.IsMutable)
-			: CaptureValue(context, declaration.Initializer, binaries, calls);
+		ValueFact? value;
+		if (declaration.Initializer is BorrowExpressionSyntax borrow)
+		{
+			var source = CaptureValue(context, borrow.Expression, binaries, calls);
+			if (source is not (IdentifierFact or MemberFact or IndexFact))
+				return null;
+
+			value = new BorrowFact(source, borrow.IsMutable);
+		}
+		else
+		{
+			value = CaptureValue(context, declaration.Initializer, binaries, calls);
+		}
+
 		if (referenceInference is not null && value is not BorrowFact)
 			return null;
 		if (declaration.Initializer is not null && value is null)
@@ -291,10 +302,16 @@ internal static class ScalarBodyBindingQueries
 		if (scalar is not null)
 			return scalar;
 
-		if (name.Contains('<') || name.Contains('*') || name.StartsWith("ref", StringComparison.Ordinal))
+		if (name.Contains('<') || name.Contains('*'))
 			return null;
 
 		var type = context.ResolveType(name);
+		if (type is PointerTypeSymbol reference)
+		{
+			var referent = CaptureStorage(context, reference.ReferencedType, calls, []);
+			return referent is null ? null : new StorageType(referent.Element, Item: referent, ReferenceMutable: reference.IsMutable);
+		}
+
 		return type is null ? null : CaptureStorage(context, type, calls, []);
 	}
 
@@ -417,7 +434,7 @@ internal static class ScalarBodyBindingQueries
 		{
 			var receiver = CaptureValue(context, memberAccess.Expression, binaries, calls);
 			if (receiver is not (IdentifierFact or MemberFact or IndexFact)
-				|| ValueType(null, receiver, calls.Names, [])?.Structure is null)
+				|| MemberOwner(ValueType(null, receiver, calls.Names, []))?.Structure is null)
 				return null;
 
 			// A dotted type or qualified global wins before ordinary member
@@ -714,8 +731,7 @@ internal static class ScalarBodyBindingQueries
 		if (type is null)
 			return false;
 
-		if (local.Value is BorrowFact { Mutable: true } borrow
-			&& (!access.TryGetValue(borrow.Source, out var sourceAccess) || !sourceAccess.Slot))
+		if (local.Value is BorrowFact borrow && !CanBorrow(borrow, names, access))
 			return false;
 
 		names.Add(local.Name, type);
@@ -726,7 +742,7 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	/// <summary>
-	/// Admits only direct borrows of primitive locals and parameters. Reference
+	/// Admits exact explicit borrows of finite local storage. Reference
 	/// conversions, implicit borrow formation and copied reference bindings
 	/// still require the ordinary validator.
 	/// </summary>
@@ -734,18 +750,32 @@ internal static class ScalarBodyBindingQueries
 	{
 		if (actual?.ReferenceMutable is not null)
 		{
-			if (value is not BorrowFact || declared is not null
+			if (value is not BorrowFact || (declared is not null && declared != actual)
 				|| (referenceInference is { } requested && requested != actual.ReferenceMutable))
 				return null;
 
 			return actual;
 		}
 
-		if (referenceInference is not null || value is BorrowFact)
+		if (referenceInference is not null || value is BorrowFact || declared?.ReferenceMutable is not null)
 			return null;
 
 		var type = declared ?? actual;
 		return type is not null && (actual is null || type == actual) ? type : null;
+	}
+
+	/// <summary>
+	/// Mutable borrowing follows the ordinary IsExpressionMutable rule,
+	/// not the more permissive rule for writes into bare typed aggregates.
+	/// Borrowing through an existing reference remains outside this subset.
+	/// </summary>
+	private static bool CanBorrow(BorrowFact borrow, Dictionary<string, StorageType> names, Dictionary<string, LocalAccess> access)
+	{
+		var root = RootName(borrow.Source);
+		if (root is null || !names.TryGetValue(root, out var storage) || storage.ReferenceMutable is not null)
+			return false;
+
+		return !borrow.Mutable || (access.TryGetValue(root, out var capability) && capability.Slot);
 	}
 
 	private static bool BindAssignment(QueryContext query, AssignmentFact assignment, Dictionary<string, StorageType> names,
@@ -774,6 +804,8 @@ internal static class ScalarBodyBindingQueries
 		}
 
 		var writable = assignment.Target is IdentifierFact ? capability.Slot : capability.Projection;
+		if (names[root].ReferenceMutable is { } referenceMutable)
+			writable = referenceMutable;
 		if (!writable)
 			return false;
 
@@ -782,8 +814,8 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	/// <summary>
-	/// Projection mutability belongs to the root local throughout the finite
-	/// by-value aggregate path. References are not part of this domain yet.
+	/// Finds the root local for finite by-value paths and member paths
+	/// through a direct local reference.
 	/// </summary>
 	private static string? RootName(ValueFact value)
 	{
@@ -806,7 +838,8 @@ internal static class ScalarBodyBindingQueries
 		query?.CheckCancellation();
 		if (value is BorrowFact borrow)
 		{
-			if (!names.TryGetValue(borrow.Source, out var referent) || !referent.IsPrimitive)
+			var referent = ValueType(query, borrow.Source, names, binaries);
+			if (referent is null || referent.ReferenceMutable is not null)
 				return null;
 
 			return new StorageType(referent.Element, Item: referent, ReferenceMutable: borrow.Mutable);
@@ -829,7 +862,7 @@ internal static class ScalarBodyBindingQueries
 
 		if (value is MemberFact memberRead)
 		{
-			if (ValueType(query, memberRead.Receiver, names, binaries)?.Structure is not { } owner)
+			if (MemberOwner(ValueType(query, memberRead.Receiver, names, binaries))?.Structure is not { } owner)
 				return null;
 
 			var field = owner.Fields.Items.FirstOrDefault(candidate => candidate.Name == memberRead.Name);
@@ -896,6 +929,15 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	/// <summary>
+	/// Ordinary member lookup unwraps exactly one safe reference. Indexing
+	/// does not use this rule and continues to require an array receiver.
+	/// </summary>
+	private static StorageType? MemberOwner(StorageType? receiver)
+	{
+		return receiver?.ReferenceMutable is not null ? receiver.Item : receiver;
+	}
+
+	/// <summary>
 	/// Computes the canonical operation on temporary syntax and retains only
 	/// its immutable primitive facts. No syntax or mutable symbol is cached.
 	/// </summary>
@@ -933,7 +975,7 @@ internal static class ScalarBodyBindingQueries
 	private sealed record IntegerFact(ulong Value, string? LiteralType) : ValueFact;
 	private sealed record BooleanFact(bool Value) : ValueFact;
 	private sealed record IdentifierFact(string Name) : ValueFact;
-	private sealed record BorrowFact(string Source, bool Mutable) : ValueFact;
+	private sealed record BorrowFact(ValueFact Source, bool Mutable) : ValueFact;
 	private sealed record BinaryFact(int Index, string Operator, ValueFact Left, ValueFact Right) : ValueFact;
 	private sealed record StructureValueFact(StorageType Type, Sequence<InitializerFact> Members) : ValueFact;
 	private sealed record InitializerFact(string Name, ValueFact Value);
