@@ -1,3 +1,5 @@
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Validation;
@@ -96,5 +98,26 @@ public sealed class TypeFactsQueryTests
 
 		context.StructTypes.Remove("QueryNominal");
 		Assert.Null(context.ResolveType("QueryNominal"));
+	}
+
+	/// <summary>
+	/// Alias lookup observes a missing declaration, then the current target and its removal.
+	/// Its result cannot retain syntax from the previous declaration.
+	/// </summary>
+	[Fact]
+	public void AliasLookupTracksNegativeAndChangedDeclarations()
+	{
+		var context = new BindingContext();
+		Assert.Null(context.ResolveType("QueryAlias"));
+		context.TypeAliases["QueryAlias"] = new TypeAliasDeclarationSyntax(new TextSpan(0, 0), "QueryAlias", "int", []);
+		Assert.Same(TypeSymbol.Int, context.ResolveType("QueryAlias"));
+
+		var before = context.SemanticQueries.GetFamilyStatistics("lookup.type.alias");
+		context.TypeAliases["QueryAlias"] = new TypeAliasDeclarationSyntax(new TextSpan(0, 0), "QueryAlias", "long", []);
+		Assert.Same(TypeSymbol.Long, context.ResolveType("QueryAlias"));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("lookup.type.alias").Computations > before.Computations);
+
+		context.TypeAliases.Remove("QueryAlias");
+		Assert.Null(context.ResolveType("QueryAlias"));
 	}
 }

@@ -2046,30 +2046,78 @@ public sealed partial class BindingContext
 			typeArgs = splitArguments;
 		}
 
-		// Priority 1: current namespace
+		var names = new List<string>();
 		if (CurrentNamespace is not null)
-		{
-			var localMangled = GetMangledName(baseName, CurrentNamespace);
-			if (TypeAliases.TryGetValue(localMangled, out var localAlias))
-				return (localMangled, localAlias);
-		}
+			names.Add(GetMangledName(baseName, CurrentNamespace));
 
-		// Priority 2: global / exact
-		if (TypeAliases.TryGetValue(baseName, out var globalAlias))
-			return (baseName, globalAlias);
-
-		// Priority 3: imported usings
+		names.Add(baseName);
 		if (CurrentUnit is not null)
 		{
 			foreach (var ns in GetActiveUsings(CurrentUnit))
+				names.Add(GetMangledName(baseName, ns));
+		}
+
+		var environment = new AliasLookupEnvironment(names);
+		foreach (var spelling in names)
+		{
+			AliasDeclarationFact? fact = null;
+			if (TypeAliases.TryGetValue(spelling, out var declaration))
 			{
-				var importedMangled = GetMangledName(baseName, ns);
-				if (TypeAliases.TryGetValue(importedMangled, out var importedAlias))
-					return (importedMangled, importedAlias);
+				var rhs = _aliasValidationRhs.GetValueOrDefault(spelling, declaration.Type);
+				var parameters = string.Concat(declaration.GenericParameters.Select(parameter =>
+					parameter.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + parameter));
+				fact = new AliasDeclarationFact(rhs, parameters, declaration.Visibility);
 			}
+
+			SemanticQueries.SetBindingInput(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + spelling), fact);
+		}
+
+		var selected = SemanticQueries.Get(AliasLookup, environment);
+		return selected is not null ? (selected, TypeAliases[selected]) : null;
+	}
+
+	private sealed record AliasDeclarationFact(string Target, string Parameters, Visibility Visibility);
+
+	private static readonly QueryDefinition<AliasLookupEnvironment, string?> AliasLookup = new("lookup.type.alias", EvaluateAliasLookup, revisionIndependent: true);
+
+	/// <summary>
+	/// Reads ordered declaration buckets only up to the winning alias. An empty bucket
+	/// is a real input; a newly introduced higher-priority alias invalidates the lookup.
+	/// No syntax nodes or generic parameter scopes are retained by this query.
+	/// </summary>
+	private static string? EvaluateAliasLookup(QueryContext query, AliasLookupEnvironment environment)
+	{
+		foreach (var spelling in environment.Names)
+		{
+			if (query.Read(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + spelling)) is not null)
+				return spelling;
 		}
 
 		return null;
+	}
+
+	private sealed class AliasLookupEnvironment(IEnumerable<string> names) : IEquatable<AliasLookupEnvironment>
+	{
+		public IReadOnlyList<string> Names { get; } = Array.AsReadOnly(names.ToArray());
+
+		public bool Equals(AliasLookupEnvironment? other)
+		{
+			return other is not null && Names.SequenceEqual(other.Names, StringComparer.Ordinal);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is AliasLookupEnvironment other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var name in Names)
+				hash.Add(name, StringComparer.Ordinal);
+
+			return hash.ToHashCode();
+		}
 	}
 
 	/// <summary>

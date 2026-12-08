@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Threading;
 using Cvolo.Observability.Abstractions;
 
@@ -9,14 +10,14 @@ namespace Cvolo.Analysis.Queries;
 /// </summary>
 internal sealed class QueryInputs
 {
-	private readonly Dictionary<object, InputEntry> _entries;
+	private readonly ImmutableDictionary<object, InputEntry> _entries;
 
 	public QueryInputs()
 	{
-		_entries = new();
+		_entries = ImmutableDictionary<object, InputEntry>.Empty;
 	}
 
-	private QueryInputs(Dictionary<object, InputEntry> entries)
+	private QueryInputs(ImmutableDictionary<object, InputEntry> entries)
 	{
 		_entries = entries;
 	}
@@ -28,9 +29,7 @@ internal sealed class QueryInputs
 
 	internal QueryInputs WithEntry(object key, InputEntry entry)
 	{
-		var entries = new Dictionary<object, InputEntry>(_entries);
-		entries[key] = entry;
-		return new QueryInputs(entries);
+		return new QueryInputs(_entries.SetItem(key, entry));
 	}
 
 	internal InputEntry Read(object key)
