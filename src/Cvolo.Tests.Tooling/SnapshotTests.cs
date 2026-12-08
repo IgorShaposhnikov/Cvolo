@@ -1366,4 +1366,67 @@ public sealed class SnapshotTests
 		Assert.Same(first.Stamp, Read(original).Stamp);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Unsupported syntax invalidates both body plan inputs without claiming a
+	/// complete query result. Restoring supported syntax recovers the same
+	/// logical body slots while the original snapshot remains unchanged.
+	/// </summary>
+	[Theory]
+	[InlineData(QueryCacheMode.Warm)]
+	[InlineData(QueryCacheMode.Cold)]
+	[InlineData(QueryCacheMode.Uncached)]
+	public void BodyPlanAbsenceAndRecoveryAreObserved(QueryCacheMode mode)
+	{
+		const string supported = "int main() { var size = 4; return 0; }";
+		const string unsupported = "int main() { var size = sizeof<int>(); return 0; }";
+		using var fixture = TempProject.Create(("Main.cvl", supported));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var id = project.GetDocumentId("Main.cvl");
+
+		(QueryDependency BindingInput, QueryDependency FlowInput) Read(ProjectSnapshot snapshot, bool admitted)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var bindingReads = context.GetBodyBindingReads(function);
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Empty(flow.Diagnostics);
+
+			if (admitted)
+			{
+				Assert.Contains(bindingReads, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+				Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			}
+			else
+			{
+				Assert.DoesNotContain(bindingReads, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+				Assert.DoesNotContain(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			}
+
+			return (Assert.Single(bindingReads, read => ScalarBodyBindingQueries.IsPlanInput(read.Key)),
+				Assert.Single(flow.Reads, read => ClosedBodyFlowQueries.IsPlanInput(read.Key)));
+		}
+
+		var first = Read(original, true);
+		var edited = original.WithDocument(id, SourceText.From(unsupported), mode);
+		var absent = Read(edited, false);
+		Assert.Equal(first.BindingInput.Key, absent.BindingInput.Key);
+		Assert.Equal(first.FlowInput.Key, absent.FlowInput.Key);
+		Assert.NotSame(first.BindingInput.Stamp, absent.BindingInput.Stamp);
+		Assert.NotSame(first.FlowInput.Stamp, absent.FlowInput.Stamp);
+
+		var repaired = edited.WithDocument(id, SourceText.From(supported), mode);
+		var recovered = Read(repaired, true);
+		Assert.Equal(first.BindingInput.Key, recovered.BindingInput.Key);
+		Assert.Equal(first.FlowInput.Key, recovered.FlowInput.Key);
+		Assert.NotSame(absent.BindingInput.Stamp, recovered.BindingInput.Stamp);
+		Assert.NotSame(absent.FlowInput.Stamp, recovered.FlowInput.Stamp);
+
+		var retained = Read(original, true);
+		Assert.Same(first.BindingInput.Stamp, retained.BindingInput.Stamp);
+		Assert.Same(first.FlowInput.Stamp, retained.FlowInput.Stamp);
+		GC.KeepAlive(original);
+	}
 }
