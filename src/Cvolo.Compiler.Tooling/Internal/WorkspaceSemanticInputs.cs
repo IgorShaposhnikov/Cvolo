@@ -14,13 +14,12 @@ internal static class WorkspaceSemanticInputs
 {
 	internal sealed record DocumentInput(string FilePath, string Content);
 	internal sealed record TargetInput(string Triple, int PointerBytes);
-	internal sealed record PackageInput(string FilePath, ExternalSemanticUnitKind Kind, string? PackageId, string? Version, string? ArtifactFingerprint, string Source, string? Api, string Contracts, object? UnverifiedRevision);
 
 	internal static readonly QueryInput<string> ModuleClosure = new("compilation.module-closure");
 
-	internal static QueryInput<PackageInput> Package(int index)
+	internal static QueryInput<BodyEnvironmentInputs.PackageInput> Package(int index)
 	{
-		return new QueryInput<PackageInput>("compilation.package:" + index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+		return BodyEnvironmentInputs.Package(index);
 	}
 
 	internal static readonly QueryInput<TargetInput> Target = new("compilation.target");
@@ -49,6 +48,7 @@ internal static class WorkspaceSemanticInputs
 			BaseSourceFiles = baseSourceFiles
 		});
 		inputs = inputs.Capture(ModuleClosure, closure, previous);
+		inputs = inputs.Capture(BodyEnvironmentInputs.PackageCount, externalUnits.Count, previous);
 		for (var index = 0; index < externalUnits.Count; index++)
 		{
 			var unit = externalUnits[index];
@@ -63,16 +63,16 @@ internal static class WorkspaceSemanticInputs
 			var unverified = unit.Kind == ExternalSemanticUnitKind.ExternalPackageApi && unit.SerializedApi is null && string.IsNullOrEmpty(unit.Unit.Context.Source)
 				? new object()
 				: null;
-			var value = new PackageInput(unit.Unit.Context.FilePath, unit.Kind, unit.PackageId, unit.PackageVersion, unit.ArtifactFingerprint, unit.Unit.Context.Source, unit.SerializedApi, contracts, unverified);
+			var value = new BodyEnvironmentInputs.PackageInput(unit.Unit.Context.FilePath, unit.Kind == ExternalSemanticUnitKind.ExternalPackageApi, unit.PackageId, unit.PackageVersion, unit.ArtifactFingerprint, unit.Unit.Context.Source, unit.SerializedApi, contracts, unverified);
 			inputs = inputs.Capture(Package(index), value, previous);
 		}
 
 		return inputs;
 	}
 
-	internal static PackageInput ReadPackage(QueryInputs inputs, int index)
+	internal static BodyEnvironmentInputs.PackageInput ReadPackage(QueryInputs inputs, int index)
 	{
-		return (PackageInput)inputs.Read(Package(index)).Value!;
+		return (BodyEnvironmentInputs.PackageInput)inputs.Read(Package(index)).Value!;
 	}
 
 	internal static DocumentInput ReadDocument(QueryInputs inputs, DocumentId id)

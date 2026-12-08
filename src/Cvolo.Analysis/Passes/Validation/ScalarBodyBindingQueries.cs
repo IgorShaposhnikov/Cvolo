@@ -825,6 +825,7 @@ internal static class ScalarBodyBindingQueries
 
 	private static BindingPlan? Evaluate(QueryContext query, SourceBodyIdentity identity)
 	{
+		BodyEnvironmentInputs.Require(query);
 		if (query.Read(Input(identity)) is null)
 		{
 			query.SetStatus(QueryResultStatus.Unsupported);

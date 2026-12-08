@@ -253,6 +253,65 @@ public sealed class SnapshotTests
 	}
 
 	/// <summary>
+	/// A real body demand consumes the captured producer contracts, not just
+	/// the reconstructed API names. Package replacement and removal must not
+	/// reuse a result from the previous producer closure.
+	/// </summary>
+	[Fact]
+	public void BodyQueriesTrackPackageProducerClosure()
+	{
+		var (original, document) = ExternalPackageToolingFixture.Create(OriginalText, ExternalPackageToolingFixture.NativeSurface());
+		var package = Assert.Single(original.ExternalUnits);
+
+		(QueryDependency Binding, QueryDependency Flow) Read(ProjectSnapshot snapshot, bool hasPackage)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var binding = context.GetBodyBindingReads(function);
+			var flow = context.GetBodyFlowAnalysis(function)!.Reads;
+			foreach (var reads in new[] { binding, flow })
+			{
+				Assert.Contains(reads, read => Equals(read.Key, BodyEnvironmentInputs.PackageCount));
+				Assert.Contains(reads, read => read.Key is QueryInput<string> { Name: "compilation.body-target-sdk" });
+				Assert.Equal(hasPackage, reads.Any(read => Equals(read.Key, WorkspaceSemanticInputs.Package(0))));
+			}
+
+			Assert.Empty(snapshot.GetDocument(document.Id).GetDiagnostics());
+			return (Assert.Single(binding, read => read.Key is QueryRequest { Name: "body.bind.scalar" }),
+				Assert.Single(flow, read => read.Key is QueryRequest { Name: "body.flow.complete" }));
+		}
+
+		ProjectSnapshot Replace(IReadOnlyList<Cvolo.Projects.ExternalSemanticUnit> units, ProjectSnapshot previous, QueryCacheMode mode)
+		{
+			var current = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
+			return ProjectSnapshot.CreateOwned(original.ProjectId,
+				new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = current }, units,
+				previous: previous, queryMode: mode);
+		}
+
+		var first = Read(original, true);
+		var unchanged = original.WithDocument(document.Id, document.Text);
+		var reused = Read(unchanged, true);
+		Assert.Same(first.Binding.Stamp, reused.Binding.Stamp);
+		Assert.Same(first.Flow.Stamp, reused.Flow.Stamp);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var changed = Replace([package.CreateIndependentUnit() with { ArtifactFingerprint = "replaced-producer" }], original, mode);
+			var replacement = Read(changed, true);
+			Assert.NotSame(first.Binding.Stamp, replacement.Binding.Stamp);
+			Assert.NotSame(first.Flow.Stamp, replacement.Flow.Stamp);
+
+			var removed = Read(Replace([], changed, mode), false);
+			Assert.NotSame(replacement.Binding.Stamp, removed.Binding.Stamp);
+			Assert.NotSame(replacement.Flow.Stamp, removed.Flow.Stamp);
+		}
+
+		Assert.Same(first.Binding.Stamp, Read(original, true).Binding.Stamp);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
 	/// The callable ledger includes receiver resolution and return checks for
 	/// ordinary instance and associated extension bodies.
 	/// </summary>

@@ -164,7 +164,7 @@ internal static class BinderAdapter
 				var package = WorkspaceSemanticInputs.ReadPackage(snapshot.CompilationInputs, externalIndex);
 				allUnits.Add(external.Unit);
 				binder.Context.FileContexts[external.Unit] = external.Unit.Context;
-				if (package.Kind == ExternalSemanticUnitKind.ExternalPackageApi)
+				if (package.IsApi)
 				{
 					binder.Context.ExternalPackageUnits.Add(external.Unit);
 					if (external.DefaultabilityCertificates is { Count: > 0 } certificates)
@@ -186,7 +186,7 @@ internal static class BinderAdapter
 
 				if (package.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
 					{
-						binder.Context.RegisterPackageUnit(externalContext, externalPackageId, package.Version ?? throw new InvalidOperationException("Resolved package version is missing."), package.ArtifactFingerprint, requiresProducerLayout: package.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
+						binder.Context.RegisterPackageUnit(externalContext, externalPackageId, package.Version ?? throw new InvalidOperationException("Resolved package version is missing."), package.ArtifactFingerprint, requiresProducerLayout: package.IsApi && external.StructLayouts is { Count: > 0 });
 						if (external.AbiContracts is not null)
 							binder.Context.RegisterImportedAbiContracts(externalContext, external.AbiContracts);
 					}

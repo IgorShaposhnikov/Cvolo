@@ -523,6 +523,7 @@ internal static class ClosedBodyFlowQueries
 	/// </summary>
 	private static bool Evaluate(QueryContext query, SourceBodyIdentity identity)
 	{
+		BodyEnvironmentInputs.Require(query);
 		var plan = query.Read(PlanInput(identity));
 		if (plan is null)
 		{
