@@ -1,3 +1,5 @@
+using Cvolo.Core.AST.Directives;
+using Cvolo.Syntax.Antlr;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Analysis;
@@ -171,5 +173,27 @@ public sealed class TypeFactsQueryTests
 
 		context.StructTypes.Remove(localName);
 		Assert.Null(context.ResolveType("QueryPriority"));
+	}
+
+	/// <summary>
+	/// Namespace aliases observe an absent prefix and subsequent replacement without
+	/// caching a rewritten source spelling across declaration changes.
+	/// </summary>
+	[Fact]
+	public void NamespaceAliasLookupTracksChangedPrefix()
+	{
+		var context = new BindingContext();
+		var unit = new AntlrSyntaxParser().Parse(new CompilationContext("int main() { return 0; }", "QueryAlias.cvl"))!;
+		Assert.Equal("Native.Value", context.ExpandNamespaceAlias(unit, "Native.Value"));
+		context.NamespaceAliases[unit.Context] = new Dictionary<string, UsingDirectiveSyntax>
+		{
+			["Native"] = new UsingDirectiveSyntax(new TextSpan(0, 0), "First", aliasName: "Native")
+		};
+		Assert.Equal("First.Value", context.ExpandNamespaceAlias(unit, "Native.Value"));
+
+		context.NamespaceAliases[unit.Context]["Native"] = new UsingDirectiveSyntax(new TextSpan(0, 0), "Second", aliasName: "Native");
+		Assert.Equal("Second.Value", context.ExpandNamespaceAlias(unit, "Native.Value"));
+		context.NamespaceAliases[unit.Context].Clear();
+		Assert.Equal("Native.Value", context.ExpandNamespaceAlias(unit, "Native.Value"));
 	}
 }

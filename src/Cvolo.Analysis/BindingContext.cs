@@ -1075,21 +1075,33 @@ public sealed partial class BindingContext
 		if (prefixEnd <= 0)
 			return name;
 
-		var aliases = GetNamespaceAliases(unit);
-		if (aliases.Count == 0)
-			return name;
-
 		var prefix = name[..prefixEnd];
-		if (!aliases.TryGetValue(prefix, out var alias) || alias.NamespaceName.Length == 0)
-			return name;
-
-		// A runtime value already owning this spelling keeps the path; alias expansion is a
-		// namespace-prefix fallback, never a takeover of a value path.
-		if (valueScope?.Lookup(prefix) is VariableSymbol || GlobalsByShortName.ContainsKey(prefix))
-			return name;
-
-		return alias.NamespaceName + name[prefixEnd..];
+		var aliases = GetNamespaceAliases(unit);
+		var target = aliases.TryGetValue(prefix, out var alias) ? alias.NamespaceName : null;
+		var shadowed = !string.IsNullOrEmpty(target) &&
+			(valueScope?.Lookup(prefix) is VariableSymbol || GlobalsByShortName.ContainsKey(prefix));
+		var key = new NamespaceAliasKey(unit.Context.FilePath, prefix, shadowed);
+		SemanticQueries.SetBindingInput(NamespaceAliasBucket(key), target);
+		var expanded = SemanticQueries.Get(NamespaceAliasLookup, key);
+		return expanded is null ? name : expanded + name[prefixEnd..];
 	}
+
+	private sealed record NamespaceAliasKey(string FilePath, string Prefix, bool Shadowed);
+
+	private static QueryInput<string?> NamespaceAliasBucket(NamespaceAliasKey key)
+	{
+		return new QueryInput<string?>($"lookup.namespace.alias:{key.FilePath.Length}:{key.FilePath}{key.Prefix}");
+	}
+
+	/// <summary>
+	/// Resolves a namespace alias from the current file's captured declaration, including
+	/// its absence. Value-path precedence is explicit and no lexical scope or syntax is retained.
+	/// </summary>
+	private static readonly QueryDefinition<NamespaceAliasKey, string?> NamespaceAliasLookup = new("lookup.namespace.alias", (query, key) =>
+	{
+		var target = query.Read(NamespaceAliasBucket(key));
+		return key.Shadowed || string.IsNullOrEmpty(target) ? null : target;
+	}, revisionIndependent: true);
 
 	/// <summary>
 	/// Index of the first '.' that is not nested inside a generic argument list, so
