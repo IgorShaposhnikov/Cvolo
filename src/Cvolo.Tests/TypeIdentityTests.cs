@@ -246,25 +246,8 @@ public sealed class TypeIdentityTests
 	[Fact]
 	public void NominalConformanceDoesNotLeakAcrossEqualNames()
 	{
-		var source = new CompilationContext("""
-			interface IValue
-			{
-				int Get();
-			}
-
-			struct Value
-			{
-				int Data;
-			}
-
-			extension Value : IValue
-			{
-				int Get()
-				{
-					return 1;
-				}
-			}
-			""", "conformance.cvl");
+		var path = Path.Combine(AppContext.BaseDirectory, "TestCases", "Interfaces", "NominalConformanceIdentity.cvl");
+		var source = new CompilationContext(File.ReadAllText(path), path);
 		var parser = new AntlrSyntaxParser();
 		var unit = parser.Parse(source)!;
 		Assert.False(parser.Diagnostics.HasErrors);

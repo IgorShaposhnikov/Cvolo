@@ -1449,7 +1449,7 @@ internal sealed class ExpressionValidator(
 		return HasLeaf(context.OverloadedFunctions.Keys, memberName)
 			|| HasLeaf(context.AssociatedFunctions.Keys, memberName)
 			|| HasLeaf(context.GenericFunctionTemplates.Keys, memberName)
-			|| HasLeaf(context.GenericExtensionMethodTemplates.Keys, memberName)
+			|| HasLeaf(context.GenericExtensionMethodTemplates.Keys.Select(k => k.LookupName), memberName)
 			|| HasLeaf(context.InterfaceFunctionTemplates.Keys, memberName)
 			|| HasLeaf(context.ProtocolFunctionTemplates.Keys, memberName);
 	}
@@ -1487,7 +1487,7 @@ internal sealed class ExpressionValidator(
 		return context.OverloadedFunctions.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.AssociatedFunctions.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.GenericFunctionTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-			|| context.GenericExtensionMethodTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
+			|| context.GenericExtensionMethodTemplates.Keys.Any(k => k.LookupName.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.InterfaceFunctionTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.ProtocolFunctionTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| context.StructTypes.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
