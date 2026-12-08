@@ -508,6 +508,24 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.False(service.MatchesNativeCallback(callable, TypeSymbol.Int, [], convention));
 	}
 
+	/// <summary>
+	/// Lowering rejects detached recovery symbols even when their spelling matches a primitive.
+	/// </summary>
+	[Theory]
+	[InlineData("int")]
+	[InlineData("ptr")]
+	[InlineData("Unknown")]
+	public void LlvmLoweringRejectsUnresolvedRuntimeType(string name)
+	{
+		var loweringType = typeof(Cvolo.Emitter.LLVM.CodeGenerator).Assembly
+			.GetType("Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering", throwOnError: true)!;
+		var lowering = Activator.CreateInstance(loweringType, new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef>(), 64)!;
+		var lower = loweringType.GetMethod("Lower")!;
+
+		var exception = Assert.Throws<System.Reflection.TargetInvocationException>(() => lower.Invoke(lowering, [new TypeSymbol(name)]));
+		Assert.IsType<InvalidOperationException>(exception.InnerException);
+	}
+
 	[Fact]
 	public void AggregateSemanticPlan_RejectsUnknownTarget()
 	{

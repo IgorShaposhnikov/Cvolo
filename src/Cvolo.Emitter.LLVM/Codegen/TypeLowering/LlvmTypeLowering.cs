@@ -46,9 +46,7 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 	/// <returns>The LLVM type used when emitting normal Cvolo IR.</returns>
 	public LLVMTypeRef Lower(TypeSymbol t)
 	{
-		// Preserve the previous defensive fallback used by CodeGenerator.GetLLVMType.
-		if (t is null)
-			return LLVMTypeRef.Int32;
+		ArgumentNullException.ThrowIfNull(t);
 
 		// Managed/safe pointer values are represented as opaque byte pointers internally.
 		if (t is PointerTypeSymbol)
@@ -116,8 +114,8 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 			return typeRef;
 		}
 
-		// Primitive representations are selected by semantic identity, never by a
-		// declaration's display name. The legacy recovery path remains separate.
+		// Primitive representations are selected by semantic identity. An unresolved
+		// runtime type cannot silently acquire an unrelated integer representation.
 		return t.Identity.Primitive switch
 		{
 			PrimitiveKind.Void => LLVMTypeRef.Void,
@@ -130,8 +128,7 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 			PrimitiveKind.Double => LLVMTypeRef.Double,
 			PrimitiveKind.Bool => LLVMTypeRef.Int1,
 			PrimitiveKind.String => LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0),
-			_ when t.Name == "ptr" => LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0),
-			_ => LLVMTypeRef.Int32
+			_ => throw new InvalidOperationException($"No LLVM runtime representation for semantic type '{t.Name}'.")
 		};
 	}
 }
