@@ -74,8 +74,8 @@ internal static class ScalarBodyBindingQueries
 
 	/// <summary>
 	/// Captures only the source shapes and current lookup facts needed by the
-	/// subset. No statement validation, symbol publication or type inference
-	/// takes place here.
+	/// subset. No statement validation or symbol publication takes place here;
+	/// temporary type probes only supply argument types to overload selection.
 	/// </summary>
 	private static BodyInput? Capture(BindingContext context, FunctionDeclarationSyntax function, SymbolTable scope, List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
@@ -93,6 +93,7 @@ internal static class ScalarBodyBindingQueries
 				return null;
 
 			parameters.Add(new ParameterFact(parameter.Name, symbol.Type.Name));
+			calls.Names.TryAdd(parameter.Name, symbol.Type.Name);
 		}
 
 		var body = CaptureBlock(context, function.Body, scope, binaries, declarations, calls);
@@ -106,17 +107,26 @@ internal static class ScalarBodyBindingQueries
 	private static BlockFact? CaptureBlock(BindingContext context, BlockStatementSyntax block, SymbolTable scope,
 		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
-		var statements = new List<StatementFact>();
-		foreach (var statement in block.Statements)
+		var parentNames = calls.Names;
+		calls.Names = new Dictionary<string, string>(parentNames, StringComparer.Ordinal);
+		try
 		{
-			var fact = CaptureStatement(context, statement, scope, binaries, declarations, calls);
-			if (fact is null)
-				return null;
+			var statements = new List<StatementFact>();
+			foreach (var statement in block.Statements)
+			{
+				var fact = CaptureStatement(context, statement, scope, binaries, declarations, calls);
+				if (fact is null)
+					return null;
 
-			statements.Add(fact);
+				statements.Add(fact);
+			}
+
+			return new BlockFact(new Sequence<StatementFact>(statements));
 		}
-
-		return new BlockFact(new Sequence<StatementFact>(statements));
+		finally
+		{
+			calls.Names = parentNames;
+		}
 	}
 
 	private static StatementFact? CaptureStatement(BindingContext context, SyntaxNode statement, SymbolTable scope,
@@ -159,12 +169,21 @@ internal static class ScalarBodyBindingQueries
 
 			case ForStatementSyntax { Label: null, Body: BlockStatementSyntax body, Increment: BinaryExpressionSyntax increment } loop:
 			{
-				var initializer = CaptureLocal(context, loop.Initializer, scope, binaries, declarations, calls);
-				var condition = CaptureValue(context, loop.Condition, binaries, calls);
-				var step = CaptureAssignment(context, increment, binaries, calls);
-				var block = CaptureBlock(context, body, scope, binaries, declarations, calls);
-				return initializer is null || condition is null || step is null || block is null
-					? null : new ForFact(initializer, condition, step, block);
+				var parentNames = calls.Names;
+				calls.Names = new Dictionary<string, string>(parentNames, StringComparer.Ordinal);
+				try
+				{
+					var initializer = CaptureLocal(context, loop.Initializer, scope, binaries, declarations, calls);
+					var condition = CaptureValue(context, loop.Condition, binaries, calls);
+					var step = CaptureAssignment(context, increment, binaries, calls);
+					var block = CaptureBlock(context, body, scope, binaries, declarations, calls);
+					return initializer is null || condition is null || step is null || block is null
+						? null : new ForFact(initializer, condition, step, block);
+				}
+				finally
+				{
+					calls.Names = parentNames;
+				}
 			}
 
 			case BreakStatementSyntax { TargetLabel: null }:
@@ -186,6 +205,14 @@ internal static class ScalarBodyBindingQueries
 		var value = CaptureValue(context, declaration.Initializer, binaries, calls);
 		if (declaration.Initializer is not null && value is null)
 			return null;
+
+		// The overload adapter needs the types of earlier locals. This is
+		// only a probe; the query verifies every declaration independently
+		// before any semantic table is published.
+		var actual = ValueType(null, value, calls.Names, []);
+		var localType = declared ?? actual;
+		if (localType is not null)
+			calls.Names.TryAdd(declaration.Name, localType);
 
 		var index = declarations.Count;
 		declarations.Add(declaration);
@@ -227,7 +254,7 @@ internal static class ScalarBodyBindingQueries
 	private static ValueFact? CaptureValue(BindingContext context, ExpressionSyntax? expression, List<BinaryExpressionSyntax> binaries, CallCapture calls)
 	{
 		if (expression is CallExpressionSyntax call)
-			return CaptureCall(context, call, calls);
+			return CaptureCall(context, call, binaries, calls);
 
 		if (expression is BinaryExpressionSyntax binary)
 		{
@@ -262,39 +289,35 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	/// <summary>
-	/// Resolves only direct, ordinary scalar calls with already known literal
-	/// argument types. The existing overload and default queries own selection.
+	/// Resolves only direct, ordinary scalar calls with types derived from
+	/// captured literals, lexical names and admitted operations. The existing overload and default queries own selection.
 	/// All receiver, conversion, safety and recovery cases remain with the binder.
 	/// </summary>
-	private static CallFact? CaptureCall(BindingContext context, CallExpressionSyntax call, CallCapture calls)
+	private static CallFact? CaptureCall(BindingContext context, CallExpressionSyntax call, List<BinaryExpressionSyntax> binaries, CallCapture calls)
 	{
 		if (call.FunctionName.Contains('.') || call.TypeArguments.Count != 0
 			|| call.Arguments.Count != call.WrittenArgumentCount
-			|| calls.Scope.Lookup("this") is VariableSymbol
+			|| calls.Scope.Lookup("this") is VariableSymbol || calls.Names.ContainsKey("this")
+			|| calls.Names.ContainsKey(call.FunctionName)
 			|| context.Constructors.ContainsKey(call.FunctionName)
-			|| context.ResolveGlobalReference(call.FunctionName, calls.Scope, out _) is not null)
+			|| context.ResolveGlobalReference(call.FunctionName, calls.Scope, out var ambiguousGlobals) is not null
+			|| ambiguousGlobals is not null)
 			return null;
 
 		var argumentTypes = new List<TypeSymbol>();
 		var arguments = new List<ValueFact>();
 		foreach (var argument in call.Arguments)
 		{
-			switch (argument)
-			{
-				case IntegerLiteralExpressionSyntax integer when integer.Value <= int.MaxValue
-					&& ReferenceEquals(TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType), TypeSymbol.Int):
-					argumentTypes.Add(TypeSymbol.Int);
-					arguments.Add(new IntegerFact(integer.Value, integer.LiteralType));
-					break;
+			var fact = CaptureValue(context, argument, binaries, calls);
+			if (fact is null)
+				return null;
 
-				case BooleanLiteralExpressionSyntax boolean:
-					argumentTypes.Add(TypeSymbol.Bool);
-					arguments.Add(new BooleanFact(boolean.Value));
-					break;
+			var typeName = ValueType(null, fact, calls.Names, []);
+			if (typeName is null)
+				return null;
 
-				default:
-					return null;
-			}
+			argumentTypes.Add(TypeSymbol.FromName(typeName)!);
+			arguments.Add(fact);
 		}
 
 		var resolver = new CallResolver(context, new OverloadResolver(context));
@@ -334,7 +357,8 @@ internal static class ScalarBodyBindingQueries
 		}
 
 		var fact = new CallFact(calls.Targets.Count, target.Name, target.DeclaringUnit.Context.FilePath, target.ReturnType.Name,
-			new Sequence<ValueFact>(arguments), new Sequence<BoundDefaultArgument>(defaults));
+			new Sequence<ValueFact>(arguments), new Sequence<string>(argumentTypes.Select(type => type.Name)),
+			new Sequence<BoundDefaultArgument>(defaults));
 		calls.Targets.Add((call, target));
 		calls.Facts.Add(fact);
 		return fact;
@@ -481,9 +505,21 @@ internal static class ScalarBodyBindingQueries
 	/// already captured parameters or locals; global lookup and all recovery
 	/// remain the responsibility of the ordinary binder.
 	/// </summary>
-	private static string? ValueType(QueryContext query, ValueFact? value, Dictionary<string, string> names, List<BinaryBinding> binaries)
+	private static string? ValueType(QueryContext? query, ValueFact? value, Dictionary<string, string> names, List<BinaryBinding> binaries)
 	{
-		query.CheckCancellation();
+		query?.CheckCancellation();
+		if (value is CallFact call)
+		{
+			for (var index = 0; index < call.Arguments.Items.Count; index++)
+			{
+				var actual = ValueType(query, call.Arguments.Items[index], names, binaries);
+				if (actual != call.ArgumentTypes.Items[index])
+					return null;
+			}
+
+			return call.ReturnType;
+		}
+
 		if (value is BinaryFact binary)
 		{
 			var left = ValueType(query, binary.Left, names, binaries);
@@ -496,7 +532,6 @@ internal static class ScalarBodyBindingQueries
 			IntegerFact integer when integer.Value <= int.MaxValue
 				&& ReferenceEquals(TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType), TypeSymbol.Int) => "int",
 			BooleanFact => "bool",
-			CallFact call => call.ReturnType,
 			IdentifierFact identifier => names.GetValueOrDefault(identifier.Name),
 			_ => null
 		};
@@ -538,7 +573,7 @@ internal static class ScalarBodyBindingQueries
 	private sealed record IdentifierFact(string Name) : ValueFact;
 	private sealed record BinaryFact(int Index, string Operator, ValueFact Left, ValueFact Right) : ValueFact;
 	private sealed record CallFact(int Index, string Target, string FilePath, string ReturnType, Sequence<ValueFact> Arguments,
-		Sequence<BoundDefaultArgument> Defaults) : ValueFact;
+		Sequence<string> ArgumentTypes, Sequence<BoundDefaultArgument> Defaults) : ValueFact;
 	private sealed record BindingPlan(Sequence<LocalBinding> Locals, Sequence<BinaryBinding> Binaries, Sequence<CallFact> Calls);
 
 	/// <summary>
@@ -547,6 +582,7 @@ internal static class ScalarBodyBindingQueries
 	private sealed class CallCapture(SymbolTable scope)
 	{
 		public SymbolTable Scope { get; } = scope;
+		public Dictionary<string, string> Names { get; set; } = new(StringComparer.Ordinal);
 		public List<(CallExpressionSyntax Syntax, FunctionSymbol Target)> Targets { get; } = [];
 		public List<CallFact> Facts { get; } = [];
 	}

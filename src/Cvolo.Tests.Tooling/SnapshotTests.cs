@@ -1077,4 +1077,51 @@ public sealed class SnapshotTests
 		Assert.Same(first.Stamp, Read(original).Stamp);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Scalar argument typing follows lexical scopes and preserves nested call
+	/// order. Default changes invalidate an unedited caller in every cache mode.
+	/// </summary>
+	[Fact]
+	public void ScalarBodyBindingReusesComputedCallArguments()
+	{
+		const string main = "int main() { int value = 1; var int result = 0; { int item = 2; result = Read(Next(value + item)); } return result; }";
+		const string library = "int Next(int value) { return value; } int Read(int value, int mode = 5) { return value + mode; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var libraryId = project.GetDocumentId("Lib.cvl");
+
+		QueryDependency Read(ProjectSnapshot snapshot, ulong expected)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var outer = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Read");
+			var inner = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Next");
+			Assert.Same(inner.Key, outer.Key.Arguments[0]);
+			Assert.Equal(1, outer.Key.WrittenArgumentCount);
+			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(outer.Key.Arguments[1]).Value);
+			var addition = Assert.IsType<BinaryExpressionSyntax>(Assert.Single(inner.Key.Arguments));
+			Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, context.ResolvedBinaryExpressions[addition].BuiltinOperatorKind);
+			Assert.Same(context.Globals.Lookup(inner.Value.Name), inner.Value);
+			Assert.Same(context.Globals.Lookup(outer.Value.Name), outer.Value);
+			Assert.Empty(snapshot.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics());
+			return Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		}
+
+		var first = Read(original, 5);
+		var unrelated = original.WithDocument(libraryId, SourceText.From(library + " int Helper() { return 1; }"));
+		Assert.Same(first.Stamp, Read(unrelated, 5).Stamp);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = original.WithDocument(libraryId, SourceText.From(library.Replace("= 5", "= 7", StringComparison.Ordinal)), mode);
+			var changed = Read(edited, 7);
+			Assert.Equal(first.Key, changed.Key);
+			Assert.NotSame(first.Stamp, changed.Stamp);
+		}
+
+		Assert.Same(first.Stamp, Read(original, 5).Stamp);
+		GC.KeepAlive(original);
+	}
 }
