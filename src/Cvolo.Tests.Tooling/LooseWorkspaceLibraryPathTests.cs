@@ -1,6 +1,10 @@
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
+using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Compiler.Tooling;
 using Cvolo.Core.Layout;
 using Cvolo.Core.Packages;
@@ -292,6 +296,20 @@ public sealed class LooseWorkspaceLibraryPathTests
 		PackageApiFunction function,
 		string version = "1.0.0")
 	{
+		// The synthetic executable slice must carry the same managed ABI descriptor
+		// as a real package producer, even though these tests never execute its bytes.
+		var target = TargetContext.Create(TargetTriple.HostTriple(), IntPtr.Size);
+		var service = new AbiPlanService(new TypeLayoutService(target));
+		var returnType = ResolveFixturePrimitive(function.ReturnType);
+		var parameterTypes = function.Parameters.Select(parameter => ResolveFixturePrimitive(parameter.Type)).ToArray();
+		if (!service.TryGetSignature(returnType, parameterTypes, AbiSignatureKind.Internal, null, false, out var plan)
+			|| !plan.TryGetExternalContract(out var contract))
+		{
+			throw new InvalidOperationException("Could not produce the fixture callable ABI contract.");
+		}
+
+		var key = BindingContext.CallableAbiContractKey(namespaceName, function.Name, function.Parameters.Select(parameter => parameter.Type));
+
 		var manifestJson = JsonSerializer.Serialize(new
 		{
 			Format = "cvlib.slice-manifest.v1",
@@ -318,6 +336,8 @@ public sealed class LooseWorkspaceLibraryPathTests
 					Target = TargetTriple.HostTriple(),
 					PointerBytes = IntPtr.Size,
 					LayoutRevision = LayoutCompatibility.CurrentRevision,
+					AbiRevision = AbiSignaturePlan.ContractRevision,
+					AbiContracts = new Dictionary<string, string>(StringComparer.Ordinal) { [key] = contract },
 				},
 			],
 			Units =
@@ -339,6 +359,21 @@ public sealed class LooseWorkspaceLibraryPathTests
 		writer.SetSector(1, sector1);
 		writer.SetSector(3, new byte[] { 0 });
 		writer.WriteUnsigned(path);
+	}
+
+	/// <summary>
+	/// Resolves the primitive types used by the synthetic package fixture.
+	/// Unsupported fixture types must not silently acquire an arbitrary ABI.
+	/// </summary>
+	private static TypeSymbol ResolveFixturePrimitive(string name)
+	{
+		return name switch
+		{
+			"void" => TypeSymbol.Void,
+			"int" => TypeSymbol.Int,
+			"float" => TypeSymbol.Float,
+			_ => throw new InvalidOperationException($"Unsupported fixture type '{name}'.")
+		};
 	}
 
 	private static void WriteApiOnlyLibrary(string path)
