@@ -239,4 +239,83 @@ public sealed class QueryRuntimeTests
 		snapshot.SetBindingInput(input, 20);
 		Assert.Equal(21, snapshot.Get(root, 0, cancellation));
 	}
+
+	/// <summary>
+	/// All cache policies execute the same dependency graph. An uncached root still
+	/// shares its diamond dependencies within the transaction, never between roots.
+	/// </summary>
+	[Theory]
+	[InlineData(0, 0L, 2L, 1L)]
+	[InlineData(1, 2L, 0L, 1L)]
+	[InlineData(2, 4L, 0L, 0L)]
+	public void CacheModesPreserveQueryMeaning(int cacheMode, long computations, long reuses, long rootHits)
+	{
+		var mode = (QueryCacheMode)cacheMode;
+		var input = new QueryInput<int>("mode.value");
+		var child = new QueryDefinition<int, int>("mode.child", (query, _) => query.Read(input), revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("mode.root", (query, key) =>
+			query.Require(child, key) + query.Require(child, key), revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 7);
+		var first = new QuerySnapshot(inputs);
+		Assert.Equal(14, first.Get(root, 0));
+
+		var next = first.ApplyChanges(inputs, mode);
+		Assert.Equal(14, next.Get(root, 0));
+		Assert.Equal(14, next.Get(root, 0));
+		Assert.Equal(computations, next.Statistics.Computations);
+		Assert.Equal(reuses, next.Statistics.Reuses);
+		Assert.Equal(rootHits, next.GetFamilyStatistics("mode.root").Hits);
+		if (mode == QueryCacheMode.Uncached)
+			Assert.Equal(0, next.Statistics.Entries);
+
+		Assert.Equal(14, first.Get(root, 0));
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// Cancellation during nested demand abandons the parent and the unfinished
+	/// child without retaining either result. A subsequent demand can retry.
+	/// </summary>
+	[Fact]
+	public void CancellationDuringNestedDemandDoesNotPublishIncompleteResults()
+	{
+		using var cancellation = new CancellationTokenSource();
+		var child = new QueryDefinition<int, int>("cancel.child", (_, key) =>
+		{
+			cancellation.Cancel();
+			return key;
+		});
+		var root = new QueryDefinition<int, int>("cancel.root", (query, key) => query.Require(child, key) + 1);
+		var snapshot = new QuerySnapshot(new QueryInputs());
+		Assert.Throws<OperationCanceledException>(() => snapshot.Get(root, 4, cancellation.Token));
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(5, snapshot.Get(root, 4));
+	}
+
+	/// <summary>
+	/// Once the conditional branch changes, its former dependency must no longer
+	/// invalidate the published result. The previous snapshot retains its answer.
+	/// </summary>
+	[Fact]
+	public void DynamicDependencyReplacementRemovesOldReverseEdges()
+	{
+		var select = new QueryInput<bool>("select");
+		var left = new QueryInput<int>("left");
+		var right = new QueryInput<int>("right");
+		var root = new QueryDefinition<int, int>("conditional", (query, _) =>
+			query.Read(select) ? query.Read(left) : query.Read(right), revisionIndependent: true);
+		var inputs = new QueryInputs().With(select, true).With(left, 2).With(right, 3);
+		var first = new QuerySnapshot(inputs);
+		Assert.Equal(2, first.Get(root, 0));
+		var next = first.ApplyChanges(inputs.With(select, false));
+		Assert.Equal(3, next.Get(root, 0));
+		Assert.DoesNotContain(next.InspectDependencies(root, 0), dependency => Equals(left, dependency.Key));
+		var before = next.Statistics.Computations;
+		next.SetBindingInput(left, 7);
+		Assert.Equal(3, next.Get(root, 0));
+		Assert.Equal(before, next.Statistics.Computations);
+		next.SetBindingInput(right, 9);
+		Assert.Equal(9, next.Get(root, 0));
+		Assert.Equal(2, first.Get(root, 0));
+	}
 }

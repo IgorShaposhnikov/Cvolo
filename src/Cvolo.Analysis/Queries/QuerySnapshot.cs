@@ -66,10 +66,22 @@ internal readonly record struct QueryStatistics(long Hits, long Computations, lo
 internal readonly record struct QueryFamilyStatistics(long Hits, long Computations, long Reuses);
 
 /// <summary>
+/// Verification modes change retention only, never the semantic evaluator.
+/// Cold retains local results without ancestor reuse. Uncached retains a dependency
+/// graph for one root transaction, then discards it before the next demand.
+/// </summary>
+internal enum QueryCacheMode
+{
+	Warm,
+	Cold,
+	Uncached
+}
+
+/// <summary>
 /// Owns one revision's publication store. Evaluation is synchronous and serialized per
 /// snapshot; ancestor locks are only acquired to copy an already published candidate.
 /// </summary>
-internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null, QueryLimits? limits = null)
+internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null, QueryLimits? limits = null, QueryCacheMode? mode = null)
 {
 	private readonly object _gate = new();
 	private readonly QueryLimits _limits = limits ?? new QueryLimits();
@@ -87,6 +99,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private readonly Dictionary<string, QueryFamilyStatistics> _families = new(StringComparer.Ordinal);
 
 	internal QueryInputs Inputs { get; private set; } = inputs;
+	internal QueryCacheMode Mode { get; } = mode ?? parent?.Mode ?? QueryCacheMode.Warm;
 
 	/// <summary>
 	/// Updates a binding-stage input before demand. Previously published entries are
@@ -116,7 +129,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 
 	private InputEntry? FindAncestorInput(object key)
 	{
-		return _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindInput(key) : null;
+		return Mode == QueryCacheMode.Warm && _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindInput(key) : null;
 	}
 
 	private InputEntry? FindInput(object key)
@@ -160,9 +173,9 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		}
 	}
 
-	public QuerySnapshot ApplyChanges(QueryInputs nextInputs)
+	public QuerySnapshot ApplyChanges(QueryInputs nextInputs, QueryCacheMode? mode = null)
 	{
-		return new QuerySnapshot(nextInputs, this, _observer, _limits);
+		return new QuerySnapshot(nextInputs, this, _observer, _limits, mode);
 	}
 
 	public TResult Get<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
@@ -224,7 +237,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	/// </summary>
 	private void TrimPublishedEntries()
 	{
-		if (_entries.Count <= _limits.MaxRetainedEntries)
+		if (Mode != QueryCacheMode.Uncached && _entries.Count <= _limits.MaxRetainedEntries)
 			return;
 
 		_evictions += _entries.Count;
@@ -254,7 +267,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 
 	internal QueryEntry? FindCandidate(QueryRequest request)
 	{
-		if (!request.Reusable || _parent is null || !_parent.TryGetTarget(out var ancestor))
+		if (Mode != QueryCacheMode.Warm || !request.Reusable || _parent is null || !_parent.TryGetTarget(out var ancestor))
 			return null;
 
 		return ancestor.FindPublished(request);

@@ -79,7 +79,8 @@ public sealed class ProjectSnapshot
 		IReadOnlyList<string> baseSourceFiles,
 		(IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? preparsed,
 		ICompilerObserver? observer,
-		ProjectSnapshot? previous)
+		ProjectSnapshot? previous,
+		QueryCacheMode? queryMode)
 	{
 		ProjectId = projectId;
 		_documents = documents;
@@ -89,7 +90,7 @@ public sealed class ProjectSnapshot
 		_preparsed = preparsed;
 		Observer = observer ?? NoopCompilerObserver.Instance;
 		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, externalUnits, baseSourceFiles, previous?.CompilationInputs);
-		SemanticQueries = new QuerySnapshot(CompilationInputs, previous?.SemanticQueries, Observer);
+		SemanticQueries = new QuerySnapshot(CompilationInputs, previous?.SemanticQueries, Observer, mode: queryMode);
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;
 		DocumentIds = [.. documents.Keys];
@@ -109,9 +110,10 @@ public sealed class ProjectSnapshot
 		IReadOnlyList<string>? baseSourceFiles = null,
 		(IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? preparsed = null,
 		ICompilerObserver? observer = null,
-		ProjectSnapshot? previous = null)
+		ProjectSnapshot? previous = null,
+		QueryCacheMode? queryMode = null)
 	{
-		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous);
+		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous, queryMode);
 
 		foreach (var document in snapshot.Documents.Values)
 			document.OwningSnapshot = snapshot;
@@ -413,6 +415,15 @@ public sealed class ProjectSnapshot
 	/// </summary>
 	public ProjectSnapshot WithDocument(DocumentId documentId, SourceText source)
 	{
+		return WithDocument(documentId, source, null);
+	}
+
+	/// <summary>
+	/// Constructs a real edited workspace revision with a selected query retention
+	/// policy, so acceptance tests exercise the ordinary parser and binder.
+	/// </summary>
+	internal ProjectSnapshot WithDocument(DocumentId documentId, SourceText source, QueryCacheMode? queryMode)
+	{
 		ArgumentNullException.ThrowIfNull(source);
 
 		if (!_documents.TryGetValue(documentId, out var existing))
@@ -427,6 +438,6 @@ public sealed class ProjectSnapshot
 		}
 
 		var externalUnits = _externalUnits.Select(unit => unit.CreateIndependentUnit()).ToArray();
-		return CreateOwned(ProjectId, newDocuments, externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this);
+		return CreateOwned(ProjectId, newDocuments, externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this, queryMode: queryMode);
 	}
 }

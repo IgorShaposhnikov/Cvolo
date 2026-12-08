@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling;
 
 namespace Cvolo.Tests.Tooling;
@@ -314,6 +315,43 @@ public sealed class TypeLayoutViewTests
 				Assert.Equal(expected.Members.Select(member => (member.Name, member.Offset, member.Size)),
 					actual.Members.Select(member => (member.Name, member.Offset, member.Size)));
 			}
+		}
+	}
+
+	/// <summary>
+	/// Real managed workspace consumers must agree on edited layouts and diagnostics
+	/// when ancestor reuse and retained query results are disabled.
+	/// </summary>
+	[Fact]
+	public void WorkspaceLayoutAgreesAcrossCacheModes()
+	{
+		var x = Open(("Main.cvl", Source));
+		using (x.Fixture)
+		{
+			var old = x.Snapshot;
+			var id = x.Document.Id;
+			Assert.NotNull(old.GetTypeLayoutBySubject(id, "Header"));
+			var source = Source.Replace("int Length;", "long Length;", StringComparison.Ordinal);
+			var warm = old.WithDocument(id, SourceText.From(source), QueryCacheMode.Warm);
+			var cold = old.WithDocument(id, SourceText.From(source), QueryCacheMode.Cold);
+			var uncached = old.WithDocument(id, SourceText.From(source), QueryCacheMode.Uncached);
+
+			var expected = warm.GetTypeLayoutBySubject(id, "Header");
+			Assert.NotNull(expected);
+			foreach (var snapshot in new[] { cold, uncached })
+			{
+				var actual = snapshot.GetTypeLayoutBySubject(id, "Header");
+				Assert.NotNull(actual);
+				Assert.Equal(expected.Size, actual.Size);
+				Assert.Equal(expected.Alignment, actual.Alignment);
+				Assert.Equal(expected.Members.Select(member => (member.Name, member.Offset, member.Size)),
+					actual.Members.Select(member => (member.Name, member.Offset, member.Size)));
+				Assert.Equal(warm.GetDocument(id).GetDiagnostics().Select(d => (d.Id, d.Message)),
+					snapshot.GetDocument(id).GetDiagnostics().Select(d => (d.Id, d.Message)));
+				Assert.Equal(0L, snapshot.SemanticQueries.Statistics.Reuses);
+			}
+
+			Assert.Equal(0, uncached.SemanticQueries.Statistics.Entries);
 		}
 	}
 }
