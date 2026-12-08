@@ -704,4 +704,101 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(0, snapshot.Statistics.Entries);
 	}
 
+
+	/// <summary>
+	/// An older revision may be evaluating an expensive independent request.
+	/// The current revision must capture inputs and evaluate without waiting
+	/// for that request, even if the older store contains a reusable result.
+	/// </summary>
+	[Fact]
+	public async Task BusyAncestorDoesNotBlockCurrentRevision()
+	{
+		var cancellation = TestContext.Current.CancellationToken;
+		var input = new QueryInput<int>("ancestor.input");
+		var value = new QueryDefinition<int, int>("ancestor.value", (query, _) => query.Read(input), revisionIndependent: true);
+		using var release = new ManualResetEventSlim();
+		var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var blocked = new QueryDefinition<int, int>("ancestor.blocked", (_, key) =>
+		{
+			entered.SetResult();
+			release.Wait(cancellation);
+			return key;
+		});
+		var ancestor = new QuerySnapshot(new QueryInputs());
+		ancestor.SetBindingInput(input, 5);
+		Assert.Equal(5, ancestor.Get(value, 0, cancellation));
+		var child = ancestor.ApplyChanges(new QueryInputs());
+		var oldDemand = Task.Run(() => ancestor.Get(blocked, 9, cancellation), cancellation);
+
+		try
+		{
+			await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellation);
+			var currentDemand = Task.Run(() =>
+			{
+				child.SetBindingInput(input, 5);
+				return child.Get(value, 0, cancellation);
+			}, cancellation);
+
+			Assert.Equal(5, await currentDemand.WaitAsync(TimeSpan.FromSeconds(10), cancellation));
+			Assert.Equal(1, child.GetFamilyStatistics("ancestor.value").Computations);
+			Assert.Equal(0, child.GetFamilyStatistics("ancestor.value").Reuses);
+			Assert.False(oldDemand.IsCompleted);
+		}
+		finally
+		{
+			release.Set();
+			await oldDemand;
+		}
+
+		Assert.Equal(5, ancestor.Get(value, 0, cancellation));
+		Assert.Equal(5, child.Get(value, 0, cancellation));
+	}
+
+	/// <summary>
+	/// Validated reusable results must not pin their previous publication
+	/// store or local-only payloads once the previous revision is released.
+	/// </summary>
+	[Fact]
+	public void ReusedResultsDoNotRetainObsoleteSnapshot()
+	{
+		var input = new QueryInput<int>("lifetime.input");
+		var value = new QueryDefinition<int, int>("lifetime.value", (query, _) => query.Read(input), revisionIndependent: true);
+		var (current, previous, localPayload) = CreateRevisionWithLocalPayload(input, value);
+
+		for (var attempt = 0; attempt < 3 && (previous.IsAlive || localPayload.IsAlive); attempt++)
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+			GC.Collect();
+		}
+
+		Assert.False(previous.IsAlive);
+		Assert.False(localPayload.IsAlive);
+		Assert.Equal(5, current.Get(value, 0));
+		Assert.Equal(1, current.GetFamilyStatistics("lifetime.value").Reuses);
+		GC.KeepAlive(current);
+	}
+
+	/// <summary>
+	/// Keep the previous revision and its local payload outside the caller's
+	/// JIT lifetime so the collection test measures retained references.
+	/// </summary>
+	[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+	private static (QuerySnapshot Current, WeakReference Previous, WeakReference LocalPayload) CreateRevisionWithLocalPayload(
+		QueryInput<int> input, QueryDefinition<int, int> value)
+	{
+		var previous = new QuerySnapshot(new QueryInputs());
+		previous.SetBindingInput(input, 5);
+		var payload = new object();
+		var local = new QueryDefinition<int, object>("lifetime.local", (_, _) => payload);
+		Assert.Same(payload, previous.Get(local, 0));
+		Assert.Equal(5, previous.Get(value, 0));
+
+		var current = previous.ApplyChanges(new QueryInputs());
+		current.SetBindingInput(input, 5);
+		Assert.Equal(5, current.Get(value, 0));
+		Assert.Equal(1, current.GetFamilyStatistics("lifetime.value").Reuses);
+		return (current, new WeakReference(previous), new WeakReference(payload));
+	}
+
 }
