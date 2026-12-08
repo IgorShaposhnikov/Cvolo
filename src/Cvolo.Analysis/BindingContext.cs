@@ -2023,38 +2023,51 @@ public sealed partial class BindingContext
 	/// <param name="valueScope">Optional call-site scope consulted for value-path precedence.</param>
 	public VariableSymbol? ResolveQualifiedGlobal(string namespacePath, string memberName, SymbolTable? valueScope = null)
 	{
-		VariableSymbol? single = null;
-		var count = 0;
-
-		void TryPath(string ns)
-		{
-			if (count > 1)
-				return;
-			var key = GetMangledName(memberName, ns);
-			if (GlobalsByQualifiedName.TryGetValue(key, out var symbol))
-			{
-				single = symbol;
-				count++;
-			}
-		}
-
-		// 'using Alias = Namespace.Path;' rewrites the namespace prefix before the ordinary
-		// namespace-priority search runs, so the alias reaches exactly the same declaration key.
-		// The path may be the alias alone, hence ResolveNamespacePathAlias rather than the
-		// qualified-only ExpandNamespaceAlias.
 		var resolvedNamespacePath = ResolveNamespacePathAlias(CurrentUnit, namespacePath, valueScope);
-
-		TryPath(resolvedNamespacePath);
+		var paths = new List<string> { GetMangledName(memberName, resolvedNamespacePath) };
 		if (!string.IsNullOrEmpty(CurrentNamespace))
-			TryPath(GetMangledName(resolvedNamespacePath, CurrentNamespace));
+			paths.Add(GetMangledName(memberName, GetMangledName(resolvedNamespacePath, CurrentNamespace)));
+
 		if (CurrentUnit is not null)
 		{
 			foreach (var ns in GetActiveUsings(CurrentUnit))
-				TryPath(GetMangledName(resolvedNamespacePath, ns));
+			{
+				paths.Add(GetMangledName(memberName, GetMangledName(resolvedNamespacePath, ns)));
+			}
 		}
 
+		foreach (var path in paths)
+		{
+			SemanticQueries.SetBindingInput(GlobalExactInput(path), GlobalsByQualifiedName.ContainsKey(path));
+		}
 
-		return count == 1 ? single : null;
+		var selected = SemanticQueries.Get(QualifiedGlobalLookup, new OrderedLookupNames(paths));
+		return selected is null ? null : GlobalsByQualifiedName[selected];
+	}
+
+	private static readonly QueryDefinition<OrderedLookupNames, string?> QualifiedGlobalLookup =
+		new("lookup.global.qualified", EvaluateQualifiedGlobalLookup, revisionIndependent: true);
+
+	/// <summary>
+	/// Preserves the existing qualified lookup ambiguity rule, including repeated
+	/// successful paths. Only consulted buckets are dependencies; two matches
+	/// are sufficient to establish ambiguity.
+	/// </summary>
+	private static string? EvaluateQualifiedGlobalLookup(QueryContext query, OrderedLookupNames key)
+	{
+		string? selected = null;
+		foreach (var path in key.Names)
+		{
+			if (!query.Read(GlobalExactInput(path)))
+				continue;
+
+			if (selected is not null)
+				return null;
+
+			selected = path;
+		}
+
+		return selected;
 	}
 
 	// CVL1038: a generic instantiation must not be visibly 'wider' than any of its type

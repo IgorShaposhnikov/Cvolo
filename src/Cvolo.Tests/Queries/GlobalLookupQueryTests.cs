@@ -37,4 +37,34 @@ public sealed class GlobalLookupQueryTests
 		Assert.Null(ambiguous);
 		Assert.Same(first, context.ResolveGlobalReference("value", out _));
 	}
+
+	/// <summary>
+	/// Qualified lookup observes absent and competing paths and returns the
+	/// current universe's symbol after validated ancestor reuse.
+	/// </summary>
+	[Fact]
+	public void QualifiedGlobalLookupTracksCompetingPathsAcrossRevisions()
+	{
+		var context = new BindingContext { CurrentNamespace = "Local" };
+		Assert.Null(context.ResolveQualifiedGlobal("Native", "value"));
+
+		var first = new VariableSymbol("value", TypeSymbol.Int, false) { DeclaringNamespace = "Native" };
+		context.GlobalsByQualifiedName["Native.value"] = first;
+		Assert.Same(first, context.ResolveQualifiedGlobal("Native", "value"));
+
+		var next = new BindingContext(context.SemanticQueries.ApplyChanges(new Cvolo.Analysis.Queries.QueryInputs())) { CurrentNamespace = "Local" };
+		var replacement = new VariableSymbol("value", TypeSymbol.Long, false) { DeclaringNamespace = "Native" };
+		next.GlobalsByQualifiedName["Native.value"] = replacement;
+		Assert.Same(replacement, next.ResolveQualifiedGlobal("Native", "value"));
+		Assert.True(next.SemanticQueries.GetFamilyStatistics("lookup.global.qualified").Reuses > 0);
+
+		var competing = new VariableSymbol("value", TypeSymbol.Int, false) { DeclaringNamespace = "Local.Native" };
+		next.GlobalsByQualifiedName["Local.Native.value"] = competing;
+		Assert.Null(next.ResolveQualifiedGlobal("Native", "value"));
+		next.GlobalsByQualifiedName.Remove("Native.value");
+		Assert.Same(competing, next.ResolveQualifiedGlobal("Native", "value"));
+		next.GlobalsByQualifiedName.Remove("Local.Native.value");
+		Assert.Null(next.ResolveQualifiedGlobal("Native", "value"));
+		Assert.Same(first, context.ResolveQualifiedGlobal("Native", "value"));
+	}
 }
