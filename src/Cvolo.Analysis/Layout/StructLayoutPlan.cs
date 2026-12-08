@@ -53,15 +53,15 @@ public sealed class StructLayoutPlan
 		TargetDisplay = targetDisplay;
 		PointerBytes = pointerBytes;
 		Policy = policy;
-		Fields = [.. fields.OrderBy(field => field.DeclarationIndex)];
-		PhysicalFields = [.. fields.OrderBy(field => field.PhysicalIndex)];
+		Fields = Array.AsReadOnly(fields.OrderBy(field => field.DeclarationIndex).ToArray());
+		PhysicalFields = Array.AsReadOnly(fields.OrderBy(field => field.PhysicalIndex).ToArray());
 		Size = size;
 		Alignment = alignment;
 		PayloadSize = payloadSize;
-		Padding = padding;
+		Padding = Array.AsReadOnly(padding.ToArray());
 		CanonicalIdentity = canonicalIdentity;
 		Fingerprint = fingerprint ?? ComputeFingerprint(
-			typeName, targetDisplay, pointerBytes, policy, PhysicalFields, size, alignment, payloadSize, padding);
+			typeName, targetDisplay, pointerBytes, policy, PhysicalFields, size, alignment, payloadSize, Padding);
 	}
 
 	public string TypeName { get; }

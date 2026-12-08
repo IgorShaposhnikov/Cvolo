@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -838,4 +839,90 @@ public sealed class TypeLayoutServiceTests
 		Assert.Equal(new TypeLayout(plan.Size, plan.Alignment), service.GetLayout(union));
 	}
 
+
+	/// <summary>
+	/// The actual layout consumer publishes child edges and reuses immutable physical results
+	/// across independent binding universes. An edited child shape cannot reuse the old parent.
+	/// </summary>
+	[Fact]
+	public void PhysicalLayoutReusesUnchangedShapesAcrossRevisions()
+	{
+		var inputs = new QueryInputs();
+		var firstQueries = new QuerySnapshot(inputs);
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8);
+		var first = new TypeLayoutService(target, firstQueries);
+		var oldType = Struct("Outer", ("Child", Struct("Inner", ("Value", TypeSymbol.Int))));
+		var oldPlan = first.GetStructPlan(oldType);
+		Assert.Equal(4L, oldPlan.Size);
+		Assert.Single(first.InspectLayoutDependencies(oldType));
+
+		var secondQueries = firstQueries.ApplyChanges(inputs);
+		var second = new TypeLayoutService(TargetContext.Create("x86_64-pc-linux-gnu", 8), secondQueries);
+		var sameType = Struct("Outer", ("Child", Struct("Inner", ("Value", TypeSymbol.Int))));
+		var reused = second.GetStructPlan(sameType);
+		Assert.Same(oldPlan, reused);
+		Assert.Equal(3L, second.QueryStatistics.Reuses);
+		Assert.Equal(0L, second.QueryStatistics.Computations);
+		Assert.Single(second.InspectLayoutDependencies(sameType));
+
+		var changedType = Struct("Outer", ("Child", Struct("Inner", ("Value", TypeSymbol.Long))));
+		Assert.Equal(8L, second.GetStructPlan(changedType).Size);
+		Assert.Equal(3L, second.QueryStatistics.Computations);
+		Assert.Equal(4L, first.GetStructPlan(oldType).Size);
+		Assert.Equal(Service(target: "x86_64-pc-linux-gnu").GetStructPlan(changedType).Fingerprint, second.GetStructPlan(changedType).Fingerprint);
+	}
+
+	/// <summary>
+	/// Reused union storage must refer to the current variant symbol, never one from a previous
+	/// universe, even when two independent declarations have identical physical shapes.
+	/// </summary>
+	[Fact]
+	public void ReusedUnionLayoutReattachesCurrentAlignmentCarrier()
+	{
+		var inputs = new QueryInputs();
+		var oldQueries = new QuerySnapshot(inputs);
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8);
+		var first = new TypeLayoutService(target, oldQueries);
+		var oldPayload = Struct("Payload", ("Value", TypeSymbol.Long));
+		var oldUnion = new UnionTypeSymbol("Union", [new UnionFieldSymbol("Value", oldPayload, false)]);
+		Assert.Same(oldPayload, first.GetUnionPlan(oldUnion).AlignmentCarrier);
+
+		var second = new TypeLayoutService(target, oldQueries.ApplyChanges(inputs));
+		var newPayload = Struct("Payload", ("Value", TypeSymbol.Long));
+		var newUnion = new UnionTypeSymbol("Union", [new UnionFieldSymbol("Value", newPayload, false)]);
+		var reused = second.GetUnionPlan(newUnion);
+
+		Assert.Same(newPayload, reused.AlignmentCarrier);
+		Assert.NotSame(oldPayload, reused.AlignmentCarrier);
+		Assert.Equal(3L, second.QueryStatistics.Reuses);
+		Assert.Equal(0L, second.QueryStatistics.Computations);
+	}
+
+	/// <summary>
+	/// A mutable declaration's storage changes must not be hidden by a cached physical plan.
+	/// Both direct field-list edits and nested union mutations are visible at capture time.
+	/// </summary>
+	[Fact]
+	public void PhysicalShapeChangesInvalidateLayoutWithoutGenerationHeuristics()
+	{
+		var service = Service();
+		var union = new UnionTypeSymbol("Value", [new UnionFieldSymbol("A", TypeSymbol.Int, false)]);
+		var outer = Struct("Outer", ("Value", union));
+		Assert.Equal(8L, service.GetStructPlan(outer).Size);
+
+		union.IsUnsafe = true;
+		Assert.Equal(4L, service.GetStructPlan(outer).Size);
+
+		outer.Fields.Add(new StructFieldSymbol("Extra", TypeSymbol.Long));
+		Assert.Equal(16L, service.GetStructPlan(outer).Size);
+
+		union.PopulateFields([new UnionFieldSymbol("A", TypeSymbol.Long, false)]);
+		Assert.Equal(8L, service.GetStructPlan(outer).Field("Value").Size);
+
+		union.MarkLayoutIncomplete();
+		Assert.False(service.TryGetLayout(outer, out _));
+		union.PopulateFields([new UnionFieldSymbol("A", TypeSymbol.Byte, false)]);
+		Assert.True(service.TryGetLayout(outer, out var completed));
+		Assert.Equal(16L, completed.Size);
+	}
 }
