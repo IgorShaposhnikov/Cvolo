@@ -20,6 +20,40 @@ namespace Cvolo.Tests.Queries;
 public sealed class TypeFactsQueryTests
 {
 	/// <summary>
+	/// Already-published source slots cannot be used as fresh replay targets.
+	/// The caller retains ordinary validation authority rather than silently
+	/// replacing a local or materializing the same call defaults twice.
+	/// </summary>
+	[Fact]
+	public void BodyBindingRejectsPreviouslyPublishedSyntaxSlots()
+	{
+		var binder = new Binder();
+		var context = binder.Context;
+		var unit = new AntlrSyntaxParser().Parse(new CompilationContext(
+			"int QueryValue(int value = 2) { return value; } int main() { val value = QueryValue(); return value + 1; }", "BodySlots.cvl"))!;
+		context.FileContexts[unit] = unit.Context;
+		binder.Bind([unit]);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = null;
+
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var local = Assert.Single(function.Body.Statements.OfType<VariableDeclarationSyntax>());
+		var call = Assert.IsType<CallExpressionSyntax>(local.Initializer);
+		var symbol = context.VariableSymbols[local];
+		var target = context.ResolvedCalls[call];
+		Assert.Equal(0, call.WrittenArgumentCount);
+		Assert.Single(call.Arguments);
+
+		var invoked = false;
+		Assert.False(ScalarBodyBindingQueries.TryBind(context, function, new SymbolTable(context.Globals), () => invoked = true));
+		Assert.False(invoked);
+		Assert.Same(symbol, context.VariableSymbols[local]);
+		Assert.Same(target, context.ResolvedCalls[call]);
+		Assert.Single(call.Arguments);
+	}
+
+	/// <summary>
 	/// A direct Binder client has no workspace package inputs. Its actual
 	/// imported contracts and compilation options must still invalidate both
 	/// completed body demands across independent binding universes.
