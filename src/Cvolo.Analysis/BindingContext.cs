@@ -26,6 +26,8 @@ public sealed partial class BindingContext
 {
 	private readonly QuerySnapshot _queries;
 
+	internal QuerySnapshot SemanticQueries => _queries;
+
 	public BindingContext()
 		: this(new QuerySnapshot(new QueryInputs()))
 	{
