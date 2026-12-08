@@ -197,6 +197,9 @@ internal sealed class CallEmitter(
 		var funcType = codegen.FunctionTypes[emitName];
 		var args = new List<LLVMValueRef>();
 		codegen.NativeAbiFunctionPlans.TryGetValue(emitName, out var nativePlan);
+		if (nativePlan is null && resolvedFunc is not null && (resolvedFunc.IsExtern || resolvedFunc.IsExported || resolvedFunc.IsNativeAbi))
+			throw new InvalidOperationException($"Native call '{emitName}' has no declared ABI plan.");
+
 		if (nativePlan is not null && resolvedFunc is not null && !BindingContext.AbiPlans.MatchesNativeCallable(nativePlan.SemanticPlan, resolvedFunc))
 		{
 			throw new InvalidOperationException($"Bound native call '{emitName}' disagrees with the declared ABI signature.");
@@ -428,9 +431,7 @@ internal sealed class CallEmitter(
 				continue;
 			}
 
-			var isVariadic = nativePlan?.SemanticPlan.IsVariadic
-				?? ((astExterns.TryGetValue(emitName, out var ext) && ext.IsVariadic)
-					|| (astExternBlockFunctions.TryGetValue(emitName, out var blockFn) && blockFn.IsVariadic));
+			var isVariadic = nativePlan?.SemanticPlan.IsVariadic == true;
 			var declaredParamCount = nativePlan?.SemanticPlan.Parameters.Count
 				?? (codegen.FunctionParameterTypes.TryGetValue(emitName, out var fpt) ? fpt.Count : 0);
 			var isVariadicArg = isVariadic && (i + actualParamOffset >= declaredParamCount);
@@ -523,18 +524,6 @@ internal sealed class CallEmitter(
 
 		if (nativePlan is not null)
 			_nativeAggregates.ApplyCallSiteAggregateAttributes(directCall, nativePlan);
-
-		if (nativePlan is null && resolvedFunc is not null
-			&& (resolvedFunc.IsExtern || resolvedFunc.IsExported || resolvedFunc.IsNativeAbi))
-		{
-			NativeAbiAttributeEmitter.ApplyBoolCallSiteAttributes(
-				codegen.LLVMContext,
-				directCall,
-				codegen.Module.Target,
-				retTypeSymbol,
-				resolvedFunc.Parameters.Select(parameter => parameter.Type).ToArray(),
-				nativePlan?.HasSRet == true ? 1 : 0);
-		}
 
 		if (nativePlan is not null)
 		{
