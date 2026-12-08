@@ -30,20 +30,10 @@ internal sealed class DeclarationEmitter(
 	Func<TypeSymbol, LLVMTypeRef> lowerFfiType,
 	IReadOnlySet<string>? definedGlobalNames)
 {
-	private readonly Dictionary<string, ExternDeclarationSyntax> _externDeclarations = [];
-	private readonly Dictionary<string, ExternBlockFunctionSyntax> _externBlockFunctions = [];
 	private readonly Dictionary<string, ConstructorDeclarationSyntax> _constructorInitializers = [];
 	private readonly HashSet<string> _exportedSymbols = [];
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, lowerFfiType);
 
-	/// <summary>
-	/// Source extern declarations keyed by the Cvolo call-site name used by <see cref="CallEmitter"/>.
-	/// </summary>
-	public IReadOnlyDictionary<string, ExternDeclarationSyntax> ExternDeclarations => _externDeclarations;
-	/// <summary>
-	/// Source extern-block declarations keyed by their resolved Cvolo function name.
-	/// </summary>
-	public IReadOnlyDictionary<string, ExternBlockFunctionSyntax> ExternBlockFunctions => _externBlockFunctions;
 	/// <summary>
 	/// Constructor declarations that carry constructor-initializer syntax and must be consulted when
 	/// the corresponding function body is emitted.
@@ -252,7 +242,6 @@ internal sealed class DeclarationEmitter(
 				switch (member)
 				{
 					case ExternDeclarationSyntax ext:
-						_externDeclarations[ext.Name] = ext;
 						DeclareExternFunction(ext);
 						break;
 					case ExternBlockSyntax extBlock:
@@ -264,7 +253,6 @@ internal sealed class DeclarationEmitter(
 								continue;
 							}
 
-							_externBlockFunctions[sourceName] = fn;
 							DeclareExternBlockFunction(fn, funcSym);
 						}
 

@@ -96,9 +96,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 			_expressionTypes,
 			GetFFIType,
 			_coercion,
-			_values,
-			_declarations.ExternDeclarations,
-			_declarations.ExternBlockFunctions);
+			_values);
 		_statements = new StatementEmitter(
 			_codegen,
 			_cleanup,
