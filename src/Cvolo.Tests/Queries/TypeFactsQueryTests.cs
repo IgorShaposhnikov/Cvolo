@@ -145,4 +145,31 @@ public sealed class TypeFactsQueryTests
 		context.StructTypes.Remove("QueryElement");
 		Assert.Null(context.ResolveType("QueryElement*"));
 	}
+
+	/// <summary>
+	/// A previously absent nearer declaration invalidates a global lookup, while a
+	/// hidden global declaration does not affect a successful local lookup.
+	/// </summary>
+	[Fact]
+	public void NominalLookupTracksPriorityBucketsIndependently()
+	{
+		var context = new BindingContext();
+		context.CurrentNamespace = "QueryNamespace";
+		var global = new StructTypeSymbol("QueryPriority", []);
+		context.StructTypes["QueryPriority"] = global;
+		Assert.Same(global, context.ResolveType("QueryPriority"));
+
+		var localName = context.GetMangledName("QueryPriority", "QueryNamespace");
+		var local = new StructTypeSymbol(localName, []);
+		context.StructTypes[localName] = local;
+		Assert.Same(local, context.ResolveType("QueryPriority"));
+
+		var before = context.SemanticQueries.GetFamilyStatistics("lookup.type.nominal");
+		context.StructTypes.Remove("QueryPriority");
+		Assert.Same(local, context.ResolveType("QueryPriority"));
+		Assert.Equal(before.Computations, context.SemanticQueries.GetFamilyStatistics("lookup.type.nominal").Computations);
+
+		context.StructTypes.Remove(localName);
+		Assert.Null(context.ResolveType("QueryPriority"));
+	}
 }

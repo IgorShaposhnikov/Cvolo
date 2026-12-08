@@ -1614,7 +1614,7 @@ public sealed partial class BindingContext
 		};
 	});
 
-	private static readonly QueryDefinition<NominalLookupKey, int?> NominalLookup = new("lookup.type.nominal", EvaluateNominalLookup, revisionIndependent: true);
+	private static readonly QueryDefinition<NominalLookupKey, string?> NominalLookup = new("lookup.type.nominal", EvaluateNominalLookup, revisionIndependent: true);
 
 	/// <summary>
 	/// Captures the explicit lookup environment and candidate sets. Only the selected
@@ -1622,40 +1622,33 @@ public sealed partial class BindingContext
 	/// </summary>
 	private TypeSymbol? ResolveNominalType(string name)
 	{
-		var local = new List<TypeSymbol>();
-		var global = new List<TypeSymbol>();
-		var imported = new List<TypeSymbol>();
-		var spellings = new List<string>();
-		if (CurrentNamespace is not null)
+		var local = CurrentNamespace is null ? null : GetMangledName(name, CurrentNamespace);
+		var imports = CurrentUnit is null
+			? Array.Empty<string>()
+			: GetActiveUsings(CurrentUnit).Select(ns => GetMangledName(name, ns)).ToArray();
+		var key = new NominalLookupKey(local, name, new OrderedLookupNames(imports));
+		var candidates = new Dictionary<string, List<TypeSymbol>>(StringComparer.Ordinal);
+
+		void Capture(string spelling)
 		{
-			var mangled = GetMangledName(name, CurrentNamespace);
-			spellings.Add(mangled);
-			AppendNominalCandidates(mangled, local);
+			if (candidates.ContainsKey(spelling))
+				return;
+
+			var bucket = new List<TypeSymbol>();
+			AppendNominalCandidates(spelling, bucket);
+			candidates.Add(spelling, bucket);
+			SemanticQueries.SetBindingInput(NominalBucket(spelling), bucket.Count);
 		}
 
-		spellings.Add(name);
-		AppendNominalCandidates(name, global);
+		if (local is not null)
+			Capture(local);
 
-		if (CurrentUnit is not null)
-		{
-			foreach (var ns in GetActiveUsings(CurrentUnit))
-			{
-				var mangled = GetMangledName(name, ns);
-				spellings.Add(mangled);
-				AppendNominalCandidates(mangled, imported);
-			}
-		}
+		Capture(name);
+		foreach (var spelling in imports)
+			Capture(spelling);
 
-		// The priority boundaries are part of the key, including empty local/import sets.
-		var environment = string.Concat(spellings.Select(spelling => spelling.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + spelling));
-		var key = new NominalLookupKey(name, CurrentNamespace, environment);
-		var input = new QueryInput<NominalLookupCounts>("lookup.type.nominal:" + key.InputName);
-		SemanticQueries.SetBindingInput(input, new NominalLookupCounts(local.Count, global.Count, imported.Count));
 		var selected = SemanticQueries.Get(NominalLookup, key);
-		if (selected is not { } index)
-			return null;
-
-		return local.Concat(global).Concat(imported).ElementAt(index);
+		return selected is not null ? candidates[selected][0] : null;
 	}
 
 	private void AppendNominalCandidates(string name, List<TypeSymbol> candidates)
@@ -1674,29 +1667,44 @@ public sealed partial class BindingContext
 			candidates.Add(callable);
 	}
 
-	private sealed record NominalLookupKey(string Name, string? Namespace, string Environment)
+	private sealed record NominalLookupKey(string? Local, string Global, AliasLookupEnvironment Imports);
+
+	private static QueryInput<int> NominalBucket(string spelling)
 	{
-		public string InputName => Name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + Name
-			+ (Namespace is null ? "-" : Namespace.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + Namespace)
-			+ Environment;
+		return new QueryInput<int>("lookup.type.nominal.bucket:" + spelling);
 	}
 
-	private readonly record struct NominalLookupCounts(int Local, int Global, int Imported);
-
 	/// <summary>
-	/// Resolves the first nonempty priority group. Multiple declarations in that
-	/// group are ambiguous, and an empty result is a tracked negative lookup.
+	/// Reads only the priority groups that determine the answer. Empty buckets are
+	/// dependencies, including every imported bucket when neither nearer group wins.
+	/// The selected spelling is a lookup decision, not a persistent type identity.
 	/// </summary>
-	private static int? EvaluateNominalLookup(QueryContext query, NominalLookupKey key)
+	private static string? EvaluateNominalLookup(QueryContext query, NominalLookupKey key)
 	{
-		var counts = query.Read(new QueryInput<NominalLookupCounts>("lookup.type.nominal:" + key.InputName));
-		if (counts.Local != 0)
-			return counts.Local == 1 ? 0 : null;
+		if (key.Local is not null)
+		{
+			var local = query.Read(NominalBucket(key.Local));
+			if (local != 0)
+				return local == 1 ? key.Local : null;
+		}
 
-		if (counts.Global != 0)
-			return counts.Global == 1 ? 0 : null;
+		var global = query.Read(NominalBucket(key.Global));
+		if (global != 0)
+			return global == 1 ? key.Global : null;
 
-		return counts.Imported == 1 ? 0 : null;
+		string? selected = null;
+		var count = 0;
+		foreach (var spelling in key.Imports.Names)
+		{
+			var imported = query.Read(NominalBucket(spelling));
+			if (imported == 0)
+				continue;
+
+			count += imported;
+			selected = spelling;
+		}
+
+		return count == 1 ? selected : null;
 	}
 
 	/// <summary>
