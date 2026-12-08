@@ -1211,7 +1211,7 @@ public sealed class SnapshotTests
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
 			var type = Assert.IsType<Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>(context.VariableSymbols[local].Type);
-			Assert.Same(context.Globals.Lookup(type.Name), type);
+			Assert.Same(context.StructTypes[type.Name], type);
 			Assert.Equal(2, type.Fields.Count);
 			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
 			return (Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" }), type);
