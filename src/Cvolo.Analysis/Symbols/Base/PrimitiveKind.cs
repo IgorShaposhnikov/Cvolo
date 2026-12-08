@@ -4,7 +4,7 @@ namespace Cvolo.Analysis.Symbols.Base;
 /// Primitive semantic categories, independent of their spelling and target representation.
 /// Numeric values are part of the external type key schema.
 /// </summary>
-internal enum PrimitiveKind
+public enum PrimitiveKind
 {
 	None = 0,
 	Void = 1,

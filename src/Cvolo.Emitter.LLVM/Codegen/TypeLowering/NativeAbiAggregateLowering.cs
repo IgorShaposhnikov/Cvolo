@@ -138,6 +138,8 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)plan.SemanticPlan.AggregateStorageBits);
 		var intPtr = builder.BuildBitCast(storage, LLVMTypeRef.CreatePointer(naturalIntType, 0), name + ".abi.ptr");
 		var packed = builder.BuildLoad2(naturalIntType, intPtr, name + ".abi");
+		// Integer coercion does not increase the alignment of the underlying object.
+		packed.Alignment = checked((uint)plan.Alignment);
 		if (plan.SemanticPlan.RequiresAggregateWidthConversion)
 		{
 			packed = builder.BuildZExt(packed, plan.AbiType, name + ".abi.extend");
@@ -159,7 +161,8 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 			materialized = builder.BuildTrunc(materialized, naturalIntType, name + ".abi.trunc");
 		}
 		var intPtr = builder.BuildBitCast(storage, LLVMTypeRef.CreatePointer(naturalIntType, 0), name + ".abi.ptr");
-		builder.BuildStore(materialized, intPtr);
+		var store = builder.BuildStore(materialized, intPtr);
+		store.Alignment = checked((uint)plan.Alignment);
 		return storage;
 	}
 
