@@ -1078,7 +1078,7 @@ public static class CompletionQuery
 		return state.Context.OverloadedFunctions.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| state.Context.AssociatedFunctions.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| state.Context.GenericFunctionTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
-			|| state.Context.GenericExtensionMethodTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
+			|| state.Context.GenericExtensionMethodTemplates.Keys.Any(k => k.LookupName.StartsWith(prefix, StringComparison.Ordinal))
 			|| state.Context.InterfaceFunctionTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| state.Context.ProtocolFunctionTemplates.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))
 			|| state.Context.StructTypes.Keys.Any(k => k.StartsWith(prefix, StringComparison.Ordinal))

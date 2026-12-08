@@ -452,12 +452,12 @@ public sealed partial class BindingContext
 
 	/// <summary>
 	/// Extension members that declare their own type parameters (<c>extension Box { Box .From&lt;T&gt;() }</c>),
-	/// keyed by the same base mangled name shape as <see cref="OverloadedFunctions"/>
+	/// keyed by semantic owner and the base mangled name used by <see cref="OverloadedFunctions"/>
 	/// (<c>Namespace.Type.Member</c>). The owner type is retained so a call site can resolve the owner
 	/// semantically, substitute the type arguments, and only then register a concrete candidate in the
 	/// associated or instance overload table. A template never becomes a callable symbol on its own.
 	/// </summary>
-	public Dictionary<string, List<GenericExtensionMethodTemplate>> GenericExtensionMethodTemplates { get; } = [];
+	public Dictionary<(TypeIdentity Owner, string LookupName), List<GenericExtensionMethodTemplate>> GenericExtensionMethodTemplates { get; } = [];
 
 	// Store monomorphized extension method/constructor declarations
 	public List<SyntaxNode> MonomorphizedExtensionDecls { get; } = [];
@@ -500,8 +500,16 @@ public sealed partial class BindingContext
 	public Dictionary<string, InterfaceDeclarationSyntax> InterfaceTemplates { get; } = [];
 	public Dictionary<string, InterfaceTypeSymbol> InterfaceTypes { get; } = [];
 
-	// Concrete type name (mangled) -> set of canonical closed interface names it conforms to.
-	public Dictionary<string, HashSet<string>> Conformance { get; } = [];
+	// Published nominal conformance evidence belongs to the exact concrete and interface identities.
+	private readonly Dictionary<TypeIdentity, HashSet<TypeIdentity>> _conformance = [];
+
+	/// <summary>
+	/// Tests published nominal conformance without repeating source-name resolution.
+	/// </summary>
+	public bool HasInterfaceConformance(TypeSymbol owner, InterfaceTypeSymbol iface)
+	{
+		return _conformance.TryGetValue(owner.Identity, out var interfaces) && interfaces.Contains(iface.Identity);
+	}
 
 	// A conformance is only published after its members and requires-clause are validated.
 	// Records stay pending while a required contract may still be proved by a later extension.
@@ -2364,14 +2372,14 @@ public sealed partial class BindingContext
 			NormalizeGenericName(string.Join(",", m.Parameters.Select(p => p.Type))))).ToList();
 
 	/// <summary>All transitive closed interface ancestors, using the specialization's own bindings.</summary>
-	public HashSet<string> GetInterfaceAncestors(InterfaceTypeSymbol iface)
+	private HashSet<TypeIdentity> GetInterfaceAncestors(InterfaceTypeSymbol iface)
 	{
-		var result = new HashSet<string>();
+		var result = new HashSet<TypeIdentity>();
 		CollectInterfaceAncestors(iface, result);
 		return result;
 	}
 
-	private void CollectInterfaceAncestors(InterfaceTypeSymbol iface, HashSet<string> result)
+	private void CollectInterfaceAncestors(InterfaceTypeSymbol iface, HashSet<TypeIdentity> result)
 	{
 		if (!_interfaceAncestorCycles.Add(iface.Identity))
 			return;
@@ -2385,7 +2393,7 @@ public sealed partial class BindingContext
 			{
 				if (ResolveDeclaredTypeInUnit(SubstituteTypeString(baseName, substitution), unit) is not InterfaceTypeSymbol baseIface)
 					continue;
-				if (result.Add(baseIface.Name))
+				if (result.Add(baseIface.Identity))
 					CollectInterfaceAncestors(baseIface, result);
 			}
 		}
@@ -2477,8 +2485,7 @@ public sealed partial class BindingContext
 
 		return contract switch
 		{
-			InterfaceTypeSymbol requiredInterface => Conformance.TryGetValue(pending.Owner.Name, out var ifaces)
-				&& ifaces.Contains(requiredInterface.Name),
+			InterfaceTypeSymbol requiredInterface => HasInterfaceConformance(pending.Owner, requiredInterface),
 			// A generic structural requirement is a capability proof, not a direct
 			// protocol dispatch slot. Preserve legacy non-generic requires semantics;
 			// constructed requirements must check substituted signatures without width-lock.
@@ -2508,13 +2515,13 @@ public sealed partial class BindingContext
 		if (!_publishedInterfaceConformanceKeys.Add(key))
 			return;
 
-		if (!Conformance.TryGetValue(owner.Name, out var interfaces))
+		if (!_conformance.TryGetValue(owner.Identity, out var interfaces))
 		{
 			interfaces = [];
-			Conformance[owner.Name] = interfaces;
+			_conformance[owner.Identity] = interfaces;
 		}
 
-		interfaces.Add(iface.Name);
+		interfaces.Add(iface.Identity);
 		foreach (var ancestor in GetInterfaceAncestors(iface))
 			interfaces.Add(ancestor);
 	}
@@ -3590,7 +3597,7 @@ public sealed partial class BindingContext
 		{
 			foreach (var prefix in prefixes)
 			{
-				if (GenericExtensionMethodTemplates.TryGetValue($"{prefix}.{memberName}", out var templates))
+				if (GenericExtensionMethodTemplates.TryGetValue((ownerType.Identity, $"{prefix}.{memberName}"), out var templates))
 					AddFromEntry($"{prefix}.{memberName}", templates);
 			}
 
@@ -3598,13 +3605,14 @@ public sealed partial class BindingContext
 		}
 
 		var allowedPrefixes = new HashSet<string>(prefixes, StringComparer.Ordinal);
-		foreach (var entry in GenericExtensionMethodTemplates.OrderBy(e => e.Key, StringComparer.Ordinal))
+		foreach (var entry in GenericExtensionMethodTemplates.Where(e => e.Key.Owner.Equals(ownerType.Identity)).OrderBy(e => e.Key.LookupName, StringComparer.Ordinal))
 		{
-			var separator = entry.Key.LastIndexOf('.');
-			if (separator < 0 || !allowedPrefixes.Contains(entry.Key[..separator]))
+			var lookupName = entry.Key.LookupName;
+			var separator = lookupName.LastIndexOf('.');
+			if (separator < 0 || !allowedPrefixes.Contains(lookupName[..separator]))
 				continue;
 
-			AddFromEntry(entry.Key, entry.Value);
+			AddFromEntry(lookupName, entry.Value);
 		}
 
 		return results;
@@ -3924,7 +3932,7 @@ public sealed partial class BindingContext
 		// 1. Nominal Interface Check
 		if (contract is InterfaceTypeSymbol iface)
 		{
-			return Conformance.TryGetValue(baseType.Name, out var ifaces) && ifaces.Contains(iface.Name);
+			return HasInterfaceConformance(baseType, iface);
 		}
 
 		// 2. Structural Protocol Check

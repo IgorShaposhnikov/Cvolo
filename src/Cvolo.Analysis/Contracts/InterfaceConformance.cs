@@ -20,7 +20,6 @@ internal sealed class InterfaceConformance(BindingContext context)
 	public bool Conforms(TypeSymbol type, InterfaceTypeSymbol interfaceType)
 	{
 		var baseType = type is PointerTypeSymbol pointer ? pointer.ReferencedType : type;
-		return context.Conformance.TryGetValue(baseType.Name, out var interfaces)
-			&& interfaces.Contains(interfaceType.Name);
+		return context.HasInterfaceConformance(baseType, interfaceType);
 	}
 }

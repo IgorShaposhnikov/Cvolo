@@ -90,8 +90,7 @@ internal static class ImplementationNavigation
 
 						var concrete = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
 						if (concrete is null
-							|| !context.Conformance.TryGetValue(concrete.Name, out var interfaces)
-							|| !interfaces.Contains(interfaceSymbol.Name))
+							|| !context.HasInterfaceConformance(concrete, interfaceSymbol))
 						{
 							continue;
 						}
@@ -282,8 +281,7 @@ internal static class ImplementationNavigation
 
 				var concrete = context.ResolveType(context.NormalizeGenericName(extension.ExtendedTypeName));
 				if (concrete is not null
-					&& context.Conformance.TryGetValue(concrete.Name, out var interfaces)
-					&& interfaces.Contains(interfaceSymbol.Name))
+					&& context.HasInterfaceConformance(concrete, interfaceSymbol))
 				{
 					yield return (documentId, unit, extension);
 				}

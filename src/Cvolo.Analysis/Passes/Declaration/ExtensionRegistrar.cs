@@ -180,10 +180,11 @@ internal sealed class ExtensionRegistrar(
 			// into the correct overload table (associated or instance) with the arguments already substituted.
 			if (method.GenericParameters.Count > 0 && method.GenericParameters.Any(p => context.ResolveType(p) is null))
 			{
-				if (!context.GenericExtensionMethodTemplates.TryGetValue(baseMangledName, out var methodTemplates))
+				var templateKey = (extendedType.Identity, baseMangledName);
+				if (!context.GenericExtensionMethodTemplates.TryGetValue(templateKey, out var methodTemplates))
 				{
 					methodTemplates = [];
-					context.GenericExtensionMethodTemplates[baseMangledName] = methodTemplates;
+					context.GenericExtensionMethodTemplates[templateKey] = methodTemplates;
 				}
 
 				DefaultArgumentBinder.ValidateTrailingRun(method.Parameters, context);
