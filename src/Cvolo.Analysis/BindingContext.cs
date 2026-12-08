@@ -28,6 +28,9 @@ public sealed partial class BindingContext
 
 	internal QuerySnapshot SemanticQueries => _queries;
 
+	private DefaultabilityAnalyzer? _defaultability;
+	internal DefaultabilityAnalyzer Defaultability => _defaultability ??= new DefaultabilityAnalyzer(_queries);
+
 	public BindingContext()
 		: this(new QuerySnapshot(new QueryInputs()))
 	{

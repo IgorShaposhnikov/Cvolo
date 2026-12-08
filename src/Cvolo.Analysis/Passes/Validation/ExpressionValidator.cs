@@ -38,7 +38,7 @@ internal sealed class ExpressionValidator(
 	Func<SyntaxNode, bool> endsWithReturn)
 {
 	private readonly ValidationContext _validation = validation;
-	private readonly DefaultabilityAnalyzer _defaultability = new();
+	private DefaultabilityAnalyzer Defaultability => context.Defaultability;
 	private FormattingResolver? _formattingInstance;
 	private FormattingResolver Formatting
 	{
@@ -963,7 +963,7 @@ internal sealed class ExpressionValidator(
 					// formation context: struct fields are checked under an Embedded path, raw
 					// pointer defaults are unsafe-only, imported types without producer proof fail
 					// closed as Unverified.
-					ValidateDefaultPlan(defaultExpr, defaultTy, GeneralFormationContext.Instance, _defaultability);
+					ValidateDefaultPlan(defaultExpr, defaultTy, GeneralFormationContext.Instance, Defaultability);
 				}
 
 				break;
@@ -2042,7 +2042,7 @@ internal sealed class ExpressionValidator(
 		// Struct-field slots are Embedded; union variant slots are NOT struct fields and
 		// keep General semantics, so a raw-pointer variant payload does not get the embedded privilege.
 		var formation = slotFormation ?? new EmbeddedFormationContext($"{ownerTypeName}.{memberName}");
-		var analyzer = new DefaultabilityAnalyzer();
+		var analyzer = context.Defaultability;
 
 		if (defaultExpr.TypeName is null)
 		{
