@@ -831,6 +831,13 @@ public sealed class EventCatalog
 			},
 			new EventDefinition
 			{
+				EventCode = "semantic.query.completed",
+				Component = "compiler",
+				AllowedOutcomes = new HashSet<string>(Outcomes("hit", "reuse", "computed"), StringComparer.Ordinal),
+				RequiredFields = ["stage", "outcome"],
+			},
+			new EventDefinition
+			{
 				EventCode = "cache.hit",
 				Component = "core",
 			},
