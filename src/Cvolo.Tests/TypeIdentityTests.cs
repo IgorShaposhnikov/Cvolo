@@ -239,6 +239,51 @@ public sealed class TypeIdentityTests
 		Assert.False(Cvolo.Analysis.Symbols.FFI.NativeAbiSemanticSafety.ContainsResourceBearingValue(context, other));
 	}
 
+	/// <summary>
+	/// Published conformance must not authorize a distinct owner or interface with
+	/// the same display spelling, even when their member shapes are identical.
+	/// </summary>
+	[Fact]
+	public void NominalConformanceDoesNotLeakAcrossEqualNames()
+	{
+		var source = new CompilationContext("""
+			interface IValue
+			{
+				int Get();
+			}
+
+			struct Value
+			{
+				int Data;
+			}
+
+			extension Value : IValue
+			{
+				int Get()
+				{
+					return 1;
+				}
+			}
+			""", "conformance.cvl");
+		var parser = new AntlrSyntaxParser();
+		var unit = parser.Parse(source)!;
+		Assert.False(parser.Diagnostics.HasErrors);
+		var binder = new Binder();
+		binder.Context.FileContexts.Add(unit, source);
+		binder.Bind([unit]);
+		Assert.False(binder.Context.Diagnostics.HasErrors);
+
+		var context = binder.Context;
+		var owner = context.StructTypes["Value"];
+		var contract = context.InterfaceTypes["IValue"];
+		var unrelatedOwner = new StructTypeSymbol(owner.Name, []);
+		var unrelatedContract = new InterfaceTypeSymbol(contract.Name, contract.Declaration);
+
+		Assert.True(context.HasInterfaceConformance(owner, contract));
+		Assert.False(context.HasInterfaceConformance(unrelatedOwner, contract));
+		Assert.False(context.HasInterfaceConformance(owner, unrelatedContract));
+	}
+
 	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
 	{
 		var source = new CompilationContext("""

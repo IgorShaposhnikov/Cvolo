@@ -11,7 +11,7 @@ namespace Cvolo.Analysis.Symbols.Structs;
 /// </summary>
 /// <remarks>
 /// A closed specialization keeps its declaration identity and ordered canonical
-/// arguments. <see cref="Name"/> is the canonical key used by conformance evidence,
+/// arguments. <see cref="TypeSymbol.Identity"/> is the canonical key used by conformance evidence,
 /// so `IBook&lt;int&gt;` and `IBook&lt;long&gt;` are distinct even when their member
 /// shapes happen to be identical.
 /// </remarks>
