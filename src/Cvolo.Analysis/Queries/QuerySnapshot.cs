@@ -152,6 +152,30 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		}
 	}
 
+	/// <summary>
+	/// Records an immutable binding input actually read by a local consumer.
+	/// Unlike a query demand this does not create a synthetic computation.
+	/// Nested captures see the same stamp; uncached mode retains the observation.
+	/// </summary>
+	internal T ObserveBindingInput<T>(QueryInput<T> key, T value)
+	{
+		lock (_gate)
+		{
+			if (!_captures.TryGetValue(Environment.CurrentManagedThreadId, out var capture))
+				return value;
+
+			SetBindingInput(key, value);
+			var entry = Inputs.Read(key);
+			var dependency = new QueryDependency(key, entry.Stamp);
+			for (var current = capture; current is not null; current = current.Parent)
+			{
+				current.Add(dependency);
+			}
+
+			return (T)entry.Value!;
+		}
+	}
+
 	private InputEntry? FindAncestorInput(object key)
 	{
 		return Mode == QueryCacheMode.Warm && _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindInput(key) : null;

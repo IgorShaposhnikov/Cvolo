@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Queries;
+using System.Runtime.CompilerServices;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -36,6 +37,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	// Innermost breakable/continuable constructs, used to route break/continue edge states.
 	private readonly List<FlowFrameBase> _frames = [];
 	private readonly List<QueryDiagnostic> _diagnostics = [];
+	private readonly ConditionalWeakTable<SymbolTable, object> _scopeIdentities = new();
 	private IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> _callPlans = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
 
 	/// <summary>
@@ -669,7 +671,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 					var evaluated = AnalyzeExpression(ip.Operand, scope, state);
 					var testedUnion = GetTaggedUnionType(ip.Operand, scope);
 					var testedPath = testedUnion is not null ? ResolveMovePath(ip.Operand) : null;
-					if (testedPath is not null && testedUnion?.FindField(ip.VariantName) is not null)
+					if (testedPath is not null && BodyFlowTypeQueries.GetMemberType(context.SemanticQueries, testedUnion, ip.VariantName) is not null)
 					{
 						// The true edge proves the tested variant; the false edge only rules it out,
 						// leaving an already-known different variant intact.
@@ -696,9 +698,10 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	// Reads and assignments
 	private void CheckIdentifierRead(IdentifierExpressionSyntax id, SymbolTable scope, State state)
 	{
-		if (scope.Lookup(id.Name) is not VariableSymbol symbol)
+		var symbol = ReadScopeVariable(scope, id.Name, out var facts);
+		if (symbol is null)
 			return;
-		if (symbol.IsInitialized || symbol.Origin == OriginKind.Global)
+		if (facts!.IsInitialized || facts.IsGlobal)
 			return;
 
 		var path = ResolveMovePath(id) ?? new MovePath(id.Name);
@@ -758,7 +761,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		if (lvalue is MemberAccessExpressionSyntax member
 			&& GetTaggedUnionType(member.Expression, scope) is { } union
 			&& ResolveMovePath(member.Expression) is { } unionRoot
-			&& union.FindField(member.MemberName) is not null)
+			&& BodyFlowTypeQueries.GetMemberType(context.SemanticQueries, union, member.MemberName) is not null)
 		{
 			state = AddAssigned(state, unionRoot);
 			return SetActiveVariant(state, unionRoot, member.MemberName);
@@ -813,11 +816,56 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		}
 	}
 
+	/// <summary>
+	/// Captures the exact lexical lookup result, including absence and entry
+	/// availability. Scope tokens and type identities remain revision-local.
+	/// The symbol itself is used only by the current solver.
+	/// </summary>
+	private VariableSymbol? ReadScopeVariable(SymbolTable scope, string name, out VariableReadFact? facts)
+	{
+		var symbol = scope.Lookup(name) as VariableSymbol;
+		var scopeIdentity = _scopeIdentities.GetValue(scope, static _ => new object());
+		var key = new QueryInput<VariableReadFact?>("body.flow.scope-variable", (scopeIdentity, name));
+		facts = context.SemanticQueries.ObserveBindingInput(key, CaptureVariable(symbol));
+		return symbol;
+	}
+
+	/// <summary>
+	/// Separates selected global type and availability from spelling selection.
+	/// A replacement of the selected declaration's type is a distinct read
+	/// even when the name lookup result can be reused.
+	/// </summary>
+	private VariableSymbol? ReadGlobalVariable(string name)
+	{
+		var symbol = context.ResolveGlobalReference(name, out _);
+		if (symbol is not null)
+		{
+			var key = new QueryInput<VariableReadFact?>("body.flow.global-variable", symbol.QualifiedGlobalName);
+			context.SemanticQueries.ObserveBindingInput(key, CaptureVariable(symbol));
+		}
+
+		return symbol;
+	}
+
+	private bool IsScopeGlobal(SymbolTable scope, string name)
+	{
+		ReadScopeVariable(scope, name, out var facts);
+		return facts is { IsGlobal: true };
+	}
+
+	private static VariableReadFact? CaptureVariable(VariableSymbol? symbol)
+	{
+		return symbol is null ? null : new VariableReadFact(symbol.Type.Identity, symbol.IsInitialized, symbol.Origin == OriginKind.Global);
+	}
+
+	private sealed record VariableReadFact(TypeIdentity Type, bool IsInitialized, bool IsGlobal);
+
 	private bool IsRootInitialized(string root, SymbolTable scope)
 	{
-		if (scope.Lookup(root) is VariableSymbol variable)
-			return variable.IsInitialized || variable.Origin == OriginKind.Global;
-		return context.ResolveGlobalReference(root, out _) != null;
+		if (ReadScopeVariable(scope, root, out var facts) is not null)
+			return facts!.IsInitialized || facts.IsGlobal;
+
+		return ReadGlobalVariable(root) is not null;
 	}
 
 	private bool IsExhaustive(SwitchStatementSyntax s, SymbolTable scope)
@@ -1019,8 +1067,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	private State InvalidateGlobalActiveFacts(State state, SymbolTable scope)
 	{
 		var globals = state.ActiveVariants.Keys
-			.Where(path => context.ResolveGlobalReference(path.Root, out _) is not null
-				|| scope.Lookup(path.Root) is VariableSymbol { Origin: OriginKind.Global })
+			.Where(path => ReadGlobalVariable(path.Root) is not null
+				|| IsScopeGlobal(scope, path.Root))
 			.ToList();
 		if (globals.Count == 0)
 			return state;
@@ -1097,9 +1145,9 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		switch (expr)
 		{
 			case IdentifierExpressionSyntax id:
-				if (scope.Lookup(id.Name) is VariableSymbol variable)
+				if (ReadScopeVariable(scope, id.Name, out _) is { } variable)
 					return variable.Type;
-				return context.ResolveGlobalReference(id.Name, out _)?.Type;
+				return ReadGlobalVariable(id.Name)?.Type;
 
 			case MemberAccessExpressionSyntax m:
 				return ResolveType(m.Expression, scope) switch
@@ -1136,9 +1184,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	private TypeSymbol? ResolvePathType(MovePath path, SymbolTable scope)
 	{
-		var type = scope.Lookup(path.Root) is VariableSymbol variable
-			? variable.Type
-			: context.ResolveGlobalReference(path.Root, out _)?.Type;
+		var type = (ReadScopeVariable(scope, path.Root, out _) ?? ReadGlobalVariable(path.Root))?.Type;
 
 		if (type is null)
 			return null;

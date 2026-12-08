@@ -519,4 +519,36 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(3, original.Get(root, 0));
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Direct builder reads participate in nested capture and input invalidation
+	/// without fabricating a query or depending on graph retention.
+	/// </summary>
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	public void BindingInputObservationRecordsActualVersions(int mode)
+	{
+		var key = new QueryInput<int>("body.variable");
+		var definition = new QueryDefinition<int, int>("body.variable.consumer", (query, _) => query.Read(key), revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs(), mode: (QueryCacheMode)mode);
+		using var outer = snapshot.BeginReadCapture();
+		Assert.Equal(1, snapshot.ObserveBindingInput(key, 1));
+		Assert.Equal(1, snapshot.Get(definition, 0));
+
+		using (var nested = snapshot.BeginReadCapture())
+		{
+			Assert.Equal(1, snapshot.ObserveBindingInput(key, 1));
+			Assert.Equal(2, snapshot.ObserveBindingInput(key, 2));
+			var reads = nested.Complete();
+			Assert.Equal(2, reads.Count);
+			Assert.All(reads, read => Assert.Equal(key, read.Key));
+		}
+
+		Assert.Equal(2, snapshot.Get(definition, 0));
+		var observations = outer.Complete();
+		Assert.Equal(2, observations.Count(read => Equals(key, read.Key)));
+		Assert.Equal(2, observations.Where(read => Equals(key, read.Key)).Select(read => read.Stamp).Distinct().Count());
+	}
 }
