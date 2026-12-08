@@ -349,6 +349,32 @@ public sealed class TypeIdentityTests
 		Assert.Null(incompleteSize);
 	}
 
+	/// <summary>
+	/// D01 uses the selected physical layout instead of the logical payload
+	/// when an ordinary struct can be reordered to eliminate padding.
+	/// </summary>
+	[Theory]
+	[InlineData(false, 16, CopyKind.TrivialCopy)]
+	[InlineData(true, 24, CopyKind.LargeCopy)]
+	public void CopyClassificationUsesSelectedPaddingPolicy(bool sequential, int expectedSize, CopyKind expected)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(Cvolo.Analysis.Layout.TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		var type = new StructTypeSymbol("Padded",
+		[
+			new StructFieldSymbol("Kind", TypeSymbol.Byte),
+			new StructFieldSymbol("Wide", TypeSymbol.Long),
+			new StructFieldSymbol("Value", TypeSymbol.Int)
+		])
+		{
+			IsSequentialLayout = sequential
+		};
+		var analyzer = new ClassificationAnalyzer(context);
+
+		Assert.Equal(expected, analyzer.Classify(type, out var physicalSize));
+		Assert.Equal((long)expectedSize, physicalSize);
+	}
+
 	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
 	{
 		var source = new CompilationContext("""
