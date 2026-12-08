@@ -494,6 +494,65 @@ public sealed class TypeFactsQueryTests
 	}
 
 	/// <summary>
+	/// Explicit argument positions exclude an extension receiver and the
+	/// hidden delegate thunk context. Current signature changes invalidate
+	/// the immutable effect plan without altering an older revision.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void CallEffectsUseDeclaredArgumentPositions(bool isDelegate)
+	{
+		var span = new TextSpan(0, 0);
+		CallExpressionSyntax CreateCall()
+		{
+			return new CallExpressionSyntax(span, "Invoke", [], [
+				new IdentifierExpressionSyntax(span, "first"),
+				new IdentifierExpressionSyntax(span, "second")
+			]);
+		}
+
+		void Bind(BindingContext context, CallExpressionSyntax call, bool mutable)
+		{
+			var parameters = new ParameterSymbol[]
+			{
+				new("first", new PointerTypeSymbol(TypeSymbol.Int, mutable)),
+				new("second", TypeSymbol.Int)
+			};
+			if (isDelegate)
+			{
+				context.ResolvedDelegateCalls[call] = new DelegateTypeSymbol("Invoke", TypeSymbol.Void, parameters, [], [], false, null);
+			}
+			else
+			{
+				context.ResolvedCalls[call] = new FunctionSymbol("Invoke", TypeSymbol.Void, [
+					new ParameterSymbol("this", new PointerTypeSymbol(TypeSymbol.Int, false)), .. parameters
+				]) { CallableKind = CallableKind.InstanceExtension };
+			}
+		}
+
+		var first = new BindingContext();
+		var original = CreateCall();
+		Bind(first, original, true);
+		var previous = BodyFlowQueries.GetCallPlan(first, original);
+		Assert.True(previous.IsMutableReference(0));
+		Assert.False(previous.IsMutableReference(1));
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var current = CreateCall();
+		Bind(next, current, true);
+		Assert.Same(previous, BodyFlowQueries.GetCallPlan(next, current));
+
+		Bind(next, current, false);
+		var changed = BodyFlowQueries.GetCallPlan(next, current);
+		Assert.NotSame(previous, changed);
+		Assert.False(changed.IsMutableReference(0));
+		Assert.False(changed.IsMutableReference(1));
+		Assert.True(previous.IsMutableReference(0));
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
 	/// Compound symbol interning must not add an arena-local query dependency
 	/// to a reusable body. The element lookup and extent are still resolved
 	/// before interning, including when a declaration is replaced.

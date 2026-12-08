@@ -118,7 +118,13 @@ public sealed partial class BindingContext
 	internal bool TryGetFunctionSpecialization(TypeIdentity key, string name, FunctionDeclarationSyntax declaration, out FunctionSymbol? symbol)
 	{
 		if (_functionSpecializations.TryGetValue(key, out symbol))
+		{
+			// A recursive hit can be provisional. Record the exact current
+			// readiness in the caller's ledger without changing recursion or
+			// promoting the specialization to a completed body.
+			_ = GetMonomorphizationState(symbol);
 			return true;
+		}
 
 		if (!MonomorphizedFunctions.TryGetValue(name, out var conflictingSymbol)
 			&& Globals.Lookup(name) is not FunctionSymbol)

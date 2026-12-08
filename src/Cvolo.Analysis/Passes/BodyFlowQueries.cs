@@ -71,12 +71,26 @@ internal static class BodyFlowQueries
 
 	internal static CallKey Capture(BindingContext context, CallExpressionSyntax call)
 	{
-		context.ResolvedCalls.TryGetValue(call, out var callable);
-		var parameters = callable is null
-			? Enumerable.Empty<ParameterEffect>()
-			: callable.Parameters.Select(parameter => new ParameterEffect(parameter.Type is PointerTypeSymbol { IsMutable: true }, parameter.DefaultArgument));
+		// Flow consumes written argument positions, not the ABI receiver slot.
+		// Delegate invocations have their own resolved signature and never
+		// include a synthetic thunk-context parameter in the source arguments.
+		if (context.ResolvedCalls.TryGetValue(call, out var callable))
+		{
+			var parameters = callable.IsAssociated ? callable.Parameters : callable.DeclaredParameters;
+			return CreateCallKey(callable.Name, call, parameters, isDelegate: false);
+		}
 
-		return new CallKey(callable?.Name, call.WrittenArgumentCount, call.Arguments.Count, parameters);
+		if (context.ResolvedDelegateCalls.TryGetValue(call, out var delegateType))
+			return CreateCallKey(delegateType.Name, call, delegateType.Parameters, isDelegate: true);
+
+		return CreateCallKey(null, call, [], isDelegate: false);
+	}
+
+	private static CallKey CreateCallKey(string? target, CallExpressionSyntax call, IReadOnlyList<ParameterSymbol> parameters, bool isDelegate)
+	{
+		var effects = parameters.Select(parameter => new ParameterEffect(
+			parameter.Type is PointerTypeSymbol { IsMutable: true }, parameter.DefaultArgument));
+		return new CallKey(target, call.WrittenArgumentCount, call.Arguments.Count, effects, isDelegate);
 	}
 
 	private static CallFlowPlan EvaluateCall(QueryContext query, CallKey key)
@@ -111,16 +125,17 @@ internal static class BodyFlowQueries
 
 	internal sealed record ParameterEffect(bool MutableReference, BoundDefaultArgument? Default);
 
-	internal sealed class CallKey(string? target, int written, int argumentCount, IEnumerable<ParameterEffect> parameters) : IEquatable<CallKey>
+	internal sealed class CallKey(string? target, int written, int argumentCount, IEnumerable<ParameterEffect> parameters, bool isDelegate = false) : IEquatable<CallKey>
 	{
 		private string? Target { get; } = target;
 		private int Written { get; } = written;
+		private bool IsDelegate { get; } = isDelegate;
 		public int ArgumentCount { get; } = argumentCount;
 		public IReadOnlyList<ParameterEffect> Parameters { get; } = Array.AsReadOnly(parameters.ToArray());
 
 		public bool Equals(CallKey? other)
 		{
-			return other is not null && Target == other.Target && Written == other.Written
+			return other is not null && Target == other.Target && Written == other.Written && IsDelegate == other.IsDelegate
 				&& ArgumentCount == other.ArgumentCount && Parameters.SequenceEqual(other.Parameters);
 		}
 
@@ -134,6 +149,7 @@ internal static class BodyFlowQueries
 			var hash = new HashCode();
 			hash.Add(Target, StringComparer.Ordinal);
 			hash.Add(Written);
+			hash.Add(IsDelegate);
 			hash.Add(ArgumentCount);
 			foreach (var parameter in Parameters)
 				hash.Add(parameter);
