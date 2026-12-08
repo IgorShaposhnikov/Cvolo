@@ -423,8 +423,8 @@ public sealed partial class BindingContext
 	public Dictionary<string, List<VariableSymbol>> GlobalsByShortName { get; } = new(StringComparer.Ordinal);
 	// Constructors registered via 'T(...)' extension members, keyed by the struct type name
 	public Dictionary<string, List<FunctionSymbol>> Constructors { get; } = [];
-	// Store generic extension templates, keyed by the extended template struct name (mangled).
-	public Dictionary<string, List<ExtensionDeclarationSyntax>> GenericExtensionTemplates { get; } = [];
+	// Generic extension templates belong to the resolved nominal definition.
+	public Dictionary<TypeIdentity, List<ExtensionDeclarationSyntax>> GenericExtensionTemplates { get; } = [];
 	// Generic extensions can live in a different source unit than the generic owner (for example
 	// user code extending System.Result<T, E>). Keep the declaration unit per template so a later
 	// monomorphized body resolves names, spans, and associated calls in the extension's own file.
@@ -513,11 +513,11 @@ public sealed partial class BindingContext
 		IReadOnlyDictionary<string, TypeSymbol> OwnerSubstitution);
 
 	private readonly List<PendingInterfaceConformance> _pendingInterfaceConformances = [];
-	private readonly HashSet<string> _pendingInterfaceConformanceKeys = [];
-	private readonly HashSet<string> _publishedInterfaceConformanceKeys = [];
-	public Dictionary<string, IReadOnlyList<InterfaceMethodDeclarationSyntax>> InterfaceEffectiveMembers { get; } = [];
-	private readonly HashSet<string> _interfaceMemberCycles = [];
-	private readonly HashSet<string> _interfaceAncestorCycles = [];
+	private readonly HashSet<(TypeIdentity Owner, TypeIdentity Interface)> _pendingInterfaceConformanceKeys = [];
+	private readonly HashSet<(TypeIdentity Owner, TypeIdentity Interface)> _publishedInterfaceConformanceKeys = [];
+	public Dictionary<TypeIdentity, IReadOnlyList<InterfaceMethodDeclarationSyntax>> InterfaceEffectiveMembers { get; } = [];
+	private readonly HashSet<TypeIdentity> _interfaceMemberCycles = [];
+	private readonly HashSet<TypeIdentity> _interfaceAncestorCycles = [];
 
 	// Interface-parameterized function templates (implicit generics, e.g. void Draw(IWidget w)),
 	// keyed by the mangled base name. Monomorphized per call site with a concrete conforming type.
@@ -2147,7 +2147,7 @@ public sealed partial class BindingContext
 		CurrentUnit = prevUnit;
 		CurrentNamespace = prevNamespace;
 
-		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName);
+		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName, StructTypes[templateMangledName].Identity);
 
 		return instantiatedType;
 	}
@@ -2307,15 +2307,15 @@ public sealed partial class BindingContext
 	/// </summary>
 	public IReadOnlyList<InterfaceMethodDeclarationSyntax> GetEffectiveInterfaceMembers(InterfaceTypeSymbol iface)
 	{
-		if (iface.OpenApplication is null && InterfaceEffectiveMembers.TryGetValue(iface.Name, out var cached))
+		if (iface.OpenApplication is null && InterfaceEffectiveMembers.TryGetValue(iface.Identity, out var cached))
 			return cached;
-		if (!_interfaceMemberCycles.Add(iface.Name))
+		if (!_interfaceMemberCycles.Add(iface.Identity))
 			return [];
 
 		var decl = GetInterfaceDeclaration(iface);
 		if (decl is null)
 		{
-			_interfaceMemberCycles.Remove(iface.Name);
+			_interfaceMemberCycles.Remove(iface.Identity);
 			return [];
 		}
 
@@ -2347,10 +2347,10 @@ public sealed partial class BindingContext
 			&& NormalizeGenericName(string.Join(",", o.Parameters.Select(p => p.Type))) == NormalizeGenericName(string.Join(",", m.Parameters.Select(p => p.Type)))));
 		result.AddRange(own);
 
-		_interfaceMemberCycles.Remove(iface.Name);
+		_interfaceMemberCycles.Remove(iface.Identity);
 		if (iface.OpenApplication is null)
 		{
-			InterfaceEffectiveMembers[iface.Name] = result;
+			InterfaceEffectiveMembers[iface.Identity] = result;
 		}
 
 		return result;
@@ -2373,7 +2373,7 @@ public sealed partial class BindingContext
 
 	private void CollectInterfaceAncestors(InterfaceTypeSymbol iface, HashSet<string> result)
 	{
-		if (!_interfaceAncestorCycles.Add(iface.Name))
+		if (!_interfaceAncestorCycles.Add(iface.Identity))
 			return;
 
 		var decl = GetInterfaceDeclaration(iface);
@@ -2390,10 +2390,13 @@ public sealed partial class BindingContext
 			}
 		}
 
-		_interfaceAncestorCycles.Remove(iface.Name);
+		_interfaceAncestorCycles.Remove(iface.Identity);
 	}
 
-	private static string ConformanceKey(TypeSymbol owner, InterfaceTypeSymbol iface) => $"{owner.Name}|{iface.Name}";
+	private static (TypeIdentity Owner, TypeIdentity Interface) ConformanceKey(TypeSymbol owner, InterfaceTypeSymbol iface)
+	{
+		return (owner.Identity, iface.Identity);
+	}
 
 	/// <summary>
 	/// Validates the members declared by an extension and stages its conformance. Evidence is
@@ -2548,9 +2551,9 @@ public sealed partial class BindingContext
 				   .Replace("ref", "ref");
 	}
 
-	public void MonomorphizeExtensionsForType(TypeSymbol instantiatedType, List<TypeSymbol> typeArgs, string templateMangledName)
+	private void MonomorphizeExtensionsForType(TypeSymbol instantiatedType, List<TypeSymbol> typeArgs, string templateMangledName, TypeIdentity definitionIdentity)
 	{
-		if (!GenericExtensionTemplates.TryGetValue(templateMangledName, out var templates))
+		if (!GenericExtensionTemplates.TryGetValue(definitionIdentity, out var templates))
 			return;
 
 		IReadOnlyList<string> genericParams;
@@ -3091,7 +3094,7 @@ public sealed partial class BindingContext
 		UnionTypes[instName] = instantiatedType;
 		_constructedTypes.Add(identity, instantiatedType);
 
-		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName);
+		MonomorphizeExtensionsForType(instantiatedType, typeArgs, templateMangledName, UnionTypes[templateMangledName].Identity);
 
 		return instantiatedType;
 	}

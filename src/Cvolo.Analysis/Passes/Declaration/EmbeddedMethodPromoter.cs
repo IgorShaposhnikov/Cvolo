@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -18,7 +19,7 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 	/// </summary>
 	public void Promote(IEnumerable<CompilationUnitSyntax> units)
 	{
-		var extensionsByType = new Dictionary<string, List<(CompilationUnitSyntax Unit, ExtensionDeclarationSyntax Decl)>>();
+		var extensionsByType = new Dictionary<TypeIdentity, List<(CompilationUnitSyntax Unit, ExtensionDeclarationSyntax Decl)>>();
 		foreach (var unit in units)
 		{
 			var members = unit.NamespaceDeclaration is not null ? unit.NamespaceDeclaration.Members : unit.Members;
@@ -29,17 +30,17 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 				if (context.ResolveType(extDecl.ExtendedTypeName) is not StructTypeSymbol targetType)
 					continue;
 
-				if (!extensionsByType.TryGetValue(targetType.Name, out var list))
+				if (!extensionsByType.TryGetValue(targetType.Identity, out var list))
 				{
 					list = [];
-					extensionsByType[targetType.Name] = list;
+					extensionsByType[targetType.Identity] = list;
 				}
 
 				list.Add((unit, extDecl));
 			}
 		}
 
-		var promotedAny = new HashSet<string>();
+		var promotedAny = new HashSet<TypeIdentity>();
 		foreach (var unit in units)
 		{
 			var members = unit.NamespaceDeclaration is not null ? unit.NamespaceDeclaration.Members : unit.Members;
@@ -62,8 +63,8 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 	private void PromoteForStruct(
 		StructTypeSymbol outerStruct,
 		CompilationUnitSyntax outerUnit,
-		Dictionary<string, List<(CompilationUnitSyntax Unit, ExtensionDeclarationSyntax Decl)>> extensionsByType,
-		HashSet<string> promotedAny)
+		Dictionary<TypeIdentity, List<(CompilationUnitSyntax Unit, ExtensionDeclarationSyntax Decl)>> extensionsByType,
+		HashSet<TypeIdentity> promotedAny)
 	{
 		var chain = new List<StructTypeSymbol>();
 		var cursor = outerStruct.EmbeddedType;
@@ -76,7 +77,7 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 		if (chain.Count == 0)
 			return;
 
-		if (!promotedAny.Add(outerStruct.Name))
+		if (!promotedAny.Add(outerStruct.Identity))
 			return;
 
 		var previousUnit = context.CurrentUnit;
@@ -88,7 +89,7 @@ internal sealed class EmbeddedMethodPromoter(BindingContext context)
 
 		foreach (var baseStruct in chain)
 		{
-			if (!extensionsByType.TryGetValue(baseStruct.Name, out var extList))
+			if (!extensionsByType.TryGetValue(baseStruct.Identity, out var extList))
 				continue;
 
 			foreach (var (sourceUnit, extDecl) in extList)

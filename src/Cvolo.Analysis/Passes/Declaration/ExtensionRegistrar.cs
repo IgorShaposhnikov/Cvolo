@@ -64,10 +64,10 @@ internal sealed class ExtensionRegistrar(
 		// DEFER: Check if this is a generic struct OR generic union template
 		if (context.GenericStructTemplates.ContainsKey(extendedType.Name) || context.GenericUnionTemplates.ContainsKey(extendedType.Name))
 		{
-			if (!context.GenericExtensionTemplates.TryGetValue(extendedType.Name, out var templates))
+			if (!context.GenericExtensionTemplates.TryGetValue(extendedType.Identity, out var templates))
 			{
 				templates = [];
-				context.GenericExtensionTemplates[extendedType.Name] = templates;
+				context.GenericExtensionTemplates[extendedType.Identity] = templates;
 			}
 
 
