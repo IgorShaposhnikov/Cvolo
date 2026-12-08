@@ -11,6 +11,57 @@ namespace Cvolo.Tests;
 
 public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 {
+	/// <summary>
+	/// A pointer representation does not require an LLVM declaration for its
+	/// incomplete pointee. Its semantic element identity remains unchanged.
+	/// </summary>
+	[Theory]
+	[InlineData("e-p:32:32", "i686-pc-linux-gnu", 4)]
+	[InlineData("e-p:64:64", "x86_64-pc-linux-gnu", 8)]
+	public void RawPointerStorageDoesNotDemandPointeeLayout(string dataLayout, string triple, int pointerBytes)
+	{
+		var incomplete = new StructTypeSymbol("Incomplete", []);
+		incomplete.MarkLayoutIncomplete();
+		var pointer = new RawPointerTypeSymbol(incomplete);
+		var service = new TypeLayoutService(TargetContext.Create(triple, pointerBytes, dataLayout));
+		var lowering = new Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering(new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef>(), pointerBytes * 8);
+
+		Assert.False(service.TryGetLayout(incomplete, out _));
+		Assert.Same(incomplete, pointer.ElementType);
+		Assert.Equal(new TypeLayout(pointerBytes, pointerBytes), service.GetLayout(pointer));
+
+		var physical = lowering.Lower(pointer);
+		Assert.Equal(LLVMSharp.Interop.LLVMTypeKind.LLVMPointerTypeKind, physical.Kind);
+	}
+
+	/// <summary>
+	/// The registered SDK formatter carrier and its actual LLVM representation
+	/// must agree on the two-word object layout for each supported pointer width.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4)]
+	[InlineData("x86_64-pc-linux-gnu", 8)]
+	public void FormatterStorageMatchesManagedLayout(string triple, int pointerBytes)
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeDelegateDeclarations.cvl");
+		Assert.DoesNotContain(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+		var formatter = Assert.Single(context.StructTypes.Values, type => type.IsCanonicalFormatter);
+		var service = new TypeLayoutService(TargetContext.Create(triple, pointerBytes));
+		var lowering = new Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering(new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef>(), pointerBytes * 8);
+
+		Assert.Equal(new TypeLayout(2 * pointerBytes, pointerBytes), service.GetLayout(formatter));
+		var physical = lowering.Lower(formatter);
+		Assert.Equal(LLVMSharp.Interop.LLVMTypeKind.LLVMStructTypeKind, physical.Kind);
+		Assert.Equal(2u, physical.StructElementTypesCount);
+		Assert.Empty(formatter.Fields);
+		var plan = service.GetStructPlan(formatter);
+		Assert.Equal(2, plan.PhysicalFields.Count);
+		Assert.Equal(0L, plan.PhysicalFields[0].Offset);
+		Assert.Equal((long)pointerBytes, plan.PhysicalFields[1].Offset);
+		Assert.Null(service.TryGetFieldOffset(formatter, [plan.PhysicalFields[0].Name]));
+		Assert.Equal(new TypeLayout(4 * pointerBytes, pointerBytes), service.GetLayout(new Cvolo.Analysis.Symbols.Collections.ArrayTypeSymbol(formatter, 2)));
+	}
+
 	[Fact]
 	public void NativeDelegateDeclarations_AreBoundWithSourceConvention()
 	{
@@ -529,6 +580,44 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Direct storage is recorded by the producer for the selected target,
+	/// including alignment and the absence of storage for a void result.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4)]
+	[InlineData("x86_64-pc-linux-gnu", 8)]
+	public void DirectAbiPlanRecordsTargetStorage(string triple, int pointerBytes)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(TargetContext.Create(triple, pointerBytes)));
+		Assert.True(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.NUInt, TypeSymbol.Bool], AbiSignatureKind.Internal, null, false, out var plan));
+
+		Assert.Equal(0, plan.Return.ObjectSize);
+		Assert.Equal(0, plan.Return.RequiredAlignment);
+		Assert.Equal(pointerBytes, plan.Parameters[0].ObjectSize);
+		Assert.Equal(pointerBytes, plan.Parameters[0].RequiredAlignment);
+		Assert.Equal(1, plan.Parameters[1].ObjectSize);
+		Assert.Equal(1, plan.Parameters[1].RequiredAlignment);
+	}
+
+	/// <summary>
+	/// Direct callable transport requires a completed object layout, not just
+	/// a nominal declaration identity. Pointers to incomplete types remain valid.
+	/// </summary>
+	[Theory]
+	[InlineData(AbiSignatureKind.Internal)]
+	[InlineData(AbiSignatureKind.SafeDelegateThunk)]
+	public void DirectAbiRejectsIncompleteStorage(AbiSignatureKind kind)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var incomplete = new StructTypeSymbol("Incomplete", []);
+		incomplete.MarkLayoutIncomplete();
+
+		Assert.False(service.TryGetSignature(incomplete, [], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [incomplete], kind, null, false, out _));
+		Assert.True(service.TryGetSignature(TypeSymbol.Void, [new RawPointerTypeSymbol(incomplete)], kind, null, false, out _));
+	}
+
+	/// <summary>
 	/// A native callback must use the same managed signature as its target,
 	/// including the source calling convention and the absence of a variadic tail.
 	/// </summary>
@@ -562,6 +651,39 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 
 		var exception = Assert.Throws<System.Reflection.TargetInvocationException>(() => lower.Invoke(lowering, [new TypeSymbol(name)]));
 		Assert.IsType<InvalidOperationException>(exception.InnerException);
+	}
+
+	/// <summary>
+	/// A signature without object storage must still reject an unsupported target.
+	/// Otherwise void-only callables could bypass the target layout availability gate.
+	/// </summary>
+	[Theory]
+	[InlineData(AbiSignatureKind.Internal)]
+	[InlineData(AbiSignatureKind.Native)]
+	[InlineData(AbiSignatureKind.SafeDelegateThunk)]
+	public void SignatureRejectsUnsupportedTargetEvenWithoutObjectStorage(AbiSignatureKind kind)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(TargetContext.Create("unknown-pc-linux-gnu", 8)));
+
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.Int], kind, null, false, out _));
+	}
+
+	/// <summary>
+	/// An inline recursive aggregate cannot acquire a callable representation.
+	/// </summary>
+	[Theory]
+	[InlineData(AbiSignatureKind.Internal)]
+	[InlineData(AbiSignatureKind.Native)]
+	[InlineData(AbiSignatureKind.SafeDelegateThunk)]
+	public void SignatureRejectsInlineRecursiveStorage(AbiSignatureKind kind)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var recursive = new StructTypeSymbol("Recursive", []);
+		recursive.PopulateFields([new StructFieldSymbol("Self", recursive)]);
+
+		Assert.False(service.TryGetSignature(recursive, [], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [recursive], kind, null, false, out _));
 	}
 
 	[Fact]

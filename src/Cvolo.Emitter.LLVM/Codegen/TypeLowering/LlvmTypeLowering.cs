@@ -52,9 +52,10 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 		if (t is PointerTypeSymbol)
 			return LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 
-		// Raw pointers preserve their element type in the current LLVM representation.
-		if (t is RawPointerTypeSymbol rawPtr)
-			return LLVMTypeRef.CreatePointer(Lower(rawPtr.ElementType), 0);
+		// LLVM opaque pointers do not require a materialized pointee layout.
+		// Explicit load, store and GEP operations still use the semantic element type.
+		if (t is RawPointerTypeSymbol)
+			return LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 
 		// Slices are represented as { data pointer, 32-bit length }.
 		if (t is SliceTypeSymbol)
@@ -92,15 +93,13 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 		// Declared aggregates are resolved through the module's named-type registry.
 		if (t is StructTypeSymbol || t is UnionTypeSymbol)
 		{
-			// The canonical Base Formatter builtin is the compiler-owned sink carrier. Its LLVM
-			// representation is fixed here (never materialized from a source-declared layout) so
-			// every formatting path shares one sink word layout.
-			if (t is StructTypeSymbol { Name: "Formatter" })
+			// The compiler-owned sink carrier uses the same hidden storage fields
+			// as managed layout. Their order is fixed by the sequential layout policy.
+			if (t is StructTypeSymbol { IsCanonicalFormatter: true } formatter)
 			{
 				if (_formatterType.Handle == 0)
 				{
-					var opaquePtr = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-					_formatterType = LLVMTypeRef.CreateStruct([opaquePtr, opaquePtr], false);
+					_formatterType = LLVMTypeRef.CreateStruct(formatter.StorageFields.Select(field => Lower(field.Type)).ToArray(), false);
 				}
 
 				return _formatterType;

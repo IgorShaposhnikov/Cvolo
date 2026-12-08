@@ -266,17 +266,18 @@ public sealed class TypeLayoutService
 
 		try
 		{
-			var ordered = new List<(StructFieldSymbol Field, Node Layout, int DeclarationIndex)>(type.Fields.Count);
-			for (var index = 0; index < type.Fields.Count; index++)
+			var storageFields = type.StorageFields;
+			var ordered = new List<(StructFieldSymbol Field, Node Layout, int DeclarationIndex)>(storageFields.Count);
+			for (var index = 0; index < storageFields.Count; index++)
 			{
-				var field = type.Fields[index];
+				var field = storageFields[index];
 				var layout = Compute(field.Type, active);
 				isUnknown |= layout.IsUnknown;
 				ordered.Add((field, layout, index));
 			}
 
 			var baseline = BuildDraft(ordered);
-			var sequential = type.IsSequentialLayout || ordered.Count == 0;
+			var sequential = type.IsCanonicalFormatter || type.IsSequentialLayout || ordered.Count == 0;
 			if (sequential)
 				return baseline.Materialize(type, this, StructLayoutPolicy.Sequential);
 
@@ -320,34 +321,34 @@ public sealed class TypeLayoutService
 			return false;
 		if (!Enum.IsDefined(plan.Policy))
 			return false;
-		if (type.IsSequentialLayout && plan.Policy != StructLayoutPolicy.Sequential)
+		if ((type.IsCanonicalFormatter || type.IsSequentialLayout) && plan.Policy != StructLayoutPolicy.Sequential)
 			return false;
-		if (plan.Fields.Count != type.Fields.Count)
+		if (plan.Fields.Count != type.StorageFields.Count)
 			return false;
 
 		var declarationIndices = new HashSet<int>();
 		var physicalIndices = new HashSet<int>();
 		foreach (var field in plan.Fields)
 		{
-			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= type.Fields.Count || !declarationIndices.Add(field.DeclarationIndex))
+			if (field.DeclarationIndex < 0 || field.DeclarationIndex >= type.StorageFields.Count || !declarationIndices.Add(field.DeclarationIndex))
 				return false;
 			if (field.PhysicalIndex < 0 || field.PhysicalIndex >= plan.Fields.Count || !physicalIndices.Add(field.PhysicalIndex))
 				return false;
-			if (!string.Equals(field.Name, type.Fields[field.DeclarationIndex].Name, StringComparison.Ordinal))
+			if (!string.Equals(field.Name, type.StorageFields[field.DeclarationIndex].Name, StringComparison.Ordinal))
 				return false;
-			if (!string.Equals(field.TypeDisplay, type.Fields[field.DeclarationIndex].Type.Name, StringComparison.Ordinal))
+			if (!string.Equals(field.TypeDisplay, type.StorageFields[field.DeclarationIndex].Type.Name, StringComparison.Ordinal))
 			{
 				return false;
 			}
 
-			var layout = Compute(type.Fields[field.DeclarationIndex].Type, active);
+			var layout = Compute(type.StorageFields[field.DeclarationIndex].Type, active);
 			if (layout.IsUnknown || field.Size != layout.Size || field.Alignment != layout.Alignment)
 			{
 				return false;
 			}
 		}
 
-		return declarationIndices.Count == type.Fields.Count && physicalIndices.Count == plan.Fields.Count;
+		return declarationIndices.Count == type.StorageFields.Count && physicalIndices.Count == plan.Fields.Count;
 	}
 
 	private static bool TryCollectPlanDependencies(StructTypeSymbol type, out IReadOnlyList<(StructTypeSymbol Symbol, int Generation)> dependencies)
@@ -606,7 +607,7 @@ public sealed class TypeLayoutService
 				case StructTypeSymbol structType:
 					{
 						var plan = GetStructPlan(structType);
-						if (!plan.TryGetField(member, out var field))
+						if (structType.FindField(member) is null || !plan.TryGetField(member, out var field))
 							return null;
 
 						offset = checked(offset + field.Offset);

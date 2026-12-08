@@ -19,6 +19,10 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	public bool TryGetSignature(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind, string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
 	{
 		plan = null!;
+		// Even a void-only signature requires a supported target transport.
+		if (!layout.Target.IsLayoutSupported)
+			return false;
+
 		if (!TryGetValue(returnType, kind, true, out var result))
 			return false;
 
@@ -146,13 +150,21 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 			return false;
 
 		// A recovery sentinel or an unresolved nominal name is not a runtime type.
-		// Do not let the backend's legacy integer fallback certify a callable.
 		if (type.GetType() == typeof(TypeSymbol) && type.Identity.Primitive == PrimitiveKind.None)
 			return false;
 
 		if (kind != AbiSignatureKind.Native || !NativeAbiAggregateClassification.RequiresTargetClassification(type))
 		{
-			plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, 0, 0);
+			if (type.Equals(TypeSymbol.Void))
+			{
+				plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, 0, 0);
+				return true;
+			}
+
+			if (!layout.TryGetLayout(type, out var storage) || storage.Size > int.MaxValue || storage.Alignment > int.MaxValue)
+				return false;
+
+			plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, (int)storage.Size, (int)storage.Alignment);
 			return true;
 		}
 

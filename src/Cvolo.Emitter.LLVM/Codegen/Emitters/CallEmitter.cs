@@ -38,9 +38,7 @@ internal sealed class CallEmitter(
 	ExpressionTypeResolver expressionTypes,
 	Func<TypeSymbol, LLVMTypeRef> lowerFfiType,
 	ValueCoercion coercion,
-	ValueLoader values,
-	IReadOnlyDictionary<string, ExternDeclarationSyntax> astExterns,
-	IReadOnlyDictionary<string, ExternBlockFunctionSyntax> astExternBlockFunctions)
+	ValueLoader values)
 {
 	private LLVMBuilderRef Builder => codegen.Builder;
 	private FunctionCodegenContext Function => getFunction();
@@ -368,7 +366,7 @@ internal sealed class CallEmitter(
 				&& srcTy is UnionTypeSymbol srcUnion
 				&& cleanup.UnionNeedsTagCheckedCleanup(srcUnion)
 				&& paramTy is UnionTypeSymbol paramUnion
-				&& paramUnion.Name == srcUnion.Name)
+				&& paramUnion.Identity.Equals(srcUnion.Identity))
 			{
 				Function.MovedVars.Add(moveArg.Name);
 				cleanup.SetLiveFlag(Function, moveArg.Name, false);

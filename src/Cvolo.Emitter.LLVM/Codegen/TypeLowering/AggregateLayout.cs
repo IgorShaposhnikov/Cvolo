@@ -34,7 +34,7 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	/// </summary>
 	public IReadOnlyList<StructFieldSymbol> GetPhysicalFields(StructTypeSymbol type)
 	{
-		return [.. RequireStructPlan(type).PhysicalFields.Select(field => type.Fields[field.DeclarationIndex])];
+		return [.. RequireStructPlan(type).PhysicalFields.Select(field => type.StorageFields[field.DeclarationIndex])];
 	}
 
 	/// <summary>
@@ -43,7 +43,7 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	public StructFieldSymbol GetFieldAtPhysicalIndex(StructTypeSymbol type, int physicalIndex)
 	{
 		var field = RequireStructPlan(type).FieldAtPhysicalIndex(physicalIndex);
-		return type.Fields[field.DeclarationIndex];
+		return type.StorageFields[field.DeclarationIndex];
 	}
 
 	/// <summary>

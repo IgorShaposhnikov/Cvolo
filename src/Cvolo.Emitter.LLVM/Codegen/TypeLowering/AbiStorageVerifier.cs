@@ -10,8 +10,8 @@ namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 internal static class AbiStorageVerifier
 {
 	/// <summary>
-	/// Checks direct values with a concrete managed object layout. Void has no storage;
-	/// legacy opaque types without a managed layout are not certified by this check.
+	/// Checks direct values against a concrete managed object layout.
+	/// Void is the only result without object storage.
 	/// </summary>
 	public static void VerifyDirectValue(CodegenContext codegen, AbiValuePlan plan, LLVMTypeRef physicalType)
 	{
@@ -26,11 +26,10 @@ internal static class AbiStorageVerifier
 		if (plan.IsBooleanValue && (physicalType.Kind != LLVMTypeKind.LLVMIntegerTypeKind || physicalType.IntWidth != 1))
 			throw new InvalidOperationException("Boolean ABI value must use a one-bit integer.");
 
-		var binding = codegen.BindingContext ?? throw new InvalidOperationException("ABI verification requires semantic binding.");
-		if (binding.LayoutService.TryGetLayout(plan.SemanticType, out var layout))
-		{
-			Verify(codegen, plan.SemanticType.Name, physicalType, layout.Size, layout.Alignment);
-		}
+		if (plan.PassingMode != AbiPassingMode.Direct || plan.ObjectSize < 0 || plan.RequiredAlignment <= 0)
+			throw new InvalidOperationException($"ABI value '{plan.SemanticType.Name}' has no concrete direct storage plan.");
+
+		Verify(codegen, plan.SemanticType.Name, physicalType, plan.ObjectSize, plan.RequiredAlignment);
 	}
 
 	/// <summary>
