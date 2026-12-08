@@ -397,6 +397,44 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Existing allocation declarations adapt to the compiler-owned runtime transport
+	/// without relaxing ordinary callable identity or permitting unrelated signatures.
+	/// </summary>
+	[Theory]
+	[InlineData("int", true)]
+	[InlineData("ulong", true)]
+	[InlineData("double", false)]
+	public void RuntimeAllocationCallRequiresSupportedSourceSignature(string sizeType, bool compatible)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		Assert.True(service.TryGetSignature(TypeSymbol.String, [TypeSymbol.ULong], AbiSignatureKind.Native, "C", false, out var allocation));
+		var pointer = new RawPointerTypeSymbol(TypeSymbol.Void);
+		var source = new FunctionSymbol("malloc", pointer, [new ParameterSymbol("size", TypeSymbol.FromName(sizeType)!)], isExtern: true);
+
+		Assert.Equal(compatible, service.MatchesRuntimeAllocationCall(allocation, source));
+		Assert.False(service.MatchesNativeCallable(allocation, source));
+		Assert.False(service.MatchesRuntimeAllocationCall(allocation, new FunctionSymbol("other", pointer, source.Parameters, isExtern: true)));
+		Assert.False(service.MatchesRuntimeAllocationCall(allocation, new FunctionSymbol("malloc", pointer, source.Parameters, isExtern: true, isVariadic: true)));
+	}
+
+	/// <summary>
+	/// Runtime free accepts the existing void pointer declaration, not arbitrary
+	/// typed pointers or a declaration carrying a different runtime plan.
+	/// </summary>
+	[Fact]
+	public void RuntimeReleaseCallRequiresVoidPointer()
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		Assert.True(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.String], AbiSignatureKind.Native, "C", false, out var release));
+		var source = new FunctionSymbol("free", TypeSymbol.Void, [new ParameterSymbol("ptr", new RawPointerTypeSymbol(TypeSymbol.Void))], isExtern: true);
+		var wrong = new FunctionSymbol("free", TypeSymbol.Void, [new ParameterSymbol("ptr", new RawPointerTypeSymbol(TypeSymbol.Int))], isExtern: true);
+
+		Assert.True(service.MatchesRuntimeAllocationCall(release, source));
+		Assert.False(service.MatchesNativeCallable(release, source));
+		Assert.False(service.MatchesRuntimeAllocationCall(release, wrong));
+	}
+
+	/// <summary>
 	/// Durable signature descriptors survive independent binding snapshots and
 	/// reject local nominal declarations without a producer key.
 	/// </summary>
