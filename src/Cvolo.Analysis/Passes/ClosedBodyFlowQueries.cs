@@ -31,6 +31,24 @@ internal static class ClosedBodyFlowQueries
 			return false;
 
 		var names = new HashSet<string>(StringComparer.Ordinal);
+		var body = Capture(context, function.Body, names);
+		if (body is null)
+			return false;
+
+		foreach (var parameter in function.Parameters)
+		{
+			if (TypeSymbol.FromName(parameter.Type) is null)
+				return false;
+
+			names.Add(parameter.Name);
+		}
+
+		foreach (var name in names.OrderBy(name => name, StringComparer.Ordinal))
+		{
+			if (context.Globals.Lookup(name) is not null || context.ResolveGlobalReference(name, out var ambiguous) is not null || ambiguous is not null)
+				return false;
+		}
+
 		var parameters = new List<VariableFact>();
 		foreach (var parameter in function.Parameters)
 		{
@@ -39,17 +57,6 @@ internal static class ClosedBodyFlowQueries
 				return false;
 
 			parameters.Add(new VariableFact(parameter.Name, type!.Name, false, true, OriginKind.Parameter));
-			names.Add(parameter.Name);
-		}
-
-		var body = Capture(context, function.Body, names);
-		if (body is null)
-			return false;
-
-		foreach (var name in names.OrderBy(name => name, StringComparer.Ordinal))
-		{
-			if (context.Globals.Lookup(name) is not null || context.ResolveGlobalReference(name, out var ambiguous) is not null || ambiguous is not null)
-				return false;
 		}
 
 		var key = new BodyPlan(context.FileContexts[unit].FilePath, body, new Sequence<VariableFact>(parameters));

@@ -61,7 +61,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		_reportedSpans.Clear();
 		_reportedVariantSpans.Clear();
 		_frames.Clear();
-		_callPlans = BodyFlowQueries.Prepare(context, func.Body!);
+		_callPlans = BodyFlowQueries.Prepare(Context, func.Body!);
 
 		var scope = new SymbolTable(Context.Globals);
 
@@ -607,7 +607,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		// same flow-plan authority, never an independent classification rule.
 		var plan = _callPlans.TryGetValue(call, out var captured)
 			? captured
-			: BodyFlowQueries.GetCallPlan(context, call);
+			: BodyFlowQueries.GetCallPlan(Context, call);
 
 		for (var i = 0; i < call.Arguments.Count; i++)
 		{
@@ -668,6 +668,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// </summary>
 	private (State? True, State? False) AnalyzeCondition(ExpressionSyntax expr, SymbolTable scope, State state)
 	{
+		_closedQuery?.CheckCancellation();
 		switch (expr)
 		{
 			case BooleanLiteralExpressionSyntax b:
