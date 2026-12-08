@@ -1,5 +1,6 @@
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
@@ -374,6 +375,25 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.Equal(3, thunk.PhysicalParameterCount);
 		Assert.Equal(2, thunk.GetParameterAttributeIndex(0));
 		Assert.Empty(thunk.Attributes);
+	}
+
+	/// <summary>
+	/// Legacy default C conventions and explicit C agree; distinct bound result
+	/// types and variadic contracts cannot borrow the declared physical signature.
+	/// </summary>
+	[Fact]
+	public void NativeCallableMustMatchDeclaredSignature()
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		Assert.True(service.TryGetSignature(TypeSymbol.Int, [], AbiSignatureKind.Native, null, false, out var declaration));
+
+		var matching = new FunctionSymbol("Native", TypeSymbol.Int, [], isExtern: true);
+		var wrongResult = new FunctionSymbol("Native", TypeSymbol.Long, [], isExtern: true);
+		var variadic = new FunctionSymbol("Native", TypeSymbol.Int, [], isExtern: true, isVariadic: true);
+
+		Assert.True(service.MatchesNativeCallable(declaration, matching));
+		Assert.False(service.MatchesNativeCallable(declaration, wrongResult));
+		Assert.False(service.MatchesNativeCallable(declaration, variadic));
 	}
 
 	[Theory]

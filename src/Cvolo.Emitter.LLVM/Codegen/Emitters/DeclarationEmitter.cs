@@ -423,7 +423,7 @@ internal sealed class DeclarationEmitter(
 		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, isVariadic: declaration.IsVariadic);
 		codegen.NativeAbiFunctionPlans[declaration.Name] = nativePlan;
 
-		var functionType = declaration.IsVariadic
+		var functionType = nativePlan.SemanticPlan.IsVariadic
 			? LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray(), IsVarArg: true)
 			: LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray());
 		var function = codegen.Module.AddFunction(declaration.Name, functionType);
@@ -451,12 +451,12 @@ internal sealed class DeclarationEmitter(
 		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, symbol.CallingConvention, declaration.IsVariadic);
 		codegen.NativeAbiFunctionPlans[symbol.Name] = nativePlan;
 
-		var functionType = declaration.IsVariadic
+		var functionType = nativePlan.SemanticPlan.IsVariadic
 			? LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray(), IsVarArg: true)
 			: LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray());
 		var nativeName = symbol.ImportName ?? declaration.Name;
 		var function = codegen.Module.AddFunction(nativeName, functionType);
-		function.FunctionCallConv = CallingConventionResolver.Resolve(symbol.CallingConvention, codegen.Module.Target);
+		function.FunctionCallConv = CallingConventionResolver.Resolve(nativePlan.SemanticPlan.CallingConvention, codegen.Module.Target);
 		_nativeAggregates.ApplyFunctionAggregateAttributes(function, nativePlan);
 		codegen.Globals[symbol.Name] = function;
 		codegen.FunctionTypes[symbol.Name] = functionType;
@@ -536,7 +536,7 @@ internal sealed class DeclarationEmitter(
 			// the declared Cvolo calling convention on the concrete target.
 			if (symbol.IsNativeAbi)
 			{
-				llvmFunction.FunctionCallConv = CallingConventionResolver.Resolve(symbol.CallingConvention, codegen.Module.Target);
+				llvmFunction.FunctionCallConv = CallingConventionResolver.Resolve(nativePlan?.SemanticPlan.CallingConvention ?? symbol.CallingConvention, codegen.Module.Target);
 			}
 
 			if (isNativeBoundary)

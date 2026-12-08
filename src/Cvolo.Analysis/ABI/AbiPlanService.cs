@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 
@@ -29,8 +30,22 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 			values.Add(value);
 		}
 
-		plan = new AbiSignaturePlan(layout.Target, kind, callingConvention, isVariadic, result, values);
+		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
+		plan = new AbiSignaturePlan(layout.Target, kind, convention, isVariadic, result, values);
 		return true;
+	}
+
+	/// <summary>
+	/// Verifies that a bound callable agrees with the signature selected for its
+	/// emitted declaration. A linkage name alone cannot authorize a different signature.
+	/// </summary>
+	public bool MatchesNativeCallable(AbiSignaturePlan declaration, FunctionSymbol callable)
+	{
+		var convention = callable.CallingConvention ?? "C";
+		if (!TryGetSignature(callable.ReturnType, callable.Parameters.Select(parameter => parameter.Type).ToArray(), AbiSignatureKind.Native, convention, callable.IsVariadic, out var expected))
+			return false;
+
+		return declaration.IsCompatibleWith(expected);
 	}
 
 	/// <summary>

@@ -196,6 +196,11 @@ internal sealed class CallEmitter(
 		var funcType = codegen.FunctionTypes[emitName];
 		var args = new List<LLVMValueRef>();
 		codegen.NativeAbiFunctionPlans.TryGetValue(emitName, out var nativePlan);
+		if (nativePlan is not null && resolvedFunc is not null && !BindingContext.AbiPlans.MatchesNativeCallable(nativePlan.SemanticPlan, resolvedFunc))
+		{
+			throw new InvalidOperationException($"Bound native call '{emitName}' disagrees with the declared ABI signature.");
+		}
+
 		LLVMValueRef? nativeSRetStorage = null;
 		if (nativePlan?.HasSRet == true)
 		{
@@ -509,8 +514,9 @@ internal sealed class CallEmitter(
 		var instName = (nativePlan?.HasSRet == true || retTypeSymbol.Equals(TypeSymbol.Void)) ? "" : "call_val";
 
 		var directCall = Builder.BuildCall2(funcType, callee, args.ToArray(), instName);
-		if (resolvedFunc?.CallingConvention is not null)
-			directCall.FunctionCallConv = CallingConventionResolver.Resolve(resolvedFunc.CallingConvention, codegen.Module.Target);
+		var callingConvention = nativePlan?.SemanticPlan.CallingConvention ?? resolvedFunc?.CallingConvention;
+		if (callingConvention is not null)
+			directCall.FunctionCallConv = CallingConventionResolver.Resolve(callingConvention, codegen.Module.Target);
 
 		if (nativePlan is not null)
 			_nativeAggregates.ApplyCallSiteAggregateAttributes(directCall, nativePlan);
@@ -670,7 +676,7 @@ internal sealed class CallEmitter(
 				nativeFnPtr,
 				nativeArgs.ToArray(),
 				nativePlan.HasSRet || nativePlan.FunctionReturnType.Kind == LLVMTypeKind.LLVMVoidTypeKind ? "" : "$native_del_call");
-			nativeCall.FunctionCallConv = CallingConventionResolver.Resolve(delegateType.CallingConvention, codegen.Module.Target);
+			nativeCall.FunctionCallConv = CallingConventionResolver.Resolve(nativePlan.SemanticPlan.CallingConvention, codegen.Module.Target);
 			_nativeAggregates.ApplyCallSiteAggregateAttributes(nativeCall, nativePlan);
 
 			if (nativePlan.Return.Kind == NativeAbiValuePassKind.IndirectAggregate)
