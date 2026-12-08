@@ -522,8 +522,8 @@ internal sealed class ExpressionValidator(
 					// callable remains the single source of truth; every downstream consumer reads the
 					// full argument list, while WrittenArgumentCount preserves source intent for
 					// tooling and later revalidation.
-					var omittedDefaults = func.OmittedDefaults(call.WrittenArgumentCount).ToArray();
-					if (omittedDefaults.Length > 0 && call.Arguments.Count <= call.WrittenArgumentCount)
+					var omittedDefaults = CallDefaultQueries.Get(context.SemanticQueries, func, call.WrittenArgumentCount);
+					if (omittedDefaults.Count > 0 && call.Arguments.Count <= call.WrittenArgumentCount)
 					{
 						var insertedArguments = omittedDefaults
 							.Select(defaultArgument => defaultArgument.CreateExpression(call.ArgumentListSpan))

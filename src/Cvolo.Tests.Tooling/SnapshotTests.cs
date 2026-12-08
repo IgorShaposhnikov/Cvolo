@@ -1,3 +1,5 @@
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Compiler.Tooling;
 
@@ -244,5 +246,45 @@ public sealed class SnapshotTests
 			new Dictionary<DocumentId, DocumentSnapshot>(), [package with { ArtifactFingerprint = "new-artifact" }], previous: edited);
 		Assert.NotSame(edited.CompilationInputs.Read(key).Stamp, replaced.CompilationInputs.Read(key).Stamp);
 		Assert.Equal("new-artifact", WorkspaceSemanticInputs.ReadPackage(replaced.CompilationInputs, 0).ArtifactFingerprint);
+	}
+
+	/// <summary>
+	/// Editing only a callee's default must change the already selected caller's
+	/// materialized argument, without mutating the old revision's call syntax.
+	/// </summary>
+	[Fact]
+	public void DefaultEditChangesUneditedCallerAcrossCacheModes()
+	{
+		const string main = "int main() { return Read(); }";
+		const string library = "int Read(int value = 5) { return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var libraryId = project.GetDocumentId("Lib.cvl");
+
+		CallExpressionSyntax ReadCall(ProjectSnapshot snapshot, ulong expected)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var entry = Assert.Single(context.ResolvedCalls.Where(pair => pair.Key.FunctionName == "Read"));
+			Assert.Equal("Read", entry.Key.FunctionName);
+			Assert.Equal(0, entry.Key.WrittenArgumentCount);
+			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(entry.Key.Arguments)).Value);
+			return entry.Key;
+		}
+
+		var oldCall = ReadCall(original, 5);
+		var unchanged = original.WithDocument(libraryId, SourceText.From(library));
+		Assert.NotSame(oldCall, ReadCall(unchanged, 5));
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("call.defaults").Reuses > 0);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = original.WithDocument(libraryId, SourceText.From(library.Replace("= 5", "= 7", StringComparison.Ordinal)), mode);
+			Assert.NotSame(oldCall, ReadCall(edited, 7));
+			Assert.True(edited.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
+		}
+
+		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(oldCall.Arguments)).Value);
+		GC.KeepAlive(original);
 	}
 }
