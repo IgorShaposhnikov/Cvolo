@@ -1,7 +1,7 @@
 # INC 11.1 — Implementation and acceptance handoff
 
 Specification: Cvolo002123, 0.0.21/02-INC11-v0.5.0/11.1 - Semantic Identity and Target ABI.md, §§12, 15, 16, 17.5.
-Implementation checkpoint: 163c2782e2e7474236161e325228f6e904f428ef.
+Implementation checkpoint: 2cc20d2d986a37e3cef9b3746eb70e1419016899.
 Branch: develop/0.0.21-architecture.
 
 Status: implementation checkpoint, acceptance pending. This is not a declaration of full INC 11.1 or M1 completion.
@@ -11,6 +11,17 @@ Status: implementation checkpoint, acceptance pending. This is not a declaration
 Author-provided Windows Debug solution run after 6a5db87: 3240 passed, 0 failed, 2 skipped (3242 total). Command reported in the preceding run: dotnet test --logger "console;verbosity=minimal". The last log shows seven test assemblies, including 1673 compiler, 1104 tooling, 291 packaging, 69 packages, 85 observability, 11 standard library and 7 base tests. Both skips were runtime symlink integration cases. The log does not independently record its Git SHA. No new test execution is claimed after that checkpoint. In particular the strict direct-layout gate and new fault tests need a fresh run.
 
 Author-provided follow-up Windows Debug solution run after the report checkpoint 33365d1: **3255 passed, 0 failed, 2 skipped (3257 total)**. Compiler: 1688, tooling: 1104, packaging: 291, packages: 69, observability: 85, standard library: 11, base: 7. The same two runtime symlink integration cases were skipped. The compiler assembly increased by 15 passing cases, matching the added direct-storage, CopyKind and fault-injection theories. This establishes the local regression gate for the current checkpoint by the author's log, which does not independently include a Git SHA. Release, cross-platform execution and the remaining expanded acceptance gaps below are not certified by this run.
+
+Author-provided follow-up Windows Debug .NET 10 solution run after the A01–A04 audit fixes (checkpoint 2cc20d2): **3260 passed, 0 failed, 2 skipped (3262 total)**. Compiler: 1693, tooling: 1104, packaging: 291, packages: 69, observability: 85, standard library: 11, base: 7. All five additional test cases passed, as inferred from the increased compiler suite count. The two runtime symlink integration tests remain skipped. The log does not include Git SHA. CI run 48055417179 was in progress when inspected. Release and cross-platform execution remain unconfirmed by this log.
+
+## Audit fixes
+
+- A01 (2cc20d2): Formatter role is assigned using trusted Base SDK declaration provenance. Formatting binding and LLVM lowering consume the role, not a name match. The independent two-pointer special representation remains; full managed layout parity is not yet certified.
+- A02 (fb710f7): Direct ABI plans carry object size and alignment; LLVM verifies the recorded facts. ABI contract revision 3 requires package rebuild.
+- A03 (fb710f7): Raw pointer storage lowering does not recursively lower the pointee. A dedicated incomplete-pointee emission test is still outstanding.
+- A04 (fb710f7): Recovery, dependent and open type symbols do not acquire copy permission by default.
+
+The local regression suite is green; this is a suitable checkpoint for the next assigned INC 11.2 work, not certification of all standalone or integration acceptance criteria.
 
 ## Consumer ledger (inspected paths, not exhaustive repository proof)
 
@@ -24,14 +35,14 @@ Author-provided follow-up Windows Debug solution run after the report checkpoint
 | Language union value-passing limit | ClassificationAnalyzer.CalculateValuePassingSize | Retained historical payload metric; ExpressionValidator and StatementValidator use it for existing 16-byte restriction; not a physical layout authority |
 | LLVM aggregate storage | LlvmTypeLowering / DeclarationEmitter | Identity registry; unknown aggregate or primitive rejected |
 | Native transport | AbiPlanService / NativeAbiAggregateLowering | Managed classifier, materialized LLVM signature; explicit aggregate load/store alignment |
-| Direct and safe thunk transport | InternalAbiLowering | Managed signature; concrete layout required |
+| Direct and safe thunk transport | InternalAbiLowering | Managed signature with concrete size/alignment in direct values |
 | Boundary attributes | NativeAbiAttributeEmitter | Managed attributes, old bool-only producer removed |
 | Direct native calls | CallEmitter | Declared plan required; old AST variadic fallback and extern registries removed |
 | Allocation runtime adapters | AbiPlanService.MatchesRuntimeAllocationCall | Bounded legacy malloc/free source signatures; not general native signature equality |
 | Physical ABI verification | AbiStorageVerifier | Reject missing or mismatched object layout; void result exception only |
 | D10 noalias | AbiPlanService.GetDefinitionNoAlias | Explicit or established definition evidence; full dataflow proofs deferred |
-| D12 package transport | AbiExternalContract / PackageApiTargetLayout / imported binding | Durable descriptor revision 2; exact key coverage and semantic comparison |
-| Formatter | LlvmTypeLowering | Existing compiler-owned name-selected special representation remains; canonical builtin identity and managed physical contract still require review |
+| D12 package transport | AbiExternalContract / PackageApiTargetLayout / imported binding | Durable descriptor revision 3; exact key coverage and semantic comparison |
+| Formatter | LlvmTypeLowering | SDK provenance-selected role; special physical representation remains pending managed layout parity evidence |
 
 ## Acceptance matrix
 
