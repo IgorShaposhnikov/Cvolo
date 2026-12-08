@@ -360,4 +360,35 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(4, previous.Parameters[0].ObjectSize);
 		GC.KeepAlive(first);
 	}
+
+	/// <summary>
+	/// Complete signature substitution reuses a value-only plan, including exact
+	/// argument slots and reference wrappers, across independent binding universes.
+	/// </summary>
+	[Fact]
+	public void CallableSignaturePlanReusesExactArgumentSlots()
+	{
+		var first = new BindingContext();
+		var original = new StructTypeSymbol("Payload", []);
+		var args = new Dictionary<string, TypeSymbol> { ["T"] = original };
+		var plan = first.QueryCallableSignature("T", ["ref T", "int"], args);
+		Assert.Equal("T", plan.Return.Argument);
+		Assert.Equal("Payload", plan.Return.Text);
+		Assert.True(plan.Parameters[0].IsReference);
+		Assert.Equal("Payload", plan.Parameters[0].Referent!.Text);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var current = new StructTypeSymbol("Payload", []);
+		args["T"] = current;
+		var reused = next.QueryCallableSignature("T", ["ref T", "int"], args);
+		Assert.Same(plan, reused);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("specialization.signature").Reuses);
+
+		args["T"] = TypeSymbol.Long;
+		var changed = next.QueryCallableSignature("T", ["ref T", "int"], args);
+		Assert.Equal("long", changed.Return.Text);
+		Assert.Equal("long", changed.Parameters[0].Referent!.Text);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("specialization.signature").Computations);
+		GC.KeepAlive(first);
+	}
 }

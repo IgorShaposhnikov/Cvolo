@@ -2481,6 +2481,59 @@ public sealed partial class BindingContext
 		return SemanticQueries.Get(SignatureSubstitution, key);
 	}
 
+	/// <summary>
+	/// Produces one immutable substituted signature plan. Exact argument references
+	/// retain their substitution slot, rather than being resolved again by display name.
+	/// The plan contains no types or declaration handles and is safe across revisions.
+	/// </summary>
+	internal CallableSignaturePlan QueryCallableSignature(string returnType, IEnumerable<string> parameters, IReadOnlyDictionary<string, TypeSymbol> substitutions)
+	{
+		var arguments = new OrderedLookupNames(substitutions.SelectMany(pair => new[] { pair.Key, pair.Value.Name }));
+		var key = new CallableSignatureKey(returnType, new OrderedLookupNames(parameters), arguments);
+		return SemanticQueries.Get(CallableSignature, key);
+	}
+
+	internal sealed record SignatureTypePlan(string Text, string? Argument, bool IsReference, bool IsMutable, SignatureTypePlan? Referent);
+
+	internal sealed record CallableSignaturePlan(SignatureTypePlan Return, IReadOnlyList<SignatureTypePlan> Parameters);
+
+	private sealed record CallableSignatureKey(string Return, OrderedLookupNames Parameters, OrderedLookupNames Arguments);
+
+	private sealed record SignatureTypeKey(string Text, OrderedLookupNames Arguments);
+
+	private static readonly QueryDefinition<SignatureTypeKey, SignatureTypePlan> SignatureType = new("signature.type.plan", EvaluateSignatureType, revisionIndependent: true);
+
+	private static SignatureTypePlan EvaluateSignatureType(QueryContext query, SignatureTypeKey key)
+	{
+		var arguments = key.Arguments.Names;
+		for (var index = 0; index < arguments.Count; index += 2)
+		{
+			if (arguments[index] == key.Text)
+				return new SignatureTypePlan(arguments[index + 1], arguments[index], false, false, null);
+		}
+
+		var text = query.Require(SignatureSubstitution, new SignatureSubstitutionKey(key.Text, key.Arguments, true));
+		var mutable = text.StartsWith("refvar ", StringComparison.Ordinal);
+		if (mutable || text.StartsWith("ref ", StringComparison.Ordinal))
+		{
+			var inner = text[(mutable ? 7 : 4)..];
+			var referent = query.Require(SignatureType, new SignatureTypeKey(inner, key.Arguments));
+			return new SignatureTypePlan(text, null, true, mutable, referent);
+		}
+
+		return new SignatureTypePlan(text, null, false, false, null);
+	}
+
+	private static readonly QueryDefinition<CallableSignatureKey, CallableSignaturePlan> CallableSignature = new("specialization.signature", (query, key) =>
+	{
+		var result = query.Require(SignatureType, new SignatureTypeKey(key.Return, key.Arguments));
+		var parameters = new List<SignatureTypePlan>(key.Parameters.Names.Count);
+		foreach (var parameter in key.Parameters.Names)
+			parameters.Add(query.Require(SignatureType, new SignatureTypeKey(parameter, key.Arguments)));
+
+		return new CallableSignaturePlan(result, parameters.AsReadOnly());
+	}, revisionIndependent: true);
+
 	private static string SubstituteTypeString(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
 	{
 		var result = typeName;

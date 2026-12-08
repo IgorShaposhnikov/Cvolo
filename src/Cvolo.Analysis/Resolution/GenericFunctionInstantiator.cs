@@ -64,33 +64,15 @@ internal sealed class GenericFunctionInstantiator(
 			substitutionMap[templateDecl.GenericParameters[i]] = typeArgs[i];
 		}
 
-		// Resolves one template signature type after applying the current substitution map.
-		TypeSymbol ResolveSubstitutedType(string typeName)
-		{
-			if (substitutionMap.TryGetValue(typeName, out var exact))
-				return exact;
-
-			// Substitute placeholders inside type name strings first
-			var substitutedTypeName = context.QuerySubstitutedSignature(typeName, substitutionMap, matchConstructedTokens: true);
-
-			if (substitutedTypeName.StartsWith("refvar ") || substitutedTypeName.StartsWith("ref "))
-			{
-				var isMutable = substitutedTypeName.StartsWith("refvar ");
-				var innerName = isMutable ? substitutedTypeName.Substring(7) : substitutedTypeName.Substring(4);
-				var innerType = ResolveSubstitutedType(innerName);
-				return new PointerTypeSymbol(innerType, isMutable);
-			}
-
-			return ResolveDefinitionType(substitutedTypeName, templateUnit)!;
-		}
-
-		var returnType = ResolveSubstitutedType(templateDecl.ReturnType);
+		var signature = context.QueryCallableSignature(templateDecl.ReturnType, templateDecl.Parameters.Select(parameter => parameter.Type), substitutionMap);
+		var returnType = ResolveSignatureType(signature.Return, substitutionMap, templateUnit)!;
 		var parameters = new List<ParameterSymbol>();
 		var instParameters = new List<ParameterSyntax>();
 
-		foreach (var param in templateDecl.Parameters)
+		for (var index = 0; index < templateDecl.Parameters.Count; index++)
 		{
-			var paramType = ResolveSubstitutedType(param.Type);
+			var param = templateDecl.Parameters[index];
+			var paramType = ResolveSignatureType(signature.Parameters[index], substitutionMap, templateUnit)!;
 			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
@@ -212,27 +194,8 @@ internal sealed class GenericFunctionInstantiator(
 		for (var i = 0; i < method.GenericParameters.Count; i++)
 			substitutionMap[method.GenericParameters[i]] = typeArgs[i];
 
-		// Resolves one template signature type after applying the current substitution map.
-		TypeSymbol? ResolveSubstitutedType(string typeName)
-		{
-			if (substitutionMap.TryGetValue(typeName, out var exact))
-				return exact;
-
-			var substitutedTypeName = context.QuerySubstitutedSignature(typeName, substitutionMap, matchConstructedTokens: true);
-
-			if (substitutedTypeName.StartsWith("refvar ", StringComparison.Ordinal)
-				|| substitutedTypeName.StartsWith("ref ", StringComparison.Ordinal))
-			{
-				var isMutable = substitutedTypeName.StartsWith("refvar ", StringComparison.Ordinal);
-				var innerName = isMutable ? substitutedTypeName[7..] : substitutedTypeName[4..];
-				var innerType = ResolveSubstitutedType(innerName);
-				return innerType is null ? null : new PointerTypeSymbol(innerType, isMutable);
-			}
-
-			return ResolveDefinitionType(substitutedTypeName, declaringUnit);
-		}
-
-		var returnType = ResolveSubstitutedType(method.ReturnType);
+		var signature = context.QueryCallableSignature(method.ReturnType, method.Parameters.Select(parameter => parameter.Type), substitutionMap);
+		var returnType = ResolveSignatureType(signature.Return, substitutionMap, declaringUnit);
 		if (returnType is null)
 			return null;
 
@@ -244,9 +207,10 @@ internal sealed class GenericFunctionInstantiator(
 		if (!isAssociated)
 			parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(template.OwnerType, isMutable: false)));
 
-		foreach (var param in method.Parameters)
+		for (var index = 0; index < method.Parameters.Count; index++)
 		{
-			var paramType = ResolveSubstitutedType(param.Type);
+			var param = method.Parameters[index];
+			var paramType = ResolveSignatureType(signature.Parameters[index], substitutionMap, declaringUnit);
 			if (paramType is null)
 				return null;
 
@@ -534,32 +498,15 @@ internal sealed class GenericFunctionInstantiator(
 		// specializations are never promoted to Ready.
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
 
-		// Resolves one dispatch signature type after applying the current substitution map.
-		TypeSymbol ResolveSubstitutedType(string typeName)
-		{
-			if (substitutionMap.TryGetValue(typeName, out var exact))
-				return exact;
-
-			var substitutedTypeName = context.QuerySubstitutedSignature(typeName, substitutionMap, matchConstructedTokens: true);
-
-			if (substitutedTypeName.StartsWith("refvar ") || substitutedTypeName.StartsWith("ref "))
-			{
-				var isMutable = substitutedTypeName.StartsWith("refvar ");
-				var innerName = isMutable ? substitutedTypeName.Substring(7) : substitutedTypeName.Substring(4);
-				var innerType = ResolveSubstitutedType(innerName);
-				return new PointerTypeSymbol(innerType, isMutable);
-			}
-
-			return ResolveDefinitionType(substitutedTypeName, templateUnit)!;
-		}
-
-		var returnType = ResolveSubstitutedType(templateDecl.ReturnType);
+		var signature = context.QueryCallableSignature(templateDecl.ReturnType, templateDecl.Parameters.Select(parameter => parameter.Type), substitutionMap);
+		var returnType = ResolveSignatureType(signature.Return, substitutionMap, templateUnit)!;
 		var parameters = new List<ParameterSymbol>();
 		var instParameters = new List<ParameterSyntax>();
 
-		foreach (var param in templateDecl.Parameters)
+		for (var index = 0; index < templateDecl.Parameters.Count; index++)
 		{
-			var paramType = ResolveSubstitutedType(param.Type);
+			var param = templateDecl.Parameters[index];
+			var paramType = ResolveSignatureType(signature.Parameters[index], substitutionMap, templateUnit)!;
 			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
@@ -884,6 +831,24 @@ internal sealed class GenericFunctionInstantiator(
 	/// <summary>
 	/// Signature type names belong to the declaring unit, just like canonical
 	/// defaults and body binding. Restore the caller even on a failed resolution.
+	/// </summary>
+	private TypeSymbol? ResolveSignatureType(BindingContext.SignatureTypePlan plan, IReadOnlyDictionary<string, TypeSymbol> substitutions, CompilationUnitSyntax declaringUnit)
+	{
+		if (plan.Argument is { } argument)
+			return substitutions[argument];
+
+		if (plan.IsReference)
+		{
+			var referent = ResolveSignatureType(plan.Referent!, substitutions, declaringUnit);
+			return referent is null ? null : new PointerTypeSymbol(referent, plan.IsMutable);
+		}
+
+		return ResolveDefinitionType(plan.Text, declaringUnit);
+	}
+
+	/// <summary>
+	/// Resolves a substituted spelling under the defining unit, restoring the
+	/// caller's namespace and imports even if resolution fails.
 	/// </summary>
 	private TypeSymbol? ResolveDefinitionType(string typeName, CompilationUnitSyntax declaringUnit)
 	{
