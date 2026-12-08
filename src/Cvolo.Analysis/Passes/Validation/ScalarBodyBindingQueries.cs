@@ -590,10 +590,10 @@ internal static class ScalarBodyBindingQueries
 			return element is { Length: null } ? CreateArrayType(element.Element, replication.Count) : null;
 		}
 
-		if (value is IndexFact index)
+		if (value is IndexFact projection)
 		{
-			if (!names.TryGetValue(index.Receiver, out var arrayType) || arrayType.Length is null
-				|| ValueType(query, index.Index, names, binaries) != new StorageType("int"))
+			if (!names.TryGetValue(projection.Receiver, out var arrayType) || arrayType.Length is null
+				|| ValueType(query, projection.Index, names, binaries) != new StorageType("int"))
 				return null;
 
 			return new StorageType(arrayType.Element);
