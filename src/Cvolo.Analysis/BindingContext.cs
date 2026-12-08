@@ -504,6 +504,18 @@ public sealed partial class BindingContext
 	private readonly Dictionary<TypeIdentity, HashSet<TypeIdentity>> _conformance = [];
 
 	/// <summary>
+	/// Read-only snapshot of published nominal evidence for inspection and verification.
+	/// Neither the dictionary nor its sets expose mutable registry state.
+	/// </summary>
+	internal IReadOnlyDictionary<TypeIdentity, IReadOnlySet<TypeIdentity>> Conformance
+	{
+		get
+		{
+			return _conformance.ToDictionary(entry => entry.Key, entry => (IReadOnlySet<TypeIdentity>)new HashSet<TypeIdentity>(entry.Value));
+		}
+	}
+
+	/// <summary>
 	/// Tests published nominal conformance without repeating source-name resolution.
 	/// </summary>
 	public bool HasInterfaceConformance(TypeSymbol owner, InterfaceTypeSymbol iface)
