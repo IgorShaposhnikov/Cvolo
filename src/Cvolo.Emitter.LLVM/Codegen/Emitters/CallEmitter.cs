@@ -631,7 +631,7 @@ internal sealed class CallEmitter(
 			var semanticParamTypes = delegateType.Parameters.Select(p => p.Type).ToArray();
 			var nativePlan = _nativeAggregates.Build(delegateType.ReturnType, semanticParamTypes, delegateType.CallingConvention);
 			var nativeFnTy = nativePlan.CreateFunctionType();
-			var nativeDelegateTy = LLVMTypeRef.CreatePointer(nativeFnTy, 0);
+			var nativeDelegateTy = codegen.Types.Lower(delegateType);
 			var nativeFnPtr = Builder.BuildLoad2(nativeDelegateTy, delegatePtr, "native_del_fn");
 
 			var nativeArgs = new List<LLVMValueRef>();

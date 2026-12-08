@@ -423,9 +423,7 @@ internal sealed class DeclarationEmitter(
 		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, isVariadic: declaration.IsVariadic);
 		codegen.NativeAbiFunctionPlans[declaration.Name] = nativePlan;
 
-		var functionType = nativePlan.SemanticPlan.IsVariadic
-			? LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray(), IsVarArg: true)
-			: LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray());
+		var functionType = nativePlan.CreateFunctionType();
 		var function = codegen.Module.AddFunction(declaration.Name, functionType);
 		_nativeAggregates.ApplyFunctionAggregateAttributes(function, nativePlan);
 		codegen.Globals[declaration.Name] = function;
@@ -451,9 +449,7 @@ internal sealed class DeclarationEmitter(
 		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, symbol.CallingConvention, declaration.IsVariadic);
 		codegen.NativeAbiFunctionPlans[symbol.Name] = nativePlan;
 
-		var functionType = nativePlan.SemanticPlan.IsVariadic
-			? LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray(), IsVarArg: true)
-			: LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray());
+		var functionType = nativePlan.CreateFunctionType();
 		var nativeName = symbol.ImportName ?? declaration.Name;
 		var function = codegen.Module.AddFunction(nativeName, functionType);
 		function.FunctionCallConv = CallingConventionResolver.Resolve(nativePlan.SemanticPlan.CallingConvention, codegen.Module.Target);
@@ -479,34 +475,26 @@ internal sealed class DeclarationEmitter(
 		codegen.FunctionReturnTypes[emitName] = returnTypeSymbol;
 
 		List<TypeSymbol> parameterSymbols;
-		List<LLVMTypeRef> parameterTypes = [];
 		NativeAbiFunctionPlan? nativePlan = null;
-		LLVMTypeRef returnType;
 		if (isNativeBoundary && declaredSymbol is FunctionSymbol nativeBoundarySymbol)
 		{
 			parameterSymbols = nativeBoundarySymbol.Parameters.Select(parameter => parameter.Type).ToList();
 			nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, nativeBoundarySymbol.CallingConvention, nativeBoundarySymbol.IsVariadic);
 			codegen.NativeAbiFunctionPlans[emitName] = nativePlan;
-			returnType = nativePlan.FunctionReturnType;
-			parameterTypes.AddRange(nativePlan.FunctionParameterTypes);
 		}
 		else if (BindingContext.Globals.Lookup(emitName) is FunctionSymbol functionSymbol)
 		{
 			parameterSymbols = functionSymbol.Parameters.Select(parameter => parameter.Type).ToList();
-			parameterTypes.AddRange(parameterSymbols.Select(codegen.Types.Lower));
-			returnType = codegen.Types.Lower(returnTypeSymbol);
 		}
 		else
 		{
 			parameterSymbols = [.. declaration.Parameters.Select(parameter => BindingContext.ResolveType(parameter.Type)!)];
-			parameterTypes.AddRange(parameterSymbols.Select(codegen.Types.Lower));
-			returnType = codegen.Types.Lower(returnTypeSymbol);
 		}
 
 		codegen.FunctionParameterTypes[emitName] = parameterSymbols;
 		var functionType = nativePlan is null
 			? InternalAbiLowering.Build(codegen, returnTypeSymbol, parameterSymbols)
-			: LLVMTypeRef.CreateFunction(returnType, [.. parameterTypes]);
+			: nativePlan.CreateFunctionType();
 		var llvmFunction = codegen.Module.AddFunction(emitName, functionType);
 
 		if (emitName != "main" && (isExternalDeclaration || !declaration.HasBody))

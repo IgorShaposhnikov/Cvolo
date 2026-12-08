@@ -490,6 +490,24 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.True(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.Int], kind, null, false, out _));
 	}
 
+	/// <summary>
+	/// A native callback must use the same managed signature as its target,
+	/// including the source calling convention and the absence of a variadic tail.
+	/// </summary>
+	[Theory]
+	[InlineData("C", false, true)]
+	[InlineData("system", false, false)]
+	[InlineData("C", true, false)]
+	public void ManagedCallbackRequiresMatchingCallable(string convention, bool variadic, bool compatible)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var aggregate = new StructTypeSymbol("LargeCallbackValue", [new StructFieldSymbol("A", TypeSymbol.Long), new StructFieldSymbol("B", TypeSymbol.Long), new StructFieldSymbol("C", TypeSymbol.Long)]);
+		var callable = new FunctionSymbol("Callback", aggregate, [], isExtern: true, isVariadic: variadic);
+
+		Assert.Equal(compatible, service.MatchesNativeCallback(callable, aggregate, [], convention));
+		Assert.False(service.MatchesNativeCallback(callable, TypeSymbol.Int, [], convention));
+	}
+
 	[Fact]
 	public void AggregateSemanticPlan_RejectsUnknownTarget()
 	{
