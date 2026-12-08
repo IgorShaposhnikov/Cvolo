@@ -18,8 +18,29 @@ namespace Cvolo.Analysis.Passes;
 /// </summary>
 internal static class ClosedBodyFlowQueries
 {
-	private static readonly QueryDefinition<BodyPlan, bool> Analysis =
+	private static readonly QueryDefinition<BodyIdentity, bool> Analysis =
 		new("body.flow.complete", Evaluate, revisionIndependent: true);
+
+	/// <summary>
+	/// Identifies the registered source callable slot, not its current body.
+	/// The declaration registrar rejects collisions in the overloaded name.
+	/// File moves and changed linkage spellings conservatively create new slots.
+	/// </summary>
+	private sealed record BodyIdentity(string FilePath, string CallableName);
+
+	private static QueryInput<BodyPlan?> PlanInput(BodyIdentity identity)
+	{
+		return new QueryInput<BodyPlan?>("body.flow.inputs", identity);
+	}
+
+	/// <summary>
+	/// Identifies the typed input in a consumer's dependency ledger without
+	/// exposing the private immutable plan representation.
+	/// </summary>
+	internal static bool IsPlanInput(object key)
+	{
+		return key is QueryInput<BodyPlan?> { Name: "body.flow.inputs" };
+	}
 
 	/// <summary>
 	/// Only the explicitly supported syntax and finite type shapes can enter this
@@ -29,15 +50,34 @@ internal static class ClosedBodyFlowQueries
 	internal static bool TryAnalyze(BindingContext context, FunctionDeclarationSyntax function, out QueryResult<bool> result)
 	{
 		result = null!;
-		if (function.GenericParameters.Count != 0 || context.CurrentUnit is not { } unit)
+		if (function.GenericParameters.Count != 0 || context.CurrentUnit is not { } unit
+			|| !context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol)
+			|| !ReferenceEquals(symbol.DeclaringUnit, unit)
+			|| !ReferenceEquals(context.Globals.Lookup(symbol.Name), symbol))
 			return false;
 
+		var identity = new BodyIdentity(context.FileContexts[unit].FilePath, symbol.Name);
+		var plan = CapturePlan(context, function);
+		context.SemanticQueries.SetBindingInput(PlanInput(identity), plan);
+		if (plan is null)
+			return false;
+
+		result = context.SemanticQueries.GetResult(Analysis, identity);
+		return true;
+	}
+
+	/// <summary>
+	/// Captures current evidence before demand. Unsupported bodies explicitly
+	/// replace the previous plan with absence, rather than leaving a stale input.
+	/// </summary>
+	private static BodyPlan? CapturePlan(BindingContext context, FunctionDeclarationSyntax function)
+	{
 		var names = new HashSet<string>(StringComparer.Ordinal);
 		var calls = new List<BodyFlowQueries.CallKey>();
 		var resolvedTypes = new Dictionary<string, TypeFact>(StringComparer.Ordinal);
 		var body = Capture(context, function.Body, names, calls, resolvedTypes);
 		if (body is null)
-			return false;
+			return null;
 
 		foreach (var parameter in function.Parameters)
 		{
@@ -52,7 +92,7 @@ internal static class ClosedBodyFlowQueries
 			var lexicalFact = CaptureVariable(lexical);
 			var selectedFact = CaptureVariable(selected);
 			if ((lexical is not null && lexicalFact is null) || (selected is not null && selectedFact is null))
-				return false;
+				return null;
 
 			globals.Add(new GlobalFact(name, lexicalFact, selectedFact, selected?.QualifiedGlobalName));
 		}
@@ -63,16 +103,14 @@ internal static class ClosedBodyFlowQueries
 			var type = context.ResolveType(parameter.Type);
 			var fact = type is null ? null : CaptureType(type, new List<TypeFrame>());
 			if (fact is null)
-				return false;
+				return null;
 
 			parameters.Add(new VariableFact(parameter.Name, fact, false, true, OriginKind.Parameter));
 		}
 
-		var key = new BodyPlan(context.FileContexts[unit].FilePath, body, new Sequence<VariableFact>(parameters), new BodyFlowQueries.BodyKey(calls),
+		return new BodyPlan(body, new Sequence<VariableFact>(parameters), new BodyFlowQueries.BodyKey(calls),
 			new Sequence<NamedTypeFact>(resolvedTypes.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new NamedTypeFact(pair.Key, pair.Value))),
 			new Sequence<GlobalFact>(globals));
-		result = context.SemanticQueries.GetResult(Analysis, key);
-		return true;
 	}
 
 	private static bool IsScalar(TypeSymbol? type)
@@ -490,8 +528,15 @@ internal static class ClosedBodyFlowQueries
 	/// is shared with ordinary binding and diagnostics use the captured origins.
 	/// No alternate definite assignment implementation is introduced.
 	/// </summary>
-	private static bool Evaluate(QueryContext query, BodyPlan plan)
+	private static bool Evaluate(QueryContext query, BodyIdentity identity)
 	{
+		var plan = query.Read(PlanInput(identity));
+		if (plan is null)
+		{
+			query.SetStatus(QueryResultStatus.Unsupported);
+			return false;
+		}
+
 		var globalScope = new SymbolTable();
 		var resolvedGlobals = new Dictionary<string, VariableSymbol?>(StringComparer.Ordinal);
 		foreach (var global in plan.Globals.Items)
@@ -522,7 +567,7 @@ internal static class ClosedBodyFlowQueries
 		var lambdas = new Dictionary<LambdaExpressionSyntax, IReadOnlyList<TypeSymbol>>();
 		var body = (BlockStatementSyntax)Restore(query, plan.Body, variables, calls, plans, lambdas);
 		var resolvedTypes = plan.ResolvedTypes.Items.ToDictionary(item => item.Name, item => RestoreType(item.Type), StringComparer.Ordinal);
-		DefiniteAssignmentAnalyzer.AnalyzeClosed(query, body, scope, variables, calls, resolvedTypes, resolvedGlobals, lambdas, plan.FilePath);
+		DefiniteAssignmentAnalyzer.AnalyzeClosed(query, body, scope, variables, calls, resolvedTypes, resolvedGlobals, lambdas, identity.FilePath);
 		return true;
 	}
 
@@ -701,7 +746,7 @@ internal static class ClosedBodyFlowQueries
 		}
 	}
 
-	private sealed record BodyPlan(string FilePath, PlanNode Body, Sequence<VariableFact> Parameters, BodyFlowQueries.BodyKey Calls, Sequence<NamedTypeFact> ResolvedTypes, Sequence<GlobalFact> Globals);
+	private sealed record BodyPlan(PlanNode Body, Sequence<VariableFact> Parameters, BodyFlowQueries.BodyKey Calls, Sequence<NamedTypeFact> ResolvedTypes, Sequence<GlobalFact> Globals);
 	private sealed record NamedTypeFact(string Name, TypeFact Type);
 
 	/// <summary>

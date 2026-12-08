@@ -689,30 +689,35 @@ public sealed class SnapshotTests
 		var original = project.InitialSnapshot;
 		var id = project.GetDocumentId("Lib.cvl");
 
-		QueryDependency ReadFlow(ProjectSnapshot snapshot)
+		(QueryDependency Result, QueryDependency Input) ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "Read"));
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Empty(flow.Diagnostics);
-			return Assert.Single(flow.Reads.Where(read => read.Key is QueryRequest { Name: "body.flow.complete" }));
+			var result = Assert.Single(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			var input = Assert.Single(flow.Reads, read => ClosedBodyFlowQueries.IsPlanInput(read.Key));
+			return (result, input);
 		}
 
 		var first = ReadFlow(original);
 		var unchanged = original.WithDocument(id, SourceText.From(library));
-		Assert.Same(first.Stamp, ReadFlow(unchanged).Stamp);
+		Assert.Same(first.Result.Stamp, ReadFlow(unchanged).Result.Stamp);
+		Assert.Same(first.Input.Stamp, ReadFlow(unchanged).Input.Stamp);
 		var changed = original.WithDocument(id, SourceText.From(changedLibrary));
 		var replacement = ReadFlow(changed);
-		Assert.NotEqual(first.Key, replacement.Key);
-		Assert.NotSame(first.Stamp, replacement.Stamp);
+		Assert.Equal(first.Result.Key, replacement.Result.Key);
+		Assert.Equal(first.Input.Key, replacement.Input.Key);
+		Assert.NotSame(first.Input.Stamp, replacement.Input.Stamp);
+		Assert.NotSame(first.Result.Stamp, replacement.Result.Stamp);
 		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
 		{
 			var reference = original.WithDocument(id, SourceText.From(changedLibrary), mode);
-			Assert.Equal(replacement.Key, ReadFlow(reference).Key);
+			Assert.Equal(replacement.Result.Key, ReadFlow(reference).Result.Key);
 		}
 
-		Assert.Same(first.Stamp, ReadFlow(original).Stamp);
+		Assert.Same(first.Result.Stamp, ReadFlow(original).Result.Stamp);
 		GC.KeepAlive(original);
 	}
 
@@ -730,30 +735,36 @@ public sealed class SnapshotTests
 		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
 		var original = project.InitialSnapshot;
 
-		QueryDependency ReadFlow(ProjectSnapshot snapshot)
+		(QueryDependency Result, QueryDependency Input) ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Empty(flow.Diagnostics);
-			return Assert.Single(flow.Reads.Where(read => read.Key is QueryRequest { Name: "body.flow.complete" }));
+			var result = Assert.Single(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			var input = Assert.Single(flow.Reads, read => ClosedBodyFlowQueries.IsPlanInput(read.Key));
+			return (result, input);
 		}
 
 		var first = ReadFlow(original);
 		var unchanged = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From("int Helper() { return 2; }"));
-		Assert.Same(first.Stamp, ReadFlow(unchanged).Stamp);
+		Assert.Same(first.Result.Stamp, ReadFlow(unchanged).Result.Stamp);
+		Assert.Same(first.Input.Stamp, ReadFlow(unchanged).Input.Stamp);
 		var id = project.GetDocumentId("Main.cvl");
 		var changed = original.WithDocument(id, SourceText.From(editedMain));
 		var current = ReadFlow(changed);
-		Assert.NotEqual(first.Key, current.Key);
+		Assert.Equal(first.Result.Key, current.Result.Key);
+		Assert.Equal(first.Input.Key, current.Input.Key);
+		Assert.NotSame(first.Input.Stamp, current.Input.Stamp);
+		Assert.NotSame(first.Result.Stamp, current.Result.Stamp);
 		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
 		{
 			var reference = original.WithDocument(id, SourceText.From(editedMain), mode);
-			Assert.Equal(current.Key, ReadFlow(reference).Key);
+			Assert.Equal(current.Result.Key, ReadFlow(reference).Result.Key);
 		}
 
-		Assert.Same(first.Stamp, ReadFlow(original).Stamp);
+		Assert.Same(first.Result.Stamp, ReadFlow(original).Result.Stamp);
 		GC.KeepAlive(original);
 	}
 
@@ -865,5 +876,49 @@ public sealed class SnapshotTests
 		Assert.DoesNotContain(context.ResolvedCalls, pair => pair.Key.FunctionName == "Observe");
 		Assert.DoesNotContain(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
 		Assert.Contains(flow.Diagnostics, diagnostic => diagnostic.Id == "CVL4139");
+	}
+
+	/// <summary>
+	/// Distinct registered overloads have distinct logical body identities.
+	/// Editing one body replaces only its own input and leaves the other result
+	/// reusable, even when the two declarations are in the same document.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowSeparatesOverloadInputs()
+	{
+		const string source = "int Read(int value) { return 1; } int Read(bool value) { return 2; } int main() { return 0; }";
+		const string editedSource = "int Read(int value) { return 3; } int Read(bool value) { return 2; } int main() { return 0; }";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+
+		(QueryDependency Result, QueryDependency Input) ReadFlow(ProjectSnapshot snapshot, string parameterType)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys,
+				declaration => declaration.Name == "Read" && declaration.Parameters[0].Type == parameterType);
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Empty(flow.Diagnostics);
+			return (Assert.Single(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" }),
+				Assert.Single(flow.Reads, read => ClosedBodyFlowQueries.IsPlanInput(read.Key)));
+		}
+
+		var integer = ReadFlow(original, "int");
+		var boolean = ReadFlow(original, "bool");
+		Assert.NotEqual(integer.Result.Key, boolean.Result.Key);
+		Assert.NotEqual(integer.Input.Key, boolean.Input.Key);
+
+		var changed = original.WithDocument(project.GetDocumentId("Main.cvl"), SourceText.From(editedSource));
+		var updated = ReadFlow(changed, "int");
+		var retained = ReadFlow(changed, "bool");
+		Assert.Equal(integer.Result.Key, updated.Result.Key);
+		Assert.Equal(integer.Input.Key, updated.Input.Key);
+		Assert.NotSame(integer.Input.Stamp, updated.Input.Stamp);
+		Assert.NotSame(integer.Result.Stamp, updated.Result.Stamp);
+		Assert.Same(boolean.Input.Stamp, retained.Input.Stamp);
+		Assert.Same(boolean.Result.Stamp, retained.Result.Stamp);
+		Assert.Same(integer.Result.Stamp, ReadFlow(original, "int").Result.Stamp);
+		GC.KeepAlive(original);
 	}
 }
