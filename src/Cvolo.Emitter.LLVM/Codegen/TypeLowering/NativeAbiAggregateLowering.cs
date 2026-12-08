@@ -75,6 +75,11 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 	private NativeAbiValuePlan Lower(AbiValuePlan plan)
 	{
 		var type = plan.SemanticType;
+		if (plan.PassingMode != AbiPassingMode.Direct)
+		{
+			VerifyAggregateStorage(plan);
+		}
+
 		switch (plan.PassingMode)
 		{
 			case AbiPassingMode.Direct:
@@ -88,6 +93,32 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.IndirectAggregate, LLVMTypeRef.CreatePointer(_codegen.Types.Lower(type), 0), plan.ObjectSize, plan.RequiredAlignment, plan);
 			default:
 				throw new InvalidOperationException("Unknown managed ABI transport.");
+		}
+	}
+
+	/// <summary>
+	/// Verifies the actual LLVM allocation size and ABI alignment before using
+	/// an aggregate as native argument or result storage. LLVM is a verifier,
+	/// not a second producer of the semantic ABI plan.
+	/// </summary>
+	private unsafe void VerifyAggregateStorage(AbiValuePlan plan)
+	{
+		var storage = _codegen.Types.Lower(plan.SemanticType);
+		var targetData = LLVMTargetDataRef.FromStringRepresentation(_codegen.Module.DataLayout);
+		try
+		{
+			var size = LLVMSharp.Interop.LLVM.ABISizeOfType(targetData, storage);
+			var alignment = LLVMSharp.Interop.LLVM.ABIAlignmentOfType(targetData, storage);
+			if (size != (ulong)plan.ObjectSize || alignment != (uint)plan.RequiredAlignment)
+			{
+				throw new InvalidOperationException(
+					$"LLVM storage for '{plan.SemanticType.Name}' disagrees with the managed ABI plan: " +
+					$"expected size {plan.ObjectSize}, alignment {plan.RequiredAlignment}; actual size {size}, alignment {alignment}.");
+			}
+		}
+		finally
+		{
+			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
 		}
 	}
 
