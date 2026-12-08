@@ -58,8 +58,8 @@ internal static class ScalarBodyBindingQueries
 			return false;
 		}
 
-		var result = context.SemanticQueries.Get(Bind, identity);
-		if (result is null)
+		var outcome = context.SemanticQueries.GetResult(Bind, identity);
+		if (outcome.Status != QueryResultStatus.Success || outcome.Value is not { } result)
 			return false;
 
 		// Capture uses the exact statement order. Only after the complete
@@ -634,23 +634,33 @@ internal static class ScalarBodyBindingQueries
 	{
 		var input = query.Read(Input(identity));
 		if (input is null)
-			return null;
+			return Reject(query);
 
 		var names = new Dictionary<string, StorageType>(StringComparer.Ordinal);
 		foreach (var parameter in input.Parameters.Items)
 		{
 			query.CheckCancellation();
 			if (!names.TryAdd(parameter.Name, parameter.Type))
-				return null;
+				return Reject(query);
 		}
 
 		var locals = new List<LocalBinding>();
 		var access = new Dictionary<string, LocalAccess>(StringComparer.Ordinal);
 		var binaries = new List<BinaryBinding>();
 		if (!BindBlock(query, input.Body, input.ReturnType, names, access, locals, binaries, 0))
-			return null;
+			return Reject(query);
 
 		return new BindingPlan(new Sequence<LocalBinding>(locals), new Sequence<BinaryBinding>(binaries), input.Calls);
+	}
+
+	/// <summary>
+	/// Rejection of this restricted evaluator is not a successful bound body
+	/// or a source diagnostic. Ordinary validation still owns the verdict.
+	/// </summary>
+	private static BindingPlan? Reject(QueryContext query)
+	{
+		query.SetStatus(QueryResultStatus.Unsupported);
+		return null;
 	}
 
 	/// <summary>

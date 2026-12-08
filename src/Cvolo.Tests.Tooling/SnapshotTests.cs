@@ -1604,7 +1604,14 @@ public sealed class SnapshotTests
 			else
 				Assert.Contains(diagnostics, diagnostic => diagnostic.Message.Contains("Cannot take a mutable reference", StringComparison.Ordinal));
 
-			return Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			var dependency = Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			if (snapshot.SemanticQueries.Mode != QueryCacheMode.Uncached)
+			{
+				Assert.True(snapshot.SemanticQueries.TryGet(Assert.IsType<QueryRequest>(dependency.Key), out var entry));
+				Assert.Equal(valid ? QueryResultStatus.Success : QueryResultStatus.Unsupported, entry.Status);
+			}
+
+			return dependency;
 		}
 
 		var first = Read(original, true);
