@@ -1181,7 +1181,7 @@ public sealed class SnapshotTests
 			else
 			{
 				var warning = Assert.Single(diagnostics);
-				Assert.Equal("CVL1012", warning.Id);
+				Assert.Equal(Cvolo.Core.Diagnostics.DiagnosticIds.MustUseIgnoredWarning, warning.Id);
 				Assert.Contains(expected, warning.Message, StringComparison.Ordinal);
 				Assert.Equal(snapshot.GetDocument(mainId).Text.ToString().IndexOf("QueryNotify()", StringComparison.Ordinal), warning.Location.Span.Start);
 			}
@@ -1204,6 +1204,60 @@ public sealed class SnapshotTests
 		}
 
 		Assert.Same(first.Stamp, Read(original, "first").Stamp);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// Canonical publication accepts finite signature storage, not just scalar
+	/// parameters and results. The body slot remains stable across signature
+	/// shape changes that do not change the registered overload name.
+	/// </summary>
+	[Theory]
+	[InlineData("void QueryBody() { return; }", false)]
+	[InlineData("void QueryBody(refvar int item) { item = 2; }", false)]
+	[InlineData("QueryPayload QueryBody(QueryPayload item) { return item; }", true)]
+	[InlineData("int QueryBody(QueryPayload item) { return item.Value; }", true)]
+	public void CanonicalBindingReusesFiniteCallableSignatures(string callable, bool usesAggregate)
+	{
+		const string library = "struct QueryPayload { public int Value; }";
+		const string expanded = "struct QueryPayload { public int Value; public int Extra; }";
+		using var fixture = TempProject.Create(("Main.cvl", callable + " int main() { return 0; }"), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var id = project.GetDocumentId("Main.cvl");
+		var libId = project.GetDocumentId("Lib.cvl");
+
+		QueryDependency Read(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "QueryBody");
+			Assert.Empty(snapshot.GetDocument(id).GetDiagnostics());
+			var dependency = Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			if (snapshot.SemanticQueries.Mode != QueryCacheMode.Uncached)
+			{
+				Assert.True(snapshot.SemanticQueries.TryGet(Assert.IsType<QueryRequest>(dependency.Key), out var entry));
+				Assert.Equal(QueryResultStatus.Success, entry.Status);
+			}
+
+			return dependency;
+		}
+
+		var first = Read(original);
+		var unrelated = original.WithDocument(libId, SourceText.From(library + " int Helper() { return 1; }"));
+		Assert.Same(first.Stamp, Read(unrelated).Stamp);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = original.WithDocument(libId, SourceText.From(expanded), mode);
+			var current = Read(edited);
+			Assert.Equal(first.Key, current.Key);
+			if (usesAggregate || mode != QueryCacheMode.Warm)
+				Assert.NotSame(first.Stamp, current.Stamp);
+			else
+				Assert.Same(first.Stamp, current.Stamp);
+		}
+
+		Assert.Same(first.Stamp, Read(original).Stamp);
 		GC.KeepAlive(original);
 	}
 

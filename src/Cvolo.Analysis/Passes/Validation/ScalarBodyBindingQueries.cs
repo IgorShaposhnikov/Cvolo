@@ -290,7 +290,10 @@ internal static class ScalarBodyBindingQueries
 		if (function.Attributes.Count != 0 || function.Modifier is not null || function.CallingConvention is not null)
 			return null;
 
-		var returnType = ResolveScalar(context, function.ReturnType);
+		var resolvedReturn = context.ResolveType(function.ReturnType);
+		var returnType = ReferenceEquals(resolvedReturn, TypeSymbol.Void)
+			? new StorageType(TypeSymbol.Void.Name)
+			: CaptureBoundType(context, resolvedReturn, calls);
 		if (returnType is null)
 			return null;
 
@@ -298,16 +301,18 @@ internal static class ScalarBodyBindingQueries
 		foreach (var parameter in function.Parameters)
 		{
 			if (scope.Lookup(parameter.Name) is not VariableSymbol { Origin: OriginKind.Parameter } symbol
-				|| !IsScalar(symbol.Type) || !ReferenceEquals(context.ResolveType(parameter.Type), symbol.Type))
+				|| !ReferenceEquals(context.ResolveType(parameter.Type), symbol.Type))
 				return null;
 
-			var type = new StorageType(symbol.Type.Name);
+			var type = CaptureBoundType(context, symbol.Type, calls);
+			if (type is null || !calls.Names.TryAdd(parameter.Name, type))
+				return null;
+
 			parameters.Add(new ParameterFact(parameter.Name, type));
-			calls.Names.TryAdd(parameter.Name, type);
 		}
 
 		var body = CaptureBlock(context, function.Body, scope, binaries, declarations, calls);
-		return body is null ? null : new BodyInput(returnType, new Sequence<ParameterFact>(parameters), body, new Sequence<CallFact>(calls.Facts));
+		return body is null ? null : new BodyInput(returnType, new Sequence<ParameterFact>(parameters), body, new Sequence<CallFact>(calls.Facts), context.LegacyVisibility);
 	}
 
 	/// <summary>
@@ -358,6 +363,9 @@ internal static class ScalarBodyBindingQueries
 
 			case ReturnStatementSyntax statementReturn:
 			{
+				if (statementReturn.Expression is null)
+					return new ReturnFact(null);
+
 				var value = CaptureValue(context, statementReturn.Expression, binaries, calls);
 				return value is null ? null : new ReturnFact(value);
 			}
@@ -403,8 +411,10 @@ internal static class ScalarBodyBindingQueries
 			}
 
 			case BreakStatementSyntax { TargetLabel: null }:
+				return new LoopExitFact(SyntaxKind.BreakStatement);
+
 			case ContinueStatementSyntax { Label: null }:
-				return new LoopExitFact();
+				return new LoopExitFact(SyntaxKind.ContinueStatement);
 
 			default:
 				return null;
@@ -1006,7 +1016,7 @@ internal static class ScalarBodyBindingQueries
 		}
 	}
 
-	private sealed record BodyInput(StorageType ReturnType, Sequence<ParameterFact> Parameters, BlockFact Body, Sequence<CallFact> Calls);
+	private sealed record BodyInput(StorageType ReturnType, Sequence<ParameterFact> Parameters, BlockFact Body, Sequence<CallFact> Calls, bool LegacyVisibility);
 	private sealed record ParameterFact(string Name, StorageType Type);
 	private abstract record StatementFact;
 	private sealed record LocalFact(int Index, string Name, StorageType? DeclaredType, ValueFact? Value, bool Occupied, bool Mutable, bool ExplicitVal, bool? ReferenceInference) : StatementFact;
@@ -1014,7 +1024,7 @@ internal static class ScalarBodyBindingQueries
 	private sealed record IfFact(ValueFact Condition, BlockFact Then, BlockFact? Else) : StatementFact;
 	private sealed record WhileFact(ValueFact Condition, BlockFact Body) : StatementFact;
 	private sealed record ForFact(LocalFact Initializer, ValueFact Condition, AssignmentFact Increment, BlockFact Body) : StatementFact;
-	private sealed record LoopExitFact : StatementFact;
+	private sealed record LoopExitFact(SyntaxKind Kind) : StatementFact;
 	private sealed record AssignmentFact(ValueFact Target, ValueFact Value, int Index) : StatementFact;
 	private sealed record ReturnFact(ValueFact? Value) : StatementFact;
 	private sealed record CallStatementFact(CallFact Call) : StatementFact;
