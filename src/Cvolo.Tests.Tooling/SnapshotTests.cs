@@ -273,6 +273,11 @@ public sealed class SnapshotTests
 			Assert.Equal(0, entry.Key.WrittenArgumentCount);
 			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(entry.Key.Arguments)).Value);
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var binding = context.GetBodyBindingReads(function);
+			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "call.resolve.visible" });
+			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "call.defaults" });
+			Assert.Same(context.Globals.Lookup(entry.Value.Name), entry.Value);
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
@@ -285,6 +290,7 @@ public sealed class SnapshotTests
 		var unchanged = original.WithDocument(libraryId, SourceText.From(library));
 		Assert.NotSame(oldCall, ReadCall(unchanged, 5));
 		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("call.defaults").Reuses > 0);
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.bind.scalar").Reuses > 0);
 		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Reuses > 0);
 
 		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
@@ -292,6 +298,7 @@ public sealed class SnapshotTests
 			var edited = original.WithDocument(libraryId, SourceText.From(library.Replace("= 5", "= 7", StringComparison.Ordinal)), mode);
 			Assert.NotSame(oldCall, ReadCall(edited, 7));
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
+			Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.bind.scalar").Computations > 0);
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Computations > 0);
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations > 0);
 		}
@@ -350,6 +357,10 @@ public sealed class SnapshotTests
 			var reads = context.GetBodyBindingReads(function);
 			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "call.resolve.visible" });
 			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "lookup.overload.visible" });
+			if (exact)
+				Assert.Contains(reads, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			else
+				Assert.DoesNotContain(reads, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.call-plans" });

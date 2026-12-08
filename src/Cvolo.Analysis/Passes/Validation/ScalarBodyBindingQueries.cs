@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -33,7 +34,8 @@ internal static class ScalarBodyBindingQueries
 
 		var binaries = new List<BinaryExpressionSyntax>();
 		var declarations = new List<VariableDeclarationSyntax>();
-		var input = Capture(context, function, scope, binaries, declarations);
+		var calls = new CallCapture(scope);
+		var input = Capture(context, function, scope, binaries, declarations, calls);
 		context.SemanticQueries.SetBindingInput(Input(identity), input);
 		if (input is null)
 			return false;
@@ -60,6 +62,13 @@ internal static class ScalarBodyBindingQueries
 				TypeSymbol.FromName(operation.ResultType), operation.Kind);
 		}
 
+		foreach (var operation in result.Calls.Items)
+		{
+			var (syntax, target) = calls.Targets[operation.Index];
+			syntax.AppendDefaultArguments(operation.Defaults.Items.Select(argument => argument.CreateExpression(syntax.ArgumentListSpan)));
+			context.ResolvedCalls[syntax] = target;
+		}
+
 		return true;
 	}
 
@@ -68,7 +77,7 @@ internal static class ScalarBodyBindingQueries
 	/// subset. No statement validation, symbol publication or type inference
 	/// takes place here.
 	/// </summary>
-	private static BodyInput? Capture(BindingContext context, FunctionDeclarationSyntax function, SymbolTable scope, List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations)
+	private static BodyInput? Capture(BindingContext context, FunctionDeclarationSyntax function, SymbolTable scope, List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
 		if (function.Attributes.Count != 0 || function.Modifier is not null || function.CallingConvention is not null)
 			return null;
@@ -86,8 +95,8 @@ internal static class ScalarBodyBindingQueries
 			parameters.Add(new ParameterFact(parameter.Name, symbol.Type.Name));
 		}
 
-		var body = CaptureBlock(context, function.Body, scope, binaries, declarations);
-		return body is null ? null : new BodyInput(returnType, new Sequence<ParameterFact>(parameters), body);
+		var body = CaptureBlock(context, function.Body, scope, binaries, declarations, calls);
+		return body is null ? null : new BodyInput(returnType, new Sequence<ParameterFact>(parameters), body, new Sequence<CallFact>(calls.Facts));
 	}
 
 	/// <summary>
@@ -95,12 +104,12 @@ internal static class ScalarBodyBindingQueries
 	/// ordinal addresses only the current traversal's syntax table.
 	/// </summary>
 	private static BlockFact? CaptureBlock(BindingContext context, BlockStatementSyntax block, SymbolTable scope,
-		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations)
+		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
 		var statements = new List<StatementFact>();
 		foreach (var statement in block.Statements)
 		{
-			var fact = CaptureStatement(context, statement, scope, binaries, declarations);
+			var fact = CaptureStatement(context, statement, scope, binaries, declarations, calls);
 			if (fact is null)
 				return null;
 
@@ -111,30 +120,30 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	private static StatementFact? CaptureStatement(BindingContext context, SyntaxNode statement, SymbolTable scope,
-		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations)
+		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
 		switch (statement)
 		{
 			case VariableDeclarationSyntax declaration:
-				return CaptureLocal(context, declaration, scope, binaries, declarations);
+				return CaptureLocal(context, declaration, scope, binaries, declarations, calls);
 
 			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment }:
-				return CaptureAssignment(context, assignment, binaries);
+				return CaptureAssignment(context, assignment, binaries, calls);
 
 			case ReturnStatementSyntax statementReturn:
 			{
-				var value = CaptureValue(context, statementReturn.Expression, binaries);
+				var value = CaptureValue(context, statementReturn.Expression, binaries, calls);
 				return value is null ? null : new ReturnFact(value);
 			}
 
 			case BlockStatementSyntax block:
-				return CaptureBlock(context, block, scope, binaries, declarations);
+				return CaptureBlock(context, block, scope, binaries, declarations, calls);
 
 			case IfStatementSyntax { ThenStatement: BlockStatementSyntax thenBlock } conditional:
 			{
-				var condition = CaptureValue(context, conditional.Condition, binaries);
-				var then = CaptureBlock(context, thenBlock, scope, binaries, declarations);
-				var otherwise = conditional.ElseClause is null ? null : CaptureBlock(context, conditional.ElseClause.Body, scope, binaries, declarations);
+				var condition = CaptureValue(context, conditional.Condition, binaries, calls);
+				var then = CaptureBlock(context, thenBlock, scope, binaries, declarations, calls);
+				var otherwise = conditional.ElseClause is null ? null : CaptureBlock(context, conditional.ElseClause.Body, scope, binaries, declarations, calls);
 				if (condition is null || then is null || (conditional.ElseClause is not null && otherwise is null))
 					return null;
 
@@ -143,17 +152,17 @@ internal static class ScalarBodyBindingQueries
 
 			case WhileStatementSyntax { Label: null, Body: BlockStatementSyntax body } loop:
 			{
-				var condition = CaptureValue(context, loop.Condition, binaries);
-				var block = CaptureBlock(context, body, scope, binaries, declarations);
+				var condition = CaptureValue(context, loop.Condition, binaries, calls);
+				var block = CaptureBlock(context, body, scope, binaries, declarations, calls);
 				return condition is null || block is null ? null : new WhileFact(condition, block);
 			}
 
 			case ForStatementSyntax { Label: null, Body: BlockStatementSyntax body, Increment: BinaryExpressionSyntax increment } loop:
 			{
-				var initializer = CaptureLocal(context, loop.Initializer, scope, binaries, declarations);
-				var condition = CaptureValue(context, loop.Condition, binaries);
-				var step = CaptureAssignment(context, increment, binaries);
-				var block = CaptureBlock(context, body, scope, binaries, declarations);
+				var initializer = CaptureLocal(context, loop.Initializer, scope, binaries, declarations, calls);
+				var condition = CaptureValue(context, loop.Condition, binaries, calls);
+				var step = CaptureAssignment(context, increment, binaries, calls);
+				var block = CaptureBlock(context, body, scope, binaries, declarations, calls);
 				return initializer is null || condition is null || step is null || block is null
 					? null : new ForFact(initializer, condition, step, block);
 			}
@@ -168,13 +177,13 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	private static LocalFact? CaptureLocal(BindingContext context, VariableDeclarationSyntax declaration, SymbolTable scope,
-		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations)
+		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
 		var declared = declaration.Type is null ? null : ResolveScalar(context, declaration.Type);
 		if (declaration.Type is not null && declared is null)
 			return null;
 
-		var value = CaptureValue(context, declaration.Initializer, binaries);
+		var value = CaptureValue(context, declaration.Initializer, binaries, calls);
 		if (declaration.Initializer is not null && value is null)
 			return null;
 
@@ -183,12 +192,12 @@ internal static class ScalarBodyBindingQueries
 		return new LocalFact(index, declaration.Name, declared, value, scope.Lookup(declaration.Name) is not null, declaration.IsMutable);
 	}
 
-	private static AssignmentFact? CaptureAssignment(BindingContext context, BinaryExpressionSyntax assignment, List<BinaryExpressionSyntax> binaries)
+	private static AssignmentFact? CaptureAssignment(BindingContext context, BinaryExpressionSyntax assignment, List<BinaryExpressionSyntax> binaries, CallCapture calls)
 	{
 		if (assignment.Operator != "=" || assignment.Left is not IdentifierExpressionSyntax { Name: not "_" } identifier)
 			return null;
 
-		var right = CaptureValue(context, assignment.Right, binaries);
+		var right = CaptureValue(context, assignment.Right, binaries, calls);
 		if (right is null)
 			return null;
 
@@ -215,8 +224,11 @@ internal static class ScalarBodyBindingQueries
 		return ReferenceEquals(type, TypeSymbol.Int) || ReferenceEquals(type, TypeSymbol.Bool);
 	}
 
-	private static ValueFact? CaptureValue(BindingContext context, ExpressionSyntax? expression, List<BinaryExpressionSyntax> binaries)
+	private static ValueFact? CaptureValue(BindingContext context, ExpressionSyntax? expression, List<BinaryExpressionSyntax> binaries, CallCapture calls)
 	{
+		if (expression is CallExpressionSyntax call)
+			return CaptureCall(context, call, calls);
+
 		if (expression is BinaryExpressionSyntax binary)
 		{
 			// Operations with separate constant-edge diagnostics remain on
@@ -230,8 +242,8 @@ internal static class ScalarBodyBindingQueries
 				|| context.FindOperatorOverload(binary.Operator, TypeSymbol.Bool, TypeSymbol.Bool) is not null)
 				return null;
 
-			var left = CaptureValue(context, binary.Left, binaries);
-			var right = CaptureValue(context, binary.Right, binaries);
+			var left = CaptureValue(context, binary.Left, binaries, calls);
+			var right = CaptureValue(context, binary.Right, binaries, calls);
 			if (left is null || right is null)
 				return null;
 
@@ -247,6 +259,85 @@ internal static class ScalarBodyBindingQueries
 			IdentifierExpressionSyntax identifier => new IdentifierFact(identifier.Name),
 			_ => null
 		};
+	}
+
+	/// <summary>
+	/// Resolves only direct, ordinary scalar calls with already known literal
+	/// argument types. The existing overload and default queries own selection.
+	/// All receiver, conversion, safety and recovery cases remain with the binder.
+	/// </summary>
+	private static CallFact? CaptureCall(BindingContext context, CallExpressionSyntax call, CallCapture calls)
+	{
+		if (call.FunctionName.Contains('.') || call.TypeArguments.Count != 0
+			|| call.Arguments.Count != call.WrittenArgumentCount
+			|| calls.Scope.Lookup("this") is VariableSymbol
+			|| context.Constructors.ContainsKey(call.FunctionName)
+			|| context.ResolveGlobalReference(call.FunctionName, calls.Scope, out _) is not null)
+			return null;
+
+		var argumentTypes = new List<TypeSymbol>();
+		var arguments = new List<ValueFact>();
+		foreach (var argument in call.Arguments)
+		{
+			switch (argument)
+			{
+				case IntegerLiteralExpressionSyntax integer when integer.Value <= int.MaxValue
+					&& ReferenceEquals(TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType), TypeSymbol.Int):
+					argumentTypes.Add(TypeSymbol.Int);
+					arguments.Add(new IntegerFact(integer.Value, integer.LiteralType));
+					break;
+
+				case BooleanLiteralExpressionSyntax boolean:
+					argumentTypes.Add(TypeSymbol.Bool);
+					arguments.Add(new BooleanFact(boolean.Value));
+					break;
+
+				default:
+					return null;
+			}
+		}
+
+		var resolver = new CallResolver(context, new OverloadResolver(context));
+		var target = resolver.ResolveOrdinaryCall(call, argumentTypes, calls.Scope, out _, out _, out var ambiguous);
+		if (ambiguous || target is null || target.DeclaringUnit is null
+			|| target.CallableKind != CallableKind.Free || target.DeclaredParameterStart != 0
+			|| target.IsExtern || target.IsVariadic || target.IsNativeAbi || target.IsUnsafeBody
+			|| target.IntrinsicName is not null || target.RequiresNoAliasPrecondition || target.SafetyTier != SafetyTier.Safe
+			|| !ReferenceEquals(context.Globals.Lookup(target.Name), target) || !IsScalar(target.ReturnType)
+			|| !target.IsApplicableWithDeclaredArgumentCount(argumentTypes.Count))
+			return null;
+
+		for (var index = 0; index < argumentTypes.Count; index++)
+		{
+			if (!ReferenceEquals(target.Parameters[index].Type, argumentTypes[index]))
+				return null;
+		}
+
+		var defaults = CallDefaultQueries.Get(context.SemanticQueries, target, argumentTypes.Count);
+		if (argumentTypes.Count + defaults.Count != target.Parameters.Count)
+			return null;
+
+		for (var index = 0; index < defaults.Count; index++)
+		{
+			var parameter = target.Parameters[argumentTypes.Count + index];
+			var value = defaults[index].CreateExpression(call.ArgumentListSpan);
+			var type = value switch
+			{
+				IntegerLiteralExpressionSyntax integer when integer.Value <= int.MaxValue =>
+					TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType),
+				BooleanLiteralExpressionSyntax => TypeSymbol.Bool,
+				_ => null
+			};
+
+			if (!IsScalar(type) || !ReferenceEquals(type, parameter.Type))
+				return null;
+		}
+
+		var fact = new CallFact(calls.Targets.Count, target.Name, target.DeclaringUnit.Context.FilePath, target.ReturnType.Name,
+			new Sequence<ValueFact>(arguments), new Sequence<BoundDefaultArgument>(defaults));
+		calls.Targets.Add((call, target));
+		calls.Facts.Add(fact);
+		return fact;
 	}
 
 	private static BindingPlan? Evaluate(QueryContext query, SourceBodyIdentity identity)
@@ -269,7 +360,7 @@ internal static class ScalarBodyBindingQueries
 		if (!BindBlock(query, input.Body, input.ReturnType, names, mutable, locals, binaries, 0))
 			return null;
 
-		return new BindingPlan(new Sequence<LocalBinding>(locals), new Sequence<BinaryBinding>(binaries));
+		return new BindingPlan(new Sequence<LocalBinding>(locals), new Sequence<BinaryBinding>(binaries), input.Calls);
 	}
 
 	/// <summary>
@@ -405,6 +496,7 @@ internal static class ScalarBodyBindingQueries
 			IntegerFact integer when integer.Value <= int.MaxValue
 				&& ReferenceEquals(TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType), TypeSymbol.Int) => "int",
 			BooleanFact => "bool",
+			CallFact call => call.ReturnType,
 			IdentifierFact identifier => names.GetValueOrDefault(identifier.Name),
 			_ => null
 		};
@@ -429,7 +521,7 @@ internal static class ScalarBodyBindingQueries
 		return result.Name;
 	}
 
-	private sealed record BodyInput(string ReturnType, Sequence<ParameterFact> Parameters, BlockFact Body);
+	private sealed record BodyInput(string ReturnType, Sequence<ParameterFact> Parameters, BlockFact Body, Sequence<CallFact> Calls);
 	private sealed record ParameterFact(string Name, string Type);
 	private abstract record StatementFact;
 	private sealed record LocalFact(int Index, string Name, string? DeclaredType, ValueFact? Value, bool Occupied, bool Mutable) : StatementFact;
@@ -445,7 +537,19 @@ internal static class ScalarBodyBindingQueries
 	private sealed record BooleanFact(bool Value) : ValueFact;
 	private sealed record IdentifierFact(string Name) : ValueFact;
 	private sealed record BinaryFact(int Index, string Operator, ValueFact Left, ValueFact Right) : ValueFact;
-	private sealed record BindingPlan(Sequence<LocalBinding> Locals, Sequence<BinaryBinding> Binaries);
+	private sealed record CallFact(int Index, string Target, string FilePath, string ReturnType, Sequence<ValueFact> Arguments,
+		Sequence<BoundDefaultArgument> Defaults) : ValueFact;
+	private sealed record BindingPlan(Sequence<LocalBinding> Locals, Sequence<BinaryBinding> Binaries, Sequence<CallFact> Calls);
+
+	/// <summary>
+	/// Current-revision remapping data, never included in a query key or result.
+	/// </summary>
+	private sealed class CallCapture(SymbolTable scope)
+	{
+		public SymbolTable Scope { get; } = scope;
+		public List<(CallExpressionSyntax Syntax, FunctionSymbol Target)> Targets { get; } = [];
+		public List<CallFact> Facts { get; } = [];
+	}
 	private sealed record BinaryBinding(int Index, string OperandType, string OperationType, string ResultType, BuiltinBinaryOperatorKind Kind);
 	private sealed record LocalBinding(int Index, string Type);
 
