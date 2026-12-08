@@ -52,4 +52,59 @@ internal static class BodyFlowTypeQueries
 	}
 
 	private sealed record ExhaustivenessKey(BindingContext.OrderedLookupNames Variants, BindingContext.OrderedLookupNames Cases);
+
+	private static readonly QueryDefinition<MemberKey, int> MemberIndex =
+		new("body.flow.member-index", EvaluateMemberIndex, revisionIndependent: true);
+
+	private static readonly QueryDefinition<TaggedUnionKey, bool> TaggedUnion =
+		new("body.flow.tagged-union", (query, key) => !key.IsUnsafe, revisionIndependent: true);
+
+	/// <summary>
+	/// Selects the first matching source member using immutable ordered names.
+	/// The selected slot is reattached to the captured current field inventory,
+	/// so a replacement payload type never returns an older symbol.
+	/// </summary>
+	internal static TypeSymbol? GetMemberType(QuerySnapshot snapshot, TypeSymbol? type, string? name)
+	{
+		var members = type switch
+		{
+			StructTypeSymbol structure => structure.Fields.Select(field => (field.Name, field.Type)).ToArray(),
+			UnionTypeSymbol union => union.Fields.Select(field => (field.Name, field.Type)).ToArray(),
+			_ => null
+		};
+
+		if (members is null)
+			return null;
+
+		var key = new MemberKey(new BindingContext.OrderedLookupNames(members.Select(member => member.Name)), name);
+		var index = snapshot.Get(MemberIndex, key);
+		return index < 0 ? null : members[index].Type;
+	}
+
+	/// <summary>
+	/// Determines whether the current union has a discriminator. The caller
+	/// retains the current symbol solely for local projection and diagnostics.
+	/// </summary>
+	internal static UnionTypeSymbol? GetTaggedUnion(QuerySnapshot snapshot, TypeSymbol? type)
+	{
+		if (type is not UnionTypeSymbol union)
+			return null;
+
+		return snapshot.Get(TaggedUnion, new TaggedUnionKey(union.IsUnsafe)) ? union : null;
+	}
+
+	private static int EvaluateMemberIndex(QueryContext query, MemberKey key)
+	{
+		for (var index = 0; index < key.Names.Names.Count; index++)
+		{
+			query.CheckCancellation();
+			if (string.Equals(key.Names.Names[index], key.Name, StringComparison.Ordinal))
+				return index;
+		}
+
+		return -1;
+	}
+
+	private sealed record MemberKey(BindingContext.OrderedLookupNames Names, string? Name);
+	private sealed record TaggedUnionKey(bool IsUnsafe);
 }
