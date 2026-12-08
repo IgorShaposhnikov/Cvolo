@@ -1,6 +1,7 @@
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Passes;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Compiler.Tooling;
@@ -966,6 +967,57 @@ public sealed class SnapshotTests
 		var diagnostics = conflict.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics();
 		Assert.Contains(diagnostics, diagnostic => diagnostic.Message.Contains("already declared in this scope", StringComparison.Ordinal));
 		Assert.Same(first.Symbol, Read(original).Symbol);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// Reused body binding restores the canonical operation descriptors on
+	/// the current syntax. An illegal assignment uses the ordinary validator.
+	/// </summary>
+	[Fact]
+	public void ScalarBodyBindingRestoresCanonicalBinaryOperations()
+	{
+		const string main = "int main() { var int value = 1 + 2; value = value * 3; return value - 1; }";
+		const string invalid = "int main() { val int value = 1 + 2; value = value * 3; return value - 1; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "int Helper() { return 1; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+
+		QueryDependency Read(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var addition = Assert.IsType<BinaryExpressionSyntax>(local.Initializer);
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[1]);
+			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
+			var multiply = Assert.IsType<BinaryExpressionSyntax>(assignment.Right);
+			var result = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(function.Body.Statements[2]);
+			var subtract = Assert.IsType<BinaryExpressionSyntax>(result.Expression);
+
+			foreach (var binary in new[] { addition, multiply, subtract })
+			{
+				var operation = context.ResolvedBinaryExpressions[binary];
+				Assert.Same(binary, operation.Syntax);
+				Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, operation.BuiltinOperatorKind);
+				Assert.True(operation.IsSuccess);
+				Assert.Equal("int", operation.ResultType!.Name);
+			}
+
+			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, context.ResolvedBinaryExpressions[assignment].BuiltinOperatorKind);
+			return Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		}
+
+		var first = Read(original);
+		var unchanged = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From("int Helper() { return 2; }"));
+		Assert.Same(first.Stamp, Read(unchanged).Stamp);
+
+		var id = project.GetDocumentId("Main.cvl");
+		var changed = original.WithDocument(id, SourceText.From(invalid));
+		Assert.NotSame(first.Stamp, Read(changed).Stamp);
+		Assert.Contains(changed.GetDocument(id).GetDiagnostics(), diagnostic =>
+			diagnostic.Message.Contains("Cannot assign to immutable variable", StringComparison.Ordinal));
+		Assert.Same(first.Stamp, Read(original).Stamp);
 		GC.KeepAlive(original);
 	}
 }
