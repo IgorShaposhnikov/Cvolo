@@ -921,4 +921,49 @@ public sealed class SnapshotTests
 		Assert.Same(integer.Result.Stamp, ReadFlow(original, "int").Result.Stamp);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// The reused binding result must publish a fresh symbol for the actual
+	/// current declaration. A new conflicting global forces ordinary binding.
+	/// </summary>
+	[Fact]
+	public void ScalarBodyBindingReusesAndReattachesCurrentLocals()
+	{
+		const string main = "int main() { val int value = 1; return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "int Helper() { return 1; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var id = project.GetDocumentId("Lib.cvl");
+
+		(Cvolo.Core.AST.Statements.VariableDeclarationSyntax Declaration, Cvolo.Analysis.Symbols.VariableSymbol Symbol, QueryDependency Binding) Read(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var local = Assert.IsType<Cvolo.Core.AST.Statements.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var symbol = context.VariableSymbols[local];
+			Assert.True(symbol.IsExplicitVal);
+			Assert.True(symbol.IsInitialized);
+			Assert.False(symbol.IsMutable);
+			Assert.Equal("int", symbol.Type.Name);
+			var binding = Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			return (local, symbol, binding);
+		}
+
+		var first = Read(original);
+		var unchanged = original.WithDocument(id, SourceText.From("int Helper() { return 2; }"));
+		var reused = Read(unchanged);
+		Assert.Equal(first.Binding.Key, reused.Binding.Key);
+		Assert.Same(first.Binding.Stamp, reused.Binding.Stamp);
+		Assert.NotSame(first.Declaration, reused.Declaration);
+		Assert.NotSame(first.Symbol, reused.Symbol);
+
+		var conflict = original.WithDocument(id, SourceText.From("global var int value = 1;"));
+		var conflictContext = conflict.GetAnalysis().BinderContext!;
+		var function = Assert.Single(conflictContext.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		Assert.DoesNotContain(conflictContext.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		var diagnostics = conflict.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics();
+		Assert.Contains(diagnostics, diagnostic => diagnostic.Message.Contains("already declared in this scope", StringComparison.Ordinal));
+		Assert.Same(first.Symbol, Read(original).Symbol);
+		GC.KeepAlive(original);
+	}
 }

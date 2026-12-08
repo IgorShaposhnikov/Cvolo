@@ -84,7 +84,8 @@ internal sealed class FunctionBodyValidator(
 			}
 		}
 
-		statements.CheckBlock(func.Body!, localScope, func);
+		if (!ScalarBodyBindingQueries.TryBind(context, func, localScope))
+			statements.CheckBlock(func.Body!, localScope, func);
 
 		// Guard: Ensure non-void functions end with a return statement
 		CheckRequiredReturn(func, isMethod: false);

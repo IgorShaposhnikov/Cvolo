@@ -18,17 +18,10 @@ namespace Cvolo.Analysis.Passes;
 /// </summary>
 internal static class ClosedBodyFlowQueries
 {
-	private static readonly QueryDefinition<BodyIdentity, bool> Analysis =
+	private static readonly QueryDefinition<SourceBodyIdentity, bool> Analysis =
 		new("body.flow.complete", Evaluate, revisionIndependent: true);
 
-	/// <summary>
-	/// Identifies the registered source callable slot, not its current body.
-	/// The declaration registrar rejects collisions in the overloaded name.
-	/// File moves and changed linkage spellings conservatively create new slots.
-	/// </summary>
-	private sealed record BodyIdentity(string FilePath, string CallableName);
-
-	private static QueryInput<BodyPlan?> PlanInput(BodyIdentity identity)
+	private static QueryInput<BodyPlan?> PlanInput(SourceBodyIdentity identity)
 	{
 		return new QueryInput<BodyPlan?>("body.flow.inputs", identity);
 	}
@@ -50,13 +43,10 @@ internal static class ClosedBodyFlowQueries
 	internal static bool TryAnalyze(BindingContext context, FunctionDeclarationSyntax function, out QueryResult<bool> result)
 	{
 		result = null!;
-		if (function.GenericParameters.Count != 0 || context.CurrentUnit is not { } unit
-			|| !context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol)
-			|| !ReferenceEquals(symbol.DeclaringUnit, unit)
-			|| !ReferenceEquals(context.Globals.Lookup(symbol.Name), symbol))
+		var identity = SourceBodyIdentity.TryGet(context, function);
+		if (identity is null)
 			return false;
 
-		var identity = new BodyIdentity(context.FileContexts[unit].FilePath, symbol.Name);
 		var plan = CapturePlan(context, function);
 		context.SemanticQueries.SetBindingInput(PlanInput(identity), plan);
 		if (plan is null)
@@ -528,7 +518,7 @@ internal static class ClosedBodyFlowQueries
 	/// is shared with ordinary binding and diagnostics use the captured origins.
 	/// No alternate definite assignment implementation is introduced.
 	/// </summary>
-	private static bool Evaluate(QueryContext query, BodyIdentity identity)
+	private static bool Evaluate(QueryContext query, SourceBodyIdentity identity)
 	{
 		var plan = query.Read(PlanInput(identity));
 		if (plan is null)

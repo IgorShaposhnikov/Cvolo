@@ -10,6 +10,25 @@ namespace Cvolo.Analysis;
 /// </summary>
 internal sealed record BodyFlowAnalysisResult(IReadOnlyList<QueryDiagnostic> Diagnostics, IReadOnlyList<QueryDependency> Reads);
 
+/// <summary>
+/// Stable source callable slot shared by body binding and flow. Only the
+/// registered overload is eligible; recovery declarations and generated
+/// specializations cannot claim its identity.
+/// </summary>
+internal sealed record SourceBodyIdentity(string FilePath, string CallableName)
+{
+	internal static SourceBodyIdentity? TryGet(BindingContext context, FunctionDeclarationSyntax function)
+	{
+		if (function.GenericParameters.Count != 0 || context.CurrentUnit is not { } unit
+			|| !context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol)
+			|| !ReferenceEquals(symbol.DeclaringUnit, unit)
+			|| !ReferenceEquals(context.Globals.Lookup(symbol.Name), symbol))
+			return null;
+
+		return new SourceBodyIdentity(context.FileContexts[unit].FilePath, symbol.Name);
+	}
+}
+
 public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, IReadOnlyList<QueryDependency>> _bodyBindingReads = new(ReferenceEqualityComparer.Instance);

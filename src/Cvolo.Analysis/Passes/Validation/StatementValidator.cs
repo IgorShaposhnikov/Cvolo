@@ -788,15 +788,24 @@ internal sealed class StatementValidator(
 			context.Diagnostics.Report(currentFileContext, varDecl.Span, "Array size exceeds stack allocation safety threshold", DiagnosticIds.ArraySizeExceedsStackAllocationSafetyThreshold);
 		}
 
-		var varSymbol = new VariableSymbol(varDecl.Name, resolvedType, varDecl.IsMutable)
+		PublishLocal(context, scope, varDecl, resolvedType);
+	}
+
+	/// <summary>
+	/// Publishes the current local symbol for an already validated declaration.
+	/// Cached binding results use the same publication path as ordinary binding.
+	/// </summary>
+	internal static void PublishLocal(BindingContext context, SymbolTable scope, VariableDeclarationSyntax declaration, TypeSymbol type)
+	{
+		var symbol = new VariableSymbol(declaration.Name, type, declaration.IsMutable)
 		{
-			IsInitialized = varDecl.Initializer != null,
-			IsExplicitVal = varDecl.IsExplicitVal,
-			IsHeapAllocated = varDecl.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax
+			IsInitialized = declaration.Initializer is not null,
+			IsExplicitVal = declaration.IsExplicitVal,
+			IsHeapAllocated = declaration.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax
 		};
 
-		scope.Declare(varSymbol);
-		context.VariableSymbols[varDecl] = varSymbol;
+		scope.Declare(symbol);
+		context.VariableSymbols[declaration] = symbol;
 	}
 
 	/// <summary>
