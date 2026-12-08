@@ -87,14 +87,14 @@ internal sealed class FunctionBodyValidator(
 		}
 
 		// Both admitted and rejected fast-path demands are actual binding observations.
-		if (!ScalarBodyBindingQueries.TryBind(context, func, localScope, () => statements.CheckBlock(func.Body!, localScope, func)))
+		if (!ScalarBodyBindingQueries.TryBind(context, func, localScope, () => statements.CheckBlock(func.Body!, localScope, func), out var bindingMode))
 			statements.CheckBlock(func.Body!, localScope, func);
 
 		// Guard: Ensure non-void functions end with a return statement
 		CheckRequiredReturn(func, isMethod: false);
 
 		CheckUnsafeBodyEffectiveness(func, errorCountBefore);
-		context.RecordBodyBindingReads(func, bodyReads.Complete());
+		context.RecordBodyBinding(func, bindingMode, ErrorCount > errorCountBefore, bodyReads.Complete());
 
 		validation.UnsafeDepth = baseUnsafeDepth;
 		validation.InUnbound = baseInUnbound;
@@ -231,7 +231,7 @@ internal sealed class FunctionBodyValidator(
 
 			statements.CheckBlock(method.Body, protoScope, method);
 			CheckUnsafeBodyEffectiveness(method, errorCountBeforeP);
-			context.RecordBodyBindingReads(method, bodyReads.Complete());
+			context.RecordBodyBinding(method, BodyBindingMode.Ordinary, ErrorCount > errorCountBeforeP, bodyReads.Complete());
 			validation.UnsafeDepth = baseUnsafeDepth;
 			validation.InUnbound = baseInUnboundP;
 			validation.CurrentCallableBody = baseCallableBodyP;
@@ -390,7 +390,7 @@ internal sealed class FunctionBodyValidator(
 			CheckRequiredReturn(method, isMethod: true);
 
 		CheckUnsafeBodyEffectiveness(method, errorCountBefore2);
-		context.RecordBodyBindingReads(method, bodyReads.Complete());
+		context.RecordBodyBinding(method, BodyBindingMode.Ordinary, ErrorCount > errorCountBefore2, bodyReads.Complete());
 
 		// Restore original depth context
 		validation.UnsafeDepth = baseUnsafeDepth2;
@@ -455,7 +455,7 @@ internal sealed class FunctionBodyValidator(
 		CheckRequiredReturn(method, isMethod: false);
 
 		CheckUnsafeBodyEffectiveness(method, errorCountBefore);
-		context.RecordBodyBindingReads(method, bodyReads.Complete());
+		context.RecordBodyBinding(method, BodyBindingMode.Ordinary, ErrorCount > errorCountBefore, bodyReads.Complete());
 
 		validation.UnsafeDepth = baseUnsafeDepth;
 		validation.InUnbound = baseInUnbound;

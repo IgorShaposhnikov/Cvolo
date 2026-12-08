@@ -330,7 +330,11 @@ public sealed class SnapshotTests
 		Assert.Equal(2, extension.Methods.Count);
 		foreach (var declaration in extension.Methods)
 		{
-			var reads = context.GetBodyBindingReads(declaration);
+			var observation = context.GetBodyBindingObservation(declaration);
+			Assert.NotNull(observation);
+			Assert.Equal(BodyBindingMode.Ordinary, observation.Mode);
+			Assert.False(observation.HasNewErrors);
+			var reads = observation.Reads;
 			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "lookup.type.nominal" });
 			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "body.return-contract" });
 		}
@@ -1050,8 +1054,10 @@ public sealed class SnapshotTests
 		}
 
 		var first = Read(original);
+		AssertMode(original, BodyBindingMode.PublishedPlan, false);
 		var unchanged = original.WithDocument(id, SourceText.From("int Helper() { return 2; }"));
 		var reused = Read(unchanged);
+		AssertMode(unchanged, BodyBindingMode.ReplayedPlan, false);
 		Assert.Equal(first.Binding.Key, reused.Binding.Key);
 		Assert.Same(first.Binding.Stamp, reused.Binding.Stamp);
 		Assert.NotSame(first.Declaration, reused.Declaration);
@@ -1070,8 +1076,20 @@ public sealed class SnapshotTests
 		Assert.NotSame(first.Binding.Stamp, rejected.Stamp);
 		var diagnostics = conflict.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics();
 		Assert.Contains(diagnostics, diagnostic => diagnostic.Message.Contains("already declared in this scope", StringComparison.Ordinal));
+		AssertMode(conflict, BodyBindingMode.Ordinary, true);
 		Assert.Same(first.Symbol, Read(original).Symbol);
+		AssertMode(original, BodyBindingMode.PublishedPlan, false);
 		GC.KeepAlive(original);
+
+		static void AssertMode(ProjectSnapshot snapshot, BodyBindingMode expected, bool hasErrors)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+			var observation = context.GetBodyBindingObservation(declaration);
+			Assert.NotNull(observation);
+			Assert.Equal(expected, observation.Mode);
+			Assert.Equal(hasErrors, observation.HasNewErrors);
+		}
 	}
 
 	/// <summary>

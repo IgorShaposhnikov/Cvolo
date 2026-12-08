@@ -49,8 +49,9 @@ internal static class ScalarBodyBindingQueries
 		return key is QueryInput<BodyInput?> { Name: "body.bind.scalar-inputs" };
 	}
 
-	internal static bool TryBind(BindingContext context, FunctionDeclarationSyntax function, SymbolTable scope, Action bindOrdinary)
+	internal static bool TryBind(BindingContext context, FunctionDeclarationSyntax function, SymbolTable scope, Action bindOrdinary, out BodyBindingMode mode)
 	{
+		mode = BodyBindingMode.Ordinary;
 		var identity = SourceBodyIdentity.TryGet(context, function);
 		if (identity is null)
 			return false;
@@ -86,7 +87,17 @@ internal static class ScalarBodyBindingQueries
 			if (outcome.Status != QueryResultStatus.Success || outcome.Value is not { } reused)
 				return false;
 
-			Replay(context, reused, declarations, binaries, calls, file, span.Start);
+			if (!TryReplay(context, reused, declarations, binaries, calls, file, span.Start))
+			{
+				// A validated query still requires a complete mapping into the
+				// current Binder. Reject the plan without mutating its output
+				// slots, then let ordinary validation own the body.
+				context.SemanticQueries.SetBindingInput(Input(identity), (BodyInput?)null);
+				context.SemanticQueries.ObserveBindingInput(Input(identity), (BodyInput?)null);
+				return false;
+			}
+
+			mode = BodyBindingMode.ReplayedPlan;
 			return true;
 		}
 
@@ -114,7 +125,10 @@ internal static class ScalarBodyBindingQueries
 
 		var dependencies = reads.Complete();
 		var status = result is null ? QueryResultStatus.Unsupported : QueryResultStatus.Success;
-		context.SemanticQueries.GetPreparedResult(Bind, identity, result, status, dependencies);
+		var published = context.SemanticQueries.GetPreparedResult(Bind, identity, result, status, dependencies);
+		if (published.Status == QueryResultStatus.Success && published.Value is not null)
+			mode = BodyBindingMode.PublishedPlan;
+
 		return true;
 	}
 
@@ -122,9 +136,25 @@ internal static class ScalarBodyBindingQueries
 	/// Reattaches only the exact completed facts produced by ordinary binding.
 	/// Resolve all current types, descriptors and defaults before publication.
 	/// </summary>
-	private static void Replay(BindingContext context, BindingPlan result, List<VariableDeclarationSyntax> declarations,
+	private static bool TryReplay(BindingContext context, BindingPlan result, List<VariableDeclarationSyntax> declarations,
 		List<BinaryExpressionSyntax> binaries, CallCapture calls, CompilationContext file, int bodyStart)
 	{
+		if (!result.Locals.Items.Select(local => local.Index).SequenceEqual(Enumerable.Range(0, declarations.Count))
+			|| !result.Binaries.Items.Select(operation => operation.Index).SequenceEqual(Enumerable.Range(0, binaries.Count))
+			|| !result.Calls.Items.SequenceEqual(calls.Facts) || calls.Targets.Count != calls.Facts.Count)
+			return false;
+
+		if (result.Locals.Items.Any(local => !calls.CanRestore(local.Type)))
+			return false;
+
+		foreach (var operation in result.Binaries.Items)
+		{
+			if (!calls.CanRestore(operation.Left) || !calls.CanRestore(operation.Right)
+				|| !calls.CanRestore(operation.Operation) || !calls.CanRestore(operation.Result)
+				|| !CanRestoreConversion(calls, operation.LeftConversion) || !CanRestoreConversion(calls, operation.RightConversion))
+				return false;
+		}
+
 		var locals = result.Locals.Items.Select(local => (Syntax: declarations[local.Index], Type: calls.Restore(local.Type))).ToArray();
 		var operations = result.Binaries.Items.Select(operation =>
 		{
@@ -161,6 +191,13 @@ internal static class ScalarBodyBindingQueries
 		{
 			context.Diagnostics.ReportWarning(file, new TextSpan(bodyStart + warning.Offset, warning.Length), warning.Message, warning.Id);
 		}
+
+		return true;
+	}
+
+	private static bool CanRestoreConversion(CallCapture calls, ConversionFact conversion)
+	{
+		return calls.CanRestore(conversion.Source) && calls.CanRestore(conversion.Value) && calls.CanRestore(conversion.Target);
 	}
 
 	/// <summary>
@@ -1171,6 +1208,18 @@ internal static class ScalarBodyBindingQueries
 		public List<(CallExpressionSyntax Syntax, FunctionSymbol Target)> Targets { get; } = [];
 		public List<CallFact> Facts { get; } = [];
 		public Dictionary<StructureFact, StructTypeSymbol> Structures { get; } = [];
+
+		/// <summary>
+		/// Proves that every referenced type is available in the current
+		/// remapping table before any local or syntax slot is published.
+		/// </summary>
+		internal bool CanRestore(StorageType storage)
+		{
+			if (storage.ReferenceMutable is not null || storage.Length is not null)
+				return storage.Item is not null && CanRestore(storage.Item);
+
+			return storage.Structure is { } structure ? Structures.ContainsKey(structure) : TypeSymbol.FromName(storage.Element) is not null;
+		}
 
 		internal TypeSymbol Restore(StorageType storage)
 		{

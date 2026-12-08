@@ -46,7 +46,8 @@ public sealed class TypeFactsQueryTests
 		Assert.Single(call.Arguments);
 
 		var invoked = false;
-		Assert.False(ScalarBodyBindingQueries.TryBind(context, function, new SymbolTable(context.Globals), () => invoked = true));
+		Assert.False(ScalarBodyBindingQueries.TryBind(context, function, new SymbolTable(context.Globals), () => invoked = true, out var mode));
+		Assert.Equal(BodyBindingMode.Ordinary, mode);
 		Assert.False(invoked);
 		Assert.Same(symbol, context.VariableSymbols[local]);
 		Assert.Same(target, context.ResolvedCalls[call]);
