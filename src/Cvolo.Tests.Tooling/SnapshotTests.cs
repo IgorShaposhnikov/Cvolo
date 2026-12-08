@@ -590,4 +590,48 @@ public sealed class SnapshotTests
 		Assert.Empty(ReadFlow(original));
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// A global keeps its spelling but changes its finite semantic type. The
+	/// complete flow query must use the new shape, not the old lookup winner.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowTracksGlobalTypeReplacement()
+	{
+		const string main = "int main() { return Value; }";
+		const string library = "global var int Value = 1;";
+		const string changedLibrary = "global var byte Value = 1;";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var id = project.GetDocumentId("Lib.cvl");
+
+		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "lookup.global.visible" });
+			return flow.Diagnostics;
+		}
+
+		Assert.Empty(ReadFlow(original));
+		var unchanged = original.WithDocument(id, SourceText.From(library));
+		Assert.Empty(ReadFlow(unchanged));
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Reuses > 0);
+
+		var changed = original.WithDocument(id, SourceText.From(changedLibrary));
+		Assert.Empty(ReadFlow(changed));
+		Assert.True(changed.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations > 0);
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From(changedLibrary), mode);
+			Assert.Equal(ReadFlow(changed).ToArray(), ReadFlow(reference).ToArray());
+		}
+
+		Assert.Empty(ReadFlow(original));
+		GC.KeepAlive(original);
+	}
 }

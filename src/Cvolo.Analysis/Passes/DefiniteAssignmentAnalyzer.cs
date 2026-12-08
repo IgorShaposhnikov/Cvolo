@@ -26,6 +26,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol>? _closedVariables;
 	private string? _closedFile;
 	private IReadOnlyDictionary<string, TypeSymbol>? _closedInitializerTypes;
+	private IReadOnlyDictionary<string, VariableSymbol?>? _closedGlobals;
 	private QueryContext? _closedQuery;
 
 	// Maps a live 'ref'/'refvar' local name to the move path of the storage it references, so
@@ -95,18 +96,19 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	}
 
 	/// <summary>
-	/// Runs the same solver on a reconstructed, closed scalar body. Every
+	/// Runs the same solver on a reconstructed body with captured bindings. Every
 	/// symbol belongs to this computation and no binder is available.
 	/// </summary>
 	internal static void AnalyzeClosed(QueryContext query, BlockStatementSyntax body, SymbolTable scope,
 		IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol> variables, IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> calls,
-		IReadOnlyDictionary<string, TypeSymbol> initializerTypes, string filePath)
+		IReadOnlyDictionary<string, TypeSymbol> initializerTypes, IReadOnlyDictionary<string, VariableSymbol?> globals, string filePath)
 	{
 		var analyzer = new DefiniteAssignmentAnalyzer(null)
 		{
 			_closedVariables = variables,
 			_callPlans = calls,
 			_closedInitializerTypes = initializerTypes,
+			_closedGlobals = globals,
 			_closedFile = filePath,
 			_closedQuery = query
 		};
@@ -892,8 +894,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// </summary>
 	private VariableSymbol? ReadGlobalVariable(string name)
 	{
-		if (_closedVariables is not null)
-			return null;
+		if (_closedGlobals is { } globals)
+			return globals[name];
 
 		var symbol = Context.ResolveGlobalReference(name, out _);
 		if (symbol is not null)

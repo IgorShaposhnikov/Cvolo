@@ -23,8 +23,8 @@ internal static class ClosedBodyFlowQueries
 
 	/// <summary>
 	/// Only the explicitly supported syntax and finite type shapes can enter this
-	/// query. Check global absence for every referenced or declared name before
-	/// running without a binder; a changed environment must use current evidence.
+	/// query. Capture both lexical and resolved global lookups for every name
+	/// the solver may consult, including missing and shadowed names.
 	/// </summary>
 	internal static bool TryAnalyze(BindingContext context, FunctionDeclarationSyntax function, out QueryResult<bool> result)
 	{
@@ -44,10 +44,17 @@ internal static class ClosedBodyFlowQueries
 			names.Add(parameter.Name);
 		}
 
+		var globals = new List<GlobalFact>();
 		foreach (var name in names.OrderBy(name => name, StringComparer.Ordinal))
 		{
-			if (context.Globals.Lookup(name) is not null || context.ResolveGlobalReference(name, out var ambiguous) is not null || ambiguous is not null)
+			var lexical = context.Globals.Lookup(name) as VariableSymbol;
+			var selected = context.ResolveGlobalReference(name, out _);
+			var lexicalFact = CaptureVariable(lexical);
+			var selectedFact = CaptureVariable(selected);
+			if ((lexical is not null && lexicalFact is null) || (selected is not null && selectedFact is null))
 				return false;
+
+			globals.Add(new GlobalFact(name, lexicalFact, selectedFact, selected?.QualifiedGlobalName));
 		}
 
 		var parameters = new List<VariableFact>();
@@ -62,7 +69,8 @@ internal static class ClosedBodyFlowQueries
 		}
 
 		var key = new BodyPlan(context.FileContexts[unit].FilePath, body, new Sequence<VariableFact>(parameters), new BodyFlowQueries.BodyKey(calls),
-			new Sequence<NamedTypeFact>(initializerTypes.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new NamedTypeFact(pair.Key, pair.Value))));
+			new Sequence<NamedTypeFact>(initializerTypes.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new NamedTypeFact(pair.Key, pair.Value))),
+			new Sequence<GlobalFact>(globals));
 		result = context.SemanticQueries.GetResult(Analysis, key);
 		return true;
 	}
@@ -330,7 +338,18 @@ internal static class ClosedBodyFlowQueries
 	/// </summary>
 	private static bool Evaluate(QueryContext query, BodyPlan plan)
 	{
-		var scope = new SymbolTable();
+		var globalScope = new SymbolTable();
+		var resolvedGlobals = new Dictionary<string, VariableSymbol?>(StringComparer.Ordinal);
+		foreach (var global in plan.Globals.Items)
+		{
+			query.CheckCancellation();
+			if (global.Lexical is { } lexical)
+				globalScope.Declare(lexical.Create());
+
+			resolvedGlobals.Add(global.Name, global.Selected?.Create());
+		}
+
+		var scope = new SymbolTable(globalScope);
 		foreach (var parameter in plan.Parameters.Items)
 		{
 			query.CheckCancellation();
@@ -348,7 +367,7 @@ internal static class ClosedBodyFlowQueries
 		var calls = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
 		var body = (BlockStatementSyntax)Restore(query, plan.Body, variables, calls, plans);
 		var initializerTypes = plan.InitializerTypes.Items.ToDictionary(item => item.Name, item => RestoreType(item.Type), StringComparer.Ordinal);
-		DefiniteAssignmentAnalyzer.AnalyzeClosed(query, body, scope, variables, calls, initializerTypes, plan.FilePath);
+		DefiniteAssignmentAnalyzer.AnalyzeClosed(query, body, scope, variables, calls, initializerTypes, resolvedGlobals, plan.FilePath);
 		return true;
 	}
 
@@ -455,8 +474,23 @@ internal static class ClosedBodyFlowQueries
 		}
 	}
 
-	private sealed record BodyPlan(string FilePath, PlanNode Body, Sequence<VariableFact> Parameters, BodyFlowQueries.BodyKey Calls, Sequence<NamedTypeFact> InitializerTypes);
+	private sealed record BodyPlan(string FilePath, PlanNode Body, Sequence<VariableFact> Parameters, BodyFlowQueries.BodyKey Calls, Sequence<NamedTypeFact> InitializerTypes, Sequence<GlobalFact> Globals);
 	private sealed record NamedTypeFact(string Name, TypeFact Type);
+
+	/// <summary>
+	/// Lexical lookup and namespace-aware lookup are distinct in the current
+	/// solver. Keep both facts even when a local shadows the global.
+	/// </summary>
+	private sealed record GlobalFact(string Name, VariableFact? Lexical, VariableFact? Selected, string? QualifiedName);
+
+	private static VariableFact? CaptureVariable(VariableSymbol? symbol)
+	{
+		if (symbol is null)
+			return null;
+
+		var type = CaptureType(symbol.Type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		return type is null ? null : new VariableFact(symbol.Name, type, symbol.IsMutable, symbol.IsInitialized, symbol.Origin);
+	}
 
 	private sealed record VariableFact(string Name, TypeFact Type, bool Mutable, bool Initialized, OriginKind Origin)
 	{
