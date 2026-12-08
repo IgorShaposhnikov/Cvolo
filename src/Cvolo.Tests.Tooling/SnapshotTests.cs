@@ -634,4 +634,81 @@ public sealed class SnapshotTests
 		Assert.Empty(ReadFlow(original));
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// A mutable local reference keeps the original solver's provenance.
+	/// The complete result is reusable without retaining the original symbols.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowReusesLocalReferenceAnalysis()
+	{
+		const string main = "int main() { var int value = 1; refvar current = ref value; current = 2; return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "int Helper() { return 1; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var id = project.GetDocumentId("Lib.cvl");
+
+		QueryDependency ReadFlow(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Empty(flow.Diagnostics);
+			return Assert.Single(flow.Reads.Where(read => read.Key is QueryRequest { Name: "body.flow.complete" }));
+		}
+
+		var first = ReadFlow(original);
+		var changed = original.WithDocument(id, SourceText.From("int Helper() { return 2; }"));
+		Assert.Same(first.Stamp, ReadFlow(changed).Stamp);
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From("int Helper() { return 2; }"), mode);
+			Assert.NotSame(first.Stamp, ReadFlow(reference).Stamp);
+		}
+
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// A finite back edge through a pointer must not prevent reuse. Changing
+	/// the pointed-to declaration's shape changes the complete body evidence.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowTracksRecursivePointerShape()
+	{
+		const string main = "int Read(Node node) { return node.Value; } int main() { return 0; }";
+		const string library = "struct Node { int Value; Node* Next; }";
+		const string changedLibrary = "struct Node { int Value; Node* Next; int Extra; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var id = project.GetDocumentId("Lib.cvl");
+
+		QueryDependency ReadFlow(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "Read"));
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Empty(flow.Diagnostics);
+			return Assert.Single(flow.Reads.Where(read => read.Key is QueryRequest { Name: "body.flow.complete" }));
+		}
+
+		var first = ReadFlow(original);
+		var unchanged = original.WithDocument(id, SourceText.From(library));
+		Assert.Same(first.Stamp, ReadFlow(unchanged).Stamp);
+		var changed = original.WithDocument(id, SourceText.From(changedLibrary));
+		var replacement = ReadFlow(changed);
+		Assert.NotEqual(first.Key, replacement.Key);
+		Assert.NotSame(first.Stamp, replacement.Stamp);
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From(changedLibrary), mode);
+			Assert.Equal(replacement.Key, ReadFlow(reference).Key);
+		}
+
+		Assert.Same(first.Stamp, ReadFlow(original).Stamp);
+		GC.KeepAlive(original);
+	}
 }

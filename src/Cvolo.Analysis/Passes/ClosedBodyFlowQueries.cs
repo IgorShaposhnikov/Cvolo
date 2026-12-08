@@ -61,7 +61,7 @@ internal static class ClosedBodyFlowQueries
 		foreach (var parameter in function.Parameters)
 		{
 			var type = context.ResolveType(parameter.Type);
-			var fact = type is null ? null : CaptureType(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+			var fact = type is null ? null : CaptureType(type, new List<TypeFrame>());
 			if (fact is null)
 				return false;
 
@@ -109,12 +109,8 @@ internal static class ClosedBodyFlowQueries
 				if (!context.VariableSymbols.TryGetValue(variable, out var symbol))
 					return null;
 
-				var type = CaptureType(symbol.Type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+				var type = CaptureType(symbol.Type, new List<TypeFrame>());
 				if (type is null)
-					return null;
-
-				if (variable.Type is "ref" or "refvar" || variable.Type?.StartsWith("ref ", StringComparison.Ordinal) == true
-					|| variable.Type?.StartsWith("refvar ", StringComparison.Ordinal) == true)
 					return null;
 
 				var initializer = variable.Initializer is null ? null : Capture(context, variable.Initializer, names, calls, initializerTypes);
@@ -233,7 +229,7 @@ internal static class ClosedBodyFlowQueries
 				return operand is null ? null : new BorrowPlan(borrow.Span, operand, borrow.IsMutable);
 			}
 
-			case UnaryExpressionSyntax unary when unary.Operator is "-" or "+" or "!" or "~" or "++_prefix" or "--_prefix" or "++_postfix" or "--_postfix":
+			case UnaryExpressionSyntax unary when unary.Operator is "-" or "+" or "!" or "~" or "&" or "*" or "++_prefix" or "--_prefix" or "++_postfix" or "--_postfix":
 			{
 				var operand = Capture(context, unary.Operand, names, calls, initializerTypes);
 				return operand is null ? null : new UnaryPlan(unary.Span, unary.Operator, operand);
@@ -285,7 +281,7 @@ internal static class ClosedBodyFlowQueries
 				return new ArrayPlan(array.Span, new Sequence<PlanNode>(elements));
 			}
 
-			case BinaryExpressionSyntax binary when binary.Operator != "=" || binary.Left is IdentifierExpressionSyntax or MemberAccessExpressionSyntax or IndexExpressionSyntax:
+			case BinaryExpressionSyntax binary when binary.Operator != "=" || binary.Left is IdentifierExpressionSyntax or MemberAccessExpressionSyntax or IndexExpressionSyntax or UnaryExpressionSyntax { Operator: "*" }:
 			{
 				var left = Capture(context, binary.Left, names, calls, initializerTypes);
 				var right = Capture(context, binary.Right, names, calls, initializerTypes);
@@ -311,7 +307,7 @@ internal static class ClosedBodyFlowQueries
 		if (initializers.Count == 1 && !initializerTypes.ContainsKey(typeName))
 		{
 			var type = context.ResolveType(typeName);
-			var fact = type is null ? null : CaptureType(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+			var fact = type is null ? null : CaptureType(type, new List<TypeFrame>());
 			if (fact is null)
 				return null;
 
@@ -488,7 +484,7 @@ internal static class ClosedBodyFlowQueries
 		if (symbol is null)
 			return null;
 
-		var type = CaptureType(symbol.Type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		var type = CaptureType(symbol.Type, new List<TypeFrame>());
 		return type is null ? null : new VariableFact(symbol.Name, type, symbol.IsMutable, symbol.IsInitialized, symbol.Origin);
 	}
 
@@ -501,38 +497,71 @@ internal static class ClosedBodyFlowQueries
 	}
 
 	/// <summary>
-	/// Captures exactly the finite source storage shape used by the flow solver.
-	/// Unresolved, open and recursive types are not admitted to closed execution.
+	/// Captures the source type graph used by flow. A back edge is admitted only
+	/// when it returns to an active aggregate through indirect storage. By-value
+	/// cycles, unresolved declarations and dependent shapes stay revision-local.
 	/// </summary>
-	private static TypeFact? CaptureType(TypeSymbol type, HashSet<TypeSymbol> active)
+	private static TypeFact? CaptureType(TypeSymbol type, List<TypeFrame> active, int indirections = 0)
 	{
 		if (IsScalar(type))
 			return new ScalarType(type.Name);
 
-		if (type.OpenApplication is not null || type.Identity.IsDependent || !active.Add(type))
+		if (type.OpenApplication is not null || type.Identity.IsDependent)
 			return null;
 
-		try
+		switch (type)
 		{
-			if (type is ArrayTypeSymbol array && array.Size >= 0)
+			case PointerTypeSymbol reference:
 			{
-				var element = CaptureType(array.ElementType, active);
+				var target = CaptureType(reference.ReferencedType, active, indirections + 1);
+				return target is null ? null : new ReferenceType(target, reference.IsMutable);
+			}
+
+			case RawPointerTypeSymbol pointer:
+			{
+				var target = CaptureType(pointer.ElementType, active, indirections + 1);
+				return target is null ? null : new RawPointerType(target);
+			}
+
+			case SliceTypeSymbol slice:
+			{
+				var element = CaptureType(slice.ElementType, active, indirections + 1);
+				return element is null ? null : new SliceType(element);
+			}
+
+			case ArrayTypeSymbol array when array.Size >= 0:
+			{
+				var element = CaptureType(array.ElementType, active, indirections);
 				return element is null ? null : new ArrayType(element, array.Size);
 			}
 
-			if (type is EnumTypeSymbol enumeration)
+			case EnumTypeSymbol enumeration:
 			{
-				var storage = CaptureType(enumeration.StorageType, active);
-				return storage is null ? null : new EnumerationType(enumeration.Name, storage,
+				if (!IsScalar(enumeration.StorageType))
+					return null;
+
+				var storage = new ScalarType(enumeration.StorageType.Name);
+				return new EnumerationType(enumeration.Name, storage,
 					new Sequence<EnumVariantSymbol>(enumeration.Variants), enumeration.IsFlags, enumeration.IsNonExhaustive);
 			}
+		}
 
-			if (type is UnionTypeSymbol { IsLayoutComplete: true } union)
+		if (type is not (StructTypeSymbol { IsLayoutComplete: true } or UnionTypeSymbol { IsLayoutComplete: true }))
+			return null;
+
+		var index = active.FindIndex(frame => ReferenceEquals(frame.Symbol, type));
+		if (index >= 0)
+			return indirections > active[index].Indirections ? new RecursiveType(index) : null;
+
+		active.Add(new TypeFrame(type, indirections));
+		try
+		{
+			if (type is UnionTypeSymbol union)
 			{
 				var variants = new List<UnionFieldFact>();
 				foreach (var field in union.Fields)
 				{
-					var child = CaptureType(field.Type, active);
+					var child = CaptureType(field.Type, active, indirections);
 					if (child is null)
 						return null;
 
@@ -542,13 +571,11 @@ internal static class ClosedBodyFlowQueries
 				return new UnionType(union.Name, new Sequence<UnionFieldFact>(variants), union.IsUnsafe);
 			}
 
-			if (type is not StructTypeSymbol { IsLayoutComplete: true } structure)
-				return null;
-
+			var structure = (StructTypeSymbol)type;
 			var fields = new List<FieldFact>();
 			foreach (var field in structure.Fields)
 			{
-				var child = CaptureType(field.Type, active);
+				var child = CaptureType(field.Type, active, indirections);
 				if (child is null)
 					return null;
 
@@ -559,39 +586,95 @@ internal static class ClosedBodyFlowQueries
 		}
 		finally
 		{
-			active.Remove(type);
+			active.RemoveAt(active.Count - 1);
 		}
 	}
 
 	/// <summary>
-	/// Recreates only query-local types. The solver uses their source fields
-	/// and extents, not nominal identity or physical storage layout.
+	/// Recreates a query-local type graph. Aggregate shells are registered
+	/// before restoring children so indirect recursive edges refer to the same
+	/// local symbol. No mutable symbol is stored in the reusable plan.
 	/// </summary>
 	private static TypeSymbol RestoreType(TypeFact type)
 	{
-		return type switch
-		{
-			ScalarType scalar => TypeSymbol.FromName(scalar.Name)!,
-			ArrayType array => new ArrayTypeSymbol(RestoreType(array.Element), array.Size),
-			EnumerationType enumeration => new EnumTypeSymbol(enumeration.Name, enumeration.Variants.Items, RestoreType(enumeration.Storage))
-			{
-				IsFlags = enumeration.IsFlags,
-				IsNonExhaustive = enumeration.IsNonExhaustive
-			},
-			UnionType union => new UnionTypeSymbol(union.Name,
-				union.Fields.Items.Select(field => new UnionFieldSymbol(field.Name, RestoreType(field.Type), field.IsVoid)).ToArray())
-			{
-				IsUnsafe = union.IsUnsafe
-			},
-			StructureType structure => new StructTypeSymbol(structure.Name,
-				structure.Fields.Items.Select(field => new StructFieldSymbol(field.Name, RestoreType(field.Type))).ToArray()),
-			_ => throw new InvalidOperationException("Unsupported closed type fact.")
-		};
+		return RestoreType(type, []);
 	}
+
+	private static TypeSymbol RestoreType(TypeFact type, List<TypeSymbol> active)
+	{
+		switch (type)
+		{
+			case ScalarType scalar:
+				return TypeSymbol.FromName(scalar.Name)!;
+
+			case ArrayType array:
+				return new ArrayTypeSymbol(RestoreType(array.Element, active), array.Size);
+
+			case ReferenceType reference:
+				return new PointerTypeSymbol(RestoreType(reference.Target, active), reference.Mutable);
+
+			case RawPointerType pointer:
+				return new RawPointerTypeSymbol(RestoreType(pointer.Target, active));
+
+			case SliceType slice:
+				return new SliceTypeSymbol(RestoreType(slice.Element, active));
+
+			case RecursiveType recursive:
+				return active[recursive.Index];
+
+			case EnumerationType enumeration:
+				return new EnumTypeSymbol(enumeration.Name, enumeration.Variants.Items, RestoreType(enumeration.Storage, active))
+				{
+					IsFlags = enumeration.IsFlags,
+					IsNonExhaustive = enumeration.IsNonExhaustive
+				};
+
+			case StructureType structure:
+			{
+				var symbol = new StructTypeSymbol(structure.Name, []);
+				symbol.MarkLayoutIncomplete();
+				active.Add(symbol);
+				try
+				{
+					symbol.PopulateFields(structure.Fields.Items.Select(field => new StructFieldSymbol(field.Name, RestoreType(field.Type, active))));
+					return symbol;
+				}
+				finally
+				{
+					active.RemoveAt(active.Count - 1);
+				}
+			}
+
+			case UnionType union:
+			{
+				var symbol = new UnionTypeSymbol(union.Name, []) { IsUnsafe = union.IsUnsafe };
+				symbol.MarkLayoutIncomplete();
+				active.Add(symbol);
+				try
+				{
+					symbol.PopulateFields(union.Fields.Items.Select(field => new UnionFieldSymbol(field.Name, RestoreType(field.Type, active), field.IsVoid)));
+					return symbol;
+				}
+				finally
+				{
+					active.RemoveAt(active.Count - 1);
+				}
+			}
+
+			default:
+				throw new InvalidOperationException("Unsupported closed type fact.");
+		}
+	}
+
+	private sealed record TypeFrame(TypeSymbol Symbol, int Indirections);
 
 	private abstract record TypeFact;
 	private sealed record ScalarType(string Name) : TypeFact;
 	private sealed record ArrayType(TypeFact Element, int Size) : TypeFact;
+	private sealed record ReferenceType(TypeFact Target, bool Mutable) : TypeFact;
+	private sealed record RawPointerType(TypeFact Target) : TypeFact;
+	private sealed record SliceType(TypeFact Element) : TypeFact;
+	private sealed record RecursiveType(int Index) : TypeFact;
 	private sealed record StructureType(string Name, Sequence<FieldFact> Fields) : TypeFact;
 	private sealed record FieldFact(string Name, TypeFact Type);
 	private sealed record EnumerationType(string Name, TypeFact Storage, Sequence<EnumVariantSymbol> Variants, bool IsFlags, bool IsNonExhaustive) : TypeFact;
