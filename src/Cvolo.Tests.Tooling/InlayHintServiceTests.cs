@@ -426,4 +426,44 @@ public sealed class InlayHintServiceTests
 			Assert.Equal(": Window", hint.Label);
 		}
 	}
+
+	/// <summary>
+	/// Concurrent requests must resolve same-spelled types in the requested
+	/// document, without leaking lexical state into another consumer.
+	/// </summary>
+	[Fact]
+	public async Task ConcurrentLayoutHintsUseTheirOwnDocumentNamespace()
+	{
+		const string First = "namespace First; public struct QueryPayload { public byte Value; }";
+		const string Second = "namespace Second; public struct QueryPayload { public int Value; }";
+		var x = Open(("A.cvl", First), ("Z.cvl", Second));
+		using (x.Fixture)
+		{
+			var other = x.Snapshot.GetDocument(x.Project.GetDocumentId("Z.cvl"));
+			var context = x.Snapshot.GetAnalysis().BinderContext!;
+			var originalUnit = context.CurrentUnit;
+			var originalNamespace = context.CurrentNamespace;
+			var options = ToolingInlayHintOptions.Default with { Layout = true };
+
+			async Task Verify(DocumentSnapshot document, string source, long size)
+			{
+				await Task.Run(() =>
+				{
+					for (var index = 0; index < 8; index++)
+					{
+						var hint = SingleOfKind(document.GetInlayHints(0, source.Length, options), ToolingInlayHintKind.Layout);
+						Assert.Equal(size, hint.FieldLayout!.Size);
+						var layout = x.Snapshot.GetTypeLayoutAtPosition(document.Id, At(source, "QueryPayload"));
+						Assert.NotNull(layout);
+						Assert.Equal(size, layout!.Size);
+					}
+				});
+			}
+
+			await Task.WhenAll(Verify(x.Document, First, 1), Verify(other, Second, 4));
+			Assert.Same(originalUnit, context.CurrentUnit);
+			Assert.Equal(originalNamespace, context.CurrentNamespace);
+		}
+	}
+
 }
