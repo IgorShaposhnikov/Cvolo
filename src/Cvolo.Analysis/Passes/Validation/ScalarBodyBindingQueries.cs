@@ -356,12 +356,12 @@ internal static class ScalarBodyBindingQueries
 				return null;
 		}
 
-		var fact = new CallFact(calls.Targets.Count, target.Name, target.DeclaringUnit.Context.FilePath, target.ReturnType.Name,
+		var callFact = new CallFact(calls.Targets.Count, target.Name, target.DeclaringUnit.Context.FilePath, target.ReturnType.Name,
 			new Sequence<ValueFact>(arguments), new Sequence<string>(argumentTypes.Select(type => type.Name)),
 			new Sequence<BoundDefaultArgument>(defaults));
 		calls.Targets.Add((call, target));
-		calls.Facts.Add(fact);
-		return fact;
+		calls.Facts.Add(callFact);
+		return callFact;
 	}
 
 	private static BindingPlan? Evaluate(QueryContext query, SourceBodyIdentity identity)
