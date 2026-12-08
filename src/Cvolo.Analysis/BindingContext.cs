@@ -4273,16 +4273,74 @@ public sealed partial class BindingContext
 
 		// 2. Structural Protocol Check
 		if (contract is ProtocolTypeSymbol proto)
-		{
-			foreach (var member in proto.Members)
-			{
-				if (GetExtensionMethodCandidates(baseType, CurrentUnit, member.Name).Count == 0)
-					return false;
-			}
-
-			return true;
-		}
+			return SatisfiesProtocolMemberPresence(baseType, proto);
 
 		return false;
 	}
+
+	/// <summary>
+	/// Preserves the legacy name-presence rule for non-constructed protocol bounds.
+	/// Each requirement records the consulted buckets, including empty buckets,
+	/// and the receiver-filtered candidates from this semantic universe.
+	/// </summary>
+	private bool SatisfiesProtocolMemberPresence(TypeSymbol subject, ProtocolTypeSymbol protocol)
+	{
+		var requirements = new List<PresenceRequirement>();
+		var members = protocol.Members;
+		foreach (var member in members)
+		{
+			var candidates = GetExtensionMethodCandidates(subject, CurrentUnit, member.Name, out var lookup);
+			var evidence = new MemberBucketEvidence(candidates.Select(candidate => CallableLookupEvidence.Capture(candidate.Function)));
+			requirements.Add(new PresenceRequirement(lookup, evidence));
+			if (evidence.Count == 0)
+				break;
+		}
+
+		var key = new ProtocolPresenceKey(subject.Identity, protocol.Identity, members.Count, new PresenceRequirements(requirements));
+		return SemanticQueries.Get(ProtocolPresence, key);
+	}
+
+	private sealed record PresenceRequirement(MemberLookupKey Lookup, MemberBucketEvidence Candidates);
+
+	private sealed record ProtocolPresenceKey(TypeIdentity Subject, TypeIdentity Protocol, int Count, PresenceRequirements Requirements);
+
+	private sealed class PresenceRequirements(IEnumerable<PresenceRequirement> requirements) : IEquatable<PresenceRequirements>
+	{
+		public IReadOnlyList<PresenceRequirement> Items { get; } = Array.AsReadOnly(requirements.ToArray());
+
+		public bool Equals(PresenceRequirements? other)
+		{
+			return other is not null && Items.SequenceEqual(other.Items);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is PresenceRequirements other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var requirement in Items)
+				hash.Add(requirement);
+
+			return hash.ToHashCode();
+		}
+	}
+
+	/// <summary>
+	/// The historical simple-protocol constraint is distinct from signature-aware
+	/// dispatch conformance. Do not silently strengthen it during cache migration.
+	/// </summary>
+	private static readonly QueryDefinition<ProtocolPresenceKey, bool> ProtocolPresence = new("constraint.protocol.presence", (query, key) =>
+	{
+		foreach (var requirement in key.Requirements.Items)
+		{
+			query.Require(MemberLookup, requirement.Lookup);
+			if (requirement.Candidates.Count == 0)
+				return false;
+		}
+
+		return key.Requirements.Items.Count == key.Count;
+	});
 }

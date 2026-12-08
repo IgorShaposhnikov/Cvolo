@@ -211,4 +211,30 @@ public sealed class ProtocolsTests : CompilerTestBase
 		Assert.True(contracts.ConformsToProtocol(owner, protocol));
 		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol").Hits > beforeHit.Hits);
 	}
+
+	/// <summary>
+	/// Simple protocol generic bounds preserve their existing name-presence
+	/// policy and observe removal and restoration of receiver-backed members.
+	/// </summary>
+	[Fact]
+	public void SimpleProtocolConstraintTracksMemberPresence()
+	{
+		var (_, context) = AnalyzeProject("Protocols/ValueDispatch.cvl");
+		var owner = context.StructTypes["Point"];
+		var protocol = context.ProtocolTypes["IWidget"];
+		Assert.True(context.SatisfiesConstraintConformance(owner, protocol));
+
+		const string key = "Point.Contains";
+		var original = context.OverloadedFunctions[key];
+		var before = context.SemanticQueries.GetFamilyStatistics("constraint.protocol.presence");
+		context.OverloadedFunctions.Remove(key);
+		Assert.False(context.SatisfiesConstraintConformance(owner, protocol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("constraint.protocol.presence").Computations > before.Computations);
+
+		context.OverloadedFunctions[key] = original;
+		Assert.True(context.SatisfiesConstraintConformance(owner, protocol));
+		var restored = context.SemanticQueries.GetFamilyStatistics("constraint.protocol.presence");
+		Assert.True(context.SatisfiesConstraintConformance(owner, protocol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("constraint.protocol.presence").Hits > restored.Hits);
+	}
 }
