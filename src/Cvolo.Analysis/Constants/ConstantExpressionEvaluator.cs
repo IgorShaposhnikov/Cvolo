@@ -353,26 +353,58 @@ internal static class ConstantExpressionEvaluator
 		if (context.ResolveType(enumName) is not EnumTypeSymbol enumType || enumType.Variants.Count == 0)
 			return false;
 
-		var hasNegative = enumType.Variants.Any(variant => variant.Value < 0);
-		switch (memberName)
+		var key = new EnumMetadataKey(memberName, enumType.IsFlags, new EnumValues(enumType.Variants.Select(variant => variant.Value)));
+		var result = context.SemanticQueries.Get(EnumMetadata, key);
+		if (result is not { } constant)
+			return false;
+
+		value = constant;
+		return true;
+	}
+
+	/// <summary>
+	/// Enum metadata depends on the exact numeric variants and flags policy,
+	/// not the spelling or the mutable enum symbol.
+	/// </summary>
+	private static readonly QueryDefinition<EnumMetadataKey, long?> EnumMetadata = new("constant.enum.metadata", (query, key) =>
+	{
+		var values = key.Values.Items;
+		if (values.Count == 0)
+			return null;
+
+		return key.Member switch
 		{
-			case "Min":
-				if (hasNegative)
-					return false;
-				value = enumType.Variants.Min(variant => variant.Value);
-				return true;
-			case "Max":
-				if (hasNegative)
-					return false;
-				value = enumType.Variants.Max(variant => variant.Value);
-				return true;
-			case "Count":
-				value = enumType.IsFlags
-					? enumType.Variants.Count(variant => variant.Value > 0 && (variant.Value & (variant.Value - 1)) == 0)
-					: enumType.Variants.Count;
-				return true;
-			default:
-				return false;
+			"Min" when values.All(value => value >= 0) => values.Min(),
+			"Max" when values.All(value => value >= 0) => values.Max(),
+			"Count" when key.IsFlags => values.Count(value => value > 0 && (value & (value - 1)) == 0),
+			"Count" => values.Count,
+			_ => null
+		};
+	}, revisionIndependent: true);
+
+	private sealed record EnumMetadataKey(string Member, bool IsFlags, EnumValues Values);
+
+	private sealed class EnumValues(IEnumerable<long> values) : IEquatable<EnumValues>
+	{
+		public IReadOnlyList<long> Items { get; } = Array.AsReadOnly(values.ToArray());
+
+		public bool Equals(EnumValues? other)
+		{
+			return other is not null && Items.SequenceEqual(other.Items);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is EnumValues other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var value in Items)
+				hash.Add(value);
+
+			return hash.ToHashCode();
 		}
 	}
 

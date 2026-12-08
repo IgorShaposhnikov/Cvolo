@@ -302,4 +302,33 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(4, oldPlan.ObjectSize);
 		GC.KeepAlive(first);
 	}
+
+	/// <summary>
+	/// Changing enum values or flags policy changes the corresponding constant
+	/// even when the nominal type and number of variants stay unchanged.
+	/// </summary>
+	[Fact]
+	public void EnumMetadataTracksValuesAndFlagsPolicy()
+	{
+		var context = new BindingContext();
+		var variants = new List<EnumVariantSymbol> { new("A", 1), new("B", 3) };
+		var type = new EnumTypeSymbol("QueryEnum", variants, TypeSymbol.Int);
+		context.EnumTypes[type.Name] = type;
+		var span = new TextSpan(0, 0);
+		var maximum = new MemberAccessExpressionSyntax(span, new IdentifierExpressionSyntax(span, type.Name), "Max");
+		var count = new MemberAccessExpressionSyntax(span, new IdentifierExpressionSyntax(span, type.Name), "Count");
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out var value));
+		Assert.Equal(3L, value);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out value));
+		Assert.Equal(2L, value);
+
+		type.IsFlags = true;
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out value));
+		Assert.Equal(1L, value);
+		variants[1] = new EnumVariantSymbol("B", 8);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out value));
+		Assert.Equal(8L, value);
+		variants[1] = new EnumVariantSymbol("B", -1);
+		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out _));
+	}
 }
