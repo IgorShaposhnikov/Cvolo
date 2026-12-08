@@ -10,6 +10,8 @@ Status: implementation checkpoint, acceptance pending. This is not a declaration
 
 Author-provided Windows Debug solution run after 6a5db87: 3240 passed, 0 failed, 2 skipped (3242 total). Command reported in the preceding run: dotnet test --logger "console;verbosity=minimal". The last log shows seven test assemblies, including 1673 compiler, 1104 tooling, 291 packaging, 69 packages, 85 observability, 11 standard library and 7 base tests. Both skips were runtime symlink integration cases. The log does not independently record its Git SHA. No new test execution is claimed after that checkpoint. In particular the strict direct-layout gate and new fault tests need a fresh run.
 
+Author-provided follow-up Windows Debug solution run after the report checkpoint 33365d1: **3255 passed, 0 failed, 2 skipped (3257 total)**. Compiler: 1688, tooling: 1104, packaging: 291, packages: 69, observability: 85, standard library: 11, base: 7. The same two runtime symlink integration cases were skipped. The compiler assembly increased by 15 passing cases, matching the added direct-storage, CopyKind and fault-injection theories. This establishes the local regression gate for the current checkpoint by the author's log, which does not independently include a Git SHA. Release, cross-platform execution and the remaining expanded acceptance gaps below are not certified by this run.
+
 ## Consumer ledger (inspected paths, not exhaustive repository proof)
 
 | Question | Authority / consumer | Disposition |
