@@ -75,6 +75,12 @@ internal static class ScalarBodyBindingQueries
 		{
 			var syntax = binaries[operation.Index];
 			var operand = TypeSymbol.FromName(operation.OperandType)!;
+			if (operation.ReferenceTarget is { } reference)
+			{
+				context.ResolvedBinaryExpressions[syntax] = BinaryExpressionBinder.Bind(context, syntax, calls.Restore(reference), operand);
+				continue;
+			}
+
 			var conversion = new BinaryOperandConversion(operand, operand, operand, false, BinaryNumericConversionKind.None);
 			context.ResolvedBinaryExpressions[syntax] = new ResolvedBinaryExpression(syntax, BinaryBindingState.Success,
 				operand, operand, conversion, conversion, TypeSymbol.FromName(operation.OperationType),
@@ -218,11 +224,23 @@ internal static class ScalarBodyBindingQueries
 	private static LocalFact? CaptureLocal(BindingContext context, VariableDeclarationSyntax declaration, SymbolTable scope,
 		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
-		var declared = declaration.Type is null ? null : ResolveStorage(context, declaration.Type, calls);
-		if (declaration.Type is not null && declared is null)
+		bool? referenceInference = declaration.Type switch
+		{
+			"ref" => false,
+			"refvar" => true,
+			_ => null
+		};
+
+		var declared = declaration.Type is null || referenceInference is not null
+			? null : ResolveStorage(context, declaration.Type, calls);
+		if (declaration.Type is not null && referenceInference is null && declared is null)
 			return null;
 
-		var value = CaptureValue(context, declaration.Initializer, binaries, calls);
+		var value = declaration.Initializer is BorrowExpressionSyntax { Expression: IdentifierExpressionSyntax source } borrow
+			? new BorrowFact(source.Name, borrow.IsMutable)
+			: CaptureValue(context, declaration.Initializer, binaries, calls);
+		if (referenceInference is not null && value is not BorrowFact)
+			return null;
 		if (declaration.Initializer is not null && value is null)
 			return null;
 
@@ -230,13 +248,13 @@ internal static class ScalarBodyBindingQueries
 		// only a probe; the query verifies every declaration independently
 		// before any semantic table is published.
 		var actual = ValueType(null, value, calls.Names, []);
-		var localType = declared ?? actual;
+		var localType = ResolveLocalType(declared, referenceInference, value, actual);
 		if (localType is not null)
 			calls.Names.TryAdd(declaration.Name, localType);
 
 		var index = declarations.Count;
 		declarations.Add(declaration);
-		return new LocalFact(index, declaration.Name, declared, value, scope.Lookup(declaration.Name) is not null, declaration.IsMutable, declaration.IsExplicitVal);
+		return new LocalFact(index, declaration.Name, declared, value, scope.Lookup(declaration.Name) is not null, declaration.IsMutable, declaration.IsExplicitVal, referenceInference);
 	}
 
 	private static AssignmentFact? CaptureAssignment(BindingContext context, BinaryExpressionSyntax assignment, List<BinaryExpressionSyntax> binaries, CallCapture calls)
@@ -359,7 +377,7 @@ internal static class ScalarBodyBindingQueries
 
 	private static StorageType? CreateArrayType(StorageType item, int length)
 	{
-		if (length <= 0 || StorageBytes(item) * length > 1_048_576)
+		if (item.ReferenceMutable is not null || length <= 0 || StorageBytes(item) * length > 1_048_576)
 			return null;
 
 		return new StorageType(item.Element, length, Item: item);
@@ -623,10 +641,16 @@ internal static class ScalarBodyBindingQueries
 					break;
 
 				case ReturnFact result:
-					if (ValueType(query, result.Value, names, binaries) != returnType)
+				{
+					var actual = ValueType(query, result.Value, names, binaries);
+					if (actual?.ReferenceMutable is not null)
+						actual = actual.Item;
+
+					if (actual != returnType)
 						return false;
 
 					break;
+				}
 
 				case BlockFact nested:
 					if (!BindBlock(query, nested, returnType, names, access, locals, binaries, loopDepth))
@@ -686,8 +710,12 @@ internal static class ScalarBodyBindingQueries
 		if (local.Value is not null && actual is null)
 			return false;
 
-		var type = local.DeclaredType ?? actual;
-		if (type is null || (actual is not null && type != actual))
+		var type = ResolveLocalType(local.DeclaredType, local.ReferenceInference, local.Value, actual);
+		if (type is null)
+			return false;
+
+		if (local.Value is BorrowFact { Mutable: true } borrow
+			&& (!access.TryGetValue(borrow.Source, out var sourceAccess) || !sourceAccess.Slot))
 			return false;
 
 		names.Add(local.Name, type);
@@ -695,6 +723,29 @@ internal static class ScalarBodyBindingQueries
 
 		locals.Add(new LocalBinding(local.Index, type));
 		return true;
+	}
+
+	/// <summary>
+	/// Admits only direct borrows of primitive locals and parameters. Reference
+	/// conversions, implicit borrow formation and copied reference bindings
+	/// still require the ordinary validator.
+	/// </summary>
+	private static StorageType? ResolveLocalType(StorageType? declared, bool? referenceInference, ValueFact? value, StorageType? actual)
+	{
+		if (actual?.ReferenceMutable is not null)
+		{
+			if (value is not BorrowFact || declared is not null
+				|| (referenceInference is { } requested && requested != actual.ReferenceMutable))
+				return null;
+
+			return actual;
+		}
+
+		if (referenceInference is not null || value is BorrowFact)
+			return null;
+
+		var type = declared ?? actual;
+		return type is not null && (actual is null || type == actual) ? type : null;
 	}
 
 	private static bool BindAssignment(QueryContext query, AssignmentFact assignment, Dictionary<string, StorageType> names,
@@ -707,12 +758,25 @@ internal static class ScalarBodyBindingQueries
 		if (root is null || !access.TryGetValue(root, out var capability))
 			return false;
 
+		var actual = ValueType(query, assignment.Value, names, binaries);
+		var target = ValueType(query, assignment.Target, names, binaries);
+		if (target?.ReferenceMutable is not null)
+		{
+			// Ordinary assignment retains the source reference type as its
+			// left operand and result. Rebinding and conversions are excluded.
+			if (assignment.Target is not IdentifierFact || target.ReferenceMutable != true
+				|| actual is not { IsPrimitive: true } || actual != target.Item)
+				return false;
+
+			binaries.Add(new BinaryBinding(assignment.Index, actual.Element, actual.Element, actual.Element,
+				BuiltinBinaryOperatorKind.Assignment, target));
+			return true;
+		}
+
 		var writable = assignment.Target is IdentifierFact ? capability.Slot : capability.Projection;
 		if (!writable)
 			return false;
 
-		var actual = ValueType(query, assignment.Value, names, binaries);
-		var target = ValueType(query, assignment.Target, names, binaries);
 		return target is { IsPrimitive: true } && actual == target
 			&& BindOperation(assignment.Index, "=", target, binaries) is not null;
 	}
@@ -740,6 +804,14 @@ internal static class ScalarBodyBindingQueries
 	private static StorageType? ValueType(QueryContext? query, ValueFact? value, Dictionary<string, StorageType> names, List<BinaryBinding> binaries)
 	{
 		query?.CheckCancellation();
+		if (value is BorrowFact borrow)
+		{
+			if (!names.TryGetValue(borrow.Source, out var referent) || !referent.IsPrimitive)
+				return null;
+
+			return new StorageType(referent.Element, Item: referent, ReferenceMutable: borrow.Mutable);
+		}
+
 		if (value is StructureValueFact initializer)
 		{
 			var structure = initializer.Type.Structure!;
@@ -848,7 +920,7 @@ internal static class ScalarBodyBindingQueries
 	private sealed record BodyInput(StorageType ReturnType, Sequence<ParameterFact> Parameters, BlockFact Body, Sequence<CallFact> Calls);
 	private sealed record ParameterFact(string Name, StorageType Type);
 	private abstract record StatementFact;
-	private sealed record LocalFact(int Index, string Name, StorageType? DeclaredType, ValueFact? Value, bool Occupied, bool Mutable, bool ExplicitVal) : StatementFact;
+	private sealed record LocalFact(int Index, string Name, StorageType? DeclaredType, ValueFact? Value, bool Occupied, bool Mutable, bool ExplicitVal, bool? ReferenceInference) : StatementFact;
 	private sealed record BlockFact(Sequence<StatementFact> Statements) : StatementFact;
 	private sealed record IfFact(ValueFact Condition, BlockFact Then, BlockFact? Else) : StatementFact;
 	private sealed record WhileFact(ValueFact Condition, BlockFact Body) : StatementFact;
@@ -861,6 +933,7 @@ internal static class ScalarBodyBindingQueries
 	private sealed record IntegerFact(ulong Value, string? LiteralType) : ValueFact;
 	private sealed record BooleanFact(bool Value) : ValueFact;
 	private sealed record IdentifierFact(string Name) : ValueFact;
+	private sealed record BorrowFact(string Source, bool Mutable) : ValueFact;
 	private sealed record BinaryFact(int Index, string Operator, ValueFact Left, ValueFact Right) : ValueFact;
 	private sealed record StructureValueFact(StorageType Type, Sequence<InitializerFact> Members) : ValueFact;
 	private sealed record InitializerFact(string Name, ValueFact Value);
@@ -885,13 +958,16 @@ internal static class ScalarBodyBindingQueries
 
 		internal TypeSymbol Restore(StorageType storage)
 		{
+			if (storage.ReferenceMutable is { } mutable)
+				return new PointerTypeSymbol(Restore(storage.Item!), mutable);
+
 			if (storage.Length is { } size)
 				return new ArrayTypeSymbol(Restore(storage.Item!), size);
 
 			return storage.Structure is { } structure ? Structures[structure] : TypeSymbol.FromName(storage.Element)!;
 		}
 	}
-	private sealed record BinaryBinding(int Index, string OperandType, string OperationType, string ResultType, BuiltinBinaryOperatorKind Kind);
+	private sealed record BinaryBinding(int Index, string OperandType, string OperationType, string ResultType, BuiltinBinaryOperatorKind Kind, StorageType? ReferenceTarget = null);
 	private sealed record LocalBinding(int Index, StorageType Type);
 
 	/// <summary>
@@ -905,9 +981,9 @@ internal static class ScalarBodyBindingQueries
 	/// Immutable, recursively finite storage description. Array items and
 	/// nominal fields preserve their own identities through every projection.
 	/// </summary>
-	private sealed record StorageType(string Element, int? Length = null, StructureFact? Structure = null, StorageType? Item = null)
+	private sealed record StorageType(string Element, int? Length = null, StructureFact? Structure = null, StorageType? Item = null, bool? ReferenceMutable = null)
 	{
-		internal bool IsPrimitive => Length is null && Structure is null;
+		internal bool IsPrimitive => Length is null && Structure is null && ReferenceMutable is null;
 	}
 
 	/// <summary>

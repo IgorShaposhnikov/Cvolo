@@ -1430,4 +1430,61 @@ public sealed class SnapshotTests
 		Assert.Same(first.FlowInput.Stamp, retained.FlowInput.Stamp);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Direct borrows retain the current reference type and its capability.
+	/// Read-only borrows cannot be used for a write through the reference.
+	/// </summary>
+	[Fact]
+	public void ScalarBodyBindingPreservesLocalReferenceCapabilities()
+	{
+		const string main = "int main() { var int value = 1; refvar current = refvar value; current = 2; return current; }";
+		const string invalid = "int main() { var int value = 1; ref current = ref value; current = 2; return current; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "int Helper() { return 1; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var mainId = project.GetDocumentId("Main.cvl");
+
+		(QueryDependency Binding, PointerTypeSymbol Type) Read(ProjectSnapshot snapshot, bool writable)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[1]);
+			var type = Assert.IsType<PointerTypeSymbol>(context.VariableSymbols[local].Type);
+			Assert.Equal(writable, type.IsMutable);
+			Assert.Equal("int", type.ReferencedType.Name);
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[2]);
+			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
+			var operation = context.ResolvedBinaryExpressions[assignment];
+			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, operation.BuiltinOperatorKind);
+			Assert.Equal(type, operation.LeftType);
+			Assert.Equal(type, operation.ResultType);
+			Assert.Equal("int", operation.RightType!.Name);
+
+			var diagnostics = snapshot.GetDocument(mainId).GetDiagnostics();
+			if (writable)
+				Assert.Empty(diagnostics);
+			else
+				Assert.Contains(diagnostics, diagnostic => diagnostic.Message.Contains("Cannot assign to immutable variable", StringComparison.Ordinal));
+
+			return (Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" }), type);
+		}
+
+		var first = Read(original, true);
+		var unrelated = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From("int Helper() { return 2; }"));
+		var reused = Read(unrelated, true);
+		Assert.Same(first.Binding.Stamp, reused.Binding.Stamp);
+		Assert.NotSame(first.Type, reused.Type);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = original.WithDocument(mainId, SourceText.From(invalid), mode);
+			var rejected = Read(edited, false);
+			Assert.Equal(first.Binding.Key, rejected.Binding.Key);
+			Assert.NotSame(first.Binding.Stamp, rejected.Binding.Stamp);
+		}
+
+		Assert.Same(first.Type, Read(original, true).Type);
+		GC.KeepAlive(original);
+	}
 }
