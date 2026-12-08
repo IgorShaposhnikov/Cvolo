@@ -30,8 +30,7 @@ internal static class AmbiguousDeclarationRecovery
 		TryRecover(
 			ProjectSnapshot snapshot,
 			BindingContext binding,
-			IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> originalUnits,
-			IReadOnlyList<Diagnostic> originalDiagnostics)
+			IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> originalUnits)
 	{
 		var repairs = new Dictionary<DocumentId, Dictionary<int, (string TypeName, bool WasResolvedType)>>();
 		var previousUnit = binding.CurrentUnit;
@@ -98,21 +97,22 @@ internal static class AmbiguousDeclarationRecovery
 		if (repairs.Count == 0)
 			return null;
 
-		// Never mutate the generation-owned parse cache or the first binder's AST.
-		// All replacement units are created from the same immutable snapshot text.
-		var newUnits = new Dictionary<DocumentId, CompilationUnitSyntax?>(originalUnits);
-		var newDiagnostics = originalDiagnostics
-			.Where(d => !repairs.ContainsKey(d.Location.DocumentId))
-			.ToList();
+		// Every unit in the second binding universe must be fresh. Even an
+		// unchanged document may have acquired defaults or other bound syntax
+		// during the first pass. Reparse from the frozen snapshot inputs.
+		var newUnits = new Dictionary<DocumentId, CompilationUnitSyntax?>();
+		var newDiagnostics = new List<Diagnostic>();
 		var docByFile = snapshot.Documents.ToDictionary(
 			pair => pair.Value.FilePath, pair => pair.Key, StringComparer.OrdinalIgnoreCase);
 
-		foreach (var (documentId, heads) in repairs)
+		foreach (var documentId in snapshot.DocumentIds)
 		{
-			var document = snapshot.Documents[documentId];
-			var parser = new AntlrSyntaxParser(heads);
-			var unit = parser.Parse(new CompilationContext(document.Text.ToString(), document.FilePath));
-			if (unit is null)
+			var parser = repairs.TryGetValue(documentId, out var heads)
+				? new AntlrSyntaxParser(heads)
+				: new AntlrSyntaxParser();
+			var source = WorkspaceSemanticInputs.ReadDocument(snapshot.CompilationInputs, documentId);
+			var unit = parser.Parse(new CompilationContext(source.Content, source.FilePath));
+			if (unit is null && (heads is not null || originalUnits.GetValueOrDefault(documentId) is not null))
 				return null; // Never replace a usable AST with a failed speculative parse.
 
 			newUnits[documentId] = unit;

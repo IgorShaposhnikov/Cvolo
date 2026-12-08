@@ -161,4 +161,34 @@ public sealed class AmbiguousDeclarationRecoveryTests
         var (document, _) = Open("defer\nBegin(1);");
         Assert.DoesNotContain(document.GetDiagnostics(), d => d.Id is "CVL4004" or "CVL4174" or "CVL4173");
     }
+
+    /// <summary>
+    /// Recovery of one document must not reuse the already-bound syntax or
+    /// staged query store of another document, including materialized defaults.
+    /// </summary>
+    [Fact]
+    public void RecoveryCreatesIndependentBindingUniverseForUnchangedDocuments()
+    {
+        const string main = "void Begin(int mode) {} void Go() { MissingType\nBegin(1); }";
+        const string library = "int QueryRead(int value = 7) { return value; } int QueryCaller() { return QueryRead(); }";
+        using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+        var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+        var snapshot = project.InitialSnapshot;
+        var provisionalQueries = snapshot.SemanticQueries;
+        var mainId = project.GetDocumentId("Main.cvl");
+        var libraryId = project.GetDocumentId("Lib.cvl");
+
+        var analysis = snapshot.GetAnalysis();
+        Assert.NotSame(provisionalQueries, snapshot.SemanticQueries);
+        Assert.Same(snapshot.SemanticQueries, analysis.BinderContext!.SemanticQueries);
+        Assert.Contains(snapshot.GetDocument(mainId).GetDiagnostics(), d => d.Id == "CVL4023");
+        Assert.Empty(snapshot.GetDocument(libraryId).GetDiagnostics());
+
+        var context = analysis.BinderContext!;
+        var call = Assert.Single(context.ResolvedCalls.Keys, node => node.FunctionName == "QueryRead");
+        Assert.Equal(0, call.WrittenArgumentCount);
+        Assert.Equal(7UL, Assert.IsType<Cvolo.Core.AST.Expressions.IntegerLiteralExpressionSyntax>(Assert.Single(call.Arguments)).Value);
+        Assert.Same(analysis.UnitsByDocument[libraryId], context.ResolvedCalls[call].DeclaringUnit);
+    }
+
 }

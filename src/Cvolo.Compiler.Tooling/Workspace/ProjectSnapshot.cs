@@ -27,7 +27,7 @@ public sealed class ProjectSnapshot
 	private readonly ObservedLazy<IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?>> _lazyParsedUnits;
 	private string? _snapshotId;
 
-	internal QuerySnapshot SemanticQueries { get; }
+	internal QuerySnapshot SemanticQueries { get; private set; }
 	internal QueryInputs CompilationInputs { get; }
 
 	/// <summary>
@@ -140,6 +140,17 @@ public sealed class ProjectSnapshot
 	{
 		_ = GetAnalysis();
 		return new AnalysisReadyHandleV1(this);
+	}
+
+	/// <summary>
+	/// Discards the provisional binding store before the recovery pass.
+	/// Called only by the single lazy-analysis producer; the recovered
+	/// universe must not inherit local handles or staged results from the
+	/// rejected parse. Frozen document and producer inputs stay unchanged.
+	/// </summary>
+	internal void RestartSemanticQueriesForRecovery()
+	{
+		SemanticQueries = new QuerySnapshot(CompilationInputs, observer: Observer, mode: SemanticQueries.Mode);
 	}
 
 	internal AnalyzedProject GetAnalysis()
