@@ -282,6 +282,7 @@ public sealed class SnapshotTests
 			var edited = original.WithDocument(libraryId, SourceText.From(library.Replace("= 5", "= 7", StringComparison.Ordinal)), mode);
 			Assert.NotSame(oldCall, ReadCall(edited, 7));
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
+			Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Computations > 0);
 		}
 
 		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(oldCall.Arguments)).Value);

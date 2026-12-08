@@ -34,6 +34,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	// Innermost breakable/continuable constructs, used to route break/continue edge states.
 	private readonly List<FlowFrameBase> _frames = [];
+	private IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> _callPlans = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
 
 	/// <summary>
 	/// Analyzes a concrete function body, seeding its local scope with initialized parameters.
@@ -47,6 +48,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		_reportedSpans.Clear();
 		_reportedVariantSpans.Clear();
 		_frames.Clear();
+		_callPlans = BodyFlowQueries.Prepare(context, func.Body!);
 
 		var scope = new SymbolTable(context.Globals);
 
@@ -71,6 +73,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		{
 			if (func.GenericParameters.Count > 0)
 				context.PopGenericScope();
+
+			_callPlans = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
 		}
 	}
 
@@ -558,14 +562,16 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	private State AnalyzeCall(CallExpressionSyntax call, SymbolTable scope, State state)
 	{
-		context.ResolvedCalls.TryGetValue(call, out var func);
+		// A synthetic node not exposed by the syntax traversal still uses the
+		// same flow-plan authority, never an independent classification rule.
+		var plan = _callPlans.TryGetValue(call, out var captured)
+			? captured
+			: BodyFlowQueries.GetCallPlan(context, call);
 
 		for (var i = 0; i < call.Arguments.Count; i++)
 		{
 			var argument = call.Arguments[i];
-			var mutableReference = func != null
-				&& i < func.Parameters.Count
-				&& func.Parameters[i].Type is PointerTypeSymbol { IsMutable: true };
+			var mutableReference = plan.IsMutableReference(i);
 
 			if (mutableReference)
 			{

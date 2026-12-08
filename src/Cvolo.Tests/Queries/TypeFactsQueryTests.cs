@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Constants;
@@ -389,6 +390,43 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal("long", changed.Return.Text);
 		Assert.Equal("long", changed.Parameters[0].Referent!.Text);
 		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("specialization.signature").Computations);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// Body-level flow plans preserve argument effects across revisions without
+	/// retaining prior call nodes. A change of selected parameter mutability
+	/// invalidates the plan even when arity and linkage spelling are identical.
+	/// </summary>
+	[Fact]
+	public void BodyFlowPlansTrackChangedCallEffects()
+	{
+		var span = new TextSpan(0, 0);
+		CallExpressionSyntax CreateCall()
+		{
+			return new CallExpressionSyntax(span, "Write", [], [new IntegerLiteralExpressionSyntax(span, 1)]);
+		}
+
+		var first = new BindingContext();
+		var original = CreateCall();
+		first.ResolvedCalls[original] = new FunctionSymbol("Write", TypeSymbol.Void, [new ParameterSymbol("value", TypeSymbol.Int)]);
+		var oldPlan = BodyFlowQueries.Prepare(first, original)[original];
+		Assert.False(oldPlan.IsMutableReference(0));
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var current = CreateCall();
+		next.ResolvedCalls[current] = new FunctionSymbol("Write", TypeSymbol.Void, [new ParameterSymbol("value", TypeSymbol.Int)]);
+		var reused = BodyFlowQueries.Prepare(next, current)[current];
+		Assert.Same(oldPlan, reused);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Reuses);
+
+		next.ResolvedCalls[current] = new FunctionSymbol("Write", TypeSymbol.Void,
+			[new ParameterSymbol("value", new PointerTypeSymbol(TypeSymbol.Int, isMutable: true))]);
+		var changed = BodyFlowQueries.Prepare(next, current)[current];
+		Assert.True(changed.IsMutableReference(0));
+		Assert.False(changed.IsMutableReference(1));
+		Assert.False(oldPlan.IsMutableReference(0));
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Computations);
 		GC.KeepAlive(first);
 	}
 }

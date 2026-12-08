@@ -1,0 +1,159 @@
+using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
+
+namespace Cvolo.Analysis.Passes;
+
+/// <summary>
+/// Immutable call-argument effects consumed by definite assignment. The plan
+/// does not claim that a mutable reference initializes its referent, and it
+/// does not retain callable symbols or expression nodes.
+/// </summary>
+internal sealed class CallFlowPlan(IReadOnlyList<bool> mutableReferences)
+{
+	private readonly IReadOnlyList<bool> _mutableReferences = Array.AsReadOnly(mutableReferences.ToArray());
+
+	internal bool IsMutableReference(int index)
+	{
+		return index >= 0 && index < _mutableReferences.Count && _mutableReferences[index];
+	}
+}
+
+/// <summary>
+/// Projects the currently bound call surface of a body into immutable flow
+/// inputs. The local solver still owns control-flow joins and storage paths.
+/// Plans are reusable when the complete relevant effect evidence agrees;
+/// association with call syntax is recreated in the consumer's universe.
+/// </summary>
+internal static class BodyFlowQueries
+{
+	private static readonly QueryDefinition<CallKey, CallFlowPlan> CallEffects = new("body.flow.call-effects", EvaluateCall, revisionIndependent: true);
+	private static readonly QueryDefinition<BodyKey, IReadOnlyList<CallFlowPlan>> BodyEffects = new("body.flow.call-plans", EvaluateBody, revisionIndependent: true);
+
+	/// <summary>
+	/// Capture after validation, when parameter types and materialized defaults
+	/// have reached their current binding-stage values. Traverse in syntax order.
+	/// Shared syntax nodes appear once; references are kept only in the adapter.
+	/// </summary>
+	internal static IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> Prepare(BindingContext context, SyntaxNode body)
+	{
+		var calls = new List<CallExpressionSyntax>();
+		var visited = new HashSet<SyntaxNode>(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(body);
+		while (pending.TryPop(out var node))
+		{
+			if (!visited.Add(node))
+				continue;
+
+			if (node is CallExpressionSyntax call)
+				calls.Add(call);
+
+			foreach (var child in node.GetChildren().Reverse())
+				pending.Push(child);
+		}
+
+		var key = new BodyKey(calls.Select(call => Capture(context, call)));
+		var plans = context.SemanticQueries.Get(BodyEffects, key);
+		var current = new Dictionary<CallExpressionSyntax, CallFlowPlan>(ReferenceEqualityComparer.Instance);
+		for (var index = 0; index < calls.Count; index++)
+			current.Add(calls[index], plans[index]);
+
+		return current;
+	}
+
+	internal static CallFlowPlan GetCallPlan(BindingContext context, CallExpressionSyntax call)
+	{
+		return context.SemanticQueries.Get(CallEffects, Capture(context, call));
+	}
+
+	private static CallKey Capture(BindingContext context, CallExpressionSyntax call)
+	{
+		context.ResolvedCalls.TryGetValue(call, out var callable);
+		var parameters = callable is null
+			? Enumerable.Empty<ParameterEffect>()
+			: callable.Parameters.Select(parameter => new ParameterEffect(parameter.Type is PointerTypeSymbol { IsMutable: true }, parameter.DefaultArgument));
+
+		return new CallKey(callable?.Name, call.WrittenArgumentCount, call.Arguments.Count, parameters);
+	}
+
+	private static CallFlowPlan EvaluateCall(QueryContext query, CallKey key)
+	{
+		var effects = new bool[key.ArgumentCount];
+		for (var index = 0; index < effects.Length && index < key.Parameters.Count; index++)
+		{
+			query.CheckCancellation();
+			effects[index] = key.Parameters[index].MutableReference;
+		}
+
+		return new CallFlowPlan(effects);
+	}
+
+	private static IReadOnlyList<CallFlowPlan> EvaluateBody(QueryContext query, BodyKey key)
+	{
+		var plans = new List<CallFlowPlan>();
+		foreach (var call in key.Calls)
+			plans.Add(query.Require(CallEffects, call));
+
+		return plans.AsReadOnly();
+	}
+
+	private sealed record ParameterEffect(bool MutableReference, BoundDefaultArgument? Default);
+
+	private sealed class CallKey(string? target, int written, int argumentCount, IEnumerable<ParameterEffect> parameters) : IEquatable<CallKey>
+	{
+		private string? Target { get; } = target;
+		private int Written { get; } = written;
+		public int ArgumentCount { get; } = argumentCount;
+		public IReadOnlyList<ParameterEffect> Parameters { get; } = Array.AsReadOnly(parameters.ToArray());
+
+		public bool Equals(CallKey? other)
+		{
+			return other is not null && Target == other.Target && Written == other.Written
+				&& ArgumentCount == other.ArgumentCount && Parameters.SequenceEqual(other.Parameters);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is CallKey other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			hash.Add(Target, StringComparer.Ordinal);
+			hash.Add(Written);
+			hash.Add(ArgumentCount);
+			foreach (var parameter in Parameters)
+				hash.Add(parameter);
+
+			return hash.ToHashCode();
+		}
+	}
+
+	private sealed class BodyKey(IEnumerable<CallKey> calls) : IEquatable<BodyKey>
+	{
+		public IReadOnlyList<CallKey> Calls { get; } = Array.AsReadOnly(calls.ToArray());
+
+		public bool Equals(BodyKey? other)
+		{
+			return other is not null && Calls.SequenceEqual(other.Calls);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is BodyKey other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var call in Calls)
+				hash.Add(call);
+
+			return hash.ToHashCode();
+		}
+	}
+}
