@@ -56,4 +56,24 @@ public sealed class TypeFactsQueryTests
 		var imported = analyzer.GetDefaultPlan(type, formation, SafetyTier.Unsafe, _ => true);
 		Assert.Equal(DefaultabilityState.Unverified, imported.State);
 	}
+
+	/// <summary>
+	/// Storage changes affect size classification without changing ownership permission.
+	/// </summary>
+	[Fact]
+	public void ClassificationTracksPhysicalStorageChanges()
+	{
+		var context = new BindingContext();
+		var type = new StructTypeSymbol("Value", [new StructFieldSymbol("Field", TypeSymbol.Int)]);
+		Assert.Equal(CopyKind.TrivialCopy, context.Classification.Classify(type, out var size));
+		Assert.Equal(4L, size);
+
+		type.PopulateFields([
+			new StructFieldSymbol("A", TypeSymbol.Long),
+			new StructFieldSymbol("B", TypeSymbol.Long),
+			new StructFieldSymbol("C", TypeSymbol.Long)]);
+		Assert.Equal(CopyKind.LargeCopy, context.Classification.Classify(type, out size));
+		Assert.Equal(24L, size);
+		Assert.False(context.Classification.IsResourceMove(type));
+	}
 }

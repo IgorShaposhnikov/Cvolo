@@ -106,6 +106,36 @@ public sealed class TypeLayoutService
 	private readonly QuerySnapshot _queries;
 	private static readonly QueryDefinition<LayoutShape, Node> PhysicalLayout = new("layout", EvaluateLayout, revisionIndependent: true);
 
+	/// <summary>
+	/// Captures the physical dependency of a copyable aggregate without computing its layout.
+	/// Representability is target-specific even when the underlying storage shape is identical.
+	/// </summary>
+	internal StorageQueryKey CaptureStorageQuery(TypeSymbol type)
+	{
+		return new StorageQueryKey(Target.IsLayoutSupported ? CaptureShape(type, new HashSet<TypeSymbol>()) : new UnknownShape(), PointerSize);
+	}
+
+	internal static readonly QueryDefinition<StorageQueryKey, TypeLayout?> ConcreteStorage = new("layout.concrete", EvaluateConcreteStorage, revisionIndependent: true);
+
+	internal sealed record StorageQueryKey(LayoutShape Shape, int PointerBytes);
+
+	private static TypeLayout? EvaluateConcreteStorage(QueryContext context, StorageQueryKey key)
+	{
+		try
+		{
+			var node = context.Require(PhysicalLayout, key.Shape);
+			if (node.IsUnknown || node.Size < 0 || node.Alignment <= 0 || (key.PointerBytes == 4 && node.Size > uint.MaxValue))
+				return null;
+
+			return new TypeLayout(node.Size, node.Alignment);
+		}
+		catch (OverflowException)
+		{
+			return null;
+		}
+	}
+
+
 	internal QueryStatistics QueryStatistics => _queries.Statistics;
 
 	/// <summary>
@@ -739,7 +769,7 @@ public sealed class TypeLayoutService
 	/// They describe a computation, not nominal type identity. Imported plan identity is
 	/// retained separately, so independent producers are never substituted for one another.
 	/// </summary>
-	private abstract record LayoutShape;
+	internal abstract record LayoutShape;
 	private sealed record UnknownShape : LayoutShape;
 	private sealed record OpaqueShape(long Size, long Alignment) : LayoutShape;
 	private sealed record NpoShape(long Size, long Alignment) : LayoutShape;

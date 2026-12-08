@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -45,24 +46,44 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	/// </summary>
 	public CopyKind Classify(TypeSymbol type, out long? physicalSize)
 	{
-		physicalSize = null;
-		var permission = context.SemanticQueries.Get(CopyQuery, CapturePermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance)));
+		var shape = CapturePermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		var permission = context.SemanticQueries.Get(CopyQuery, shape);
+		var storage = permission == CopyPermission.Copyable && type is (StructTypeSymbol or UnionTypeSymbol)
+			? context.LayoutService.CaptureStorageQuery(type)
+			: null;
+
+		var result = context.SemanticQueries.Get(ClassificationQuery, new ClassificationKey(shape, storage));
+		physicalSize = result.PhysicalSize;
+		return result.Kind;
+	}
+
+	private static readonly QueryDefinition<ClassificationKey, ClassificationFact> ClassificationQuery = new("copy.classification", EvaluateClassification, revisionIndependent: true);
+
+	private sealed record ClassificationKey(PermissionShape Permission, TypeLayoutService.StorageQueryKey? Storage);
+	private readonly record struct ClassificationFact(CopyKind Kind, long? PhysicalSize);
+
+	/// <summary>
+	/// Copy permission is independent of storage. Only copyable aggregate classifications
+	/// require concrete physical layout; resource and dependent types do not demand it.
+	/// </summary>
+	private static ClassificationFact EvaluateClassification(QueryContext query, ClassificationKey key)
+	{
+		var permission = query.Require(CopyQuery, key.Permission);
 		if (permission == CopyPermission.ResourceMove)
-			return CopyKind.ResourceMove;
+			return new ClassificationFact(CopyKind.ResourceMove, null);
 
 		if (permission == CopyPermission.Unavailable)
-			return CopyKind.Unavailable;
+			return new ClassificationFact(CopyKind.Unavailable, null);
 
-		// Existing non-aggregate families (including safe/native delegate handles) retain
-		// their fixed classification; the size threshold applies only to structs and unions.
-		if (type is not (StructTypeSymbol or UnionTypeSymbol))
-			return CopyKind.TrivialCopy;
+		if (key.Storage is null)
+			return new ClassificationFact(CopyKind.TrivialCopy, null);
 
-		if (!context.LayoutService.TryGetLayout(type, out var layout))
-			return CopyKind.Unavailable;
+		var layout = query.Require(TypeLayoutService.ConcreteStorage, key.Storage);
+		if (layout is null)
+			return new ClassificationFact(CopyKind.Unavailable, null);
 
-		physicalSize = layout.Size;
-		return layout.Size <= LargeCopyThreshold ? CopyKind.TrivialCopy : CopyKind.LargeCopy;
+		var size = layout.Value.Size;
+		return new ClassificationFact(size <= LargeCopyThreshold ? CopyKind.TrivialCopy : CopyKind.LargeCopy, size);
 	}
 
 	public CopyKind ClassifyStruct(StructTypeSymbol structType)
