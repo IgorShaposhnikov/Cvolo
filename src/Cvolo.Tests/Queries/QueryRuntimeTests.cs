@@ -1,3 +1,4 @@
+using Cvolo.Core.Diagnostics;
 using System.Threading;
 using Cvolo.Analysis.Queries;
 
@@ -317,5 +318,95 @@ public sealed class QueryRuntimeTests
 		next.SetBindingInput(right, 9);
 		Assert.Equal(9, next.Get(root, 0));
 		Assert.Equal(2, first.Get(root, 0));
+	}
+
+	/// <summary>
+	/// A completed semantic error has a cacheable result and deduplicated local
+	/// diagnostics. Faults and cancellation do not publish a diagnostic collector.
+	/// </summary>
+	[Fact]
+	public void SemanticErrorsAndDiagnosticTransactions()
+	{
+		var valid = new QueryInput<bool>("diagnostic.valid");
+		var diagnostic = new QueryDiagnostic("Test.cvl", new TextSpan(1, 2), "CVL1200", "Missing type.", DiagnosticSeverity.Error);
+		var definition = new QueryDefinition<int, bool>("diagnostic.lookup", (query, _) =>
+		{
+			if (query.Read(valid))
+				return true;
+
+			query.Report(diagnostic);
+			query.Report(diagnostic);
+			query.SetStatus(QueryResultStatus.SemanticError);
+			return false;
+		}, revisionIndependent: true);
+		var inputs = new QueryInputs().With(valid, false);
+		var first = new QuerySnapshot(inputs);
+		var failure = first.GetResult(definition, 0);
+		Assert.False(failure.Value);
+		Assert.Equal(QueryResultStatus.SemanticError, failure.Status);
+		Assert.Equal(diagnostic, Assert.Single(failure.Diagnostics));
+		Assert.Same(failure.Diagnostics, first.GetResult(definition, 0).Diagnostics);
+
+		// The old diagnostic's source range must not be blindly reused in another revision.
+		var unchanged = first.ApplyChanges(inputs);
+		Assert.Equal(QueryResultStatus.SemanticError, unchanged.GetResult(definition, 0).Status);
+		Assert.Equal(0L, unchanged.Statistics.Reuses);
+
+		var corrected = first.ApplyChanges(inputs.With(valid, true));
+		var success = corrected.GetResult(definition, 0);
+		Assert.True(success.Value);
+		Assert.Equal(QueryResultStatus.Success, success.Status);
+		Assert.Empty(success.Diagnostics);
+		Assert.Single(first.GetResult(definition, 0).Diagnostics);
+
+		var attempts = 0;
+		var faulty = new QueryDefinition<int, int>("diagnostic.fault", (query, key) =>
+		{
+			if (++attempts == 1)
+			{
+				query.Report(diagnostic);
+				throw new InvalidOperationException("fault");
+			}
+
+			return key;
+		});
+		Assert.Throws<InvalidOperationException>(() => corrected.GetResult(faulty, 1));
+		Assert.Empty(corrected.GetResult(faulty, 1).Diagnostics);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// A parent consumes a rejected probe's outcome without publishing that
+	/// probe's local diagnostics as its own. A chosen diagnostic can be forwarded.
+	/// </summary>
+	[Fact]
+	public void RejectedProbeDiagnosticsRemainLocal()
+	{
+		var diagnostic = new QueryDiagnostic("Test.cvl", new TextSpan(0, 1), "CVL1200", "Rejected probe.", DiagnosticSeverity.Error);
+		var probe = new QueryDefinition<int, bool>("diagnostic.probe", (query, _) =>
+		{
+			query.SetStatus(QueryResultStatus.SemanticError);
+			query.Report(diagnostic);
+			return false;
+		});
+		var parent = new QueryDefinition<bool, bool>("diagnostic.selection", (query, forward) =>
+		{
+			var rejected = query.RequireResult(probe, 0);
+			if (forward)
+			{
+				foreach (var item in rejected.Diagnostics)
+					query.Report(item);
+
+				query.SetStatus(rejected.Status);
+			}
+
+			return !forward;
+		});
+		var snapshot = new QuerySnapshot(new QueryInputs());
+		var accepted = snapshot.GetResult(parent, false);
+		Assert.True(accepted.Value);
+		Assert.Empty(accepted.Diagnostics);
+		Assert.Equal(diagnostic, Assert.Single(snapshot.GetResult(parent, true).Diagnostics));
+		Assert.Equal(1L, snapshot.GetFamilyStatistics("diagnostic.probe").Computations);
 	}
 }

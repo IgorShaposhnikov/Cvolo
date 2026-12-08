@@ -8,6 +8,9 @@ namespace Cvolo.Analysis.Queries;
 internal sealed class QueryContext(QueryExecution execution, Dictionary<object, object> reads)
 {
 	private bool _active = true;
+	private readonly List<QueryDiagnostic> _diagnostics = [];
+	internal QueryResultStatus Status { get; private set; } = QueryResultStatus.Success;
+	internal IReadOnlyList<QueryDiagnostic> Diagnostics => _diagnostics;
 
 	public T Read<T>(QueryInput<T> input)
 	{
@@ -19,11 +22,36 @@ internal sealed class QueryContext(QueryExecution execution, Dictionary<object, 
 
 	public TResult Require<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
 	{
+		return RequireResult(definition, key).Value;
+	}
+
+	/// <summary>
+	/// Demands a dependency's complete result. Diagnostic propagation is explicit
+	/// so rejecting a speculative overload cannot leak its diagnostics.
+	/// </summary>
+	public QueryResult<TResult> RequireResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
+	{
 		CheckCancellation();
 		var request = definition.Request(key);
 		var entry = execution.Get(request);
 		reads[request] = entry.Stamp;
-		return (TResult)entry.Value!;
+		return entry.AsResult<TResult>();
+	}
+
+	/// <summary>
+	/// Reports a diagnostic into this computation only. Failed or cancelled
+	/// evaluations never publish the collector.
+	/// </summary>
+	public void Report(QueryDiagnostic diagnostic)
+	{
+		CheckCancellation();
+		_diagnostics.Add(diagnostic);
+	}
+
+	public void SetStatus(QueryResultStatus status)
+	{
+		CheckCancellation();
+		Status = status;
 	}
 
 	public void CheckCancellation()
@@ -124,7 +152,7 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 					if (Validate(candidate, validationReads))
 					{
 						CheckCancellation();
-						return Snapshot.Publish(request, candidate.Value, candidate.Stamp, validationReads, reused: true);
+						return Snapshot.Publish(request, candidate.Value, candidate.Stamp, validationReads, candidate.Status, candidate.Diagnostics, reused: true);
 					}
 				}
 				catch (ValidationCycleException exception) when (ReferenceEquals(exception.Owner, frame))
@@ -141,7 +169,7 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 			{
 				var value = request.Evaluate(context);
 				CheckCancellation();
-				return Snapshot.Publish(request, value, new object(), reads, reused: false);
+				return Snapshot.Publish(request, value, new object(), reads, context.Status, context.Diagnostics, reused: false);
 			}
 			finally
 			{

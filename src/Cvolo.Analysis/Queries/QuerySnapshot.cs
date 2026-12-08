@@ -1,3 +1,4 @@
+using Cvolo.Core.Diagnostics;
 using System.Collections.Immutable;
 using System.Threading;
 using Cvolo.Observability.Abstractions;
@@ -57,7 +58,30 @@ internal sealed class QueryInputs
 
 internal sealed record InputEntry(object? Value, object Stamp);
 internal sealed record QueryDependency(object Key, object Stamp);
-internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<QueryDependency> Dependencies);
+/// <summary>
+/// Source diagnostics are immutable values, not mutable compilation contexts.
+/// Until source-origin remapping exists, entries carrying diagnostics are not
+/// eligible for ancestor reuse.
+/// </summary>
+internal sealed record QueryDiagnostic(string FilePath, TextSpan Span, string Id, string Message, DiagnosticSeverity Severity);
+
+internal enum QueryResultStatus
+{
+	Success,
+	Dependent,
+	SemanticError,
+	Unsupported
+}
+
+internal sealed record QueryResult<T>(T Value, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics);
+
+internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<QueryDependency> Dependencies, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics)
+{
+	internal QueryResult<T> AsResult<T>()
+	{
+		return new QueryResult<T>((T)Value!, Status, Diagnostics);
+	}
+}
 internal readonly record struct QueryStatistics(long Hits, long Computations, long Reuses, int Entries)
 {
 	public long Evictions { get; init; }
@@ -180,6 +204,16 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 
 	public TResult Get<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
 	{
+		return GetResult(definition, key, cancellation).Value;
+	}
+
+	/// <summary>
+	/// Demands the complete result, including its status and local diagnostics.
+	/// Consumers choose which diagnostics to commit; speculative child results
+	/// are not automatically added to the compilation's diagnostic bag.
+	/// </summary>
+	public QueryResult<TResult> GetResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
+	{
 		// A waiting requester may cancel independently of the active evaluation.
 		while (!Monitor.TryEnter(_gate, 25))
 			cancellation.ThrowIfCancellationRequested();
@@ -194,7 +228,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			try
 			{
 				var execution = new QueryExecution(this, cancellation, _limits);
-				return (TResult)execution.Get(definition.Request(key)).Value!;
+				return execution.Get(definition.Request(key)).AsResult<TResult>();
 			}
 			finally
 			{
@@ -270,7 +304,8 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		if (Mode != QueryCacheMode.Warm || !request.Reusable || _parent is null || !_parent.TryGetTarget(out var ancestor))
 			return null;
 
-		return ancestor.FindPublished(request);
+		var candidate = ancestor.FindPublished(request);
+		return candidate is { Diagnostics.Count: 0 } ? candidate : null;
 	}
 
 	private QueryEntry? FindPublished(QueryRequest request)
@@ -290,10 +325,10 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		return null;
 	}
 
-	internal QueryEntry Publish(QueryRequest request, object? value, object stamp, Dictionary<object, object> dependencies, bool reused)
+	internal QueryEntry Publish(QueryRequest request, object? value, object stamp, Dictionary<object, object> dependencies, QueryResultStatus status, IReadOnlyList<QueryDiagnostic> diagnostics, bool reused)
 	{
 		var reads = Array.AsReadOnly(dependencies.Select(read => new QueryDependency(read.Key, read.Value)).ToArray());
-		var entry = new QueryEntry(value, stamp, reads);
+		var entry = new QueryEntry(value, stamp, reads, status, Array.AsReadOnly(diagnostics.Distinct().ToArray()));
 		_entries.Add(request, entry);
 		foreach (var read in reads)
 		{
