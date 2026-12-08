@@ -317,6 +317,10 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			{
 				var execution = new QueryExecution(this, cancellation, _limits, prepared);
 				var entry = execution.Get(request);
+				// Publication may already have completed when cancellation arrives.
+				// Retain that valid immutable entry, but do not return success to
+				// the cancelled requester or record a completed consumer demand.
+				cancellation.ThrowIfCancellationRequested();
 				RecordDemand(request, entry);
 				return entry.AsResult<TResult>();
 			}

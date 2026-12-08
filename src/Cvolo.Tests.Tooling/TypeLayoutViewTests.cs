@@ -1,5 +1,6 @@
 using Cvolo.Analysis.Queries;
 using Cvolo.Compiler.Tooling;
+using Cvolo.Compiler.Tooling.Internal;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -354,4 +355,55 @@ public sealed class TypeLayoutViewTests
 			Assert.Equal(0, uncached.SemanticQueries.Statistics.Entries);
 		}
 	}
+
+	/// <summary>
+	/// A real managed workspace uses the explicitly selected target, not
+	/// the host architecture. A target edit changes physical storage and
+	/// body environment while leaving the previous revision usable.
+	/// </summary>
+	[Fact]
+	public async Task TargetEditChangesLayoutWithoutChangingPreviousRevision()
+	{
+		const string source = "public struct QueryWord { public nint Word; public byte Tag; } int main() { return 0; }";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			ProjectSnapshot Create(ProjectSnapshot previous, string triple, int bytes, QueryCacheMode mode)
+			{
+				var document = new DocumentSnapshot(x.Document.Id, x.Document.FilePath, x.Document.Text, null);
+				return ProjectSnapshot.CreateOwned(previous.ProjectId,
+					new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = document },
+					previous: previous, queryMode: mode, target: new WorkspaceSemanticInputs.TargetInput(triple, bytes));
+			}
+
+			var wide = Create(x.Snapshot, "x86_64-pc-linux-gnu", 8, QueryCacheMode.Warm);
+			var id = x.Document.Id;
+			var first = wide.GetTypeLayoutBySubject(id, "QueryWord");
+			Assert.NotNull(first);
+			Assert.Equal(16L, first.Size);
+			Assert.Equal(8L, first.Alignment);
+
+			foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+			{
+				var narrow = Create(wide, "i686-pc-linux-gnu", 4, mode);
+				var results = await Task.WhenAll(
+					Task.Run(() => wide.GetTypeLayoutBySubject(id, "QueryWord")),
+					Task.Run(() => narrow.GetTypeLayoutBySubject(id, "QueryWord")));
+				Assert.Equal(16L, results[0]!.Size);
+				Assert.Equal(8L, results[1]!.Size);
+				Assert.Equal(4L, results[1]!.Alignment);
+				Assert.Empty(narrow.GetDocument(id).GetDiagnostics());
+				Assert.NotSame(wide.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp, narrow.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp);
+				Assert.True(narrow.SemanticQueries.GetFamilyStatistics("layout").Computations > 0);
+
+				var edited = narrow.WithDocument(id, SourceText.From(source.Replace("return 0;", "return 1;", StringComparison.Ordinal)));
+				Assert.Same(narrow.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp, edited.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp);
+				Assert.Equal(8L, edited.GetTypeLayoutBySubject(id, "QueryWord")!.Size);
+			}
+
+			Assert.Equal(16L, wide.GetTypeLayoutBySubject(id, "QueryWord")!.Size);
+			GC.KeepAlive(wide);
+		}
+	}
+
 }

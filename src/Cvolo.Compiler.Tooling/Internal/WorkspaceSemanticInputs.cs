@@ -33,9 +33,12 @@ internal static class WorkspaceSemanticInputs
 	/// Captures the current source universe without inheriting documents removed from it.
 	/// The host target is selected at the adapter boundary, not during semantic evaluation.
 	/// </summary>
-	internal static QueryInputs Capture(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, IReadOnlyList<ExternalSemanticUnit> externalUnits, IReadOnlyList<string> baseSourceFiles, QueryInputs? previous)
+	internal static QueryInputs Capture(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, IReadOnlyList<ExternalSemanticUnit> externalUnits, IReadOnlyList<string> baseSourceFiles, QueryInputs? previous, TargetInput? target = null)
 	{
-		var inputs = new QueryInputs().Capture(Target, new TargetInput(TargetTriple.HostTriple(), IntPtr.Size), previous);
+		// An ordinary document edit preserves the selected compilation target.
+		// Only a newly created session without an explicit selection uses the host.
+		target ??= previous is not null ? (TargetInput)previous.Read(Target).Value! : new TargetInput(TargetTriple.HostTriple(), IntPtr.Size);
+		var inputs = new QueryInputs().Capture(Target, target, previous);
 		foreach (var (id, document) in documents)
 		{
 			inputs = inputs.Capture(Document(id), new DocumentInput(document.FilePath, document.Text.ToString()), previous);

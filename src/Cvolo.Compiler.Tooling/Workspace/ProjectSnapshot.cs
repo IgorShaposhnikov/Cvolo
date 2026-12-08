@@ -80,7 +80,8 @@ public sealed class ProjectSnapshot
 		(IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? preparsed,
 		ICompilerObserver? observer,
 		ProjectSnapshot? previous,
-		QueryCacheMode? queryMode)
+		QueryCacheMode? queryMode,
+		WorkspaceSemanticInputs.TargetInput? target)
 	{
 		ProjectId = projectId;
 		_documents = documents;
@@ -89,7 +90,7 @@ public sealed class ProjectSnapshot
 		BaseSourceFiles = baseSourceFiles;
 		_preparsed = preparsed;
 		Observer = observer ?? NoopCompilerObserver.Instance;
-		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, externalUnits, baseSourceFiles, previous?.CompilationInputs);
+		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, externalUnits, baseSourceFiles, previous?.CompilationInputs, target);
 		SemanticQueries = new QuerySnapshot(CompilationInputs, previous?.SemanticQueries, Observer, mode: queryMode);
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;
@@ -111,9 +112,10 @@ public sealed class ProjectSnapshot
 		(IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? preparsed = null,
 		ICompilerObserver? observer = null,
 		ProjectSnapshot? previous = null,
-		QueryCacheMode? queryMode = null)
+		QueryCacheMode? queryMode = null,
+		WorkspaceSemanticInputs.TargetInput? target = null)
 	{
-		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous, queryMode);
+		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous, queryMode, target);
 
 		foreach (var document in snapshot.Documents.Values)
 			document.OwningSnapshot = snapshot;

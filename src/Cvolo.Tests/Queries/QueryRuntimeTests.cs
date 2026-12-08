@@ -944,4 +944,62 @@ public sealed class QueryRuntimeTests
 		}
 	}
 
+
+	/// <summary>
+	/// Cancellation during ancestor validation leaves a validated child
+	/// available, but never publishes the incomplete parent. Cancellation
+	/// immediately after root publication retains the complete immutable
+	/// result without reporting success to the cancelled caller.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void CancellationDuringReuseOrAfterPublicationDoesNotReportSuccess(bool cancelRoot)
+	{
+		using var cancellation = new CancellationTokenSource();
+		var observer = new CancelOnReuseObserver(cancellation, cancelRoot ? "cancel.reuse.root" : "cancel.reuse.leaf");
+		var input = new QueryInput<int>("cancel.reuse.input");
+		var leaf = new QueryDefinition<int, int>("cancel.reuse.leaf", (query, _) => query.Read(input), revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("cancel.reuse.root", (query, _) => query.Require(leaf, 0) + 1, revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 4);
+		var previous = new QuerySnapshot(inputs, observer: observer);
+		Assert.Equal(5, previous.Get(root, 0));
+
+		var current = previous.ApplyChanges(inputs);
+		Assert.Throws<OperationCanceledException>(() => current.Get(root, 0, cancellation.Token));
+		Assert.Equal(1, current.GetFamilyStatistics("cancel.reuse.leaf").Reuses);
+		Assert.Equal(cancelRoot ? 1L : 0L, current.GetFamilyStatistics("cancel.reuse.root").Reuses);
+		Assert.Equal(cancelRoot ? 2 : 1, current.Statistics.Entries);
+
+		var cold = new QuerySnapshot(inputs, mode: QueryCacheMode.Cold);
+		Assert.Equal(cold.Get(root, 0), current.Get(root, 0));
+		Assert.Equal(leaf.Request(0), Assert.Single(current.InspectDependencies(root, 0)).Key);
+		Assert.Equal(input, Assert.Single(current.InspectDependencies(leaf, 0)).Key);
+		Assert.Equal(5, previous.Get(root, 0));
+		GC.KeepAlive(previous);
+	}
+
+	private sealed class CancelOnReuseObserver(CancellationTokenSource cancellation, string family) : ICompilerObserver
+	{
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			return true;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			return NoopCompilerObserver.Instance.BeginOperation(start);
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			if (value.Outcome == "reuse" && value.Attributes?.Any(pair => pair.Key == "family" && pair.Value == family) == true)
+				cancellation.Cancel();
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+		}
+	}
+
 }

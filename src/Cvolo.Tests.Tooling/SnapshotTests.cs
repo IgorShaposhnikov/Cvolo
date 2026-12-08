@@ -1868,4 +1868,68 @@ public sealed class SnapshotTests
 		GC.KeepAlive(original);
 	}
 
+
+	/// <summary>
+	/// Serialized package metadata replaces the effective default without
+	/// changing the consumer source or the callable's parameter types.
+	/// Each revision materializes its own argument syntax.
+	/// </summary>
+	[Fact]
+	public void PackageReplacementChangesEffectiveDefaultAcrossCacheModes()
+	{
+		const string source = "using QueryProducer; int main() { return QueryRead(); }";
+		Cvolo.Packaging.PackageApiMetadata Metadata(string value)
+		{
+			return new Cvolo.Packaging.PackageApiMetadata
+			{
+				Units =
+				[
+					new Cvolo.Packaging.PackageApiUnit
+					{
+						Namespace = "QueryProducer",
+						Functions =
+						[
+							new Cvolo.Packaging.PackageApiFunction
+							{
+								Name = "QueryRead",
+								ReturnType = "int",
+								Parameters = [new Cvolo.Packaging.PackageApiParameter("int", "value", new Cvolo.Packaging.PackageApiParameterDefault("Integer", "int", value))]
+							}
+						]
+					}
+				]
+			};
+		}
+
+		var (original, document) = ExternalPackageToolingFixture.Create(source, Metadata("5"), "QueryProducer");
+		var (replacement, _) = ExternalPackageToolingFixture.Create(source, Metadata("7"), "QueryProducer");
+
+		CallExpressionSyntax Verify(ProjectSnapshot snapshot, ulong expected)
+		{
+			Assert.Empty(snapshot.GetDocument(document.Id).GetDiagnostics());
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var entry = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "QueryRead");
+			Assert.Equal("int", entry.Value.Parameters[0].Type.Name);
+			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(entry.Key.Arguments)).Value);
+			Assert.Equal(0, entry.Key.WrittenArgumentCount);
+			return entry.Key;
+		}
+
+		var first = Verify(original, 5);
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var current = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
+			var next = ProjectSnapshot.CreateOwned(original.ProjectId,
+				new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = current },
+				replacement.ExternalUnits.Select(unit => unit.CreateIndependentUnit() with { ArtifactFingerprint = "replacement" }).ToArray(),
+				previous: original, queryMode: mode);
+			Assert.NotSame(first, Verify(next, 7));
+			Assert.NotSame(original.CompilationInputs.Read(WorkspaceSemanticInputs.Package(0)).Stamp, next.CompilationInputs.Read(WorkspaceSemanticInputs.Package(0)).Stamp);
+			Assert.True(next.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
+			Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(first.Arguments)).Value);
+		}
+
+		GC.KeepAlive(original);
+	}
+
 }
