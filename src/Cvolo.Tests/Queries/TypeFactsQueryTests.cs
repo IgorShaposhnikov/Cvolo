@@ -120,4 +120,29 @@ public sealed class TypeFactsQueryTests
 		context.TypeAliases.Remove("QueryAlias");
 		Assert.Null(context.ResolveType("QueryAlias"));
 	}
+
+	/// <summary>
+	/// Compound resolution follows the currently registered element, even when the
+	/// spelling has not changed. No symbol from the old declaration is reused.
+	/// </summary>
+	[Fact]
+	public void CompoundTypeTracksReplacementOfElement()
+	{
+		var context = new BindingContext();
+		var original = new StructTypeSymbol("QueryElement", []);
+		context.StructTypes["QueryElement"] = original;
+
+		var pointer = Assert.IsType<RawPointerTypeSymbol>(context.ResolveType("QueryElement*"));
+		Assert.Same(original, pointer.ElementType);
+		Assert.Same(pointer, context.ResolveType("QueryElement*"));
+
+		var replacement = new StructTypeSymbol("QueryElement", []);
+		context.StructTypes["QueryElement"] = replacement;
+		var current = Assert.IsType<RawPointerTypeSymbol>(context.ResolveType("QueryElement*"));
+		Assert.Same(replacement, current.ElementType);
+		Assert.NotSame(pointer, current);
+		Assert.Same(original, pointer.ElementType);
+		context.StructTypes.Remove("QueryElement");
+		Assert.Null(context.ResolveType("QueryElement*"));
+	}
 }

@@ -1242,8 +1242,6 @@ public sealed partial class BindingContext
 		if (!string.Equals(namespaceAliased, name, StringComparison.Ordinal))
 		{
 			var aliasedType = ResolveType(namespaceAliased);
-			if (aliasedType is not null)
-				_typeCache[cacheKey] = aliasedType;
 			return aliasedType;
 		}
 
@@ -1283,8 +1281,6 @@ public sealed partial class BindingContext
 					return null;
 
 				var aliasResolved = ResolveType(aliasTarget);
-				if (aliasResolved?.Name == name)
-					_typeCache[cacheKey] = aliasResolved;
 				return aliasResolved;
 			}
 			finally
@@ -1300,9 +1296,7 @@ public sealed partial class BindingContext
 			var innerType = ResolveType(innerName);
 			if (innerType is not null)
 			{
-				var ptrType = new RawPointerTypeSymbol(innerType);
-				_typeCache[cacheKey] = ptrType;
-				return ptrType;
+				return ConstructCompound(CompoundKind.RawPointer, innerType);
 			}
 		}
 
@@ -1315,9 +1309,7 @@ public sealed partial class BindingContext
 			if (innerType is null)
 				return null;
 
-			var ptrType = new PointerTypeSymbol(innerType, isMutable);
-			_typeCache[cacheKey] = ptrType;
-			return ptrType;
+			return ConstructCompound(isMutable ? CompoundKind.MutableReference : CompoundKind.Reference, innerType);
 		}
 
 		// 3b. Desugar Optional Type Syntax (X? -> Option<X>; ref X? -> Option<ref X>). This is a safety net
@@ -1345,8 +1337,6 @@ public sealed partial class BindingContext
 			if (innerName.StartsWith("ref ", StringComparison.Ordinal) || innerName.StartsWith("refvar ", StringComparison.Ordinal))
 			{
 				var npoOptionType = ResolveType($"Option<{innerName}>");
-				if (npoOptionType is not null)
-					_typeCache[cacheKey] = npoOptionType;
 				return npoOptionType;
 			}
 
@@ -1355,8 +1345,6 @@ public sealed partial class BindingContext
 				return null;
 
 			var optionType = ResolveType($"Option<{innerName}>");
-			if (optionType is not null)
-				_typeCache[cacheKey] = optionType;
 			return optionType;
 		}
 
@@ -1372,9 +1360,7 @@ public sealed partial class BindingContext
 				&& computedSize >= 0
 				&& computedSize <= int.MaxValue)
 			{
-				var arrType = new ArrayTypeSymbol(innerType, (int)computedSize);
-				_typeCache[cacheKey] = arrType;
-				return arrType;
+				return ConstructCompound(CompoundKind.Array, innerType, (int)computedSize);
 			}
 		}
 
@@ -1385,9 +1371,7 @@ public sealed partial class BindingContext
 			var innerType = ResolveType(inner);
 			if (innerType is not null)
 			{
-				var sliceType = new SliceTypeSymbol(innerType);
-				_typeCache[cacheKey] = sliceType;
-				return sliceType;
+				return ConstructCompound(CompoundKind.Slice, innerType);
 			}
 		}
 
@@ -1575,6 +1559,60 @@ public sealed partial class BindingContext
 
 		return ResolveNominalType(name);
 	}
+
+	/// <summary>
+	/// Constructs compound symbols only after resolving their current element and extent.
+	/// The key retains a generation-local operand reference, never a reusable symbol from
+	/// an ancestor. Structural type identity remains owned by TypeUniverse.
+	/// </summary>
+	private TypeSymbol ConstructCompound(CompoundKind kind, TypeSymbol element, int extent = 0)
+	{
+		return SemanticQueries.Get(CompoundType, new CompoundKey(kind, element, extent));
+	}
+
+	private enum CompoundKind
+	{
+		RawPointer,
+		Reference,
+		MutableReference,
+		Array,
+		Slice
+	}
+
+	private sealed class CompoundKey(CompoundKind kind, TypeSymbol element, int extent) : IEquatable<CompoundKey>
+	{
+		public CompoundKind Kind { get; } = kind;
+		public TypeSymbol Element { get; } = element;
+		public int Extent { get; } = extent;
+
+		public bool Equals(CompoundKey? other)
+		{
+			return other is not null && Kind == other.Kind && Extent == other.Extent && ReferenceEquals(Element, other.Element);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is CompoundKey other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			return HashCode.Combine(Kind, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Element), Extent);
+		}
+	}
+
+	private static readonly QueryDefinition<CompoundKey, TypeSymbol> CompoundType = new("type.compound", (_, key) =>
+	{
+		return key.Kind switch
+		{
+			CompoundKind.RawPointer => new RawPointerTypeSymbol(key.Element),
+			CompoundKind.Reference => new PointerTypeSymbol(key.Element, false),
+			CompoundKind.MutableReference => new PointerTypeSymbol(key.Element, true),
+			CompoundKind.Array => new ArrayTypeSymbol(key.Element, key.Extent),
+			CompoundKind.Slice => new SliceTypeSymbol(key.Element),
+			_ => throw new InvalidOperationException("Unknown compound type kind.")
+		};
+	});
 
 	private static readonly QueryDefinition<NominalLookupKey, int?> NominalLookup = new("lookup.type.nominal", EvaluateNominalLookup, revisionIndependent: true);
 
