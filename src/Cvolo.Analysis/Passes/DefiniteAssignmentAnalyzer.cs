@@ -830,14 +830,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		if (s.Cases.Any(c => c.IsDefault))
 			return true;
 
-		return ResolveType(s.Expression, scope) switch
-		{
-			EnumTypeSymbol enumType when !enumType.IsFlags =>
-				enumType.Variants.All(v => s.Cases.Any(c => c.VariantName == v.Name)),
-			UnionTypeSymbol unionType =>
-				unionType.Fields.All(f => s.Cases.Any(c => c.VariantName == f.Name)),
-			_ => false
-		};
+		return BodyFlowTypeQueries.IsExhaustive(context.SemanticQueries, ResolveType(s.Expression, scope),
+			s.Cases.Select(c => c.VariantName));
 	}
 
 	private TypeSymbol? ResolveCaseVariableType(SwitchCaseSyntax @case, SwitchStatementSyntax s, SymbolTable scope)
