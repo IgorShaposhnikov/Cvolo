@@ -19,6 +19,10 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	public bool TryGetSignature(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind, string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
 	{
 		plan = null!;
+		// Even a void-only signature requires a supported target transport.
+		if (!layout.Target.IsLayoutSupported)
+			return false;
+
 		if (!TryGetValue(returnType, kind, true, out var result))
 			return false;
 

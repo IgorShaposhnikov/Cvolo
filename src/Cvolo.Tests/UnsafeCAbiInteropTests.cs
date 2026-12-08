@@ -582,6 +582,39 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.IsType<InvalidOperationException>(exception.InnerException);
 	}
 
+	/// <summary>
+	/// A signature without object storage must still reject an unsupported target.
+	/// Otherwise void-only callables could bypass the target layout availability gate.
+	/// </summary>
+	[Theory]
+	[InlineData(AbiSignatureKind.Internal)]
+	[InlineData(AbiSignatureKind.Native)]
+	[InlineData(AbiSignatureKind.SafeDelegateThunk)]
+	public void SignatureRejectsUnsupportedTargetEvenWithoutObjectStorage(AbiSignatureKind kind)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(TargetContext.Create("unknown-pc-linux-gnu", 8)));
+
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.Int], kind, null, false, out _));
+	}
+
+	/// <summary>
+	/// An inline recursive aggregate cannot acquire a callable representation.
+	/// </summary>
+	[Theory]
+	[InlineData(AbiSignatureKind.Internal)]
+	[InlineData(AbiSignatureKind.Native)]
+	[InlineData(AbiSignatureKind.SafeDelegateThunk)]
+	public void SignatureRejectsInlineRecursiveStorage(AbiSignatureKind kind)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var recursive = new StructTypeSymbol("Recursive", []);
+		recursive.PopulateFields([new StructFieldSymbol("Self", recursive)]);
+
+		Assert.False(service.TryGetSignature(recursive, [], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [recursive], kind, null, false, out _));
+	}
+
 	[Fact]
 	public void AggregateSemanticPlan_RejectsUnknownTarget()
 	{
