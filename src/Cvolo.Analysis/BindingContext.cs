@@ -3480,64 +3480,84 @@ public sealed partial class BindingContext
 		if (baseType is PointerTypeSymbol pointer)
 			baseType = pointer.ReferencedType;
 
-		var leafName = GetUnqualifiedTypeName(baseType.Name);
-		var prefixes = new List<string>();
-		var seenPrefixes = new HashSet<string>(StringComparer.Ordinal);
+		return GetMemberCandidates(BuildOwnerTypePrefixes(baseType, unit), memberName, OverloadedFunctions, false, function => IsExtensionReceiverFor(baseType, function));
+	}
 
-		void AddPrefix(string prefix)
-		{
-			if (!string.IsNullOrEmpty(prefix) && seenPrefixes.Add(prefix))
-				prefixes.Add(prefix);
-		}
-
-		// Extension blocks may be registered under the concrete fully-qualified type,
-		// a global-namespace leaf type, the call-site namespace, or an imported namespace.
-		AddPrefix(baseType.Name);
-		AddPrefix(leafName);
-
-		var currentNamespace = unit?.NamespaceDeclaration?.Name;
-		if (!string.IsNullOrEmpty(currentNamespace))
-			AddPrefix(GetMangledName(leafName, currentNamespace));
-
-		foreach (var ns in GetActiveUsings(unit).OrderBy(n => n, StringComparer.Ordinal))
-			AddPrefix(GetMangledName(leafName, ns));
-
-		var results = new List<(string MemberName, FunctionSymbol Function)>();
-		var seenFunctions = new HashSet<FunctionSymbol>();
-
-		void AddFromEntry(string resolvedMemberName, IReadOnlyList<FunctionSymbol> functions)
-		{
-			foreach (var function in functions)
-			{
-				if (!IsExtensionReceiverFor(baseType, function) || !seenFunctions.Add(function))
-					continue;
-
-				results.Add((resolvedMemberName, function));
-			}
-		}
-
+	/// <summary>
+	/// Tracks named member buckets and the visible member inventory for enumeration.
+	/// Selection is remapped against the current callable table, and receiver applicability
+	/// is evaluated against the current owner instead of retaining symbols from an ancestor.
+	/// </summary>
+	private IReadOnlyList<(string MemberName, FunctionSymbol Function)> GetMemberCandidates(
+		List<string> prefixes, string? memberName, Dictionary<string, List<FunctionSymbol>> table, bool associated, Func<FunctionSymbol, bool> accepts)
+	{
+		var key = new MemberLookupKey(associated, new OrderedLookupNames(prefixes), memberName);
+		var bucketNames = new List<string>();
 		if (memberName is not null)
 		{
 			foreach (var prefix in prefixes)
+				bucketNames.Add($"{prefix}.{memberName}");
+		}
+		else
+		{
+			var allowedPrefixes = new HashSet<string>(prefixes, StringComparer.Ordinal);
+			foreach (var name in table.Keys.OrderBy(name => name, StringComparer.Ordinal))
 			{
-				if (OverloadedFunctions.TryGetValue($"{prefix}.{memberName}", out var functions))
-					AddFromEntry(memberName, functions);
+				var separator = name.LastIndexOf('.');
+				if (separator >= 0 && allowedPrefixes.Contains(name[..separator]))
+					bucketNames.Add(name);
 			}
 
-			return results;
+			SemanticQueries.SetBindingInput(MemberInventory(key), new OrderedLookupNames(bucketNames));
 		}
 
-		var allowedPrefixes = new HashSet<string>(prefixes, StringComparer.Ordinal);
-		foreach (var entry in OverloadedFunctions.OrderBy(e => e.Key, StringComparer.Ordinal))
-		{
-			var separator = entry.Key.LastIndexOf('.');
-			if (separator < 0 || !allowedPrefixes.Contains(entry.Key[..separator]))
-				continue;
+		foreach (var name in bucketNames)
+			SemanticQueries.SetBindingInput(MemberBucket(associated, name), table.TryGetValue(name, out var functions) && functions.Count != 0);
 
-			AddFromEntry(entry.Key[(separator + 1)..], entry.Value);
+		var visible = SemanticQueries.Get(MemberLookup, key);
+		var results = new List<(string MemberName, FunctionSymbol Function)>();
+		var seen = new HashSet<FunctionSymbol>();
+		foreach (var name in visible.Names)
+		{
+			var resolvedMemberName = memberName ?? name[(name.LastIndexOf('.') + 1)..];
+			foreach (var function in table[name])
+			{
+				if (accepts(function) && seen.Add(function))
+					results.Add((resolvedMemberName, function));
+			}
 		}
 
 		return results;
+	}
+
+	private sealed record MemberLookupKey(bool Associated, OrderedLookupNames Prefixes, string? MemberName);
+
+	private static QueryInput<bool> MemberBucket(bool associated, string name)
+	{
+		return new QueryInput<bool>($"lookup.member.bucket:{associated}:{name}");
+	}
+
+	private static QueryInput<OrderedLookupNames> MemberInventory(MemberLookupKey key)
+	{
+		var prefixes = string.Concat(key.Prefixes.Names.Select(name => name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + name));
+		return new QueryInput<OrderedLookupNames>($"lookup.member.inventory:{key.Associated}:{prefixes}");
+	}
+
+	private static readonly QueryDefinition<MemberLookupKey, OrderedLookupNames> MemberLookup = new("lookup.member.visible", EvaluateMemberLookup, revisionIndependent: true);
+
+	private static OrderedLookupNames EvaluateMemberLookup(QueryContext query, MemberLookupKey key)
+	{
+		var names = key.MemberName is null
+			? query.Read(MemberInventory(key)).Names
+			: key.Prefixes.Names.Select(prefix => $"{prefix}.{key.MemberName}").ToArray();
+		var visible = new List<string>();
+		foreach (var name in names)
+		{
+			if (query.Read(MemberBucket(key.Associated, name)))
+				visible.Add(name);
+		}
+
+		return new OrderedLookupNames(visible);
 	}
 
 	/// <summary>
@@ -3627,44 +3647,7 @@ public sealed partial class BindingContext
 		CompilationUnitSyntax? unit,
 		string? memberName = null)
 	{
-		var prefixes = BuildOwnerTypePrefixes(ownerType, unit);
-
-		var results = new List<(string MemberName, FunctionSymbol Function)>();
-		var seenFunctions = new HashSet<FunctionSymbol>();
-
-		void AddFromEntry(string resolvedMemberName, IReadOnlyList<FunctionSymbol> functions)
-		{
-			foreach (var function in functions)
-			{
-				if (!function.IsAssociated || !seenFunctions.Add(function))
-					continue;
-
-				results.Add((resolvedMemberName, function));
-			}
-		}
-
-		if (memberName is not null)
-		{
-			foreach (var prefix in prefixes)
-			{
-				if (AssociatedFunctions.TryGetValue($"{prefix}.{memberName}", out var functions))
-					AddFromEntry(memberName, functions);
-			}
-
-			return results;
-		}
-
-		var allowedPrefixes = new HashSet<string>(prefixes, StringComparer.Ordinal);
-		foreach (var entry in AssociatedFunctions.OrderBy(e => e.Key, StringComparer.Ordinal))
-		{
-			var separator = entry.Key.LastIndexOf('.');
-			if (separator < 0 || !allowedPrefixes.Contains(entry.Key[..separator]))
-				continue;
-
-			AddFromEntry(entry.Key[(separator + 1)..], entry.Value);
-		}
-
-		return results;
+		return GetMemberCandidates(BuildOwnerTypePrefixes(ownerType, unit), memberName, AssociatedFunctions, true, function => function.IsAssociated);
 	}
 
 	/// <summary>

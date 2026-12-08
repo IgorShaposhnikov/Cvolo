@@ -69,4 +69,51 @@ public sealed class OverloadQueryTests
 		context.OverloadedFunctions.Remove("Read");
 		Assert.False(resolver.HasCandidates("Read"));
 	}
+
+	/// <summary>
+	/// Both named and enumerated member lookups observe new and removed buckets.
+	/// Replacing a callable in an existing bucket always exposes its current symbol.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void MemberLookupTracksRegistrationAndRemoval(bool associated)
+	{
+		var context = new BindingContext();
+		var owner = TypeSymbol.Int;
+		var table = associated ? context.AssociatedFunctions : context.OverloadedFunctions;
+		var name = owner.Name + ".QueryMember";
+		FunctionSymbol Create()
+		{
+			return new FunctionSymbol(name, TypeSymbol.Int, associated
+				? []
+				: [new ParameterSymbol("this", new Cvolo.Analysis.Symbols.Structs.PointerTypeSymbol(owner, false))])
+			{
+				CallableKind = associated ? CallableKind.Associated : CallableKind.InstanceExtension
+			};
+		}
+
+		IReadOnlyList<(string MemberName, FunctionSymbol Function)> Lookup(string? member)
+		{
+			return associated
+				? context.GetAssociatedFunctionCandidates(owner, null, member)
+				: context.GetExtensionMethodCandidates(owner, null, member);
+		}
+
+		Assert.Empty(Lookup("QueryMember"));
+		Assert.Empty(Lookup(null));
+		var first = Create();
+		table[name] = [first];
+		Assert.Same(first, Assert.Single(Lookup("QueryMember")).Function);
+		Assert.Same(first, Assert.Single(Lookup(null)).Function);
+
+		var replacement = Create();
+		table[name] = [replacement];
+		Assert.Same(replacement, Assert.Single(Lookup("QueryMember")).Function);
+		Assert.Same(replacement, Assert.Single(Lookup(null)).Function);
+
+		table.Remove(name);
+		Assert.Empty(Lookup("QueryMember"));
+		Assert.Empty(Lookup(null));
+	}
 }
