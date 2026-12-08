@@ -1238,4 +1238,60 @@ public sealed class SnapshotTests
 		Assert.Same(first.Type, Read(original).Type);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Bare typed and var aggregate locals permit projection writes, while
+	/// explicit val locals retain the ordinary read-only-path diagnostic.
+	/// </summary>
+	[Theory]
+	[InlineData("Point point = Point { X = 1 };", "val Point point = Point { X = 1 };", "point.X")]
+	[InlineData("var Point point = Point { X = 1 };", "val Point point = Point { X = 1 };", "point.X")]
+	[InlineData("int[2] values = { 1, 2 };", "val int[2] values = { 1, 2 };", "values[0]")]
+	[InlineData("var int[2] values = { 1, 2 };", "val int[2] values = { 1, 2 };", "values[0]")]
+	public void ScalarBodyBindingPreservesAggregateWriteCapabilities(string declaration, string immutableDeclaration, string target)
+	{
+		const string library = "public struct Point { public int X; }";
+		var main = "int main() { " + declaration + " " + target + " = 3; return " + target + "; }";
+		var invalid = "int main() { " + immutableDeclaration + " " + target + " = 3; return " + target + "; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var mainId = project.GetDocumentId("Main.cvl");
+		var libraryId = project.GetDocumentId("Lib.cvl");
+
+		QueryDependency Read(ProjectSnapshot snapshot, bool writable)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[1]);
+			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
+			var operation = context.ResolvedBinaryExpressions[assignment];
+			Assert.Same(assignment, operation.Syntax);
+			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, operation.BuiltinOperatorKind);
+			Assert.Equal("int", operation.ResultType!.Name);
+
+			var diagnostics = snapshot.GetDocument(mainId).GetDiagnostics();
+			if (writable)
+				Assert.Empty(diagnostics);
+			else
+				Assert.Contains(diagnostics, diagnostic => diagnostic.Message.Contains("immutable access path", StringComparison.Ordinal));
+
+			return Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		}
+
+		var first = Read(original, true);
+		var unrelated = original.WithDocument(libraryId, SourceText.From(library + " int Helper() { return 1; }"));
+		Assert.Same(first.Stamp, Read(unrelated, true).Stamp);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = original.WithDocument(mainId, SourceText.From(invalid), mode);
+			var rejected = Read(edited, false);
+			Assert.Equal(first.Key, rejected.Key);
+			Assert.NotSame(first.Stamp, rejected.Stamp);
+		}
+
+		Assert.Same(first.Stamp, Read(original, true).Stamp);
+		GC.KeepAlive(original);
+	}
 }

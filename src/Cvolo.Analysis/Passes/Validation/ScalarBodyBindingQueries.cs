@@ -222,21 +222,22 @@ internal static class ScalarBodyBindingQueries
 
 		var index = declarations.Count;
 		declarations.Add(declaration);
-		return new LocalFact(index, declaration.Name, declared, value, scope.Lookup(declaration.Name) is not null, declaration.IsMutable);
+		return new LocalFact(index, declaration.Name, declared, value, scope.Lookup(declaration.Name) is not null, declaration.IsMutable, declaration.IsExplicitVal);
 	}
 
 	private static AssignmentFact? CaptureAssignment(BindingContext context, BinaryExpressionSyntax assignment, List<BinaryExpressionSyntax> binaries, CallCapture calls)
 	{
-		if (assignment.Operator != "=" || assignment.Left is not IdentifierExpressionSyntax { Name: not "_" } identifier)
+		if (assignment.Operator != "=" || assignment.Left is IdentifierExpressionSyntax { Name: "_" })
 			return null;
 
 		var right = CaptureValue(context, assignment.Right, binaries, calls);
-		if (right is null)
+		var target = CaptureValue(context, assignment.Left, binaries, calls);
+		if (right is null || target is not (IdentifierFact or MemberFact or IndexFact))
 			return null;
 
 		var index = binaries.Count;
 		binaries.Add(assignment);
-		return new AssignmentFact(identifier.Name, right, index);
+		return new AssignmentFact(target, right, index);
 	}
 
 	private static StorageType? ResolveScalar(BindingContext context, string name)
@@ -514,9 +515,9 @@ internal static class ScalarBodyBindingQueries
 		}
 
 		var locals = new List<LocalBinding>();
-		var mutable = new HashSet<string>(StringComparer.Ordinal);
+		var access = new Dictionary<string, LocalAccess>(StringComparer.Ordinal);
 		var binaries = new List<BinaryBinding>();
-		if (!BindBlock(query, input.Body, input.ReturnType, names, mutable, locals, binaries, 0))
+		if (!BindBlock(query, input.Body, input.ReturnType, names, access, locals, binaries, 0))
 			return null;
 
 		return new BindingPlan(new Sequence<LocalBinding>(locals), new Sequence<BinaryBinding>(binaries), input.Calls);
@@ -527,24 +528,24 @@ internal static class ScalarBodyBindingQueries
 	/// its parent. Binding visits all branches, regardless of runtime reachability.
 	/// </summary>
 	private static bool BindBlock(QueryContext query, BlockFact block, StorageType returnType,
-		Dictionary<string, StorageType> parentNames, HashSet<string> parentMutable,
+		Dictionary<string, StorageType> parentNames, Dictionary<string, LocalAccess> parentAccess,
 		List<LocalBinding> locals, List<BinaryBinding> binaries, int loopDepth)
 	{
 		var names = new Dictionary<string, StorageType>(parentNames, StringComparer.Ordinal);
-		var mutable = new HashSet<string>(parentMutable, StringComparer.Ordinal);
+		var access = new Dictionary<string, LocalAccess>(parentAccess, StringComparer.Ordinal);
 		foreach (var statement in block.Statements.Items)
 		{
 			query.CheckCancellation();
 			switch (statement)
 			{
 				case LocalFact local:
-					if (!BindLocal(query, local, names, mutable, locals, binaries))
+					if (!BindLocal(query, local, names, access, locals, binaries))
 						return false;
 
 					break;
 
 				case AssignmentFact assignment:
-					if (!BindAssignment(query, assignment, names, mutable, binaries))
+					if (!BindAssignment(query, assignment, names, access, binaries))
 						return false;
 
 					break;
@@ -556,22 +557,22 @@ internal static class ScalarBodyBindingQueries
 					break;
 
 				case BlockFact nested:
-					if (!BindBlock(query, nested, returnType, names, mutable, locals, binaries, loopDepth))
+					if (!BindBlock(query, nested, returnType, names, access, locals, binaries, loopDepth))
 						return false;
 
 					break;
 
 				case IfFact conditional:
 					if (ValueType(query, conditional.Condition, names, binaries) != new StorageType("bool")
-						|| !BindBlock(query, conditional.Then, returnType, names, mutable, locals, binaries, loopDepth)
-						|| (conditional.Else is not null && !BindBlock(query, conditional.Else, returnType, names, mutable, locals, binaries, loopDepth)))
+						|| !BindBlock(query, conditional.Then, returnType, names, access, locals, binaries, loopDepth)
+						|| (conditional.Else is not null && !BindBlock(query, conditional.Else, returnType, names, access, locals, binaries, loopDepth)))
 						return false;
 
 					break;
 
 				case WhileFact loop:
 					if (ValueType(query, loop.Condition, names, binaries) != new StorageType("bool")
-						|| !BindBlock(query, loop.Body, returnType, names, mutable, locals, binaries, loopDepth + 1))
+						|| !BindBlock(query, loop.Body, returnType, names, access, locals, binaries, loopDepth + 1))
 						return false;
 
 					break;
@@ -579,11 +580,11 @@ internal static class ScalarBodyBindingQueries
 				case ForFact loop:
 				{
 					var loopNames = new Dictionary<string, StorageType>(names, StringComparer.Ordinal);
-					var loopMutable = new HashSet<string>(mutable, StringComparer.Ordinal);
-					if (!BindLocal(query, loop.Initializer, loopNames, loopMutable, locals, binaries)
+					var loopAccess = new Dictionary<string, LocalAccess>(access, StringComparer.Ordinal);
+					if (!BindLocal(query, loop.Initializer, loopNames, loopAccess, locals, binaries)
 						|| ValueType(query, loop.Condition, loopNames, binaries) != new StorageType("bool")
-						|| !BindAssignment(query, loop.Increment, loopNames, loopMutable, binaries)
-						|| !BindBlock(query, loop.Body, returnType, loopNames, loopMutable, locals, binaries, loopDepth + 1))
+						|| !BindAssignment(query, loop.Increment, loopNames, loopAccess, binaries)
+						|| !BindBlock(query, loop.Body, returnType, loopNames, loopAccess, locals, binaries, loopDepth + 1))
 						return false;
 
 					break;
@@ -604,7 +605,7 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	private static bool BindLocal(QueryContext query, LocalFact local, Dictionary<string, StorageType> names,
-		HashSet<string> mutable, List<LocalBinding> locals, List<BinaryBinding> binaries)
+		Dictionary<string, LocalAccess> access, List<LocalBinding> locals, List<BinaryBinding> binaries)
 	{
 		if (local.Occupied || names.ContainsKey(local.Name))
 			return false;
@@ -618,21 +619,36 @@ internal static class ScalarBodyBindingQueries
 			return false;
 
 		names.Add(local.Name, type);
-		if (local.Mutable)
-			mutable.Add(local.Name);
+		access.Add(local.Name, new LocalAccess(local.Mutable, !local.ExplicitVal));
 
 		locals.Add(new LocalBinding(local.Index, type));
 		return true;
 	}
 
 	private static bool BindAssignment(QueryContext query, AssignmentFact assignment, Dictionary<string, StorageType> names,
-		HashSet<string> mutable, List<BinaryBinding> binaries)
+		Dictionary<string, LocalAccess> access, List<BinaryBinding> binaries)
 	{
-		if (!mutable.Contains(assignment.Name) || !names.TryGetValue(assignment.Name, out var type))
+		// A bare typed local is not an explicit val. Its aggregate storage can
+		// be written through a projection even when the slot cannot be replaced.
+		var root = assignment.Target switch
+		{
+			IdentifierFact identifier => identifier.Name,
+			MemberFact member => member.Receiver,
+			IndexFact index => index.Receiver,
+			_ => null
+		};
+
+		if (root is null || !access.TryGetValue(root, out var capability))
 			return false;
 
-		return ValueType(query, assignment.Value, names, binaries) == type
-			&& BindOperation(assignment.Index, "=", type, binaries) is not null;
+		var writable = assignment.Target is IdentifierFact ? capability.Slot : capability.Projection;
+		if (!writable)
+			return false;
+
+		var actual = ValueType(query, assignment.Value, names, binaries);
+		var target = ValueType(query, assignment.Target, names, binaries);
+		return target is { IsPrimitive: true } && actual == target
+			&& BindOperation(assignment.Index, "=", target, binaries) is not null;
 	}
 
 	/// <summary>
@@ -751,13 +767,14 @@ internal static class ScalarBodyBindingQueries
 	private sealed record BodyInput(StorageType ReturnType, Sequence<ParameterFact> Parameters, BlockFact Body, Sequence<CallFact> Calls);
 	private sealed record ParameterFact(string Name, StorageType Type);
 	private abstract record StatementFact;
-	private sealed record LocalFact(int Index, string Name, StorageType? DeclaredType, ValueFact? Value, bool Occupied, bool Mutable) : StatementFact;
+	private sealed record LocalFact(int Index, string Name, StorageType? DeclaredType, ValueFact? Value, bool Occupied, bool Mutable, bool ExplicitVal) : StatementFact;
 	private sealed record BlockFact(Sequence<StatementFact> Statements) : StatementFact;
 	private sealed record IfFact(ValueFact Condition, BlockFact Then, BlockFact? Else) : StatementFact;
 	private sealed record WhileFact(ValueFact Condition, BlockFact Body) : StatementFact;
 	private sealed record ForFact(LocalFact Initializer, ValueFact Condition, AssignmentFact Increment, BlockFact Body) : StatementFact;
 	private sealed record LoopExitFact : StatementFact;
-	private sealed record AssignmentFact(string Name, ValueFact Value, int Index) : StatementFact;
+	private sealed record AssignmentFact(ValueFact Target, ValueFact Value, int Index) : StatementFact;
+	private readonly record struct LocalAccess(bool Slot, bool Projection);
 	private sealed record ReturnFact(ValueFact? Value) : StatementFact;
 	private abstract record ValueFact;
 	private sealed record IntegerFact(ulong Value, string? LiteralType) : ValueFact;
