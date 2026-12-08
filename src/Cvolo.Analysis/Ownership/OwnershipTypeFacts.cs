@@ -27,24 +27,24 @@ internal static class OwnershipTypeFacts
 	public static bool NeedsDestruction(TypeSymbol type, BindingContext context)
 		=> NeedsDestruction(type, context, []);
 
-	private static bool NeedsDestruction(TypeSymbol type, BindingContext context, HashSet<string> active)
+	private static bool NeedsDestruction(TypeSymbol type, BindingContext context, HashSet<TypeIdentity> active)
 	{
 		switch (type)
 		{
 			case StructTypeSymbol structType:
 				if (context.OverloadedFunctions.ContainsKey($"{structType.Name}.~{structType.Name}"))
 					return true;
-				if (!active.Add(structType.Name))
+				if (!active.Add(structType.Identity))
 					return false;
 				var structOwned = structType.Fields.Any(field => NeedsDestruction(field.Type, context, active));
-				active.Remove(structType.Name);
+				active.Remove(structType.Identity);
 				return structOwned;
 
 			case UnionTypeSymbol unionType:
-				if (!active.Add(unionType.Name))
+				if (!active.Add(unionType.Identity))
 					return false;
 				var unionOwned = unionType.Fields.Any(field => !field.IsVoidVariant && NeedsDestruction(field.Type, context, active));
-				active.Remove(unionType.Name);
+				active.Remove(unionType.Identity);
 				return unionOwned;
 
 			case ArrayTypeSymbol arrayType:
