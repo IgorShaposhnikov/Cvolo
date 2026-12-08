@@ -1373,11 +1373,12 @@ public sealed class SnapshotTests
 	/// logical body slots while the original snapshot remains unchanged.
 	/// </summary>
 	[Theory]
-	[InlineData(QueryCacheMode.Warm)]
-	[InlineData(QueryCacheMode.Cold)]
-	[InlineData(QueryCacheMode.Uncached)]
-	public void BodyPlanAbsenceAndRecoveryAreObserved(QueryCacheMode mode)
+	[InlineData("Warm")]
+	[InlineData("Cold")]
+	[InlineData("Uncached")]
+	public void BodyPlanAbsenceAndRecoveryAreObserved(string cacheMode)
 	{
+		var mode = Enum.Parse<QueryCacheMode>(cacheMode);
 		const string supported = "int main() { var size = 4; return 0; }";
 		const string unsupported = "int main() { var size = sizeof<int>(); return 0; }";
 		using var fixture = TempProject.Create(("Main.cvl", supported));
