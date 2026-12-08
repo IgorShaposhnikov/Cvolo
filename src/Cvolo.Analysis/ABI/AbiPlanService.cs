@@ -49,6 +49,21 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	}
 
 	/// <summary>
+	/// Checks the native callback transport against the bound target signature.
+	/// A callback cannot acquire a hidden context or a variadic tail.
+	/// </summary>
+	public bool MatchesNativeCallback(FunctionSymbol callable, TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, string? convention)
+	{
+		if (callable.IsVariadic)
+			return false;
+
+		if (!TryGetSignature(returnType, parameters, AbiSignatureKind.Native, convention, false, out var expected))
+			return false;
+
+		return MatchesNativeCallable(expected, callable);
+	}
+
+	/// <summary>
 	/// Selects definition-only alias attributes from established evidence.
 	/// Inferred definition facts never become call-site preconditions.
 	/// </summary>
