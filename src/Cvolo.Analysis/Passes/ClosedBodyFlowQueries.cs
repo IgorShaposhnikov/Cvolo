@@ -40,9 +40,6 @@ internal static class ClosedBodyFlowQueries
 
 		foreach (var parameter in function.Parameters)
 		{
-			if (TypeSymbol.FromName(parameter.Type) is null)
-				return false;
-
 			names.Add(parameter.Name);
 		}
 
@@ -56,10 +53,11 @@ internal static class ClosedBodyFlowQueries
 		foreach (var parameter in function.Parameters)
 		{
 			var type = context.ResolveType(parameter.Type);
-			if (!IsScalar(type))
+			var fact = type is null ? null : CaptureType(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+			if (fact is null)
 				return false;
 
-			parameters.Add(new VariableFact(parameter.Name, new ScalarType(type!.Name), false, true, OriginKind.Parameter));
+			parameters.Add(new VariableFact(parameter.Name, fact, false, true, OriginKind.Parameter));
 		}
 
 		var key = new BodyPlan(context.FileContexts[unit].FilePath, body, new Sequence<VariableFact>(parameters), new BodyFlowQueries.BodyKey(calls));
@@ -140,6 +138,37 @@ internal static class ClosedBodyFlowQueries
 					return null;
 
 				return new IfPlan(statement.Span, condition, then, otherwise, statement.ElseClause?.Span);
+			}
+
+			case SwitchStatementSyntax statement:
+			{
+				var expression = Capture(context, statement.Expression, names, calls);
+				if (expression is null)
+					return null;
+
+				var cases = new List<SwitchCasePlan>();
+				foreach (var item in statement.Cases)
+				{
+					if (item.VariableName is { } name)
+						names.Add(name);
+
+					var body = Capture(context, new BlockStatementSyntax(item.Span, item.Body), names, calls) as BlockPlan;
+					if (body is null)
+						return null;
+
+					cases.Add(new SwitchCasePlan(item.Span, item.VariantName, item.VariableName, item.IsDefault, body));
+				}
+
+				return new SwitchPlan(statement.Span, expression, new Sequence<SwitchCasePlan>(cases));
+			}
+
+			case IsPatternExpressionSyntax pattern:
+			{
+				if (pattern.BoundName is { } name)
+					names.Add(name);
+
+				var operand = Capture(context, pattern.Operand, names, calls);
+				return operand is null ? null : new PatternPlan(pattern.Span, operand, pattern.VariantName, pattern.BoundName);
 			}
 
 			case WhileStatementSyntax loop:
@@ -310,6 +339,14 @@ internal static class ClosedBodyFlowQueries
 				return new IfStatementSyntax(statement.Span, Expression(statement.Condition), Restore(query, statement.Then, variables, calls, plans),
 					statement.Else is null ? null : new ElseClauseSyntax(statement.ElseSpan!.Value, (BlockStatementSyntax)Restore(query, statement.Else, variables, calls, plans)));
 
+			case SwitchPlan statement:
+				return new SwitchStatementSyntax(statement.Span, Expression(statement.Expression),
+					statement.Cases.Items.Select(item => new SwitchCaseSyntax(item.Span, item.Variant, item.Variable,
+						item.IsDefault, ((BlockStatementSyntax)Restore(query, item.Body, variables, calls, plans)).Statements)).ToArray());
+
+			case PatternPlan pattern:
+				return new IsPatternExpressionSyntax(pattern.Span, Expression(pattern.Operand), pattern.Variant, pattern.BoundName);
+
 			case WhilePlan loop:
 				return new WhileStatementSyntax(loop.Span, Expression(loop.Condition), Restore(query, loop.Body, variables, calls, plans), loop.Label);
 
@@ -393,6 +430,28 @@ internal static class ClosedBodyFlowQueries
 				return element is null ? null : new ArrayType(element, array.Size);
 			}
 
+			if (type is EnumTypeSymbol enumeration)
+			{
+				var storage = CaptureType(enumeration.StorageType, active);
+				return storage is null ? null : new EnumerationType(enumeration.Name, storage,
+					new Sequence<EnumVariantSymbol>(enumeration.Variants), enumeration.IsFlags, enumeration.IsNonExhaustive);
+			}
+
+			if (type is UnionTypeSymbol { IsLayoutComplete: true } union)
+			{
+				var variants = new List<UnionFieldFact>();
+				foreach (var field in union.Fields)
+				{
+					var child = CaptureType(field.Type, active);
+					if (child is null)
+						return null;
+
+					variants.Add(new UnionFieldFact(field.Name, child, field.IsVoidVariant));
+				}
+
+				return new UnionType(union.Name, new Sequence<UnionFieldFact>(variants), union.IsUnsafe);
+			}
+
 			if (type is not StructTypeSymbol { IsLayoutComplete: true } structure)
 				return null;
 
@@ -424,6 +483,16 @@ internal static class ClosedBodyFlowQueries
 		{
 			ScalarType scalar => TypeSymbol.FromName(scalar.Name)!,
 			ArrayType array => new ArrayTypeSymbol(RestoreType(array.Element), array.Size),
+			EnumerationType enumeration => new EnumTypeSymbol(enumeration.Name, enumeration.Variants.Items, RestoreType(enumeration.Storage))
+			{
+				IsFlags = enumeration.IsFlags,
+				IsNonExhaustive = enumeration.IsNonExhaustive
+			},
+			UnionType union => new UnionTypeSymbol(union.Name,
+				union.Fields.Items.Select(field => new UnionFieldSymbol(field.Name, RestoreType(field.Type), field.IsVoid)).ToArray())
+			{
+				IsUnsafe = union.IsUnsafe
+			},
 			StructureType structure => new StructTypeSymbol(structure.Name,
 				structure.Fields.Items.Select(field => new StructFieldSymbol(field.Name, RestoreType(field.Type))).ToArray()),
 			_ => throw new InvalidOperationException("Unsupported closed type fact.")
@@ -435,6 +504,9 @@ internal static class ClosedBodyFlowQueries
 	private sealed record ArrayType(TypeFact Element, int Size) : TypeFact;
 	private sealed record StructureType(string Name, Sequence<FieldFact> Fields) : TypeFact;
 	private sealed record FieldFact(string Name, TypeFact Type);
+	private sealed record EnumerationType(string Name, TypeFact Storage, Sequence<EnumVariantSymbol> Variants, bool IsFlags, bool IsNonExhaustive) : TypeFact;
+	private sealed record UnionType(string Name, Sequence<UnionFieldFact> Fields, bool IsUnsafe) : TypeFact;
+	private sealed record UnionFieldFact(string Name, TypeFact Type, bool IsVoid);
 
 	private abstract record PlanNode(TextSpan Span);
 	private sealed record BlockPlan(TextSpan Span, Sequence<PlanNode> Statements) : PlanNode(Span);
@@ -442,6 +514,9 @@ internal static class ClosedBodyFlowQueries
 	private sealed record ReturnPlan(TextSpan Span, PlanNode? Expression) : PlanNode(Span);
 	private sealed record ExpressionPlan(TextSpan Span, PlanNode Expression) : PlanNode(Span);
 	private sealed record IfPlan(TextSpan Span, PlanNode Condition, PlanNode Then, BlockPlan? Else, TextSpan? ElseSpan) : PlanNode(Span);
+	private sealed record SwitchPlan(TextSpan Span, PlanNode Expression, Sequence<SwitchCasePlan> Cases) : PlanNode(Span);
+	private sealed record SwitchCasePlan(TextSpan Span, string Variant, string? Variable, bool IsDefault, BlockPlan Body);
+	private sealed record PatternPlan(TextSpan Span, PlanNode Operand, string Variant, string? BoundName) : PlanNode(Span);
 	private sealed record WhilePlan(TextSpan Span, PlanNode Condition, PlanNode Body, string? Label) : PlanNode(Span);
 	private sealed record ForPlan(TextSpan Span, DeclarationPlan Initializer, PlanNode Condition, PlanNode Increment, PlanNode Body, string? Label) : PlanNode(Span);
 	private sealed record BreakPlan(TextSpan Span, string? Label) : PlanNode(Span);

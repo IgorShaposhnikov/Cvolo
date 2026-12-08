@@ -500,4 +500,47 @@ public sealed class SnapshotTests
 		Assert.Empty(ReadFlow(original));
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Adding an enum variant invalidates the full flow result of an unchanged
+	/// switch. The original snapshot still has the exhaustive coverage fact.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowTracksChangedSwitchVariants()
+	{
+		const string main = "int Read(Choice choice) { var int value; switch (choice) { case First: value = 1; break; case Second: value = 2; break; } return value; } int main() { return 0; }";
+		const string library = "enum Choice : byte { First, Second }";
+		const string expanded = "enum Choice : byte { First, Second, Third }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var id = project.GetDocumentId("Lib.cvl");
+
+		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "Read"));
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.switch-exhaustiveness" });
+			return flow.Diagnostics;
+		}
+
+		Assert.Empty(ReadFlow(original));
+		var unchanged = original.WithDocument(id, SourceText.From(library));
+		Assert.Empty(ReadFlow(unchanged));
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Reuses > 0);
+		var changed = original.WithDocument(id, SourceText.From(expanded));
+		var diagnostics = ReadFlow(changed);
+		Assert.Contains(diagnostics, diagnostic => diagnostic.Id == "CVL4139");
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From(expanded), mode);
+			Assert.Equal(diagnostics.ToArray(), ReadFlow(reference).ToArray());
+		}
+
+		Assert.Empty(ReadFlow(original));
+		GC.KeepAlive(original);
+	}
 }

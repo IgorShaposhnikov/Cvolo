@@ -344,7 +344,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 				{
 					caseState = afterExpr;
 				}
-				else if (switchUnion?.FindField(@case.VariantName) is not null)
+				else if (GetMemberType(switchUnion, @case.VariantName) is not null)
 				{
 					caseState = SetActiveVariant(afterExpr, switchPath, @case.VariantName);
 				}
@@ -928,8 +928,11 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		if (s.Cases.Any(c => c.IsDefault))
 			return true;
 
-		return BodyFlowTypeQueries.IsExhaustive(Context.SemanticQueries, ResolveType(s.Expression, scope),
-			s.Cases.Select(c => c.VariantName));
+		var type = ResolveType(s.Expression, scope);
+		var cases = s.Cases.Select(c => c.VariantName);
+		return _closedQuery is { } query
+			? BodyFlowTypeQueries.IsExhaustive(query, type, cases)
+			: BodyFlowTypeQueries.IsExhaustive(Context.SemanticQueries, type, cases);
 	}
 
 	private TypeSymbol? ResolveCaseVariableType(SwitchCaseSyntax @case, SwitchStatementSyntax s, SymbolTable scope)
@@ -955,7 +958,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		var type = ResolveType(expr, scope);
 		if (type is PointerTypeSymbol pointer)
 			type = pointer.ReferencedType;
-		return type is UnionTypeSymbol ? BodyFlowTypeQueries.GetTaggedUnion(Context.SemanticQueries, type) : null;
+		return GetTaggedUnion(type);
 	}
 
 	/// <summary>
@@ -1033,9 +1036,21 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	}
 
 	private UnionTypeSymbol? GetTaggedUnionTypeForPath(MovePath path, SymbolTable scope)
-		{
-		var type = ResolvePathType(path, scope);
-		return type is UnionTypeSymbol ? BodyFlowTypeQueries.GetTaggedUnion(Context.SemanticQueries, type) : null;
+	{
+		return GetTaggedUnion(ResolvePathType(path, scope));
+	}
+
+	/// <summary>
+	/// Uses the same tag-policy query in local and closed execution.
+	/// </summary>
+	private UnionTypeSymbol? GetTaggedUnion(TypeSymbol? type)
+	{
+		if (type is not UnionTypeSymbol)
+			return null;
+
+		return _closedQuery is { } query
+			? BodyFlowTypeQueries.GetTaggedUnion(query, type)
+			: BodyFlowTypeQueries.GetTaggedUnion(Context.SemanticQueries, type);
 	}
 
 	/// <summary>
@@ -1077,13 +1092,19 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			return;
 		if (!_reportedVariantSpans.Add((member.Span.Start, member.Span.End)))
 			return;
-		if (Context.CurrentUnit is not { } unit)
-			return;
+		var filePath = _closedFile;
+		if (filePath is null)
+		{
+			if (Context.CurrentUnit is not { } unit)
+				return;
+
+			filePath = Context.FileContexts[unit].FilePath;
+		}
 
 		var message = active is null
 			? $"Cannot read variant '{member.MemberName}' of union '{unionType.Name}': the active variant is not known at this point. Use 'is' or 'switch'."
 			: $"Cannot read variant '{member.MemberName}' of union '{unionType.Name}': its active variant is '{active}'. Use 'is' or 'switch' to check the variant.";
-		_diagnostics.Add(new QueryDiagnostic(Context.FileContexts[unit].FilePath, member.Span, DiagnosticIds.InactiveUnionVariantRead, message, DiagnosticSeverity.Error));
+		_diagnostics.Add(new QueryDiagnostic(filePath, member.Span, DiagnosticIds.InactiveUnionVariantRead, message, DiagnosticSeverity.Error));
 	}
 
 	private static State SetActiveVariant(State state, MovePath path, string variant)

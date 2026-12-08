@@ -21,6 +21,16 @@ internal static class BodyFlowTypeQueries
 	/// </summary>
 	internal static bool IsExhaustive(QuerySnapshot snapshot, TypeSymbol? type, IEnumerable<string?> cases)
 	{
+		return IsExhaustive(type, cases, key => snapshot.Get(Exhaustiveness, key));
+	}
+
+	internal static bool IsExhaustive(QueryContext query, TypeSymbol? type, IEnumerable<string?> cases)
+	{
+		return IsExhaustive(type, cases, key => query.Require(Exhaustiveness, key));
+	}
+
+	private static bool IsExhaustive(TypeSymbol? type, IEnumerable<string?> cases, Func<ExhaustivenessKey, bool> evaluate)
+	{
 		var variants = type switch
 		{
 			EnumTypeSymbol { IsFlags: false } enumeration => enumeration.Variants.Select(variant => variant.Name),
@@ -33,7 +43,7 @@ internal static class BodyFlowTypeQueries
 
 		var key = new ExhaustivenessKey(new BindingContext.OrderedLookupNames(variants),
 			new BindingContext.OrderedLookupNames(cases.OfType<string>()));
-		return snapshot.Get(Exhaustiveness, key);
+		return evaluate(key);
 	}
 
 	/// <summary>
@@ -99,10 +109,20 @@ internal static class BodyFlowTypeQueries
 	/// </summary>
 	internal static UnionTypeSymbol? GetTaggedUnion(QuerySnapshot snapshot, TypeSymbol? type)
 	{
+		return GetTaggedUnion(type, key => snapshot.Get(TaggedUnion, key));
+	}
+
+	internal static UnionTypeSymbol? GetTaggedUnion(QueryContext query, TypeSymbol? type)
+	{
+		return GetTaggedUnion(type, key => query.Require(TaggedUnion, key));
+	}
+
+	private static UnionTypeSymbol? GetTaggedUnion(TypeSymbol? type, Func<TaggedUnionKey, bool> evaluate)
+	{
 		if (type is not UnionTypeSymbol union)
 			return null;
 
-		return snapshot.Get(TaggedUnion, new TaggedUnionKey(union.IsUnsafe)) ? union : null;
+		return evaluate(new TaggedUnionKey(union.IsUnsafe)) ? union : null;
 	}
 
 	private static int EvaluateMemberIndex(QueryContext query, MemberKey key)
