@@ -198,6 +198,22 @@ public sealed class TypeIdentityTests
 		Assert.Same(unrelated, service.GetStructPlan(compiled));
 	}
 
+	/// <summary>
+	/// A nested nominal declaration with the same display name is not a cycle in
+	/// the ownership graph. Its owning descendants still require destruction.
+	/// </summary>
+	[Fact]
+	public void OwnershipRecursionDoesNotMergeDistinctDeclarationsWithEqualNames()
+	{
+		var context = new BindingContext();
+		var resource = new StructTypeSymbol("Resource", []);
+		context.OverloadedFunctions.Add("Resource.~Resource", []);
+		var nested = new StructTypeSymbol("Shared", [new StructFieldSymbol("resource", resource)]);
+		var outer = new StructTypeSymbol("Shared", [new StructFieldSymbol("nested", nested)]);
+
+		Assert.True(Cvolo.Analysis.Ownership.OwnershipTypeFacts.NeedsDestruction(outer, context));
+	}
+
 	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
 	{
 		var source = new CompilationContext("""
