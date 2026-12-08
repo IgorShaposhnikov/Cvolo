@@ -117,20 +117,21 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 			return typeRef;
 		}
 
-		// Keep the original primitive mapping and unknown-type fallback unchanged. Native-sized
-		// integers follow the target pointer width resolved from the module data layout.
-		return t.Name switch
+		// Primitive representations are selected by semantic identity, never by a
+		// declaration's display name. The legacy recovery path remains separate.
+		return t.Identity.Primitive switch
 		{
-			"void" => LLVMTypeRef.Void,
-			"int" or "uint" => LLVMTypeRef.Int32,
-			"long" or "ulong" => LLVMTypeRef.Int64,
-			"nint" or "nuint" => LLVMContextRef.Global.GetIntType((uint)_nativePointerBits),
-			"short" or "ushort" => LLVMTypeRef.Int16,
-			"byte" or "sbyte" or "char" => LLVMTypeRef.Int8,
-			"float" => LLVMTypeRef.Float,
-			"double" => LLVMTypeRef.Double,
-			"bool" => LLVMTypeRef.Int1,
-			"string" or "ptr" => LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0),
+			PrimitiveKind.Void => LLVMTypeRef.Void,
+			PrimitiveKind.Int or PrimitiveKind.UInt => LLVMTypeRef.Int32,
+			PrimitiveKind.Long or PrimitiveKind.ULong => LLVMTypeRef.Int64,
+			PrimitiveKind.NInt or PrimitiveKind.NUInt => LLVMContextRef.Global.GetIntType((uint)_nativePointerBits),
+			PrimitiveKind.Short or PrimitiveKind.UShort => LLVMTypeRef.Int16,
+			PrimitiveKind.Byte or PrimitiveKind.SByte or PrimitiveKind.Char => LLVMTypeRef.Int8,
+			PrimitiveKind.Float => LLVMTypeRef.Float,
+			PrimitiveKind.Double => LLVMTypeRef.Double,
+			PrimitiveKind.Bool => LLVMTypeRef.Int1,
+			PrimitiveKind.String => LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0),
+			_ when t.Name == "ptr" => LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0),
 			_ => LLVMTypeRef.Int32
 		};
 	}
