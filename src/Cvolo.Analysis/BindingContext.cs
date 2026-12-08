@@ -2536,15 +2536,18 @@ public sealed partial class BindingContext
 				return new SignatureTypePlan(arguments[index + 1], arguments[index], false, false, null);
 		}
 
-		var text = query.Require(SignatureSubstitution, new SignatureSubstitutionKey(key.Text, key.Arguments, true));
-		var mutable = text.StartsWith("refvar ", StringComparison.Ordinal);
-		if (mutable || text.StartsWith("ref ", StringComparison.Ordinal))
+		// Unwrap the written reference before substitution. An exact generic
+		// referent must retain its argument slot rather than resolve a spelling
+		// again in the defining namespace.
+		var mutable = key.Text.StartsWith("refvar ", StringComparison.Ordinal);
+		if (mutable || key.Text.StartsWith("ref ", StringComparison.Ordinal))
 		{
-			var inner = text[(mutable ? 7 : 4)..];
-			var referent = query.Require(SignatureType, new SignatureTypeKey(inner, key.Arguments));
-			return new SignatureTypePlan(text, null, true, mutable, referent);
+			var prefixLength = mutable ? 7 : 4;
+			var referent = query.Require(SignatureType, new SignatureTypeKey(key.Text[prefixLength..], key.Arguments));
+			return new SignatureTypePlan(key.Text[..prefixLength] + referent.Text, null, true, mutable, referent);
 		}
 
+		var text = query.Require(SignatureSubstitution, new SignatureSubstitutionKey(key.Text, key.Arguments, true));
 		return new SignatureTypePlan(text, null, false, false, null);
 	}
 

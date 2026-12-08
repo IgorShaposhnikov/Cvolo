@@ -65,14 +65,20 @@ internal sealed class GenericFunctionInstantiator(
 		}
 
 		var signature = context.QueryCallableSignature(templateDecl.ReturnType, templateDecl.Parameters.Select(parameter => parameter.Type), substitutionMap);
-		var returnType = ResolveSignatureType(signature.Return, substitutionMap, templateUnit)!;
+		var returnType = ResolveRequiredSignatureType(signature.Return, substitutionMap, templateUnit, templateDecl.NameSpan);
+		if (returnType is null)
+			return null;
+
 		var parameters = new List<ParameterSymbol>();
 		var instParameters = new List<ParameterSyntax>();
 
 		for (var index = 0; index < templateDecl.Parameters.Count; index++)
 		{
 			var param = templateDecl.Parameters[index];
-			var paramType = ResolveSignatureType(signature.Parameters[index], substitutionMap, templateUnit)!;
+			var paramType = ResolveRequiredSignatureType(signature.Parameters[index], substitutionMap, templateUnit, param.Span);
+			if (paramType is null)
+				return null;
+
 			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
@@ -195,7 +201,7 @@ internal sealed class GenericFunctionInstantiator(
 			substitutionMap[method.GenericParameters[i]] = typeArgs[i];
 
 		var signature = context.QueryCallableSignature(method.ReturnType, method.Parameters.Select(parameter => parameter.Type), substitutionMap);
-		var returnType = ResolveSignatureType(signature.Return, substitutionMap, declaringUnit);
+		var returnType = ResolveRequiredSignatureType(signature.Return, substitutionMap, declaringUnit, method.NameSpan);
 		if (returnType is null)
 			return null;
 
@@ -210,7 +216,7 @@ internal sealed class GenericFunctionInstantiator(
 		for (var index = 0; index < method.Parameters.Count; index++)
 		{
 			var param = method.Parameters[index];
-			var paramType = ResolveSignatureType(signature.Parameters[index], substitutionMap, declaringUnit);
+			var paramType = ResolveRequiredSignatureType(signature.Parameters[index], substitutionMap, declaringUnit, param.Span);
 			if (paramType is null)
 				return null;
 
@@ -499,14 +505,20 @@ internal sealed class GenericFunctionInstantiator(
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
 
 		var signature = context.QueryCallableSignature(templateDecl.ReturnType, templateDecl.Parameters.Select(parameter => parameter.Type), substitutionMap);
-		var returnType = ResolveSignatureType(signature.Return, substitutionMap, templateUnit)!;
+		var returnType = ResolveRequiredSignatureType(signature.Return, substitutionMap, templateUnit, templateDecl.NameSpan);
+		if (returnType is null)
+			return null;
+
 		var parameters = new List<ParameterSymbol>();
 		var instParameters = new List<ParameterSyntax>();
 
 		for (var index = 0; index < templateDecl.Parameters.Count; index++)
 		{
 			var param = templateDecl.Parameters[index];
-			var paramType = ResolveSignatureType(signature.Parameters[index], substitutionMap, templateUnit)!;
+			var paramType = ResolveRequiredSignatureType(signature.Parameters[index], substitutionMap, templateUnit, param.Span);
+			if (paramType is null)
+				return null;
+
 			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
@@ -826,6 +838,22 @@ internal sealed class GenericFunctionInstantiator(
 			context.CurrentUnit = previousUnit;
 			context.CurrentNamespace = previousNamespace;
 		}
+	}
+
+	/// <summary>
+	/// Reports an unresolved specialization signature at the defining source.
+	/// Do not register a generated callable with a missing semantic type.
+	/// </summary>
+	private TypeSymbol? ResolveRequiredSignatureType(BindingContext.SignatureTypePlan plan, IReadOnlyDictionary<string, TypeSymbol> substitutions, CompilationUnitSyntax declaringUnit, TextSpan span)
+	{
+		var type = ResolveSignatureType(plan, substitutions, declaringUnit);
+		if (type is null)
+		{
+			context.Diagnostics.Report(context.FileContexts[declaringUnit], span,
+				$"Cannot resolve type '{plan.Text}'.", DiagnosticIds.CannotResolveType);
+		}
+
+		return type;
 	}
 
 	/// <summary>

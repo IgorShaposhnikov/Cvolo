@@ -377,6 +377,7 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal("Payload", plan.Return.Text);
 		Assert.True(plan.Parameters[0].IsReference);
 		Assert.Equal("Payload", plan.Parameters[0].Referent!.Text);
+		Assert.Equal("T", plan.Parameters[0].Referent!.Argument);
 
 		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
 		var current = new StructTypeSymbol("Payload", []);
