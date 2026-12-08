@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -326,6 +327,22 @@ internal sealed class OverloadResolver(BindingContext context)
 			applicable.Add((candidate, ranks, omittedDefaults));
 		}
 
+		if (applicable.Select(entry => entry.Candidate).Distinct(ReferenceEqualityComparer.Instance).Count() != applicable.Count)
+			return SelectRepeatedCandidates(applicable, includeVectorDominance, out ambiguous);
+
+		var facts = new CandidateFacts(includeVectorDominance, applicable.Select(entry =>
+			new RankedCandidate(entry.Ranks.ToArray(), entry.OmittedDefaults)));
+		var decision = context.SemanticQueries.Get(SelectionQuery, facts);
+		ambiguous = decision.Ambiguous;
+		return decision.Index is { } index ? applicable[index].Candidate : null;
+	}
+
+	/// <summary>
+	/// Retains the existing behavior for repeated physical symbols in caller-provided lists.
+	/// Ordinary discovered overload sets are already unique.
+	/// </summary>
+	private static FunctionSymbol? SelectRepeatedCandidates(List<(FunctionSymbol Candidate, List<int> Ranks, int OmittedDefaults)> applicable, bool includeVectorDominance, out bool ambiguous)
+	{
 		if (applicable.Count == 0)
 		{
 			ambiguous = false;
@@ -436,6 +453,142 @@ internal sealed class OverloadResolver(BindingContext context)
 		}
 
 		return ambiguous ? null : bestMatch;
+	}
+
+	private static readonly QueryDefinition<CandidateFacts, SelectionDecision> SelectionQuery = new("overload.selection", SelectRankedCandidate, revisionIndependent: true);
+
+	/// <summary>
+	/// Selects a candidate using immutable ranking evidence. The index is relative to the
+	/// current applicable candidate list; no function symbol crosses a revision boundary.
+	/// An empty set is a valid negative result, not a missing cache entry.
+	/// </summary>
+	private static SelectionDecision SelectRankedCandidate(QueryContext query, CandidateFacts facts)
+	{
+		var candidates = facts.Candidates;
+		if (candidates.Count == 0)
+			return new SelectionDecision(null, false);
+
+		if (facts.VectorDominance)
+		{
+			var undominated = new List<int>();
+			for (var index = 0; index < candidates.Count; index++)
+			{
+				query.CheckCancellation();
+				var dominated = false;
+				for (var other = 0; other < candidates.Count; other++)
+				{
+					if (index == other)
+						continue;
+
+					var better = false;
+					var worse = false;
+					for (var rank = 0; rank < candidates[index].Ranks.Count; rank++)
+					{
+						better |= candidates[other].Ranks[rank] > candidates[index].Ranks[rank];
+						worse |= candidates[other].Ranks[rank] < candidates[index].Ranks[rank];
+					}
+
+					if (better && !worse)
+					{
+						dominated = true;
+						break;
+					}
+				}
+
+				if (!dominated)
+					undominated.Add(index);
+			}
+
+			if (undominated.Count == 1)
+				return new SelectionDecision(undominated[0], false);
+
+			var first = candidates[undominated[0]].Ranks;
+			if (undominated.All(index => candidates[index].Ranks.SequenceEqual(first)))
+			{
+				var fewest = undominated.Min(index => candidates[index].OmittedDefaults);
+				var best = undominated.Where(index => candidates[index].OmittedDefaults == fewest).ToArray();
+				if (best.Length == 1)
+					return new SelectionDecision(best[0], false);
+			}
+
+			return new SelectionDecision(null, true);
+		}
+
+		int? bestIndex = null;
+		var bestScore = -1;
+		var bestDefaults = int.MaxValue;
+		var ambiguous = false;
+		for (var index = 0; index < candidates.Count; index++)
+		{
+			query.CheckCancellation();
+			var candidate = candidates[index];
+			var score = candidate.Ranks.Sum();
+			if (score > bestScore || (score == bestScore && candidate.OmittedDefaults < bestDefaults))
+			{
+				bestIndex = index;
+				bestScore = score;
+				bestDefaults = candidate.OmittedDefaults;
+				ambiguous = false;
+			}
+			else if (score == bestScore && candidate.OmittedDefaults == bestDefaults)
+			{
+				bestIndex = null;
+				ambiguous = true;
+			}
+		}
+
+		return new SelectionDecision(ambiguous ? null : bestIndex, ambiguous);
+	}
+
+	private readonly record struct SelectionDecision(int? Index, bool Ambiguous);
+	private sealed record RankedCandidate(IReadOnlyList<int> Ranks, int OmittedDefaults);
+
+	/// <summary>
+	/// Ordered applicability evidence includes every applicable candidate, not just the
+	/// previous winner. Equality compares the complete rank vectors and default counts.
+	/// </summary>
+	private sealed class CandidateFacts(bool vectorDominance, IEnumerable<RankedCandidate> candidates) : IEquatable<CandidateFacts>
+	{
+		public bool VectorDominance { get; } = vectorDominance;
+		public IReadOnlyList<RankedCandidate> Candidates { get; } = Array.AsReadOnly(candidates.ToArray());
+
+		public bool Equals(CandidateFacts? other)
+		{
+			if (other is null || VectorDominance != other.VectorDominance || Candidates.Count != other.Candidates.Count)
+				return false;
+
+			for (var index = 0; index < Candidates.Count; index++)
+			{
+				var left = Candidates[index];
+				var right = other.Candidates[index];
+				if (left.OmittedDefaults != right.OmittedDefaults || !left.Ranks.SequenceEqual(right.Ranks))
+					return false;
+			}
+
+			return true;
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is CandidateFacts other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			hash.Add(VectorDominance);
+			foreach (var candidate in Candidates)
+			{
+				hash.Add(candidate.OmittedDefaults);
+				hash.Add(candidate.Ranks.Count);
+				foreach (var rank in candidate.Ranks)
+				{
+					hash.Add(rank);
+				}
+			}
+
+			return hash.ToHashCode();
+		}
 	}
 
 	/// <summary>
