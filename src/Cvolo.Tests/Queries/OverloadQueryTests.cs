@@ -144,4 +144,35 @@ public sealed class OverloadQueryTests
 		Assert.Equal("7", Assert.Single(candidates).Parameters[0].DefaultArgument!.Value);
 		Assert.True(context.SemanticQueries.GetFamilyStatistics("lookup.overload.visible").Computations > before.Computations);
 	}
+
+	/// <summary>
+	/// Replacing a member without changing the nonempty bucket must invalidate
+	/// its visible-candidate fact, including changed defaults and call contracts.
+	/// </summary>
+	[Fact]
+	public void MemberBucketTracksChangedCallableEvidence()
+	{
+		var context = new BindingContext();
+		var owner = TypeSymbol.Int;
+		var name = owner.Name + ".QueryMember";
+
+		FunctionSymbol Create(string value)
+		{
+			return new FunctionSymbol(name, TypeSymbol.Int, [new ParameterSymbol("value", TypeSymbol.Int,
+				new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, "int", value))])
+			{
+				CallableKind = CallableKind.Associated
+			};
+		}
+
+		context.AssociatedFunctions[name] = [Create("5")];
+		var first = Assert.Single(context.GetAssociatedFunctionCandidates(owner, null, "QueryMember"));
+		Assert.Equal("5", first.Function.Parameters[0].DefaultArgument!.Value);
+		var before = context.SemanticQueries.GetFamilyStatistics("lookup.member.visible");
+		context.AssociatedFunctions[name] = [Create("7")];
+
+		var next = Assert.Single(context.GetAssociatedFunctionCandidates(owner, null, "QueryMember"));
+		Assert.Equal("7", next.Function.Parameters[0].DefaultArgument!.Value);
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("lookup.member.visible").Computations > before.Computations);
+	}
 }

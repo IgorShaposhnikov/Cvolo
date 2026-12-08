@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Resolution;
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis.ABI;
@@ -3565,7 +3566,13 @@ public sealed partial class BindingContext
 		}
 
 		foreach (var name in bucketNames)
-			SemanticQueries.SetBindingInput(MemberBucket(associated, name), table.TryGetValue(name, out var functions) && functions.Count != 0);
+		{
+			var evidence = table.TryGetValue(name, out var functions)
+				? new MemberBucketEvidence(functions.Select(CallableLookupEvidence.Capture))
+				: new MemberBucketEvidence([]);
+
+			SemanticQueries.SetBindingInput(MemberBucket(associated, name), evidence);
+		}
 
 		var visible = SemanticQueries.Get(MemberLookup, key);
 		var results = new List<(string MemberName, FunctionSymbol Function)>();
@@ -3585,9 +3592,39 @@ public sealed partial class BindingContext
 
 	private sealed record MemberLookupKey(bool Associated, OrderedLookupNames Prefixes, string? MemberName);
 
-	private static QueryInput<bool> MemberBucket(bool associated, string name)
+	private static QueryInput<MemberBucketEvidence> MemberBucket(bool associated, string name)
 	{
-		return new QueryInput<bool>($"lookup.member.bucket:{associated}:{name}");
+		return new QueryInput<MemberBucketEvidence>($"lookup.member.bucket:{associated}:{name}");
+	}
+
+	/// <summary>
+	/// Full ordered callable evidence distinguishes an empty bucket from a
+	/// changed signature, default or safety contract in an existing bucket.
+	/// </summary>
+	private sealed class MemberBucketEvidence(IEnumerable<CallableLookupEvidence> callables) : IEquatable<MemberBucketEvidence>
+	{
+		private readonly CallableLookupEvidence[] _callables = callables.ToArray();
+
+		public int Count => _callables.Length;
+
+		public bool Equals(MemberBucketEvidence? other)
+		{
+			return other is not null && _callables.SequenceEqual(other._callables);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is MemberBucketEvidence other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var callable in _callables)
+				hash.Add(callable);
+
+			return hash.ToHashCode();
+		}
 	}
 
 	private static QueryInput<OrderedLookupNames> MemberInventory(MemberLookupKey key)
@@ -3606,7 +3643,7 @@ public sealed partial class BindingContext
 		var visible = new List<string>();
 		foreach (var name in names)
 		{
-			if (query.Read(MemberBucket(key.Associated, name)))
+			if (query.Read(MemberBucket(key.Associated, name)).Count > 0)
 				visible.Add(name);
 		}
 
