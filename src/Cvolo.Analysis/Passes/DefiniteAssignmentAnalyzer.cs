@@ -795,6 +795,9 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	/// </summary>
 	private bool IsAggregateFullyAssigned(MovePath path, TypeSymbol? type, State state)
 	{
+		if (AggregateAssignmentQueries.TryEvaluate(context.SemanticQueries, path, type, state.Assigned, out var assigned))
+			return assigned;
+
 		switch (type)
 		{
 			case StructTypeSymbol structType:

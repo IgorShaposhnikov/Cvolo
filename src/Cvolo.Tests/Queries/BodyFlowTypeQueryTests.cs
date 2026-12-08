@@ -128,4 +128,61 @@ public sealed class BodyFlowTypeQueryTests
 		Assert.Equal(expected, result);
 		Assert.Equal(Math.Min(extent, assigned + 1), visited);
 	}
+
+	/// <summary>
+	/// Complete coverage decisions reuse across renamed roots and current
+	/// equivalent shapes, but not after a nested field or array extent changes.
+	/// </summary>
+	[Fact]
+	public void AggregateCoverageReusesOnlyEquivalentShapeAndAssignments()
+	{
+		var first = new QuerySnapshot(new QueryInputs());
+		var inner = new StructTypeSymbol("Inner", [new StructFieldSymbol("A", TypeSymbol.Int)]);
+		var original = new StructTypeSymbol("Outer", [new StructFieldSymbol("Items", new ArrayTypeSymbol(inner, 2))]);
+		var root = new MovePath("original");
+		var items = root.Append(ProjectionStep.Field("Items"));
+		MovePath[] assigned =
+		[
+			items.Append(ProjectionStep.FixedIndex(0)).Append(ProjectionStep.Field("A")),
+			items.Append(ProjectionStep.FixedIndex(1)).Append(ProjectionStep.Field("A"))
+		];
+		Assert.True(AggregateAssignmentQueries.TryEvaluate(first, root, original, assigned, out var covered));
+		Assert.True(covered);
+
+		var next = first.ApplyChanges(new QueryInputs());
+		var currentInner = new StructTypeSymbol("Inner", [new StructFieldSymbol("A", TypeSymbol.Long)]);
+		var current = new StructTypeSymbol("Outer", [new StructFieldSymbol("Items", new ArrayTypeSymbol(currentInner, 2))]);
+		var currentRoot = new MovePath("current");
+		var currentAssigned = assigned.Reverse().Select(path => new MovePath("current", path.Steps.ToArray())).ToArray();
+		Assert.True(AggregateAssignmentQueries.TryEvaluate(next, currentRoot, current, currentAssigned, out covered));
+		Assert.True(covered);
+		Assert.Equal(1L, next.GetFamilyStatistics("body.flow.aggregate-coverage").Reuses);
+
+		currentInner.PopulateFields([new StructFieldSymbol("A", TypeSymbol.Long), new StructFieldSymbol("B", TypeSymbol.Int)]);
+		Assert.True(AggregateAssignmentQueries.TryEvaluate(next, currentRoot, current, currentAssigned, out covered));
+		Assert.False(covered);
+
+		currentInner.PopulateFields([new StructFieldSymbol("A", TypeSymbol.Long)]);
+		current.PopulateFields([new StructFieldSymbol("Items", new ArrayTypeSymbol(currentInner, 3))]);
+		Assert.True(AggregateAssignmentQueries.TryEvaluate(next, currentRoot, current, currentAssigned, out covered));
+		Assert.False(covered);
+		Assert.True(AggregateAssignmentQueries.TryEvaluate(first, root, original, assigned, out covered));
+		Assert.True(covered);
+	}
+
+	/// <summary>
+	/// Incomplete and recursive declaration shapes do not publish a fabricated
+	/// coverage fact, leaving the existing local analysis in control.
+	/// </summary>
+	[Fact]
+	public void AggregateCoverageDoesNotPublishUnavailableShapes()
+	{
+		var snapshot = new QuerySnapshot(new QueryInputs());
+		var type = new StructTypeSymbol("Value", []);
+		type.MarkLayoutIncomplete();
+		Assert.False(AggregateAssignmentQueries.TryEvaluate(snapshot, new MovePath("value"), type, [], out _));
+		type.PopulateFields([new StructFieldSymbol("Self", type)]);
+		Assert.False(AggregateAssignmentQueries.TryEvaluate(snapshot, new MovePath("value"), type, [], out _));
+		Assert.Equal(0L, snapshot.GetFamilyStatistics("body.flow.aggregate-coverage").Computations);
+	}
 }
