@@ -1572,4 +1572,55 @@ public sealed class SnapshotTests
 
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Exact reference arguments reuse ordinary overload selection and retain
+	/// the mutable-borrow rule even when the call is a standalone statement.
+	/// </summary>
+	[Theory]
+	[InlineData("Observe(refvar value);", "Observe")]
+	[InlineData("refvar current = refvar value; Observe(current);", "Observe")]
+	[InlineData("var result = Read(refvar value);", "Read")]
+	public void ScalarBodyBindingReusesReferenceCallArguments(string body, string callee)
+	{
+		const string library = "void Observe(refvar int item) { item = 2; } int Read(refvar int item) { item = 2; return 1; }";
+		var main = "int main() { var int value = 1; " + body + " return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var id = project.GetDocumentId("Main.cvl");
+		var libraryId = project.GetDocumentId("Lib.cvl");
+
+		QueryDependency Read(ProjectSnapshot snapshot, bool valid)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var call = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == callee);
+			Assert.Same(context.Globals.Lookup(call.Value.Name), call.Value);
+			Assert.True(Assert.IsType<PointerTypeSymbol>(Assert.Single(call.Value.Parameters).Type).IsMutable);
+			var diagnostics = snapshot.GetDocument(id).GetDiagnostics();
+			if (valid)
+				Assert.Empty(diagnostics);
+			else
+				Assert.Contains(diagnostics, diagnostic => diagnostic.Message.Contains("Cannot take a mutable reference", StringComparison.Ordinal));
+
+			return Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		}
+
+		var first = Read(original, true);
+		var unrelated = original.WithDocument(libraryId, SourceText.From(library + " int Helper() { return 1; }"));
+		Assert.Same(first.Stamp, Read(unrelated, true).Stamp);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var invalid = main.Replace("var int value", "val int value", StringComparison.Ordinal);
+			var edited = original.WithDocument(id, SourceText.From(invalid), mode);
+			var rejected = Read(edited, false);
+			Assert.Equal(first.Key, rejected.Key);
+			Assert.NotSame(first.Stamp, rejected.Stamp);
+		}
+
+		Assert.Same(first.Stamp, Read(original, true).Stamp);
+		GC.KeepAlive(original);
+	}
 }
