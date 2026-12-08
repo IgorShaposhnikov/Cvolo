@@ -26,11 +26,10 @@ internal static class AbiStorageVerifier
 		if (plan.IsBooleanValue && (physicalType.Kind != LLVMTypeKind.LLVMIntegerTypeKind || physicalType.IntWidth != 1))
 			throw new InvalidOperationException("Boolean ABI value must use a one-bit integer.");
 
-		var binding = codegen.BindingContext ?? throw new InvalidOperationException("ABI verification requires semantic binding.");
-		if (!binding.LayoutService.TryGetLayout(plan.SemanticType, out var layout))
-			throw new InvalidOperationException($"ABI value '{plan.SemanticType.Name}' has no concrete managed layout.");
+		if (plan.PassingMode != AbiPassingMode.Direct || plan.ObjectSize < 0 || plan.RequiredAlignment <= 0)
+			throw new InvalidOperationException($"ABI value '{plan.SemanticType.Name}' has no concrete direct storage plan.");
 
-		Verify(codegen, plan.SemanticType.Name, physicalType, layout.Size, layout.Alignment);
+		Verify(codegen, plan.SemanticType.Name, physicalType, plan.ObjectSize, plan.RequiredAlignment);
 	}
 
 	/// <summary>

@@ -52,9 +52,10 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 		if (t is PointerTypeSymbol)
 			return LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 
-		// Raw pointers preserve their element type in the current LLVM representation.
-		if (t is RawPointerTypeSymbol rawPtr)
-			return LLVMTypeRef.CreatePointer(Lower(rawPtr.ElementType), 0);
+		// LLVM opaque pointers do not require a materialized pointee layout.
+		// Explicit load, store and GEP operations still use the semantic element type.
+		if (t is RawPointerTypeSymbol)
+			return LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 
 		// Slices are represented as { data pointer, 32-bit length }.
 		if (t is SliceTypeSymbol)

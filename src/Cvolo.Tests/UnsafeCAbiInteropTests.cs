@@ -529,6 +529,26 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Direct storage is recorded by the producer for the selected target,
+	/// including alignment and the absence of storage for a void result.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4)]
+	[InlineData("x86_64-pc-linux-gnu", 8)]
+	public void DirectAbiPlanRecordsTargetStorage(string triple, int pointerBytes)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(TargetContext.Create(triple, pointerBytes)));
+		Assert.True(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.NUInt, TypeSymbol.Bool], AbiSignatureKind.Internal, null, false, out var plan));
+
+		Assert.Equal(0, plan.Return.ObjectSize);
+		Assert.Equal(0, plan.Return.RequiredAlignment);
+		Assert.Equal(pointerBytes, plan.Parameters[0].ObjectSize);
+		Assert.Equal(pointerBytes, plan.Parameters[0].RequiredAlignment);
+		Assert.Equal(1, plan.Parameters[1].ObjectSize);
+		Assert.Equal(1, plan.Parameters[1].RequiredAlignment);
+	}
+
+	/// <summary>
 	/// Direct callable transport requires a completed object layout, not just
 	/// a nominal declaration identity. Pointers to incomplete types remain valid.
 	/// </summary>

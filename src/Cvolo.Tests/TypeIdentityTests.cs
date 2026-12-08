@@ -375,6 +375,20 @@ public sealed class TypeIdentityTests
 		Assert.Equal((long)expectedSize, physicalSize);
 	}
 
+	/// <summary>
+	/// A recovery spelling must not certify a concrete copy classification.
+	/// </summary>
+	[Theory]
+	[InlineData("int")]
+	[InlineData("Unknown")]
+	public void CopyClassificationRejectsRecoverySymbols(string name)
+	{
+		var analyzer = new ClassificationAnalyzer(new BindingContext());
+
+		Assert.Equal(CopyKind.Unavailable, analyzer.Classify(new TypeSymbol(name), out var size));
+		Assert.Null(size);
+	}
+
 	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
 	{
 		var source = new CompilationContext("""

@@ -89,7 +89,10 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	/// </summary>
 	private CopyPermission QueryCopyPermission(TypeSymbol type, HashSet<TypeSymbol> active)
 	{
-		if (type is TypeParameterSymbol)
+		if (type.Identity.IsDependent || type.OpenApplication is not null || type.Equals(TypeSymbol.Null))
+			return CopyPermission.Unavailable;
+
+		if (type.GetType() == typeof(TypeSymbol) && type.Identity.Primitive == PrimitiveKind.None)
 			return CopyPermission.Unavailable;
 
 		if (type is not (StructTypeSymbol or UnionTypeSymbol))

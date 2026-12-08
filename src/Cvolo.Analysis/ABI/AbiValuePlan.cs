@@ -24,7 +24,8 @@ public enum AbiPassingMode
 /// <summary>
 /// Target-specific transport of one value, independent of backend handles.
 /// IntegerBits describes the coercion width for integer aggregate transport.
-/// Object size and alignment describe aggregate storage, not register width.
+/// Object size and alignment describe physical object storage, not register width.
+/// Only a void result has no storage alignment.
 /// </summary>
 public sealed record AbiValuePlan(TypeSymbol SemanticType, AbiPassingMode PassingMode, int IntegerBits, int ObjectSize, int RequiredAlignment)
 {

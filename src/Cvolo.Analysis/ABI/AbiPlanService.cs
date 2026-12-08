@@ -155,10 +155,16 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 
 		if (kind != AbiSignatureKind.Native || !NativeAbiAggregateClassification.RequiresTargetClassification(type))
 		{
-			if (!type.Equals(TypeSymbol.Void) && !layout.TryGetLayout(type, out _))
+			if (type.Equals(TypeSymbol.Void))
+			{
+				plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, 0, 0);
+				return true;
+			}
+
+			if (!layout.TryGetLayout(type, out var storage) || storage.Size > int.MaxValue || storage.Alignment > int.MaxValue)
 				return false;
 
-			plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, 0, 0);
+			plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, (int)storage.Size, (int)storage.Alignment);
 			return true;
 		}
 
