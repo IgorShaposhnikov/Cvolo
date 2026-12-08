@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -304,6 +305,48 @@ public sealed class TypeIdentityTests
 		Assert.Null(dependent.Layout);
 		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Invalid, invalid.Status);
 		Assert.Null(invalid.Layout);
+	}
+
+	/// <summary>
+	/// D01 classifies copyable aggregates using final object size, including padding.
+	/// The threshold does not depend on the number of logical fields.
+	/// </summary>
+	[Theory]
+	[InlineData(15, CopyKind.TrivialCopy)]
+	[InlineData(16, CopyKind.TrivialCopy)]
+	[InlineData(17, CopyKind.LargeCopy)]
+	public void CopyClassificationUsesFinalObjectSize(int size, CopyKind expected)
+	{
+		var context = new BindingContext();
+		var fields = Enumerable.Range(0, size).Select(index => new StructFieldSymbol($"Field{index}", TypeSymbol.Byte)).ToArray();
+		var type = new StructTypeSymbol("Value", fields);
+		var analyzer = new ClassificationAnalyzer(context);
+
+		Assert.Equal(expected, analyzer.Classify(type, out var physicalSize));
+		Assert.Equal((long)size, physicalSize);
+	}
+
+	/// <summary>
+	/// Resource ownership takes precedence over the D01 size threshold,
+	/// and an incomplete copyable declaration has no certified copy size.
+	/// </summary>
+	[Theory]
+	[InlineData(1)]
+	[InlineData(17)]
+	public void CopyClassificationKeepsOwnershipIndependentOfSize(int size)
+	{
+		var context = new BindingContext();
+		var fields = Enumerable.Range(0, size).Select(index => new StructFieldSymbol($"Field{index}", TypeSymbol.Byte)).ToArray();
+		var owner = new StructTypeSymbol("Owner", fields);
+		var incomplete = new StructTypeSymbol("Incomplete", fields);
+		incomplete.MarkLayoutIncomplete();
+		context.RegisterDestructor(owner, new Cvolo.Analysis.Symbols.FunctionSymbol("Owner.~Owner", TypeSymbol.Void, []));
+		var analyzer = new ClassificationAnalyzer(context);
+
+		Assert.Equal(CopyKind.ResourceMove, analyzer.Classify(owner, out var ownerSize));
+		Assert.Null(ownerSize);
+		Assert.Equal(CopyKind.Unavailable, analyzer.Classify(incomplete, out var incompleteSize));
+		Assert.Null(incompleteSize);
 	}
 
 	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
