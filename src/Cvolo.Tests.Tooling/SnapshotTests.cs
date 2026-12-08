@@ -1,5 +1,7 @@
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Passes;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Compiler.Tooling;
 
@@ -424,8 +426,8 @@ public sealed class SnapshotTests
 	[Fact]
 	public void ClosedBodyFlowPreservesLoopAndMutableBorrowRules()
 	{
-		const string main = "int main() { var int value; while (true) { value = 1; break; } Observe(ref value); return value; }";
-		const string invalid = "int main() { var int value; while (false) { value = 1; break; } Observe(ref value); return value; }";
+		const string main = "int main() { var int value; while (true) { value = 1; break; } Observe(refvar value); return value; }";
+		const string invalid = "int main() { var int value; while (false) { value = 1; break; } Observe(refvar value); return value; }";
 		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "void Observe(refvar int value) { }"));
 		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
 		var original = project.InitialSnapshot;
@@ -433,6 +435,8 @@ public sealed class SnapshotTests
 		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
 		{
 			var context = snapshot.GetAnalysis().BinderContext!;
+			var call = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Observe");
+			Assert.True(Assert.IsType<PointerTypeSymbol>(call.Value.Parameters[0].Type).IsMutable);
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
@@ -795,5 +799,71 @@ public sealed class SnapshotTests
 
 		Assert.Empty(ReadFlow(original));
 		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// Retention modes alone cannot detect an incorrect immutable adapter.
+	/// Compare the actual published result against a fresh binder-local walk,
+	/// including error locations and active-variant diagnostics.
+	/// </summary>
+	[Theory]
+	[InlineData("int main() { var int value; if (false) { value = 1; } return value; }", "CVL4139")]
+	[InlineData("int main() { var int value; if (true) { value = 1; } return value; }", null)]
+	[InlineData("struct Pair { int A; int B; } int main() { var Pair pair; pair.A = 1; return pair.B; }", "CVL4139")]
+	[InlineData("union Choice { int A; int B; } int main() { var value = Choice { B = 1 }; return value.A; }", "CVL1607")]
+	[InlineData("union Choice { int A; int B; } int main() { var value = Choice { A = 1 }; return value.A; }", null)]
+	[InlineData("delegate int Reader(); union Choice { int A; int B; } int main() { Reader reader = () => { var value = Choice { B = 1 }; return value.A; }; return 0; }", "CVL1607")]
+	[InlineData("int main() { int[2] values = { 1, 2 }; var int sum = 0; foreach (val item in values) { sum = sum + item; } return true ? sum : 0; }", null)]
+	public void ClosedBodyFlowAgreesWithRevisionLocalSolver(string source, string? expectedId)
+	{
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var context = snapshot.GetAnalysis().BinderContext!;
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var published = context.GetBodyFlowAnalysis(function);
+		Assert.NotNull(published);
+		Assert.Contains(published.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+
+		var unit = Assert.Single(context.FileContexts, pair => Path.GetFileName(pair.Value.FilePath) == "Main.cvl").Key;
+		var previousUnit = context.CurrentUnit;
+		var previousNamespace = context.CurrentNamespace;
+		try
+		{
+			context.CurrentUnit = unit;
+			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			var local = new DefiniteAssignmentAnalyzer(context).AnalyzeRevisionLocal(function);
+			Assert.DoesNotContain(local.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			Assert.Equal(local.Diagnostics.ToArray(), published.Diagnostics.ToArray());
+			if (expectedId is null)
+				Assert.Empty(published.Diagnostics);
+			else
+				Assert.Contains(published.Diagnostics, diagnostic => diagnostic.Id == expectedId);
+		}
+		finally
+		{
+			context.CurrentUnit = previousUnit;
+			context.CurrentNamespace = previousNamespace;
+		}
+	}
+
+	/// <summary>
+	/// An unresolved call is not a bound call plan. Its existing recovery flow
+	/// remains available, and an invalid readonly borrow must not be promoted
+	/// to a mutable parameter effect.
+	/// </summary>
+	[Fact]
+	public void UnresolvedBorrowCallRetainsRevisionLocalFlow()
+	{
+		const string main = "int main() { var int value; Observe(ref value); return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "void Observe(refvar int value) { }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var context = project.InitialSnapshot.GetAnalysis().BinderContext!;
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var flow = context.GetBodyFlowAnalysis(function);
+		Assert.NotNull(flow);
+		Assert.DoesNotContain(context.ResolvedCalls, pair => pair.Key.FunctionName == "Observe");
+		Assert.DoesNotContain(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+		Assert.Contains(flow.Diagnostics, diagnostic => diagnostic.Id == "CVL4139");
 	}
 }

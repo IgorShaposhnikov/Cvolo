@@ -53,12 +53,27 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// </summary>
 	public BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func)
 	{
+		return Analyze(func, allowReuse: true);
+	}
+
+	/// <summary>
+	/// Runs the original binder-local adapter for a differential check against
+	/// the immutable body adapter. Both paths share the same flow solver.
+	/// </summary>
+	internal BodyFlowAnalysisResult AnalyzeRevisionLocal(FunctionDeclarationSyntax func)
+	{
+		return Analyze(func, allowReuse: false);
+	}
+
+	private BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func, bool allowReuse)
+	{
 		if (!func.HasBody)
 			return new BodyFlowAnalysisResult([], []);
 
 		using var reads = Context.SemanticQueries.BeginReadCapture();
-		if (ClosedBodyFlowQueries.TryAnalyze(Context, func, out var closed))
+		if (allowReuse && ClosedBodyFlowQueries.TryAnalyze(Context, func, out var closed))
 			return new BodyFlowAnalysisResult(closed.Diagnostics, reads.Complete());
+
 		_diagnostics.Clear();
 		_referenceProvenance.Clear();
 		_reportedSpans.Clear();

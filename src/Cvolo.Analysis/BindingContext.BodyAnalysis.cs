@@ -4,9 +4,9 @@ using Cvolo.Core.AST.Declarations;
 namespace Cvolo.Analysis;
 
 /// <summary>
-/// Completed local flow diagnostics and the exact query observations made
-/// by the existing solver. The solver still reads revision-local semantic
-/// state directly, so this is not a cross-revision reusable flow result.
+/// Completed flow diagnostics and the exact query observations made by the
+/// current consumer. The ledger is revision-local even when the underlying
+/// closed flow computation was reused from an earlier revision.
 /// </summary>
 internal sealed record BodyFlowAnalysisResult(IReadOnlyList<QueryDiagnostic> Diagnostics, IReadOnlyList<QueryDependency> Reads);
 
