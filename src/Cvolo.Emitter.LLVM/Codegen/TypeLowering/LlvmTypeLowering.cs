@@ -79,12 +79,11 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 		// Preserve the existing safe-delegate representation exactly during extraction.
 		if (t is DelegateTypeSymbol delegateType)
 		{
-			// Native delegates carry a single function pointer: null==0, one direct call target.
+			// Native delegate storage is one opaque pointer. Its callable type is
+			// materialized from the managed native ABI plan only at the call boundary.
+			// This also terminates recursive delegate/aggregate storage declarations.
 			if (delegateType.IsNative)
-			{
-				var paramTypes = delegateType.Parameters.Select(p => Lower(p.Type)).ToArray();
-				return LLVMTypeRef.CreatePointer(LLVMTypeRef.CreateFunction(Lower(delegateType.ReturnType), paramTypes), 0);
-			}
+				return LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 
 			if (_delegateWordType.Handle == 0)
 				_delegateWordType = LLVMTypeRef.CreateStruct(

@@ -26,7 +26,17 @@ internal sealed record NativeAbiFunctionPlan(
 	IReadOnlyList<LLVMTypeRef> FunctionParameterTypes,
 	bool HasSRet,
 	bool UsesSysVByVal,
-	AbiSignaturePlan SemanticPlan);
+	AbiSignaturePlan SemanticPlan)
+{
+	/// <summary>
+	/// Materializes the physical callable type, including hidden result storage
+	/// and the variadic policy selected by the semantic producer.
+	/// </summary>
+	public LLVMTypeRef CreateFunctionType()
+	{
+		return LLVMTypeRef.CreateFunction(FunctionReturnType, FunctionParameterTypes.ToArray(), SemanticPlan.IsVariadic);
+	}
+}
 
 /// <summary>
 /// Verified x64 aggregate ABI lowering for the conservative aggregate shapes admitted by
