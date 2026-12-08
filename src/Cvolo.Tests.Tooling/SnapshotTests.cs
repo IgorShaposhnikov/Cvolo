@@ -1294,4 +1294,59 @@ public sealed class SnapshotTests
 		Assert.Same(first.Stamp, Read(original, true).Stamp);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Composite paths preserve the registered nominal element and nested
+	/// field types. A layout-independent body edit keeps the logical key.
+	/// </summary>
+	[Theory]
+	[InlineData("var holder = Holder { Position = Point { X = 1 } };", "holder.Position.X")]
+	[InlineData("var Point[2] points = { Point { X = 1 }, Point { X = 2 } };", "points[1].X")]
+	public void ScalarBodyBindingReusesCompositeAggregatePaths(string declaration, string target)
+	{
+		const string library = "public struct Point { public int X; } public struct Holder { public Point Position; }";
+		var main = "int main() { " + declaration + " " + target + " = 3; return " + target + "; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var mainId = project.GetDocumentId("Main.cvl");
+		var libraryId = project.GetDocumentId("Lib.cvl");
+
+		QueryDependency Read(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var local = Assert.IsType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>(function.Body.Statements[0]);
+			var type = context.VariableSymbols[local].Type;
+			if (type is Cvolo.Analysis.Symbols.Collections.ArrayTypeSymbol array)
+			{
+				Assert.Equal(2, array.Size);
+				Assert.Same(context.StructTypes["Point"], array.ElementType);
+			}
+			else
+			{
+				Assert.Same(context.StructTypes[type.Name], type);
+			}
+
+			var statement = Assert.IsType<Cvolo.Core.AST.Statements.ExpressionStatementSyntax>(function.Body.Statements[1]);
+			var assignment = Assert.IsType<BinaryExpressionSyntax>(statement.Expression);
+			Assert.Equal(BuiltinBinaryOperatorKind.Assignment, context.ResolvedBinaryExpressions[assignment].BuiltinOperatorKind);
+			Assert.Empty(snapshot.GetDocument(mainId).GetDiagnostics());
+			return Assert.Single(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		}
+
+		var first = Read(original);
+		var unrelated = original.WithDocument(libraryId, SourceText.From(library + " int Helper() { return 1; }"));
+		Assert.Same(first.Stamp, Read(unrelated).Stamp);
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = original.WithDocument(mainId, SourceText.From(main.Replace("= 3;", "= 4;", StringComparison.Ordinal)), mode);
+			var changed = Read(edited);
+			Assert.Equal(first.Key, changed.Key);
+			Assert.NotSame(first.Stamp, changed.Stamp);
+		}
+
+		Assert.Same(first.Stamp, Read(original).Stamp);
+		GC.KeepAlive(original);
+	}
 }

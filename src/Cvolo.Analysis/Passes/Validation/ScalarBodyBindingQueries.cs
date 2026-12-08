@@ -53,7 +53,7 @@ internal static class ScalarBodyBindingQueries
 		foreach (var local in result.Locals.Items)
 		{
 			var declaration = declarations[local.Index];
-			var type = local.Type.Structure is { } structure ? calls.Structures[structure] : local.Type.Restore();
+			var type = calls.Restore(local.Type);
 			StatementValidator.PublishLocal(context, declaration, type);
 		}
 
@@ -250,8 +250,8 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	/// <summary>
-	/// Admits only fixed, one-dimensional arrays of the supported primitives.
-	/// Capture the resolved extent, not the source spelling or a nominal symbol.
+	/// Resolves a source spelling and captures its complete finite storage
+	/// shape. Recursive, incomplete and special storage remain unsupported.
 	/// </summary>
 	private static StorageType? ResolveStorage(BindingContext context, string name, CallCapture calls)
 	{
@@ -259,60 +259,96 @@ internal static class ScalarBodyBindingQueries
 		if (scalar is not null)
 			return scalar;
 
-		if (name.StartsWith("int[", StringComparison.Ordinal) || name.StartsWith("bool[", StringComparison.Ordinal))
+		if (name.Contains('<') || name.Contains('*') || name.StartsWith("ref", StringComparison.Ordinal))
+			return null;
+
+		var type = context.ResolveType(name);
+		return type is null ? null : CaptureStorage(context, type, calls, []);
+	}
+
+	private static StorageType? CaptureStorage(BindingContext context, TypeSymbol type, CallCapture calls, HashSet<TypeIdentity> active)
+	{
+		if (IsScalar(type))
+			return new StorageType(type.Name);
+
+		if (!active.Add(type.Identity))
+			return null;
+
+		try
 		{
-			if (context.ResolveType(name) is not ArrayTypeSymbol array || !IsScalar(array.ElementType))
+			if (type is ArrayTypeSymbol array)
+			{
+				var item = CaptureStorage(context, array.ElementType, calls, active);
+				return item is null ? null : CreateArrayType(item, array.Size);
+			}
+
+			if (type is not StructTypeSymbol { IsLayoutComplete: true } structure
+				|| structure.IsCanonicalFormatter || structure.RequiresProducerLayout || structure.ProjectOpenFields is not null
+				|| structure.EmbeddedType is not null || structure.HasDestructor || OwnershipTypeFacts.NeedsDestruction(structure, context)
+				|| structure.Name.Contains('<') || context.GenericStructTemplates.ContainsKey(structure.Name)
+				|| context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
+				|| !context.SymbolUnits.TryGetValue(structure.Name, out var unit)
+				|| !context.StructTypes.TryGetValue(structure.Name, out var registered) || !ReferenceEquals(registered, structure))
 				return null;
 
-			return CreateArrayType(array.ElementType.Name, array.Size);
-		}
+			var fields = new List<FieldFact>();
+			var names = new HashSet<string>(StringComparer.Ordinal);
+			foreach (var field in structure.Fields)
+			{
+				if (field.IsCycleCut || !names.Add(field.Name)
+					|| !VisibilityChecker.IsAccessible(field.Visibility, context.CurrentUnit, unit, context.LegacyVisibility))
+					return null;
 
-		return CaptureStructure(context, name, calls);
+				var child = CaptureStorage(context, field.Type, calls, active);
+				if (child is null)
+					return null;
+
+				fields.Add(new FieldFact(field.Name, child, field.Visibility));
+			}
+
+			var fact = new StructureFact(structure.Name, unit.Context.FilePath, structure.IsSequentialLayout, new Sequence<FieldFact>(fields));
+			if (calls.Structures.TryGetValue(fact, out var existing) && !ReferenceEquals(existing, structure))
+				return null;
+
+			calls.Structures[fact] = structure;
+			return new StorageType(structure.Name, Structure: fact);
+		}
+		finally
+		{
+			active.Remove(type.Identity);
+		}
 	}
 
 	/// <summary>
-	/// Captures source-defined nominal identity and complete accessible member
-	/// inventory. No old nominal symbol is retained by the query result.
+	/// Bounds the same recursive storage estimate used by ordinary local
+	/// validation. Saturation avoids overflow before checking array extent.
 	/// </summary>
-	private static StorageType? CaptureStructure(BindingContext context, string name, CallCapture calls)
+	private static long StorageBytes(StorageType type)
 	{
-		if (name.Contains('<') || name.Contains('[') || name.Contains('*'))
-			return null;
+		const long limit = 1_048_577;
+		if (type.Length is { } length)
+			return Math.Min(limit, StorageBytes(type.Item!) * length);
 
-		if (context.ResolveType(name) is not StructTypeSymbol { IsLayoutComplete: true } type
-			|| type.IsCanonicalFormatter || type.RequiresProducerLayout || type.ProjectOpenFields is not null
-			|| type.EmbeddedType is not null || type.HasDestructor || OwnershipTypeFacts.NeedsDestruction(type, context)
-			|| context.GenericStructTemplates.ContainsKey(type.Name)
-			|| context.HasInvalidAggregateMembers(type.Name, isUnion: false)
-			|| !context.SymbolUnits.TryGetValue(type.Name, out var unit))
-			return null;
+		if (type.Structure is not { } structure)
+			return TypeSymbol.PrimitiveByteSize(TypeSymbol.FromName(type.Element)!);
 
-		var fields = new List<FieldFact>();
-		var names = new HashSet<string>(StringComparer.Ordinal);
-		foreach (var field in type.Fields)
+		long size = 0;
+		foreach (var field in structure.Fields.Items)
 		{
-			if (!IsScalar(field.Type) || field.IsCycleCut || !names.Add(field.Name)
-				|| !VisibilityChecker.IsAccessible(field.Visibility, context.CurrentUnit, unit, context.LegacyVisibility))
-				return null;
-
-			fields.Add(new FieldFact(field.Name, field.Type.Name, field.Visibility));
+			size += StorageBytes(field.Type);
+			if (size >= limit)
+				return limit;
 		}
 
-		var fact = new StructureFact(type.Name, unit.Context.FilePath, type.IsSequentialLayout, new Sequence<FieldFact>(fields));
-		if (calls.Structures.TryGetValue(fact, out var existing) && !ReferenceEquals(existing, type))
-			return null;
-
-		calls.Structures[fact] = type;
-		return new StorageType(type.Name, Structure: fact);
+		return size;
 	}
 
-	private static StorageType? CreateArrayType(string element, int length)
+	private static StorageType? CreateArrayType(StorageType item, int length)
 	{
-		var primitive = TypeSymbol.FromName(element);
-		if (!IsScalar(primitive) || length <= 0 || (long)length * TypeSymbol.PrimitiveByteSize(primitive!) > 1_048_576)
+		if (length <= 0 || StorageBytes(item) * length > 1_048_576)
 			return null;
 
-		return new StorageType(element, length);
+		return new StorageType(item.Element, length, Item: item);
 	}
 
 	/// <summary>
@@ -328,8 +364,8 @@ internal static class ScalarBodyBindingQueries
 	{
 		if (expression is StructInitializationExpressionSyntax initializer)
 		{
-			var storage = CaptureStructure(context, initializer.StructTypeName, calls);
-			if (storage is null)
+			var storage = ResolveStorage(context, initializer.StructTypeName, calls);
+			if (storage?.Structure is null)
 				return null;
 
 			var members = new List<InitializerFact>();
@@ -345,17 +381,22 @@ internal static class ScalarBodyBindingQueries
 			return new StructureValueFact(storage, new Sequence<InitializerFact>(members));
 		}
 
-		if (expression is MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax owner } memberAccess)
+		if (expression is MemberAccessExpressionSyntax memberAccess)
 		{
-			// Qualified globals and type-name receivers precede ordinary
-			// member lookup. Leave those interpretations to the full binder.
-			if (!calls.Names.TryGetValue(owner.Name, out var receiverType) || receiverType.Structure is null
-				|| context.ResolveType(owner.Name) is not null
-				|| context.ExpandNamespaceAlias(context.CurrentUnit, owner.Name) != owner.Name
-				|| context.ResolveQualifiedGlobal(owner.Name, memberAccess.MemberName, calls.Scope) is not null)
+			var receiver = CaptureValue(context, memberAccess.Expression, binaries, calls);
+			if (receiver is not (IdentifierFact or MemberFact or IndexFact)
+				|| ValueType(null, receiver, calls.Names, [])?.Structure is null)
 				return null;
 
-			return new MemberFact(owner.Name, memberAccess.MemberName);
+			// A dotted type or qualified global wins before ordinary member
+			// lookup. Probe every prefix, including nested member receivers.
+			var dotted = DottedName(memberAccess.Expression);
+			if (dotted is not null && (context.ResolveType(dotted) is not null
+				|| context.ExpandNamespaceAlias(context.CurrentUnit, dotted) != dotted
+				|| context.ResolveQualifiedGlobal(dotted, memberAccess.MemberName, calls.Scope) is not null))
+				return null;
+
+			return new MemberFact(receiver, memberAccess.MemberName);
 		}
 
 		if (expression is ArrayInitializationExpressionSyntax array)
@@ -383,10 +424,11 @@ internal static class ScalarBodyBindingQueries
 			return value is null ? null : new ReplicationFact(value, (int)count.Value);
 		}
 
-		if (expression is IndexExpressionSyntax { Left: IdentifierExpressionSyntax receiver } indexExpression)
+		if (expression is IndexExpressionSyntax indexExpression)
 		{
+			var receiver = CaptureValue(context, indexExpression.Left, binaries, calls);
 			var index = CaptureValue(context, indexExpression.Index, binaries, calls);
-			return index is null ? null : new IndexFact(receiver.Name, index);
+			return index is null || receiver is not (IdentifierFact or MemberFact or IndexFact) ? null : new IndexFact(receiver, index);
 		}
 
 		if (expression is CallExpressionSyntax call)
@@ -425,6 +467,22 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	/// <summary>
+	/// Reconstructs a pure dotted spelling for the same precedence checks
+	/// performed by the ordinary member validator. Index paths have no such
+	/// namespace or type-name interpretation.
+	/// </summary>
+	private static string? DottedName(ExpressionSyntax expression)
+	{
+		if (expression is IdentifierExpressionSyntax identifier)
+			return identifier.Name;
+
+		if (expression is MemberAccessExpressionSyntax member && DottedName(member.Expression) is { } prefix)
+			return prefix + "." + member.MemberName;
+
+		return null;
+	}
+
+	/// <summary>
 	/// Resolves only direct, ordinary scalar calls with types derived from
 	/// captured literals, lexical names and admitted operations. The existing overload and default queries own selection.
 	/// All receiver, conversion, safety and recovery cases remain with the binder.
@@ -452,7 +510,7 @@ internal static class ScalarBodyBindingQueries
 			if (type is not { IsPrimitive: true })
 				return null;
 
-			argumentTypes.Add(type.Restore());
+			argumentTypes.Add(calls.Restore(type));
 			arguments.Add(fact);
 		}
 
@@ -630,13 +688,7 @@ internal static class ScalarBodyBindingQueries
 	{
 		// A bare typed local is not an explicit val. Its aggregate storage can
 		// be written through a projection even when the slot cannot be replaced.
-		var root = assignment.Target switch
-		{
-			IdentifierFact identifier => identifier.Name,
-			MemberFact member => member.Receiver,
-			IndexFact index => index.Receiver,
-			_ => null
-		};
+		var root = RootName(assignment.Target);
 
 		if (root is null || !access.TryGetValue(root, out var capability))
 			return false;
@@ -649,6 +701,21 @@ internal static class ScalarBodyBindingQueries
 		var target = ValueType(query, assignment.Target, names, binaries);
 		return target is { IsPrimitive: true } && actual == target
 			&& BindOperation(assignment.Index, "=", target, binaries) is not null;
+	}
+
+	/// <summary>
+	/// Projection mutability belongs to the root local throughout the finite
+	/// by-value aggregate path. References are not part of this domain yet.
+	/// </summary>
+	private static string? RootName(ValueFact value)
+	{
+		return value switch
+		{
+			IdentifierFact identifier => identifier.Name,
+			MemberFact member => RootName(member.Receiver),
+			IndexFact index => RootName(index.Receiver),
+			_ => null
+		};
 	}
 
 	/// <summary>
@@ -667,7 +734,7 @@ internal static class ScalarBodyBindingQueries
 			{
 				var field = structure.Fields.Items.FirstOrDefault(candidate => candidate.Name == member.Name);
 				if (field is null || !initialized.Add(member.Name)
-					|| ValueType(query, member.Value, names, binaries) != new StorageType(field.Type))
+					|| ValueType(query, member.Value, names, binaries) != field.Type)
 					return null;
 			}
 
@@ -676,11 +743,11 @@ internal static class ScalarBodyBindingQueries
 
 		if (value is MemberFact memberRead)
 		{
-			if (!names.TryGetValue(memberRead.Receiver, out var ownerType) || ownerType.Structure is not { } owner)
+			if (ValueType(query, memberRead.Receiver, names, binaries)?.Structure is not { } owner)
 				return null;
 
 			var field = owner.Fields.Items.FirstOrDefault(candidate => candidate.Name == memberRead.Name);
-			return field is null ? null : new StorageType(field.Type);
+			return field?.Type;
 		}
 
 		if (value is ArrayFact array)
@@ -689,28 +756,28 @@ internal static class ScalarBodyBindingQueries
 			foreach (var element in array.Elements.Items)
 			{
 				var actual = ValueType(query, element, names, binaries);
-				if (actual is not { IsPrimitive: true } || (elementType is not null && actual != elementType))
+				if (actual is null || (elementType is not null && actual != elementType))
 					return null;
 
 				elementType = actual;
 			}
 
-			return elementType is null ? null : CreateArrayType(elementType.Element, array.Elements.Items.Count);
+			return elementType is null ? null : CreateArrayType(elementType, array.Elements.Items.Count);
 		}
 
 		if (value is ReplicationFact replication)
 		{
 			var element = ValueType(query, replication.Value, names, binaries);
-			return element is { IsPrimitive: true } ? CreateArrayType(element.Element, replication.Count) : null;
+			return element is null ? null : CreateArrayType(element, replication.Count);
 		}
 
 		if (value is IndexFact projection)
 		{
-			if (!names.TryGetValue(projection.Receiver, out var arrayType) || arrayType.Length is null
+			if (ValueType(query, projection.Receiver, names, binaries) is not { Length: not null, Item: { } item }
 				|| ValueType(query, projection.Index, names, binaries) != new StorageType("int"))
 				return null;
 
-			return new StorageType(arrayType.Element);
+			return item;
 		}
 
 		if (value is CallFact call)
@@ -751,7 +818,7 @@ internal static class ScalarBodyBindingQueries
 		if (!storage.IsPrimitive)
 			return null;
 
-		var type = storage.Restore();
+		var type = TypeSymbol.FromName(storage.Element)!;
 		var operand = new IdentifierExpressionSyntax(default, "operand");
 		var syntax = new BinaryExpressionSyntax(default, operand, spelling, operand);
 		var bound = BinaryExpressionBinder.BindScalarBuiltin(syntax, type);
@@ -783,10 +850,10 @@ internal static class ScalarBodyBindingQueries
 	private sealed record BinaryFact(int Index, string Operator, ValueFact Left, ValueFact Right) : ValueFact;
 	private sealed record StructureValueFact(StorageType Type, Sequence<InitializerFact> Members) : ValueFact;
 	private sealed record InitializerFact(string Name, ValueFact Value);
-	private sealed record MemberFact(string Receiver, string Name) : ValueFact;
+	private sealed record MemberFact(ValueFact Receiver, string Name) : ValueFact;
 	private sealed record ArrayFact(Sequence<ValueFact> Elements) : ValueFact;
 	private sealed record ReplicationFact(ValueFact Value, int Count) : ValueFact;
-	private sealed record IndexFact(string Receiver, ValueFact Index) : ValueFact;
+	private sealed record IndexFact(ValueFact Receiver, ValueFact Index) : ValueFact;
 	private sealed record CallFact(int Index, string Target, string FilePath, StorageType ReturnType, Sequence<ValueFact> Arguments,
 		Sequence<StorageType> ArgumentTypes, Sequence<BoundDefaultArgument> Defaults) : ValueFact;
 	private sealed record BindingPlan(Sequence<LocalBinding> Locals, Sequence<BinaryBinding> Binaries, Sequence<CallFact> Calls);
@@ -801,6 +868,14 @@ internal static class ScalarBodyBindingQueries
 		public List<(CallExpressionSyntax Syntax, FunctionSymbol Target)> Targets { get; } = [];
 		public List<CallFact> Facts { get; } = [];
 		public Dictionary<StructureFact, StructTypeSymbol> Structures { get; } = [];
+
+		internal TypeSymbol Restore(StorageType storage)
+		{
+			if (storage.Length is { } size)
+				return new ArrayTypeSymbol(Restore(storage.Item!), size);
+
+			return storage.Structure is { } structure ? Structures[structure] : TypeSymbol.FromName(storage.Element)!;
+		}
 	}
 	private sealed record BinaryBinding(int Index, string OperandType, string OperationType, string ResultType, BuiltinBinaryOperatorKind Kind);
 	private sealed record LocalBinding(int Index, StorageType Type);
@@ -810,20 +885,15 @@ internal static class ScalarBodyBindingQueries
 	/// domain. Compound symbols are recreated for the current revision.
 	/// </summary>
 	private sealed record StructureFact(string Name, string FilePath, bool Sequential, Sequence<FieldFact> Fields);
-	private sealed record FieldFact(string Name, string Type, Visibility Visibility);
+	private sealed record FieldFact(string Name, StorageType Type, Visibility Visibility);
 
-	private sealed record StorageType(string Element, int? Length = null, StructureFact? Structure = null)
+	/// <summary>
+	/// Immutable, recursively finite storage description. Array items and
+	/// nominal fields preserve their own identities through every projection.
+	/// </summary>
+	private sealed record StorageType(string Element, int? Length = null, StructureFact? Structure = null, StorageType? Item = null)
 	{
 		internal bool IsPrimitive => Length is null && Structure is null;
-
-		internal TypeSymbol Restore()
-		{
-			if (Structure is not null)
-				throw new InvalidOperationException("Nominal storage requires current-revision remapping.");
-
-			var primitive = TypeSymbol.FromName(Element)!;
-			return Length is { } size ? new ArrayTypeSymbol(primitive, size) : primitive;
-		}
 	}
 
 	/// <summary>
