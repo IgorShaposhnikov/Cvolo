@@ -1155,6 +1155,59 @@ public sealed class SnapshotTests
 	}
 
 	/// <summary>
+	/// Completed body warnings are reproduced from the ordinary producer,
+	/// reattached to the current source and invalidated by semantic or span edits.
+	/// </summary>
+	[Fact]
+	public void ScalarBodyBindingReplaysWarningsAtCurrentSourceOrigin()
+	{
+		const string main = "int main() { QueryNotify(); return 0; }";
+		const string library = "[MustUse(\"first\")] void QueryNotify() { }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var mainId = project.GetDocumentId("Main.cvl");
+		var libId = project.GetDocumentId("Lib.cvl");
+
+		QueryDependency Read(ProjectSnapshot snapshot, string? expected)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+			var diagnostics = snapshot.GetDocument(mainId).GetDiagnostics();
+			if (expected is null)
+			{
+				Assert.Empty(diagnostics);
+			}
+			else
+			{
+				var warning = Assert.Single(diagnostics);
+				Assert.Equal("CVL1012", warning.Id);
+				Assert.Contains(expected, warning.Message, StringComparison.Ordinal);
+				Assert.Equal(snapshot.GetDocument(mainId).Text.ToString().IndexOf("QueryNotify()", StringComparison.Ordinal), warning.Location.Span.Start);
+			}
+
+			return Assert.Single(context.GetBodyBindingReads(declaration), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+		}
+
+		var first = Read(original, "first");
+		var shifted = original.WithDocument(mainId, SourceText.From("\n" + main));
+		Assert.Same(first.Stamp, Read(shifted, "first").Stamp);
+		var innerEdit = original.WithDocument(mainId, SourceText.From(main.Replace("{ ", "{  ", StringComparison.Ordinal)));
+		Assert.NotSame(first.Stamp, Read(innerEdit, "first").Stamp);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var changed = original.WithDocument(libId, SourceText.From(library.Replace("first", "second", StringComparison.Ordinal)), mode);
+			Assert.NotSame(first.Stamp, Read(changed, "second").Stamp);
+			var removed = changed.WithDocument(libId, SourceText.From("void QueryNotify() { }"), mode);
+			Read(removed, null);
+		}
+
+		Assert.Same(first.Stamp, Read(original, "first").Stamp);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
 	/// Fixed-array binding retains concrete extents and element types, while
 	/// current locals and index expressions use the actual revision's syntax.
 	/// </summary>

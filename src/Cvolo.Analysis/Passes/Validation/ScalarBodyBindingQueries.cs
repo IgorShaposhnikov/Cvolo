@@ -11,6 +11,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Passes.Validation;
 
@@ -18,7 +19,7 @@ namespace Cvolo.Analysis.Passes.Validation;
 /// Captures the finite body domain whose ordinary Binder outputs can be
 /// completely remapped. On misses the ordinary validator alone determines
 /// semantics; on hits the immutable local, binary and call facts are replayed.
-/// Unsupported bodies and diagnostics stay with ordinary validation.
+/// Unsupported bodies and unrepresentable diagnostics stay with ordinary validation.
 /// </summary>
 internal static class ScalarBodyBindingQueries
 {
@@ -28,6 +29,15 @@ internal static class ScalarBodyBindingQueries
 	private static QueryInput<BodyInput?> Input(SourceBodyIdentity identity)
 	{
 		return new QueryInput<BodyInput?>("body.bind.scalar-inputs", identity);
+	}
+
+	/// <summary>
+	/// Exact source is required only by results that contain source-relative diagnostics.
+	/// A warning-free plan does not depend on trivia or absolute source offsets.
+	/// </summary>
+	private static QueryInput<string?> DiagnosticSource(SourceBodyIdentity identity)
+	{
+		return new QueryInput<string?>("body.bind.diagnostic-source", identity);
 	}
 
 	/// <summary>
@@ -58,12 +68,19 @@ internal static class ScalarBodyBindingQueries
 			return false;
 		}
 
+		var file = context.FileContexts[context.CurrentUnit!];
+		var span = function.Body.Span;
+		var source = span.Start >= 0 && span.Length >= 0 && span.End <= file.Source.Length
+			? file.Source.Substring(span.Start, span.Length)
+			: null;
+		context.SemanticQueries.SetBindingInput(DiagnosticSource(identity), source);
+
 		if (context.SemanticQueries.TryGetPreparedResult(Bind, identity, out var outcome))
 		{
 			if (outcome.Status != QueryResultStatus.Success || outcome.Value is not { } reused)
 				return false;
 
-			Replay(context, reused, declarations, binaries, calls);
+			Replay(context, reused, declarations, binaries, calls, file, span.Start);
 			return true;
 		}
 
@@ -73,10 +90,15 @@ internal static class ScalarBodyBindingQueries
 		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
 		using var reads = context.SemanticQueries.BeginReadCapture();
 		bindOrdinary();
-		var result = context.Diagnostics.Diagnostics.Count == diagnosticCount
-			&& before.Matches(context, declarations.Count, binaries.Count, calls.Targets.Count)
-			? CaptureResult(context, declarations, binaries, calls)
+		var warnings = CaptureWarnings(context, file, span, source, diagnosticCount);
+		var result = warnings is not null && before.Matches(context, declarations.Count, binaries.Count, calls.Targets.Count)
+			? CaptureResult(context, declarations, binaries, calls, warnings)
 			: null;
+		if (result is not null && context.Diagnostics.Diagnostics.Count != diagnosticCount + warnings!.Items.Count)
+			result = null;
+
+		if (result is not null && result.Warnings.Items.Count > 0)
+			context.SemanticQueries.ObserveBindingInput(DiagnosticSource(identity), source);
 
 		var dependencies = reads.Complete();
 		var status = result is null ? QueryResultStatus.Unsupported : QueryResultStatus.Success;
@@ -89,7 +111,7 @@ internal static class ScalarBodyBindingQueries
 	/// Resolve all current types, descriptors and defaults before publication.
 	/// </summary>
 	private static void Replay(BindingContext context, BindingPlan result, List<VariableDeclarationSyntax> declarations,
-		List<BinaryExpressionSyntax> binaries, CallCapture calls)
+		List<BinaryExpressionSyntax> binaries, CallCapture calls, CompilationContext file, int bodyStart)
 	{
 		var locals = result.Locals.Items.Select(local => (Syntax: declarations[local.Index], Type: calls.Restore(local.Type))).ToArray();
 		var operations = result.Binaries.Items.Select(operation =>
@@ -122,6 +144,35 @@ internal static class ScalarBodyBindingQueries
 			invocation.Syntax.AppendDefaultArguments(invocation.Defaults);
 			context.ResolvedCalls[invocation.Syntax] = invocation.Target;
 		}
+
+		foreach (var warning in result.Warnings.Items)
+		{
+			context.Diagnostics.ReportWarning(file, new TextSpan(bodyStart + warning.Offset, warning.Length), warning.Message, warning.Id);
+		}
+	}
+
+	/// <summary>
+	/// Retains only completed warnings owned by this exact source body. Errors,
+	/// cross-file diagnostics and spans outside the body require ordinary binding.
+	/// </summary>
+	private static Sequence<WarningFact>? CaptureWarnings(BindingContext context, CompilationContext file, TextSpan bodySpan, string? source, int first)
+	{
+		var diagnostics = context.Diagnostics.Diagnostics;
+		if (diagnostics.Count < first)
+			return null;
+
+		var warnings = new List<WarningFact>();
+		for (var index = first; index < diagnostics.Count; index++)
+		{
+			var diagnostic = diagnostics[index];
+			if (source is null || diagnostic.Severity != DiagnosticSeverity.Warning || !ReferenceEquals(diagnostic.Context, file)
+				|| diagnostic.Span.Start < bodySpan.Start || diagnostic.Span.Length < 0 || diagnostic.Span.End > bodySpan.End)
+				return null;
+
+			warnings.Add(new WarningFact(diagnostic.Span.Start - bodySpan.Start, diagnostic.Span.Length, diagnostic.Message, diagnostic.Id));
+		}
+
+		return new Sequence<WarningFact>(warnings);
 	}
 
 	private static BinaryOperandConversion RestoreConversion(CallCapture calls, ConversionFact conversion)
@@ -135,7 +186,7 @@ internal static class ScalarBodyBindingQueries
 	/// of what the validator would have produced. Reject unrepresented facts.
 	/// </summary>
 	private static BindingPlan? CaptureResult(BindingContext context, List<VariableDeclarationSyntax> declarations,
-		List<BinaryExpressionSyntax> binaries, CallCapture calls)
+		List<BinaryExpressionSyntax> binaries, CallCapture calls, Sequence<WarningFact> warnings)
 	{
 		var locals = new List<LocalBinding>();
 		for (var index = 0; index < declarations.Count; index++)
@@ -192,7 +243,7 @@ internal static class ScalarBodyBindingQueries
 			}
 		}
 
-		return new BindingPlan(new Sequence<LocalBinding>(locals), new Sequence<BinaryBinding>(operations), new Sequence<CallFact>(calls.Facts));
+		return new BindingPlan(new Sequence<LocalBinding>(locals), new Sequence<BinaryBinding>(operations), new Sequence<CallFact>(calls.Facts), warnings);
 	}
 
 	private static bool SameDefault(ExpressionSyntax expected, ExpressionSyntax actual)
@@ -981,7 +1032,8 @@ internal static class ScalarBodyBindingQueries
 	private sealed record IndexFact(ValueFact Receiver, ValueFact Index) : ValueFact;
 	private sealed record CallFact(int Index, string Target, string FilePath, StorageType ReturnType, Sequence<ValueFact> Arguments,
 		Sequence<StorageType> ArgumentTypes, Sequence<BoundDefaultArgument> Defaults) : ValueFact;
-	private sealed record BindingPlan(Sequence<LocalBinding> Locals, Sequence<BinaryBinding> Binaries, Sequence<CallFact> Calls);
+	private sealed record WarningFact(int Offset, int Length, string Message, string Id);
+	private sealed record BindingPlan(Sequence<LocalBinding> Locals, Sequence<BinaryBinding> Binaries, Sequence<CallFact> Calls, Sequence<WarningFact> Warnings);
 
 	/// <summary>
 	/// Current-revision remapping data, never included in a query key or result.
