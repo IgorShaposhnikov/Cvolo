@@ -1,6 +1,8 @@
+using System.Text.Json;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Queries;
 using Cvolo.Packaging;
+using Cvolo.Projects;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 
@@ -12,6 +14,14 @@ internal static class WorkspaceSemanticInputs
 {
 	internal sealed record DocumentInput(string FilePath, string Content);
 	internal sealed record TargetInput(string Triple, int PointerBytes);
+	internal sealed record PackageInput(string FilePath, ExternalSemanticUnitKind Kind, string? PackageId, string? Version, string? ArtifactFingerprint, string Source, string? Api, string Contracts, object? UnverifiedRevision);
+
+	internal static readonly QueryInput<string> ModuleClosure = new("compilation.module-closure");
+
+	internal static QueryInput<PackageInput> Package(int index)
+	{
+		return new QueryInput<PackageInput>("compilation.package:" + index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+	}
 
 	internal static readonly QueryInput<TargetInput> Target = new("compilation.target");
 
@@ -24,7 +34,7 @@ internal static class WorkspaceSemanticInputs
 	/// Captures the current source universe without inheriting documents removed from it.
 	/// The host target is selected at the adapter boundary, not during semantic evaluation.
 	/// </summary>
-	internal static QueryInputs Capture(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, QueryInputs? previous)
+	internal static QueryInputs Capture(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, IReadOnlyList<ExternalSemanticUnit> externalUnits, IReadOnlyList<string> baseSourceFiles, QueryInputs? previous)
 	{
 		var inputs = new QueryInputs().Capture(Target, new TargetInput(TargetTriple.HostTriple(), IntPtr.Size), previous);
 		foreach (var (id, document) in documents)
@@ -32,7 +42,37 @@ internal static class WorkspaceSemanticInputs
 			inputs = inputs.Capture(Document(id), new DocumentInput(document.FilePath, document.Text.ToString()), previous);
 		}
 
+		var closure = JsonSerializer.Serialize(new
+		{
+			Documents = documents.Select(pair => new { pair.Key.Value, pair.Value.FilePath }).ToArray(),
+			Packages = externalUnits.Select(unit => new { unit.PackageId, unit.PackageVersion, unit.Kind, unit.Unit.Context.FilePath }).ToArray(),
+			BaseSourceFiles = baseSourceFiles
+		});
+		inputs = inputs.Capture(ModuleClosure, closure, previous);
+		for (var index = 0; index < externalUnits.Count; index++)
+		{
+			var unit = externalUnits[index];
+			var contracts = JsonSerializer.Serialize(new
+			{
+				Defaultability = unit.DefaultabilityCertificates?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				Layouts = unit.StructLayouts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				Defaults = unit.CallableDefaults?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+				Abi = unit.AbiContracts?.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray()
+			});
+			// Never claim equality for a synthetic declaration without its exact producer data.
+			var unverified = unit.Kind == ExternalSemanticUnitKind.ExternalPackageApi && unit.SerializedApi is null && string.IsNullOrEmpty(unit.Unit.Context.Source)
+				? new object()
+				: null;
+			var value = new PackageInput(unit.Unit.Context.FilePath, unit.Kind, unit.PackageId, unit.PackageVersion, unit.ArtifactFingerprint, unit.Unit.Context.Source, unit.SerializedApi, contracts, unverified);
+			inputs = inputs.Capture(Package(index), value, previous);
+		}
+
 		return inputs;
+	}
+
+	internal static PackageInput ReadPackage(QueryInputs inputs, int index)
+	{
+		return (PackageInput)inputs.Read(Package(index)).Value!;
 	}
 
 	internal static DocumentInput ReadDocument(QueryInputs inputs, DocumentId id)

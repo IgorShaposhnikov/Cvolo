@@ -36,6 +36,7 @@ internal static class ExternalPackageToolingFixture
 		var externalUnits = roundTripped.CreateCompilationUnits(packageId, version)
 			.Select((unit, index) => new ExternalSemanticUnit(unit, ExternalSemanticUnitKind.ExternalPackageApi, packageId, version)
 			{
+				SerializedApi = Convert.ToBase64String(roundTripped.Serialize()),
 				SyntaxFactory = () => roundTripped.CreateCompilationUnits(packageId, version)[index]
 			})
 			.ToArray();

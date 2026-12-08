@@ -226,4 +226,23 @@ public sealed class SnapshotTests
 		Assert.Equal(EditedText, WorkspaceSemanticInputs.ReadDocument(edited.CompilationInputs, main).Content);
 		Assert.Equal(EditedText, edited.GetAnalysis().UnitsByDocument[main]!.Context.Source);
 	}
+
+	/// <summary>
+	/// A package API revision is independent of a consumer body edit. Replacing the
+	/// producer artifact under the same package identity changes the captured version.
+	/// </summary>
+	[Fact]
+	public void PackageInputsTrackArtifactRevisionIndependentlyOfConsumerSource()
+	{
+		var (original, document) = ExternalPackageToolingFixture.Create(OriginalText, ExternalPackageToolingFixture.NativeSurface());
+		var edited = original.WithDocument(document.Id, SourceText.From(EditedText));
+		var key = WorkspaceSemanticInputs.Package(0);
+		Assert.Same(original.CompilationInputs.Read(key).Stamp, edited.CompilationInputs.Read(key).Stamp);
+
+		var package = Assert.Single(edited.ExternalUnits);
+		var replaced = ProjectSnapshot.CreateOwned(edited.ProjectId,
+			new Dictionary<DocumentId, DocumentSnapshot>(), [package with { ArtifactFingerprint = "new-artifact" }], previous: edited);
+		Assert.NotSame(edited.CompilationInputs.Read(key).Stamp, replaced.CompilationInputs.Read(key).Stamp);
+		Assert.Equal("new-artifact", WorkspaceSemanticInputs.ReadPackage(replaced.CompilationInputs, 0).ArtifactFingerprint);
+	}
 }

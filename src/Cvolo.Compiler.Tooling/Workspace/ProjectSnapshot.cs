@@ -88,7 +88,7 @@ public sealed class ProjectSnapshot
 		BaseSourceFiles = baseSourceFiles;
 		_preparsed = preparsed;
 		Observer = observer ?? NoopCompilerObserver.Instance;
-		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, previous?.CompilationInputs);
+		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, externalUnits, baseSourceFiles, previous?.CompilationInputs);
 		SemanticQueries = new QuerySnapshot(CompilationInputs, previous?.SemanticQueries, Observer);
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;

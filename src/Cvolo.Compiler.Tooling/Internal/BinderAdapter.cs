@@ -158,11 +158,13 @@ internal static class BinderAdapter
 					.OfType<StructDeclarationSyntax>().Sum(declaration => declaration.Fields.Count))
 				.ThenBy(unit => unit.Context?.FilePath, StringComparer.OrdinalIgnoreCase)
 				.ToList();
-			foreach (var external in snapshot.ExternalUnits)
+			for (var externalIndex = 0; externalIndex < snapshot.ExternalUnits.Count; externalIndex++)
 			{
+				var external = snapshot.ExternalUnits[externalIndex];
+				var package = WorkspaceSemanticInputs.ReadPackage(snapshot.CompilationInputs, externalIndex);
 				allUnits.Add(external.Unit);
 				binder.Context.FileContexts[external.Unit] = external.Unit.Context;
-				if (external.Kind == ExternalSemanticUnitKind.ExternalPackageApi)
+				if (package.Kind == ExternalSemanticUnitKind.ExternalPackageApi)
 				{
 					binder.Context.ExternalPackageUnits.Add(external.Unit);
 					if (external.DefaultabilityCertificates is { Count: > 0 } certificates)
@@ -175,16 +177,16 @@ internal static class BinderAdapter
 					{
 						foreach (var (_, plan) in layouts)
 						{
-							binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(external.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing.")));
+							binder.Context.LayoutService.RegisterImportedPlan(plan, new PackageModuleKey(package.PackageId ?? throw new InvalidOperationException("Resolved package ID is missing."), package.Version ?? throw new InvalidOperationException("Resolved package version is missing.")));
 						}
 					}
 				}
 				else
 					binder.Context.PackageTemplateUnits.Add(external.Unit);
 
-				if (external.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
+				if (package.PackageId is { } externalPackageId && external.Unit.Context is { } externalContext)
 					{
-						binder.Context.RegisterPackageUnit(externalContext, externalPackageId, external.PackageVersion ?? throw new InvalidOperationException("Resolved package version is missing."), external.ArtifactFingerprint, requiresProducerLayout: external.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
+						binder.Context.RegisterPackageUnit(externalContext, externalPackageId, package.Version ?? throw new InvalidOperationException("Resolved package version is missing."), package.ArtifactFingerprint, requiresProducerLayout: package.Kind == ExternalSemanticUnitKind.ExternalPackageApi && external.StructLayouts is { Count: > 0 });
 						if (external.AbiContracts is not null)
 							binder.Context.RegisterImportedAbiContracts(externalContext, external.AbiContracts);
 					}
