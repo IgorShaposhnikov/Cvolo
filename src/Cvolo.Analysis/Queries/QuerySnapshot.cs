@@ -116,6 +116,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private readonly ICompilerObserver _observer = observer ?? NoopCompilerObserver.Instance;
 	private readonly Dictionary<QueryRequest, QueryEntry> _entries = new();
 	private readonly Dictionary<object, HashSet<QueryRequest>> _dependents = new();
+	private readonly Dictionary<int, QueryReadCapture> _captures = new();
 	private long _hits;
 	private long _computations;
 	private long _reuses;
@@ -228,7 +229,10 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			try
 			{
 				var execution = new QueryExecution(this, cancellation, _limits);
-				return execution.Get(definition.Request(key)).AsResult<TResult>();
+				var request = definition.Request(key);
+				var entry = execution.Get(request);
+				RecordDemand(request, entry);
+				return entry.AsResult<TResult>();
 			}
 			finally
 			{
@@ -239,6 +243,71 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		finally
 		{
 			Monitor.Exit(_gate);
+		}
+	}
+
+	/// <summary>
+	/// Records the actual dependencies observed by a revision-local builder pass.
+	/// The scope is thread-confined, nestable, and independent of cache retention.
+	/// It does not authorize cross-revision reuse of the mutable builder.
+	/// </summary>
+	internal QueryReadCapture BeginReadCapture()
+	{
+		lock (_gate)
+		{
+			var thread = Environment.CurrentManagedThreadId;
+			var capture = new QueryReadCapture(this, thread, _captures.GetValueOrDefault(thread));
+			_captures[thread] = capture;
+			return capture;
+		}
+	}
+
+	internal void EndReadCapture(QueryReadCapture capture)
+	{
+		lock (_gate)
+		{
+			if (capture.Thread != Environment.CurrentManagedThreadId
+				|| !_captures.TryGetValue(capture.Thread, out var active) || !ReferenceEquals(active, capture))
+				throw new InvalidOperationException("Semantic read captures must close in their owning thread and nesting order.");
+
+			if (capture.Parent is { } parent)
+				_captures[capture.Thread] = parent;
+			else
+				_captures.Remove(capture.Thread);
+		}
+	}
+
+	/// <summary>
+	/// Captures the completed graph before eviction. Cache hits and validated
+	/// ancestor entries contribute the same reads as fresh evaluations.
+	/// </summary>
+	private void RecordDemand(QueryRequest request, QueryEntry entry)
+	{
+		if (!_captures.TryGetValue(Environment.CurrentManagedThreadId, out var capture))
+			return;
+
+		for (var current = capture; current is not null; current = current.Parent)
+		{
+			var pending = new Stack<(QueryRequest Request, QueryEntry Entry)>();
+			pending.Push((request, entry));
+			while (pending.TryPop(out var item))
+			{
+				if (!current.Add(new QueryDependency(item.Request, item.Entry.Stamp)))
+					continue;
+
+				foreach (var dependency in item.Entry.Dependencies)
+				{
+					if (dependency.Key is QueryRequest child && _entries.TryGetValue(child, out var published)
+						&& ReferenceEquals(published.Stamp, dependency.Stamp))
+					{
+						pending.Push((child, published));
+					}
+					else
+					{
+						current.Add(dependency);
+					}
+				}
+			}
 		}
 	}
 

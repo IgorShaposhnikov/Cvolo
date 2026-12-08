@@ -480,4 +480,43 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(5, first.Get(parent, 0));
 		GC.KeepAlive(first);
 	}
+
+	/// <summary>
+	/// Actual read observation works even after graph eviction and includes
+	/// dependencies reached through hits and ancestor reuse. Nested observations
+	/// do not replace their parent's read set.
+	/// </summary>
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	public void BodyReadCaptureIncludesTransitiveDependencies(int mode)
+	{
+		var input = new QueryInput<int>("body.input");
+		var leaf = new QueryDefinition<int, int>("body.leaf", (query, _) => query.Read(input), revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("body.root", (query, key) => query.Require(leaf, key) + 1, revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 2);
+		var original = new QuerySnapshot(inputs);
+		Assert.Equal(3, original.Get(root, 0));
+		var next = original.ApplyChanges(inputs, (QueryCacheMode)mode);
+
+		using var outer = next.BeginReadCapture();
+		Assert.Equal(3, next.Get(root, 0));
+		using (var nested = next.BeginReadCapture())
+		{
+			Assert.Equal(3, next.Get(root, 0));
+			var observations = nested.Complete();
+			Assert.Contains(observations, read => Equals(input, read.Key));
+			Assert.Contains(observations, read => Equals(leaf.Request(0), read.Key));
+		}
+
+		next.SetBindingInput(input, 8);
+		Assert.Equal(9, next.Get(root, 0));
+		var reads = outer.Complete();
+		Assert.Equal(2, reads.Count(read => Equals(input, read.Key)));
+		Assert.Equal(2, reads.Where(read => Equals(input, read.Key)).Select(read => read.Stamp).Distinct().Count());
+		Assert.Contains(reads, read => Equals(root.Request(0), read.Key));
+		Assert.Equal(3, original.Get(root, 0));
+		GC.KeepAlive(original);
+	}
 }

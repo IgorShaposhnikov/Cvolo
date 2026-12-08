@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -34,16 +35,19 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	// Innermost breakable/continuable constructs, used to route break/continue edge states.
 	private readonly List<FlowFrameBase> _frames = [];
+	private readonly List<QueryDiagnostic> _diagnostics = [];
 	private IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> _callPlans = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
 
 	/// <summary>
 	/// Analyzes a concrete function body, seeding its local scope with initialized parameters.
 	/// </summary>
-	public void Analyze(FunctionDeclarationSyntax func)
+	public BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func)
 	{
 		if (!func.HasBody)
-			return;
+			return new BodyFlowAnalysisResult([], []);
 
+		using var reads = context.SemanticQueries.BeginReadCapture();
+		_diagnostics.Clear();
 		_referenceProvenance.Clear();
 		_reportedSpans.Clear();
 		_reportedVariantSpans.Clear();
@@ -68,6 +72,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 			}
 
 			AnalyzeBlock(func.Body, scope, new State());
+			return new BodyFlowAnalysisResult(Array.AsReadOnly(_diagnostics.ToArray()), reads.Complete());
 		}
 		finally
 		{
@@ -75,6 +80,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 				context.PopGenericScope();
 
 			_callPlans = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
+			_diagnostics.Clear();
 		}
 	}
 
@@ -982,7 +988,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		var message = active is null
 			? $"Cannot read variant '{member.MemberName}' of union '{unionType.Name}': the active variant is not known at this point. Use 'is' or 'switch'."
 			: $"Cannot read variant '{member.MemberName}' of union '{unionType.Name}': its active variant is '{active}'. Use 'is' or 'switch' to check the variant.";
-		context.Diagnostics.Report(context.FileContexts[unit], member.Span, message, DiagnosticIds.InactiveUnionVariantRead);
+		_diagnostics.Add(new QueryDiagnostic(context.FileContexts[unit].FilePath, member.Span, DiagnosticIds.InactiveUnionVariantRead, message, DiagnosticSeverity.Error));
 	}
 
 	private static State SetActiveVariant(State state, MovePath path, string variant)
@@ -1243,7 +1249,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		var message = path.Depth == 0
 			? $"Variable '{path.Root}' may be uninitialized on this path."
 			: $"'{path}' may be uninitialized on this path.";
-		context.Diagnostics.Report(context.FileContexts[unit], span, message, DiagnosticIds.UseOfPossiblyUninitializedVariable);
+		_diagnostics.Add(new QueryDiagnostic(context.FileContexts[unit].FilePath, span, DiagnosticIds.UseOfPossiblyUninitializedVariable, message, DiagnosticSeverity.Error));
 	}
 
 	// Support types

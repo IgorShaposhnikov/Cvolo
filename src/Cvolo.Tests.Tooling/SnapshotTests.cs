@@ -333,7 +333,15 @@ public sealed class SnapshotTests
 		void AssertCall(ProjectSnapshot snapshot, bool exact)
 		{
 			var analysis = snapshot.GetAnalysis();
-			var entry = Assert.Single(analysis.BinderContext!.ResolvedCalls.Where(pair => pair.Key.FunctionName == "Read"));
+			var context = analysis.BinderContext!;
+			var entry = Assert.Single(context.ResolvedCalls.Where(pair => pair.Key.FunctionName == "Read"));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var reads = context.GetBodyBindingReads(function);
+			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "call.resolve.visible" });
+			Assert.Contains(reads, read => read.Key is QueryRequest { Name: "lookup.overload.visible" });
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.call-plans" });
 			Assert.Equal(exact ? "int" : "long", entry.Value.Parameters[0].Type.Name);
 			Assert.Equal(exact ? 2 : 1, entry.Key.Arguments.Count);
 			if (exact)

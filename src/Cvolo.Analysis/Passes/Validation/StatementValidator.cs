@@ -104,6 +104,10 @@ internal sealed class StatementValidator(
 		if (block is null)
 			return;
 
+		// Only the root block owns a binding observation scope. Nested lexical
+		// blocks contribute to it; recursively demanded specializations have
+		// independent scopes and also contribute their actual reads to the caller.
+		using var reads = ReferenceEquals(block, currentFunc.Body) ? context.SemanticQueries.BeginReadCapture() : null;
 		_validation.LabelScopes.Push([]);
 		try
 		{
@@ -111,6 +115,9 @@ internal sealed class StatementValidator(
 			{
 				CheckStatement(stmt, scope, currentFunc);
 			}
+
+			if (reads is not null)
+				context.RecordBodyBindingReads(currentFunc, reads.Complete());
 		}
 		finally
 		{
