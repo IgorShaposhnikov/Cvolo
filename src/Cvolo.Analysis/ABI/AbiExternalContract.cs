@@ -12,13 +12,19 @@ internal static class AbiExternalContract
 	public static bool TryEncode(AbiSignaturePlan plan, out string contract)
 	{
 		contract = string.Empty;
-		if (plan.Target.Triple == "host" || plan.Target.DataLayout is null || !plan.Target.IsLayoutSupported)
+		if (plan.Target.Triple == "host" || !plan.Target.IsLayoutSupported)
 			return false;
 
 		var builder = new StringBuilder("abi-signature:");
 		AppendNumber(builder, AbiSignaturePlan.ContractRevision);
 		AppendString(builder, plan.Target.Triple);
-		AppendString(builder, plan.Target.DataLayout);
+		AppendNumber(builder, plan.Target.PointerAlignment);
+		AppendNumber(builder, plan.Target.IsLittleEndian ? 1 : 0);
+		foreach (var bits in new[] { 8, 16, 32, 64 })
+		{
+			AppendNumber(builder, plan.Target.ScalarAlignment('i', bits));
+			AppendNumber(builder, plan.Target.ScalarAlignment('f', bits));
+		}
 		AppendNumber(builder, plan.Target.PointerBytes);
 		AppendNumber(builder, (int)plan.Target.NativeAggregateFamily);
 		AppendNumber(builder, (int)plan.Kind);

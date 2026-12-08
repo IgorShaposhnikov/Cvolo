@@ -59,11 +59,11 @@ public sealed class AbiSignaturePlan
 		Attributes = Array.AsReadOnly(attributes.ToArray());
 	}
 
-	public const int ContractRevision = 1;
+	public const int ContractRevision = 2;
 
 	/// <summary>
 	/// Creates a durable descriptor only for signatures with external semantic type keys
-	/// and an explicit target data layout. Local identities cannot cross package boundaries.
+	/// and a supported explicit target profile. Local identities cannot cross package boundaries.
 	/// </summary>
 	public bool TryGetExternalContract(out string contract)
 	{

@@ -58,7 +58,7 @@ public sealed partial class BindingContext
 				continue;
 			}
 
-			Diagnostics.Report(unit.Context, declaration.NameSpan, $"Imported callable '{symbol.Name}' has an incompatible ABI contract. Rebuild the package for this compiler and target.", DiagnosticIds.DuplicateDefinitionOf);
+			Diagnostics.Report(unit.Context, declaration.NameSpan, $"Imported callable '{symbol.Name}' has an incompatible ABI contract. Rebuild the package for this compiler and target.", DiagnosticIds.ImportedCallableAbiMismatch);
 		}
 	}
 
