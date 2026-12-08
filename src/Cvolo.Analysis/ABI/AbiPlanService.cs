@@ -104,7 +104,15 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	public bool TryGetValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn, out AbiValuePlan plan)
 	{
 		plan = null!;
-		if (type.Identity.IsDependent || type.OpenApplication is not null)
+		if (type.Identity.IsDependent || type.OpenApplication is not null || type.Equals(TypeSymbol.Null))
+			return false;
+
+		if (type.Equals(TypeSymbol.Void) && !isReturn)
+			return false;
+
+		// A recovery sentinel or an unresolved nominal name is not a runtime type.
+		// Do not let the backend's legacy integer fallback certify a callable.
+		if (type.GetType() == typeof(TypeSymbol) && type.Identity.Primitive == PrimitiveKind.None)
 			return false;
 
 		if (kind != AbiSignatureKind.Native || !NativeAbiAggregateClassification.RequiresTargetClassification(type))

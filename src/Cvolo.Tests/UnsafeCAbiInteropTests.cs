@@ -471,6 +471,25 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.Equal(promotes ? AbiScalarConversion.ZeroExtendToInt32 : AbiScalarConversion.None, AbiPlanService.GetVariadicScalarConversion(type));
 	}
 
+	/// <summary>
+	/// Recovery symbols and null literals must never become concrete callable ABI types.
+	/// </summary>
+	[Theory]
+	[InlineData(AbiSignatureKind.Internal)]
+	[InlineData(AbiSignatureKind.Native)]
+	[InlineData(AbiSignatureKind.SafeDelegateThunk)]
+	public void ManagedSignatureRejectsNonRuntimeTypes(AbiSignatureKind kind)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var unresolved = new TypeSymbol("int");
+
+		Assert.False(service.TryGetSignature(unresolved, [], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [unresolved], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.Null], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.Void], kind, null, false, out _));
+		Assert.True(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.Int], kind, null, false, out _));
+	}
+
 	[Fact]
 	public void AggregateSemanticPlan_RejectsUnknownTarget()
 	{
