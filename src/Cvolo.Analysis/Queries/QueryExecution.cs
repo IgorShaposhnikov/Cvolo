@@ -190,6 +190,12 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 			object stamp;
 			if (dependency.Key is QueryRequest request)
 			{
+				// The historical request may retain an arena-local key or callback.
+				// Never execute it in the current revision to test its validity.
+				// Recompute the parent, which must demand current dependencies.
+				if (!request.Reusable)
+					return false;
+
 				stamp = Get(request).Stamp;
 			}
 			else

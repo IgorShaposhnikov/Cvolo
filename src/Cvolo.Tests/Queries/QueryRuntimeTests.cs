@@ -409,4 +409,45 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(diagnostic, Assert.Single(snapshot.GetResult(parent, true).Diagnostics));
 		Assert.Equal(1L, snapshot.GetFamilyStatistics("diagnostic.probe").Computations);
 	}
+
+	/// <summary>
+	/// Revalidating a stable parent must not execute its old arena-local child.
+	/// The current evaluator supplies the replacement key from current inputs.
+	/// </summary>
+	[Fact]
+	public void AncestorValidationDoesNotExecuteSnapshotLocalDependency()
+	{
+		var currentKey = new QueryInput<object>("current.local.key");
+		var oldKey = new object();
+		var newKey = new object();
+		var allowed = oldKey;
+		var local = new QueryDefinition<object, int>("local", (_, key) =>
+		{
+			Assert.Same(allowed, key);
+			return ReferenceEquals(key, oldKey) ? 1 : 2;
+		});
+		var parent = new QueryDefinition<int, int>("stable", (query, _) =>
+		{
+			var key = query.Read(currentKey);
+			return query.Require(local, key);
+		}, revisionIndependent: true);
+		var inputs = new QueryInputs().With(currentKey, oldKey);
+		var first = new QuerySnapshot(inputs);
+		Assert.Equal(1, first.Get(parent, 0));
+
+		// Directly exercise the dangerous ordering: the local dependency can be
+		// encountered before the input that selects a different local key.
+		var dependent = new QueryDefinition<int, int>("dependent", (query, _) =>
+			query.Require(local, allowed), revisionIndependent: true);
+		Assert.Equal(1, first.Get(dependent, 0));
+		allowed = newKey;
+
+		var next = first.ApplyChanges(inputs.With(currentKey, newKey));
+		Assert.Equal(2, next.Get(dependent, 0));
+		Assert.Equal(2, next.Get(parent, 0));
+		Assert.Equal(0L, next.Statistics.Reuses);
+		Assert.Equal(1L, next.GetFamilyStatistics("local").Computations);
+		Assert.Equal(1, first.Get(dependent, 0));
+		GC.KeepAlive(first);
+	}
 }
