@@ -96,7 +96,7 @@ public sealed class ProjectSnapshot
 		_lazyCodeFixes = new ObservedLazy<CodeFixIndex>(() => CodeFixIndex.Build(this), Observer, "code_fixes", initialSnapshotId, this);
 		_lazyOccurrences = new ObservedLazy<OccurrenceIndex>(() => OccurrenceIndex.Build(this), Observer, "occurrences", initialSnapshotId, this);
 		_lazyParsedUnits = new ObservedLazy<IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?>>(
-			() => ParseAll().UnitsByDocument, Observer, "parsed_units", initialSnapshotId, this);
+			() => ParserAdapter.ParseFresh(_documents, Observer).UnitsByDocument, Observer, "parsed_units", initialSnapshotId, this);
 	}
 
 	internal static ProjectSnapshot CreateOwned(

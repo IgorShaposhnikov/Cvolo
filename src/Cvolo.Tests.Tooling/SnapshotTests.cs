@@ -183,4 +183,22 @@ public sealed class SnapshotTests
 		Assert.Equal(oldUnit.Kind, newUnit.Kind);
 		Assert.Equal(oldUnit.Unit.NamespaceDeclaration!.Members.Count, newUnit.Unit.NamespaceDeclaration!.Members.Count);
 	}
+
+	/// <summary>
+	/// A syntax-only consumer cannot observe mutations made by the semantic binder.
+	/// </summary>
+	[Fact]
+	public void SyntaxOnlyAndBoundTreesAreIndependent()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", OriginalText));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var document = project.GetDocumentId("Main.cvl");
+
+		Assert.True(snapshot.TryGetParsedUnit(document, out var syntax));
+		Assert.NotNull(syntax);
+		var analysis = snapshot.GetAnalysis();
+		Assert.NotNull(analysis.UnitsByDocument[document]);
+		Assert.NotSame(syntax, analysis.UnitsByDocument[document]);
+	}
 }

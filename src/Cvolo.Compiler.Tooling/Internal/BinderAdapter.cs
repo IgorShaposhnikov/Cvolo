@@ -48,11 +48,6 @@ internal sealed class AnalyzedProject
 /// </summary>
 internal static class BinderAdapter
 {
-	// Parsed AST units are shared across snapshots (see ParserAdapter's parse cache), and binding
-	// mutates a small, deterministic amount of node state. Serialize binding so two analyses never
-	// touch the same cached unit concurrently.
-	private static readonly object BindLock = new();
-
 	/// <summary>
 	/// Analyzes <paramref name="snapshot"/> by parsing all documents and binding the parsed units
 	/// (so the binder context is available to completion even when an unrelated document has parse
@@ -199,11 +194,8 @@ internal static class BinderAdapter
 
 			try
 			{
-				lock (BindLock)
-				{
-					binder.Bind(allUnits, observer, bindOperationId);
-					binder.Context.ValidateImportedAbiContracts();
-				}
+				binder.Bind(allUnits, observer, bindOperationId);
+				binder.Context.ValidateImportedAbiContracts();
 				binderContext = binder.Context;
 			}
 			catch (NullReferenceException) when (parseDiagnostics.Any(d => d.Severity == DiagnosticSeverity.Error))
