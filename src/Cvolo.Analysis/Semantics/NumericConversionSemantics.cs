@@ -193,10 +193,10 @@ public static class NumericConversionSemantics
 			return false;
 
 		var precision = target.Equals(TypeSymbol.Float) ? FloatPrecision : DoublePrecision;
-		return source.Name switch
+		return source.Identity.Primitive switch
 		{
-			"sbyte" or "byte" or "short" or "ushort" => true,
-			"int" or "uint" => precision >= 53,
+			PrimitiveKind.SByte or PrimitiveKind.Byte or PrimitiveKind.Short or PrimitiveKind.UShort => true,
+			PrimitiveKind.Int or PrimitiveKind.UInt => precision >= DoublePrecision,
 			_ => false,
 		};
 	}
