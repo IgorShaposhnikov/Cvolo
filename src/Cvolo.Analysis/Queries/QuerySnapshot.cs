@@ -47,7 +47,12 @@ internal sealed class QueryInputs
 internal sealed record InputEntry(object? Value, object Stamp);
 internal sealed record QueryDependency(object Key, object Stamp);
 internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<QueryDependency> Dependencies);
-internal readonly record struct QueryStatistics(long Hits, long Computations, long Reuses, int Entries);
+internal readonly record struct QueryStatistics(long Hits, long Computations, long Reuses, int Entries)
+{
+	public long Evictions { get; init; }
+}
+
+internal readonly record struct QueryFamilyStatistics(long Hits, long Computations, long Reuses);
 
 /// <summary>
 /// Owns one revision's publication store. Evaluation is synchronous and serialized per
@@ -67,6 +72,8 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private long _hits;
 	private long _computations;
 	private long _reuses;
+	private long _evictions;
+	private readonly Dictionary<string, QueryFamilyStatistics> _families = new(StringComparer.Ordinal);
 
 	internal QueryInputs Inputs { get; private set; } = inputs;
 
@@ -168,6 +175,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			finally
 			{
 				_executing = false;
+				TrimPublishedEntries();
 			}
 		}
 		finally
@@ -182,9 +190,35 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		{
 			lock (_gate)
 			{
-				return new QueryStatistics(_hits, _computations, _reuses, _entries.Count);
+				return new QueryStatistics(_hits, _computations, _reuses, _entries.Count) { Evictions = _evictions };
 			}
 		}
+	}
+
+	/// <summary>
+	/// Counts work by query family independently of the observer's recording mode.
+	/// </summary>
+	public QueryFamilyStatistics GetFamilyStatistics(string family)
+	{
+		lock (_gate)
+		{
+			return _families.GetValueOrDefault(family);
+		}
+	}
+
+	/// <summary>
+	/// Applies a coarse retention limit only between root demands. A complete graph is
+	/// discarded together, so no surviving result refers to an evicted dependency stamp.
+	/// Input versions and previously returned immutable values remain unchanged.
+	/// </summary>
+	private void TrimPublishedEntries()
+	{
+		if (_entries.Count <= _limits.MaxRetainedEntries)
+			return;
+
+		_evictions += _entries.Count;
+		_entries.Clear();
+		_dependents.Clear();
 	}
 
 	public IReadOnlyList<QueryDependency> InspectDependencies<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
@@ -201,6 +235,8 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			return false;
 
 		_hits++;
+		var statistics = _families.GetValueOrDefault(request.Name);
+		_families[request.Name] = statistics with { Hits = statistics.Hits + 1 };
 		Observe(request, "hit", entry.Dependencies.Count);
 		return true;
 	}
@@ -215,13 +251,19 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 
 	private QueryEntry? FindPublished(QueryRequest request)
 	{
-		lock (_gate)
+		QuerySnapshot? current = this;
+		while (current is not null)
 		{
-			if (_entries.TryGetValue(request, out var entry))
-				return entry;
+			lock (current._gate)
+			{
+				if (current._entries.TryGetValue(request, out var entry))
+					return entry;
+			}
+
+			current = current._parent is not null && current._parent.TryGetTarget(out var ancestor) ? ancestor : null;
 		}
 
-		return _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindPublished(request) : null;
+		return null;
 	}
 
 	internal QueryEntry Publish(QueryRequest request, object? value, object stamp, Dictionary<object, object> dependencies, bool reused)
@@ -240,10 +282,19 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			readers.Add(request);
 		}
 
+		var statistics = _families.GetValueOrDefault(request.Name);
 		if (reused)
+		{
 			_reuses++;
+			statistics = statistics with { Reuses = statistics.Reuses + 1 };
+		}
 		else
+		{
 			_computations++;
+			statistics = statistics with { Computations = statistics.Computations + 1 };
+		}
+
+		_families[request.Name] = statistics;
 
 		Observe(request, reused ? "reuse" : "computed", reads.Count);
 		return entry;

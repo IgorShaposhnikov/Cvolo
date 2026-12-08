@@ -58,7 +58,7 @@ internal sealed class QueryBudgetExceededException(string message) : InvalidOper
 /// <summary>
 /// Initial configurable runtime safeguards, not limits on Cvolo type or generic arity.
 /// </summary>
-internal sealed record QueryLimits(int MaxDepth = 512, int MaxWork = 1_000_000);
+internal sealed record QueryLimits(int MaxDepth = 512, int MaxWork = 1_000_000, int MaxRetainedEntries = 32768);
 
 /// <summary>
 /// Executes one request chain. Failed validation and failed evaluation never publish

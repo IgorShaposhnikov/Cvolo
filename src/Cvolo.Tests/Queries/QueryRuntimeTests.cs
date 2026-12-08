@@ -214,4 +214,29 @@ public sealed class QueryRuntimeTests
 		var valid = new QueryDefinition<int, int>("valid", (query, _) => query.Read(input));
 		Assert.Equal(1, snapshot.Get(valid, 0, TestContext.Current.CancellationToken));
 	}
+
+	/// <summary>
+	/// Eviction removes complete dependency graphs without changing their meaning or input
+	/// versions. A later demand may recompute, but cannot reuse an orphaned dependency.
+	/// </summary>
+	[Fact]
+	public void RetentionLimitEvictsCompletedGraphsWithoutChangingResults()
+	{
+		var input = new QueryInput<int>("retained");
+		var child = new QueryDefinition<int, int>("retention.child", (query, key) => query.Read(input) + key, revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("retention.root", (query, key) => query.Require(child, key) + 1, revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 10), limits: new QueryLimits(MaxRetainedEntries: 2));
+		var cancellation = TestContext.Current.CancellationToken;
+		Assert.Equal(11, snapshot.Get(root, 0, cancellation));
+		Assert.Equal(11, snapshot.Get(root, 0, cancellation));
+		Assert.Equal(12, snapshot.Get(root, 1, cancellation));
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(4, snapshot.Statistics.Evictions);
+		Assert.Equal(11, snapshot.Get(root, 0, cancellation));
+		Assert.Equal(3, snapshot.GetFamilyStatistics("retention.root").Computations);
+		Assert.Equal(1, snapshot.GetFamilyStatistics("retention.root").Hits);
+
+		snapshot.SetBindingInput(input, 20);
+		Assert.Equal(21, snapshot.Get(root, 0, cancellation));
+	}
 }
