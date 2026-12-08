@@ -165,4 +165,22 @@ public sealed class SnapshotTests
 		Assert.NotSame(results[0].UnitsByDocument[library], results[1].UnitsByDocument[library]);
 		Assert.NotSame(results[0].BinderContext, results[1].BinderContext);
 	}
+
+	/// <summary>
+	/// Synthetic package API declarations retain their metadata representation across edits
+	/// without sharing mutable syntax with the previous snapshot.
+	/// </summary>
+	[Fact]
+	public void PackageApiSyntaxIsRecreatedAcrossEdits()
+	{
+		var (original, document) = ExternalPackageToolingFixture.Create(OriginalText, ExternalPackageToolingFixture.NativeSurface());
+		var edited = original.WithDocument(document.Id, SourceText.From(EditedText));
+		var oldUnit = Assert.Single(original.ExternalUnits);
+		var newUnit = Assert.Single(edited.ExternalUnits);
+		Assert.NotSame(oldUnit.Unit, newUnit.Unit);
+		Assert.NotSame(oldUnit.Unit.Context, newUnit.Unit.Context);
+		Assert.Equal(oldUnit.Unit.Context.FilePath, newUnit.Unit.Context.FilePath);
+		Assert.Equal(oldUnit.Kind, newUnit.Kind);
+		Assert.Equal(oldUnit.Unit.NamespaceDeclaration!.Members.Count, newUnit.Unit.NamespaceDeclaration!.Members.Count);
+	}
 }

@@ -424,6 +424,7 @@ public sealed class ProjectSnapshot
 			newDocuments[id] = new DocumentSnapshot(id, old.FilePath, text, null);
 		}
 
-		return CreateOwned(ProjectId, newDocuments, _externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this);
+		var externalUnits = _externalUnits.Select(unit => unit.CreateIndependentUnit()).ToArray();
+		return CreateOwned(ProjectId, newDocuments, externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this);
 	}
 }

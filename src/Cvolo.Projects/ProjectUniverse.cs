@@ -1,6 +1,8 @@
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Antlr;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
 
@@ -29,7 +31,35 @@ public sealed record ExternalSemanticUnit(
 	IReadOnlyDictionary<string, StructLayoutPlan>? StructLayouts = null,
 	IReadOnlyDictionary<string, BoundDefaultArgument>? CallableDefaults = null,
 	string? ArtifactFingerprint = null,
-	IReadOnlyDictionary<string, string>? AbiContracts = null);
+	IReadOnlyDictionary<string, string>? AbiContracts = null)
+{
+	/// <summary>
+	/// Recreates synthetic API syntax from its producer metadata without a lossy source round trip.
+	/// Source-backed units use their frozen source instead.
+	/// </summary>
+	public Func<CompilationUnitSyntax>? SyntaxFactory { get; init; }
+
+	/// <summary>
+	/// Creates a generation-owned syntax tree, preserving metadata and source provenance.
+	/// </summary>
+	public ExternalSemanticUnit CreateIndependentUnit()
+	{
+		CompilationUnitSyntax unit;
+		if (SyntaxFactory is not null)
+		{
+			unit = SyntaxFactory();
+		}
+		else
+		{
+			var original = Unit.Context;
+			var context = new CompilationContext(original.Source, original.FilePath) { Origin = original.Origin };
+			unit = new AntlrSyntaxParser().Parse(context)
+				?? throw new InvalidOperationException($"Cannot reconstruct external semantic unit '{original.FilePath}'.");
+		}
+
+		return this with { Unit = unit };
+	}
+}
 
 /// <summary>
 /// Inputs for building a project's semantic universe.
@@ -163,9 +193,13 @@ public static class ProjectUniverseLoader
 
 			var certificates = artifact.ApiMetadata.GetDefaultabilityCertificates();
 			var callableDefaults = artifact.ApiMetadata.GetCallableDefaults();
-			foreach (var packageUnit in artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates: artifact.TemplateUnits.Count > 0))
+			var skipGenericTemplates = artifact.TemplateUnits.Count > 0;
+			var packageUnits = artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates);
+			for (var index = 0; index < packageUnits.Count; index++)
+			{
+				var unitIndex = index;
 				externalUnits.Add(new ExternalSemanticUnit(
-					packageUnit,
+					packageUnits[index],
 					ExternalSemanticUnitKind.ExternalPackageApi,
 					artifact.PackageId,
 					artifact.Version,
@@ -173,7 +207,11 @@ public static class ProjectUniverseLoader
 					artifact.StructLayouts,
 					callableDefaults,
 					artifact.ArtifactFingerprint,
-					artifact.ApiMetadata.GetAbiContracts(TargetTriple.HostTriple(), IntPtr.Size)));
+					artifact.ApiMetadata.GetAbiContracts(TargetTriple.HostTriple(), IntPtr.Size))
+				{
+					SyntaxFactory = () => artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates)[unitIndex]
+				});
+			}
 
 			foreach (var templateUnit in artifact.TemplateUnits)
 				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version, ArtifactFingerprint: artifact.ArtifactFingerprint));
