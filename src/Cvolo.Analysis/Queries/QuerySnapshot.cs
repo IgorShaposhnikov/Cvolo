@@ -53,9 +53,11 @@ internal readonly record struct QueryStatistics(long Hits, long Computations, lo
 /// Owns one revision's publication store. Evaluation is synchronous and serialized per
 /// snapshot; ancestor locks are only acquired to copy an already published candidate.
 /// </summary>
-internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null)
+internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null, QueryLimits? limits = null)
 {
 	private readonly object _gate = new();
+	private readonly QueryLimits _limits = limits ?? new QueryLimits();
+	private bool _executing;
 	// A weak ancestor link permits reuse while the previous revision is live without
 	// pinning an unbounded chain of obsolete compilation snapshots.
 	private readonly WeakReference<QuerySnapshot>? _parent = parent is null ? null : new(parent);
@@ -77,6 +79,9 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	{
 		lock (_gate)
 		{
+			if (_executing)
+				throw new InvalidOperationException("Cannot replace semantic inputs during query evaluation.");
+
 			if (Inputs.TryRead(key, out var existing) && EqualityComparer<T>.Default.Equals((T)existing.Value!, value))
 				return;
 
@@ -139,16 +144,35 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 
 	public QuerySnapshot ApplyChanges(QueryInputs nextInputs)
 	{
-		return new QuerySnapshot(nextInputs, this, _observer);
+		return new QuerySnapshot(nextInputs, this, _observer, _limits);
 	}
 
 	public TResult Get<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
 	{
-		lock (_gate)
+		// A waiting requester may cancel independently of the active evaluation.
+		while (!Monitor.TryEnter(_gate, 25))
+			cancellation.ThrowIfCancellationRequested();
+
+		try
 		{
 			cancellation.ThrowIfCancellationRequested();
-			var execution = new QueryExecution(this, cancellation);
-			return (TResult)execution.Get(definition.Request(key)).Value!;
+			if (_executing)
+				throw new InvalidOperationException("Nested semantic demands must use QueryContext.Require.");
+
+			_executing = true;
+			try
+			{
+				var execution = new QueryExecution(this, cancellation, _limits);
+				return (TResult)execution.Get(definition.Request(key)).Value!;
+			}
+			finally
+			{
+				_executing = false;
+			}
+		}
+		finally
+		{
+			Monitor.Exit(_gate);
 		}
 	}
 

@@ -49,12 +49,25 @@ internal sealed class QueryCycleException(string chain) : InvalidOperationExcept
 }
 
 /// <summary>
+/// Resource exhaustion is distinct from cancellation and an invalid semantic program.
+/// </summary>
+internal sealed class QueryBudgetExceededException(string message) : InvalidOperationException(message)
+{
+}
+
+/// <summary>
+/// Initial configurable runtime safeguards, not limits on Cvolo type or generic arity.
+/// </summary>
+internal sealed record QueryLimits(int MaxDepth = 512, int MaxWork = 1_000_000);
+
+/// <summary>
 /// Executes one request chain. Failed validation and failed evaluation never publish
 /// their collectors. A validation-only cycle unwinds to its owning validation frame.
 /// </summary>
-internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken cancellation)
+internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken cancellation, QueryLimits limits)
 {
 	private readonly List<Frame> _active = new();
+	private int _work;
 
 	internal QuerySnapshot Snapshot { get; } = snapshot;
 
@@ -63,9 +76,22 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 		cancellation.ThrowIfCancellationRequested();
 	}
 
-	internal QueryEntry Get(QueryRequest request)
+	/// <summary>
+	/// Charges actual demand and dependency validation work rather than language arity.
+	/// Resource exhaustion aborts the request without publishing an artificial semantic result.
+	/// </summary>
+	private void ChargeWork()
 	{
 		CheckCancellation();
+		if (_work >= limits.MaxWork)
+			throw new QueryBudgetExceededException("Semantic query work budget exhausted.");
+
+		_work++;
+	}
+
+	internal QueryEntry Get(QueryRequest request)
+	{
+		ChargeWork();
 		var index = _active.FindIndex(frame => frame.Request.Equals(request));
 		if (index >= 0)
 		{
@@ -79,6 +105,9 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 
 		if (Snapshot.TryGet(request, out var existing))
 			return existing;
+
+		if (_active.Count >= limits.MaxDepth)
+			throw new QueryBudgetExceededException("Semantic query dependency depth budget exhausted.");
 
 		var frame = new Frame(request);
 		_active.Add(frame);
@@ -129,7 +158,7 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 	{
 		foreach (var dependency in candidate.Dependencies)
 		{
-			CheckCancellation();
+			ChargeWork();
 			object stamp;
 			if (dependency.Key is QueryRequest request)
 			{

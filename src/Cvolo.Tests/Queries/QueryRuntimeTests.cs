@@ -156,4 +156,62 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(7, current.Get(unrelated, 0));
 		Assert.Equal(13, old.Get(root, 0));
 	}
+
+	/// <summary>
+	/// Expanding dependency chains exhaust a request budget without fabricating a result.
+	/// A smaller independent demand remains usable after the failed request.
+	/// </summary>
+	[Theory]
+	[InlineData(4, 100)]
+	[InlineData(100, 4)]
+	public void BudgetExhaustionDoesNotPoisonSnapshot(int depth, int work)
+	{
+		QueryDefinition<int, int> expanding = null!;
+		expanding = new QueryDefinition<int, int>("expanding", (query, key) =>
+			key == 0 ? 0 : query.Require(expanding, key - 1) + 1);
+		var snapshot = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(depth, work));
+		Assert.Throws<QueryBudgetExceededException>(() => snapshot.Get(expanding, 20, TestContext.Current.CancellationToken));
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(2, snapshot.Get(expanding, 2, TestContext.Current.CancellationToken));
+	}
+
+	/// <summary>
+	/// Concurrent duplicate demands publish only one result in a revision.
+	/// </summary>
+	[Fact]
+	public async Task ConcurrentDemandPublishesOnce()
+	{
+		var computations = 0;
+		var definition = new QueryDefinition<int, int>("concurrent", (_, key) =>
+		{
+			Interlocked.Increment(ref computations);
+			return key + 1;
+		});
+		var snapshot = new QuerySnapshot(new QueryInputs());
+		var cancellation = TestContext.Current.CancellationToken;
+		var tasks = Enumerable.Range(0, 16).Select(_ => Task.Run(() => snapshot.Get(definition, 4, cancellation), cancellation));
+		Assert.All(await Task.WhenAll(tasks), result => Assert.Equal(5, result));
+		Assert.Equal(1, computations);
+		Assert.Equal(1, snapshot.Statistics.Entries);
+	}
+
+	/// <summary>
+	/// An evaluator cannot mutate input versions while collecting dependencies.
+	/// </summary>
+	[Fact]
+	public void InputMutationDuringEvaluationIsRejected()
+	{
+		var input = new QueryInput<int>("input");
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 1));
+		var invalid = new QueryDefinition<int, int>("invalid", (query, _) =>
+		{
+			var value = query.Read(input);
+			snapshot.SetBindingInput(input, 2);
+			return value;
+		});
+		Assert.Throws<InvalidOperationException>(() => snapshot.Get(invalid, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		var valid = new QueryDefinition<int, int>("valid", (query, _) => query.Read(input));
+		Assert.Equal(1, snapshot.Get(valid, 0, TestContext.Current.CancellationToken));
+	}
 }
