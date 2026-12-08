@@ -1438,8 +1438,8 @@ public sealed class SnapshotTests
 	[Fact]
 	public void ScalarBodyBindingPreservesLocalReferenceCapabilities()
 	{
-		const string main = "int main() { var int value = 1; refvar current = refvar value; current = 2; return current; }";
-		const string invalid = "int main() { var int value = 1; ref current = ref value; current = 2; return current; }";
+		const string main = "int main() { var int value = 1; refvar current = refvar value; current = 2; return value; }";
+		const string invalid = "int main() { var int value = 1; ref current = ref value; current = 2; return value; }";
 		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "int Helper() { return 1; }"));
 		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
 		var original = project.InitialSnapshot;
@@ -1493,14 +1493,14 @@ public sealed class SnapshotTests
 	/// borrowing a projection uses the root's mutable-borrow capability.
 	/// </summary>
 	[Theory]
-	[InlineData("refvar current = refvar point;", "current.X")]
-	[InlineData("refvar int current = refvar point.X;", "current")]
-	[InlineData("refvar current = refvar values[0];", "current")]
-	public void ScalarBodyBindingReusesAggregateBorrows(string borrow, string target)
+	[InlineData("refvar current = refvar point;", "current.X", "point.X")]
+	[InlineData("refvar int current = refvar point.X;", "current", "point.X")]
+	[InlineData("refvar current = refvar values[0];", "current", "values[0]")]
+	public void ScalarBodyBindingReusesAggregateBorrows(string borrow, string target, string result)
 	{
 		const string library = "public struct Point { public int X; }";
 		var main = "int main() { var Point point = Point { X = 1 }; var int[2] values = { 1, 2 }; "
-			+ borrow + " " + target + " = 3; return " + target + "; }";
+			+ borrow + " " + target + " = 3; return " + result + "; }";
 		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
 		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
 		var original = project.InitialSnapshot;
@@ -1546,6 +1546,30 @@ public sealed class SnapshotTests
 		}
 
 		Assert.Same(first.Reference, Read(original).Reference);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// Reusing body binding does not discharge the later lifetime check.
+	/// Returning a reference to a local must retain the existing diagnostic.
+	/// </summary>
+	[Fact]
+	public void ScalarBodyBindingRetainsDanglingReferenceDiagnostic()
+	{
+		const string main = "int main() { var int value = 1; refvar current = refvar value; current = 2; return current; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", "int Helper() { return 1; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var mainId = project.GetDocumentId("Main.cvl");
+
+		foreach (var snapshot in new[] { original, original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From("int Helper() { return 2; }")) })
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			Assert.Contains(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "body.bind.scalar" });
+			Assert.Contains(snapshot.GetDocument(mainId).GetDiagnostics(), diagnostic => diagnostic.Id == "CVL4026");
+		}
+
 		GC.KeepAlive(original);
 	}
 }
