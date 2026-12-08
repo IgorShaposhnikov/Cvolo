@@ -5,6 +5,15 @@ namespace Cvolo.Analysis.ABI;
 /// <summary>
 /// Physical transport selected for a logical argument or result.
 /// </summary>
+public enum AbiScalarConversion
+{
+	None,
+	ZeroExtendToInt32
+}
+
+/// <summary>
+/// Physical transport selected for a logical argument or result.
+/// </summary>
 public enum AbiPassingMode
 {
 	Direct,
@@ -24,6 +33,11 @@ public sealed record AbiValuePlan(TypeSymbol SemanticType, AbiPassingMode Passin
 	/// This is independent of its physical register width.
 	/// </summary>
 	public int AggregateStorageBits => PassingMode == AbiPassingMode.IntegerAggregate ? checked(ObjectSize * 8) : 0;
+
+	/// <summary>
+	/// The canonical native boolean value uses one bit, independently of object storage.
+	/// </summary>
+	public bool IsBooleanValue => PassingMode == AbiPassingMode.Direct && SemanticType.Identity.Equals(TypeSymbol.Bool.Identity);
 
 	/// <summary>
 	/// A widened integer register carries the object bytes in its low bits.

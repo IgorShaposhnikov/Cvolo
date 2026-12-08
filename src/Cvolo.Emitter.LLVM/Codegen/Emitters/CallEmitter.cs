@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -427,17 +428,19 @@ internal sealed class CallEmitter(
 				continue;
 			}
 
-			var isVariadic = (astExterns.TryGetValue(emitName, out var ext) && ext.IsVariadic)
-				|| (astExternBlockFunctions.TryGetValue(emitName, out var blockFn) && blockFn.IsVariadic);
-			var declaredParamCount = codegen.FunctionParameterTypes.TryGetValue(emitName, out var fpt) ? fpt.Count : 0;
+			var isVariadic = nativePlan?.SemanticPlan.IsVariadic
+				?? ((astExterns.TryGetValue(emitName, out var ext) && ext.IsVariadic)
+					|| (astExternBlockFunctions.TryGetValue(emitName, out var blockFn) && blockFn.IsVariadic));
+			var declaredParamCount = nativePlan?.SemanticPlan.Parameters.Count
+				?? (codegen.FunctionParameterTypes.TryGetValue(emitName, out var fpt) ? fpt.Count : 0);
 			var isVariadicArg = isVariadic && (i + actualParamOffset >= declaredParamCount);
 
 			if (isVariadicArg)
 			{
-				if (valTy.Equals(TypeSymbol.Bool))
-					val = Builder.BuildZExt(val, LLVMTypeRef.Int32, "prom_bool");
-				else if (valTy.Equals(TypeSymbol.Char))
-					val = Builder.BuildZExt(val, LLVMTypeRef.Int32, "prom_char");
+				if (AbiPlanService.GetVariadicScalarConversion(valTy) == AbiScalarConversion.ZeroExtendToInt32)
+				{
+					val = Builder.BuildZExt(val, LLVMTypeRef.Int32, valTy.Equals(TypeSymbol.Bool) ? "prom_bool" : "prom_char");
+				}
 			}
 			else if (paramTy is not null)
 			{
@@ -543,7 +546,7 @@ internal sealed class CallEmitter(
 
 		if (resolvedFunc is not null
 			&& (resolvedFunc.IsExtern || resolvedFunc.IsExported || resolvedFunc.IsNativeAbi)
-			&& retTypeSymbol.Equals(TypeSymbol.Bool)
+			&& (nativePlan?.SemanticPlan.Return.IsBooleanValue ?? retTypeSymbol.Equals(TypeSymbol.Bool))
 			&& directCall.TypeOf.Kind == LLVMTypeKind.LLVMIntegerTypeKind
 			&& directCall.TypeOf.IntWidth > 1)
 		{
@@ -684,7 +687,7 @@ internal sealed class CallEmitter(
 			if (nativePlan.Return.Kind == NativeAbiValuePassKind.DirectIntegerAggregate)
 				return _nativeAggregates.MaterializeDirectAggregate(Builder, nativePlan.Return, nativeCall, "native_del_ret");
 
-			if (delegateType.ReturnType.Equals(TypeSymbol.Bool)
+			if (nativePlan.SemanticPlan.Return.IsBooleanValue
 				&& nativeCall.TypeOf.Kind == LLVMTypeKind.LLVMIntegerTypeKind
 				&& nativeCall.TypeOf.IntWidth > 1)
 			{

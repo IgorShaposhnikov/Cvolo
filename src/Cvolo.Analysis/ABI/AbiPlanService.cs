@@ -72,6 +72,18 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	}
 
 	/// <summary>
+	/// Describes the existing scalar promotions for native variadic arguments.
+	/// Fixed arguments are governed by their declared parameter types instead.
+	/// </summary>
+	public static AbiScalarConversion GetVariadicScalarConversion(TypeSymbol type)
+	{
+		if (type.Identity.Equals(TypeSymbol.Bool.Identity) || type.Identity.Equals(TypeSymbol.Char.Identity))
+			return AbiScalarConversion.ZeroExtendToInt32;
+
+		return AbiScalarConversion.None;
+	}
+
+	/// <summary>
 	/// Selects the position-dependent transport without introducing new ABI families.
 	/// </summary>
 	public bool TryGetValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn, out AbiValuePlan plan)

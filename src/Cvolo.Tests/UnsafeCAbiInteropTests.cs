@@ -449,6 +449,28 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		Assert.Equal(requiresConversion, plan.RequiresAggregateWidthConversion);
 	}
 
+	/// <summary>
+	/// Native variadic promotions remain distinct from fixed boolean value transport.
+	/// </summary>
+	[Theory]
+	[InlineData("bool", true)]
+	[InlineData("char", true)]
+	[InlineData("int", false)]
+	[InlineData("float", false)]
+	public void ManagedVariadicScalarConversionPreservesExistingPolicy(string name, bool promotes)
+	{
+		var type = name switch
+		{
+			"bool" => TypeSymbol.Bool,
+			"char" => TypeSymbol.Char,
+			"int" => TypeSymbol.Int,
+			"float" => TypeSymbol.Float,
+			_ => throw new ArgumentOutOfRangeException(nameof(name))
+		};
+
+		Assert.Equal(promotes ? AbiScalarConversion.ZeroExtendToInt32 : AbiScalarConversion.None, AbiPlanService.GetVariadicScalarConversion(type));
+	}
+
 	[Fact]
 	public void AggregateSemanticPlan_RejectsUnknownTarget()
 	{
