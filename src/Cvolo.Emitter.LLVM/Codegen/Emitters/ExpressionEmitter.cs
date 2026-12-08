@@ -667,7 +667,7 @@ internal sealed class ExpressionEmitter(
 
 			if (resolved.IntegerEdgeCheckSignedMinMinusOne)
 			{
-				var width = resolved.IntegerEdgeValueBitWidth;
+				var width = resolved.GetIntegerEdgeValueBitWidth(BindingContext.Target);
 				var isMin = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, left,
 					LLVMValueRef.CreateConstInt(left.TypeOf, 1UL << (width - 1)), "edge_lhs_is_min");
 				var isMinusOne = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, right,
@@ -677,7 +677,7 @@ internal sealed class ExpressionEmitter(
 		}
 		else if (resolved.IntegerEdgeCheckShiftCountDomain)
 		{
-			var width = resolved.IntegerEdgeValueBitWidth;
+			var width = resolved.GetIntegerEdgeValueBitWidth(BindingContext.Target);
 			if (resolved.RightConversion is { } rightConversion
 				&& TypeSymbol.IsSignedIntegerType(rightConversion.ValueType))
 			{
@@ -1649,8 +1649,8 @@ internal sealed class ExpressionEmitter(
 			// 4. Integer <-> Integer width conversion (byte/char/short/int/long/nint/nuint)
 			if (operandIsInt && targetIsInt)
 			{
-				var operandWidth = TypeSymbol.IntegerBitWidth(effectiveOperand);
-				var targetWidth = TypeSymbol.IntegerBitWidth(effectiveTarget);
+				var operandWidth = BindingContext.Target.GetIntegerBitWidth(effectiveOperand);
+				var targetWidth = BindingContext.Target.GetIntegerBitWidth(effectiveTarget);
 
 				if (operandWidth > targetWidth)
 				{

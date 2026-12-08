@@ -267,6 +267,45 @@ public sealed class TypeIdentityTests
 		Assert.False(context.HasInterfaceConformance(owner, unrelatedContract));
 	}
 
+	/// <summary>
+	/// Target width is independent of host width and fixed-width integer categories.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, 32)]
+	[InlineData("x86_64-pc-linux-gnu", 8, 64)]
+	public void IntegerValueWidthFollowsTarget(string triple, int pointerBytes, int expected)
+	{
+		var target = Cvolo.Analysis.Layout.TargetContext.Create(triple, pointerBytes);
+		Assert.Equal(expected, target.GetIntegerBitWidth(TypeSymbol.NInt));
+		Assert.Equal(expected, target.GetIntegerBitWidth(TypeSymbol.NUInt));
+		Assert.Equal(64, target.GetIntegerBitWidth(TypeSymbol.Long));
+		Assert.Equal(8, target.GetIntegerBitWidth(TypeSymbol.Byte));
+	}
+
+	/// <summary>
+	/// Empty storage, unresolved parameters and invalid inline recursion cannot
+	/// be confused by physical layout consumers.
+	/// </summary>
+	[Fact]
+	public void LayoutQueryDistinguishesConcreteDependentAndInvalid()
+	{
+		var service = new Cvolo.Analysis.Layout.TypeLayoutService(8);
+		var empty = new StructTypeSymbol("Empty", []);
+		var recursive = new StructTypeSymbol("Recursive", []);
+		recursive.PopulateFields([new StructFieldSymbol("Self", recursive)]);
+
+		var concrete = service.QueryLayout(empty);
+		var dependent = service.QueryLayout(new TypeParameterSymbol("T"));
+		var invalid = service.QueryLayout(recursive);
+
+		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Concrete, concrete.Status);
+		Assert.Equal(0L, concrete.Layout!.Value.Size);
+		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Dependent, dependent.Status);
+		Assert.Null(dependent.Layout);
+		Assert.Equal(Cvolo.Analysis.Layout.TypeLayoutStatus.Invalid, invalid.Status);
+		Assert.Null(invalid.Layout);
+	}
+
 	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
 	{
 		var source = new CompilationContext("""

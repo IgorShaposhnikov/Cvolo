@@ -260,11 +260,7 @@ public static class NumericConversionSemantics
 	/// </summary>
 	private static BigInteger TruncateIntegerToType(BigInteger value, TypeSymbol type, BindingContext? context)
 	{
-		var width = TypeSymbol.IntegerBitWidth(type);
-		if (context is not null && (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt)))
-		{
-			width = context.Target.PointerBytes * 8;
-		}
+		var width = context is null ? TypeSymbol.IntegerBitWidth(type) : context.Target.GetIntegerBitWidth(type);
 
 		var modulus = BigInteger.One << width;
 		var truncated = value % modulus;

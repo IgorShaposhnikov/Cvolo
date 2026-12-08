@@ -12,6 +12,23 @@ namespace Cvolo.Analysis.Layout;
 /// </summary>
 public readonly record struct TypeLayout(long Size, long Alignment);
 
+/// <summary>
+/// Availability of a physical layout in the current binding snapshot.
+/// Dependent types require substitution; invalid types cannot supply concrete storage.
+/// </summary>
+public enum TypeLayoutStatus
+{
+	Concrete,
+	Dependent,
+	Invalid
+}
+
+/// <summary>
+/// A layout query never publishes a size for an unavailable representation.
+/// An empty concrete object is distinct from either unavailable state.
+/// </summary>
+public readonly record struct TypeLayoutResult(TypeLayoutStatus Status, TypeLayout? Layout);
+
 /// <summary>Where a padding region sits inside a laid-out aggregate.</summary>
 public enum TypeLayoutPaddingKind
 {
@@ -465,12 +482,24 @@ public sealed class TypeLayoutService
 	/// </summary>
 	public bool TryGetLayout(TypeSymbol type, out TypeLayout layout)
 	{
-		layout = default;
-		if (!TryComputeConcreteNode(type, out var node))
-			return false;
+		var result = QueryLayout(type);
+		layout = result.Layout.GetValueOrDefault();
+		return result.Status == TypeLayoutStatus.Concrete;
+	}
 
-		layout = new TypeLayout(node.Size, node.Alignment);
-		return true;
+	/// <summary>
+	/// Distinguishes substitution-dependent layout from an invalid concrete representation.
+	/// Uses the same physical computation as inspection and emission.
+	/// </summary>
+	public TypeLayoutResult QueryLayout(TypeSymbol type)
+	{
+		if (TryComputeConcreteNode(type, out var node))
+			return new TypeLayoutResult(TypeLayoutStatus.Concrete, new TypeLayout(node.Size, node.Alignment));
+
+		if (Target.IsLayoutSupported && (type.Identity.IsDependent || type.OpenApplication is not null))
+			return new TypeLayoutResult(TypeLayoutStatus.Dependent, null);
+
+		return new TypeLayoutResult(TypeLayoutStatus.Invalid, null);
 	}
 
 	/// <summary>

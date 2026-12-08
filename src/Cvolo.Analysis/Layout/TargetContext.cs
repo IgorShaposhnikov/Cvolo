@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Symbols.Base;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
@@ -103,6 +104,19 @@ public sealed class TargetContext
 	public string Architecture { get; }
 	public bool IsWindows { get; }
 	public int PointerBytes { get; }
+
+	/// <summary>
+	/// Returns the integer value width, not its padded storage extent.
+	/// Native integers follow the selected compilation target.
+	/// </summary>
+	public int GetIntegerBitWidth(TypeSymbol type)
+	{
+		if (type.Equals(TypeSymbol.NInt) || type.Equals(TypeSymbol.NUInt))
+			return PointerBytes * 8;
+
+		return TypeSymbol.IntegerBitWidth(type);
+	}
+
 	public int PointerAlignment { get; }
 	public string? DataLayout { get; }
 	public bool IsLittleEndian { get; }

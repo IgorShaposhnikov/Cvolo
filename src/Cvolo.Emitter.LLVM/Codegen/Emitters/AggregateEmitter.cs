@@ -938,8 +938,8 @@ internal sealed class AggregateEmitter(
 	{
 		var storageTy = codegen.Types.Lower(enumType.StorageType);
 		var normalized = operand;
-		var operandWidth = TypeSymbol.IntegerBitWidth(operandType);
-		var storageWidth = TypeSymbol.IntegerBitWidth(enumType.StorageType);
+		var operandWidth = BindingContext.Target.GetIntegerBitWidth(operandType);
+		var storageWidth = BindingContext.Target.GetIntegerBitWidth(enumType.StorageType);
 		if (operandWidth > storageWidth)
 			normalized = Builder.BuildTrunc(normalized, storageTy, "ecast_trunc");
 		else if (operandWidth < storageWidth)

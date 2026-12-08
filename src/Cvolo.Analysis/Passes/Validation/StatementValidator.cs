@@ -740,7 +740,7 @@ internal sealed class StatementValidator(
 				&& resolvedType is not null
 				&& TypeSymbol.IsNumericIntegerType(resolvedType))
 			{
-				var width = TypeSymbol.IntegerBitWidth(resolvedType);
+				var width = context.Target.GetIntegerBitWidth(resolvedType);
 				var maxValue = TypeSymbol.IsSignedIntegerType(resolvedType)
 					? (1UL << (width - 1)) - 1
 					: width == 64 ? ulong.MaxValue : (1UL << width) - 1;
