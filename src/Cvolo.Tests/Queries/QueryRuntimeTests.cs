@@ -1,6 +1,7 @@
 using Cvolo.Core.Diagnostics;
 using System.Threading;
 using Cvolo.Analysis.Queries;
+using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Tests.Queries;
 
@@ -799,6 +800,148 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(5, current.Get(value, 0));
 		Assert.Equal(1, current.GetFamilyStatistics("lifetime.value").Reuses);
 		return (current, new WeakReference(previous), new WeakReference(payload));
+	}
+
+
+	/// <summary>
+	/// A failed ancestor validation may publish its valid children, but their
+	/// historical edges must not contaminate the new parent's collector.
+	/// </summary>
+	[Fact]
+	public void FailedReuseDiscardsValidatedHistoricalEdges()
+	{
+		var left = new QueryInput<int>("abandoned.left");
+		var right = new QueryInput<int>("abandoned.right");
+		var select = new QueryInput<bool>("abandoned.select");
+		var replacement = new QueryInput<int>("abandoned.replacement");
+		var firstChild = new QueryDefinition<int, int>("abandoned.first", (query, _) => query.Read(left), revisionIndependent: true);
+		var secondChild = new QueryDefinition<int, int>("abandoned.second", (query, _) => query.Read(right), revisionIndependent: true);
+		// Exercise both legal demand schedules for the same expression. The
+		// old schedule speculates on both children; the new one short-circuits
+		// that speculation after reading the changed selector.
+		var speculate = true;
+		var root = new QueryDefinition<int, int>("abandoned.root", (query, _) =>
+		{
+			if (speculate)
+			{
+				var sum = query.Require(firstChild, 0) + query.Require(secondChild, 0);
+				return query.Read(select) ? sum : query.Read(replacement);
+			}
+
+			return query.Read(select)
+				? query.Require(firstChild, 0) + query.Require(secondChild, 0)
+				: query.Read(replacement);
+		}, revisionIndependent: true);
+		var inputs = new QueryInputs().With(left, 1).With(right, 2).With(select, true).With(replacement, 9);
+		var previous = new QuerySnapshot(inputs);
+		Assert.Equal(3, previous.Get(root, 0));
+
+		speculate = false;
+		var current = previous.ApplyChanges(inputs.With(select, false));
+		Assert.Equal(9, current.Get(root, 0));
+		Assert.Equal(1, current.GetFamilyStatistics("abandoned.first").Reuses);
+		Assert.Equal(1, current.GetFamilyStatistics("abandoned.second").Reuses);
+		Assert.Equal(1, current.GetFamilyStatistics("abandoned.root").Computations);
+		var reads = current.InspectDependencies(root, 0);
+		Assert.Equal(new object[] { select, replacement }, reads.Select(read => read.Key).ToArray());
+		current.SetBindingInput(left, 20);
+		current.SetBindingInput(right, 30);
+		Assert.Equal(9, current.Get(root, 0));
+		Assert.Equal(1, current.GetFamilyStatistics("abandoned.root").Computations);
+		Assert.Equal(3, previous.Get(root, 0));
+		GC.KeepAlive(previous);
+	}
+
+	/// <summary>
+	/// Full logical equality, not the hash code, determines query identity.
+	/// Reordering independent demands preserves results and reuse.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void CollidingKeysRemainDistinctAcrossDemandOrders(bool reverse)
+	{
+		var definition = new QueryDefinition<CollidingKey, int>("collision", (_, key) => key.Value * 10, revisionIndependent: true);
+		var previous = new QuerySnapshot(new QueryInputs());
+		Assert.Equal(10, previous.Get(definition, new CollidingKey(1)));
+		Assert.Equal(20, previous.Get(definition, new CollidingKey(2)));
+		var current = previous.ApplyChanges(new QueryInputs());
+		var keys = reverse ? new[] { 2, 1 } : new[] { 1, 2 };
+		foreach (var key in keys)
+		{
+			Assert.Equal(key * 10, current.Get(definition, new CollidingKey(key)));
+		}
+
+		Assert.Equal(2, current.Statistics.Entries);
+		Assert.Equal(2, current.GetFamilyStatistics("collision").Reuses);
+		Assert.Equal(0, current.GetFamilyStatistics("collision").Computations);
+		GC.KeepAlive(previous);
+	}
+
+	private sealed record CollidingKey(int Value)
+	{
+		public override int GetHashCode()
+		{
+			return 0;
+		}
+	}
+
+	/// <summary>
+	/// Actual runtime observation failures cannot change results, read edges
+	/// or publication, whether the gate or event sink throws.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void QueryObserverFailureIsNeutral(bool failGate)
+	{
+		var observer = new FailingQueryObserver(failGate);
+		var input = new QueryInput<int>("observer.input");
+		var leaf = new QueryDefinition<int, int>("observer.leaf", (query, _) => query.Read(input), revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("observer.root", (query, _) => query.Require(leaf, 0) + 1, revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 4);
+		var previous = new QuerySnapshot(inputs, observer: observer);
+		var reference = new QuerySnapshot(inputs);
+		Assert.Equal(reference.Get(root, 0), previous.Get(root, 0));
+		Assert.Equal(reference.Statistics, previous.Statistics);
+		Assert.Equal(leaf.Request(0), Assert.Single(previous.InspectDependencies(root, 0)).Key);
+		Assert.Equal(input, Assert.Single(previous.InspectDependencies(leaf, 0)).Key);
+
+		var current = previous.ApplyChanges(inputs);
+		Assert.Equal(5, current.Get(root, 0));
+		Assert.Equal(2, current.Statistics.Reuses);
+		Assert.Equal(0, current.Statistics.Computations);
+		Assert.True(observer.Attempts > 0);
+		GC.KeepAlive(previous);
+	}
+
+	private sealed class FailingQueryObserver(bool failGate) : ICompilerObserver
+	{
+		public int Attempts { get; private set; }
+
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			Attempts++;
+			if (failGate)
+				throw new InvalidOperationException("observer gate");
+
+			return true;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			throw new InvalidOperationException("observer operation");
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			throw new InvalidOperationException("observer sink");
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+			throw new InvalidOperationException("observer lifecycle");
+		}
 	}
 
 }
