@@ -259,7 +259,7 @@ public sealed class SnapshotTests
 	[Fact]
 	public void CallableBindingLedgerIncludesExtensionEntryAndExitReads()
 	{
-		const string source = "public struct Layout { public int Size; } public extension Layout { public int .AlignUp(int value) { return value; } public int Scaled(int factor) { return Size * factor; } } int main() { return 0; }";
+		const string source = "public struct QueryLedgerOwner { public int Size; } public extension QueryLedgerOwner { public int .AlignUp(int value) { return value; } public int Scaled(int factor) { return Size * factor; } } int main() { return 0; }";
 		using var fixture = TempProject.Create(("Main.cvl", source));
 		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
 		var snapshot = project.InitialSnapshot;
@@ -267,7 +267,7 @@ public sealed class SnapshotTests
 		Assert.Empty(snapshot.GetDocument(project.GetDocumentId("Main.cvl")).GetDiagnostics());
 
 		var extension = Assert.Single(context.FileContexts.Keys.SelectMany(unit => unit.Members)
-			.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>(), declaration => declaration.ExtendedTypeName == "Layout");
+			.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>(), declaration => declaration.ExtendedTypeName == "QueryLedgerOwner");
 		Assert.Equal(2, extension.Methods.Count);
 		foreach (var declaration in extension.Methods)
 		{
