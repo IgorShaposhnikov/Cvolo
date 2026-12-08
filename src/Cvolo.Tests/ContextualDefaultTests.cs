@@ -73,17 +73,18 @@ public sealed class ContextualDefaultTests : CompilerTestBase
 	[Fact]
 	public void MonomorphizationLifecycle_DistinguishesStates()
 	{
-		// only a Ready specialization is usable; missing/Pending/Rejected are not.
+		// The bound callable owns its state. Only a Ready specialization is usable.
 		var context = new Cvolo.Analysis.BindingContext();
+		var symbol = new Cvolo.Analysis.Symbols.FunctionSymbol("Make<Point>", TypeSymbol.Int, []);
 		Assert.False(context.IsMonomorphizationReady("Make<Point>"));
 
-		context.MonomorphizationStates["Make<Point>"] = Cvolo.Analysis.MonomorphizationState.Pending;
+		context.SetMonomorphizationState(symbol, Cvolo.Analysis.MonomorphizationState.Pending);
 		Assert.False(context.IsMonomorphizationReady("Make<Point>"));
 
-		context.MonomorphizationStates["Make<Point>"] = Cvolo.Analysis.MonomorphizationState.Rejected;
+		context.SetMonomorphizationState(symbol, Cvolo.Analysis.MonomorphizationState.Rejected);
 		Assert.False(context.IsMonomorphizationReady("Make<Point>"));
 
-		context.MonomorphizationStates["Make<Point>"] = Cvolo.Analysis.MonomorphizationState.Ready;
+		context.SetMonomorphizationState(symbol, Cvolo.Analysis.MonomorphizationState.Ready);
 		Assert.True(context.IsMonomorphizationReady("Make<Point>"));
 	}
 
