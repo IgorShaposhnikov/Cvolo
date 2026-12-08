@@ -60,3 +60,7 @@ The body binding and closed flow queries now explicitly require the actual seale
 ### Specialization signature CI follow-up
 
 Baseline 67cd2c865be55b495bd9728bca41edafa3800c16 passed Tooling 1166/1166 (job 147636251694). The preceding compiler run (147632519837) failed BankSystem with a null signature parameter during instantiation (1768 passed, 1 failed). The BankSystem printer definition lacks its own Core import; definition-site resolution must not inherit the caller's imports. Add the missing import and diagnose unresolved specialized signatures before registration, rather than dereferencing null. Preserve exact argument slots under reference wrappers before textual substitution. Full compiler/package CI remains required.
+
+### Direct binder consumers
+
+The common Binder input boundary also captures the actual imported ABI contracts, defaultability certificates and scoped full layout plans registered by CLI/pack, plus the consumer package module and strict/legacy flags. A synthetic API with neither workspace producer metadata nor source text fails closed for ancestor reuse. The capture is conservative and shared by binding and flow; it does not introduce a second ABI evaluator or alter the physical transport query. Direct Binder regression tests exercise unchanged warm reuse and changed environment under all three retention modes. The CLI and pack already enter through Binder.Bind; their full integration tests remain the acceptance oracle.

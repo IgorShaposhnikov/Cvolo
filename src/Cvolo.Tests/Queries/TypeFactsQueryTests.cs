@@ -20,6 +20,68 @@ namespace Cvolo.Tests.Queries;
 public sealed class TypeFactsQueryTests
 {
 	/// <summary>
+	/// A direct Binder client has no workspace package inputs. Its actual
+	/// imported contracts and compilation options must still invalidate both
+	/// completed body demands across independent binding universes.
+	/// </summary>
+	[Theory]
+	[InlineData("abi")]
+	[InlineData("strict")]
+	[InlineData("package")]
+	public void StandaloneBodyQueriesTrackRegisteredEnvironment(string changedInput)
+	{
+		(Binder Binder, QueryDependency Binding, QueryDependency Flow) Bind(QuerySnapshot queries, bool changed)
+		{
+			var binder = new Binder(queries);
+			var context = binder.Context;
+			context.SetProjectPackageModule("QueryConsumer", changed && changedInput == "package" ? "2.0.0" : "1.0.0");
+			context.StrictOption = changed && changedInput == "strict";
+			var parser = new AntlrSyntaxParser();
+			var main = parser.Parse(new CompilationContext("int main() { return 0; }", "Main.cvl"))!;
+			var producer = parser.Parse(new CompilationContext("namespace QueryProducer; public struct Payload { public int Value; }", "Producer.cvl") { Origin = SourceOrigin.Package })!;
+			context.FileContexts[main] = main.Context;
+			context.FileContexts[producer] = producer.Context;
+			context.ExternalPackageUnits.Add(producer);
+			context.RegisterPackageUnit(producer.Context, "QueryProducer", "1.0.0", "artifact");
+			context.RegisterImportedAbiContracts(producer.Context, new Dictionary<string, string>
+			{
+				["contract"] = changed && changedInput == "abi" ? "changed" : "original"
+			});
+
+			binder.Bind([main, producer]);
+			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var binding = context.GetBodyBindingReads(function);
+			var flow = context.GetBodyFlowAnalysis(function)!.Reads;
+			foreach (var reads in new[] { binding, flow })
+			{
+				Assert.Contains(reads, read => read.Key is QueryInput<string> { Name: "compilation.body-registered-contracts" });
+			}
+
+			return (binder, Assert.Single(binding, read => read.Key is QueryRequest { Name: "body.bind.scalar" }),
+				Assert.Single(flow, read => read.Key is QueryRequest { Name: "body.flow.complete" }));
+		}
+
+		var original = new QuerySnapshot(new QueryInputs());
+		var first = Bind(original, false);
+		var same = Bind(original.ApplyChanges(new QueryInputs()), false);
+		Assert.Same(first.Binding.Stamp, same.Binding.Stamp);
+		Assert.Same(first.Flow.Stamp, same.Flow.Stamp);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = Bind(original.ApplyChanges(new QueryInputs(), mode), true);
+			Assert.NotSame(first.Binding.Stamp, edited.Binding.Stamp);
+			Assert.NotSame(first.Flow.Stamp, edited.Flow.Stamp);
+			Assert.Equal(first.Binding.Key, edited.Binding.Key);
+			Assert.Equal(first.Flow.Key, edited.Flow.Key);
+		}
+
+		GC.KeepAlive(first);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
 	/// Changing a stored member to a reference changes ownership without demanding layout.
 	/// </summary>
 	[Fact]

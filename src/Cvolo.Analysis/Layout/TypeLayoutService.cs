@@ -230,6 +230,21 @@ public sealed class TypeLayoutService
 		return (new PackageDeclarationKey(module, NominalDeclarationKind.Struct, name), null);
 	}
 
+	/// <summary>
+	/// Captures the complete registered producer plans, including their scoped
+	/// declaration keys. Used at the common binder input boundary before any
+	/// semantic body demand; the mutable registration table never escapes.
+	/// </summary>
+	internal string CaptureImportedPlans()
+	{
+		return System.Text.Json.JsonSerializer.Serialize(_importedPlans
+			.OrderBy(pair => pair.Key.Declaration?.Module.PackageId, StringComparer.Ordinal)
+			.ThenBy(pair => pair.Key.Declaration?.Module.Version, StringComparer.Ordinal)
+			.ThenBy(pair => pair.Key.Declaration?.QualifiedName, StringComparer.Ordinal)
+			.ThenBy(pair => pair.Key.LocalName, StringComparer.Ordinal)
+			.Select(pair => new { pair.Key.Declaration, pair.Key.LocalName, Plan = pair.Value }).ToArray());
+	}
+
 	public bool TryGetImportedPlan(string typeName, out StructLayoutPlan plan)
 	{
 		return _importedPlans.TryGetValue(ImportedPlanKey(null, typeName), out plan!);
