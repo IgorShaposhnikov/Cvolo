@@ -1941,70 +1941,76 @@ public sealed partial class BindingContext
 	public VariableSymbol? ResolveGlobalReference(string shortName, SymbolTable? valueScope, out List<string>? ambiguousCandidates)
 	{
 		ambiguousCandidates = null;
-
-		// A namespace alias rewrites only the namespace prefix, so the canonical spelling is tried as
-		// a declaration key. Value precedence still comes first: ExpandNamespaceAlias declines to
-		// rewrite when 'valueScope' or a module global already owns the leading segment.
 		var canonicalName = ExpandNamespaceAlias(CurrentUnit, shortName, valueScope);
+		var own = string.IsNullOrEmpty(CurrentNamespace) ? null : GetMangledName(shortName, CurrentNamespace);
+		var imports = CurrentUnit is null
+			? Enumerable.Empty<string>()
+			: GetActiveUsings(CurrentUnit).Select(ns => GetMangledName(shortName, ns));
+		var key = new GlobalLookupKey(canonicalName, shortName, own, new OrderedLookupNames(imports));
 
-		// Qualified value paths are already canonical declaration keys. Accept them directly
-		// before applying short-name namespace/using resolution so calls such as
-		// Native.Callback(...) can bind a delegate-valued module global.
-		if (GlobalsByQualifiedName.TryGetValue(canonicalName, out var qualifiedGlobal))
-			return qualifiedGlobal;
+		GlobalsByQualifiedName.TryGetValue(canonicalName, out var qualified);
+		GlobalsByShortName.TryGetValue(shortName, out var candidates);
+		SemanticQueries.SetBindingInput(GlobalExactInput(canonicalName), qualified is not null);
+		SemanticQueries.SetBindingInput(GlobalBucketInput(shortName),
+			new OrderedLookupNames(candidates?.Select(candidate => candidate.QualifiedGlobalName) ?? []));
 
-		if (!GlobalsByShortName.TryGetValue(shortName, out var candidates))
+		var result = SemanticQueries.Get(GlobalLookup, key);
+		if (result.Exact)
+			return qualified;
+
+		if (result.Names.Names.Count > 1)
+		{
+			ambiguousCandidates = result.Names.Names.ToList();
 			return null;
-
-		// Own-namespace symbol shadows everything (C# nearer-scope rule).
-		if (!string.IsNullOrEmpty(CurrentNamespace))
-		{
-			var own = GetMangledName(shortName, CurrentNamespace);
-			foreach (var candidate in candidates)
-			{
-				if (candidate.QualifiedGlobalName == own)
-					return candidate;
-			}
 		}
 
-		var distinct = new List<string>();
-		VariableSymbol? single = null;
+		return result.Names.Names.Count == 1
+			? candidates!.First(candidate => candidate.QualifiedGlobalName == result.Names.Names[0])
+			: null;
+	}
 
-		// Root-namespace global.
-		foreach (var candidate in candidates)
+	private sealed record GlobalLookupKey(string Canonical, string ShortName, string? Own, OrderedLookupNames Imports);
+	private sealed record GlobalLookupResult(bool Exact, OrderedLookupNames Names);
+
+	private static readonly QueryDefinition<GlobalLookupKey, GlobalLookupResult> GlobalLookup =
+		new("lookup.global.visible", EvaluateGlobalLookup, revisionIndependent: true);
+
+	private static QueryInput<bool> GlobalExactInput(string name)
+	{
+		return new QueryInput<bool>("lookup.global.exact", name);
+	}
+
+	private static QueryInput<OrderedLookupNames> GlobalBucketInput(string name)
+	{
+		return new QueryInput<OrderedLookupNames>("lookup.global.bucket", name);
+	}
+
+	/// <summary>
+	/// Selects only a spelling, never a mutable symbol. Empty buckets and
+	/// exact-name absence participate in invalidation. The adapter resolves
+	/// the selected spelling against the current binding universe.
+	/// </summary>
+	private static GlobalLookupResult EvaluateGlobalLookup(QueryContext query, GlobalLookupKey key)
+	{
+		if (query.Read(GlobalExactInput(key.Canonical)))
+			return new GlobalLookupResult(true, new OrderedLookupNames([]));
+
+		var candidates = query.Read(GlobalBucketInput(key.ShortName)).Names;
+		if (key.Own is not null && candidates.Contains(key.Own, StringComparer.Ordinal))
+			return new GlobalLookupResult(false, new OrderedLookupNames([key.Own]));
+
+		var visible = new List<string>();
+		if (candidates.Contains(key.ShortName, StringComparer.Ordinal))
+			visible.Add(key.ShortName);
+
+		foreach (var name in key.Imports.Names)
 		{
-			if (candidate.QualifiedGlobalName == shortName)
-			{
-				single = candidate;
-				distinct.Add(shortName);
-				break;
-			}
+			query.CheckCancellation();
+			if (candidates.Contains(name, StringComparer.Ordinal) && !visible.Contains(name, StringComparer.Ordinal))
+				visible.Add(name);
 		}
 
-		// Imported namespaces (expanded with 'expose using').
-		if (CurrentUnit is not null)
-		{
-			foreach (var ns in GetActiveUsings(CurrentUnit))
-			{
-				var qualifiedUsingGlobal = GetMangledName(shortName, ns);
-				foreach (var candidate in candidates)
-				{
-					if (candidate.QualifiedGlobalName == qualifiedUsingGlobal && !distinct.Contains(qualifiedUsingGlobal))
-					{
-						single = candidate;
-						distinct.Add(qualifiedUsingGlobal);
-						break;
-					}
-				}
-			}
-		}
-
-		if (distinct.Count == 0)
-			return null;
-		if (distinct.Count == 1)
-			return single;
-		ambiguousCandidates = distinct;
-		return null;
+		return new GlobalLookupResult(false, new OrderedLookupNames(visible));
 	}
 
 	/// <summary>
