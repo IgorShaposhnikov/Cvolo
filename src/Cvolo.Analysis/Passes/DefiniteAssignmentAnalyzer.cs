@@ -798,20 +798,12 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		switch (type)
 		{
 			case StructTypeSymbol structType:
-				if (structType.Fields.Count == 0)
-					return false;
-				foreach (var field in structType.Fields)
-					if (!IsDefinitelyAssigned(path.Append(ProjectionStep.Field(field.Name)), field.Type, state))
-						return false;
-				return true;
+				return BodyFlowTypeQueries.AreStructFieldsAssigned(context.SemanticQueries, structType,
+					(step, childType) => IsDefinitelyAssigned(path.Append(step), childType, state));
 
 			case ArrayTypeSymbol arrayType:
-				if (arrayType.Size == 0)
-					return false;
-				for (var i = 0; i < arrayType.Size; i++)
-					if (!IsDefinitelyAssigned(path.Append(ProjectionStep.FixedIndex(i)), arrayType.ElementType, state))
-						return false;
-				return true;
+				return BodyFlowTypeQueries.AreArrayElementsAssigned(arrayType,
+					(step, childType) => IsDefinitelyAssigned(path.Append(step), childType, state));
 
 			default:
 				return false;

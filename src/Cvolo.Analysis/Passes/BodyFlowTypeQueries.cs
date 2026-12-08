@@ -1,4 +1,6 @@
 using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 
@@ -107,4 +109,57 @@ internal static class BodyFlowTypeQueries
 
 	private sealed record MemberKey(BindingContext.OrderedLookupNames Names, string? Name);
 	private sealed record TaggedUnionKey(bool IsUnsafe);
+
+	private static readonly QueryDefinition<BindingContext.OrderedLookupNames, IReadOnlyList<ProjectionStep>> FieldProjections =
+		new("body.flow.aggregate-fields", EvaluateFieldProjections, revisionIndependent: true);
+
+	/// <summary>
+	/// Captures the ordered source fields once. The projection plan contains no
+	/// symbols; the child types belong exclusively to the current analysis.
+	/// </summary>
+	internal static bool AreStructFieldsAssigned(QuerySnapshot snapshot, StructTypeSymbol structure, Func<ProjectionStep, TypeSymbol, bool> isAssigned)
+	{
+		var fields = structure.Fields.ToArray();
+		var projections = snapshot.Get(FieldProjections, new BindingContext.OrderedLookupNames(fields.Select(field => field.Name)));
+		if (projections.Count == 0)
+			return false;
+
+		for (var index = 0; index < projections.Count; index++)
+		{
+			if (!isAssigned(projections[index], fields[index].Type))
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Array projections are enumerated lazily, preserving early exit without
+	/// allocating a plan proportional to the declared array extent.
+	/// </summary>
+	internal static bool AreArrayElementsAssigned(ArrayTypeSymbol array, Func<ProjectionStep, TypeSymbol, bool> isAssigned)
+	{
+		if (array.Size == 0)
+			return false;
+
+		for (var index = 0; index < array.Size; index++)
+		{
+			if (!isAssigned(ProjectionStep.FixedIndex(index), array.ElementType))
+				return false;
+		}
+
+		return true;
+	}
+
+	private static IReadOnlyList<ProjectionStep> EvaluateFieldProjections(QueryContext query, BindingContext.OrderedLookupNames key)
+	{
+		var projections = new ProjectionStep[key.Names.Count];
+		for (var index = 0; index < projections.Length; index++)
+		{
+			query.CheckCancellation();
+			projections[index] = ProjectionStep.Field(key.Names[index]);
+		}
+
+		return Array.AsReadOnly(projections);
+	}
 }
