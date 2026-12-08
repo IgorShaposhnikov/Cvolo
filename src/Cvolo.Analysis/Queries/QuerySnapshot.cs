@@ -27,6 +27,18 @@ internal sealed class QueryInputs
 		return WithEntry(key, new InputEntry(value, new object()));
 	}
 
+	/// <summary>
+	/// Captures a current value, preserving a previous version only on full value equality.
+	/// The new input map includes only explicitly captured keys.
+	/// </summary>
+	internal QueryInputs Capture<T>(QueryInput<T> key, T value, QueryInputs? previous)
+	{
+		if (previous is not null && previous.TryRead(key, out var entry) && EqualityComparer<T>.Default.Equals((T)entry.Value!, value))
+			return WithEntry(key, entry);
+
+		return With(key, value);
+	}
+
 	internal QueryInputs WithEntry(object key, InputEntry entry)
 	{
 		return new QueryInputs(_entries.SetItem(key, entry));

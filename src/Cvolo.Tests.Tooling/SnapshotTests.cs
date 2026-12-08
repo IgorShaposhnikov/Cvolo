@@ -1,3 +1,4 @@
+using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Compiler.Tooling;
 
 namespace Cvolo.Tests.Tooling;
@@ -200,5 +201,29 @@ public sealed class SnapshotTests
 		var analysis = snapshot.GetAnalysis();
 		Assert.NotNull(analysis.UnitsByDocument[document]);
 		Assert.NotSame(syntax, analysis.UnitsByDocument[document]);
+	}
+
+	/// <summary>
+	/// Workspace source versions change only for edited documents, and the target
+	/// remains an explicit captured input of each independently analyzed revision.
+	/// </summary>
+	[Fact]
+	public void CompilationInputsPreserveUnchangedDocumentVersions()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", OriginalText), ("Lib.cvl", "int Helper() { return 42; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var main = project.GetDocumentId("Main.cvl");
+		var library = project.GetDocumentId("Lib.cvl");
+		var edited = original.WithDocument(main, SourceText.From(EditedText));
+
+		var mainKey = WorkspaceSemanticInputs.Document(main);
+		var libraryKey = WorkspaceSemanticInputs.Document(library);
+		Assert.NotSame(original.CompilationInputs.Read(mainKey).Stamp, edited.CompilationInputs.Read(mainKey).Stamp);
+		Assert.Same(original.CompilationInputs.Read(libraryKey).Stamp, edited.CompilationInputs.Read(libraryKey).Stamp);
+		Assert.Same(original.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp, edited.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp);
+		Assert.Equal(OriginalText, WorkspaceSemanticInputs.ReadDocument(original.CompilationInputs, main).Content);
+		Assert.Equal(EditedText, WorkspaceSemanticInputs.ReadDocument(edited.CompilationInputs, main).Content);
+		Assert.Equal(EditedText, edited.GetAnalysis().UnitsByDocument[main]!.Context.Source);
 	}
 }

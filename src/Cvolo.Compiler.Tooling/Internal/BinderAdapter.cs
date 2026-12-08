@@ -138,7 +138,7 @@ internal static class BinderAdapter
 				break;
 
 			var binder = new Binder(snapshot.SemanticQueries);
-			binder.Context.ConfigureTarget(TargetContext.Create(TargetTriple.HostTriple(), IntPtr.Size));
+			binder.Context.ConfigureTarget(WorkspaceSemanticInputs.ReadTarget(snapshot.CompilationInputs));
 
 			// Map AST units to compilation contexts for the binder.
 			foreach (var unit in units)

@@ -28,6 +28,7 @@ public sealed class ProjectSnapshot
 	private string? _snapshotId;
 
 	internal QuerySnapshot SemanticQueries { get; }
+	internal QueryInputs CompilationInputs { get; }
 
 	/// <summary>
 	/// The identifier of the project this snapshot belongs to.
@@ -87,7 +88,8 @@ public sealed class ProjectSnapshot
 		BaseSourceFiles = baseSourceFiles;
 		_preparsed = preparsed;
 		Observer = observer ?? NoopCompilerObserver.Instance;
-		SemanticQueries = new QuerySnapshot(new QueryInputs(), previous?.SemanticQueries, Observer);
+		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, previous?.CompilationInputs);
+		SemanticQueries = new QuerySnapshot(CompilationInputs, previous?.SemanticQueries, Observer);
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;
 		DocumentIds = [.. documents.Keys];
@@ -96,7 +98,7 @@ public sealed class ProjectSnapshot
 		_lazyCodeFixes = new ObservedLazy<CodeFixIndex>(() => CodeFixIndex.Build(this), Observer, "code_fixes", initialSnapshotId, this);
 		_lazyOccurrences = new ObservedLazy<OccurrenceIndex>(() => OccurrenceIndex.Build(this), Observer, "occurrences", initialSnapshotId, this);
 		_lazyParsedUnits = new ObservedLazy<IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?>>(
-			() => ParserAdapter.ParseFresh(_documents, Observer).UnitsByDocument, Observer, "parsed_units", initialSnapshotId, this);
+			() => ParserAdapter.ParseFresh(_documents, Observer, CompilationInputs).UnitsByDocument, Observer, "parsed_units", initialSnapshotId, this);
 	}
 
 	internal static ProjectSnapshot CreateOwned(
@@ -124,7 +126,7 @@ public sealed class ProjectSnapshot
 	/// </summary>
 	internal (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll()
 	{
-		return _preparsed ?? ParserAdapter.ParseAll(_documents, Observer);
+		return _preparsed ?? ParserAdapter.ParseAll(_documents, Observer, CompilationInputs);
 	}
 
 	/// <summary>
