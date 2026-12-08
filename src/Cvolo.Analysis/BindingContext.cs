@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Contracts;
@@ -319,6 +320,13 @@ public sealed partial class BindingContext
 	/// The layout authority for this snapshot's immutable target, including imported plans.
 	/// </summary>
 	public TypeLayoutService LayoutService => _layoutService ??= new TypeLayoutService(Target);
+
+	private AbiPlanService? _abiPlans;
+
+	/// <summary>
+	/// Managed callable transport producer bound to this snapshot's target and layout service.
+	/// </summary>
+	public AbiPlanService AbiPlans => _abiPlans ??= new AbiPlanService(LayoutService);
 
 	/// <summary>
 	/// Resolves a layout constant through the shared constant evaluator. An invalid or

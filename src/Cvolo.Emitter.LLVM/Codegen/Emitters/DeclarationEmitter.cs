@@ -420,7 +420,7 @@ internal sealed class DeclarationEmitter(
 			.Select(parameter => BindingContext.ResolveType(parameter.Type)!)
 			.ToList();
 		codegen.FunctionParameterTypes[declaration.Name] = parameterSymbols;
-		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols);
+		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, isVariadic: declaration.IsVariadic);
 		codegen.NativeAbiFunctionPlans[declaration.Name] = nativePlan;
 
 		var functionType = declaration.IsVariadic
@@ -455,7 +455,7 @@ internal sealed class DeclarationEmitter(
 			.Select(parameter => BindingContext.ResolveType(parameter.Type)!)
 			.ToList();
 		codegen.FunctionParameterTypes[symbol.Name] = parameterSymbols;
-		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols);
+		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, symbol.CallingConvention, declaration.IsVariadic);
 		codegen.NativeAbiFunctionPlans[symbol.Name] = nativePlan;
 
 		var functionType = declaration.IsVariadic
@@ -499,7 +499,7 @@ internal sealed class DeclarationEmitter(
 		if (isNativeBoundary && declaredSymbol is FunctionSymbol nativeBoundarySymbol)
 		{
 			parameterSymbols = nativeBoundarySymbol.Parameters.Select(parameter => parameter.Type).ToList();
-			nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols);
+			nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, nativeBoundarySymbol.CallingConvention, nativeBoundarySymbol.IsVariadic);
 			codegen.NativeAbiFunctionPlans[emitName] = nativePlan;
 			returnType = nativePlan.FunctionReturnType;
 			parameterTypes.AddRange(nativePlan.FunctionParameterTypes);
