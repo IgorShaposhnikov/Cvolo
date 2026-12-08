@@ -52,22 +52,10 @@ public static class NativeAbiAggregateClassification
 	public static bool TryGetPlan(TypeSymbol type, TypeLayoutService layout, bool targetSupported, bool isReturn, out NativeAggregateAbiPlan plan)
 	{
 		plan = default;
-		if (!RequiresTargetClassification(type) || !targetSupported || layout.PointerBytes != 8)
+		var key = CaptureTransport(type, layout, targetSupported, isReturn);
+		if (key is null)
 			return false;
 
-		var family = layout.Target.NativeAggregateFamily;
-		if (family == NativeAggregateAbiFamily.Unsupported)
-			return false;
-
-		var storage = layout.CaptureStorageQuery(type);
-		var physical = layout.SemanticQueries.Get(TypeLayoutService.ConcreteStorage, storage);
-		if (physical is not { } facts || facts.Size <= 0 || facts.Size > int.MaxValue || facts.Alignment > int.MaxValue)
-			return false;
-
-		// Resolve integer-class evidence only for the small aggregate class that needs it.
-		// Invalid layout and the indirect transport class do not traverse member types.
-		var integerClass = facts.Size <= 8 && IsIntegerClassAggregate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
-		var key = new NativeTransportKey(storage, family, isReturn, integerClass);
 		var result = layout.SemanticQueries.Get(NativeTransport, key);
 		if (result is not { } transport)
 			return false;
@@ -76,14 +64,36 @@ public static class NativeAbiAggregateClassification
 		return true;
 	}
 
-	private sealed record NativeTransportKey(TypeLayoutService.StorageQueryKey Storage, NativeAggregateAbiFamily Family, bool IsReturn, bool IntegerClass);
+	/// <summary>
+	/// Captures position-dependent aggregate evidence without retaining a type symbol.
+	/// The signature query and the standalone transport consumer use the same key.
+	/// </summary>
+	internal static NativeTransportKey? CaptureTransport(TypeSymbol type, TypeLayoutService layout, bool targetSupported, bool isReturn)
+	{
+		if (!RequiresTargetClassification(type) || !targetSupported || layout.PointerBytes != 8)
+			return null;
+
+		var family = layout.Target.NativeAggregateFamily;
+		if (family == NativeAggregateAbiFamily.Unsupported)
+			return null;
+
+		var storage = layout.CaptureStorageQuery(type);
+		var physical = layout.SemanticQueries.Get(TypeLayoutService.ConcreteStorage, storage);
+		if (physical is not { } facts || facts.Size <= 0 || facts.Size > int.MaxValue || facts.Alignment > int.MaxValue)
+			return null;
+
+		var integerClass = facts.Size <= 8 && IsIntegerClassAggregate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		return new NativeTransportKey(storage, family, isReturn, integerClass);
+	}
+
+	internal sealed record NativeTransportKey(TypeLayoutService.StorageQueryKey Storage, NativeAggregateAbiFamily Family, bool IsReturn, bool IntegerClass);
 
 	/// <summary>
 	/// Native transport depends on authoritative concrete storage, the selected target
 	/// ABI family, return position and current aggregate classification evidence.
 	/// The result carries no compiler symbols or backend handles.
 	/// </summary>
-	private static readonly QueryDefinition<NativeTransportKey, NativeAggregateAbiPlan?> NativeTransport = new("abi.native.aggregate", EvaluateNativeTransport, revisionIndependent: true);
+	internal static readonly QueryDefinition<NativeTransportKey, NativeAggregateAbiPlan?> NativeTransport = new("abi.native.aggregate", EvaluateNativeTransport, revisionIndependent: true);
 
 	private static NativeAggregateAbiPlan? EvaluateNativeTransport(QueryContext query, NativeTransportKey key)
 	{

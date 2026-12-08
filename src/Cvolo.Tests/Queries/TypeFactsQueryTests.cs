@@ -331,4 +331,33 @@ public sealed class TypeFactsQueryTests
 		variants[1] = new EnumVariantSymbol("B", -1);
 		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out _));
 	}
+
+	/// <summary>
+	/// The complete signature reuses its physical transport but attaches current
+	/// nominal identities. A changed aggregate invalidates the signature.
+	/// </summary>
+	[Fact]
+	public void AbiSignatureReusesTransportAndRemapsSemanticTypes()
+	{
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8);
+		var first = new QuerySnapshot(new QueryInputs());
+		var original = new StructTypeSymbol("Payload", [new StructFieldSymbol("Value", TypeSymbol.Int)]);
+		var service = new AbiPlanService(new TypeLayoutService(target, first));
+		Assert.True(service.TryGetSignature(TypeSymbol.Int, [original], AbiSignatureKind.Native, "C", false, out var previous));
+		Assert.Equal(4, previous.Parameters[0].ObjectSize);
+
+		var next = first.ApplyChanges(new QueryInputs());
+		var replacement = new StructTypeSymbol(original.Name, [new StructFieldSymbol("Value", TypeSymbol.Int)]);
+		var current = new AbiPlanService(new TypeLayoutService(target, next));
+		Assert.True(current.TryGetSignature(TypeSymbol.Int, [replacement], AbiSignatureKind.Native, "C", false, out var reused));
+		Assert.Same(replacement, reused.Parameters[0].SemanticType);
+		Assert.Equal(1L, next.GetFamilyStatistics("abi.signature").Reuses);
+
+		replacement.PopulateFields([new StructFieldSymbol("Value", TypeSymbol.Long)]);
+		Assert.True(current.TryGetSignature(TypeSymbol.Int, [replacement], AbiSignatureKind.Native, "C", false, out var changed));
+		Assert.Equal(8, changed.Parameters[0].ObjectSize);
+		Assert.Equal(1L, next.GetFamilyStatistics("abi.signature").Computations);
+		Assert.Equal(4, previous.Parameters[0].ObjectSize);
+		GC.KeepAlive(first);
+	}
 }

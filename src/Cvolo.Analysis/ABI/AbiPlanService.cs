@@ -20,24 +20,33 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	public bool TryGetSignature(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind, string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
 	{
 		plan = null!;
-		// Even a void-only signature requires a supported target transport.
 		if (!layout.Target.IsLayoutSupported)
 			return false;
 
-		if (!TryGetValue(returnType, kind, true, out var result))
+		var resultKey = CaptureValue(returnType, kind, true);
+		if (resultKey is null)
 			return false;
 
-		var values = new List<AbiValuePlan>(parameters.Count);
+		var keys = new List<ValueKey>(parameters.Count);
 		foreach (var parameter in parameters)
 		{
-			if (!TryGetValue(parameter, kind, false, out var value))
+			var key = CaptureValue(parameter, kind, false);
+			if (key is null)
 				return false;
 
-			values.Add(value);
+			keys.Add(key);
 		}
 
 		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
-		plan = new AbiSignaturePlan(layout.Target, kind, convention, isVariadic, result, values);
+		var signature = new SignatureKey(layout.Target.Triple, layout.PointerBytes, kind, convention, isVariadic, resultKey, new ParameterKeys(keys));
+		var transport = layout.SemanticQueries.Get(SignatureTransport, signature);
+		if (transport is null)
+			return false;
+
+		// Reattach semantic identity in the current universe. Only the physical
+		// transport is reusable, never a prior AbiSignaturePlan or TypeSymbol.
+		var values = parameters.Select((parameter, index) => transport.Parameters[index].Attach(parameter)).ToArray();
+		plan = new AbiSignaturePlan(layout.Target, kind, convention, isVariadic, transport.Return.Attach(returnType), values);
 		return true;
 	}
 
@@ -144,39 +153,117 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	public bool TryGetValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn, out AbiValuePlan plan)
 	{
 		plan = null!;
-		if (type.Identity.IsDependent || type.OpenApplication is not null || type.Equals(TypeSymbol.Null))
+		var key = CaptureValue(type, kind, isReturn);
+		if (key is null)
 			return false;
 
-		if (type.Equals(TypeSymbol.Void) && !isReturn)
+		var value = layout.SemanticQueries.Get(ValueTransport, key);
+		if (value is not { } facts)
 			return false;
 
-		// A recovery sentinel or an unresolved nominal name is not a runtime type.
-		if (type.GetType() == typeof(TypeSymbol) && type.Identity.Primitive == PrimitiveKind.None)
-			return false;
-
-		if (kind != AbiSignatureKind.Native || !NativeAbiAggregateClassification.RequiresTargetClassification(type))
-		{
-			if (type.Equals(TypeSymbol.Void))
-			{
-				plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, 0, 0);
-				return true;
-			}
-
-			var storage = layout.SemanticQueries.Get(DirectTransport, layout.CaptureStorageQuery(type));
-			if (storage is not { } facts)
-				return false;
-
-			plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, facts.Size, facts.Alignment);
-			return true;
-		}
-
-		if (!NativeAbiAggregateClassification.TryGetPlan(type, layout, layout.Target.SupportsNativeAggregateAbi, isReturn, out var aggregate))
-			return false;
-
-		var mode = aggregate.Kind == NativeAggregatePassKind.DirectInteger ? AbiPassingMode.IntegerAggregate : AbiPassingMode.IndirectAggregate;
-		plan = new AbiValuePlan(type, mode, aggregate.IntegerBits, aggregate.Size, aggregate.Alignment);
+		plan = facts.Attach(type);
 		return true;
 	}
+
+	private ValueKey? CaptureValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn)
+	{
+		if (type.Identity.IsDependent || type.OpenApplication is not null || type.Equals(TypeSymbol.Null))
+			return null;
+
+		if (type.Equals(TypeSymbol.Void))
+			return isReturn ? new ValueKey(null, null) : null;
+
+		if (type.GetType() == typeof(TypeSymbol) && type.Identity.Primitive == PrimitiveKind.None)
+			return null;
+
+		if (kind != AbiSignatureKind.Native || !NativeAbiAggregateClassification.RequiresTargetClassification(type))
+			return new ValueKey(layout.CaptureStorageQuery(type), null);
+
+		var native = NativeAbiAggregateClassification.CaptureTransport(type, layout, layout.Target.SupportsNativeAggregateAbi, isReturn);
+		return native is null ? null : new ValueKey(null, native);
+	}
+
+	private sealed record ValueKey(TypeLayoutService.StorageQueryKey? Direct, NativeAbiAggregateClassification.NativeTransportKey? Native);
+
+	private readonly record struct ValueFacts(AbiPassingMode Mode, int IntegerBits, int Size, int Alignment)
+	{
+		public AbiValuePlan Attach(TypeSymbol type)
+		{
+			return new AbiValuePlan(type, Mode, IntegerBits, Size, Alignment);
+		}
+	}
+
+	private static readonly QueryDefinition<ValueKey, ValueFacts?> ValueTransport = new("abi.value", EvaluateValue, revisionIndependent: true);
+
+	private static ValueFacts? EvaluateValue(QueryContext query, ValueKey key)
+	{
+		if (key.Native is { } native)
+		{
+			var aggregate = query.Require(NativeAbiAggregateClassification.NativeTransport, native);
+			if (aggregate is not { } facts)
+				return null;
+
+			var mode = facts.Kind == NativeAggregatePassKind.DirectInteger ? AbiPassingMode.IntegerAggregate : AbiPassingMode.IndirectAggregate;
+			return new ValueFacts(mode, facts.IntegerBits, facts.Size, facts.Alignment);
+		}
+
+		if (key.Direct is not { } direct)
+			return new ValueFacts(AbiPassingMode.Direct, 0, 0, 0);
+
+		var storage = query.Require(DirectTransport, direct);
+		return storage is { } value ? new ValueFacts(AbiPassingMode.Direct, 0, value.Size, value.Alignment) : null;
+	}
+
+	private sealed record SignatureKey(string TargetTriple, int PointerBytes, AbiSignatureKind Kind, string? Convention, bool IsVariadic, ValueKey Return, ParameterKeys Parameters);
+
+	private sealed record SignatureFacts(ValueFacts Return, IReadOnlyList<ValueFacts> Parameters);
+
+	private sealed class ParameterKeys(IEnumerable<ValueKey> keys) : IEquatable<ParameterKeys>
+	{
+		public IReadOnlyList<ValueKey> Items { get; } = Array.AsReadOnly(keys.ToArray());
+
+		public bool Equals(ParameterKeys? other)
+		{
+			return other is not null && Items.SequenceEqual(other.Items);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is ParameterKeys other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var key in Items)
+				hash.Add(key);
+
+			return hash.ToHashCode();
+		}
+	}
+
+	/// <summary>
+	/// Composes the full ordered physical signature through the value and storage
+	/// queries. Unsupported positions reject the complete signature, not a partial plan.
+	/// </summary>
+	private static readonly QueryDefinition<SignatureKey, SignatureFacts?> SignatureTransport = new("abi.signature", (query, key) =>
+	{
+		var result = query.Require(ValueTransport, key.Return);
+		if (result is not { } returnFacts)
+			return null;
+
+		var parameters = new List<ValueFacts>();
+		foreach (var parameter in key.Parameters.Items)
+		{
+			var value = query.Require(ValueTransport, parameter);
+			if (value is not { } facts)
+				return null;
+
+			parameters.Add(facts);
+		}
+
+		return new SignatureFacts(returnFacts, parameters.AsReadOnly());
+	}, revisionIndependent: true);
 
 	private readonly record struct DirectTransportFacts(int Size, int Alignment);
 
