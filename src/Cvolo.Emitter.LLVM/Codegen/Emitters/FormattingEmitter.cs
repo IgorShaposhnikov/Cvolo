@@ -45,7 +45,7 @@ internal sealed class FormattingEmitter(
 	private BindingContext BindingContext => codegen.BindingContext
 		?? throw new InvalidOperationException("Formatting emission requires an active binding context.");
 
-	private TypeSymbol FormatterType => BindingContext.ResolveType("Formatter")
+	private TypeSymbol FormatterType => BindingContext.StructTypes.Values.SingleOrDefault(type => type.IsCanonicalFormatter)
 		?? throw new InvalidOperationException("The canonical Formatter type is not available during emission.");
 
 	/// <summary>

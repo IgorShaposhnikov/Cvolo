@@ -57,7 +57,7 @@ internal sealed class FormattingResolver(
 			&& splitMember == memberName)
 		{
 			var unwrapped = receiverType is PointerTypeSymbol pointer ? pointer.ReferencedType : receiverType;
-			if (memberName == "Write" && unwrapped is StructTypeSymbol { Name: "Formatter" })
+			if (memberName == "Write" && unwrapped is StructTypeSymbol { IsCanonicalFormatter: true })
 			{
 				kind = FormattingContextKind.FormatterWrite;
 				return true;
@@ -286,7 +286,7 @@ internal sealed class FormattingResolver(
 		=> function.Parameters.Count == 2
 			&& function.Parameters[0].Name == "this"
 			&& function.Parameters[1].Type is PointerTypeSymbol formatter
-			&& formatter.ReferencedType.Name == "Formatter";
+			&& formatter.ReferencedType is StructTypeSymbol { IsCanonicalFormatter: true };
 
 	/// <summary>
 	/// <c>string ToString()</c> (extension 'this' parameter only).

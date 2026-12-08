@@ -362,6 +362,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		var symbol = new StructTypeSymbol(mangledName, [], identity: context.RegisterNominalIdentity(structDecl, NominalDeclarationKind.Struct, mangledName))
 		{
 			RequiresProducerLayout = !isGenericTemplate && context.RequiresProducerLayout(unit),
+			IsCanonicalFormatter = !isGenericTemplate && mangledName == "Formatter" && IsBaseSdkDeclaration(unit),
 			IsStrictMutability = appliedAttrs.Contains("StrictMutability"),
 			IsSequentialLayout = appliedAttrs.Contains("SequentialLayout"),
 			Visibility = structDecl.Visibility,
@@ -551,6 +552,14 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		if (unionDecl.Name != "Option" || unionDecl.GenericParameters.Count != 1)
 			return false;
 
+		return IsBaseSdkDeclaration(unit);
+	}
+
+	/// <summary>
+	/// Recognizes SDK declarations using the existing trusted source origin rules.
+	/// </summary>
+	private bool IsBaseSdkDeclaration(CompilationUnitSyntax unit)
+	{
 		if (!context.FileContexts.TryGetValue(unit, out var fileContext))
 			return false;
 

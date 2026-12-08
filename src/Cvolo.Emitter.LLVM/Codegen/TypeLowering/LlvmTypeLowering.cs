@@ -96,7 +96,7 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 			// The canonical Base Formatter builtin is the compiler-owned sink carrier. Its LLVM
 			// representation is fixed here (never materialized from a source-declared layout) so
 			// every formatting path shares one sink word layout.
-			if (t is StructTypeSymbol { Name: "Formatter" })
+			if (t is StructTypeSymbol { IsCanonicalFormatter: true })
 			{
 				if (_formatterType.Handle == 0)
 				{

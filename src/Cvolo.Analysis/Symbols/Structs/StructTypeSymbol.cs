@@ -14,6 +14,12 @@ public sealed class StructTypeSymbol(string name, IReadOnlyList<StructFieldSymbo
 	internal bool RequiresProducerLayout { get; init; }
 
 	/// <summary>
+	/// Identifies the compiler-owned Base SDK formatter carrier. Only declaration
+	/// registration can grant this role; identical source spellings cannot.
+	/// </summary>
+	public bool IsCanonicalFormatter { get; internal init; }
+
+	/// <summary>
 	/// Open applications project the current definition shape without publishing concrete fields or storage.
 	/// </summary>
 	internal Func<List<StructFieldSymbol>>? ProjectOpenFields { get; init; }

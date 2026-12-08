@@ -389,6 +389,20 @@ public sealed class TypeIdentityTests
 		Assert.Null(size);
 	}
 
+	/// <summary>
+	/// A detached user declaration named Formatter must not acquire the SDK
+	/// carrier role or bypass the canonical LLVM aggregate registry.
+	/// </summary>
+	[Fact]
+	public void UserFormatterCannotBorrowBuiltinStorage()
+	{
+		var type = new StructTypeSymbol("Formatter", [new StructFieldSymbol("Value", TypeSymbol.Int)]);
+		Assert.False(type.IsCanonicalFormatter);
+
+		var lowering = new Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering(new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef>(), 64);
+		Assert.Throws<InvalidOperationException>(() => lowering.Lower(type));
+	}
+
 	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
 	{
 		var source = new CompilationContext("""
