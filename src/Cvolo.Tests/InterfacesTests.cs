@@ -160,4 +160,22 @@ public sealed class InterfacesTests : CompilerTestBase
 		Assert.Equal(64, dispatchKeys.Count);
 		Assert.All(dispatchKeys, key => Assert.Equal(Cvolo.Analysis.MonomorphizationState.Ready, context.MonomorphizationStates[key]));
 	}
+
+	/// <summary>
+	/// Real published nominal evidence is queried by exact type identities, not names.
+	/// Unregistered declarations with the same spelling cannot acquire that evidence.
+	/// </summary>
+	[Fact]
+	public void NominalConformanceUsesPublishedIdentity()
+	{
+		var (_, context) = AnalyzeProject("Interfaces/Conformance.cvl");
+		var owner = context.StructTypes["Point"];
+		var contract = context.InterfaceTypes["IWidget"];
+		Assert.True(context.HasInterfaceConformance(owner, contract));
+		var before = context.SemanticQueries.GetFamilyStatistics("conformance.nominal");
+		Assert.True(context.HasInterfaceConformance(owner, contract));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.nominal").Hits > before.Hits);
+		var unrelated = new Cvolo.Analysis.Symbols.Structs.StructTypeSymbol(owner.Name, []);
+		Assert.False(context.HasInterfaceConformance(unrelated, contract));
+	}
 }

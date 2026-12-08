@@ -4,7 +4,7 @@ namespace Cvolo.Analysis.Queries;
 /// Identifies an immutable input, including an absent lookup set when absence is meaningful.
 /// Values supplied by the session must remain immutable for the lifetime of a snapshot.
 /// </summary>
-internal sealed record QueryInput<T>(string Name);
+internal sealed record QueryInput<T>(string Name, object? Identity = null);
 
 /// <summary>
 /// Defines a typed family. Cross-revision reuse is opt-in and requires stable keys,

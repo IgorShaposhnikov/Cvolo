@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Constants;
@@ -591,7 +592,8 @@ public sealed partial class BindingContext
 	public Dictionary<string, InterfaceTypeSymbol> InterfaceTypes { get; } = [];
 
 	// Published nominal conformance evidence belongs to the exact concrete and interface identities.
-	private readonly Dictionary<TypeIdentity, HashSet<TypeIdentity>> _conformance = [];
+	private readonly Dictionary<TypeIdentity, ImmutableHashSet<TypeIdentity>> _conformance = [];
+	private readonly object _conformanceScope = new();
 
 	/// <summary>
 	/// Read-only snapshot of published nominal evidence for inspection and verification.
@@ -610,8 +612,31 @@ public sealed partial class BindingContext
 	/// </summary>
 	public bool HasInterfaceConformance(TypeSymbol owner, InterfaceTypeSymbol iface)
 	{
-		return _conformance.TryGetValue(owner.Identity, out var interfaces) && interfaces.Contains(iface.Identity);
+		var key = new ConformanceLookupKey(_conformanceScope, owner.Identity, iface.Identity);
+		var input = ConformanceInput(key.Scope, key.Owner);
+		if (!_conformance.ContainsKey(owner.Identity))
+			SemanticQueries.SetBindingInput(input, ImmutableHashSet<TypeIdentity>.Empty);
+
+		return SemanticQueries.Get(NominalConformance, key);
 	}
+
+	private sealed record ConformanceLookupKey(object Scope, TypeIdentity Owner, TypeIdentity Interface);
+
+	private static QueryInput<ImmutableHashSet<TypeIdentity>> ConformanceInput(object scope, TypeIdentity owner)
+	{
+		return new QueryInput<ImmutableHashSet<TypeIdentity>>("conformance.nominal.owner", (scope, owner));
+	}
+
+	/// <summary>
+	/// Only validated, published nominal evidence is visible to consumers.
+	/// An absent relation is an ordinary negative dependency; publication of an
+	/// owner or ancestor relation invalidates that owner's previous answers.
+	/// Keys contain local identities, so no result is reusable across universes.
+	/// </summary>
+	private static readonly QueryDefinition<ConformanceLookupKey, bool> NominalConformance = new("conformance.nominal", (query, key) =>
+	{
+		return query.Read(ConformanceInput(key.Scope, key.Owner)).Contains(key.Interface);
+	});
 
 	// A conformance is only published after its members and requires-clause are validated.
 	// Records stay pending while a required contract may still be proved by a later extension.
@@ -2748,15 +2773,10 @@ public sealed partial class BindingContext
 		if (!_publishedInterfaceConformanceKeys.Add(key))
 			return;
 
-		if (!_conformance.TryGetValue(owner.Identity, out var interfaces))
-		{
-			interfaces = [];
-			_conformance[owner.Identity] = interfaces;
-		}
-
-		interfaces.Add(iface.Identity);
-		foreach (var ancestor in GetInterfaceAncestors(iface))
-			interfaces.Add(ancestor);
+		var interfaces = _conformance.GetValueOrDefault(owner.Identity, ImmutableHashSet<TypeIdentity>.Empty);
+		interfaces = interfaces.Add(iface.Identity).Union(GetInterfaceAncestors(iface));
+		_conformance[owner.Identity] = interfaces;
+		SemanticQueries.SetBindingInput(ConformanceInput(_conformanceScope, owner.Identity), interfaces);
 	}
 
 	public string NormalizeGenericName(string name)
