@@ -30,7 +30,7 @@ public static class NativeAbiSemanticSafety
 
 				try
 				{
-					if (s.HasDestructor || context.Destructors.ContainsKey(s.Name))
+					if (s.HasDestructor || context.Destructors.ContainsKey(s.Identity))
 					{
 						return true;
 					}

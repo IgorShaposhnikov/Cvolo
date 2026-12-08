@@ -103,7 +103,7 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 			var permission = CopyPermission.Copyable;
 			if (type is StructTypeSymbol structType)
 			{
-				if (context.Destructors.ContainsKey(structType.Name))
+				if (context.Destructors.ContainsKey(structType.Identity))
 					return CopyPermission.ResourceMove;
 
 				if (!structType.IsLayoutComplete)

@@ -396,8 +396,25 @@ public sealed partial class BindingContext
 	// Delegating-constructor targets (this(...) initializer), keyed by the delegating
 	// constructor's overloaded name; used by the code generator to emit the chained call.
 	public Dictionary<string, FunctionSymbol> ConstructorDelegationTargets { get; } = [];
-	// Destructors registered via '~T()' extension members, keyed by the extended type name
-	public Dictionary<string, FunctionSymbol> Destructors { get; } = [];
+	/// <summary>
+	/// Destructors bound to the exact owner declaration or concrete specialization.
+	/// The callable's linkage name is not a key for ownership facts.
+	/// </summary>
+	public Dictionary<TypeIdentity, FunctionSymbol> Destructors { get; } = [];
+
+	/// <summary>
+	/// Registers a bound destructor and publishes the corresponding struct fact for
+	/// consumers that inspect a type without access to the binding context.
+	/// </summary>
+	internal void RegisterDestructor(TypeSymbol owner, FunctionSymbol symbol)
+	{
+		Destructors[owner.Identity] = symbol;
+		if (owner is StructTypeSymbol structType)
+		{
+			structType.HasDestructor = true;
+		}
+	}
+
 	// Data-segment globals in declaration order
 	public List<(GlobalVariableDeclarationSyntax Node, VariableSymbol Symbol)> GlobalVariables { get; } = [];
 	// Globals keyed by fully-qualified name ("Ns.Sub.Name"); the declaration-time collision check.
@@ -2865,7 +2882,7 @@ public sealed partial class BindingContext
 
 				if (method.Name.StartsWith('~'))
 				{
-					Destructors[instantiatedType.Name] = newSymbol;
+					RegisterDestructor(instantiatedType, newSymbol);
 				}
 
 				var instBody = SubstituteBlockGenerics(method.Body);

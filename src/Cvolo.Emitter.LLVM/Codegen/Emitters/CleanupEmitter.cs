@@ -217,8 +217,6 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		// destructor still drops resource-owning fields transitively.
 		if (type is StructTypeSymbol structType)
 		{
-			var disposeBaseName = $"{structType.Name}.~{structType.Name}";
-
 			LLVMValueRef thisPtr;
 			if (function.HeapAllocatedVars.Contains(name))
 			{
@@ -229,9 +227,8 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 				thisPtr = ptrAlloc;
 			}
 
-			if (BindingContext.OverloadedFunctions.TryGetValue(disposeBaseName, out var candidates) && candidates.Count > 0)
+			if (BindingContext.Destructors.TryGetValue(structType.Identity, out var disposeSymbol))
 			{
-				var disposeSymbol = candidates[0];
 				var callee = codegen.Globals[disposeSymbol.Name];
 				var funcType = codegen.FunctionTypes[disposeSymbol.Name];
 
@@ -290,10 +287,8 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 			return;
 		}
 
-		var disposeBaseName = $"{structType.Name}.~{structType.Name}";
-		if (BindingContext.OverloadedFunctions.TryGetValue(disposeBaseName, out var candidates) && candidates.Count > 0)
+		if (BindingContext.Destructors.TryGetValue(structType.Identity, out var disposeSymbol))
 		{
-			var disposeSymbol = candidates[0];
 			var callee = codegen.Globals[disposeSymbol.Name];
 			var funcType = codegen.FunctionTypes[disposeSymbol.Name];
 			Builder.BuildCall2(funcType, callee, new LLVMValueRef[] { enumeratorAlloca }, "");
@@ -332,15 +327,15 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// </summary>
 	public bool UnionNeedsTagCheckedCleanup(UnionTypeSymbol unionType) => UnionNeedsTagCheckedCleanup(unionType, []);
 
-	private bool UnionNeedsTagCheckedCleanup(UnionTypeSymbol unionType, HashSet<string> active)
+	private bool UnionNeedsTagCheckedCleanup(UnionTypeSymbol unionType, HashSet<TypeIdentity> active)
 	{
 		if (unionType.IsUnsafe)
 			return false;
-		if (!active.Add(unionType.Name))
+		if (!active.Add(unionType.Identity))
 			return false;
 
 		var owned = unionType.Fields.Any(f => !f.IsVoidVariant && TypeNeedsDestruction(f.Type, active));
-		active.Remove(unionType.Name);
+		active.Remove(unionType.Identity);
 		return owned;
 	}
 
@@ -483,10 +478,8 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		switch (type)
 		{
 			case StructTypeSymbol structType:
-				var disposeBase = $"{structType.Name}.~{structType.Name}";
-				if (BindingContext.OverloadedFunctions.TryGetValue(disposeBase, out var disposeSymbols))
+				if (BindingContext.Destructors.TryGetValue(structType.Identity, out var disposeSymbol))
 				{
-					var disposeSymbol = disposeSymbols.First();
 					var disposeCallee = codegen.Globals[disposeSymbol.Name];
 					var disposeType = codegen.FunctionTypes[disposeSymbol.Name];
 					Builder.BuildCall2(disposeType, disposeCallee, new LLVMValueRef[] { valuePtr }, "");
@@ -548,17 +541,17 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// </summary>
 	private bool TypeNeedsDestruction(TypeSymbol type) => TypeNeedsDestruction(type, []);
 
-	private bool TypeNeedsDestruction(TypeSymbol type, HashSet<string> active)
+	private bool TypeNeedsDestruction(TypeSymbol type, HashSet<TypeIdentity> active)
 	{
 		switch (type)
 		{
 			case StructTypeSymbol structType:
-				if (BindingContext.OverloadedFunctions.ContainsKey($"{structType.Name}.~{structType.Name}"))
+				if (BindingContext.Destructors.ContainsKey(structType.Identity))
 					return true;
-				if (!active.Add(structType.Name))
+				if (!active.Add(structType.Identity))
 					return false;
 				var structOwned = structType.Fields.Any(f => TypeNeedsDestruction(f.Type, active));
-				active.Remove(structType.Name);
+				active.Remove(structType.Identity);
 				return structOwned;
 			case UnionTypeSymbol unionType:
 				return UnionNeedsTagCheckedCleanup(unionType, active);

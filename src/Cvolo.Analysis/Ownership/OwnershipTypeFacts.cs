@@ -13,8 +13,9 @@ internal static class OwnershipTypeFacts
 {
 	/// <summary>True when <paramref name="type"/> carries a user-defined destructor.</summary>
 	public static bool HasUserDestructor(TypeSymbol type, BindingContext context)
-		=> type is StructTypeSymbol structType
-			&& context.OverloadedFunctions.ContainsKey($"{structType.Name}.~{structType.Name}");
+	{
+		return type is StructTypeSymbol && context.Destructors.ContainsKey(type.Identity);
+	}
 
 	/// <summary>True when the union owns a resource in at least one non-void variant.</summary>
 	public static bool IsResourceOwningUnion(UnionTypeSymbol unionType, BindingContext context)
@@ -32,7 +33,7 @@ internal static class OwnershipTypeFacts
 		switch (type)
 		{
 			case StructTypeSymbol structType:
-				if (context.OverloadedFunctions.ContainsKey($"{structType.Name}.~{structType.Name}"))
+				if (HasUserDestructor(structType, context))
 					return true;
 				if (!active.Add(structType.Identity))
 					return false;

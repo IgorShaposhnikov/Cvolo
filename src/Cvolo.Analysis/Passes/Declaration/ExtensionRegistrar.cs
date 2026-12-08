@@ -143,7 +143,7 @@ internal sealed class ExtensionRegistrar(
 			.Concat(operatorFunctions))
 		{
 			var isDestructor = method.Name.StartsWith('~');
-			if (isDestructor && !destructors.ValidateDeclaration(extDecl.ExtendedTypeName, method))
+			if (isDestructor && !destructors.ValidateDeclaration(extDecl.ExtendedTypeName, extendedType, method))
 				continue;
 
 			// An associated function has no receiver at all: no synthetic 'this', no receiver
@@ -280,7 +280,7 @@ internal sealed class ExtensionRegistrar(
 
 			if (isDestructor)
 			{
-				destructors.Register(extDecl.ExtendedTypeName, newSymbol, extendedType);
+				destructors.Register(extendedType, newSymbol);
 			}
 		}
 

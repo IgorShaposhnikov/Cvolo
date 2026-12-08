@@ -25,7 +25,7 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// Validates a destructor declaration before its ordinary extension-method symbol is built.
 	/// The destructor name must match the extended type and each type may own only one destructor.
 	/// </summary>
-	public bool ValidateDeclaration(string extendedTypeName, FunctionDeclarationSyntax method)
+	public bool ValidateDeclaration(string extendedTypeName, TypeSymbol extendedType, FunctionDeclarationSyntax method)
 	{
 		if (method.Name[1..] != extendedTypeName)
 		{
@@ -37,7 +37,7 @@ internal sealed class DestructorValidator(BindingContext context)
 			return false;
 		}
 
-		if (context.Destructors.ContainsKey(extendedTypeName))
+		if (context.Destructors.ContainsKey(extendedType.Identity))
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
 			context.Diagnostics.Report(
@@ -53,13 +53,9 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// <summary>
 	/// Records the successfully registered destructor symbol for later cleanup and depth analysis.
 	/// </summary>
-	public void Register(string extendedTypeName, FunctionSymbol symbol, TypeSymbol extendedType)
+	public void Register(TypeSymbol extendedType, FunctionSymbol symbol)
 	{
-		context.Destructors[extendedTypeName] = symbol;
-		if (extendedType is StructTypeSymbol structType)
-		{
-			structType.HasDestructor = true;
-		}
+		context.RegisterDestructor(extendedType, symbol);
 	}
 
 	/// <summary>
@@ -143,7 +139,7 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// Returns whether the struct has an explicitly registered destructor that owns cleanup for its
 	/// complete payload.
 	/// </summary>
-	private bool HasOwnDestructor(StructTypeSymbol structType) => context.Destructors.ContainsKey(structType.Name);
+	private bool HasOwnDestructor(StructTypeSymbol structType) => context.Destructors.ContainsKey(structType.Identity);
 
 	/// <summary>
 	/// Computes the maximum cleanup-recursion depth reachable from <paramref name="type"/> through

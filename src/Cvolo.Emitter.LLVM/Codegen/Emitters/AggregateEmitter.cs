@@ -510,7 +510,7 @@ internal sealed class AggregateEmitter(
 
 		if (type is StructTypeSymbol structType)
 		{
-			if (BindingContext.OverloadedFunctions.ContainsKey($"{structType.Name}.~{structType.Name}"))
+			if (BindingContext.Destructors.ContainsKey(structType.Identity))
 				return false;
 			return structType.Fields.All(f => TypeIsZeroInitSafe(f.Type));
 		}

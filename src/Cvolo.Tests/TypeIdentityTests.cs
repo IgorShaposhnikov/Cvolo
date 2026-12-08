@@ -207,11 +207,36 @@ public sealed class TypeIdentityTests
 	{
 		var context = new BindingContext();
 		var resource = new StructTypeSymbol("Resource", []);
-		context.OverloadedFunctions.Add("Resource.~Resource", []);
+		var destructor = new Cvolo.Analysis.Symbols.FunctionSymbol("Resource.~Resource", TypeSymbol.Void, []);
+		context.RegisterDestructor(resource, destructor);
 		var nested = new StructTypeSymbol("Shared", [new StructFieldSymbol("resource", resource)]);
 		var outer = new StructTypeSymbol("Shared", [new StructFieldSymbol("nested", nested)]);
 
 		Assert.True(Cvolo.Analysis.Ownership.OwnershipTypeFacts.NeedsDestruction(outer, context));
+	}
+
+	/// <summary>
+	/// Destructor ownership is nominal and cannot leak into a distinct same-name
+	/// declaration through classification or the native eligibility predicate.
+	/// </summary>
+	[Fact]
+	public void DestructorFactsBelongToTheRegisteredOwner()
+	{
+		var context = new BindingContext();
+		var owner = new StructTypeSymbol("Shared.Value", []);
+		var other = new StructTypeSymbol("Shared.Value", []);
+		var destructor = new Cvolo.Analysis.Symbols.FunctionSymbol("Shared.Value.~Value", TypeSymbol.Void, []);
+		context.RegisterDestructor(owner, destructor);
+
+		Assert.Same(destructor, context.Destructors[owner.Identity]);
+		Assert.False(context.Destructors.ContainsKey(other.Identity));
+		Assert.True(Cvolo.Analysis.Ownership.OwnershipTypeFacts.NeedsDestruction(owner, context));
+		Assert.False(Cvolo.Analysis.Ownership.OwnershipTypeFacts.NeedsDestruction(other, context));
+		var classification = new Cvolo.Analysis.Passes.ClassificationAnalyzer(context);
+		Assert.Equal(Cvolo.Analysis.Passes.CopyKind.ResourceMove, classification.Classify(owner));
+		Assert.Equal(Cvolo.Analysis.Passes.CopyKind.TrivialCopy, classification.Classify(other));
+		Assert.True(Cvolo.Analysis.Symbols.FFI.NativeAbiSemanticSafety.ContainsResourceBearingValue(context, owner));
+		Assert.False(Cvolo.Analysis.Symbols.FFI.NativeAbiSemanticSafety.ContainsResourceBearingValue(context, other));
 	}
 
 	private static StructTypeSymbol BindPackageType(string packageId, string version, string fingerprint, string path, bool requiresProducerLayout = false)
