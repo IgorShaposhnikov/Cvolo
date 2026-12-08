@@ -426,4 +426,31 @@ public sealed class TypeIdentityTests
 		return binder.Context.StructTypes["Shared.Value"];
 	}
 
+
+	/// <summary>
+	/// The shared primitive identity is a descriptor, not a mutable
+	/// declaration. Changing a nominal declaration in one universe cannot
+	/// change a primitive or another universe's declaration.
+	/// </summary>
+	[Theory]
+	[InlineData("int")]
+	[InlineData("nint")]
+	[InlineData("bool")]
+	[InlineData("void")]
+	public void SharedPrimitiveVisibilityCannotBeMutated(string name)
+	{
+		var primitive = TypeSymbol.FromName(name)!;
+		var first = new BindingContext();
+		var second = new BindingContext();
+		Assert.Same(primitive, first.ResolveType(name));
+		Assert.Same(primitive, second.ResolveType(name));
+		Assert.Equal(Cvolo.Core.AST.Base.Visibility.Internal, primitive.Visibility);
+		Assert.Throws<InvalidOperationException>(() => primitive.Visibility = Cvolo.Core.AST.Base.Visibility.Public);
+		Assert.Equal(Cvolo.Core.AST.Base.Visibility.Internal, second.ResolveType(name)!.Visibility);
+
+		var nominal = new StructTypeSymbol("Local", []);
+		nominal.Visibility = Cvolo.Core.AST.Base.Visibility.Public;
+		Assert.Equal(Cvolo.Core.AST.Base.Visibility.Public, nominal.Visibility);
+	}
+
 }

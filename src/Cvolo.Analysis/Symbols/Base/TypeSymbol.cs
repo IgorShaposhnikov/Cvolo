@@ -17,8 +17,28 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 	/// </summary>
 	public OpenGenericApplication? OpenApplication { get; internal init; }
 
-	/// <summary>Effective visibility of this type declaration (struct/union/enum/interface/protocol).</summary>
-	public Visibility Visibility { get; set; } = Visibility.Internal;
+	private Visibility _visibility = Visibility.Internal;
+	/// <summary>
+	/// Effective declaration visibility. Shared primitive descriptors have
+	/// no declaration visibility to change and must remain immutable across
+	/// compilation universes. Nominal symbols retain builder-local visibility.
+	/// </summary>
+	public Visibility Visibility
+	{
+		get => _visibility;
+		set
+		{
+			if (Identity.Primitive != PrimitiveKind.None)
+			{
+				if (value != _visibility)
+					throw new InvalidOperationException("Cannot change visibility of a primitive type.");
+
+				return;
+			}
+
+			_visibility = value;
+		}
+	}
 
 	public static readonly TypeSymbol Void = new("void", TypeIdentity.ForPrimitive(PrimitiveKind.Void));
 	public static readonly TypeSymbol Int = new("int", TypeIdentity.ForPrimitive(PrimitiveKind.Int));

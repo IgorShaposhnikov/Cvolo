@@ -108,6 +108,7 @@ internal sealed class StatementValidator(
 		// blocks contribute to it; recursively demanded specializations have
 		// independent scopes and also contribute their actual reads to the caller.
 		using var reads = ReferenceEquals(block, currentFunc.Body) ? context.SemanticQueries.BeginReadCapture() : null;
+		var errorsBefore = reads is null ? 0 : context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
 		_validation.LabelScopes.Push([]);
 		try
 		{
@@ -117,7 +118,10 @@ internal sealed class StatementValidator(
 			}
 
 			if (reads is not null)
-				context.RecordBodyBindingReads(currentFunc, reads.Complete());
+			{
+				var hasNewErrors = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore;
+				context.RecordBodyBinding(currentFunc, BodyBindingMode.Ordinary, hasNewErrors, reads.Complete());
+			}
 		}
 		finally
 		{

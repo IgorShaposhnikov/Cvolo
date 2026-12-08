@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Frozen;
 using System.Linq;
 using Cvolo.Syntax.Antlr;
 
@@ -34,7 +35,7 @@ internal static class LexerKeywordCatalog
 		Enumerable.Range(FirstKeywordTokenType, LastKeywordTokenType - FirstKeywordTokenType + 1)
 			.Select(tokenType => (CvoloLexer.DefaultVocabulary.GetLiteralName(tokenType) ?? "").Trim('\''))
 			.Where(literal => literal.Length > 0)
-			.ToHashSet(StringComparer.Ordinal));
+			.ToFrozenSet(StringComparer.Ordinal));
 
 	/// <summary>
 	/// The full set of lexer keyword literals.
