@@ -543,4 +543,51 @@ public sealed class SnapshotTests
 		Assert.Empty(ReadFlow(original));
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Explicit and contextual union initializers establish the same active
+	/// variant. Editing only the selected variant changes the diagnostic while
+	/// the original snapshot remains valid.
+	/// </summary>
+	[Theory]
+	[InlineData("Choice { A = 1 }", "Choice { B = 1 }")]
+	[InlineData("(A: 1)", "(B: 1)")]
+	public void ClosedBodyFlowTracksInitializerVariant(string initializer, string replacement)
+	{
+		var main = $"int main() {{ var Choice value = {initializer}; return value.A; }}";
+		var invalid = $"int main() {{ var Choice value = {replacement}; return value.A; }}";
+		const string library = "union Choice { int A; int B; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+
+		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.tagged-union" });
+			return flow.Diagnostics;
+		}
+
+		Assert.Empty(ReadFlow(original));
+		var unchanged = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From(library));
+		Assert.Empty(ReadFlow(unchanged));
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Reuses > 0);
+
+		var id = project.GetDocumentId("Main.cvl");
+		var changed = original.WithDocument(id, SourceText.From(invalid));
+		var diagnostics = ReadFlow(changed);
+		Assert.Contains(diagnostics, diagnostic => diagnostic.Id == "CVL1607");
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From(invalid), mode);
+			Assert.Equal(diagnostics.ToArray(), ReadFlow(reference).ToArray());
+		}
+
+		Assert.Empty(ReadFlow(original));
+		GC.KeepAlive(original);
+	}
 }

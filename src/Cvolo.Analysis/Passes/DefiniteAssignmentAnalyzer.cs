@@ -25,6 +25,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private BindingContext Context => context ?? throw new InvalidOperationException("Closed body analysis cannot read the binder.");
 	private IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol>? _closedVariables;
 	private string? _closedFile;
+	private IReadOnlyDictionary<string, TypeSymbol>? _closedInitializerTypes;
 	private QueryContext? _closedQuery;
 
 	// Maps a live 'ref'/'refvar' local name to the move path of the storage it references, so
@@ -98,12 +99,14 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// symbol belongs to this computation and no binder is available.
 	/// </summary>
 	internal static void AnalyzeClosed(QueryContext query, BlockStatementSyntax body, SymbolTable scope,
-		IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol> variables, IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> calls, string filePath)
+		IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol> variables, IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> calls,
+		IReadOnlyDictionary<string, TypeSymbol> initializerTypes, string filePath)
 	{
 		var analyzer = new DefiniteAssignmentAnalyzer(null)
 		{
 			_closedVariables = variables,
 			_callPlans = calls,
+			_closedInitializerTypes = initializerTypes,
 			_closedFile = filePath,
 			_closedQuery = query
 		};
@@ -996,8 +999,13 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			_ => null
 		};
 
-		if (typeName is null || BodyFlowTypeQueries.GetTaggedUnion(Context.SemanticQueries, Context.ResolveType(typeName)) is not { } union)
+		if (typeName is null)
 			return false;
+
+		var type = _closedInitializerTypes is { } types ? types[typeName] : Context.ResolveType(typeName);
+		if (GetTaggedUnion(type) is not { } union)
+			return false;
+
 		if (GetMemberType(union, initializers[0].MemberName) is null)
 			return false;
 
