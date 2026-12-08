@@ -397,6 +397,44 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Existing allocation declarations adapt to the compiler-owned runtime transport
+	/// without relaxing ordinary callable identity or permitting unrelated signatures.
+	/// </summary>
+	[Theory]
+	[InlineData("int", true)]
+	[InlineData("ulong", true)]
+	[InlineData("double", false)]
+	public void RuntimeAllocationCallRequiresSupportedSourceSignature(string sizeType, bool compatible)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		Assert.True(service.TryGetSignature(TypeSymbol.String, [TypeSymbol.ULong], AbiSignatureKind.Native, "C", false, out var allocation));
+		var pointer = new RawPointerTypeSymbol(TypeSymbol.Void);
+		var source = new FunctionSymbol("malloc", pointer, [new ParameterSymbol("size", TypeSymbol.FromName(sizeType)!)], isExtern: true);
+
+		Assert.Equal(compatible, service.MatchesRuntimeAllocationCall(allocation, source));
+		Assert.False(service.MatchesNativeCallable(allocation, source));
+		Assert.False(service.MatchesRuntimeAllocationCall(allocation, new FunctionSymbol("other", pointer, source.Parameters, isExtern: true)));
+		Assert.False(service.MatchesRuntimeAllocationCall(allocation, new FunctionSymbol("malloc", pointer, source.Parameters, isExtern: true, isVariadic: true)));
+	}
+
+	/// <summary>
+	/// Runtime free accepts the existing void pointer declaration, not arbitrary
+	/// typed pointers or a declaration carrying a different runtime plan.
+	/// </summary>
+	[Fact]
+	public void RuntimeReleaseCallRequiresVoidPointer()
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		Assert.True(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.String], AbiSignatureKind.Native, "C", false, out var release));
+		var source = new FunctionSymbol("free", TypeSymbol.Void, [new ParameterSymbol("ptr", new RawPointerTypeSymbol(TypeSymbol.Void))], isExtern: true);
+		var wrong = new FunctionSymbol("free", TypeSymbol.Void, [new ParameterSymbol("ptr", new RawPointerTypeSymbol(TypeSymbol.Int))], isExtern: true);
+
+		Assert.True(service.MatchesRuntimeAllocationCall(release, source));
+		Assert.False(service.MatchesNativeCallable(release, source));
+		Assert.False(service.MatchesRuntimeAllocationCall(release, wrong));
+	}
+
+	/// <summary>
 	/// Durable signature descriptors survive independent binding snapshots and
 	/// reject local nominal declarations without a producer key.
 	/// </summary>
@@ -469,6 +507,61 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 		};
 
 		Assert.Equal(promotes ? AbiScalarConversion.ZeroExtendToInt32 : AbiScalarConversion.None, AbiPlanService.GetVariadicScalarConversion(type));
+	}
+
+	/// <summary>
+	/// Recovery symbols and null literals must never become concrete callable ABI types.
+	/// </summary>
+	[Theory]
+	[InlineData(AbiSignatureKind.Internal)]
+	[InlineData(AbiSignatureKind.Native)]
+	[InlineData(AbiSignatureKind.SafeDelegateThunk)]
+	public void ManagedSignatureRejectsNonRuntimeTypes(AbiSignatureKind kind)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var unresolved = new TypeSymbol("int");
+
+		Assert.False(service.TryGetSignature(unresolved, [], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [unresolved], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.Null], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.Void], kind, null, false, out _));
+		Assert.True(service.TryGetSignature(TypeSymbol.Void, [TypeSymbol.Int], kind, null, false, out _));
+	}
+
+	/// <summary>
+	/// A native callback must use the same managed signature as its target,
+	/// including the source calling convention and the absence of a variadic tail.
+	/// </summary>
+	[Theory]
+	[InlineData("C", false, true)]
+	[InlineData("system", false, false)]
+	[InlineData("C", true, false)]
+	public void ManagedCallbackRequiresMatchingCallable(string convention, bool variadic, bool compatible)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var aggregate = new StructTypeSymbol("LargeCallbackValue", [new StructFieldSymbol("A", TypeSymbol.Long), new StructFieldSymbol("B", TypeSymbol.Long), new StructFieldSymbol("C", TypeSymbol.Long)]);
+		var callable = new FunctionSymbol("Callback", aggregate, [], isExtern: true, isVariadic: variadic);
+
+		Assert.Equal(compatible, service.MatchesNativeCallback(callable, aggregate, [], convention));
+		Assert.False(service.MatchesNativeCallback(callable, TypeSymbol.Int, [], convention));
+	}
+
+	/// <summary>
+	/// Lowering rejects detached recovery symbols even when their spelling matches a primitive.
+	/// </summary>
+	[Theory]
+	[InlineData("int")]
+	[InlineData("ptr")]
+	[InlineData("Unknown")]
+	public void LlvmLoweringRejectsUnresolvedRuntimeType(string name)
+	{
+		var loweringType = typeof(Cvolo.Emitter.LLVM.CodeGenerator).Assembly
+			.GetType("Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering", throwOnError: true)!;
+		var lowering = Activator.CreateInstance(loweringType, new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef>(), 64)!;
+		var lower = loweringType.GetMethod("Lower")!;
+
+		var exception = Assert.Throws<System.Reflection.TargetInvocationException>(() => lower.Invoke(lowering, [new TypeSymbol(name)]));
+		Assert.IsType<InvalidOperationException>(exception.InnerException);
 	}
 
 	[Fact]

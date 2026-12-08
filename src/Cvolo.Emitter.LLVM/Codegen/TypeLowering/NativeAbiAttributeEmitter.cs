@@ -1,5 +1,4 @@
 using Cvolo.Analysis.ABI;
-using Cvolo.Analysis.Symbols.Base;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
@@ -9,62 +8,6 @@ namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 /// </summary>
 internal static class NativeAbiAttributeEmitter
 {
-	public static void ApplyBoolFunctionAttributes(
-		LLVMContextRef context,
-		LLVMValueRef function,
-		string? targetTriple,
-		TypeSymbol returnType,
-		IReadOnlyList<TypeSymbol> parameterTypes,
-		int parameterIndexOffset = 0)
-	{
-		if (!NativeBoolAbiPolicy.UsesZeroExtension(targetTriple))
-		{
-			return;
-		}
-
-		if (returnType.Equals(TypeSymbol.Bool))
-		{
-			AddEnumFunctionAttribute(context, function, (LLVMAttributeIndex)0, "zeroext");
-		}
-
-		for (var i = 0; i < parameterTypes.Count; i++)
-		{
-			if (parameterTypes[i].Equals(TypeSymbol.Bool))
-			{
-				AddEnumFunctionAttribute(context, function, (LLVMAttributeIndex)(i + 1 + parameterIndexOffset), "zeroext");
-			}
-		}
-	}
-
-	public static void ApplyBoolCallSiteAttributes(
-		LLVMContextRef context,
-		LLVMValueRef call,
-		string? targetTriple,
-		TypeSymbol returnType,
-		IReadOnlyList<TypeSymbol> parameterTypes,
-		int parameterIndexOffset = 0)
-	{
-		if (!NativeBoolAbiPolicy.UsesZeroExtension(targetTriple))
-		{
-			return;
-		}
-
-		if (returnType.Equals(TypeSymbol.Bool))
-		{
-			AddEnumCallSiteAttribute(context, call, (LLVMAttributeIndex)0, "zeroext");
-		}
-
-		for (var i = 0; i < parameterTypes.Count; i++)
-		{
-			if (!parameterTypes[i].Equals(TypeSymbol.Bool))
-			{
-				continue;
-			}
-
-			AddEnumCallSiteAttribute(context, call, (LLVMAttributeIndex)(i + 1 + parameterIndexOffset), "zeroext");
-		}
-	}
-
 	/// <summary>
 	/// Materializes the attributes selected by the managed signature at a declaration or call.
 	/// </summary>

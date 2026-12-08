@@ -26,7 +26,17 @@ internal sealed record NativeAbiFunctionPlan(
 	IReadOnlyList<LLVMTypeRef> FunctionParameterTypes,
 	bool HasSRet,
 	bool UsesSysVByVal,
-	AbiSignaturePlan SemanticPlan);
+	AbiSignaturePlan SemanticPlan)
+{
+	/// <summary>
+	/// Materializes the physical callable type, including hidden result storage
+	/// and the variadic policy selected by the semantic producer.
+	/// </summary>
+	public LLVMTypeRef CreateFunctionType()
+	{
+		return LLVMTypeRef.CreateFunction(FunctionReturnType, FunctionParameterTypes.ToArray(), SemanticPlan.IsVariadic);
+	}
+}
 
 /// <summary>
 /// Verified x64 aggregate ABI lowering for the conservative aggregate shapes admitted by
@@ -83,7 +93,9 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		switch (plan.PassingMode)
 		{
 			case AbiPassingMode.Direct:
-				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.Scalar, _lowerScalar(type), 0, 0, plan);
+				var scalar = _lowerScalar(type);
+				AbiStorageVerifier.VerifyDirectValue(_codegen, plan, scalar);
+				return new NativeAbiValuePlan(type, NativeAbiValuePassKind.Scalar, scalar, 0, 0, plan);
 			case AbiPassingMode.IntegerAggregate:
 				if (plan.AggregateStorageBits <= 0 || plan.IntegerBits < plan.AggregateStorageBits)
 					throw new InvalidOperationException("Invalid aggregate register coercion in managed ABI plan.");
@@ -101,25 +113,10 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 	/// an aggregate as native argument or result storage. LLVM is a verifier,
 	/// not a second producer of the semantic ABI plan.
 	/// </summary>
-	private unsafe void VerifyAggregateStorage(AbiValuePlan plan)
+	private void VerifyAggregateStorage(AbiValuePlan plan)
 	{
 		var storage = _codegen.Types.Lower(plan.SemanticType);
-		var targetData = LLVMTargetDataRef.FromStringRepresentation(_codegen.Module.DataLayout);
-		try
-		{
-			var size = LLVMSharp.Interop.LLVM.ABISizeOfType(targetData, storage);
-			var alignment = LLVMSharp.Interop.LLVM.ABIAlignmentOfType(targetData, storage);
-			if (size != (ulong)plan.ObjectSize || alignment != (uint)plan.RequiredAlignment)
-			{
-				throw new InvalidOperationException(
-					$"LLVM storage for '{plan.SemanticType.Name}' disagrees with the managed ABI plan: " +
-					$"expected size {plan.ObjectSize}, alignment {plan.RequiredAlignment}; actual size {size}, alignment {alignment}.");
-			}
-		}
-		finally
-		{
-			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
-		}
+		AbiStorageVerifier.Verify(_codegen, plan.SemanticType.Name, storage, plan.ObjectSize, plan.RequiredAlignment);
 	}
 
 	public LLVMValueRef PackDirectAggregate(LLVMBuilderRef builder, NativeAbiValuePlan plan, LLVMValueRef value, string name)
@@ -141,6 +138,8 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		var naturalIntType = _codegen.LLVMContext.GetIntType((uint)plan.SemanticPlan.AggregateStorageBits);
 		var intPtr = builder.BuildBitCast(storage, LLVMTypeRef.CreatePointer(naturalIntType, 0), name + ".abi.ptr");
 		var packed = builder.BuildLoad2(naturalIntType, intPtr, name + ".abi");
+		// Integer coercion does not increase the alignment of the underlying object.
+		packed.Alignment = checked((uint)plan.Alignment);
 		if (plan.SemanticPlan.RequiresAggregateWidthConversion)
 		{
 			packed = builder.BuildZExt(packed, plan.AbiType, name + ".abi.extend");
@@ -162,7 +161,8 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 			materialized = builder.BuildTrunc(materialized, naturalIntType, name + ".abi.trunc");
 		}
 		var intPtr = builder.BuildBitCast(storage, LLVMTypeRef.CreatePointer(naturalIntType, 0), name + ".abi.ptr");
-		builder.BuildStore(materialized, intPtr);
+		var store = builder.BuildStore(materialized, intPtr);
+		store.Alignment = checked((uint)plan.Alignment);
 		return storage;
 	}
 

@@ -39,7 +39,10 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	public PackageDeclarationKey? DeclarationKey { get; }
 
-	internal PrimitiveKind Primitive => _kind == Kind.Primitive ? (PrimitiveKind)_value : PrimitiveKind.None;
+	/// <summary>
+	/// Canonical primitive category for semantic consumers, or None for non-primitive identities.
+	/// </summary>
+	public PrimitiveKind Primitive => _kind == Kind.Primitive ? (PrimitiveKind)_value : PrimitiveKind.None;
 
 	/// <summary>
 	/// True when the key contains a generic parameter, even when that parameter is not stored in any field.

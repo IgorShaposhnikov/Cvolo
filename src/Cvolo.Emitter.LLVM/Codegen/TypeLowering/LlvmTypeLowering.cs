@@ -46,9 +46,7 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 	/// <returns>The LLVM type used when emitting normal Cvolo IR.</returns>
 	public LLVMTypeRef Lower(TypeSymbol t)
 	{
-		// Preserve the previous defensive fallback used by CodeGenerator.GetLLVMType.
-		if (t is null)
-			return LLVMTypeRef.Int32;
+		ArgumentNullException.ThrowIfNull(t);
 
 		// Managed/safe pointer values are represented as opaque byte pointers internally.
 		if (t is PointerTypeSymbol)
@@ -79,12 +77,11 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 		// Preserve the existing safe-delegate representation exactly during extraction.
 		if (t is DelegateTypeSymbol delegateType)
 		{
-			// Native delegates carry a single function pointer: null==0, one direct call target.
+			// Native delegate storage is one opaque pointer. Its callable type is
+			// materialized from the managed native ABI plan only at the call boundary.
+			// This also terminates recursive delegate/aggregate storage declarations.
 			if (delegateType.IsNative)
-			{
-				var paramTypes = delegateType.Parameters.Select(p => Lower(p.Type)).ToArray();
-				return LLVMTypeRef.CreatePointer(LLVMTypeRef.CreateFunction(Lower(delegateType.ReturnType), paramTypes), 0);
-			}
+				return LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 
 			if (_delegateWordType.Handle == 0)
 				_delegateWordType = LLVMTypeRef.CreateStruct(
@@ -117,21 +114,21 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 			return typeRef;
 		}
 
-		// Keep the original primitive mapping and unknown-type fallback unchanged. Native-sized
-		// integers follow the target pointer width resolved from the module data layout.
-		return t.Name switch
+		// Primitive representations are selected by semantic identity. An unresolved
+		// runtime type cannot silently acquire an unrelated integer representation.
+		return t.Identity.Primitive switch
 		{
-			"void" => LLVMTypeRef.Void,
-			"int" or "uint" => LLVMTypeRef.Int32,
-			"long" or "ulong" => LLVMTypeRef.Int64,
-			"nint" or "nuint" => LLVMContextRef.Global.GetIntType((uint)_nativePointerBits),
-			"short" or "ushort" => LLVMTypeRef.Int16,
-			"byte" or "sbyte" or "char" => LLVMTypeRef.Int8,
-			"float" => LLVMTypeRef.Float,
-			"double" => LLVMTypeRef.Double,
-			"bool" => LLVMTypeRef.Int1,
-			"string" or "ptr" => LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0),
-			_ => LLVMTypeRef.Int32
+			PrimitiveKind.Void => LLVMTypeRef.Void,
+			PrimitiveKind.Int or PrimitiveKind.UInt => LLVMTypeRef.Int32,
+			PrimitiveKind.Long or PrimitiveKind.ULong => LLVMTypeRef.Int64,
+			PrimitiveKind.NInt or PrimitiveKind.NUInt => LLVMContextRef.Global.GetIntType((uint)_nativePointerBits),
+			PrimitiveKind.Short or PrimitiveKind.UShort => LLVMTypeRef.Int16,
+			PrimitiveKind.Byte or PrimitiveKind.SByte or PrimitiveKind.Char => LLVMTypeRef.Int8,
+			PrimitiveKind.Float => LLVMTypeRef.Float,
+			PrimitiveKind.Double => LLVMTypeRef.Double,
+			PrimitiveKind.Bool => LLVMTypeRef.Int1,
+			PrimitiveKind.String => LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0),
+			_ => throw new InvalidOperationException($"No LLVM runtime representation for semantic type '{t.Name}'.")
 		};
 	}
 }

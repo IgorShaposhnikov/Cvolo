@@ -274,6 +274,42 @@ struct Data
 		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
 	}
 
+	/// <summary>
+	/// Even an API without callable declarations must identify its ABI revision.
+	/// Old artifacts cannot bypass the rebuild boundary by carrying an empty contract set.
+	/// </summary>
+	[Theory]
+	[InlineData(null)]
+	[InlineData(0)]
+	[InlineData(int.MaxValue)]
+	public void Resolve_RejectsMissingOrUnsupportedAbiRevision(int? revision)
+	{
+		var target = TargetTriple.HostTriple();
+		var original = CreateProducerMetadata(target);
+		var layout = Assert.Single(original.TargetLayouts);
+		var metadata = new PackageApiMetadata
+		{
+			Format = PackageApiMetadata.FormatId,
+			Units = original.Units,
+			TargetLayouts =
+			[
+				new PackageApiTargetLayout
+				{
+					Target = layout.Target,
+					PointerBytes = layout.PointerBytes,
+					LayoutRevision = layout.LayoutRevision,
+					StructLayouts = layout.StructLayouts,
+					AbiRevision = revision,
+					AbiContracts = layout.AbiContracts,
+				},
+			],
+		};
+
+		var persisted = RoundTripThroughArchive(metadata, target);
+		var exception = Assert.Throws<PackageException>(() => persisted.ResolveStructLayouts(target, IntPtr.Size));
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
+	}
+
 	private static PackageApiMetadata CreateProducerMetadata(string target)
 	{
 		var plan = ProducerPlan(target);

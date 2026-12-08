@@ -2,6 +2,7 @@ using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
+using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis.ABI;
 
@@ -46,6 +47,40 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 			return false;
 
 		return declaration.IsCompatibleWith(expected);
+	}
+
+	/// <summary>
+	/// Validates the historical source declarations of compiler-owned allocation
+	/// helpers against their fixed runtime transport. Only direct calls use this
+	/// adapter; function addresses and ordinary native calls retain exact identity.
+	/// Existing integer argument coercion widens the allocation size to ulong.
+	/// </summary>
+	public bool MatchesRuntimeAllocationCall(AbiSignaturePlan declaration, FunctionSymbol callable)
+	{
+		if (!callable.IsExtern || callable.IsVariadic || callable.Parameters.Count != 1 || (callable.CallingConvention ?? "C") != "C")
+			return false;
+
+		var parameter = callable.Parameters[0].Type;
+		switch (callable.Name)
+		{
+			case "malloc":
+				if (callable.ReturnType is not RawPointerTypeSymbol result || !result.ElementType.Equals(TypeSymbol.Void))
+					return false;
+
+				if (!parameter.Equals(TypeSymbol.Int) && !parameter.Equals(TypeSymbol.ULong))
+					return false;
+
+				return TryGetSignature(TypeSymbol.String, [TypeSymbol.ULong], AbiSignatureKind.Native, "C", false, out var allocation)
+					&& declaration.IsCompatibleWith(allocation);
+			case "free":
+				if (!callable.ReturnType.Equals(TypeSymbol.Void) || parameter is not RawPointerTypeSymbol pointer || !pointer.ElementType.Equals(TypeSymbol.Void))
+					return false;
+
+				return TryGetSignature(TypeSymbol.Void, [TypeSymbol.String], AbiSignatureKind.Native, "C", false, out var release)
+					&& declaration.IsCompatibleWith(release);
+			default:
+				return false;
+		}
 	}
 
 	/// <summary>
@@ -104,7 +139,15 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	public bool TryGetValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn, out AbiValuePlan plan)
 	{
 		plan = null!;
-		if (type.Identity.IsDependent || type.OpenApplication is not null)
+		if (type.Identity.IsDependent || type.OpenApplication is not null || type.Equals(TypeSymbol.Null))
+			return false;
+
+		if (type.Equals(TypeSymbol.Void) && !isReturn)
+			return false;
+
+		// A recovery sentinel or an unresolved nominal name is not a runtime type.
+		// Do not let the backend's legacy integer fallback certify a callable.
+		if (type.GetType() == typeof(TypeSymbol) && type.Identity.Primitive == PrimitiveKind.None)
 			return false;
 
 		if (kind != AbiSignatureKind.Native || !NativeAbiAggregateClassification.RequiresTargetClassification(type))

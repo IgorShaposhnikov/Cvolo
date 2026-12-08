@@ -58,39 +58,29 @@ internal sealed class DeclarationEmitter(
 	/// </summary>
 	public void DeclareRuntimeSupport()
 	{
-		var mallocType = LLVMTypeRef.CreateFunction(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), [LLVMTypeRef.Int64]);
-		codegen.FunctionTypes["malloc"] = mallocType;
-		codegen.Globals["malloc"] = codegen.Module.AddFunction("malloc", mallocType);
+		DeclareRuntimeFunction("malloc", TypeSymbol.String, [TypeSymbol.ULong]);
+		DeclareRuntimeFunction("free", TypeSymbol.Void, [TypeSymbol.String]);
+		DeclareRuntimeFunction("puts", TypeSymbol.Int, [TypeSymbol.String]);
+		DeclareRuntimeFunction("exit", TypeSymbol.Void, [TypeSymbol.Int]);
+		DeclareRuntimeFunction("memset", TypeSymbol.String, [TypeSymbol.String, TypeSymbol.Int, TypeSymbol.ULong]);
+	}
 
-		var freeType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, [LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0)]);
-		codegen.FunctionTypes["free"] = freeType;
-		codegen.Globals["free"] = codegen.Module.AddFunction("free", freeType);
+	/// <summary>
+	/// Registers the existing runtime signatures through the same native ABI producer
+	/// as source extern declarations. The runtime surface itself is unchanged.
+	/// </summary>
+	private void DeclareRuntimeFunction(string name, TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters)
+	{
+		var plan = _nativeAggregates.Build(returnType, parameters);
+		var functionType = plan.CreateFunctionType();
+		var function = codegen.Module.AddFunction(name, functionType);
+		_nativeAggregates.ApplyFunctionAggregateAttributes(function, plan);
 
-		var putsType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Int32, [LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0)]);
-		codegen.FunctionTypes["puts"] = putsType;
-		codegen.Globals["puts"] = codegen.Module.AddFunction("puts", putsType);
-
-		var exitType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, [LLVMTypeRef.Int32]);
-		codegen.FunctionTypes["exit"] = exitType;
-		codegen.Globals["exit"] = codegen.Module.AddFunction("exit", exitType);
-
-		codegen.FunctionReturnTypes["malloc"] = TypeSymbol.String;
-		codegen.FunctionReturnTypes["free"] = TypeSymbol.Void;
-		codegen.FunctionReturnTypes["puts"] = TypeSymbol.Int;
-		codegen.FunctionReturnTypes["exit"] = TypeSymbol.Void;
-		codegen.FunctionReturnTypes["memset"] = TypeSymbol.String;
-
-		codegen.FunctionParameterTypes["malloc"] = [TypeSymbol.ULong];
-		codegen.FunctionParameterTypes["free"] = [TypeSymbol.String];
-		codegen.FunctionParameterTypes["puts"] = [TypeSymbol.String];
-		codegen.FunctionParameterTypes["exit"] = [TypeSymbol.Int];
-		codegen.FunctionParameterTypes["memset"] = [TypeSymbol.String, TypeSymbol.Int, TypeSymbol.ULong];
-
-		var memsetType = LLVMTypeRef.CreateFunction(
-			LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0),
-			[LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), LLVMTypeRef.Int32, LLVMTypeRef.Int64]);
-		codegen.FunctionTypes["memset"] = memsetType;
-		codegen.Globals["memset"] = codegen.Module.AddFunction("memset", memsetType);
+		codegen.NativeAbiFunctionPlans[name] = plan;
+		codegen.FunctionTypes[name] = functionType;
+		codegen.Globals[name] = function;
+		codegen.FunctionReturnTypes[name] = returnType;
+		codegen.FunctionParameterTypes[name] = parameters.ToList();
 	}
 
 	/// <summary>
@@ -423,9 +413,7 @@ internal sealed class DeclarationEmitter(
 		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, isVariadic: declaration.IsVariadic);
 		codegen.NativeAbiFunctionPlans[declaration.Name] = nativePlan;
 
-		var functionType = nativePlan.SemanticPlan.IsVariadic
-			? LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray(), IsVarArg: true)
-			: LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray());
+		var functionType = nativePlan.CreateFunctionType();
 		var function = codegen.Module.AddFunction(declaration.Name, functionType);
 		_nativeAggregates.ApplyFunctionAggregateAttributes(function, nativePlan);
 		codegen.Globals[declaration.Name] = function;
@@ -451,9 +439,7 @@ internal sealed class DeclarationEmitter(
 		var nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, symbol.CallingConvention, declaration.IsVariadic);
 		codegen.NativeAbiFunctionPlans[symbol.Name] = nativePlan;
 
-		var functionType = nativePlan.SemanticPlan.IsVariadic
-			? LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray(), IsVarArg: true)
-			: LLVMTypeRef.CreateFunction(nativePlan.FunctionReturnType, nativePlan.FunctionParameterTypes.ToArray());
+		var functionType = nativePlan.CreateFunctionType();
 		var nativeName = symbol.ImportName ?? declaration.Name;
 		var function = codegen.Module.AddFunction(nativeName, functionType);
 		function.FunctionCallConv = CallingConventionResolver.Resolve(nativePlan.SemanticPlan.CallingConvention, codegen.Module.Target);
@@ -479,34 +465,26 @@ internal sealed class DeclarationEmitter(
 		codegen.FunctionReturnTypes[emitName] = returnTypeSymbol;
 
 		List<TypeSymbol> parameterSymbols;
-		List<LLVMTypeRef> parameterTypes = [];
 		NativeAbiFunctionPlan? nativePlan = null;
-		LLVMTypeRef returnType;
 		if (isNativeBoundary && declaredSymbol is FunctionSymbol nativeBoundarySymbol)
 		{
 			parameterSymbols = nativeBoundarySymbol.Parameters.Select(parameter => parameter.Type).ToList();
 			nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, nativeBoundarySymbol.CallingConvention, nativeBoundarySymbol.IsVariadic);
 			codegen.NativeAbiFunctionPlans[emitName] = nativePlan;
-			returnType = nativePlan.FunctionReturnType;
-			parameterTypes.AddRange(nativePlan.FunctionParameterTypes);
 		}
 		else if (BindingContext.Globals.Lookup(emitName) is FunctionSymbol functionSymbol)
 		{
 			parameterSymbols = functionSymbol.Parameters.Select(parameter => parameter.Type).ToList();
-			parameterTypes.AddRange(parameterSymbols.Select(codegen.Types.Lower));
-			returnType = codegen.Types.Lower(returnTypeSymbol);
 		}
 		else
 		{
 			parameterSymbols = [.. declaration.Parameters.Select(parameter => BindingContext.ResolveType(parameter.Type)!)];
-			parameterTypes.AddRange(parameterSymbols.Select(codegen.Types.Lower));
-			returnType = codegen.Types.Lower(returnTypeSymbol);
 		}
 
 		codegen.FunctionParameterTypes[emitName] = parameterSymbols;
 		var functionType = nativePlan is null
 			? InternalAbiLowering.Build(codegen, returnTypeSymbol, parameterSymbols)
-			: LLVMTypeRef.CreateFunction(returnType, [.. parameterTypes]);
+			: nativePlan.CreateFunctionType();
 		var llvmFunction = codegen.Module.AddFunction(emitName, functionType);
 
 		if (emitName != "main" && (isExternalDeclaration || !declaration.HasBody))
