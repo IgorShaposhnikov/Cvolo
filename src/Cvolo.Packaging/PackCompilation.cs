@@ -285,7 +285,8 @@ internal static class PackCompilation
 					if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
 					{
 						binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint, requiresProducerLayout: artifact.StructLayouts.Count > 0);
-						binder.Context.RegisterImportedAbiContracts(apiContext, artifact.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes));
+						if (artifact.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes) is { } contracts)
+							binder.Context.RegisterImportedAbiContracts(apiContext, contracts);
 					}
 				}
 
@@ -487,27 +488,30 @@ internal static class PackCompilation
 	/// </summary>
 	private static IReadOnlyDictionary<string, string> ComputeAbiContracts(BindingContext context, IEnumerable<CompilationUnitSyntax> projectUnits)
 	{
+		var units = projectUnits.ToArray();
+		var sourceBackedContractNames = PackageTemplateSource.CollectPublicContractNames(units);
 		var result = new SortedDictionary<string, string>(StringComparer.Ordinal);
-		foreach (var unit in projectUnits)
+		foreach (var unit in units)
 		{
 			var ns = unit.NamespaceDeclaration;
 			var members = ns is null ? unit.Members : ns.Members;
 			foreach (var function in members.OfType<FunctionDeclarationSyntax>())
 			{
-				if (function.Visibility != Visibility.Public || function.GenericParameters.Count != 0)
-					continue;
-
-				if (!context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
-					continue;
-
-				var kind = symbol.IsNativeAbi || symbol.IsExported ? AbiSignatureKind.Native : AbiSignatureKind.Internal;
-				if (!context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan))
-					continue;
-
-				if (!plan.TryGetExternalContract(out var contract))
+				if (function.Visibility != Visibility.Public || function.GenericParameters.Count != 0
+					|| function.Parameters.Any(parameter => PackageTemplateSource.ReferencesContract(parameter.Type, sourceBackedContractNames)))
 					continue;
 
 				var key = BindingContext.CallableAbiContractKey(ns?.Name, function);
+				if (!context.DeclaredFunctionSymbols.TryGetValue(function, out var symbol))
+					throw new PackageException("ANALYSIS", $"Missing bound public callable '{key}'.");
+
+				var kind = symbol.IsNativeAbi || symbol.IsExported ? AbiSignatureKind.Native : AbiSignatureKind.Internal;
+				if (!context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan)
+					|| !plan.TryGetExternalContract(out var contract))
+				{
+					throw new PackageException("ANALYSIS", $"Public callable '{key}' has no serializable ABI contract.");
+				}
+
 				if (!result.TryAdd(key, contract))
 					throw new PackageException("ANALYSIS", $"Duplicate public ABI contract for '{key}'.");
 			}

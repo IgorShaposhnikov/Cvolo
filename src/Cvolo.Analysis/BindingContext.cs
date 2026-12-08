@@ -47,8 +47,14 @@ public sealed partial class BindingContext
 				continue;
 
 			var key = CallableAbiContractKey(unit.NamespaceDeclaration?.Name, declaration);
-			if (!contracts.TryGetValue(key, out var expected))
+			if (declaration.GenericParameters.Count != 0)
 				continue;
+
+			if (!contracts.TryGetValue(key, out var expected))
+			{
+				Diagnostics.Report(unit.Context, declaration.NameSpan, $"Imported callable '{symbol.Name}' has no producer ABI contract. Rebuild the package.", DiagnosticIds.ImportedCallableAbiMismatch);
+				continue;
+			}
 
 			var kind = symbol.IsNativeAbi || symbol.IsExported ? ABI.AbiSignatureKind.Native : ABI.AbiSignatureKind.Internal;
 			if (AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan)
@@ -68,7 +74,17 @@ public sealed partial class BindingContext
 	/// </summary>
 	public static string CallableAbiContractKey(string? namespaceName, FunctionDeclarationSyntax declaration)
 	{
-		return $"{namespaceName ?? string.Empty}|{declaration.Name}|{string.Join(",", declaration.Parameters.Select(parameter => parameter.Type))}|-1";
+		return CallableAbiContractKey(namespaceName, declaration.Name, declaration.Parameters.Select(parameter => parameter.Type));
+	}
+
+	/// <summary>
+	/// Builds the same declaration lookup key for syntax and serialized API metadata.
+	/// Length prefixes preserve parameter boundaries, including nested generic arguments.
+	/// </summary>
+	public static string CallableAbiContractKey(string? namespaceName, string name, IEnumerable<string> parameterTypes)
+	{
+		var parts = new[] { namespaceName ?? string.Empty, name }.Concat(parameterTypes);
+		return string.Concat(parts.Select(part => part.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + part));
 	}
 
 	private TargetContext? _target;

@@ -49,6 +49,8 @@ public sealed class PackageApiTargetLayout
 		if (source.LayoutRevision != LayoutCompatibility.CurrentRevision)
 			throw Invalid($"layout revision {source.LayoutRevision?.ToString() ?? "missing"} is not the producer revision");
 
+		source.ValidateAbiContracts(units);
+
 		var result = new List<PackageStructLayout>();
 		foreach (var unit in units)
 		{
@@ -110,7 +112,7 @@ public sealed class PackageApiTargetLayout
 				"Rebuild the package for the consumer target.");
 		}
 
-		ValidateAbiContracts();
+		ValidateAbiContracts(units);
 
 		var structs = new Dictionary<string, (PackageApiStruct Type, string? Namespace)>(StringComparer.Ordinal);
 		foreach (var unit in units)
@@ -184,16 +186,18 @@ public sealed class PackageApiTargetLayout
 	/// Rejects unsupported descriptor revisions before imported layout facts are published.
 	/// Semantic comparison against reconstructed callable symbols is performed separately.
 	/// </summary>
-	private void ValidateAbiContracts()
+	private void ValidateAbiContracts(IReadOnlyList<PackageApiUnit> units)
 	{
-		if (AbiRevision is not null && AbiRevision != Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision)
-			throw Invalid($"unsupported callable ABI revision {AbiRevision}");
+		if (AbiRevision != Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision)
+			throw Invalid($"missing or unsupported callable ABI revision {AbiRevision}; rebuild the package");
 
-		if (AbiContracts.Count == 0)
-			return;
+		var expected = units.SelectMany(unit => unit.Functions
+			.Where(function => function.GenericParameters.Count == 0)
+			.Select(function => Cvolo.Analysis.BindingContext.CallableAbiContractKey(unit.Namespace, function.Name, function.Parameters.Select(parameter => parameter.Type))))
+			.ToHashSet(StringComparer.Ordinal);
 
-		if (AbiRevision is null)
-			throw Invalid("callable ABI contracts have no revision");
+		if (!expected.SetEquals(AbiContracts.Keys))
+			throw Invalid("callable ABI contracts do not cover the concrete package API exactly");
 
 		foreach (var (key, contract) in AbiContracts)
 		{

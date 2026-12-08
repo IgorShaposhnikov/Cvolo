@@ -23,7 +23,7 @@ public sealed class PackageApiMetadata
 	/// The package API revision at the INC 11 compatibility boundary.
 	/// Earlier compiled artifacts must be rebuilt rather than interpreted as current metadata.
 	/// </summary>
-	public const string FormatId = "cvolo.package-api.v6";
+	public const string FormatId = "cvolo.package-api.v7";
 
 	public string Format { get; init; } = FormatId;
 	public IReadOnlyList<PackageApiUnit> Units { get; init; } = [];
@@ -190,10 +190,10 @@ public sealed class PackageApiMetadata
 	/// Returns the contracts belonging to the selected target slice, not another
 	/// slice with an equal source API.
 	/// </summary>
-	public IReadOnlyDictionary<string, string> GetAbiContracts(string target, int pointerBytes)
+	public IReadOnlyDictionary<string, string>? GetAbiContracts(string target, int pointerBytes)
 	{
 		var slice = TargetLayouts.SingleOrDefault(entry => string.Equals(entry.Target, target, StringComparison.Ordinal) && entry.PointerBytes == pointerBytes);
-		return slice?.AbiContracts ?? new Dictionary<string, string>(StringComparer.Ordinal);
+		return slice?.AbiContracts;
 	}
 
 	/// <summary>
