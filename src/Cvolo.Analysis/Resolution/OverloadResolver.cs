@@ -690,7 +690,12 @@ internal sealed class OverloadResolver(BindingContext context)
 			buckets.Add(new LookupBucket(lookupName, indices));
 		}
 
-		var selected = context.SemanticQueries.Get(LookupQuery, new LookupShape(buckets));
+		// The stable lookup identity is the ordered list of searched spellings.
+		// Bucket contents are revisioned inputs, not part of the logical query key.
+		var shape = new LookupShape(buckets.Select(bucket => bucket.Name));
+		var input = new QueryInput<LookupContents>(shape.InputName);
+		context.SemanticQueries.SetBindingInput(input, new LookupContents(buckets));
+		var selected = context.SemanticQueries.Get(LookupQuery, shape);
 		foreach (var index in selected)
 			AddRangeUnique(targetList, [symbols[index]]);
 	}
@@ -718,7 +723,8 @@ internal sealed class OverloadResolver(BindingContext context)
 	{
 		var seen = new HashSet<int>();
 		var result = new List<int>();
-		foreach (var bucket in shape.Buckets)
+		var contents = query.Read(new QueryInput<LookupContents>(shape.InputName));
+		foreach (var bucket in contents.Buckets)
 		{
 			foreach (var index in query.Require(BucketQuery, bucket))
 			{
@@ -756,18 +762,18 @@ internal sealed class OverloadResolver(BindingContext context)
 		}
 	}
 
-	private sealed class LookupShape(IEnumerable<LookupBucket> buckets) : IEquatable<LookupShape>
+	private sealed class LookupContents(IEnumerable<LookupBucket> buckets) : IEquatable<LookupContents>
 	{
 		public IReadOnlyList<LookupBucket> Buckets { get; } = Array.AsReadOnly(buckets.ToArray());
 
-		public bool Equals(LookupShape? other)
+		public bool Equals(LookupContents? other)
 		{
 			return other is not null && Buckets.SequenceEqual(other.Buckets);
 		}
 
 		public override bool Equals(object? obj)
 		{
-			return obj is LookupShape other && Equals(other);
+			return obj is LookupContents other && Equals(other);
 		}
 
 		public override int GetHashCode()
@@ -777,6 +783,18 @@ internal sealed class OverloadResolver(BindingContext context)
 				hash.Add(bucket);
 
 			return hash.ToHashCode();
+		}
+	}
+
+	/// <summary>
+	/// Length-prefixed spellings preserve exact ordered lookup identity without hash collisions.
+	/// The input is scoped to this query family and records empty as well as populated buckets.
+	/// </summary>
+	private sealed record LookupShape(string InputName)
+	{
+		public LookupShape(IEnumerable<string> names)
+			: this("lookup.overload:" + string.Concat(names.Select(name => name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + name)))
+		{
 		}
 	}
 

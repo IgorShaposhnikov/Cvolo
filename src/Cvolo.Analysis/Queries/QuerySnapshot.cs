@@ -32,6 +32,11 @@ internal sealed class QueryInputs
 	{
 		return _entries[key];
 	}
+
+	internal bool TryRead(object key, out InputEntry entry)
+	{
+		return _entries.TryGetValue(key, out entry!);
+	}
 }
 
 internal sealed record InputEntry(object? Value, object Stamp);
@@ -55,7 +60,38 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private long _computations;
 	private long _reuses;
 
-	internal QueryInputs Inputs { get; } = inputs;
+	internal QueryInputs Inputs { get; private set; } = inputs;
+
+	/// <summary>
+	/// Updates a binding-stage input before demand. Previously published entries are
+	/// invalidated transitively within this builder; ancestor revisions remain untouched.
+	/// Only immutable values may be supplied. Equal values retain the original stamp.
+	/// </summary>
+	internal void SetBindingInput<T>(QueryInput<T> key, T value)
+	{
+		lock (_gate)
+		{
+			if (Inputs.TryRead(key, out var existing) && EqualityComparer<T>.Default.Equals((T)existing.Value!, value))
+				return;
+
+			Inputs = Inputs.With(key, value);
+			var dirty = new HashSet<object> { key };
+			bool changed;
+			do
+			{
+				changed = false;
+				foreach (var (request, entry) in _entries)
+				{
+					if (entry.Dependencies.Any(dependency => dirty.Contains(dependency.Key)) && dirty.Add(request))
+						changed = true;
+				}
+			}
+			while (changed);
+
+			foreach (var request in dirty.OfType<QueryRequest>())
+				_entries.Remove(request);
+		}
+	}
 
 	public QuerySnapshot ApplyChanges(QueryInputs nextInputs)
 	{

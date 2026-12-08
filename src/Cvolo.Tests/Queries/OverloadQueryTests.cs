@@ -54,9 +54,11 @@ public sealed class OverloadQueryTests
 
 		var first = new FunctionSymbol("Read", TypeSymbol.Int, []);
 		context.OverloadedFunctions["Read"] = [first];
+		var computations = context.SemanticQueries.Statistics.Computations;
 		var candidates = new List<FunctionSymbol>();
 		resolver.GatherCandidates("Read", candidates);
 		Assert.Same(first, Assert.Single(candidates));
+		Assert.True(context.SemanticQueries.Statistics.Computations > computations);
 
 		var replacement = new FunctionSymbol("Read", TypeSymbol.Long, []);
 		context.OverloadedFunctions["Read"] = [replacement];

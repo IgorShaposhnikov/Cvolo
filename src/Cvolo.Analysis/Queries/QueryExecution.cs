@@ -130,9 +130,18 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 		foreach (var dependency in candidate.Dependencies)
 		{
 			CheckCancellation();
-			var stamp = dependency.Key is QueryRequest request
-				? Get(request).Stamp
-				: Snapshot.Inputs.Read(dependency.Key).Stamp;
+			object stamp;
+			if (dependency.Key is QueryRequest request)
+			{
+				stamp = Get(request).Stamp;
+			}
+			else
+			{
+				if (!Snapshot.Inputs.TryRead(dependency.Key, out var input))
+					return false;
+
+				stamp = input.Stamp;
+			}
 
 			if (!ReferenceEquals(stamp, dependency.Stamp))
 				return false;
