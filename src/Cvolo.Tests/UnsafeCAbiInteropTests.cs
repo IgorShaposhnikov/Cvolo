@@ -529,6 +529,24 @@ public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Direct callable transport requires a completed object layout, not just
+	/// a nominal declaration identity. Pointers to incomplete types remain valid.
+	/// </summary>
+	[Theory]
+	[InlineData(AbiSignatureKind.Internal)]
+	[InlineData(AbiSignatureKind.SafeDelegateThunk)]
+	public void DirectAbiRejectsIncompleteStorage(AbiSignatureKind kind)
+	{
+		var service = new AbiPlanService(new TypeLayoutService(8, "x86_64-pc-linux-gnu"));
+		var incomplete = new StructTypeSymbol("Incomplete", []);
+		incomplete.MarkLayoutIncomplete();
+
+		Assert.False(service.TryGetSignature(incomplete, [], kind, null, false, out _));
+		Assert.False(service.TryGetSignature(TypeSymbol.Void, [incomplete], kind, null, false, out _));
+		Assert.True(service.TryGetSignature(TypeSymbol.Void, [new RawPointerTypeSymbol(incomplete)], kind, null, false, out _));
+	}
+
+	/// <summary>
 	/// A native callback must use the same managed signature as its target,
 	/// including the source calling convention and the absence of a variadic tail.
 	/// </summary>

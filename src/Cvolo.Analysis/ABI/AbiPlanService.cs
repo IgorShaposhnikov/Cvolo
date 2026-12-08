@@ -146,12 +146,14 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 			return false;
 
 		// A recovery sentinel or an unresolved nominal name is not a runtime type.
-		// Do not let the backend's legacy integer fallback certify a callable.
 		if (type.GetType() == typeof(TypeSymbol) && type.Identity.Primitive == PrimitiveKind.None)
 			return false;
 
 		if (kind != AbiSignatureKind.Native || !NativeAbiAggregateClassification.RequiresTargetClassification(type))
 		{
+			if (!type.Equals(TypeSymbol.Void) && !layout.TryGetLayout(type, out _))
+				return false;
+
 			plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, 0, 0);
 			return true;
 		}
