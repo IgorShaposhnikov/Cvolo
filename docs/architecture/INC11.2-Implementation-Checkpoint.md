@@ -44,3 +44,7 @@ Treat these as cohesive implementation blocks, not one commit per syntax case. E
 ## Stop conditions
 
 Do not mark INC 11.2 complete based on test count, feature checklist, or a successful restricted query. Explicit Unsupported is not a complete bound body. Preserve full ordinary semantics and lifetime/ownership/safety diagnostics. No new Cvolo language features, PR or MR are authorized.
+
+## Canonical producer cutover (first bounded slice)
+
+The finite `body.bind.scalar` publication now stages the actual ordinary `StatementValidator.CheckBlock` result on misses. The duplicate block/local/assignment validator is removed; capture-time type probes remain solely for current lookup and remapping evidence. The staged result uses the existing query execution/publication algorithm; the root transfer contains immutable facts and actual observed dependency stamps, not a callback retaining the mutable Binder. Unavailable producer data is a reuse miss, not Success. The admitted format retains local declarations, complete builtin binary descriptors and exact selected calls/defaults; any diagnostic or unexpected output-registry growth rejects reuse. The finite shape and registry safeguard are not proof of coverage of all Binder outputs or all environment reads. Future expansion must extend the canonical output contract, not reimplement language validation. CI and consumer parity still need confirmation for this cutover.

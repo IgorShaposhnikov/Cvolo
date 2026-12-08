@@ -88,7 +88,7 @@ internal sealed class FunctionBodyValidator(
 		// observations. Retain them together with any ordinary block reads.
 		using (var bodyReads = context.SemanticQueries.BeginReadCapture())
 		{
-			if (!ScalarBodyBindingQueries.TryBind(context, func, localScope))
+			if (!ScalarBodyBindingQueries.TryBind(context, func, localScope, () => statements.CheckBlock(func.Body!, localScope, func)))
 				statements.CheckBlock(func.Body!, localScope, func);
 
 			context.RecordBodyBindingReads(func, bodyReads.Complete());

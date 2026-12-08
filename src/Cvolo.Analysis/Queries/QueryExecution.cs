@@ -5,7 +5,7 @@ namespace Cvolo.Analysis.Queries;
 /// <summary>
 /// Collects actual reads for one evaluation. Contexts are valid only during their callback.
 /// </summary>
-internal sealed class QueryContext(QueryExecution execution, Dictionary<object, object> reads)
+internal sealed class QueryContext(QueryExecution execution, QueryRequest request, Dictionary<object, object> reads)
 {
 	private bool _active = true;
 	private readonly List<QueryDiagnostic> _diagnostics = [];
@@ -49,6 +49,36 @@ internal sealed class QueryContext(QueryExecution execution, Dictionary<object, 
 		_diagnostics.Add(diagnostic);
 	}
 
+	/// <summary>
+	/// Imports the immutable output and actual observations of a completed
+	/// binding-stage producer. No producer callback survives in a query key.
+	/// </summary>
+	public T ReadPrepared<T>()
+	{
+		CheckCancellation();
+		var prepared = execution.ReadPrepared(request);
+		foreach (var dependency in prepared.Reads)
+		{
+			CheckCancellation();
+			if (reads.TryGetValue(dependency.Key, out var previous) && !ReferenceEquals(previous, dependency.Stamp))
+			{
+				SetStatus(QueryResultStatus.Unsupported);
+				return default!;
+			}
+
+			if (!execution.Snapshot.IsCurrentObservation(dependency))
+			{
+				SetStatus(QueryResultStatus.Unsupported);
+				return default!;
+			}
+
+			reads[dependency.Key] = dependency.Stamp;
+		}
+
+		SetStatus(prepared.Status);
+		return (T)prepared.Value!;
+	}
+
 	public void SetStatus(QueryResultStatus status)
 	{
 		CheckCancellation();
@@ -78,6 +108,14 @@ internal sealed class MissingQueryInputException(string name) : InvalidOperation
 }
 
 /// <summary>
+/// A staged result is not currently available. This is a reuse miss,
+/// not a semantic error, and never publishes an entry.
+/// </summary>
+internal sealed class PreparedQueryUnavailableException : InvalidOperationException
+{
+}
+
+/// <summary>
 /// An actual unresolved dependency cycle, distinct from speculative validation recursion.
 /// </summary>
 internal sealed class QueryCycleException(string chain) : InvalidOperationException(chain)
@@ -100,12 +138,20 @@ internal sealed record QueryLimits(int MaxDepth = 512, int MaxWork = 1_000_000, 
 /// Executes one request chain. Failed validation and failed evaluation never publish
 /// their collectors. A validation-only cycle unwinds to its owning validation frame.
 /// </summary>
-internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken cancellation, QueryLimits limits)
+internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken cancellation, QueryLimits limits, PreparedQueryValue? prepared = null)
 {
 	private readonly List<Frame> _active = new();
 	private int _work;
 
 	internal QuerySnapshot Snapshot { get; } = snapshot;
+
+	internal PreparedQueryValue ReadPrepared(QueryRequest request)
+	{
+		if (prepared is null || !prepared.Request.Equals(request))
+			throw new PreparedQueryUnavailableException();
+
+		return prepared;
+	}
 
 	internal void CheckCancellation()
 	{
@@ -172,11 +218,16 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 					// Historical dependencies can refer to inputs captured only on the
 					// previous branch. Fresh evaluation decides which current inputs it needs.
 				}
+				catch (PreparedQueryUnavailableException)
+				{
+					// A historical staged producer cannot run against a new builder.
+					// Its consumer must obtain the current result before publication.
+				}
 			}
 
 			frame.Validating = false;
 			var reads = new Dictionary<object, object>();
-			var context = new QueryContext(this, reads);
+			var context = new QueryContext(this, request, reads);
 
 			try
 			{

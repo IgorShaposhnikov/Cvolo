@@ -75,6 +75,12 @@ internal enum QueryResultStatus
 
 internal sealed record QueryResult<T>(T Value, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics);
 
+/// <summary>
+/// Root-demand-only transfer of an already completed builder result.
+/// The value and observations are immutable; the mutable builder is never retained.
+/// </summary>
+internal sealed record PreparedQueryValue(QueryRequest Request, object? Value, QueryResultStatus Status, IReadOnlyList<QueryDependency> Reads);
+
 internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<QueryDependency> Dependencies, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics)
 {
 	internal QueryResult<T> AsResult<T>()
@@ -239,6 +245,42 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	/// </summary>
 	public QueryResult<TResult> GetResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
 	{
+		return GetResultCore<TResult>(definition.Request(key), null, cancellation);
+	}
+
+	/// <summary>
+	/// Attempts the ordinary lifecycle for a staged producer without supplying
+	/// a fresh result. On a miss the caller must run its canonical producer.
+	/// </summary>
+	internal bool TryGetPreparedResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, out QueryResult<TResult> result) where TKey : notnull
+	{
+		try
+		{
+			result = GetResult(definition, key);
+			return true;
+		}
+		catch (PreparedQueryUnavailableException)
+		{
+			result = null!;
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// Completes the same query lifecycle using an already produced immutable
+	/// value and its observed dependencies. No nested builder runs under the
+	/// evaluation gate, and no old builder can be invoked during validation.
+	/// </summary>
+	internal QueryResult<TResult> GetPreparedResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key,
+		TResult value, QueryResultStatus status, IReadOnlyList<QueryDependency> reads, CancellationToken cancellation = default) where TKey : notnull
+	{
+		var request = definition.Request(key);
+		var prepared = new PreparedQueryValue(request, value, status, reads);
+		return GetResultCore<TResult>(request, prepared, cancellation);
+	}
+
+	private QueryResult<TResult> GetResultCore<TResult>(QueryRequest request, PreparedQueryValue? prepared, CancellationToken cancellation)
+	{
 		// A waiting requester may cancel independently of the active evaluation.
 		while (!Monitor.TryEnter(_gate, 25))
 			cancellation.ThrowIfCancellationRequested();
@@ -252,8 +294,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			_executing = true;
 			try
 			{
-				var execution = new QueryExecution(this, cancellation, _limits);
-				var request = definition.Request(key);
+				var execution = new QueryExecution(this, cancellation, _limits, prepared);
 				var entry = execution.Get(request);
 				RecordDemand(request, entry);
 				return entry.AsResult<TResult>();
@@ -378,6 +419,24 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		{
 			return _entries.TryGetValue(definition.Request(key), out var entry) ? entry.Dependencies : Array.Empty<QueryDependency>();
 		}
+	}
+
+	/// <summary>
+	/// Checks a staged producer's recorded stamp against this revision. An
+	/// uncached query's entry was deliberately discarded between root demands;
+	/// its actual observation can be recorded but cannot be reused by an ancestor.
+	/// </summary>
+	internal bool IsCurrentObservation(QueryDependency dependency)
+	{
+		if (dependency.Key is QueryRequest request)
+		{
+			if (_entries.TryGetValue(request, out var entry))
+				return ReferenceEquals(entry.Stamp, dependency.Stamp);
+
+			return Mode == QueryCacheMode.Uncached;
+		}
+
+		return Inputs.TryRead(dependency.Key, out var input) && ReferenceEquals(input.Stamp, dependency.Stamp);
 	}
 
 	internal bool TryGet(QueryRequest request, out QueryEntry entry)

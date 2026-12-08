@@ -551,4 +551,53 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(2, observations.Count(read => Equals(key, read.Key)));
 		Assert.Equal(2, observations.Where(read => Equals(key, read.Key)).Select(read => read.Stamp).Distinct().Count());
 	}
+
+	/// <summary>
+	/// A staged computation can reuse only a fully validated result. Missing
+	/// producer data is not a semantic result and is never cached.
+	/// </summary>
+	[Fact]
+	public void PreparedQueriesUseTheSamePublicationAndInvalidationLifecycle()
+	{
+		var input = new QueryInput<int>("prepared.input");
+		var definition = new QueryDefinition<string, int>("prepared.body", (query, key) =>
+		{
+			_ = query.Read(input);
+			return query.ReadPrepared<int>();
+		}, revisionIndependent: true);
+		var original = new QuerySnapshot(new QueryInputs().With(input, 1));
+
+		Assert.False(original.TryGetPreparedResult(definition, "body", out _));
+		Assert.Equal(0, original.Statistics.Entries);
+		IReadOnlyList<QueryDependency> reads;
+		using (var capture = original.BeginReadCapture())
+		{
+			original.ObserveBindingInput(input, 1);
+			reads = capture.Complete();
+		}
+
+		var first = original.GetPreparedResult(definition, "body", 10, QueryResultStatus.Success, reads);
+		Assert.Equal(10, first.Value);
+		Assert.Equal(QueryResultStatus.Success, first.Status);
+
+		var unchanged = original.ApplyChanges(original.Inputs);
+		Assert.True(unchanged.TryGetPreparedResult(definition, "body", out var reused));
+		Assert.Equal(first.Value, reused.Value);
+		Assert.Equal(first.Status, reused.Status);
+		Assert.Equal(1, unchanged.GetFamilyStatistics("prepared.body").Reuses);
+
+		var edited = original.ApplyChanges(original.Inputs.With(input, 2));
+		Assert.False(edited.TryGetPreparedResult(definition, "body", out _));
+		Assert.Equal(0, edited.Statistics.Entries);
+		using (var capture = edited.BeginReadCapture())
+		{
+			edited.ObserveBindingInput(input, 2);
+			reads = capture.Complete();
+		}
+
+		var changed = edited.GetPreparedResult(definition, "body", 20, QueryResultStatus.Success, reads);
+		Assert.Equal(20, changed.Value);
+		Assert.Equal(10, original.Get(definition, "body"));
+		GC.KeepAlive(original);
+	}
 }
