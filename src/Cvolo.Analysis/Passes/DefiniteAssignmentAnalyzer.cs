@@ -28,6 +28,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private IReadOnlyDictionary<string, TypeSymbol>? _closedResolvedTypes;
 	private IReadOnlyDictionary<string, VariableSymbol?>? _closedGlobals;
 	private QueryContext? _closedQuery;
+	private IReadOnlyDictionary<LambdaExpressionSyntax, IReadOnlyList<TypeSymbol>>? _closedLambdas;
 
 	// Maps a live 'ref'/'refvar' local name to the move path of the storage it references, so
 	// assignments to the reference project onto the underlying owner's path.
@@ -101,7 +102,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	/// </summary>
 	internal static void AnalyzeClosed(QueryContext query, BlockStatementSyntax body, SymbolTable scope,
 		IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol> variables, IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> calls,
-		IReadOnlyDictionary<string, TypeSymbol> resolvedTypes, IReadOnlyDictionary<string, VariableSymbol?> globals, string filePath)
+		IReadOnlyDictionary<string, TypeSymbol> resolvedTypes, IReadOnlyDictionary<string, VariableSymbol?> globals,
+		IReadOnlyDictionary<LambdaExpressionSyntax, IReadOnlyList<TypeSymbol>> lambdas, string filePath)
 	{
 		var analyzer = new DefiniteAssignmentAnalyzer(null)
 		{
@@ -109,6 +111,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			_callPlans = calls,
 			_closedResolvedTypes = resolvedTypes,
 			_closedGlobals = globals,
+			_closedLambdas = lambdas,
 			_closedFile = filePath,
 			_closedQuery = query
 		};
@@ -506,14 +509,15 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private void AnalyzeLambda(LambdaExpressionSyntax lambda, SymbolTable scope, State state)
 	{
 		var lambdaScope = new SymbolTable(scope);
-		var delegateType = Context.ResolvedLambdas.TryGetValue(lambda, out var binding) ? binding.Delegate : null;
+		var delegateType = _closedLambdas is null && Context.ResolvedLambdas.TryGetValue(lambda, out var binding) ? binding.Delegate : null;
+		var closedParameters = _closedLambdas is { } lambdas ? lambdas[lambda] : null;
 
 		for (var i = 0; i < lambda.Parameters.Count; i++)
 		{
 			var param = lambda.Parameters[i];
-			var type = delegateType is not null && i < delegateType.Parameters.Count
-				? delegateType.Parameters[i].Type
-				: param.ExplicitType is not null ? Context.ResolveType(param.ExplicitType) : null;
+			var type = closedParameters is not null
+				? closedParameters[i]
+				: ResolveLambdaParameterType(delegateType, param, i);
 
 			if (type is not null)
 			{
@@ -536,6 +540,18 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		{
 			AnalyzeBlock(bodyBlock, lambdaScope, lambdaState);
 		}
+	}
+
+	/// <summary>
+	/// Resolves the parameter of a binder-local lambda when no captured signature
+	/// is available. Closed execution supplies the already bound parameter types.
+	/// </summary>
+	private TypeSymbol? ResolveLambdaParameterType(DelegateTypeSymbol? delegateType, LambdaParameterSyntax parameter, int index)
+	{
+		if (delegateType is not null && index < delegateType.Parameters.Count)
+			return delegateType.Parameters[index].Type;
+
+		return parameter.ExplicitType is not null ? Context.ResolveType(parameter.ExplicitType) : null;
 	}
 
 	private State AnalyzeUnary(UnaryExpressionSyntax u, SymbolTable scope, State state)

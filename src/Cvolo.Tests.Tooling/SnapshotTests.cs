@@ -752,4 +752,48 @@ public sealed class SnapshotTests
 		Assert.Same(first.Stamp, ReadFlow(original).Stamp);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// A nested lambda keeps its own active-variant flow. Editing its body
+	/// changes the enclosing complete result without changing older snapshots.
+	/// </summary>
+	[Fact]
+	public void ClosedBodyFlowTracksLambdaVariantReads()
+	{
+		const string main = "int main() { Reader reader = () => { var value = Choice { A = 1 }; return value.A; }; return 0; }";
+		const string invalid = "int main() { Reader reader = () => { var value = Choice { B = 1 }; return value.A; }; return 0; }";
+		const string library = "delegate int Reader(); union Choice { int A; int B; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+
+		IReadOnlyList<QueryDiagnostic> ReadFlow(ProjectSnapshot snapshot)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
+			var flow = context.GetBodyFlowAnalysis(function);
+			Assert.NotNull(flow);
+			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
+			return flow.Diagnostics;
+		}
+
+		var first = ReadFlow(original);
+		Assert.Empty(first);
+		var unchanged = original.WithDocument(project.GetDocumentId("Lib.cvl"), SourceText.From(library));
+		Assert.Empty(ReadFlow(unchanged));
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("body.flow.complete").Reuses > 0);
+
+		var id = project.GetDocumentId("Main.cvl");
+		var changed = original.WithDocument(id, SourceText.From(invalid));
+		var diagnostics = ReadFlow(changed);
+		Assert.Contains(diagnostics, diagnostic => diagnostic.Id == "CVL1607");
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From(invalid), mode);
+			Assert.Equal(diagnostics.ToArray(), ReadFlow(reference).ToArray());
+		}
+
+		Assert.Empty(ReadFlow(original));
+		GC.KeepAlive(original);
+	}
 }

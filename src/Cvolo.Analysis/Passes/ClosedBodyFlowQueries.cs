@@ -177,6 +177,33 @@ internal static class ClosedBodyFlowQueries
 				return operand is null ? null : new PatternPlan(pattern.Span, operand, pattern.VariantName, pattern.BoundName);
 			}
 
+			case LambdaExpressionSyntax lambda:
+			{
+				var delegateType = context.ResolvedLambdas.TryGetValue(lambda, out var binding) ? binding.Delegate : null;
+				var parameters = new List<LambdaParameterPlan>();
+				for (var index = 0; index < lambda.Parameters.Count; index++)
+				{
+					var parameter = lambda.Parameters[index];
+					var type = delegateType is not null && index < delegateType.Parameters.Count
+						? delegateType.Parameters[index].Type
+						: parameter.ExplicitType is not null ? context.ResolveType(parameter.ExplicitType) : null;
+					var fact = type is null ? null : CaptureType(type, new List<TypeFrame>());
+					if (fact is null)
+						return null;
+
+					names.Add(parameter.Name);
+					parameters.Add(new LambdaParameterPlan(parameter.Span, parameter.Name, parameter.ExplicitType, fact));
+				}
+
+				var expression = lambda.ExpressionBody is null ? null : Capture(context, lambda.ExpressionBody, names, calls, resolvedTypes);
+				var block = lambda.BlockBody is null ? null : Capture(context, lambda.BlockBody, names, calls, resolvedTypes) as BlockPlan;
+				if ((lambda.ExpressionBody is not null && expression is null) || (lambda.BlockBody is not null && block is null))
+					return null;
+
+				return new LambdaPlan(lambda.Span, lambda.CaptureMode, lambda.BodyKind,
+					new Sequence<LambdaParameterPlan>(parameters), expression, block);
+			}
+
 			case ForEachStatementSyntax loop:
 			{
 				var typeName = loop.ItemBindingTypeName ?? loop.ItemTypeName;
@@ -492,25 +519,27 @@ internal static class ClosedBodyFlowQueries
 
 		var variables = new Dictionary<VariableDeclarationSyntax, VariableSymbol>();
 		var calls = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
-		var body = (BlockStatementSyntax)Restore(query, plan.Body, variables, calls, plans);
+		var lambdas = new Dictionary<LambdaExpressionSyntax, IReadOnlyList<TypeSymbol>>();
+		var body = (BlockStatementSyntax)Restore(query, plan.Body, variables, calls, plans, lambdas);
 		var resolvedTypes = plan.ResolvedTypes.Items.ToDictionary(item => item.Name, item => RestoreType(item.Type), StringComparer.Ordinal);
-		DefiniteAssignmentAnalyzer.AnalyzeClosed(query, body, scope, variables, calls, resolvedTypes, resolvedGlobals, plan.FilePath);
+		DefiniteAssignmentAnalyzer.AnalyzeClosed(query, body, scope, variables, calls, resolvedTypes, resolvedGlobals, lambdas, plan.FilePath);
 		return true;
 	}
 
 	private static SyntaxNode Restore(QueryContext query, PlanNode node, Dictionary<VariableDeclarationSyntax, VariableSymbol> variables,
-		Dictionary<CallExpressionSyntax, CallFlowPlan> calls, IReadOnlyDictionary<BodyFlowQueries.CallKey, CallFlowPlan> plans)
+		Dictionary<CallExpressionSyntax, CallFlowPlan> calls, IReadOnlyDictionary<BodyFlowQueries.CallKey, CallFlowPlan> plans,
+		Dictionary<LambdaExpressionSyntax, IReadOnlyList<TypeSymbol>> lambdas)
 	{
 		query.CheckCancellation();
 		ExpressionSyntax Expression(PlanNode child)
 		{
-			return (ExpressionSyntax)Restore(query, child, variables, calls, plans);
+			return (ExpressionSyntax)Restore(query, child, variables, calls, plans, lambdas);
 		}
 
 		switch (node)
 		{
 			case BlockPlan block:
-				return new BlockStatementSyntax(block.Span, block.Statements.Items.Select(child => Restore(query, child, variables, calls, plans)).ToArray());
+				return new BlockStatementSyntax(block.Span, block.Statements.Items.Select(child => Restore(query, child, variables, calls, plans, lambdas)).ToArray());
 
 			case DeclarationPlan declaration:
 			{
@@ -527,37 +556,48 @@ internal static class ClosedBodyFlowQueries
 				return new ExpressionStatementSyntax(statement.Span, Expression(statement.Expression));
 
 			case IfPlan statement:
-				return new IfStatementSyntax(statement.Span, Expression(statement.Condition), Restore(query, statement.Then, variables, calls, plans),
-					statement.Else is null ? null : new ElseClauseSyntax(statement.ElseSpan!.Value, (BlockStatementSyntax)Restore(query, statement.Else, variables, calls, plans)));
+				return new IfStatementSyntax(statement.Span, Expression(statement.Condition), Restore(query, statement.Then, variables, calls, plans, lambdas),
+					statement.Else is null ? null : new ElseClauseSyntax(statement.ElseSpan!.Value, (BlockStatementSyntax)Restore(query, statement.Else, variables, calls, plans, lambdas)));
 
 			case SwitchPlan statement:
 				return new SwitchStatementSyntax(statement.Span, Expression(statement.Expression),
 					statement.Cases.Items.Select(item => new SwitchCaseSyntax(item.Span, item.Variant, item.Variable,
-						item.IsDefault, ((BlockStatementSyntax)Restore(query, item.Body, variables, calls, plans)).Statements)).ToArray());
+						item.IsDefault, ((BlockStatementSyntax)Restore(query, item.Body, variables, calls, plans, lambdas)).Statements)).ToArray());
 
 			case PatternPlan pattern:
 				return new IsPatternExpressionSyntax(pattern.Span, Expression(pattern.Operand), pattern.Variant, pattern.BoundName);
 
+			case LambdaPlan lambda:
+			{
+				var parameters = lambda.Parameters.Items.Select(parameter =>
+					new LambdaParameterSyntax(parameter.Span, parameter.Name, parameter.ExplicitType)).ToArray();
+				var syntax = new LambdaExpressionSyntax(lambda.Span, lambda.CaptureMode, parameters, lambda.BodyKind,
+					lambda.Expression is null ? null : Expression(lambda.Expression),
+					lambda.Block is null ? null : (BlockStatementSyntax)Restore(query, lambda.Block, variables, calls, plans, lambdas));
+				lambdas.Add(syntax, Array.AsReadOnly(lambda.Parameters.Items.Select(parameter => RestoreType(parameter.Type)).ToArray()));
+				return syntax;
+			}
+
 			case ForEachPlan loop:
 				return new ForEachStatementSyntax(loop.Span, loop.Kind, loop.ExplicitType, loop.Name,
-					Expression(loop.Collection), (BlockStatementSyntax)Restore(query, loop.Body, variables, calls, plans), loop.Label)
+					Expression(loop.Collection), (BlockStatementSyntax)Restore(query, loop.Body, variables, calls, plans, lambdas), loop.Label)
 				{
 					ItemTypeName = loop.ItemType,
 					ItemBindingTypeName = loop.BindingType
 				};
 
 			case UnsafePlan block:
-				return new UnsafeBlockStatementSyntax(block.Span, (BlockStatementSyntax)Restore(query, block.Body, variables, calls, plans));
+				return new UnsafeBlockStatementSyntax(block.Span, (BlockStatementSyntax)Restore(query, block.Body, variables, calls, plans, lambdas));
 
 			case LabeledPlan block:
-				return new LabeledBlockStatementSyntax(block.Span, block.Label, (BlockStatementSyntax)Restore(query, block.Body, variables, calls, plans));
+				return new LabeledBlockStatementSyntax(block.Span, block.Label, (BlockStatementSyntax)Restore(query, block.Body, variables, calls, plans, lambdas));
 
 			case WhilePlan loop:
-				return new WhileStatementSyntax(loop.Span, Expression(loop.Condition), Restore(query, loop.Body, variables, calls, plans), loop.Label);
+				return new WhileStatementSyntax(loop.Span, Expression(loop.Condition), Restore(query, loop.Body, variables, calls, plans, lambdas), loop.Label);
 
 			case ForPlan loop:
-				return new ForStatementSyntax(loop.Span, (VariableDeclarationSyntax)Restore(query, loop.Initializer, variables, calls, plans),
-					Expression(loop.Condition), Expression(loop.Increment), Restore(query, loop.Body, variables, calls, plans), loop.Label);
+				return new ForStatementSyntax(loop.Span, (VariableDeclarationSyntax)Restore(query, loop.Initializer, variables, calls, plans, lambdas),
+					Expression(loop.Condition), Expression(loop.Increment), Restore(query, loop.Body, variables, calls, plans, lambdas), loop.Label);
 
 			case BreakPlan statement:
 				return new BreakStatementSyntax(statement.Span, statement.Label);
@@ -737,7 +777,7 @@ internal static class ClosedBodyFlowQueries
 			}
 		}
 
-		if (type is not (StructTypeSymbol { IsLayoutComplete: true } or UnionTypeSymbol { IsLayoutComplete: true }))
+		if (type is not (StructTypeSymbol { IsLayoutComplete: true } or UnionTypeSymbol { IsLayoutComplete: true } or DelegateTypeSymbol { IsTemplate: false }))
 			return null;
 
 		var index = active.FindIndex(frame => ReferenceEquals(frame.Symbol, type));
@@ -747,6 +787,26 @@ internal static class ClosedBodyFlowQueries
 		active.Add(new TypeFrame(type, indirections));
 		try
 		{
+			if (type is DelegateTypeSymbol callable)
+			{
+				var result = CaptureType(callable.ReturnType, active, indirections + 1);
+				if (result is null)
+					return null;
+
+				var parameters = new List<DelegateParameterFact>();
+				foreach (var parameter in callable.Parameters)
+				{
+					var child = CaptureType(parameter.Type, active, indirections + 1);
+					if (child is null)
+						return null;
+
+					parameters.Add(new DelegateParameterFact(parameter.Name, child));
+				}
+
+				return new DelegateType(callable.Name, result, new Sequence<DelegateParameterFact>(parameters),
+					callable.IsNative, callable.CallingConvention);
+			}
+
 			if (type is UnionTypeSymbol union)
 			{
 				var variants = new List<UnionFieldFact>();
@@ -820,6 +880,24 @@ internal static class ClosedBodyFlowQueries
 					IsNonExhaustive = enumeration.IsNonExhaustive
 				};
 
+			case DelegateType callable:
+			{
+				var symbol = new DelegateTypeSymbol(callable.Name, TypeSymbol.Void, [], [], [], callable.Native, callable.CallingConvention);
+				active.Add(symbol);
+				try
+				{
+					var result = RestoreType(callable.ReturnType, active);
+					var parameters = callable.Parameters.Items.Select(parameter =>
+						new ParameterSymbol(parameter.Name, RestoreType(parameter.Type, active))).ToArray();
+					symbol.CompleteSignature(result, parameters);
+					return symbol;
+				}
+				finally
+				{
+					active.RemoveAt(active.Count - 1);
+				}
+			}
+
 			case StructureType structure:
 			{
 				var symbol = new StructTypeSymbol(structure.Name, []);
@@ -865,6 +943,8 @@ internal static class ClosedBodyFlowQueries
 	private sealed record ReferenceType(TypeFact Target, bool Mutable) : TypeFact;
 	private sealed record RawPointerType(TypeFact Target) : TypeFact;
 	private sealed record SliceType(TypeFact Element) : TypeFact;
+	private sealed record DelegateType(string Name, TypeFact ReturnType, Sequence<DelegateParameterFact> Parameters, bool Native, string? CallingConvention) : TypeFact;
+	private sealed record DelegateParameterFact(string Name, TypeFact Type);
 	private sealed record RecursiveType(int Index) : TypeFact;
 	private sealed record StructureType(string Name, Sequence<FieldFact> Fields) : TypeFact;
 	private sealed record FieldFact(string Name, TypeFact Type);
@@ -881,6 +961,8 @@ internal static class ClosedBodyFlowQueries
 	private sealed record SwitchPlan(TextSpan Span, PlanNode Expression, Sequence<SwitchCasePlan> Cases) : PlanNode(Span);
 	private sealed record SwitchCasePlan(TextSpan Span, string Variant, string? Variable, bool IsDefault, BlockPlan Body);
 	private sealed record PatternPlan(TextSpan Span, PlanNode Operand, string Variant, string? BoundName) : PlanNode(Span);
+	private sealed record LambdaPlan(TextSpan Span, LambdaCaptureMode CaptureMode, LambdaBodyKind BodyKind, Sequence<LambdaParameterPlan> Parameters, PlanNode? Expression, BlockPlan? Block) : PlanNode(Span);
+	private sealed record LambdaParameterPlan(TextSpan Span, string Name, string? ExplicitType, TypeFact Type);
 	private sealed record ForEachPlan(TextSpan Span, ForEachVariableKind Kind, string? ExplicitType, string Name, PlanNode Collection, BlockPlan Body, string? Label, string? ItemType, string? BindingType) : PlanNode(Span);
 	private sealed record UnsafePlan(TextSpan Span, BlockPlan Body) : PlanNode(Span);
 	private sealed record LabeledPlan(TextSpan Span, string Label, BlockPlan Body) : PlanNode(Span);
