@@ -285,6 +285,7 @@ internal static class PackCompilation
 					if (artifact.PackageId is { } referencePackageId && packageUnit.Context is { } apiContext)
 					{
 						binder.Context.RegisterPackageUnit(apiContext, referencePackageId, artifact.Version, artifact.ArtifactFingerprint, requiresProducerLayout: artifact.StructLayouts.Count > 0);
+						binder.Context.RegisterImportedAbiContracts(apiContext, artifact.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes));
 					}
 				}
 
@@ -362,6 +363,7 @@ internal static class PackCompilation
 			binder.Context.BaseSourcePaths.UnionWith(sdkResolution.BaseSources.Select(Path.GetFullPath));
 
 		binder.Bind(asts);
+		binder.Context.ValidateImportedAbiContracts();
 
 		// Capture callable defaults before AST-cloning lowering passes replace declaration nodes;
 		// the bound symbols are keyed by these post-rewrite, pre-foreach declarations.
@@ -505,7 +507,7 @@ internal static class PackCompilation
 				if (!plan.TryGetExternalContract(out var contract))
 					continue;
 
-				var key = PackageApiMetadata.DefaultArgumentKey(ns?.Name, function.Name, function.Parameters.Select(parameter => parameter.Type).ToArray(), -1);
+				var key = BindingContext.CallableAbiContractKey(ns?.Name, function);
 				if (!result.TryAdd(key, contract))
 					throw new PackageException("ANALYSIS", $"Duplicate public ABI contract for '{key}'.");
 			}

@@ -187,6 +187,16 @@ public sealed class PackageApiMetadata
 	}
 
 	/// <summary>
+	/// Returns the contracts belonging to the selected target slice, not another
+	/// slice with an equal source API.
+	/// </summary>
+	public IReadOnlyDictionary<string, string> GetAbiContracts(string target, int pointerBytes)
+	{
+		var slice = TargetLayouts.SingleOrDefault(entry => string.Equals(entry.Target, target, StringComparison.Ordinal) && entry.PointerBytes == pointerBytes);
+		return slice?.AbiContracts ?? new Dictionary<string, string>(StringComparer.Ordinal);
+	}
+
+	/// <summary>
 	/// Resolves the authoritative layout set for one consumer target. Each published slice must have
 	/// exactly one matching target entry; source-only archives have none and are rebuilt from source.
 	/// </summary>

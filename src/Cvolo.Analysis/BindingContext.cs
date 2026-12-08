@@ -23,6 +23,54 @@ namespace Cvolo.Analysis;
 
 public sealed partial class BindingContext
 {
+	private readonly Dictionary<CompilationContext, IReadOnlyDictionary<string, string>> _importedAbiContracts = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Associates persisted callable contracts with the selected producer unit.
+	/// Source-backed units do not require precompiled transport descriptors.
+	/// </summary>
+	public void RegisterImportedAbiContracts(CompilationContext unit, IReadOnlyDictionary<string, string> contracts)
+	{
+		_importedAbiContracts.Add(unit, contracts);
+	}
+
+	/// <summary>
+	/// Validates reconstructed concrete signatures after binding and before lowering.
+	/// A recorded contract cannot be replaced by a locally guessed ABI.
+	/// </summary>
+	public void ValidateImportedAbiContracts()
+	{
+		foreach (var (declaration, symbol) in DeclaredFunctionSymbols)
+		{
+			var unit = symbol.DeclaringUnit;
+			if (unit is null || !_importedAbiContracts.TryGetValue(unit.Context, out var contracts))
+				continue;
+
+			var key = CallableAbiContractKey(unit.NamespaceDeclaration?.Name, declaration);
+			if (!contracts.TryGetValue(key, out var expected))
+				continue;
+
+			var kind = symbol.IsNativeAbi || symbol.IsExported ? ABI.AbiSignatureKind.Native : ABI.AbiSignatureKind.Internal;
+			if (AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(), kind, symbol.CallingConvention, symbol.IsVariadic, out var plan)
+				&& plan.TryGetExternalContract(out var actual)
+				&& string.Equals(expected, actual, StringComparison.Ordinal))
+			{
+				continue;
+			}
+
+			Diagnostics.Report(unit.Context, declaration.NameSpan, $"Imported callable '{symbol.Name}' has an incompatible ABI contract. Rebuild the package for this compiler and target.", DiagnosticIds.DuplicateDefinitionOf);
+		}
+	}
+
+	/// <summary>
+	/// Locates a serialized callable declaration within its producer unit.
+	/// The actual compatibility proof uses bound semantic identities, not this lookup key.
+	/// </summary>
+	public static string CallableAbiContractKey(string? namespaceName, FunctionDeclarationSyntax declaration)
+	{
+		return $"{namespaceName ?? string.Empty}|{declaration.Name}|{string.Join(",", declaration.Parameters.Select(parameter => parameter.Type))}|-1";
+	}
+
 	private TargetContext? _target;
 	private int _configuredPointerBytes = IntPtr.Size;
 	private string _configuredTargetDisplay = "host";
