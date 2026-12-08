@@ -143,6 +143,7 @@ public sealed class TypeLayoutService
 	}
 
 
+	internal QuerySnapshot SemanticQueries => _queries;
 	internal QueryStatistics QueryStatistics => _queries.Statistics;
 
 	/// <summary>

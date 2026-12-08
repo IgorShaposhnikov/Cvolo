@@ -1,3 +1,5 @@
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Constants;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Directives;
@@ -263,6 +265,41 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Computations);
 		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, first, out size));
 		Assert.Equal(4L, size);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// ABI transport is recomputed when either storage shape or integer-class evidence
+	/// changes, while unchanged revisions reuse physical transport without old symbols.
+	/// </summary>
+	[Fact]
+	public void AbiTransportTracksStorageAndAggregateClass()
+	{
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8);
+		var first = new QuerySnapshot(new QueryInputs());
+		var oldType = new StructTypeSymbol("QueryAbi", [new StructFieldSymbol("Field", TypeSymbol.Int)]);
+		var oldService = new AbiPlanService(new TypeLayoutService(target, first));
+		Assert.True(oldService.TryGetValue(oldType, AbiSignatureKind.Native, false, out var oldPlan));
+		Assert.Equal(AbiPassingMode.IntegerAggregate, oldPlan.PassingMode);
+		Assert.Equal(4, oldPlan.ObjectSize);
+
+		var next = first.ApplyChanges(new QueryInputs());
+		var current = new StructTypeSymbol(oldType.Name, [new StructFieldSymbol("Field", TypeSymbol.Int)]);
+		var service = new AbiPlanService(new TypeLayoutService(target, next));
+		Assert.True(service.TryGetValue(current, AbiSignatureKind.Native, false, out var plan));
+		Assert.Same(current, plan.SemanticType);
+		Assert.Equal(1L, next.GetFamilyStatistics("abi.native.aggregate").Reuses);
+
+		current.PopulateFields([new StructFieldSymbol("Field", TypeSymbol.Float)]);
+		Assert.False(service.TryGetValue(current, AbiSignatureKind.Native, false, out _));
+		Assert.True(service.TryGetValue(current, AbiSignatureKind.Internal, false, out plan));
+		Assert.Equal(4, plan.ObjectSize);
+
+		current.PopulateFields([new StructFieldSymbol("Field", TypeSymbol.Long)]);
+		Assert.True(service.TryGetValue(current, AbiSignatureKind.Native, false, out plan));
+		Assert.Equal(8, plan.ObjectSize);
+		Assert.Equal(64, plan.IntegerBits);
+		Assert.Equal(4, oldPlan.ObjectSize);
 		GC.KeepAlive(first);
 	}
 }

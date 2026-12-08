@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -55,35 +56,59 @@ public static class NativeAbiAggregateClassification
 			return false;
 
 		var family = layout.Target.NativeAggregateFamily;
-		if (family == NativeAggregateAbiFamily.Unsupported || !layout.TryGetLayout(type, out var physical))
+		if (family == NativeAggregateAbiFamily.Unsupported)
 			return false;
 
-		if (physical.Size <= 0 || physical.Size > int.MaxValue || physical.Alignment > int.MaxValue)
+		var storage = layout.CaptureStorageQuery(type);
+		var physical = layout.SemanticQueries.Get(TypeLayoutService.ConcreteStorage, storage);
+		if (physical is not { } facts || facts.Size <= 0 || facts.Size > int.MaxValue || facts.Alignment > int.MaxValue)
 			return false;
+
+		// Resolve integer-class evidence only for the small aggregate class that needs it.
+		// Invalid layout and the indirect transport class do not traverse member types.
+		var integerClass = facts.Size <= 8 && IsIntegerClassAggregate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		var key = new NativeTransportKey(storage, family, isReturn, integerClass);
+		var result = layout.SemanticQueries.Get(NativeTransport, key);
+		if (result is not { } transport)
+			return false;
+
+		plan = transport;
+		return true;
+	}
+
+	private sealed record NativeTransportKey(TypeLayoutService.StorageQueryKey Storage, NativeAggregateAbiFamily Family, bool IsReturn, bool IntegerClass);
+
+	/// <summary>
+	/// Native transport depends on authoritative concrete storage, the selected target
+	/// ABI family, return position and current aggregate classification evidence.
+	/// The result carries no compiler symbols or backend handles.
+	/// </summary>
+	private static readonly QueryDefinition<NativeTransportKey, NativeAggregateAbiPlan?> NativeTransport = new("abi.native.aggregate", EvaluateNativeTransport, revisionIndependent: true);
+
+	private static NativeAggregateAbiPlan? EvaluateNativeTransport(QueryContext query, NativeTransportKey key)
+	{
+		var storage = query.Require(TypeLayoutService.ConcreteStorage, key.Storage);
+		if (storage is not { } physical || physical.Size <= 0 || physical.Size > int.MaxValue || physical.Alignment > int.MaxValue)
+			return null;
 
 		var size = (int)physical.Size;
 		var alignment = (int)physical.Alignment;
 		if (size <= 8)
 		{
-			if (!IsIntegerClassAggregate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance)))
-				return false;
+			if (!key.IntegerClass)
+				return null;
 
-			if (family == NativeAggregateAbiFamily.WindowsX64 && size is not (1 or 2 or 4 or 8))
-			{
-				plan = new NativeAggregateAbiPlan(NativeAggregatePassKind.Indirect, size, alignment, 0);
-				return true;
-			}
+			if (key.Family == NativeAggregateAbiFamily.WindowsX64 && size is not (1 or 2 or 4 or 8))
+				return new NativeAggregateAbiPlan(NativeAggregatePassKind.Indirect, size, alignment, 0);
 
-			var bits = family == NativeAggregateAbiFamily.AArch64 && !isReturn ? 64 : size * 8;
-			plan = new NativeAggregateAbiPlan(NativeAggregatePassKind.DirectInteger, size, alignment, bits);
-			return true;
+			var bits = key.Family == NativeAggregateAbiFamily.AArch64 && !key.IsReturn ? 64 : size * 8;
+			return new NativeAggregateAbiPlan(NativeAggregatePassKind.DirectInteger, size, alignment, bits);
 		}
 
 		if (size <= 16)
-			return false;
+			return null;
 
-		plan = new NativeAggregateAbiPlan(NativeAggregatePassKind.Indirect, size, alignment, 0);
-		return true;
+		return new NativeAggregateAbiPlan(NativeAggregatePassKind.Indirect, size, alignment, 0);
 	}
 
 	/// <summary>

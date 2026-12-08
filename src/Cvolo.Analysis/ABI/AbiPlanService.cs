@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -161,10 +162,11 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 				return true;
 			}
 
-			if (!layout.TryGetLayout(type, out var storage) || storage.Size > int.MaxValue || storage.Alignment > int.MaxValue)
+			var storage = layout.SemanticQueries.Get(DirectTransport, layout.CaptureStorageQuery(type));
+			if (storage is not { } facts)
 				return false;
 
-			plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, (int)storage.Size, (int)storage.Alignment);
+			plan = new AbiValuePlan(type, AbiPassingMode.Direct, 0, facts.Size, facts.Alignment);
 			return true;
 		}
 
@@ -175,4 +177,19 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 		plan = new AbiValuePlan(type, mode, aggregate.IntegerBits, aggregate.Size, aggregate.Alignment);
 		return true;
 	}
+
+	private readonly record struct DirectTransportFacts(int Size, int Alignment);
+
+	/// <summary>
+	/// Direct transport uses the same concrete storage dependency as layout constants.
+	/// Semantic type identity is attached by the caller in the current universe.
+	/// </summary>
+	private static readonly QueryDefinition<TypeLayoutService.StorageQueryKey, DirectTransportFacts?> DirectTransport = new("abi.direct.storage", (query, key) =>
+	{
+		var storage = query.Require(TypeLayoutService.ConcreteStorage, key);
+		if (storage is not { } physical || physical.Size > int.MaxValue || physical.Alignment > int.MaxValue)
+			return null;
+
+		return new DirectTransportFacts((int)physical.Size, (int)physical.Alignment);
+	}, revisionIndependent: true);
 }
