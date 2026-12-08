@@ -518,7 +518,9 @@ internal sealed class DeclarationEmitter(
 		}
 
 		codegen.FunctionParameterTypes[emitName] = parameterSymbols;
-		var functionType = LLVMTypeRef.CreateFunction(returnType, [.. parameterTypes]);
+		var functionType = nativePlan is null
+			? InternalAbiLowering.Build(codegen, returnTypeSymbol, parameterSymbols)
+			: LLVMTypeRef.CreateFunction(returnType, [.. parameterTypes]);
 		var llvmFunction = codegen.Module.AddFunction(emitName, functionType);
 
 		if (emitName != "main" && (isExternalDeclaration || !declaration.HasBody))

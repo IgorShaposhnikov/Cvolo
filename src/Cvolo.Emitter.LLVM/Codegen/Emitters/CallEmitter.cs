@@ -704,10 +704,7 @@ internal sealed class CallEmitter(
 		var invokeWord = Builder.BuildLoad2(i8PtrTy, invokeSlot, "invoke_word");
 		var contextWord = Builder.BuildLoad2(i8PtrTy, ctxSlot, "ctx_word");
 
-		var thunkParamTys = new List<LLVMTypeRef> { i8PtrTy };
-		foreach (var parameter in delegateType.Parameters)
-			thunkParamTys.Add(codegen.Types.Lower(parameter.Type));
-		var thunkTy = LLVMTypeRef.CreateFunction(codegen.Types.Lower(delegateType.ReturnType), [.. thunkParamTys]);
+		var thunkTy = InternalAbiLowering.Build(codegen, delegateType.ReturnType, delegateType.Parameters.Select(parameter => parameter.Type).ToArray(), isThunk: true);
 		var invokeFn = Builder.BuildPointerCast(invokeWord, LLVMTypeRef.CreatePointer(thunkTy, 0), "invoke_fn");
 
 		var args = new List<LLVMValueRef> { contextWord };
