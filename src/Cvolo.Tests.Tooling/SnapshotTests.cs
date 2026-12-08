@@ -312,4 +312,48 @@ public sealed class SnapshotTests
 		Assert.Contains(original.GetDocument(id).GetDiagnostics(), d => d.Id == error.Id);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// The unchanged caller selects a newly introduced better overload and its
+	/// default, then returns to the old conversion after removal. All revisions
+	/// are independently usable; cold and uncached binding agree.
+	/// </summary>
+	[Fact]
+	public void OverloadAdditionAndRemovalChangesUneditedCaller()
+	{
+		const string main = "int main() { return Read(1); }";
+		const string library = "int Read(long value) { return 1; }";
+		const string better = "\nint Read(int value, int mode = 5) { return 2; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var id = project.GetDocumentId("Lib.cvl");
+		var original = project.InitialSnapshot;
+
+		void AssertCall(ProjectSnapshot snapshot, bool exact)
+		{
+			var analysis = snapshot.GetAnalysis();
+			var entry = Assert.Single(analysis.BinderContext!.ResolvedCalls.Where(pair => pair.Key.FunctionName == "Read"));
+			Assert.Equal(exact ? "int" : "long", entry.Value.Parameters[0].Type.Name);
+			Assert.Equal(exact ? 2 : 1, entry.Key.Arguments.Count);
+			if (exact)
+				Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(entry.Key.Arguments[1]).Value);
+		}
+
+		AssertCall(original, false);
+		var edited = original.WithDocument(id, SourceText.From(library + better));
+		AssertCall(edited, true);
+		Assert.True(edited.SemanticQueries.GetFamilyStatistics("call.resolve.visible").Computations > 0);
+		var restored = edited.WithDocument(id, SourceText.From(library));
+		AssertCall(restored, false);
+		AssertCall(original, false);
+		AssertCall(edited, true);
+
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From(library + better), mode);
+			AssertCall(reference, true);
+		}
+
+		GC.KeepAlive(original);
+	}
 }

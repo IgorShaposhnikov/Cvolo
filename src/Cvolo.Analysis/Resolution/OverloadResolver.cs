@@ -133,6 +133,7 @@ internal sealed class OverloadResolver(BindingContext context)
 	{
 		ambiguous = false;
 		var candidates = new List<FunctionSymbol>();
+		LookupShape? lookup = null;
 		var baseName = name;
 		var adjustedArgumentTypes = new List<TypeSymbol>(argumentTypes);
 		mismatch = DottedCallMismatch.None;
@@ -266,7 +267,7 @@ internal sealed class OverloadResolver(BindingContext context)
 				}
 
 				if (allowTypeReceiverInstanceFallback)
-					GatherCandidates(baseName, candidates);
+					lookup = GatherCandidatesCore(baseName, candidates);
 			}
 		}
 		else if (form == DottedCallForm.None)
@@ -274,7 +275,7 @@ internal sealed class OverloadResolver(BindingContext context)
 			if (implicitThisCandidates is { Count: > 0 })
 				candidates.AddRange(implicitThisCandidates);
 			else
-				GatherCandidates(baseName, candidates);
+				lookup = GatherCandidatesCore(baseName, candidates);
 		}
 
 
@@ -286,7 +287,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		var writtenParameterCount = call is null
 			? adjustedArgumentTypes.Count
 			: adjustedArgumentTypes.Count - call.Arguments.Count + call.WrittenArgumentCount;
-		return SelectBestCandidate(candidates, adjustedArgumentTypes, writtenParameterCount, call, out ambiguous);
+		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
 	}
 
 	/// <summary>Ranks already discovered callables using only source-written arguments.</summary>
@@ -296,6 +297,11 @@ internal sealed class OverloadResolver(BindingContext context)
 		int writtenParameterCount,
 		CallExpressionSyntax? call,
 		out bool ambiguous)
+	{
+		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, null, out ambiguous);
+	}
+
+	private FunctionSymbol? SelectBestCandidateCore(IReadOnlyList<FunctionSymbol> candidates, IReadOnlyList<TypeSymbol> adjustedArgumentTypes, int writtenParameterCount, CallExpressionSyntax? call, LookupShape? lookup, out bool ambiguous)
 	{
 		var applicable = new List<(FunctionSymbol Candidate, List<int> Ranks, int OmittedDefaults)>();
 		var includeVectorDominance = true;
@@ -332,7 +338,9 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		var facts = new CandidateFacts(includeVectorDominance, applicable.Select(entry =>
 			new RankedCandidate(entry.Ranks.ToArray(), entry.OmittedDefaults)));
-		var decision = context.SemanticQueries.Get(SelectionQuery, facts);
+		var decision = lookup is null
+			? context.SemanticQueries.Get(SelectionQuery, facts)
+			: context.SemanticQueries.Get(ResolveVisibleCall, new VisibleCallKey(lookup, facts));
 		ambiguous = decision.Ambiguous;
 		return decision.Index is { } index ? applicable[index].Candidate : null;
 	}
@@ -454,6 +462,19 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		return ambiguous ? null : bestMatch;
 	}
+
+	private sealed record VisibleCallKey(LookupShape Lookup, CandidateFacts Ranking);
+
+	/// <summary>
+	/// A free or qualified ordinary call depends on the complete consulted lookup
+	/// set, including absent overloads, as well as the current applicability facts.
+	/// The returned index is interpreted only against the caller's current list.
+	/// </summary>
+	private static readonly QueryDefinition<VisibleCallKey, SelectionDecision> ResolveVisibleCall = new("call.resolve.visible", (query, key) =>
+	{
+		query.Require(LookupQuery, key.Lookup);
+		return query.Require(SelectionQuery, key.Ranking);
+	}, revisionIndependent: true);
 
 	private static readonly QueryDefinition<CandidateFacts, SelectionDecision> SelectionQuery = new("overload.selection", SelectRankedCandidate, revisionIndependent: true);
 
@@ -657,6 +678,11 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// </summary>
 	public void GatherCandidates(string name, List<FunctionSymbol> targetList)
 	{
+		GatherCandidatesCore(name, targetList);
+	}
+
+	private LookupShape GatherCandidatesCore(string name, List<FunctionSymbol> targetList)
+	{
 		var names = new List<string>();
 		GatherLookupNames(name, names);
 
@@ -700,6 +726,8 @@ internal sealed class OverloadResolver(BindingContext context)
 		var selected = context.SemanticQueries.Get(LookupQuery, shape);
 		foreach (var index in selected)
 			AddRangeUnique(targetList, [symbols[index]]);
+
+		return shape;
 	}
 
 	private void GatherLookupNames(string name, List<string> names)
