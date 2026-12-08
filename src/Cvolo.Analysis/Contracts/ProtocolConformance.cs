@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -193,7 +194,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			return false;
 
 		var concreteToken = BuildConcreteCanonicalToken(candidate, member.Name);
-		if (protocol.CanonicalMembers.Contains(concreteToken))
+		if (context.SemanticQueries.Get(CanonicalMemberMatch, new CanonicalMatchKey(new CanonicalSignatureSet(protocol.CanonicalMembers), concreteToken)))
 			return true;
 
 		if (MemberReferencesSelf(member)
@@ -219,6 +220,42 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			return false;
 
 		return true;
+	}
+
+	/// <summary>
+	/// Canonical signature matching uses the complete set of protocol signature tokens.
+	/// Negative matches are reusable only for equal immutable signature evidence.
+	/// Deferred semantic type matching still runs in the current binding context.
+	/// </summary>
+	private static readonly QueryDefinition<CanonicalMatchKey, bool> CanonicalMemberMatch = new("conformance.protocol.canonical", (_, key) =>
+	{
+		return key.Signatures.Tokens.Contains(key.Candidate, StringComparer.Ordinal);
+	}, revisionIndependent: true);
+
+	private sealed record CanonicalMatchKey(CanonicalSignatureSet Signatures, string Candidate);
+
+	private sealed class CanonicalSignatureSet(IEnumerable<string> tokens) : IEquatable<CanonicalSignatureSet>
+	{
+		public IReadOnlyList<string> Tokens { get; } = Array.AsReadOnly(tokens.OrderBy(token => token, StringComparer.Ordinal).ToArray());
+
+		public bool Equals(CanonicalSignatureSet? other)
+		{
+			return other is not null && Tokens.SequenceEqual(other.Tokens, StringComparer.Ordinal);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is CanonicalSignatureSet other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var token in Tokens)
+				hash.Add(token, StringComparer.Ordinal);
+
+			return hash.ToHashCode();
+		}
 	}
 
 	/// <summary>
