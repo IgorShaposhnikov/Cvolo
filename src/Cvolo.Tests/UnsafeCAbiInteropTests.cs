@@ -11,6 +11,50 @@ namespace Cvolo.Tests;
 
 public sealed class UnsafeCAbiInteropTests : CompilerTestBase
 {
+	/// <summary>
+	/// A pointer representation does not require an LLVM declaration for its
+	/// incomplete pointee. Its semantic element identity remains unchanged.
+	/// </summary>
+	[Theory]
+	[InlineData("e-p:32:32", "i686-pc-linux-gnu", 4)]
+	[InlineData("e-p:64:64", "x86_64-pc-linux-gnu", 8)]
+	public void RawPointerStorageDoesNotDemandPointeeLayout(string dataLayout, string triple, int pointerBytes)
+	{
+		var incomplete = new StructTypeSymbol("Incomplete", []);
+		incomplete.MarkLayoutIncomplete();
+		var pointer = new RawPointerTypeSymbol(incomplete);
+		var service = new TypeLayoutService(TargetContext.Create(triple, pointerBytes, dataLayout));
+		var lowering = new Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering(new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef>(), pointerBytes * 8);
+
+		Assert.False(service.TryGetLayout(incomplete, out _));
+		Assert.Same(incomplete, pointer.ElementType);
+		Assert.Equal(new TypeLayout(pointerBytes, pointerBytes), service.GetLayout(pointer));
+
+		var physical = lowering.Lower(pointer);
+		Assert.Equal(LLVMSharp.Interop.LLVMTypeKind.LLVMPointerTypeKind, physical.Kind);
+	}
+
+	/// <summary>
+	/// The registered SDK formatter carrier and its actual LLVM representation
+	/// must agree on the two-word object layout for each supported pointer width.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4)]
+	[InlineData("x86_64-pc-linux-gnu", 8)]
+	public void FormatterStorageMatchesManagedLayout(string triple, int pointerBytes)
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeDelegateDeclarations.cvl");
+		Assert.DoesNotContain(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+		var formatter = Assert.Single(context.StructTypes.Values, type => type.IsCanonicalFormatter);
+		var service = new TypeLayoutService(TargetContext.Create(triple, pointerBytes));
+		var lowering = new Cvolo.Emitter.LLVM.Codegen.TypeLowering.LlvmTypeLowering(new Dictionary<TypeIdentity, LLVMSharp.Interop.LLVMTypeRef>(), pointerBytes * 8);
+
+		Assert.Equal(new TypeLayout(2 * pointerBytes, pointerBytes), service.GetLayout(formatter));
+		var physical = lowering.Lower(formatter);
+		Assert.Equal(LLVMSharp.Interop.LLVMTypeKind.LLVMStructTypeKind, physical.Kind);
+		Assert.Equal(2u, physical.StructElementTypesCount);
+	}
+
 	[Fact]
 	public void NativeDelegateDeclarations_AreBoundWithSourceConvention()
 	{
