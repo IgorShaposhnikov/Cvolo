@@ -1679,7 +1679,7 @@ public sealed partial class BindingContext
 			candidates.Add(callable);
 	}
 
-	private sealed record NominalLookupKey(string? Local, string Global, AliasLookupEnvironment Imports);
+	private sealed record NominalLookupKey(string? Local, string Global, OrderedLookupNames Imports);
 
 	private static QueryInput<int> NominalBucket(string spelling)
 	{
@@ -2115,7 +2115,7 @@ public sealed partial class BindingContext
 				names.Add(GetMangledName(baseName, ns));
 		}
 
-		var environment = new AliasLookupEnvironment(names);
+		var environment = new OrderedLookupNames(names);
 		foreach (var spelling in names)
 		{
 			AliasDeclarationFact? fact = null;
@@ -2136,14 +2136,14 @@ public sealed partial class BindingContext
 
 	private sealed record AliasDeclarationFact(string Target, string Parameters, Visibility Visibility);
 
-	private static readonly QueryDefinition<AliasLookupEnvironment, string?> AliasLookup = new("lookup.type.alias", EvaluateAliasLookup, revisionIndependent: true);
+	private static readonly QueryDefinition<OrderedLookupNames, string?> AliasLookup = new("lookup.type.alias", EvaluateAliasLookup, revisionIndependent: true);
 
 	/// <summary>
 	/// Reads ordered declaration buckets only up to the winning alias. An empty bucket
 	/// is a real input; a newly introduced higher-priority alias invalidates the lookup.
 	/// No syntax nodes or generic parameter scopes are retained by this query.
 	/// </summary>
-	private static string? EvaluateAliasLookup(QueryContext query, AliasLookupEnvironment environment)
+	private static string? EvaluateAliasLookup(QueryContext query, OrderedLookupNames environment)
 	{
 		foreach (var spelling in environment.Names)
 		{
@@ -2154,18 +2154,18 @@ public sealed partial class BindingContext
 		return null;
 	}
 
-	private sealed class AliasLookupEnvironment(IEnumerable<string> names) : IEquatable<AliasLookupEnvironment>
+	private sealed class OrderedLookupNames(IEnumerable<string> names) : IEquatable<OrderedLookupNames>
 	{
 		public IReadOnlyList<string> Names { get; } = Array.AsReadOnly(names.ToArray());
 
-		public bool Equals(AliasLookupEnvironment? other)
+		public bool Equals(OrderedLookupNames? other)
 		{
 			return other is not null && Names.SequenceEqual(other.Names, StringComparer.Ordinal);
 		}
 
 		public override bool Equals(object? obj)
 		{
-			return obj is AliasLookupEnvironment other && Equals(other);
+			return obj is OrderedLookupNames other && Equals(other);
 		}
 
 		public override int GetHashCode()
@@ -2402,7 +2402,7 @@ public sealed partial class BindingContext
 		DelegateTypes[instName] = placeholder;
 		_constructedTypes.Add(identity, placeholder);
 
-		var returnTypeName = SubstituteTypeString(templateDecl.ReturnType, substitutionMap);
+		var returnTypeName = QuerySubstitutedSignature(templateDecl.ReturnType, substitutionMap);
 		var returnType = ResolveType(returnTypeName);
 		if (returnType is null)
 		{
@@ -2422,7 +2422,7 @@ public sealed partial class BindingContext
 		var parameters = new List<ParameterSymbol>();
 		foreach (var p in templateDecl.Parameters)
 		{
-			var paramTypeName = SubstituteTypeString(p.Type, substitutionMap);
+			var paramTypeName = QuerySubstitutedSignature(p.Type, substitutionMap);
 			var paramType = ResolveType(paramTypeName);
 			if (paramType is null)
 			{
@@ -2441,16 +2441,45 @@ public sealed partial class BindingContext
 		return placeholder;
 	}
 
+	/// <summary>
+	/// Substitutes a signature spelling using the current ordered argument names.
+	/// Only immutable textual evidence is reusable; binding the resulting spelling
+	/// to a concrete type remains the responsibility of the current universe.
+	/// </summary>
+	internal string QuerySubstitutedSignature(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
+	{
+		if (substitutionMap.Count == 0)
+			return typeName;
+
+		var key = new SignatureSubstitutionKey(typeName, new OrderedLookupNames(substitutionMap.SelectMany(pair => new[] { pair.Key, pair.Value.Name })));
+		return SemanticQueries.Get(SignatureSubstitution, key);
+	}
+
 	private static string SubstituteTypeString(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
 	{
 		var result = typeName;
-		foreach (var kv in substitutionMap)
+		foreach (var pair in substitutionMap)
 		{
-			result = Regex.Replace(result, $@"\b{Regex.Escape(kv.Key)}\b", kv.Value.Name);
+			result = Regex.Replace(result, $@"\b{Regex.Escape(pair.Key)}\b", pair.Value.Name);
 		}
 
 		return result;
 	}
+
+	private sealed record SignatureSubstitutionKey(string Text, OrderedLookupNames Arguments);
+
+	private static readonly QueryDefinition<SignatureSubstitutionKey, string> SignatureSubstitution = new("signature.substitution", (query, key) =>
+	{
+		var result = key.Text;
+		var arguments = key.Arguments.Names;
+		for (var index = 0; index < arguments.Count; index += 2)
+		{
+			query.CheckCancellation();
+			result = Regex.Replace(result, $@"\b{Regex.Escape(arguments[index])}\b", arguments[index + 1]);
+		}
+
+		return result;
+	}, revisionIndependent: true);
 
 	/// <summary>
 	/// Publishes only a concrete interface specialization to the conformance registry.
@@ -3979,7 +4008,7 @@ public sealed partial class BindingContext
 		TypeSymbol concreteType,
 		IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
 	{
-		var substitutedText = SubstituteTypeString(contractText, substitutionMap);
+		var substitutedText = QuerySubstitutedSignature(contractText, substitutionMap);
 
 		var contractType = ResolveType(substitutedText);
 		if (contractType is null)
@@ -4076,7 +4105,7 @@ public sealed partial class BindingContext
 
 				foreach (var contractText in contractNames)
 				{
-					var contractType = ResolveType(SubstituteTypeString(contractText, substitutionMap));
+					var contractType = ResolveType(QuerySubstitutedSignature(contractText, substitutionMap));
 					if (contractType is null)
 						return false;
 

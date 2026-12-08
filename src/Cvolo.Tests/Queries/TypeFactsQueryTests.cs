@@ -196,4 +196,25 @@ public sealed class TypeFactsQueryTests
 		context.NamespaceAliases[unit.Context].Clear();
 		Assert.Equal("Native.Value", context.ExpandNamespaceAlias(unit, "Native.Value"));
 	}
+
+	/// <summary>
+	/// Signature substitutions use the complete ordered argument spelling and may
+	/// be reused without retaining a type symbol from the previous binding context.
+	/// </summary>
+	[Fact]
+	public void SignatureSubstitutionUsesCurrentArguments()
+	{
+		var context = new BindingContext();
+		var arguments = new Dictionary<string, TypeSymbol> { ["T"] = TypeSymbol.Int };
+		Assert.Equal("Pair<int, int>", context.QuerySubstitutedSignature("Pair<T, T>", arguments));
+		Assert.Equal("Pair<int, int>", context.QuerySubstitutedSignature("Pair<T, T>", arguments));
+		Assert.Equal(1, context.SemanticQueries.GetFamilyStatistics("signature.substitution").Hits);
+
+		arguments["T"] = TypeSymbol.Long;
+		Assert.Equal("Pair<long, long>", context.QuerySubstitutedSignature("Pair<T, T>", arguments));
+		var next = new BindingContext(context.SemanticQueries.ApplyChanges(new QueryInputs()));
+		Assert.Equal("Pair<long, long>", next.QuerySubstitutedSignature("Pair<T, T>", arguments));
+		Assert.Equal(1, next.SemanticQueries.GetFamilyStatistics("signature.substitution").Reuses);
+		GC.KeepAlive(context);
+	}
 }
