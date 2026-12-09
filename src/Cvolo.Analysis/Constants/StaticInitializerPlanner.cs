@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Numerics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
@@ -17,8 +18,11 @@ internal sealed class StaticInitializerPlanner(BindingContext context)
 {
 	internal StaticInitializerPlan? Build(TypeSymbol target, ExpressionSyntax? expression)
 	{
-		if (expression is null or DefaultExpressionSyntax or NullLiteralExpressionSyntax)
-			return new StaticInitializerPlan(new StaticZeroInitializer());
+		if (expression is null or DefaultExpressionSyntax)
+			return BuildDefault(target);
+
+		if (expression is NullLiteralExpressionSyntax)
+			return new StaticZeroInitializer();
 
 		if (expression is StructInitializationExpressionSyntax initializer && target is StructTypeSymbol structure)
 			return BuildAggregate(structure, initializer);
@@ -54,8 +58,34 @@ internal sealed class StaticInitializerPlanner(BindingContext context)
 	}
 
 	/// <summary>
+	/// Builds a previously authorized default recipe. Tagged options require
+	/// their active empty variant, even inside nested arrays and structs.
+	/// Raw zero storage is used only when no such discriminator is needed.
+	/// </summary>
+	private StaticInitializerPlan BuildDefault(TypeSymbol type)
+	{
+		if (type is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: false, NoneVariant: { } none } option)
+			return new StaticTaggedInitializer(option.Identity, none.Name);
+
+		if (type is ArrayTypeSymbol array)
+		{
+			var element = BuildDefault(array.ElementType);
+			if (element is not StaticZeroInitializer)
+				return new StaticArrayInitializer(array.Identity, element);
+		}
+		else if (type is StructTypeSymbol structure)
+		{
+			var fields = structure.StorageFields.ToImmutableDictionary(field => field.Name, field => BuildDefault(field.Type), StringComparer.Ordinal);
+			if (fields.Values.Any(field => field is not StaticZeroInitializer))
+				return new StaticAggregateInitializer(structure.Identity, fields);
+		}
+
+		return new StaticZeroInitializer();
+	}
+
+	/// <summary>
 	/// Captures every physical input field, including omitted fields whose
-	/// existing global formation policy supplies zero. No field lookup in
+	/// existing global formation policy supplies a validated default. No field lookup in
 	/// the source initializer is needed by code generation.
 	/// </summary>
 	private StaticInitializerPlan? BuildAggregate(StructTypeSymbol structure, StructInitializationExpressionSyntax initializer)

@@ -150,8 +150,18 @@ public sealed class ValidationPass(BindingContext context)
 					if (symbol is null)
 						continue;
 
+					// Imported globals are external declarations; their storage
+					// formation was performed by the producer.
+					if (context.ExternalPackageUnits.Contains(unit))
+						continue;
+
+					var diagnosticStart = context.Diagnostics.Diagnostics.Count;
 					if (global.Initializer is not null)
 						BindGlobalInitializerBinaries(global.Initializer);
+
+					Expressions.ValidateGlobalDefaultSlots(symbol.Type, global.Initializer, global.Span);
+					if (context.Diagnostics.Diagnostics.Skip(diagnosticStart).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+						continue;
 
 					if (symbol.Type is DelegateTypeSymbol delegateType && global.Initializer is IdentifierExpressionSyntax group)
 					{

@@ -2110,6 +2110,43 @@ internal sealed class ExpressionValidator(
 	}
 
 	/// <summary>
+	/// Checks implicit aggregate defaults and field-slot defaults before any
+	/// static storage plan is published. Uses the same formation authority
+	/// as executable defaults, including imported certificates.
+	/// </summary>
+	internal void ValidateGlobalDefaultSlots(TypeSymbol target, ExpressionSyntax? initializer, TextSpan origin)
+	{
+		if (initializer is null && target is StructTypeSymbol or ArrayTypeSymbol)
+		{
+			ValidateDefaultPlan(new DefaultExpressionSyntax(origin, null), target, GeneralFormationContext.Instance, context.Defaultability);
+			return;
+		}
+
+		if (initializer is not StructInitializationExpressionSyntax aggregate || target is not StructTypeSymbol structure)
+			return;
+
+		foreach (var field in structure.Fields)
+		{
+			var member = aggregate.Initializers.FirstOrDefault(candidate => candidate.MemberName == field.Name);
+			if (member is null)
+			{
+				// The global grammar has historically admitted omitted fields.
+				// Their implicit default still needs a valid formation recipe.
+				var formation = new EmbeddedFormationContext($"{structure.Name}.{field.Name}");
+				ValidateDefaultPlan(new DefaultExpressionSyntax(aggregate.Span, null), field.Type, formation, context.Defaultability);
+			}
+			else if (member.Expression is DefaultExpressionSyntax fieldDefault)
+			{
+				BindFieldSlotDefault(fieldDefault, field.Type, structure.Name, field.Name, new SymbolTable());
+			}
+			else
+			{
+				ValidateGlobalDefaultSlots(field.Type, member.Expression, member.Expression.Span);
+			}
+		}
+	}
+
+	/// <summary>
 	/// Resolves an enum type name used as a scoped-variant-access receiver
 	/// (e.g. the 'Status' in 'Status.Active', possibly namespaced). Returns null
 	/// when the receiver is a value expression rather than an enum type name.

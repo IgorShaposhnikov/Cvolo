@@ -1,6 +1,7 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
@@ -114,7 +115,12 @@ internal sealed class GlobalEmitter
 				=> EncodeAggregate(structure, aggregate),
 			StaticFunctionInitializer relocation when type is DelegateTypeSymbol delegateType && delegateType.Identity.Equals(relocation.DelegateType)
 				=> EncodeFunctionRelocation(delegateType, relocation),
-			StaticAggregateInitializer or StaticFunctionInitializer or null => throw new InvalidOperationException("Static initializer plan does not match the selected storage.")
+			StaticArrayInitializer repeated when type is ArrayTypeSymbol array && array.Identity.Equals(repeated.Type)
+				=> EncodeArrayDefault(array, repeated),
+			StaticTaggedInitializer tagged when type is UnionTypeSymbol union && union.Identity.Equals(tagged.Type)
+				=> EncodeTaggedDefault(union, tagged, llvmType),
+			StaticAggregateInitializer or StaticFunctionInitializer or StaticArrayInitializer or StaticTaggedInitializer or null
+				=> throw new InvalidOperationException("Static initializer plan does not match the selected storage.")
 		};
 	}
 
@@ -133,6 +139,37 @@ internal sealed class GlobalEmitter
 		}
 
 		return LLVMValueRef.CreateConstNamedStruct(_codegen.LlvmStructTypes[structure.Identity], [.. fields]);
+	}
+
+	/// <summary>
+	/// Encodes the one repeated element recipe into the fixed array storage.
+	/// </summary>
+	private LLVMValueRef EncodeArrayDefault(ArrayTypeSymbol array, StaticArrayInitializer repeated)
+	{
+		var elementType = _codegen.Types.Lower(array.ElementType);
+		var element = EncodeInitializer(array.ElementType, repeated.Element, elementType);
+		return LLVMValueRef.CreateConstArray(elementType, Enumerable.Repeat(element, array.Size).ToArray());
+	}
+
+	/// <summary>
+	/// Encodes the selected empty variant in the authoritative tagged-union
+	/// representation. The inactive payload and alignment carrier stay zero.
+	/// </summary>
+	private LLVMValueRef EncodeTaggedDefault(UnionTypeSymbol union, StaticTaggedInitializer tagged, LLVMTypeRef llvmType)
+	{
+		var layout = BindingContext.LayoutService.GetUnionPlan(union);
+		var payload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)layout.PayloadExtent));
+		var discriminator = _codegen.AggregateLayout.GetFieldIndex(union, tagged.Variant);
+		var fields = new List<LLVMValueRef>
+		{
+			LLVMValueRef.CreateConstNull(payload),
+			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, checked((ulong)discriminator))
+		};
+
+		if (layout.AlignmentCarrier is { } carrier)
+			fields.Add(LLVMValueRef.CreateConstNull(LLVMTypeRef.CreateArray(_codegen.Types.Lower(carrier), 0)));
+
+		return LLVMValueRef.CreateConstNamedStruct(llvmType, fields.ToArray());
 	}
 
 	/// <summary>

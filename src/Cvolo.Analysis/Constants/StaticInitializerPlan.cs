@@ -7,7 +7,7 @@ namespace Cvolo.Analysis.Constants;
 /// Immutable, declaration-bound static storage formation. The backend
 /// encodes these values and never interprets numeric initializer syntax.
 /// </summary>
-public union StaticInitializerPlan(StaticZeroInitializer, StaticIntegerInitializer, StaticFloatingInitializer, StaticAggregateInitializer, StaticFunctionInitializer);
+public union StaticInitializerPlan(StaticZeroInitializer, StaticIntegerInitializer, StaticFloatingInitializer, StaticAggregateInitializer, StaticFunctionInitializer, StaticArrayInitializer, StaticTaggedInitializer);
 
 /// <summary>
 /// A zero-initialization explicitly authorized by declaration/default formation.
@@ -41,3 +41,15 @@ public sealed record StaticAggregateInitializer(TypeIdentity Type, ImmutableDict
 /// identifies the already bound overload; no source lookup remains.
 /// </summary>
 public sealed record StaticFunctionInitializer(TypeIdentity DelegateType, string FunctionName);
+
+/// <summary>
+/// A repeated semantic default for a fixed array. The plan retains one
+/// element recipe rather than allocating a separate plan per element.
+/// </summary>
+public sealed record StaticArrayInitializer(TypeIdentity Type, StaticInitializerPlan Element);
+
+/// <summary>
+/// A tagged empty variant with inactive payload storage. The semantic
+/// discriminator is retained independently of the LLVM struct layout.
+/// </summary>
+public sealed record StaticTaggedInitializer(TypeIdentity Type, string Variant);
