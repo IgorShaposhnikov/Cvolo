@@ -71,6 +71,39 @@ public sealed class CodeLensServiceTests
 		}
 	}
 
+	/// <summary>
+	/// A trailing comma in a compact named initializer must not destroy the
+	/// compilation unit or the navigation data of the following functions.
+	/// </summary>
+	[Theory]
+	[InlineData("Point point(X: 1,)")]
+	[InlineData("Point point(X: 1,);")]
+	[InlineData("Point point(X: 1, Y: 10);")]
+	public void CompactInitializer_PreservesFollowingSemanticFeatures(string initializer)
+	{
+		var source = "struct Point { int X; int Y; }\n"
+			+ "int Add(int left, int right) {\n    " + initializer + "\n    return left + right;\n}\n"
+			+ "int Main() { val sum = Add(10, 20); val total = Add(sum, 1); return total; }\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var diagnostics = x.Document.GetDiagnostics();
+			if (initializer.Contains(",)", StringComparison.Ordinal))
+				Assert.Contains(diagnostics, d => d.Id == "CVL4174" && d.Message.Contains("field initializer", StringComparison.Ordinal));
+			else
+				Assert.Empty(diagnostics);
+
+			var lenses = x.Document.GetCodeLenses();
+			Assert.Equal("2 references", ReferenceLensFor(lenses, x.Document, "Add")?.Title);
+			Assert.NotNull(LayoutLensFor(lenses, x.Document, "Point"));
+
+			var tokens = x.Document.GetSemanticTokens();
+			var typeStart = source.IndexOf("Point point", StringComparison.Ordinal);
+			Assert.Contains(tokens, token => token.Span.Start == typeStart && token.Kind == ToolingSymbolKind.Struct);
+			Assert.Contains(tokens, token => x.Document.Text.GetText(token.Span) == "total" && token.Kind == ToolingSymbolKind.Local);
+		}
+	}
+
 	[Fact]
 	public void Declaration_IsNotCountedAsItsOwnReference()
 	{

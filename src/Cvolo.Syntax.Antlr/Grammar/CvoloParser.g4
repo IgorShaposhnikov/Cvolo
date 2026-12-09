@@ -525,7 +525,7 @@ bracedFieldInitializer
 	;
 
 parenFieldInitializerList
-	: parenFieldInitializer (COMMA parenFieldInitializer)*
+	: parenFieldInitializer (COMMA parenFieldInitializer)* trailingComma=COMMA?
 	;
 
 parenFieldInitializer

@@ -2574,16 +2574,9 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 				return BuildExpression(parenCtx.expression());
 			case CvoloParser.ParenthesizedStructInitializerContext parenCtx:
 				{
-					var initializers = new List<MemberInitializerSyntax>();
-					if (parenCtx.parenFieldInitializerList() is { } listCtx)
-					{
-						foreach (var memberInit in listCtx.parenFieldInitializer())
-						{
-							var memberName = memberInit.Identifier().GetText();
-							var expr = BuildExpression(memberInit.expression());
-							initializers.Add(new MemberInitializerSyntax(SpanOf(memberInit), memberName, expr));
-						}
-					}
+					var initializers = parenCtx.parenFieldInitializerList() is { } listCtx
+						? BuildParenFieldInitializers(listCtx)
+						: new List<MemberInitializerSyntax>();
 
 					return new ParenthesizedStructInitializerExpressionSyntax(SpanOf(parenCtx), initializers);
 				}
@@ -3083,6 +3076,32 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 		return text[(index + 1)..];
 	}
 
+	/// <summary>
+	/// Retains written fields when an editor buffer ends a named initializer
+	/// with a comma. A trailing comma is still a syntax error, not a new
+	/// accepted language construct. Never build a field from a missing name.
+	/// </summary>
+	private List<MemberInitializerSyntax> BuildParenFieldInitializers(CvoloParser.ParenFieldInitializerListContext context)
+	{
+		if (context.trailingComma is { } comma)
+		{
+			_diagnostics.Report(_compilationContext, SpanOf(comma),
+				"Expected a field initializer after ','.", DiagnosticIds.ExpectedToken);
+		}
+
+		var initializers = new List<MemberInitializerSyntax>();
+		foreach (var member in context.parenFieldInitializer())
+		{
+			if (member.Identifier() is not { } identifier || identifier.Symbol.TokenIndex < 0)
+				continue;
+
+			var expression = BuildExpression(member.expression());
+			initializers.Add(new MemberInitializerSyntax(SpanOf(member), identifier.GetText(), expression));
+		}
+
+		return initializers;
+	}
+
 	private VariableDeclarationSyntax BuildVariableDeclaration(CvoloParser.VariableDeclarationContext context)
 	{
 		// During error recovery ANTLR can hand back a variableDeclaration whose children are
@@ -3101,13 +3120,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			ExpressionSyntax valueExpr;
 			if (context.parenFieldInitializerList() is { } listCtx)
 			{
-				var initializers = new List<MemberInitializerSyntax>();
-				foreach (var memberInit in listCtx.parenFieldInitializer())
-				{
-					var memberName = memberInit.Identifier().GetText();
-					var fieldExpr = BuildExpression(memberInit.expression());
-					initializers.Add(new MemberInitializerSyntax(SpanOf(memberInit), memberName, fieldExpr));
-				}
+				var initializers = BuildParenFieldInitializers(listCtx);
 
 				var elementTypeName = typeCtx is CvoloParser.ArrayTypeContext arrCtx ? GetTypeName(arrCtx.type()) : baseTypeName;
 				valueExpr = new StructInitializationExpressionSyntax(SpanOf(context), elementTypeName, initializers);
