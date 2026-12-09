@@ -86,7 +86,18 @@ internal static class ConstantExpressionEvaluator
 	/// </summary>
 	internal static ConstantResult Evaluate(ExpressionSyntax expression, BindingContext? context, IntegerConstantPolicy policy, CancellationToken cancellation = default)
 	{
-		return EvaluateCore(expression, context, policy, new EvaluationBudget(cancellation), 0);
+		try
+		{
+			return EvaluateCore(expression, context, policy, new EvaluationBudget(cancellation), 0);
+		}
+		catch (QueryBudgetExceededException exception)
+		{
+			return new ConstantResourceLimit(exception.Message);
+		}
+		catch (QueryCycleException exception)
+		{
+			return new ConstantInvalid($"Cyclic constant dependency: {exception.Message}");
+		}
 	}
 
 	/// <summary>
@@ -525,15 +536,26 @@ internal static class ConstantExpressionEvaluator
 			return new ConstantDependent("Layout requires a concrete substituted type.", type.Identity);
 
 		long? value;
-		if (expression is OffsetofExpressionSyntax offsetExpression)
+		try
 		{
-			var path = offsetExpression.Members.Select(member => member.Name).ToArray();
-			value = context.LayoutService.TryGetFieldOffset(type, path, cancellation);
+			if (expression is OffsetofExpressionSyntax offsetExpression)
+			{
+				var path = offsetExpression.Members.Select(member => member.Name).ToArray();
+				value = context.LayoutService.TryGetFieldOffset(type, path, cancellation);
+			}
+			else
+			{
+				var key = new StorageConstantKey(context.LayoutService.CaptureStorageQuery(type), expression is AlignofExpressionSyntax);
+				value = context.SemanticQueries.Get(StorageConstant, key, cancellation);
+			}
 		}
-		else
+		catch (QueryBudgetExceededException exception)
 		{
-			var key = new StorageConstantKey(context.LayoutService.CaptureStorageQuery(type), expression is AlignofExpressionSyntax);
-			value = context.SemanticQueries.Get(StorageConstant, key, cancellation);
+			return new ConstantResourceLimit(exception.Message);
+		}
+		catch (QueryCycleException exception)
+		{
+			return new ConstantInvalid($"Cyclic layout dependency: {exception.Message}");
 		}
 
 		cancellation.ThrowIfCancellationRequested();

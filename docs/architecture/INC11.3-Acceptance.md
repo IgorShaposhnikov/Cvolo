@@ -64,3 +64,9 @@ The local compiler suite reported two failures in the existing UnboundFactory fi
 ## P01 correction: target promotion and shift signedness
 
 The ordinary binder previously compared native widths using the fixed primitive table (64 bits) even when the target used 32-bit native integers. Concrete binding now uses TargetContext.GetIntegerBitWidth and preserves existing wider-type selection and left-operand ties. An ordinary right shift of an unsigned left operand now selects the logical builtin; signed left operands select arithmetic shift, while >>> remains explicitly logical. Both changes flow through the existing selected-operation kernel and LLVM lowering. Existing tests are unchanged; managed 32/64 mixed promotion and independent constant/runtime right-shift regressions are added. Full execution remains pending.
+
+## C4/C5 follow-up
+
+Enum defaults now carry the existing stable TypeIdentity external key when available and the exact 64-bit variant carrier. Import checks the selected destination key and rejects changed variant bits. Legacy metadata without these optional facts remains readable, so the same strong check cannot be claimed for such packages. The source-stripped integration fixture exercises a ulong high-bit variant and explicit/omitted parity.
+
+Constant requests translate query budget exhaustion and semantic query cycles into explicit resource-limit/invalid outcomes; cancellation remains external and is not converted into a semantic result. New real-storage tests exercise a by-value recursive layout repaired in a later revision, a nested query budget limit, and cancellation during child reuse with an unpublished constant root followed by a successful retry. These tests require fresh execution; this does not establish a complete bind-once constant query architecture.

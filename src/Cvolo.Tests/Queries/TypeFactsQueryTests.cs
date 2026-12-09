@@ -1,3 +1,4 @@
+using Cvolo.Observability.Abstractions;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
@@ -427,6 +428,96 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(8L, (long)nextValue.Value);
 		Assert.Equal(64, nextValue.Width);
 		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// A by-value layout cycle is invalid, not a successful zero. Repairing
+	/// the declaration in a new revision cannot reuse that invalid layout.
+	/// </summary>
+	[Fact]
+	public void CyclicStorageConstantIsInvalidAndCanBeRepaired()
+	{
+		var first = new BindingContext();
+		var recursive = new StructTypeSymbol("RecursiveStorage", []);
+		recursive.PopulateFields([new StructFieldSymbol("Self", recursive)]);
+		first.StructTypes[recursive.Name] = recursive;
+		var expression = new SizeofExpressionSyntax(default, recursive.Name);
+
+		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe).Value);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		next.StructTypes[recursive.Name] = new StructTypeSymbol(recursive.Name, [new StructFieldSymbol("Value", TypeSymbol.Int)]);
+		var repaired = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe).Value);
+		Assert.Equal(4L, (long)repaired.Value);
+		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe).Value);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// A layout dependency can exhaust the query budget independently of
+	/// the syntax evaluator. No partial root is published as a constant.
+	/// </summary>
+	[Fact]
+	public void LayoutConstantQueryBudgetReturnsResourceLimit()
+	{
+		var snapshot = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(1, 100));
+		var context = new BindingContext(snapshot);
+		var expression = new SizeofExpressionSyntax(default, "int");
+
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.NumericProbe);
+		Assert.IsType<ConstantResourceLimit>(result.Value);
+		Assert.Equal(0L, snapshot.GetFamilyStatistics("constant.storage").Computations);
+
+		var independent = ConstantExpressionEvaluator.Evaluate(new IntegerLiteralExpressionSyntax(default, 7), context, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(7L, (long)Assert.IsType<IntegerConstant>(independent.Value).Value);
+	}
+
+	/// <summary>
+	/// Cancelling a real nested storage reuse aborts the enclosing constant
+	/// query without publishing its result. A fresh demand may reuse the
+	/// completed child and produces the same independent expected size.
+	/// </summary>
+	[Fact]
+	public void CancellationDuringStorageConstantReuseAbandonsRoot()
+	{
+		using var cancellation = new CancellationTokenSource();
+		var first = new BindingContext(new QuerySnapshot(new QueryInputs(), observer: new CancelStorageReuseObserver(cancellation)));
+		var expression = new SizeofExpressionSyntax(default, "long");
+		var initial = ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(8L, (long)Assert.IsType<IntegerConstant>(initial.Value).Value);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		Assert.Throws<OperationCanceledException>(() => ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe, cancellation.Token));
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("layout.concrete").Reuses);
+		Assert.Equal(0L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Reuses);
+		Assert.Equal(0L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Computations);
+
+		var retry = ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(8L, (long)Assert.IsType<IntegerConstant>(retry.Value).Value);
+		GC.KeepAlive(first);
+	}
+
+	private sealed class CancelStorageReuseObserver(CancellationTokenSource cancellation) : ICompilerObserver
+	{
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			return true;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			return NoopCompilerObserver.Instance.BeginOperation(start);
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			if (value.Outcome == "reuse" && value.Attributes?.Any(pair => pair.Key == "family" && pair.Value == "layout.concrete") == true)
+				cancellation.Cancel();
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+		}
 	}
 
 	/// <summary>
