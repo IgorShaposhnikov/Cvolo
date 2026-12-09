@@ -543,23 +543,26 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 				&& IsDeclarationTypeHead(current.Type))
 			{
 				var endToken = i;
+				var arrayDepth = 0;
 				while (endToken + 1 < visible.Length && visible[endToken + 1].Line == current.Line)
 				{
-					// A fixed array extent belongs to the type head. Consume a complete
-					// literal extent together, including repeated dimensions, rather
-					// than stopping before its integer and losing the next statement.
-					if (visible[endToken + 1].Type == CvoloLexer.LBRACK
-						&& endToken + 3 < visible.Length
-						&& visible[endToken + 2].Type == CvoloLexer.IntegerLiteral
-						&& visible[endToken + 3].Type == CvoloLexer.RBRACK
-						&& visible[endToken + 3].Line == current.Line)
-					{
-						endToken += 3;
-						continue;
-					}
+					var tokenType = visible[endToken + 1].Type;
 
-					if (!IsDeclarationFragmentToken(visible[endToken + 1].Type))
+					// Array extents are expressions, including partially typed ones.
+					// Do not cross a statement or brace boundary while scanning them.
+					if (arrayDepth > 0)
+					{
+						if (tokenType is CvoloLexer.SEMI or CvoloLexer.LBRACE or CvoloLexer.RBRACE
+							|| IsStatementStarterKeyword(tokenType))
+							break;
+					}
+					else if (!IsDeclarationFragmentToken(tokenType))
 						break;
+
+					if (tokenType == CvoloLexer.LBRACK)
+						arrayDepth++;
+					else if (tokenType == CvoloLexer.RBRACK && arrayDepth > 0)
+						arrayDepth--;
 
 					endToken++;
 				}
@@ -578,14 +581,16 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 					// underline the actual missing part, not the next statement.
 					// The diagnostic must not depend on whether the next keyword is
 					// 'if', 'while', 'return', etc.
-					var missingInitializer = last.Type == CvoloLexer.ASSIGN;
-					var hasVariableName = last.Type == CvoloLexer.Identifier
+					var missingInitializer = arrayDepth == 0 && last.Type == CvoloLexer.ASSIGN;
+					var hasVariableName = arrayDepth == 0 && last.Type == CvoloLexer.Identifier
 						&& endToken > i
 						&& (current.Type is not (CvoloLexer.REF or CvoloLexer.REFVAR)
 							|| endToken > i + 1);
 					var duplicateName = hasVariableName
 						&& WasDeclaredEarlierInSameBrace(visible, i, last.Text!);
-					var message = missingInitializer
+					var message = arrayDepth > 0
+						? "Expected ']' to complete the array extent."
+						: missingInitializer
 						? "Expected an initializer expression after '='."
 						: duplicateName
 							? $"Variable '{last.Text}' is already declared in this scope."

@@ -87,6 +87,15 @@ public sealed class CodeLensServiceTests
 	[InlineData("int[2]")]
 	[InlineData("int[2][3]")]
 	[InlineData("int[2][3][4]")]
+	[InlineData("int[")]
+	[InlineData("int[2")]
+	[InlineData("int[2][")]
+	[InlineData("int[2][3")]
+	[InlineData("int[2 +")]
+	[InlineData("int[2 + 1]")]
+	[InlineData("int[(2 + 1) * 2]")]
+	[InlineData("int[2][3 + 1]")]
+	[InlineData("int[Length")]
 	public void IncompleteFixedArrayHead_PreservesFollowingStatementsAndReferenceLenses(string head)
 	{
 		const string source = "int Add(int a, int b) { return a + b; }\n"
@@ -107,6 +116,7 @@ public sealed class CodeLensServiceTests
 			var error = Assert.Single(edited.GetDiagnostics());
 			Assert.Equal("CVL4174", error.Id);
 			Assert.Equal(head, edited.Text.GetText(error.Location.Span));
+			Assert.Equal(head.EndsWith(']') ? "Expected a variable name after the type." : "Expected ']' to complete the array extent.", error.Message);
 
 			var lenses = edited.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References).ToArray();
 			Assert.Equal(baselineLenses.Select(lens => (x.Document.Text.GetText(lens.Range), lens.Title)),
@@ -127,10 +137,12 @@ public sealed class CodeLensServiceTests
 		}
 	}
 
-	[Fact]
-	public void CompleteFixedArrayType_CanPrecedeLocalNameOnNextLine()
+	[Theory]
+	[InlineData("int[2]")]
+	[InlineData("int[\n        2]")]
+	public void CompleteFixedArrayType_CanPrecedeLocalNameOnNextLine(string head)
 	{
-		const string source = "int Main() {\n    int[2]\n    values = { 1, 2 };\n    return values[0];\n}\n";
+		var source = "int Main() {\n    " + head + "\n    values = { 1, 2 };\n    return values[0];\n}\n";
 		var x = Open(("Main.cvl", source));
 		using (x.Fixture)
 		{
