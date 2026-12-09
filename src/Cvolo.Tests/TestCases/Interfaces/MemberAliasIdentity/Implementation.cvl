@@ -5,16 +5,17 @@ using Contracts;
 
 namespace Implementation;
 
-alias Result = int;
+alias ReadPayload = int;
 
 struct Reader
 {
+    public int Value;
 }
 
 extension Reader : IReader
 {
-    Result Read()
+    ReadPayload Read()
     {
-        return 42;
+        return Value;
     }
 }

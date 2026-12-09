@@ -34,6 +34,7 @@ int Read<T>(IReader<Types.T> reader, Pair<Types.T, T> pair)
 int main()
 {
     Reader reader(Value: 42);
-    Pair<Types.T, int> pair;
+    Types.T first(Value: 7);
+    Pair<Types.T, int> pair(First: first, Second: 11);
     return Read<int>(reader, pair) - 42;
 }

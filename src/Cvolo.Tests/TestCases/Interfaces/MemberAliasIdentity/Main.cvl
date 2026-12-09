@@ -11,6 +11,6 @@ int Read(IReader reader)
 
 int main()
 {
-    Reader reader;
+    Reader reader(Value: 42);
     return Read(reader) - 42;
 }
