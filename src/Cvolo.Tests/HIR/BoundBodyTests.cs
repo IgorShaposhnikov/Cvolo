@@ -110,4 +110,48 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.True(typeSelection.IsValid());
 	}
 
+	/// <summary>
+	/// Ordinary validation publishes a structured body, not a flattened list
+	/// that would evaluate a branch or loop condition at the wrong time.
+	/// </summary>
+	[Fact]
+	public void StructuredBodyPreservesPlacesAndControlTargets()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/StructuredBoundBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var loop = Assert.Single(body.Operations.OfType<HirWhile>());
+		var branch = Assert.Single(body.Operations.OfType<HirIf>(), operation => operation.Else is not null);
+		var jump = Assert.Single(body.Operations.OfType<HirJump>(), operation => operation.IsContinue);
+		Assert.Equal(loop.Body.Id, jump.Target);
+		var exit = Assert.Single(body.Operations.OfType<HirJump>(), operation => !operation.IsContinue);
+		Assert.Equal(loop.Body.Id, exit.Target);
+		Assert.NotEqual(branch.Then.Id, branch.Else!.Id);
+		var assignment = body.Operations.OfType<HirAssignment>().First();
+		var place = Assert.IsType<HirLocalPlace>(body.GetOperation(assignment.Place));
+		Assert.True(body.Locals[place.Local.Ordinal].IsMutable);
+		var invalidJump = jump with { Target = branch.Then.Id };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(jump.Id.Ordinal, invalidJump) }));
+		var foreignJump = jump with { Target = new HirRegionId(new HirBodyRevision(), loop.Body.Id.Ordinal) };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(jump.Id.Ordinal, foreignJump) }));
+		var returned = Assert.Single(body.Operations.OfType<HirReturn>());
+		var reference = Assert.IsType<HirLocalReference>(body.GetOperation(returned.Value!.Value));
+		var hidden = Assert.Single(body.Locals, local => local.Origin.Span.Start > body.Locals[1].Origin.Span.Start && !local.IsMutable);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(reference.Id.Ordinal, reference with { Local = hidden.Id }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void StructuredBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "DefiniteAssignment/StructuredBoundBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("StructuredBoundBody", "DefiniteAssignment");
+		Assert.Equal(0, runCode);
+	}
+
 }

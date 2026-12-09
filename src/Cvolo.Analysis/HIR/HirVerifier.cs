@@ -4,7 +4,7 @@ using Cvolo.Analysis.Symbols.Base;
 namespace Cvolo.Analysis.HIR;
 
 /// <summary>
-/// Verifies the initial scalar vocabulary without consulting syntax or resolving
+/// Verifies typed operations and lexical regions without consulting syntax or resolving
 /// a callable again. Later operation families extend this exhaustive boundary.
 /// </summary>
 internal static class HirVerifier
@@ -28,6 +28,7 @@ internal static class HirVerifier
 		}
 
 		var uses = new int[body.Operations.Length];
+		var regionIds = new HashSet<HirRegionId>();
 		for (var index = 0; index < body.Operations.Length; index++)
 		{
 			var operation = body.Operations[index];
@@ -39,13 +40,18 @@ internal static class HirVerifier
 			if (operation is HirValue value && value.Type.IsDependent)
 				return false;
 
-			HirValue? Operand(HirOperationId id)
+			HirOperation? Use(HirOperationId id)
 			{
 				if (!ReferenceEquals(id.Revision, body.Revision) || id.Ordinal < 0 || id.Ordinal >= index)
 					return null;
 
 				uses[id.Ordinal]++;
-				return body.Operations[id.Ordinal] as HirValue;
+				return body.Operations[id.Ordinal];
+			}
+
+			HirValue? Operand(HirOperationId id)
+			{
+				return Use(id) as HirValue;
 			}
 
 			HirLocal? Local(HirLocalId id)
@@ -110,6 +116,41 @@ internal static class HirVerifier
 					break;
 				}
 
+				case HirLocalPlace place when Local(place.Local) is { IsMutable: true } local && local.Type.Equals(place.Type):
+					break;
+
+				case HirAssignment assignment:
+				{
+					if (Use(assignment.Place) is not HirLocalPlace destination || Operand(assignment.Value) is not { } assigned
+						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal)
+						return false;
+
+					break;
+				}
+
+				case HirBlock block:
+					if (!CheckRegion(block.Body, index))
+						return false;
+
+					break;
+
+				case HirIf branch:
+					if (Operand(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+						|| !CheckRegion(branch.Then, index) || branch.Else is { } otherwise && !CheckRegion(otherwise, index))
+						return false;
+
+					break;
+
+				case HirWhile loop:
+					if (Operand(loop.Condition) is not { } test || !test.Type.Equals(TypeSymbol.Bool.Identity)
+						|| !CheckRegion(loop.Body, index))
+						return false;
+
+					break;
+
+				case HirJump jump when ReferenceEquals(jump.Target.Revision, body.Revision) && jump.Target.Ordinal >= 0:
+					break;
+
 				case HirDeclaration declaration:
 				{
 					var initializer = Operand(declaration.Initializer);
@@ -141,17 +182,94 @@ internal static class HirVerifier
 			}
 		}
 
-		var previous = -1;
-		foreach (var statement in body.Root.Statements)
+		if (!CheckRegion(body.Root, body.Operations.Length) || !uses.All(count => count == 1)
+			|| !Enumerable.Range(0, regionIds.Count).All(index => regionIds.Contains(new HirRegionId(body.Revision, index))))
+			return false;
+
+		return VerifyLexicalScope(body);
+
+		bool CheckRegion(HirRegion region, int owner)
 		{
-			if (!ReferenceEquals(statement.Revision, body.Revision) || statement.Ordinal <= previous
-				|| statement.Ordinal >= body.Operations.Length || body.Operations[statement.Ordinal] is HirValue)
+			if (!ReferenceEquals(region.Id.Revision, body.Revision) || region.Id.Ordinal < 0 || !regionIds.Add(region.Id)
+				|| region.Origin.FilePath != body.Root.Origin.FilePath || region.Origin.DefaultParameter is not null)
 				return false;
 
-			uses[statement.Ordinal]++;
-			previous = statement.Ordinal;
+			var previous = -1;
+			foreach (var statement in region.Statements)
+			{
+				if (!ReferenceEquals(statement.Revision, body.Revision) || statement.Ordinal <= previous
+					|| statement.Ordinal >= owner || body.Operations[statement.Ordinal] is HirValue or HirLocalPlace)
+					return false;
+
+				uses[statement.Ordinal]++;
+				previous = statement.Ordinal;
+			}
+
+			return true;
+		}
+	}
+
+	/// <summary>
+	/// Postorder alone cannot prove lexical visibility or control ancestry.
+	/// Walk the structured regions with live declaration and target sets;
+	/// every nonparameter local must be introduced exactly once.
+	/// </summary>
+	private static bool VerifyLexicalScope(HirBody body)
+	{
+		var declared = body.Locals.Where(local => local.IsParameter).Select(local => local.Id).ToHashSet();
+		var visible = new HashSet<HirLocalId>(declared);
+		var targets = new Dictionary<HirRegionId, bool>();
+		return VisitRegion(body.Root) && declared.Count == body.Locals.Length;
+
+		bool VisitRegion(HirRegion region, bool? isLoopTarget = null)
+		{
+			var introduced = new List<HirLocalId>();
+			if (isLoopTarget is { } loop)
+				targets.Add(region.Id, loop);
+
+			foreach (var id in region.Statements)
+			{
+				if (!Visit(id))
+					return false;
+
+				if (body.GetOperation(id) is HirDeclaration declaration)
+				{
+					if (!declared.Add(declaration.Local) || !visible.Add(declaration.Local))
+						return false;
+
+					introduced.Add(declaration.Local);
+				}
+			}
+
+			foreach (var local in introduced)
+			{
+				visible.Remove(local);
+			}
+
+			if (isLoopTarget is not null)
+				targets.Remove(region.Id);
+
+			return true;
 		}
 
-		return uses.All(count => count == 1);
+		bool Visit(HirOperationId id)
+		{
+			return body.GetOperation(id) switch
+			{
+				HirLocalReference reference => visible.Contains(reference.Local),
+				HirLocalPlace place => visible.Contains(place.Local),
+				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
+				HirCall call => call.Arguments.All(Visit),
+				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
+				HirDeclaration declaration => Visit(declaration.Initializer),
+				HirReturn { Value: { } value } => Visit(value),
+				HirExpressionStatement statement => Visit(statement.Value),
+				HirBlock block => VisitRegion(block.Body, block.IsBreakTarget ? false : null),
+				HirIf branch => Visit(branch.Condition) && VisitRegion(branch.Then) && (branch.Else is null || VisitRegion(branch.Else)),
+				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),
+				HirJump jump => targets.TryGetValue(jump.Target, out var isLoop) && (!jump.IsContinue || isLoop),
+				_ => true
+			};
+		}
 	}
 }
