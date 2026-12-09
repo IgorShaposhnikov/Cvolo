@@ -279,7 +279,7 @@ internal static class HirVerifier
 
 				case HirVariantTest variantTest:
 					if (!variantTest.Type.Equals(TypeSymbol.Bool.Identity) || Operand(variantTest.Operand) is not { } tested
-						|| !tested.Type.Equals(variantTest.Union) || GetTaggedVariant(body, tested.Type, variantTest.VariantOrdinal) is null)
+						|| !MatchesPatternSubject(body, tested.Type, variantTest.Union) || GetTaggedVariant(body, variantTest.Union, variantTest.VariantOrdinal) is null)
 						return false;
 
 					break;
@@ -850,12 +850,13 @@ internal static class HirVerifier
 
 				case HirSwitch dispatch:
 				{
-					if (Operand(dispatch.Subject) is not { } switchSubject || !switchSubject.Type.Equals(dispatch.SubjectType)
+					if (Operand(dispatch.Subject) is not { } switchSubject || !MatchesPatternSubject(body, switchSubject.Type, dispatch.SubjectType)
 						|| !ReferenceEquals(dispatch.Exit.Revision, body.Revision) || dispatch.Exit.Ordinal < 0 || !regionIds.Add(dispatch.Exit))
 						return false;
 
-					var enumeration = body.StorageShapes.GetValueOrDefault(switchSubject.Type) as HirEnumShape;
-					if (enumeration is null && body.StorageShapes.GetValueOrDefault(switchSubject.Type) is not (HirUnionShape or HirOptionShape or HirResultShape))
+					var enumeration = body.StorageShapes.GetValueOrDefault(dispatch.SubjectType) as HirEnumShape;
+					if (enumeration is not null && !switchSubject.Type.Equals(dispatch.SubjectType)
+						|| enumeration is null && body.StorageShapes.GetValueOrDefault(dispatch.SubjectType) is not (HirUnionShape or HirOptionShape or HirResultShape))
 						return false;
 
 					if (dispatch.TrapUnmatched != (enumeration is not null && dispatch.Arms.All(arm => arm.VariantOrdinal is not null)))
@@ -887,10 +888,10 @@ internal static class HirVerifier
 							continue;
 						}
 
-						var casePayload = GetTaggedVariant(body, switchSubject.Type, ordinal);
+						var casePayload = GetTaggedVariant(body, dispatch.SubjectType, ordinal);
 						if (casePayload is null || arm.Binding is { } binding && (casePayload.Equals(TypeSymbol.Void.Identity)
 							|| Local(binding) is not { IsParameter: false, IsMutable: false } localBinding
-							|| !localBinding.Type.Equals(casePayload) || localBinding.Origin != arm.Origin))
+							|| !MatchesPatternBinding(body, switchSubject.Type, dispatch.SubjectType, casePayload, localBinding.Type) || localBinding.Origin != arm.Origin))
 							return false;
 					}
 
@@ -1182,6 +1183,30 @@ internal static class HirVerifier
 	/// <summary>
 	/// Returns a logical tagged variant's payload, including void, without
 	/// relying on a representation tag or source spelling.
+	/// </summary>
+	private static bool MatchesPatternSubject(HirBody body, TypeIdentity source, TypeIdentity owner)
+	{
+		return source.Equals(owner) || body.StorageShapes.GetValueOrDefault(source) is HirReferenceShape reference
+			&& reference.Referent.Equals(owner);
+	}
+
+	/// <summary>
+	/// Promoted loans preserve the subject's access capability and the
+	/// selected payload identity. A copy cannot satisfy this contract.
+	/// </summary>
+	private static bool MatchesPatternBinding(HirBody body, TypeIdentity source, TypeIdentity owner, TypeIdentity payload, TypeIdentity binding)
+	{
+		if (source.Equals(owner))
+			return binding.Equals(payload);
+
+		return body.StorageShapes.GetValueOrDefault(source) is HirReferenceShape subject
+			&& body.StorageShapes.GetValueOrDefault(binding) is HirReferenceShape promoted
+			&& subject.Referent.Equals(owner) && promoted.Referent.Equals(payload)
+			&& subject.IsMutable == promoted.IsMutable;
+	}
+
+	/// <summary>
+	/// Returns the logical payload type of a selected tagged variant.
 	/// </summary>
 	private static TypeIdentity? GetTaggedVariant(HirBody body, TypeIdentity type, int ordinal)
 	{

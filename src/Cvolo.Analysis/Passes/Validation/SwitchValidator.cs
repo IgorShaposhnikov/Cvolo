@@ -52,12 +52,13 @@ internal sealed class SwitchValidator(
 		if (expressionType is null)
 			return;
 
+		var sourceType = expressionType;
 		if (expressionType is PointerTypeSymbol pointer)
 			expressionType = pointer.ReferencedType;
 
 		if (expressionType is EnumTypeSymbol enumType)
 		{
-			context.ResolvedSwitchSubjects[statement] = enumType;
+			context.ResolvedSwitchSubjects[statement] = (enumType, sourceType);
 			ValidateEnumSwitch(statement, enumType, scope, currentFunction);
 			return;
 		}
@@ -69,7 +70,7 @@ internal sealed class SwitchValidator(
 			return;
 		}
 
-		context.ResolvedSwitchSubjects[statement] = unionType;
+		context.ResolvedSwitchSubjects[statement] = (unionType, sourceType);
 		ValidateUnionSwitch(statement, unionType, scope, currentFunction);
 	}
 

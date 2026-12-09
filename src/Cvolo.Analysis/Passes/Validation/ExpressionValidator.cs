@@ -4159,6 +4159,7 @@ internal sealed class ExpressionValidator(
 		if (operandType is null)
 			return;
 
+		var sourceType = operandType;
 		if (operandType is PointerTypeSymbol ptr)
 			operandType = ptr.ReferencedType;
 
@@ -4189,7 +4190,7 @@ internal sealed class ExpressionValidator(
 		}
 
 		if (isPat.BoundName is null)
-			context.ResolvedVariantTests[isPat] = (unionType, Array.IndexOf(unionType.Fields.ToArray(), variant));
+			context.ResolvedVariantTests[isPat] = (unionType, sourceType, Array.IndexOf(unionType.Fields.ToArray(), variant));
 
 		// NPO options (Option<ref T>) carry the stored reference flat, so the match test is a
 		// single null-check and the bound value is the payload pointer; tagged unions (Option<T>

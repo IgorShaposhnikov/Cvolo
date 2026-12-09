@@ -863,8 +863,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirOperationId? BindSwitch(SwitchStatementSyntax syntax)
 	{
-		if (!context.ResolvedSwitchSubjects.TryGetValue(syntax, out var subjectType) || !IsStorage(subjectType)
-			|| BindValue(syntax.Expression) is not { } subject || !subject.Type.Equals(subjectType.Identity))
+		if (!context.ResolvedSwitchSubjects.TryGetValue(syntax, out var selectedSubject)
+			|| !IsStorage(selectedSubject.Owner)
+			|| BindPatternSubject(syntax.Expression, selectedSubject.Source) is not { } subject)
+			return null;
+
+		var subjectType = selectedSubject.Owner;
+		if (subjectType is EnumTypeSymbol && selectedSubject.Source is PointerTypeSymbol)
 			return null;
 
 		var arms = ImmutableArray.CreateBuilder<HirSwitchArm>();
@@ -874,7 +879,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			foreach (var arm in syntax.Cases)
 			{
-				if (!context.ResolvedSwitchCases.TryGetValue(arm, out var selected) || !selected.Owner.Equals(subject.Type))
+				if (!context.ResolvedSwitchCases.TryGetValue(arm, out var selected) || !selected.Owner.Equals(subjectType.Identity))
 					return null;
 
 				_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
@@ -883,7 +888,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					HirLocalId? binding = null;
 					if (arm.VariableName is { } name)
 					{
-						if (selected.Ordinal is null || selected.Binding is not { } type || !CaptureOptionPayload(type)
+						if (selected.Ordinal is null || selected.Binding is not { } type
+							|| !(type is PointerTypeSymbol ? CaptureReference(type) : CaptureOptionPayload(type))
 							|| !AddLocal(name, type, arm, false, false, out var local))
 							return null;
 
@@ -907,7 +913,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		var trap = subjectType is EnumTypeSymbol && arms.All(arm => arm.VariantOrdinal is not null);
-		return Add(new HirSwitch(NextId(), Origin(syntax), subject.Type, subject.Id, exit, arms.ToImmutable(), trap)).Id;
+		return Add(new HirSwitch(NextId(), Origin(syntax), subjectType.Identity, subject.Id, exit, arms.ToImmutable(), trap)).Id;
+	}
+
+	/// <summary>
+	/// Preserves an existing loan instead of materializing a detached subject.
+	/// </summary>
+	private HirValue? BindPatternSubject(ExpressionSyntax expression, TypeSymbol source)
+	{
+		if (!IsStorage(source))
+			return null;
+
+		var value = expression is BorrowExpressionSyntax borrow
+			? BindBorrow(borrow, source.Identity) : BindValue(expression);
+
+		return value is not null && value.Type.Equals(source.Identity) ? value : null;
 	}
 
 	private HirOperationId? BindConsoleFormat(CallExpressionSyntax call, ResolvedFormattingOperation operation)
@@ -1191,8 +1211,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
 			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
 			|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
-			|| selected.LeftType is not { } leftType
-			|| _shapes.GetValueOrDefault(leftType.Identity) is HirReferenceShape or HirSliceShape
+			|| selected.LeftType is not { } leftType)
+			return null;
+
+		if (leftType is PointerTypeSymbol reference)
+			return BindReferenceStore(assignment, selected, reference);
+
+		if (_shapes.GetValueOrDefault(leftType.Identity) is HirSliceShape
 			|| BindValue(assignment.Right) is not { } value || !value.Type.Equals(leftType.Identity)
 			|| BindPlace(assignment.Left) is not { IsWritable: true } place || !place.Type.Equals(value.Type))
 			return null;
@@ -1204,8 +1229,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Writes a scalar through a mutable loan without rebinding its slot.
+	/// Reference-to-reference and resource stores remain excluded.
+	/// </summary>
+	private HirAssignment? BindReferenceStore(BinaryExpressionSyntax assignment, ResolvedBinaryExpression selected, PointerTypeSymbol reference)
+	{
+		if (!reference.IsMutable || !IsScalar(reference.ReferencedType)
+			|| context.ResolvedReferenceRebinds.Contains(assignment)
+			|| assignment.Left is not IdentifierExpressionSyntax identifier
+			|| FindLocal(identifier.Name) is not { } local || !local.Type.Equals(reference.Identity)
+			|| selected.RightType is not { } right || !right.Equals(reference.ReferencedType)
+			|| !CaptureReference(reference) || BindValue(assignment.Right) is not { } value
+			|| !value.Type.Equals(reference.ReferencedType.Identity)
+			|| BindValue(assignment.Left) is not { } alias || Dereference(alias) is not { IsWritable: true } destination
+			|| !destination.Type.Equals(value.Type))
+			return null;
+
+		return Add(new HirAssignment(NextId(), Origin(assignment), destination.Id, value.Id));
+	}
+
+	/// <summary>
 	/// Preserves the single-evaluation builtin compound store contract.
-	/// The old left value is implicit in the operation, not a second place.
 	/// </summary>
 	private HirCompoundAssignment? BindCompoundAssignment(BinaryExpressionSyntax assignment, BinaryExpressionSyntax compound, ResolvedBinaryExpression selected)
 	{
@@ -1687,10 +1731,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return BindBinary(binary);
 
 			case IsPatternExpressionSyntax pattern when context.ResolvedVariantTests.TryGetValue(pattern, out var test):
-				if (!IsStorage(test.Type) || BindValue(pattern.Operand) is not { } tested || !tested.Type.Equals(test.Type.Identity))
+				if (!IsStorage(test.Type) || BindPatternSubject(pattern.Operand, test.Source) is not { } tested)
 					return null;
 
-				return Add(new HirVariantTest(NextId(), Origin(pattern), TypeSymbol.Bool.Identity, tested.Type, test.Ordinal, tested.Id));
+				return Add(new HirVariantTest(NextId(), Origin(pattern), TypeSymbol.Bool.Identity, test.Type.Identity, test.Ordinal, tested.Id));
 
 			case CoalesceExpressionSyntax coalesce:
 				return BindCoalesce(coalesce);

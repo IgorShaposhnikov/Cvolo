@@ -196,8 +196,8 @@ internal sealed record HirUnionValue(HirOperationId Id, HirOrigin Origin, TypeId
 	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
 
 /// <summary>
-/// Tests the active variant of a tagged value, without introducing a
-/// payload binding or touching the storage of an inactive alternative.
+/// Tests the active variant of a tagged value or reference, without
+/// introducing a payload binding or reading an inactive alternative.
 /// </summary>
 internal sealed record HirVariantTest(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	TypeIdentity Union, int VariantOrdinal, HirOperationId Operand) : HirValue(Id, Origin, Type);
@@ -459,7 +459,10 @@ internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId
 internal sealed record HirSwitchArm(HirOrigin Origin, int? VariantOrdinal, HirLocalId? Binding, HirRegion Body);
 
 /// <summary>
-/// Evaluates the subject once and selects the first matching arm. Break
+/// Evaluates the subject once and selects the first matching arm.
+/// SubjectType names the nominal owner; Subject may be a reference to it.
+/// A promoted reference borrows the active payload of that same subject.
+/// Break
 /// targets the dispatch exit. Unmatched enum values trap unless a default
 /// handles them; tagged-union dispatch otherwise exits normally.
 /// </summary>

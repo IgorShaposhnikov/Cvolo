@@ -1902,4 +1902,54 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Reference dispatch retains the original union loan and its payload capability.
+	/// </summary>
+	[Fact]
+	public void ReferenceSwitchBodyRetainsPayloadLoan()
+	{
+		var (_, context) = AnalyzeProject("Unions/BoundReferenceSwitch.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var mutable = Body("Update");
+		var dispatch = Assert.Single(mutable.Operations.OfType<HirSwitch>());
+		Assert.True(Assert.IsType<HirBorrow>(mutable.GetOperation(dispatch.Subject)).IsMutable);
+		var binding = Assert.IsType<HirLocalId>(dispatch.Arms[0].Binding);
+		var shape = Assert.IsType<HirReferenceShape>(mutable.StorageShapes[mutable.Locals[binding.Ordinal].Type]);
+		Assert.True(shape.IsMutable);
+		Assert.Equal(TypeSymbol.Int.Identity, shape.Referent);
+		var store = Assert.Single(mutable.Operations.OfType<HirAssignment>());
+		Assert.IsType<HirDereferencePlace>(mutable.GetOperation(store.Place));
+		Assert.False(HirVerifier.IsValid(mutable with
+		{
+			Locals = mutable.Locals.SetItem(binding.Ordinal, mutable.Locals[binding.Ordinal] with { Type = TypeSymbol.Int.Identity })
+		}));
+
+		var read = Body("Read");
+		var readDispatch = Assert.Single(read.Operations.OfType<HirSwitch>());
+		Assert.False(Assert.IsType<HirBorrow>(read.GetOperation(readDispatch.Subject)).IsMutable);
+		var readBinding = Assert.IsType<HirLocalId>(readDispatch.Arms[0].Binding);
+		Assert.False(Assert.IsType<HirReferenceShape>(read.StorageShapes[read.Locals[readBinding.Ordinal].Type]).IsMutable);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ReferenceSwitchBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Unions/BoundReferenceSwitch.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundReferenceSwitch", "Unions");
+		Assert.Equal(0, runCode);
+	}
+
 }
