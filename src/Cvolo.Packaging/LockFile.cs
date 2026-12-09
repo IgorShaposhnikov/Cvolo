@@ -25,7 +25,8 @@ public sealed class LockFile
 	{
 		// Readers can retain the old file while a writer atomically replaces its path.
 		using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-		var lockFile = JsonSerializer.Deserialize<LockFile>(stream, Options)
+		using var reader = new StreamReader(stream);
+		var lockFile = JsonSerializer.Deserialize<LockFile>(reader.ReadToEnd(), Options)
 			?? throw new InvalidDataException("Invalid cvolo.lock.json.");
 		if (lockFile.Version != 1)
 			throw new InvalidDataException($"Unsupported cvolo.lock.json version {lockFile.Version}.");

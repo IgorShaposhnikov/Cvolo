@@ -71,6 +71,36 @@ public sealed class LocalPackageManagerTests : IDisposable
 		Assert.True(first.IndexOf("Alpha", StringComparison.Ordinal) < first.IndexOf("Zoo", StringComparison.Ordinal));
 	}
 
+	/// <summary>
+	/// Replacing the lock must not truncate the bytes already opened by a reader.
+	/// </summary>
+	[Fact]
+	public void LockFile_Write_ReplacesFileWhileReaderRetainsPreviousContents()
+	{
+		var lockPath = Path.Combine(_root, "cvolo.lock.json");
+		new LockFile { Sources = ["file://old"] }.Write(lockPath);
+		using var stream = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+		using var reader = new StreamReader(stream);
+
+		new LockFile { Sources = ["file://new"] }.Write(lockPath);
+
+		Assert.Contains("file://old", reader.ReadToEnd());
+		Assert.Equal("file://new", Assert.Single(LockFile.Read(lockPath).Sources));
+		Assert.Equal(lockPath, Assert.Single(Directory.GetFiles(_root)));
+	}
+
+	/// <summary>
+	/// Retains the text decoding behavior of the existing lock reader, including BOMs.
+	/// </summary>
+	[Fact]
+	public void LockFile_Read_AcceptsUtf8Bom()
+	{
+		var lockPath = Path.Combine(_root, "cvolo.lock.json");
+		File.WriteAllText(lockPath, """{"version":1,"sources":[],"packages":{}}""", new System.Text.UTF8Encoding(true));
+
+		Assert.Empty(LockFile.Read(lockPath).Packages);
+	}
+
 	[Fact]
 	public void LockFile_ReadRejectsUnsupportedVersion()
 	{
