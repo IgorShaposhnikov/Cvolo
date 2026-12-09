@@ -54,7 +54,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 
 	private static bool IsScalar(TypeSymbol type)
 	{
-		return type == TypeSymbol.Int || type == TypeSymbol.Bool;
+		return type == TypeSymbol.Int || type == TypeSymbol.Long || type == TypeSymbol.Bool;
 	}
 
 	private HirOrigin Origin(SyntaxNode syntax)
@@ -305,8 +305,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 	{
 		switch (expression)
 		{
-			case IntegerLiteralExpressionSyntax integer when TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType) == TypeSymbol.Int:
-				return Add(new HirInteger(NextId(), Origin(integer), TypeSymbol.Int.Identity, integer.Value));
+			case IntegerLiteralExpressionSyntax integer:
+			{
+				var type = TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType);
+				if (!IsScalar(type))
+					return null;
+
+				return Add(new HirInteger(NextId(), Origin(integer), type.Identity, integer.Value));
+			}
 
 			case BooleanLiteralExpressionSyntax boolean:
 				return Add(new HirBoolean(NextId(), Origin(boolean), TypeSymbol.Bool.Identity, boolean.Value));
@@ -317,6 +323,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 			case BinaryExpressionSyntax binary:
 				return BindBinary(binary);
 
+			case TernaryExpressionSyntax conditional:
+			{
+				if (BindValue(conditional.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+					|| BindValue(conditional.ThenExpression) is not { } thenValue
+					|| BindValue(conditional.ElseExpression) is not { } elseValue
+					|| !thenValue.Type.Equals(elseValue.Type) || thenValue.Type.Equals(TypeSymbol.Void.Identity))
+					return null;
+
+				return Add(new HirConditional(NextId(), Origin(conditional), thenValue.Type, condition.Id, thenValue.Id, elseValue.Id));
+			}
+
 			case CallExpressionSyntax call:
 				return BindCall(call);
 
@@ -325,18 +342,55 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 		}
 	}
 
+	/// <summary>
+	/// Materializes a conversion already selected by binding. This adapter
+	/// admits only identity and fixed signed integer width adjustments.
+	/// </summary>
+	private HirValue? ConvertValue(HirValue value, TypeIdentity source, TypeIdentity target, bool integerWidth)
+	{
+		if (!value.Type.Equals(source))
+			return null;
+
+		if (!integerWidth)
+			return source.Equals(target) ? value : null;
+
+		if (source.Equals(target) || !IsSignedInteger(source) || !IsSignedInteger(target))
+			return null;
+
+		return Add(new HirIntegerConversion(NextId(), value.Origin, target, source, value.Id));
+	}
+
+	private static bool IsSignedInteger(TypeIdentity type)
+	{
+		return type.Equals(TypeSymbol.Int.Identity) || type.Equals(TypeSymbol.Long.Identity);
+	}
+
+	private HirValue? BindBinaryOperand(ExpressionSyntax expression, BinaryOperandConversion conversion)
+	{
+		if (conversion.Dereference || !conversion.SourceType.Equals(conversion.ValueType)
+			|| conversion.NumericKind is not (BinaryNumericConversionKind.None or BinaryNumericConversionKind.IntegerWidth)
+			|| BindValue(expression) is not { } value)
+			return null;
+
+		return ConvertValue(value, conversion.SourceType.Identity, conversion.TargetType.Identity,
+			conversion.NumericKind == BinaryNumericConversionKind.IntegerWidth);
+	}
+
 	private HirValue? BindBinary(BinaryExpressionSyntax binary)
 	{
 		if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var selected) || !selected.IsSuccess
-			|| selected.IsUserDefined || selected.HasIntegerEdgeGuards
-			|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
+			|| selected.IsUserDefined || selected.UseUnsignedIntegerSemantics
+			|| selected.LeftConversion is not { } leftConversion || selected.RightConversion is not { } rightConversion
 			|| selected.ResultType is not { } result || !IsScalar(result)
 			|| selected.OperationType is not { } operation || !IsScalar(operation)
-			|| BindValue(binary.Left) is not { } left || BindValue(binary.Right) is not { } right)
+			|| BindBinaryOperand(binary.Left, leftConversion) is not { } left
+			|| BindBinaryOperand(binary.Right, rightConversion) is not { } right)
 			return null;
 
+		var checks = new HirIntegerEdgeChecks(selected.IntegerEdgeCheckDivisorNonZero, selected.IntegerEdgeCheckSignedMinMinusOne,
+			selected.IntegerEdgeCheckShiftCountDomain, selected.GetIntegerEdgeValueBitWidth(context.Target));
 		return Add(new HirBinary(NextId(), Origin(binary), result.Identity, operation.Identity,
-			selected.Operator, selected.BuiltinOperatorKind, left.Id, right.Id));
+			selected.Operator, selected.BuiltinOperatorKind, left.Id, right.Id, checks));
 	}
 
 	private HirCall? BindCall(CallExpressionSyntax call)
@@ -364,7 +418,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 			HirValue? argument;
 			if (index < call.WrittenArgumentCount)
 			{
-				argument = BindValue(call.Arguments[index]);
+				var conversion = selection.Arguments[index].Conversion;
+				if (conversion is not { Source: { } source, Target: { } target }
+					|| conversion.Kind is not (CallArgumentConversionKind.Identity or CallArgumentConversionKind.IntegerWidth)
+					|| BindValue(call.Arguments[index]) is not { } written)
+					return null;
+
+				argument = ConvertValue(written, source, target, conversion.Kind == CallArgumentConversionKind.IntegerWidth);
 			}
 			else
 			{

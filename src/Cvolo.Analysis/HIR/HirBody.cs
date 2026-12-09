@@ -44,12 +44,32 @@ internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdent
 internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirValue(Id, Origin, Type);
 
 /// <summary>
-/// The initial scalar slice admits identity conversions only. The selected
-/// builtin kind and operation type are copied from the final binary binding.
-/// Logical-and/or retain their short-circuit meaning through the builtin kind.
+/// An integer width adjustment selected by binding. The operand is evaluated
+/// once in its original type, before conversion to the destination type.
+/// </summary>
+internal sealed record HirIntegerConversion(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	TypeIdentity SourceType, HirOperationId Operand) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Runtime obligations copied from the selected integer operation. The shift
+/// domain uses the original left-value width, not the promoted operand width.
+/// </summary>
+internal readonly record struct HirIntegerEdgeChecks(bool DivisorNonZero, bool SignedMinMinusOne, bool ShiftCountDomain, int ValueBitWidth);
+
+/// <summary>
+/// The selected builtin kind, operation type and edge obligations are copied
+/// from the final binary binding. Logical-and/or retain short-circuit meaning.
 /// </summary>
 internal sealed record HirBinary(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, TypeIdentity OperationType,
-	string Operator, BuiltinBinaryOperatorKind Builtin, HirOperationId Left, HirOperationId Right) : HirValue(Id, Origin, Type);
+	string Operator, BuiltinBinaryOperatorKind Builtin, HirOperationId Left, HirOperationId Right,
+	HirIntegerEdgeChecks EdgeChecks) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Only the selected branch is evaluated after the condition. Operand
+/// storage order does not imply eager evaluation of either branch.
+/// </summary>
+internal sealed record HirConditional(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Condition, HirOperationId Then, HirOperationId Else) : HirValue(Id, Origin, Type);
 
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
 	ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type)

@@ -143,6 +143,60 @@ public sealed class BoundBodyTests : CompilerTestBase
 	}
 
 	[Fact]
+	public void ScalarBodyRetainsConversionsLazyBranchesAndIntegerGuards()
+	{
+		var (_, context) = AnalyzeProject("DefaultFunctionParameters/ScalarNumericBoundBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		var converted = Assert.IsType<HirIntegerConversion>(body.GetOperation(call.Arguments[0]));
+		Assert.Equal(TypeSymbol.Int.Identity, converted.SourceType);
+		Assert.Equal(TypeSymbol.Long.Identity, converted.Type);
+		Assert.Equal(CallArgumentConversionKind.IntegerWidth, call.Selection.Arguments[0].Conversion!.Kind);
+		Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1]));
+
+		var conditional = Assert.Single(body.Operations.OfType<HirConditional>());
+		var division = Assert.IsType<HirBinary>(body.GetOperation(conditional.Then));
+		Assert.Equal("/", division.Operator);
+		Assert.Equal(new HirIntegerEdgeChecks(true, true, false, 64), division.EdgeChecks);
+		Assert.IsType<HirIntegerConversion>(body.GetOperation(division.Right));
+		var shift = Assert.Single(body.Operations.OfType<HirBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.ShiftLeft);
+		Assert.Equal(new HirIntegerEdgeChecks(false, false, true, 64), shift.EdgeChecks);
+
+		var missingGuard = division with { EdgeChecks = default };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(division.Id.Ordinal, missingGuard) }));
+		var wrongWidth = shift with { EdgeChecks = shift.EdgeChecks with { ValueBitWidth = 32 } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(shift.Id.Ordinal, wrongWidth) }));
+		var wrongSource = converted with { SourceType = TypeSymbol.Bool.Identity };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(converted.Id.Ordinal, wrongSource) }));
+		var wrongBranch = conditional with { Else = conditional.Then };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(conditional.Id.Ordinal, wrongBranch) }));
+
+		var shiftDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Shift");
+		var shiftBody = Assert.IsType<HirBody>(context.GetHirBody(shiftDeclaration));
+		var promotedShift = Assert.Single(shiftBody.Operations.OfType<HirBinary>());
+		Assert.Equal(TypeSymbol.Long.Identity, promotedShift.OperationType);
+		Assert.Equal(new HirIntegerEdgeChecks(false, false, true, 32), promotedShift.EdgeChecks);
+		Assert.IsType<HirIntegerConversion>(shiftBody.GetOperation(promotedShift.Left));
+		Assert.True(HirVerifier.IsValid(shiftBody));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarNumericBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/ScalarNumericBoundBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("ScalarNumericBoundBody", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+	}
+
+	[Fact]
 	public void ForBodyPreservesUninitializedStorageAndLoopScope()
 	{
 		var (_, context) = AnalyzeProject("DefiniteAssignment/ForBoundBody.cvl");

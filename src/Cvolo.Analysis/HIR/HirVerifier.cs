@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.HIR;
@@ -11,14 +12,14 @@ internal static class HirVerifier
 {
 	internal static bool IsValid(HirBody body)
 	{
-		if (body.Signature.Callable.IsDependent || body.Signature.ReturnType.IsDependent
+		if (body.Signature.Callable.IsDependent || !IsScalarOrVoid(body.Signature.ReturnType)
 			|| body.Locals.Length < body.Signature.Parameters.Length)
 			return false;
 
 		for (var index = 0; index < body.Locals.Length; index++)
 		{
 			var local = body.Locals[index];
-			if (local.Id != new HirLocalId(body.Revision, index) || local.Type.IsDependent
+			if (local.Id != new HirLocalId(body.Revision, index) || !IsScalar(local.Type)
 				|| local.Origin.FilePath != body.Root.Origin.FilePath || local.Origin.DefaultParameter is not null)
 				return false;
 
@@ -37,7 +38,7 @@ internal static class HirVerifier
 				|| (operation is HirDefault) != operation.Origin.DefaultParameter.HasValue)
 				return false;
 
-			if (operation is HirValue value && value.Type.IsDependent)
+			if (operation is HirValue value && !IsScalarOrVoid(value.Type))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -64,14 +65,23 @@ internal static class HirVerifier
 
 			switch (operation)
 			{
-				case HirInteger integer when integer.Type.Equals(TypeSymbol.Int.Identity):
+				case HirInteger integer when integer.Type.Equals(TypeSymbol.Int.Identity) && integer.Value <= int.MaxValue:
+				case HirInteger wideInteger when wideInteger.Type.Equals(TypeSymbol.Long.Identity) && wideInteger.Value <= long.MaxValue:
 				case HirBoolean boolean when boolean.Type.Equals(TypeSymbol.Bool.Identity):
 					break;
 
-				case HirDefault argument when argument.Value.HasValidPayload():
+				case HirDefault argument when IsValidDefault(argument):
 					break;
 
 				case HirLocalReference reference when Local(reference.Local) is { } local && local.Type.Equals(reference.Type):
+					break;
+
+				case HirIntegerConversion conversion:
+					if (Operand(conversion.Operand) is not { } original || !original.Type.Equals(conversion.SourceType)
+						|| !IsSignedInteger(conversion.SourceType) || !IsSignedInteger(conversion.Type)
+						|| conversion.SourceType.Equals(conversion.Type) || original.Origin != conversion.Origin)
+						return false;
+
 					break;
 
 				case HirBinary binary:
@@ -79,11 +89,21 @@ internal static class HirVerifier
 					var left = Operand(binary.Left);
 					var right = Operand(binary.Right);
 					if (left is null || right is null || !left.Type.Equals(binary.OperationType) || !right.Type.Equals(binary.OperationType)
-						|| !IsValidScalarBinary(binary))
+						|| binary.Left.Ordinal >= binary.Right.Ordinal || !IsValidScalarBinary(binary, left))
 						return false;
 
 					break;
 				}
+
+				case HirConditional conditional:
+					if (Operand(conditional.Condition) is not { } testValue || !testValue.Type.Equals(TypeSymbol.Bool.Identity)
+						|| Operand(conditional.Then) is not { } thenValue || !thenValue.Type.Equals(conditional.Type)
+						|| Operand(conditional.Else) is not { } elseValue || !elseValue.Type.Equals(conditional.Type)
+						|| !IsScalar(conditional.Type) || conditional.Condition.Ordinal >= conditional.Then.Ordinal
+						|| conditional.Then.Ordinal >= conditional.Else.Ordinal)
+						return false;
+
+					break;
 
 				case HirCall call:
 				{
@@ -101,13 +121,17 @@ internal static class HirVerifier
 							|| argument.Origin != call.Selection.Arguments[argumentIndex].Origin)
 							return false;
 
+						if (argumentIndex > 0 && call.Arguments[argumentIndex - 1].Ordinal >= call.Arguments[argumentIndex].Ordinal)
+							return false;
+
+						var selected = call.Selection.Arguments[argumentIndex].Conversion;
 						if (argumentIndex < call.WrittenArgumentCount)
 						{
-							if (argument is HirDefault)
+							if (argument is HirDefault || selected is null || !MatchesCallConversion(argument, selected))
 								return false;
 						}
 						else if (argument is not HirDefault omitted || omitted.Value != parameter.Default
-							|| omitted.Origin.DefaultParameter != argumentIndex)
+							|| omitted.Origin.DefaultParameter != argumentIndex || selected?.Kind != CallArgumentConversionKind.DefaultMaterialization)
 						{
 							return false;
 						}
@@ -228,28 +252,80 @@ internal static class HirVerifier
 		}
 	}
 
-	/// <summary>
-	/// The admitted scalar slice has no conversions or integer edge guards.
-	/// Reject mismatched selected kinds, operators and result types instead
-	/// of treating every pair of equal operand types as a valid operation.
-	/// </summary>
-	private static bool IsValidScalarBinary(HirBinary binary)
+	private static bool IsSignedInteger(TypeIdentity type)
 	{
-		var integer = binary.OperationType.Equals(TypeSymbol.Int.Identity);
+		return type.Equals(TypeSymbol.Int.Identity) || type.Equals(TypeSymbol.Long.Identity);
+	}
+
+	private static bool IsScalar(TypeIdentity type)
+	{
+		return IsSignedInteger(type) || type.Equals(TypeSymbol.Bool.Identity);
+	}
+
+	private static bool IsScalarOrVoid(TypeIdentity type)
+	{
+		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity);
+	}
+
+	private static bool IsValidDefault(HirDefault argument)
+	{
+		if (!argument.Value.HasValidPayload())
+			return false;
+
+		return argument.Type.Primitive switch
+		{
+			PrimitiveKind.Int => argument.Value.TypeName == "int" && argument.Value.Kind is BoundDefaultArgumentKind.Integer or BoundDefaultArgumentKind.DefaultValue,
+			PrimitiveKind.Long => argument.Value.TypeName == "long" && argument.Value.Kind is BoundDefaultArgumentKind.Integer or BoundDefaultArgumentKind.DefaultValue,
+			PrimitiveKind.Bool => argument.Value.TypeName == "bool" && argument.Value.Kind is BoundDefaultArgumentKind.Boolean or BoundDefaultArgumentKind.DefaultValue,
+			_ => false
+		};
+	}
+
+	private static bool MatchesCallConversion(HirValue argument, HirArgumentConversion selected)
+	{
+		if (!argument.Type.Equals(selected.Target))
+			return false;
+
+		return selected.Kind switch
+		{
+			CallArgumentConversionKind.Identity => argument.Type.Equals(selected.Source) && argument is not HirIntegerConversion,
+			CallArgumentConversionKind.IntegerWidth => argument is HirIntegerConversion conversion && conversion.SourceType.Equals(selected.Source),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Verify the admitted signed integer and boolean contracts, including
+	/// mandatory guards. Shift width belongs to the unpromoted left operand.
+	/// </summary>
+	private static bool IsValidScalarBinary(HirBinary binary, HirValue left)
+	{
+		var integer = IsSignedInteger(binary.OperationType);
 		var boolean = binary.OperationType.Equals(TypeSymbol.Bool.Identity);
-		var intResult = binary.Type.Equals(TypeSymbol.Int.Identity);
+		var sameResult = binary.Type.Equals(binary.OperationType);
 		var boolResult = binary.Type.Equals(TypeSymbol.Bool.Identity);
 
-		return binary.Builtin switch
+		var valid = binary.Builtin switch
 		{
-			BuiltinBinaryOperatorKind.IntegerArithmetic => integer && intResult && binary.Operator is "+" or "-" or "*",
-			BuiltinBinaryOperatorKind.IntegerBitwise => integer && intResult && binary.Operator is "&" or "|" or "^",
+			BuiltinBinaryOperatorKind.IntegerArithmetic => integer && sameResult && binary.Operator is "+" or "-" or "*" or "/" or "%",
+			BuiltinBinaryOperatorKind.IntegerBitwise => integer && sameResult && binary.Operator is "&" or "|" or "^",
 			BuiltinBinaryOperatorKind.IntegerComparison => integer && boolResult && binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">=",
+			BuiltinBinaryOperatorKind.ShiftLeft => integer && sameResult && binary.Operator == "<<",
+			BuiltinBinaryOperatorKind.ShiftRightArithmetic => integer && sameResult && binary.Operator == ">>",
+			BuiltinBinaryOperatorKind.ShiftRightLogical => integer && sameResult && binary.Operator == ">>>",
 			BuiltinBinaryOperatorKind.BooleanComparison => boolean && boolResult && binary.Operator is "==" or "!=",
 			BuiltinBinaryOperatorKind.BooleanLogicalAnd => boolean && boolResult && binary.Operator == "&&",
 			BuiltinBinaryOperatorKind.BooleanLogicalOr => boolean && boolResult && binary.Operator == "||",
 			_ => false
 		};
+		if (!valid)
+			return false;
+
+		var division = binary.Builtin == BuiltinBinaryOperatorKind.IntegerArithmetic && binary.Operator is "/" or "%";
+		var shift = binary.Builtin is BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical;
+		var edgeType = shift && left is HirIntegerConversion conversion ? conversion.SourceType : binary.OperationType;
+		var width = division || shift ? (edgeType.Equals(TypeSymbol.Int.Identity) ? 32 : 64) : 0;
+		return binary.EdgeChecks == new HirIntegerEdgeChecks(division, division, shift, width);
 	}
 
 	/// <summary>
@@ -312,7 +388,9 @@ internal static class HirVerifier
 			{
 				HirLocalReference reference => visible.Contains(reference.Local),
 				HirLocalPlace place => visible.Contains(place.Local),
+				HirIntegerConversion conversion => Visit(conversion.Operand),
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
+				HirConditional conditional => Visit(conditional.Condition) && Visit(conditional.Then) && Visit(conditional.Else),
 				HirCall call => call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirDeclaration { Initializer: { } initializer } => Visit(initializer),
