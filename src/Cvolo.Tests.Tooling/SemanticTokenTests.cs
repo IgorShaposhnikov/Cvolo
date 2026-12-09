@@ -175,6 +175,39 @@ public sealed class SemanticTokenTests
 		Assert.DoesNotContain(tokens, t => t.Span.Start < token.Span.End && t.Span.End > token.Span.Start && t != token);
 	}
 
+	[Theory]
+	[InlineData("var Point point", true)]
+	[InlineData("Point point", false)]
+	[InlineData("var Pair<int, int> point", true)]
+	public void CompactStructInitializer_ClassifiesDeclaredLocalAndItsUse(string declaration, bool mutable)
+	{
+		const string types = "struct Point { int X; int Y; }\nstruct Pair<T, U> { T X; U Y; }\n";
+		var source = $"int Main() {{ {declaration}(X: 3, Y: 4); return point.X; }}\n";
+		using var fixture = TempProject.Create(("Main.cvl", source), ("Types.cvl", types));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		var tokens = document.GetSemanticTokens();
+		var nameStart = source.IndexOf("point(", StringComparison.Ordinal);
+		var useStart = source.IndexOf("point.X", StringComparison.Ordinal);
+		var typeName = declaration.Contains("Pair", StringComparison.Ordinal) ? "Pair" : "Point";
+		var typeStart = source.IndexOf(typeName, StringComparison.Ordinal);
+
+		var local = Assert.Single(tokens.Where(token => token.Span.Start == nameStart));
+		Assert.Equal("point", document.Text.GetText(local.Span));
+		Assert.Equal(ToolingSymbolKind.Local, local.Kind);
+		Assert.True(local.Modifiers.HasFlag(SemanticTokenModifiers.Declaration));
+		Assert.Equal(!mutable, local.Modifiers.HasFlag(SemanticTokenModifiers.Readonly));
+
+		var use = Assert.Single(tokens.Where(token => token.Span.Start == useStart));
+		Assert.Equal("point", document.Text.GetText(use.Span));
+		Assert.Equal(ToolingSymbolKind.Local, use.Kind);
+		Assert.False(use.Modifiers.HasFlag(SemanticTokenModifiers.Declaration));
+
+		var type = Assert.Single(tokens.Where(token => token.Span.Start == typeStart));
+		Assert.Equal(typeName, document.Text.GetText(type.Span));
+		Assert.Equal(ToolingSymbolKind.Struct, type.Kind);
+	}
+
 	[Fact]
 	public void UnresolvedStructInitializer_IsNotClassifiedAsType()
 	{

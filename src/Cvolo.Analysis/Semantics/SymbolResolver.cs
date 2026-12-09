@@ -191,11 +191,23 @@ internal static class SymbolResolver
 			SyntaxNode? next = null;
 			foreach (var child in current.GetChildren())
 			{
-				if (StrictContains(child.Span, position))
+				if (!StrictContains(child.Span, position))
+					continue;
+
+				// Compact named initialization is lowered to a synthetic expression
+				// covering the whole declaration. Its type and local name still belong
+				// to the declaration, not to the synthetic expression.
+				if (current is VariableDeclarationSyntax
+					&& child is StructInitializationExpressionSyntax
+					&& child.Span.Start == current.Span.Start
+					&& child.Span.End == current.Span.End
+					&& !child.GetChildren().Any(member => StrictContains(member.Span, position)))
 				{
-					next = child;
-					break;
+					continue;
 				}
+
+				next = child;
+				break;
 			}
 
 			if (next is null)
