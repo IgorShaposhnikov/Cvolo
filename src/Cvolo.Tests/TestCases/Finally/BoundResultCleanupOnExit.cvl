@@ -1,0 +1,119 @@
+/// <summary>
+/// Feature: Selected checked calls preserve finally on return, break and
+/// continue, including nested cleanup and an enclosing ordinary defer.
+/// Return values are captured before lexical cleanup changes their source.
+/// </summary>
+[Error]
+enum Failure : int
+{
+    Failed = 1
+}
+
+[Error]
+enum WrongError : int
+{
+    Failed = 2
+}
+
+global var int trace = 0;
+
+Result<long, WrongError> Read(long value)
+{
+    return Result<long, WrongError> { Err: WrongError.Failed };
+}
+
+Result<int, Failure> Read(int value, int extra = 5)
+{
+    if (value < 0)
+    {
+        return Result<int, Failure> { Err: Failure.Failed };
+    }
+
+    return Result<int, Failure> { Ok: value + extra };
+}
+
+int Compute(int input)
+{
+    var int result = 0;
+    defer { trace = trace * 10 + 4; }
+
+    try
+    {
+        try
+        {
+            result = Read(input);
+            return result;
+        }
+        catch (Failure)
+        {
+            result = 9;
+            return result;
+        }
+        finally
+        {
+            trace = trace * 10 + 1;
+            result = 100;
+        }
+    }
+    catch (Failure) { }
+    finally
+    {
+        trace = trace * 10 + 2;
+    }
+
+    return 0;
+}
+
+int Iterate()
+{
+    var int iteration = 0;
+    while (iteration < 3)
+    {
+        iteration = iteration + 1;
+        try
+        {
+            _ = Read(iteration);
+            if (iteration == 1)
+            {
+                continue;
+            }
+
+            break;
+        }
+        catch (Failure)
+        {
+            break;
+        }
+        finally
+        {
+            trace = trace * 10 + iteration;
+        }
+    }
+
+    return iteration;
+}
+
+int main()
+{
+    var int success = Compute(1);
+    if (success != 6 || trace != 124)
+    {
+        return 1;
+    }
+
+    trace = 0;
+    var int failed = Compute(-1);
+    if (failed != 9 || trace != 124)
+    {
+        return 2;
+    }
+
+    trace = 0;
+    var int iterations = Iterate();
+    if (iterations != 2 || trace != 12)
+    {
+        return 3;
+    }
+
+    return 0;
+}

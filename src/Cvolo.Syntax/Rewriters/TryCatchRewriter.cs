@@ -79,7 +79,18 @@ public sealed class TryCatchRewriter(
 			return RewriteBlock(block);
 
 		if (node is TryStatementSyntax tryStmt)
-			return _deferredTries.Contains(tryStmt) ? tryStmt : LowerTryStatement(tryStmt);
+		{
+			if (!_deferredTries.Contains(tryStmt))
+				return LowerTryStatement(tryStmt);
+
+			foreach (var attempt in Descendants(tryStmt).OfType<TryStatementSyntax>())
+			{
+				if (attempt.FinallyBody is { } cleanup)
+					ValidateFinallyBody(cleanup);
+			}
+
+			return tryStmt;
+		}
 
 		// Statement-seam catch expressions are consumed here; a catch reaching the generic
 		// rewrite path below is nested inside a larger expression and is not supported.
@@ -96,9 +107,9 @@ public sealed class TryCatchRewriter(
 	}
 
 	/// <summary>
-	/// Admit concrete free bodies whose selected try projection does not need
-	/// to splice deferred actions across source control transfers. Nested sites
-	/// and fallthrough finally blocks share the same selected execution plan.
+	/// Admits concrete free bodies for the selected Result projection. The
+	/// ordinary defer pass handles source exits before binding, leaving only
+	/// the generated Result error edge to the selected lowering.
 	/// </summary>
 	private static bool CanDeferToBinding(FunctionDeclarationSyntax function)
 	{
@@ -109,7 +120,8 @@ public sealed class TryCatchRewriter(
 
 		var nodes = Descendants(function.Body).ToArray();
 		var attempts = nodes.OfType<TryStatementSyntax>().ToArray();
-		if (attempts.Length == 0 || nodes.Any(node => node is DeferStatementSyntax or CatchExpressionSyntax or LambdaExpressionSyntax))
+		if (attempts.Length == 0 || nodes.Any(node => node is CatchExpressionSyntax or LambdaExpressionSyntax
+			|| node is DeferStatementSyntax { TargetLabel: not null }))
 			return false;
 
 		// The legacy ownership traversal does not yet model switch or unsafe
@@ -124,10 +136,19 @@ public sealed class TryCatchRewriter(
 				return false;
 
 			var bodyNodes = Descendants(attempt).ToArray();
-			if (bodyNodes.Any(node => node is BreakStatementSyntax or ContinueStatementSyntax))
+			// An Err edge is introduced after the ordinary defer pass. A defer
+			// registered inside a checked region still needs the bound-edge
+			// migration; an enclosing defer is unaffected by that edge.
+			if (bodyNodes.Any(node => node is DeferStatementSyntax
+				|| node is BreakStatementSyntax { TargetLabel: not null }
+				|| node is ContinueStatementSyntax { Label: not null }))
 				return false;
 
-			if (attempt.FinallyBody is not null && bodyNodes.Any(node => node is ReturnStatementSyntax))
+			// A cleanup containing another selected try cannot yet be cloned
+			// into multiple exit sites without a distinct generated origin.
+			if (attempt.FinallyBody is { } cleanup
+				&& Descendants(cleanup).OfType<TryStatementSyntax>().Any()
+				&& bodyNodes.Any(node => node is ReturnStatementSyntax or BreakStatementSyntax or ContinueStatementSyntax))
 				return false;
 		}
 
@@ -314,8 +335,9 @@ public sealed class TryCatchRewriter(
 
 		if (_selected is not null)
 		{
-			// Admission excludes escaping source exits. The internal error
-			// break reaches dispatch, then this single lexical cleanup site.
+			// The defer pass already spliced cleanup for explicit source exits.
+			// The generated error break reaches dispatch, then this fallthrough
+			// cleanup site. It does not exit the enclosing callable or loop.
 			if (tryStmt.FinallyBody is { } cleanup)
 				dispatchStatements.Add(cleanup);
 
