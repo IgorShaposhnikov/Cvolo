@@ -1780,12 +1780,22 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 		var name = nameCtx.GetText();
 		var isAssociated = leadingDot is not null;
 
-		// Parse optional generic parameters list (which can now contain concrete types like <int>)
+		// The wider parse shape is retained for diagnostic recovery of historical
+		// explicit specialization declarations. Only identifier binders are legal here.
 		var generics = new List<string>();
 		if (typeListCtx is not null)
 		{
-			foreach (var t in typeListCtx.type())
-				generics.Add(GetTypeName(t));
+			foreach (var type in typeListCtx.type())
+			{
+				if (type.Start.Type != CvoloLexer.Identifier || type.Start.TokenIndex != type.Stop.TokenIndex)
+				{
+					ReportParseError(type, "Source explicit generic specializations are not supported. Declare an ordinary overload instead.",
+						DiagnosticIds.SourceGenericSpecializationNotSupported);
+					continue;
+				}
+
+				generics.Add(GetTypeName(type));
+			}
 		}
 
 		var parameters = new List<ParameterSyntax>();

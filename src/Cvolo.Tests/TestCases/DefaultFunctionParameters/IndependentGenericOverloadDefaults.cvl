@@ -1,0 +1,26 @@
+/// <summary>
+/// Feature: Ordinary and generic declarations have independent defaults.
+/// Explicit generic arguments exclude ordinary overloads; inferred calls rank
+/// the actual declarations by written conversions and omitted defaults.
+/// </summary>
+using System;
+
+int Read<T>(T value, int offset = 2, int extra = 0)
+{
+    return offset + extra;
+}
+
+int Read(int value, int offset = 7)
+{
+    return value + offset;
+}
+
+int main()
+{
+    val a = Read<int>(10);
+    val b = Read<int>(10, 5);
+    val c = Read(10);
+    val d = Read(10, 5);
+    Console.WriteLine($"{a}:{b}:{c}:{d}");
+    return 0;
+}

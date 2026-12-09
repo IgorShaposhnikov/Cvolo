@@ -368,7 +368,9 @@ internal sealed class ExpressionValidator(
 									var concreteTypeArgs = typeArgs.Select(static t => t!).ToList();
 									func = context.InterfaceFunctionTemplates.ContainsKey(templateName)
 										? Generics.InstantiateGenericInterfaceFunction(templateDecl, concreteTypeArgs, argTypes, templateName, call.Span)
-										: Generics.InstantiateGenericFunction(templateDecl, concreteTypeArgs, templateName);
+										: ResolveExplicitGenericCandidate(call, templateDecl, concreteTypeArgs, templateName, argTypes);
+									if (func is null)
+										return;
 								}
 							}
 						}
@@ -1637,6 +1639,46 @@ internal sealed class ExpressionValidator(
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// Ranks an explicitly selected generic declaration against the written call shape.
+	/// A failed candidate cannot demand its body or fall back to an ordinary declaration.
+	/// </summary>
+	private FunctionSymbol? ResolveExplicitGenericCandidate(CallExpressionSyntax call, FunctionDeclarationSyntax declaration,
+		IReadOnlyList<TypeSymbol> typeArguments, string templateName, IReadOnlyList<TypeSymbol> argumentTypes)
+	{
+		var candidate = Generics.PrepareGenericFunction(declaration, typeArguments, templateName);
+		if (candidate.Failure is { } failure)
+		{
+			context.ReportConstraintFailure(failure, candidate.Unit, declaration.Span);
+			return null;
+		}
+
+		context.Diagnostics.AddDiagnostics(candidate.Diagnostics);
+		if (candidate.Symbol is not { } symbol)
+			return null;
+
+		var writtenCount = call.WrittenArgumentCount;
+		if (!symbol.IsApplicableWithDeclaredArgumentCount(writtenCount))
+		{
+			var required = symbol.RequiredParameterCount;
+			var total = symbol.TotalDeclaredParameterCount;
+			var expectation = required == total ? $"expects {total}" : $"expects between {required} and {total}";
+			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], call.ArgumentListSpan,
+				$"Function '{call.FunctionName}' {expectation} arguments but received {writtenCount}", DiagnosticIds.FunctionExpectsArgumentsButReceived);
+			return null;
+		}
+
+		if (Overloads.SelectBestCandidate([symbol], argumentTypes, writtenCount, call, out _) is null)
+		{
+			var signature = string.Join(", ", argumentTypes.Take(writtenCount).Select(type => type.Name));
+			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], call.ArgumentListSpan,
+				$"No overload of function '{call.FunctionName}' matches argument types ({signature})", DiagnosticIds.NoOverloadOfFunctionMatchesArgumentTypes);
+			return null;
+		}
+
+		return Generics.CommitGenericFunction(candidate);
 	}
 
 	/// <summary>

@@ -41,22 +41,6 @@ internal sealed class GenericFunctionInstantiator(
 	}
 
 	/// <summary>
-	/// Materializes and validates one explicit generic function specialization for concrete type arguments.
-	/// </summary>
-	public FunctionSymbol? InstantiateGenericFunction(FunctionDeclarationSyntax templateDecl, List<TypeSymbol> typeArgs, string templateMangledName)
-	{
-		var candidate = PrepareGenericFunction(templateDecl, typeArgs, templateMangledName);
-		if (candidate.Failure is { } failure)
-		{
-			context.ReportConstraintFailure(failure, candidate.Unit, templateDecl.Span);
-			return null;
-		}
-
-		context.Diagnostics.AddDiagnostics(candidate.Diagnostics);
-		return CommitGenericFunction(candidate);
-	}
-
-	/// <summary>
 	/// An effective callable retains the concrete signature, bound defaults, selected evidence
 	/// and the defining declaration. Preparing it never registers its function or validates its body.
 	/// </summary>

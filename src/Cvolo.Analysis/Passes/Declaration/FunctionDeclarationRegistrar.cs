@@ -35,7 +35,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 
 	/// <summary>
 	/// Protects the currently shared template slot from replacement by an independent
-	/// package declaration. Same-module overload and specialization policy is unchanged.
+	/// package declaration. Ordinary overloads remain independent of the template slot.
 	/// </summary>
 	private bool TryRegisterTemplateOwner(FunctionDeclarationSyntax declaration, string name)
 	{
@@ -65,7 +65,7 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 
 	/// <summary>
 	/// Registers an ordinary free-function declaration, including generic/interface/protocol templates,
-	/// overload identity, attributes, safety metadata, and explicit generic specializations.
+	/// overload identity, attributes, and safety metadata.
 	/// </summary>
 	public void DeclareFunction(FunctionDeclarationSyntax func)
 	{
@@ -87,55 +87,6 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		// If this is a generic function template, register it as a template
 		if (func.GenericParameters.Count > 0)
 		{
-			// Check if all generic parameters are concrete types (explicit specialization)
-			var resolvedArguments = func.GenericParameters.Select(context.ResolveType).ToArray();
-			var isSpecialization = resolvedArguments.All(type => type is not null);
-
-			if (isSpecialization)
-			{
-				var typeArguments = resolvedArguments.Select(type => type!).ToArray();
-				var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(mangledName, typeArguments.Select(type => type.Name)).CanonicalKey);
-				if (context.MonomorphizedFunctions.TryGetValue(instName, out var existingSpecialization)
-					&& ReportProducerCollision(func, instName, existingSpecialization.DeclaringUnit))
-				{
-					return;
-				}
-
-				var returnType = context.ResolveType(func.ReturnType);
-				context.SymbolUnits[mangledName] = context.CurrentUnit!;
-				if (returnType is null)
-				{
-					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, func.ReturnTypeSpan, $"Unknown return type '{func.ReturnType}'", DiagnosticIds.UnknownReturnType);
-					return;
-				}
-
-				var specParameters = new List<ParameterSymbol>();
-				foreach (var param in func.Parameters)
-				{
-					var paramType = context.ResolveType(param.Type);
-					if (paramType is null)
-					{
-						var currentFileContext = context.FileContexts[context.CurrentUnit!];
-						context.Diagnostics.Report(currentFileContext, param.Span, $"Unknown parameter type '{param.Type}'", DiagnosticIds.UnknownParameterType);
-						continue;
-					}
-
-					var boundDefault = DefaultArgumentBinder.Bind(param, paramType, context);
-					specParameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
-				}
-
-				var instSymbol = new FunctionSymbol(instName, returnType!, specParameters)
-				{
-					Visibility = func.Visibility,
-					SafetyTier = func.Modifier ?? SafetyTier.Safe,
-					DeclaringUnit = context.CurrentUnit
-				};
-				var instDecl = new FunctionDeclarationSyntax(func.Span, func.ReturnType, instName, [], func.Parameters, func.Body, modifier: func.Modifier, visibility: func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind);
-				context.RegisterExplicitFunctionSpecialization(func, instDecl, mangledName, typeArguments, instSymbol);
-				return;
-			}
-
 			if (!TryRegisterTemplateOwner(func, mangledName))
 				return;
 

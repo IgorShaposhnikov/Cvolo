@@ -174,7 +174,7 @@ public sealed class ValidationPass(BindingContext context)
 				}
 				else if (member is FunctionDeclarationSyntax func)
 				{
-					var isTemplate = func.GenericParameters.Count > 0 && func.GenericParameters.Any(p => context.ResolveType(p) == null);
+					var isTemplate = func.GenericParameters.Count > 0;
 
 					// Interface-parameterized functions are implicit generic templates: their bodies are
 					// validated at each call site (monomorphized), never here with an abstract interface type.
@@ -192,26 +192,13 @@ public sealed class ValidationPass(BindingContext context)
 						continue;
 
 					if (!isTemplate)
-					{
-						// For explicit template specializations, validate the registered monomorphized version
-						if (func.GenericParameters.Count > 0)
-						{
-							if (context.ExplicitFunctionSpecializationDeclarations.TryGetValue(func, out var instDecl))
-							{
-								FunctionBodies.ValidateFunctionBody(instDecl);
-							}
-						}
-						else
-						{
-							FunctionBodies.ValidateFunctionBody(func);
-						}
-					}
+						FunctionBodies.ValidateFunctionBody(func);
 				}
 				else if (member is ExposeExternBlockSyntax exportBlock)
 				{
 					foreach (var exportFunc in exportBlock.Functions)
 					{
-						var isTemplate = exportFunc.GenericParameters.Count > 0 && exportFunc.GenericParameters.Any(p => context.ResolveType(p) == null);
+						var isTemplate = exportFunc.GenericParameters.Count > 0;
 						var ifaceTemplateName = context.GetMangledName(exportFunc.Name, context.CurrentNamespace);
 						var isInterfaceTemplate = context.InterfaceFunctionTemplates.ContainsKey(ifaceTemplateName);
 						var isProtocolTemplate = context.ProtocolFunctionTemplates.ContainsKey(ifaceTemplateName);

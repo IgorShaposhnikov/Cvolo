@@ -14,16 +14,6 @@ public sealed partial class BindingContext
 	private readonly Dictionary<TypeIdentity, FunctionSymbol> _functionSpecializations = [];
 	private readonly Dictionary<SyntaxNode, FunctionSymbol> _generatedFunctionSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionSymbol, MonomorphizationState> _monomorphizationStates = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<string, ExplicitFunctionSpecialization> _explicitFunctionSpecializations = new(StringComparer.Ordinal);
-
-	private sealed record ExplicitFunctionSpecialization(string TemplateName, TypeSymbol[] Arguments, FunctionSymbol Symbol);
-
-	/// <summary>
-	/// Retains the exact generated declaration for validation of an explicit specialization.
-	/// Its source spelling can differ from the canonical linkage spelling (e.g. an alias).
-	/// </summary>
-	internal Dictionary<FunctionDeclarationSyntax, FunctionDeclarationSyntax> ExplicitFunctionSpecializationDeclarations { get; } = new(ReferenceEqualityComparer.Instance);
-
 	/// <summary>
 	/// Records the lexical context of the selected declaration, independently of the shared
 	/// name index which may also contain ordinary overloads.
@@ -171,19 +161,6 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Records explicitly declared specializations during declaration collection. The defining
-	/// template may occur later in the same compilation, so its identity is bound separately.
-	/// </summary>
-	internal void RegisterExplicitFunctionSpecialization(FunctionDeclarationSyntax source, FunctionDeclarationSyntax generated, string templateName, TypeSymbol[] arguments, FunctionSymbol symbol)
-	{
-		_explicitFunctionSpecializations[symbol.Name] = new ExplicitFunctionSpecialization(templateName, arguments, symbol);
-		ExplicitFunctionSpecializationDeclarations[source] = generated;
-		MonomorphizedFunctions[symbol.Name] = symbol;
-		RegisterGeneratedFunction(generated, symbol);
-		SymbolUnits[symbol.Name] = symbol.DeclaringUnit!;
-	}
-
-	/// <summary>
 	/// Records the exact symbol of every generated free-function body, including
 	/// inherited protocol defaults that are ordinary overloads rather than generic
 	/// specializations. Emission must consume this binding instead of inferring
@@ -307,21 +284,5 @@ public sealed partial class BindingContext
 	public bool IsMonomorphizationReady(string instName)
 	{
 		return MonomorphizationStates.TryGetValue(instName, out var state) && state == MonomorphizationState.Ready;
-	}
-
-	/// <summary>
-	/// Connects declared specializations to their selected template before any body can demand
-	/// an instance. Existing explicit-specialization selection and linkage rules are retained.
-	/// </summary>
-	internal void BindExplicitFunctionSpecializations()
-	{
-		foreach (var specialization in _explicitFunctionSpecializations.Values)
-		{
-			if (!GenericFunctionTemplates.TryGetValue(specialization.TemplateName, out var template))
-				continue;
-
-			var key = GetFunctionSpecializationKey(template, specialization.Arguments);
-			_functionSpecializations.Add(key, specialization.Symbol);
-		}
 	}
 }

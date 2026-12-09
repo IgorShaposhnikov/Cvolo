@@ -591,7 +591,7 @@ internal sealed class DeclarationEmitter(
 		foreach (var method in extension.Methods
 			.Concat(extension.Destructors.Select(static d => d.ToFunctionDeclaration()))
 			.Concat(extension.Operators.Select(static o => o.ToFunctionDeclaration()))
-			.Where(m => m.GenericParameters.Count == 0 || m.GenericParameters.All(p => BindingContext.ResolveType(p) is not null)))
+			.Where(m => m.GenericParameters.Count == 0))
 		{
 			var baseName = BindingContext.GetMangledName($"{extension.ExtendedTypeName}.{method.Name}", currentNamespace);
 			// Instance and associated overload sets are disjoint but may share a source name, so the

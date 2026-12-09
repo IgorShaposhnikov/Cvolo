@@ -88,7 +88,7 @@ int Main() {
     
     var maxDouble = Max<double>(15.5, 10.2);
     printf("Max of 15.5 and 10.2: ");
-    PrintValue<double>(maxDouble);
+    PrintValue(maxDouble);
     printf("\n");
 
     // 6. Demonstrate bulk transfer
@@ -107,7 +107,7 @@ int Main() {
     );
     
     printf("\nTemporary account balance: ");
-    PrintValue<double>(tempAccount.Balance);
+    PrintValue(tempAccount.Balance);
     printf("\n");
 
     // 7. Demonstrate Pair generic with different types

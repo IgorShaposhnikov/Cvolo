@@ -20,9 +20,9 @@ void AddTransaction<T>(
     if (!isDeposit && amount > account.Balance) {
         PrintError("Insufficient balance!");
         printf("  Balance: ");
-        PrintValue<T>(account.Balance);
+        PrintValue(account.Balance);
         printf("\n  Requested: ");
-        PrintValue<T>(amount);
+        PrintValue(amount);
         printf("\n");
         return;
     }

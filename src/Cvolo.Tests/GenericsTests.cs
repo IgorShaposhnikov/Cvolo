@@ -241,4 +241,16 @@ public sealed class GenericsTests : CompilerTestBase
 		Assert.Equal("42:22", output.Trim());
 	}
 
+	/// <summary>
+	/// An ordinary overload's default cannot make an explicit generic call applicable.
+	/// Rejection precedes the demand for the generic body.
+	/// </summary>
+	[Fact]
+	public void ExplicitGenericCandidateCannotBorrowOrdinaryDefaults()
+	{
+		var (_, context) = AnalyzeProject("Generics/ExplicitCandidateMissingArgumentFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.FunctionExpectsArgumentsButReceived);
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Read<", StringComparison.Ordinal));
+	}
+
 }

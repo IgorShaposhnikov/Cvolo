@@ -99,6 +99,8 @@ functionModifier
 	| UNBOUND
 	;
 
+// typeList in callable declaration headers is a recovery superset. The AST builder
+// accepts only identifier binders and diagnoses removed source specialization syntax.
 functionDeclaration
 	: attributeList* visibilityModifier? BUILTIN? ((UNSAFE callingConvention) | functionModifier)? returnType builtinCapableIdentifier (LT typeList GT)? LPAREN parameterList? RPAREN whereClause* (blockStatement | SEMI)
 	;
