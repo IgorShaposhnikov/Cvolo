@@ -12,7 +12,7 @@ internal abstract record HirStorageShape(TypeIdentity Type);
 internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type);
 internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
 /// <summary>
-/// A canonical tagged Option with a scalar payload. Ordinals identify
+/// A canonical tagged Option with a finite, non-owning value payload. Ordinals identify
 /// logical variants, never their physical discriminator encoding.
 /// </summary>
 internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, int SomeOrdinal, int NoneOrdinal) : HirStorageShape(Type);

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -25,6 +26,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private int _regionCount;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
+	private readonly HashSet<TypeIdentity> _activeShapes = [];
 	private readonly Dictionary<CallExpressionSyntax, HirOperationId> _calls = new(ReferenceEqualityComparer.Instance);
 
 	internal sealed record Publication(HirBody Body, ImmutableDictionary<CallExpressionSyntax, HirOperationId> Calls);
@@ -70,7 +72,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Safe reference parameters require a checked finite referent shape.
-	/// Scalar-payload Options use their selected nominal value type.
+	/// Finite tagged Options use their selected nominal value type.
 	/// Other aggregate ABI transport remains outside this slice.
 	/// </summary>
 	private bool IsParameterStorage(TypeSymbol type)
@@ -86,7 +88,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Freezes the actual compiler-authorized Option declaration and its
 	/// selected payload. This is not a source-name lookup or layout query.
-	/// Only tagged scalar payloads are admitted until ownership is modeled.
+	/// Only finite non-owning value payloads are admitted until ownership is modeled.
 	/// </summary>
 	private bool CaptureOption(TypeSymbol type)
 	{
@@ -95,12 +97,65 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		if (type is not UnionTypeSymbol { IsCanonicalOption: true, IsLayoutComplete: true, IsUnsafe: false } option
 			|| option.ProjectOpenFields is not null || option.Identity.IsDependent
-			|| option.PayloadVariant is not { } some || option.NoneVariant is not { } none || !IsScalar(some.Type))
+			|| option.PayloadVariant is not { } some || option.NoneVariant is not { } none || !_activeShapes.Add(type.Identity))
 			return false;
 
-		var fields = option.Fields.ToArray();
-		_shapes.Add(type.Identity, new HirOptionShape(type.Identity, some.Type.Identity, Array.IndexOf(fields, some), Array.IndexOf(fields, none)));
-		return true;
+		try
+		{
+			if (!CaptureOptionPayload(some.Type))
+				return false;
+
+			var fields = option.Fields.ToArray();
+			_shapes.Add(type.Identity, new HirOptionShape(type.Identity, some.Type.Identity, Array.IndexOf(fields, some), Array.IndexOf(fields, none)));
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
+	}
+
+	/// <summary>
+	/// Freezes finite payload storage directly from the already bound type.
+	/// No member lookup or layout calculation is performed. Reference and
+	/// owning payloads require additional lifetime and cleanup contracts.
+	/// </summary>
+	private bool CaptureOptionPayload(TypeSymbol type)
+	{
+		if (IsScalar(type))
+			return true;
+
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirStructShape or HirOptionShape or HirArrayShape;
+
+		if (type is UnionTypeSymbol)
+			return CaptureOption(type);
+
+		if (type is not StructTypeSymbol { IsLayoutComplete: true } structure
+			|| !type.Identity.IsNominalDeclaration || structure.IsCanonicalFormatter || structure.RequiresProducerLayout
+			|| structure.ProjectOpenFields is not null || structure.EmbeddedType is not null || structure.HasDestructor
+			|| OwnershipTypeFacts.NeedsDestruction(structure, context) || context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
+			|| !_activeShapes.Add(type.Identity))
+			return false;
+
+		try
+		{
+			var fields = ImmutableArray.CreateBuilder<HirStorageField>();
+			foreach (var field in structure.Fields)
+			{
+				if (field.IsCycleCut || !CaptureOptionPayload(field.Type))
+					return false;
+
+				fields.Add(new HirStorageField(field.Name, field.Type.Identity));
+			}
+
+			_shapes.Add(type.Identity, new HirStructShape(type.Identity, fields.ToImmutable()));
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
 	}
 
 	private HirOrigin Origin(SyntaxNode syntax)
@@ -302,6 +357,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case ExpressionStatementSyntax { Expression: UnaryExpressionSyntax unary }:
 				return BindMutationStatement(unary, statement);
+
+			case ExpressionStatementSyntax { Expression: OptionalChainExpressionSyntax chain }:
+			{
+				if (BindOptionalChain(chain) is not { } value || !value.Type.Equals(TypeSymbol.Void.Identity))
+					return null;
+
+				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
+			}
 
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
@@ -569,6 +632,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case CoalesceExpressionSyntax coalesce:
 				return BindCoalesce(coalesce);
 
+			case OptionalChainExpressionSyntax chain:
+				return BindOptionalChain(chain);
+
 			case TernaryExpressionSyntax conditional:
 			{
 				if (BindValue(conditional.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
@@ -586,6 +652,54 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Copies the selected field or readonly receiver method. Written
+	/// arguments are child operations of the conditional Some path, not
+	/// eagerly evaluated siblings of the receiver.
+	/// </summary>
+	private HirOptionalChain? BindOptionalChain(OptionalChainExpressionSyntax syntax)
+	{
+		if (!context.ResolvedOptionalChains.TryGetValue(syntax, out var selected) || !selected.IsSuccess
+			|| selected.OptionType is not { } option || !CaptureOption(option)
+			|| selected.ReceiverType is not { } receiverType || !receiverType.Identity.Equals(option.Identity)
+			|| selected.PayloadType is not { } payload || _shapes.GetValueOrDefault(payload.Identity) is not HirStructShape
+			|| selected.MemberType is not { } memberType || selected.ResultType is not { } result || !IsReturnStorage(result)
+			|| selected.Lifts != (memberType != TypeSymbol.Void)
+			|| BindValue(syntax.Receiver) is not { } receiver || !receiver.Type.Equals(option.Identity))
+			return null;
+
+		HirOptionalMember member;
+		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
+		if (selected.MemberKind == OptionalChainMemberKind.Field && selected.FieldOrdinal is { } ordinal && !syntax.IsInvocation)
+		{
+			member = new HirOptionalField(ordinal);
+		}
+		else if (selected.MemberKind == OptionalChainMemberKind.Method && selected.HasExactMethodArguments
+			&& selected.Method is { } method && syntax.Arguments is { } written
+			&& method.IsInstanceExtension && method.DeclaredParameterStart == 1 && method.Parameters.Count == written.Count + 1
+			&& !method.IsExtern && !method.IsNativeAbi && !method.IsUnsafeBody && !method.IsVariadic
+			&& !method.RequiresNoAliasPrecondition && method.IntrinsicName is null
+			&& method.Parameters[0].Type is PointerTypeSymbol { IsMutable: false } reference && reference.ReferencedType.Equals(payload))
+		{
+			for (var index = 0; index < written.Count; index++)
+			{
+				var parameter = method.Parameters[index + 1];
+				if (!IsScalar(parameter.Type) || BindValue(written[index]) is not { } argument || !argument.Type.Equals(parameter.Type.Identity))
+					return null;
+
+				arguments.Add(argument.Id);
+			}
+
+			member = new HirOptionalMethod(Signature(method));
+		}
+		else
+		{
+			return null;
+		}
+
+		return Add(new HirOptionalChain(NextId(), Origin(syntax), result.Identity, receiver.Id, memberType.Identity, member, arguments.ToImmutable()));
 	}
 
 	/// <summary>

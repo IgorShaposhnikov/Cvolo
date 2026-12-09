@@ -146,6 +146,49 @@ internal static class HirVerifier
 
 					break;
 
+				case HirOptionalChain chain:
+				{
+					if (Operand(chain.Receiver) is not { } chainReceiver
+						|| body.StorageShapes.GetValueOrDefault(chainReceiver.Type) is not HirOptionShape chainOption
+						|| body.StorageShapes.GetValueOrDefault(chainOption.Payload) is not HirStructShape chainPayload
+						|| !IsValidOptionalResult(body, chain))
+						return false;
+
+					if (chain.Member is HirOptionalField fieldMember)
+					{
+						if (!chain.Arguments.IsEmpty || fieldMember.Ordinal < 0 || fieldMember.Ordinal >= chainPayload.Fields.Length
+							|| !chain.MemberType.Equals(chainPayload.Fields[fieldMember.Ordinal].Type))
+							return false;
+					}
+					else if (chain.Member is HirOptionalMethod methodMember)
+					{
+						var signature = methodMember.Signature;
+						if (signature.Callable.IsDependent || !signature.ReturnType.Equals(chain.MemberType)
+							|| signature.Parameters.Length != chain.Arguments.Length + 1
+							|| signature.Parameters[0].PassingMode != HirPassingMode.ReadOnlyReference
+							|| !signature.Parameters[0].Type.MatchesReference(chainOption.Payload, false))
+							return false;
+
+						var previous = chain.Receiver.Ordinal;
+						for (var argumentIndex = 0; argumentIndex < chain.Arguments.Length; argumentIndex++)
+						{
+							var parameter = signature.Parameters[argumentIndex + 1];
+							var argumentId = chain.Arguments[argumentIndex];
+							if (argumentId.Ordinal <= previous || Operand(argumentId) is not { } argument
+								|| !IsScalar(parameter.Type) || parameter.PassingMode != HirPassingMode.Value || !argument.Type.Equals(parameter.Type))
+								return false;
+
+							previous = argumentId.Ordinal;
+						}
+					}
+					else
+					{
+						return false;
+					}
+
+					break;
+				}
+
 				case HirCall call:
 				{
 					if (!call.Selection.IsValid() || call.Selection.ReceiverParameterCount != 0 || call.Selection.IsDelegate
@@ -355,7 +398,7 @@ internal static class HirVerifier
 				case HirExpressionStatement statement:
 				{
 					var discarded = Operand(statement.Value);
-					if (discarded is not HirMutation && (discarded is not HirCall discardedCall || !discardedCall.Type.Equals(TypeSymbol.Void.Identity)))
+					if (discarded is not HirMutation && (discarded is not (HirCall or HirOptionalChain) || !discarded.Type.Equals(TypeSymbol.Void.Identity)))
 						return false;
 
 					break;
@@ -424,7 +467,8 @@ internal static class HirVerifier
 					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
 					&& body.StorageShapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
-				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload) && IsScalar(option.Payload)
+				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload)
+					&& body.StorageShapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
 					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
@@ -474,6 +518,18 @@ internal static class HirVerifier
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || body.StorageShapes.GetValueOrDefault(type) is HirOptionShape;
+	}
+
+	/// <summary>
+	/// The chain adds exactly one Option layer to the declared member type.
+	/// Void is the sole result that is not lifted.
+	/// </summary>
+	private static bool IsValidOptionalResult(HirBody body, HirOptionalChain chain)
+	{
+		if (chain.MemberType.Equals(TypeSymbol.Void.Identity))
+			return chain.Type.Equals(TypeSymbol.Void.Identity) && chain.Member is HirOptionalMethod;
+
+		return body.StorageShapes.GetValueOrDefault(chain.Type) is HirOptionShape result && result.Payload.Equals(chain.MemberType);
 	}
 
 	/// <summary>
@@ -639,6 +695,7 @@ internal static class HirVerifier
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
 				HirConditional conditional => Visit(conditional.Condition) && Visit(conditional.Then) && Visit(conditional.Else),
 				HirCoalesce coalesce => Visit(coalesce.Left) && Visit(coalesce.Right),
+				HirOptionalChain chain => Visit(chain.Receiver) && chain.Arguments.All(Visit),
 				HirOptionValue { Payload: { } payload } => Visit(payload),
 				HirCall call => call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),

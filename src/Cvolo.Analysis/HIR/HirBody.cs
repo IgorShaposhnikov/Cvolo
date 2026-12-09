@@ -100,6 +100,22 @@ internal sealed record HirCoalesce(HirOperationId Id, HirOrigin Origin, TypeIden
 internal sealed record HirOptionValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// The selected member of an optional chain. A field ordinal identifies a
+/// logical slot of the payload; a method retains its full receiver signature.
+/// </summary>
+internal abstract record HirOptionalMember;
+internal sealed record HirOptionalField(int Ordinal) : HirOptionalMember;
+internal sealed record HirOptionalMethod(HirSignature Signature) : HirOptionalMember;
+
+/// <summary>
+/// Evaluates Receiver once. Only Some projects the field or invokes the
+/// method with Arguments, in source order. Nonvoid results add exactly one
+/// Option layer; void members have no result on either path.
+/// </summary>
+internal sealed record HirOptionalChain(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Receiver, TypeIdentity MemberType, HirOptionalMember Member, ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type);
+
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
 	ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type)
 {

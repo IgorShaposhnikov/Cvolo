@@ -401,6 +401,62 @@ public sealed class BoundBodyTests : CompilerTestBase
 	}
 
 	[Fact]
+	public void OptionalChainRetainsSelectedMemberAndOneAdditionalLayer()
+	{
+		const string file = "OptionalChaining/BoundChain/BoundChain.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var fieldBody = GetBody("ReadChainField");
+		var field = Assert.Single(fieldBody.Operations.OfType<HirOptionalChain>());
+		Assert.Equal(0, Assert.IsType<HirOptionalField>(field.Member).Ordinal);
+		Assert.Empty(field.Arguments);
+		Assert.Equal(TypeSymbol.Int.Identity, field.MemberType);
+		var badField = field with { Member = new HirOptionalField(1) };
+		Assert.False(HirVerifier.IsValid(fieldBody with { Operations = fieldBody.Operations.SetItem(field.Id.Ordinal, badField) }));
+
+		var methodBody = GetBody("ReadChainMethod");
+		var method = Assert.Single(methodBody.Operations.OfType<HirOptionalChain>());
+		var selected = Assert.Single(context.ResolvedOptionalChains.Values, operation => operation.Syntax.MemberName == "MaybeBound" && operation.Syntax.Span == method.Origin.Span);
+		var member = Assert.IsType<HirOptionalMethod>(method.Member);
+		Assert.Equal(context.GetSelectedCallableIdentity(selected.Method!), member.Signature.Callable);
+		Assert.Equal(HirPassingMode.ReadOnlyReference, member.Signature.Parameters[0].PassingMode);
+		Assert.IsType<HirCall>(methodBody.GetOperation(Assert.Single(method.Arguments)));
+		var outer = Assert.IsType<HirOptionShape>(methodBody.StorageShapes[method.Type]);
+		var inner = Assert.IsType<HirOptionShape>(methodBody.StorageShapes[outer.Payload]);
+		Assert.Equal(TypeSymbol.Int.Identity, inner.Payload);
+		Assert.Equal(inner.Type, method.MemberType);
+		var flattened = method with { Type = inner.Type };
+		Assert.False(HirVerifier.IsValid(methodBody with { Operations = methodBody.Operations.SetItem(method.Id.Ordinal, flattened) }));
+
+		var voidBody = GetBody("RunChainVoid");
+		var noValue = Assert.Single(voidBody.Operations.OfType<HirOptionalChain>());
+		Assert.Equal(TypeSymbol.Void.Identity, noValue.Type);
+		Assert.IsType<HirOptionalMethod>(noValue.Member);
+		Assert.IsType<HirCall>(voidBody.GetOperation(Assert.Single(noValue.Arguments)));
+
+		HirBody GetBody(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OptionalChainPreservesConditionalArgumentsAndNestedPresence(string optimization)
+	{
+		const string file = "OptionalChaining/BoundChain/BoundChain.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundChain", "OptionalChaining/BoundChain");
+		Assert.Equal(0, runCode);
+	}
+
+	[Fact]
 	public void CoalesceBodyRetainsSelectedFallbackModesAndVariantIdentity()
 	{
 		const string file = "Coalesce/BoundFallback/BoundFallback.cvl";

@@ -2821,12 +2821,15 @@ internal sealed class ExpressionValidator(
 		Check(chain.Receiver, scope);
 
 		var argumentTypes = new List<TypeSymbol>();
+		var allArgumentsTyped = true;
 		if (chain.Arguments is not null)
 		{
 			foreach (var argument in chain.Arguments)
 			{
 				Check(argument, scope);
-				argumentTypes.Add(GetType(argument, scope) ?? TypeSymbol.Int);
+				var argumentType = GetType(argument, scope);
+				allArgumentsTyped &= argumentType is not null;
+				argumentTypes.Add(argumentType ?? TypeSymbol.Int);
 			}
 		}
 
@@ -2851,6 +2854,7 @@ internal sealed class ExpressionValidator(
 		DelegateTypeSymbol? delegateType = null;
 		TypeSymbol? memberType = null;
 		var memberKind = OptionalChainMemberKind.Field;
+		int? fieldOrdinal = null;
 
 		if (chain.IsInvocation)
 		{
@@ -2938,12 +2942,16 @@ internal sealed class ExpressionValidator(
 		else
 		{
 			var declaredPayload = optionType.PayloadVariant.Type;
-			var fieldType = declaredPayload switch
+			TypeSymbol? fieldType = null;
+			if (declaredPayload is StructTypeSymbol structType && structType.FindField(chain.MemberName) is { } field)
 			{
-				StructTypeSymbol structType => structType.FindField(chain.MemberName)?.Type,
-				UnionTypeSymbol unionType => unionType.FindField(chain.MemberName)?.Type,
-				_ => null,
-			};
+				fieldType = field.Type;
+				fieldOrdinal = structType.Fields.IndexOf(field);
+			}
+			else if (declaredPayload is UnionTypeSymbol unionType)
+			{
+				fieldType = unionType.FindField(chain.MemberName)?.Type;
+			}
 
 			if (fieldType is null)
 				return CacheOptionalChainError(chain, OptionalChainBindingErrorKind.MemberNotFound, receiverType, declaredPayload);
@@ -2951,17 +2959,21 @@ internal sealed class ExpressionValidator(
 			memberType = fieldType;
 		}
 
+		var exactMethodArguments = allArgumentsTyped && method is not null
+			&& method.DeclaredParameterStart == 1 && method.Parameters.Count == argumentTypes.Count + 1
+			&& method.Parameters.Skip(1).Select(parameter => parameter.Type).SequenceEqual(argumentTypes);
+
 		// A `void` member produces no value at all: no Option<void> is synthesized, so the None
 		// branch is a plain no-op.
 		if (memberType is null || memberType.Equals(TypeSymbol.Void))
 		{
-			var voidResult = ResolvedOptionalChainExpression.Void(chain, optionType, receiverType, payload.Type, memberKind, method, delegateType);
+			var voidResult = ResolvedOptionalChainExpression.Void(chain, optionType, receiverType, payload.Type, memberKind, method, delegateType, exactMethodArguments);
 			context.ResolvedOptionalChains[chain] = voidResult;
 			return voidResult;
 		}
 
-		// LiftOptional adds exactly one synthetic Option layer: a member already returning Option<U>
-		// keeps that single layer, and any other R becomes Option<R>.
+		// LiftOptional adds exactly one synthetic Option layer, even if the member
+		// already returns Option<U>. The two presence states are independent.
 		var resultOption = ResolveLiftedOption(memberType);
 		if (resultOption is null)
 			return CacheOptionalChainError(chain, OptionalChainBindingErrorKind.MemberNotFound, receiverType, payload.Type);
@@ -2976,7 +2988,7 @@ internal sealed class ExpressionValidator(
 			memberKind,
 			method,
 			delegateType,
-			lifts: true);
+			lifts: true, fieldOrdinal: fieldOrdinal, hasExactMethodArguments: exactMethodArguments);
 		context.ResolvedOptionalChains[chain] = resolved;
 		return resolved;
 	}
