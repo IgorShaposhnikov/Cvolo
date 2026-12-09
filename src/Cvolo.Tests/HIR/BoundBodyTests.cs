@@ -417,7 +417,7 @@ public sealed class BoundBodyTests : CompilerTestBase
 
 		var methodBody = GetBody("ReadChainMethod");
 		var method = Assert.Single(methodBody.Operations.OfType<HirOptionalChain>());
-		var selected = Assert.Single(context.ResolvedOptionalChains.Values, operation => operation.Syntax.MemberName == "MaybeBound" && operation.Syntax.Span == method.Origin.Span);
+		var selected = Assert.Single(context.ResolvedOptionalChains.Values, operation => operation.Syntax.MemberName == "MaybeBound" && operation.Syntax.Span.Equals(method.Origin.Span));
 		var member = Assert.IsType<HirOptionalMethod>(method.Member);
 		Assert.Equal(context.GetSelectedCallableIdentity(selected.Method!), member.Signature.Callable);
 		Assert.Equal(HirPassingMode.ReadOnlyReference, member.Signature.Parameters[0].PassingMode);
