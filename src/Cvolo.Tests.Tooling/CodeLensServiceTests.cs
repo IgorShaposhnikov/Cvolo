@@ -98,6 +98,40 @@ public sealed class CodeLensServiceTests
 	[InlineData("int[Length")]
 	public void IncompleteFixedArrayHead_PreservesFollowingStatementsAndReferenceLenses(string head)
 	{
+		var message = head.EndsWith(']') ? "Expected a variable name after the type." : "Expected ']' to complete the array extent.";
+		AssertIncompleteDeclarationPreservesFollowingStatements(head, head, message);
+	}
+
+	[Theory]
+	[InlineData("val", "val", "Expected a variable name after 'val'.")]
+	[InlineData("var", "var", "Expected a variable name after 'var'.")]
+	[InlineData("val g", "g", "Expected ';' after variable declaration.")]
+	[InlineData("var g", "g", "Expected ';' after variable declaration.")]
+	[InlineData("val int", "val int", "Expected a variable name after the type.")]
+	[InlineData("var int", "var int", "Expected a variable name after the type.")]
+	[InlineData("val int g", "g", "Expected ';' after variable declaration.")]
+	[InlineData("var int g", "g", "Expected ';' after variable declaration.")]
+	[InlineData("val g =", "val g =", "Incomplete variable declaration: expected initializer after 'g ='.")]
+	[InlineData("var g =", "var g =", "Incomplete variable declaration: expected initializer after 'g ='.")]
+	[InlineData("val int g =", "=", "Expected an initializer expression after '='.")]
+	[InlineData("var int g =", "=", "Expected an initializer expression after '='.")]
+	[InlineData("int*", "int*", "Expected a variable name after the type.")]
+	[InlineData("int**", "int**", "Expected a variable name after the type.")]
+	[InlineData("ref int", "ref int", "Expected a variable name after the type.")]
+	[InlineData("refvar int", "refvar int", "Expected a variable name after the type.")]
+	[InlineData("int?", "int?", "Expected a variable name after the type.")]
+	[InlineData("Box<int>", "Box<int>", "Expected a variable name after the type.")]
+	public void IncompleteDeclarationHead_PreservesFollowingStatementsAndReferenceLenses(string head, string errorText, string message)
+	{
+		AssertIncompleteDeclarationPreservesFollowingStatements(head, errorText, message);
+	}
+
+	/// <summary>
+	/// The damaged line must not change diagnostics, references or local classifications
+	/// in the unaffected statements, including after the edit is undone.
+	/// </summary>
+	private static void AssertIncompleteDeclarationPreservesFollowingStatements(string head, string errorText, string message)
+	{
 		const string source = "int Add(int a, int b) { return a + b; }\n"
 			+ "int Main() {\n    val sum = Add(10, 20);\n    val total = Add(sum, 1);\n    return total;\n}\n";
 		var x = Open(("Main.cvl", source));
@@ -115,8 +149,9 @@ public sealed class CodeLensServiceTests
 
 			var error = Assert.Single(edited.GetDiagnostics());
 			Assert.Equal("CVL4174", error.Id);
-			Assert.Equal(head, edited.Text.GetText(error.Location.Span));
-			Assert.Equal(head.EndsWith(']') ? "Expected a variable name after the type." : "Expected ']' to complete the array extent.", error.Message);
+			Assert.Equal(errorText, edited.Text.GetText(error.Location.Span));
+			Assert.Equal(message, error.Message);
+			Assert.Equal(offset + 4 + head.LastIndexOf(errorText, StringComparison.Ordinal), error.Location.Span.Start);
 
 			var lenses = edited.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References).ToArray();
 			Assert.Equal(baselineLenses.Select(lens => (x.Document.Text.GetText(lens.Range), lens.Title)),

@@ -530,6 +530,10 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 							: $"Incomplete call '{current.Text}(': expected arguments and ')' before the next statement.";
 					recovery.Add(new StandaloneRecoveryToken(span, message, DiagnosticIds.ExpectedToken));
 					recoveredTokenIndices.Add(prefixEnd);
+					// The inferred initializer case has already been recovered; do not
+					// diagnose it again as an unfinished declaration below.
+					if (current.Type is CvoloLexer.VAR or CvoloLexer.VAL)
+						continue;
 				}
 			}
 
@@ -540,7 +544,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			// next line. Valid split declarations (T\\n x = value;) remain untouched.
 			var recoveredIncompleteType = false;
 			if (atBoundary && braceDepth > 0 && !atFileMember && !insideExtension && !insideFields
-				&& IsDeclarationTypeHead(current.Type))
+				&& (IsDeclarationTypeHead(current.Type) || current.Type is CvoloLexer.VAR or CvoloLexer.VAL))
 			{
 				var endToken = i;
 				var arrayDepth = 0;
@@ -590,7 +594,9 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 						&& WasDeclaredEarlierInSameBrace(visible, i, last.Text!);
 					var message = arrayDepth > 0
 						? "Expected ']' to complete the array extent."
-						: missingInitializer
+						: endToken == i && current.Type is CvoloLexer.VAR or CvoloLexer.VAL
+							? $"Expected a variable name after '{current.Text}'."
+							: missingInitializer
 						? "Expected an initializer expression after '='."
 						: duplicateName
 							? $"Variable '{last.Text}' is already declared in this scope."
