@@ -413,15 +413,12 @@ public sealed partial class BindingContext
 	public AbiPlanService AbiPlans => _abiPlans ??= new AbiPlanService(LayoutService);
 
 	/// <summary>
-	/// Resolves a layout constant through the shared constant evaluator. An invalid or
-	/// dependent result must not become an executable zero constant.
+	/// Consumes the layout fact published by semantic validation in this context.
+	/// Emission must not resolve source names again or turn a missing fact into zero.
 	/// </summary>
 	public long RequireLayoutConstant(ExpressionSyntax expression)
 	{
 		if (ResolvedLayoutConstants.TryGetValue(expression, out var value))
-			return value;
-
-		if (Constants.ConstantExpressionEvaluator.TryEvaluateLayout(expression, this, out value))
 			return value;
 
 		throw new InvalidOperationException("No concrete layout constant is available for emission.");

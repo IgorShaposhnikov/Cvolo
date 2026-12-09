@@ -408,6 +408,39 @@ public sealed class TypeFactsQueryTests
 	}
 
 	/// <summary>
+	/// Code generation consumes only a published layout fact, even when an
+	/// unbound expression could be evaluated in the current environment.
+	/// </summary>
+	[Fact]
+	public void LayoutEmissionRequiresPublishedFact()
+	{
+		var context = new BindingContext();
+		var type = new StructTypeSymbol("EmissionLayout", [new StructFieldSymbol("First", TypeSymbol.Int)]);
+		context.StructTypes[type.Name] = type;
+
+		var size = new SizeofExpressionSyntax(default, type.Name);
+		var offset = new OffsetofExpressionSyntax(default, type.Name, [new OffsetofMemberSyntax("First", default)]);
+		var sizeValue = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateLayout(size, context, type).Value);
+		var offsetValue = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateLayout(offset, context, type).Value);
+		Assert.Equal(4L, (long)sizeValue.Value);
+		Assert.Equal(0L, (long)offsetValue.Value);
+
+		Assert.Throws<InvalidOperationException>(() => context.RequireLayoutConstant(size));
+		Assert.Throws<InvalidOperationException>(() => context.RequireLayoutConstant(offset));
+		Assert.Empty(context.ResolvedLayoutConstants);
+
+		context.ResolvedLayoutConstants.Add(size, (long)sizeValue.Value);
+		context.ResolvedLayoutConstants.Add(offset, (long)offsetValue.Value);
+		Assert.Equal(4L, context.RequireLayoutConstant(size));
+		Assert.Equal(0L, context.RequireLayoutConstant(offset));
+
+		var next = new BindingContext(context.SemanticQueries.ApplyChanges(new QueryInputs()));
+		Assert.Throws<InvalidOperationException>(() => next.RequireLayoutConstant(size));
+		Assert.Throws<InvalidOperationException>(() => next.RequireLayoutConstant(offset));
+		GC.KeepAlive(context);
+	}
+
+	/// <summary>
 	/// A new target revision cannot reuse the old native layout constant.
 	/// </summary>
 	[Fact]
