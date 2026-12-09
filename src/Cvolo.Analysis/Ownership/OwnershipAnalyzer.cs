@@ -73,7 +73,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				_state[new MovePath(param.Name)] = OwnershipState.Live;
 		}
 
-		AnalyzeBlock(func.Body, scope);
+		AnalyzeBlock(context.GetExecutableBody(func.Body), scope);
 	}
 
 	private void AnalyzeBlock(BlockStatementSyntax? block, SymbolTable scope)

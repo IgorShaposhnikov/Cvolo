@@ -42,4 +42,49 @@ public sealed class TryCatchTests : CompilerTestBase
 		Assert.Equal(1, exitCode);
 		Assert.Contains(expectedError, stderr);
 	}
+	/// <summary>
+	/// The executable selected path retains raw Results, calls the chosen
+	/// overload exactly once per step, and stops evaluating on the first error.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SelectedResultExecutionUsesActualOverloadAndStopsAtError(string optimization)
+	{
+		const string file = "TryCatch/BoundResultExecution.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundResultExecution", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Error storage is absent before a failing call, and the successful
+	/// local is initialized by its actual payload rather than a fake default.
+	/// </summary>
+	[Fact]
+	public void SelectedResultExecutionDoesNotInventPayloadDefaults()
+	{
+		const string file = "TryCatch/BoundResultExecution.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, "--emit-lowered");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		Assert.Contains("__try_res_bound_", stdout, StringComparison.Ordinal);
+		Assert.Contains("Option<SelectedError>", stdout, StringComparison.Ordinal);
+		Assert.DoesNotContain("default(SelectedError)", stdout, StringComparison.Ordinal);
+		Assert.DoesNotContain("default(RawError)", stdout, StringComparison.Ordinal);
+		Assert.DoesNotContain("default(int)", stdout, StringComparison.Ordinal);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SelectedResultExecutionSupportsNonDefaultablePayloads(string optimization)
+	{
+		const string file = "TryCatch/BoundResultNonDefaultable.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundResultNonDefaultable", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
 }

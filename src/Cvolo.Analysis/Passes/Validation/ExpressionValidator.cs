@@ -203,6 +203,9 @@ internal sealed class ExpressionValidator(
 				break;
 			case CallExpressionSyntax call:
 				{
+					if (_validation.ReusedTryCalls?.Contains(call) == true)
+						break;
+
 					// §7.1 formatter-directed interpolation binds BEFORE ordinary overload resolution.
 					// A formatter.Write with a single interpolated string argument is a sequence of
 					// sink writes, never a materialized string passed to Write(string).

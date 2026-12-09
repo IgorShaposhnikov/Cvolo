@@ -71,7 +71,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			return new BodyFlowAnalysisResult([], []);
 
 		using var reads = Context.SemanticQueries.BeginReadCapture();
-		if (allowReuse && ClosedBodyFlowQueries.TryAnalyze(Context, func, out var closed))
+		var executionBody = Context.GetExecutableBody(func.Body!);
+		if (allowReuse && ReferenceEquals(executionBody, func.Body) && ClosedBodyFlowQueries.TryAnalyze(Context, func, out var closed))
 			return new BodyFlowAnalysisResult(closed.Diagnostics, reads.Complete());
 
 		_diagnostics.Clear();
@@ -79,7 +80,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		_reportedSpans.Clear();
 		_reportedVariantSpans.Clear();
 		_frames.Clear();
-		_callPlans = BodyFlowQueries.Prepare(Context, func.Body!);
+		_callPlans = BodyFlowQueries.Prepare(Context, executionBody);
 
 		var scope = new SymbolTable(Context.Globals);
 
@@ -98,7 +99,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 					scope.Declare(new VariableSymbol(param.Name, type, false) { IsInitialized = true, Origin = OriginKind.Parameter });
 			}
 
-			AnalyzeBlock(func.Body, scope, new State());
+			AnalyzeBlock(executionBody, scope, new State());
 			return new BodyFlowAnalysisResult(Array.AsReadOnly(_diagnostics.ToArray()), reads.Complete());
 		}
 		finally
@@ -749,6 +750,13 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 						// leaving an already-known different variant intact.
 						var trueState = SetActiveVariant(evaluated, testedPath, ip.VariantName);
 						var falseState = ExcludeActiveVariant(evaluated, testedPath, ip.VariantName);
+						if (context?.IsExecutableResultGuard(ip) == true && testedUnion is { IsDeclaredResult: true, IsUnsafe: false }
+							&& testedUnion.Fields.Count == 2 && ip.VariantName == "Err")
+						{
+							// The selected Result shape proves exactly one alternative on
+							// the false edge, so generated Ok reads need no span exemption.
+							falseState = SetActiveVariant(falseState, testedPath, "Ok");
+						}
 						if (ip.BoundName != null)
 							trueState = AddAssigned(trueState, new MovePath(ip.BoundName));
 						return (trueState, falseState);

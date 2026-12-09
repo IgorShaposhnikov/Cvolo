@@ -10,6 +10,7 @@ using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis.Passes.Validation;
 
@@ -141,6 +142,14 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private void CheckStatement(SyntaxNode stmt, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding = null)
 	{
+		if (_validation.ReusedTryStatements?.Contains(stmt) == true)
+		{
+			if (stmt is VariableDeclarationSyntax local && context.VariableSymbols.TryGetValue(local, out var symbol))
+				scope.Declare(symbol);
+
+			return;
+		}
+
 		switch (stmt)
 		{
 			case ReturnStatementSyntax ret:
@@ -256,7 +265,10 @@ internal sealed class StatementValidator(
 					if (tryStmt.FinallyBody is not null)
 						CheckBlock(tryStmt.FinallyBody, new SymbolTable(scope), currentFunc);
 
-					binding.Complete();
+					var selected = binding.Complete();
+					if (context.EnableBoundTryExecution && selected is not null && tryStmt.FinallyBody is null)
+						BindTryExecution(tryStmt, selected, scope, currentFunc);
+
 					break;
 				}
 			case BreakStatementSyntax brk:
@@ -603,6 +615,35 @@ internal sealed class StatementValidator(
 				$"`continue {label};` refers to a label `{label}` that is not an enclosing loop.",
 				DiagnosticIds.LabelNotFoundInScope);
 		}
+	}
+
+	/// <summary>
+	/// Binds only nodes introduced by the shared lowering. Every original
+	/// statement and selected invocation was already checked in source order.
+	/// The original callable body remains available for inspection and queries.
+	/// </summary>
+	private void BindTryExecution(TryStatementSyntax statement, SelectedTryLowering selected, SymbolTable scope, FunctionDeclarationSyntax function)
+	{
+		var file = context.FileContexts[context.CurrentUnit!];
+		var lowered = new TryCatchRewriter(context.Diagnostics, file, declarationIndex: null).LowerSelectedTry(statement, selected);
+		var oldStatements = _validation.ReusedTryStatements;
+		var oldCalls = _validation.ReusedTryCalls;
+		_validation.ReusedTryStatements = new HashSet<SyntaxNode>(statement.Body.Statements.Concat(
+			statement.CatchClauses.SelectMany(clause => clause.Body.Statements)), ReferenceEqualityComparer.Instance);
+		_validation.ReusedTryCalls = new HashSet<CallExpressionSyntax>(selected.Steps.Keys, ReferenceEqualityComparer.Instance);
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+		try
+		{
+			CheckBlock(lowered.Body, new SymbolTable(scope), function);
+		}
+		finally
+		{
+			_validation.ReusedTryStatements = oldStatements;
+			_validation.ReusedTryCalls = oldCalls;
+		}
+
+		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) == errorsBefore)
+			context.PublishExecutableTry(statement, lowered);
 	}
 
 	/// <summary>

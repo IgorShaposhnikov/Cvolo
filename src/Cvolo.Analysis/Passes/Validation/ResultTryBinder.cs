@@ -5,6 +5,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis.Passes.Validation;
 
@@ -19,6 +20,10 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 	private readonly int _errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 	private readonly List<HirResultStep> _steps = [];
 	private readonly List<HirCatchPattern> _patterns = [];
+	private readonly Dictionary<CallExpressionSyntax, SelectedTryStep> _loweringSteps = new(ReferenceEqualityComparer.Instance);
+	private readonly List<SelectedTryCatch> _loweringCatches = [];
+	private readonly Dictionary<TypeIdentity, string> _loweringErrorKeys = [];
+	private readonly Dictionary<string, string> _loweringErrorTypes = new(StringComparer.Ordinal);
 	private readonly Dictionary<TypeIdentity, (TypeSymbol Type, TextSpan Span)> _errors = [];
 	private readonly List<TypeIdentity> _errorOrder = [];
 	private readonly HashSet<TypeIdentity> _covered = [];
@@ -43,6 +48,12 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 		isChecked = false;
 		if (actualType is null)
 		{
+			if (context.ResolvedFormattingOperations.ContainsKey(call) || context.ResolvedFormatterInterpolations.ContainsKey(call))
+				return TypeSymbol.Void;
+
+			if (context.ResolvedIsLiveQueries.ContainsKey(call))
+				return TypeSymbol.Bool;
+
 			_incomplete = true;
 			return null;
 		}
@@ -85,6 +96,7 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 
 		_steps.Add(new HirResultStep(_statementOrdinal, Origin(call), selection, shape, disposition,
 			(destination ?? (discard ? null : ok.Type))?.Identity));
+		_loweringSteps.Add(call, new SelectedTryStep(ok.Type.Name, ErrorKey(err.Type), raw));
 		return raw ? result : ok.Type;
 	}
 
@@ -104,6 +116,7 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 
 			_bare = true;
 			_patterns.Add(new HirCatchPattern(Origin(clause), null, null, null));
+			_loweringCatches.Add(new SelectedTryCatch(clause, null, null));
 			return null;
 		}
 
@@ -163,10 +176,11 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 
 		_covered.Add(type.Identity);
 		_patterns.Add(new HirCatchPattern(Origin(clause), type.Identity, variantOrdinal, clause.BindingName));
+		_loweringCatches.Add(new SelectedTryCatch(clause, ErrorKey(type), variantName));
 		return type;
 	}
 
-	internal void Complete()
+	internal SelectedTryLowering? Complete()
 	{
 		if (!_bare)
 		{
@@ -180,8 +194,30 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			}
 		}
 
+		if (_incomplete && context.EnableBoundTryExecution
+			&& context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) == _errorsBefore)
+		{
+			Report(statement.Span, "The `try` statement has an incomplete selected Result binding.", DiagnosticIds.CatchRequiresResult);
+		}
+
 		var failed = _incomplete || context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > _errorsBefore;
 		context.PublishTryPlan(statement, failed ? null : new HirTryPlan(Origin(statement), [.. _steps], [.. _patterns], [.. _errorOrder], statement.FinallyBody is not null));
+		return failed ? null : new SelectedTryLowering(statement.Span.Start, _loweringSteps, _loweringCatches, _loweringErrorTypes);
+	}
+
+	/// <summary>
+	/// Slot identity comes from the bound nominal type, never its display name.
+	/// The spelling is only an input to the remaining legacy syntax adapter.
+	/// </summary>
+	private string ErrorKey(TypeSymbol type)
+	{
+		if (_loweringErrorKeys.TryGetValue(type.Identity, out var key))
+			return key;
+
+		key = _loweringErrorKeys.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+		_loweringErrorKeys.Add(type.Identity, key);
+		_loweringErrorTypes.Add(key, type.Name);
+		return key;
 	}
 
 	private HirOrigin Origin(SyntaxNode node)

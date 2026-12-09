@@ -28,6 +28,7 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 	private readonly Action<BinaryExpressionSyntax>? _registerSynthesizedBinary;
 	private readonly Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? _transferCallableBinding;
 	private readonly Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? _transferConstructorBinding;
+	private readonly Func<TryStatementSyntax, BlockStatementSyntax?>? _getExecutableTry;
 	private int _counter;
 
 	/// <summary>
@@ -35,11 +36,12 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 	/// expression synthesized by this pass so the semantic layer can attach a canonical binding before
 	/// LLVM emission consumes the rewritten tree.
 	/// </summary>
-	public ForeachLoweringRewriter(Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null, Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null, Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? transferConstructorBinding = null)
+	public ForeachLoweringRewriter(Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null, Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null, Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? transferConstructorBinding = null, Func<TryStatementSyntax, BlockStatementSyntax?>? getExecutableTry = null)
 	{
 		_registerSynthesizedBinary = registerSynthesizedBinary;
 		_transferCallableBinding = transferCallableBinding;
 		_transferConstructorBinding = transferConstructorBinding;
+		_getExecutableTry = getExecutableTry;
 	}
 
 	public override SyntaxNode Rewrite(SyntaxNode node)
@@ -51,6 +53,9 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 
 		switch (node)
 		{
+			case TryStatementSyntax attempt when _getExecutableTry is not null:
+				return Rewrite(_getExecutableTry(attempt) ?? throw new InvalidOperationException("Try statement has no completed executable binding."));
+
 			case CompilationUnitSyntax compilationUnit:
 				{
 					var members = compilationUnit.Members.Select(Rewrite).ToList();

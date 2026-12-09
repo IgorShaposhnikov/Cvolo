@@ -1,6 +1,7 @@
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Passes.Validation;
@@ -77,6 +78,13 @@ internal sealed class ValidationContext
 	public IReadOnlySet<string>? AssociatedInstanceFields { get; set; }
 	/// <summary>Semantic callable body whose unsafe operations are currently being validated.</summary>
 	public object? CurrentCallableBody { get; set; }
+
+	/// <summary>
+	/// Exact source occurrences already checked while selecting a try plan.
+	/// The private execution adapter only validates its generated nodes.
+	/// </summary>
+	internal IReadOnlySet<SyntaxNode>? ReusedTryStatements { get; set; }
+	internal IReadOnlySet<CallExpressionSyntax>? ReusedTryCalls { get; set; }
 
 	/// <summary>Canonical unsafe-operation usages recorded per callable body.</summary>
 	public Dictionary<object, HashSet<UnsafeUsageKind>> UnsafeUsagesByCallableBody { get; } = new();

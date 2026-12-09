@@ -63,6 +63,6 @@ internal sealed class FunctionSafetyAnalyzer(
 		}
 
 		// Unbound tier: relaxed checks (skip borrow exclusivity, but still do basic flow)
-		getTraversal().CheckBlockSafety(func.Body, scope, func);
+		getTraversal().CheckBlockSafety(context.GetExecutableBody(func.Body), scope, func);
 	}
 }
