@@ -394,6 +394,12 @@ public sealed partial class BindingContext
 	public Dictionary<VariableDeclarationSyntax, Ownership.MovePath> ResolvedDeclarationMoves { get; } = [];
 
 	/// <summary>
+	/// Whole-storage transfers selected at consuming expression sites.
+	/// Projection moves keep their existing separate legacy descriptors.
+	/// </summary>
+	internal Dictionary<ExpressionSyntax, MovePath> ResolvedWholeOwnerMoves { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Canonical fallback (<c>??</c>) expression bindings, keyed by syntax node. Populated by
 	/// validation once declaration registration is complete. Tooling and code generation read these
 	/// descriptors so the runtime lowering, the result type and the diagnostics all agree on one

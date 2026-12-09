@@ -81,6 +81,12 @@ internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdent
 internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Transfers a whole owner from a lexical place. The source becomes
+/// unavailable; subsequent cleanup must skip that moved-from slot.
+/// </summary>
+internal sealed record HirOwnedMove(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// An integer width adjustment selected by binding. The operand is evaluated
 /// once in its original type, before conversion to the destination type.
 /// </summary>
@@ -436,7 +442,7 @@ internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Bod
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>
-/// Installs a fresh resource into a whole local. The existing ownership
+/// Installs an owned value into a whole local. The existing ownership
 /// analysis selects whether the previous value requires destruction.
 /// </summary>
 internal sealed record HirOwnedReplace(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value,
@@ -531,7 +537,8 @@ internal sealed record HirRegion(HirRegionId Id, HirOrigin Origin, ImmutableArra
 {
 	/// <summary>
 	/// Whole-local owners registered by successful declarations, in reverse
-	/// declaration order. Exit elaboration must destroy only live owners.
+	/// declaration order, followed by owned parameters on the root region.
+	/// Exit elaboration must destroy only live owners.
 	/// </summary>
 	internal ImmutableArray<HirLocalId> OwnedCleanup { get; init; } = [];
 }

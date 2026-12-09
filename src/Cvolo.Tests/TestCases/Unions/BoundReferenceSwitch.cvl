@@ -18,7 +18,7 @@ int Update()
     return opt.Some - 99;
 }
 
-int Read()
+int ReadPayload()
 {
     var Option<int> opt = Option<int> { Some: 42 };
     switch (ref opt)
@@ -39,5 +39,5 @@ int main()
         return 1;
     }
 
-    return Read() - 42;
+    return ReadPayload() - 42;
 }
