@@ -50,6 +50,14 @@ internal static class BodyFlowQueries
 			if (!visited.Add(node))
 				continue;
 
+			if (context.GetExecutableCatchStatements(node) is { } operations)
+			{
+				foreach (var operation in operations.Reverse())
+					pending.Push(operation);
+
+				continue;
+			}
+
 			if (node is TryStatementSyntax attempt && context.GetExecutableTry(attempt) is { } lowered)
 			{
 				pending.Push(lowered);

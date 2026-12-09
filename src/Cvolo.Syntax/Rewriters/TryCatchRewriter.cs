@@ -52,6 +52,8 @@ public sealed class TryCatchRewriter(
 	private readonly CompilationContext _fileContext = fileContext;
 	private readonly DeclarationIndex? _declarationIndex = declarationIndex;
 	private readonly HashSet<TryStatementSyntax> _deferredTries = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<SyntaxNode> _deferredCatchSeams = new(ReferenceEqualityComparer.Instance);
+	private int? _catchSourceStart;
 	private SelectedTryLowering? _selected;
 	private readonly Dictionary<IsPatternExpressionSyntax, string> _selectedGuards = new(ReferenceEqualityComparer.Instance);
 	private readonly List<SelectedTryHandler> _selectedHandlers = [];
@@ -72,6 +74,9 @@ public sealed class TryCatchRewriter(
 			{
 				if (CanDeferToBinding(function))
 					_deferredTries.UnionWith(Descendants(function.Body).OfType<TryStatementSyntax>());
+
+				if (CanDeferCatchSeams(function))
+					_deferredCatchSeams.UnionWith(function.Body.Statements.Where(statement => GetCatchSeam(statement) is not null));
 			}
 		}
 
@@ -91,6 +96,9 @@ public sealed class TryCatchRewriter(
 
 			return tryStmt;
 		}
+
+		if (_deferredCatchSeams.Contains(node))
+			return node;
 
 		// Statement-seam catch expressions are consumed here; a catch reaching the generic
 		// rewrite path below is nested inside a larger expression and is not supported.
@@ -154,6 +162,42 @@ public sealed class TryCatchRewriter(
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// Keep complete direct catch seams in concrete free bodies until binding.
+	/// Cleanup-spliced, nested and specialized seams retain the legacy route
+	/// until their source/generated body identities are migrated.
+	/// </summary>
+	private static bool CanDeferCatchSeams(FunctionDeclarationSyntax function)
+	{
+		if (!function.HasBody || function.GenericParameters.Count != 0)
+			return false;
+
+		var nodes = Descendants(function.Body).ToArray();
+		if (nodes.Any(node => node is TryStatementSyntax or DeferStatementSyntax or LambdaExpressionSyntax))
+			return false;
+
+		var seams = function.Body.Statements.Select(GetCatchSeam).OfType<CatchExpressionSyntax>().ToArray();
+		return seams.Length > 0 && nodes.OfType<CatchExpressionSyntax>().Count() == seams.Length
+			&& function.Body.Statements.All(statement => statement is not ExpressionStatementSyntax
+				{ Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax, Left: not IdentifierExpressionSyntax } });
+	}
+
+	/// <summary>
+	/// Identifies the existing four statement seams without inspecting or
+	/// predicting the operand's semantic return type.
+	/// </summary>
+	public static CatchExpressionSyntax? GetCatchSeam(SyntaxNode statement)
+	{
+		return statement switch
+		{
+			VariableDeclarationSyntax { Initializer: CatchExpressionSyntax catcher } => catcher,
+			ExpressionStatementSyntax { Expression: CatchExpressionSyntax catcher } => catcher,
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax catcher } } => catcher,
+			ReturnStatementSyntax { Expression: CatchExpressionSyntax catcher } => catcher,
+			_ => null
+		};
 	}
 
 	private static bool IsClosedScalar(string type)
@@ -821,6 +865,62 @@ public sealed class TryCatchRewriter(
 		return current;
 	}
 
+	/// <summary>
+	/// Projects a bound catch seam using its original operand once. The
+	/// producer validates the Result shape on the generated temporary before
+	/// validating the dispatch; no candidate lookup occurs here.
+	/// </summary>
+	public SelectedCatchExecution LowerSelectedCatch(SyntaxNode statement, CatchExpressionSyntax catcher)
+	{
+		_catchSourceStart = statement.Span.Start;
+		try
+		{
+			var span = statement.Span;
+			var resultName = Fresh("__catch_res_");
+			var temporary = new VariableDeclarationSyntax(span, false, null, resultName, catcher.Operand);
+			var statements = new List<SyntaxNode> { temporary };
+			IfStatementSyntax dispatch;
+			if (statement is ReturnStatementSyntax)
+			{
+				var errStatements = catcher.Lambda is { } lambda
+					? LambdaBodyStatements(lambda.Body, span, tail => new ReturnStatementSyntax(span, tail), dropTail: false)
+					: [new ReturnStatementSyntax(span, catcher.Fallback)];
+				dispatch = new IfStatementSyntax(span,
+					new IsPatternExpressionSyntax(span, Identifier(span, resultName), "Err", catcher.Lambda?.ErrorName),
+					new BlockStatementSyntax(span, errStatements), null);
+				statements.Add(dispatch);
+				statements.Add(new ReturnStatementSyntax(span, MemberField(resultName, "Ok", catcher.Span)));
+			}
+			else
+			{
+				string? destination = null;
+				if (statement is VariableDeclarationSyntax variable)
+				{
+					if (variable.Type is null)
+						Report(span, CatchRequiresResultMessage, DiagnosticIds.CatchRequiresResult);
+					else
+						statements.Add(new VariableDeclarationSyntax(span, true, variable.Type, variable.Name, null));
+
+					destination = variable.Name;
+				}
+				else if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax target } }
+					&& target.Name != "_")
+				{
+					destination = target.Name;
+				}
+
+				dispatch = (IfStatementSyntax)BuildCatchDispatch(span, destination, catcher, resultName);
+				statements.Add(dispatch);
+			}
+
+			return new SelectedCatchExecution(temporary, statements.ToArray(), (IsPatternExpressionSyntax)dispatch.Condition);
+		}
+		finally
+		{
+			_catchSourceStart = null;
+		}
+	}
+
 	// ── catch expression lowering
 	private SyntaxNode LowerCatchVarDecl(VariableDeclarationSyntax vd)
 	{
@@ -914,7 +1014,7 @@ public sealed class TryCatchRewriter(
 		var elseClause = dstName is null
 			? null
 			: new ElseClauseSyntax(span,
-				new BlockStatementSyntax(span, [AssignStatement(span, dstName, MemberField(resName, "Ok"))]));
+				new BlockStatementSyntax(span, [AssignStatement(span, dstName, MemberField(resName, "Ok", _catchSourceStart is null ? null : catcher.Span))]));
 
 		return new IfStatementSyntax(span,
 			new IsPatternExpressionSyntax(span, Identifier(resName), "Err", catcher.Lambda?.ErrorName),
@@ -934,7 +1034,7 @@ public sealed class TryCatchRewriter(
 		Func<ExpressionSyntax, SyntaxNode> tailTransform,
 		bool dropTail)
 	{
-		var cloned = new List<SyntaxNode>(body.Statements.Select(Rewrite));
+		var cloned = new List<SyntaxNode>(_catchSourceStart is null ? body.Statements.Select(Rewrite) : body.Statements);
 		if (cloned.Count == 0 || cloned[^1] is not ReturnStatementSyntax { Expression: { } tailExpr })
 		{
 			Report(body.Span, CatchLambdaMissingReturnMessage, DiagnosticIds.CatchLambdaMissingReturn);
@@ -966,7 +1066,8 @@ public sealed class TryCatchRewriter(
 
 	private string Fresh(string prefix)
 	{
-		return _selected is null ? $"{prefix}{_tempCounter++}" : $"{prefix}bound_{_selected.SourceStart}_{_tempCounter++}";
+		var sourceStart = _selected?.SourceStart ?? _catchSourceStart;
+		return sourceStart is null ? $"{prefix}{_tempCounter++}" : $"{prefix}bound_{sourceStart}_{_tempCounter++}";
 	}
 
 	private void Report(TextSpan span, string message, string diagnosticId)

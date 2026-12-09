@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -10,7 +11,43 @@ namespace Cvolo.Analysis.HIR;
 /// </summary>
 internal sealed record HirResultVariant(int Ordinal, TypeIdentity Payload);
 
-internal sealed record HirResultShape(TypeIdentity Type, HirResultVariant Ok, HirResultVariant Err);
+internal sealed record HirResultShape(TypeIdentity Type, HirResultVariant Ok, HirResultVariant Err)
+{
+	/// <summary>
+	/// Recognizes the actual attributed, tagged, binary Result shape, not
+	/// a spelling or an arbitrary union with similarly named alternatives.
+	/// </summary>
+	internal static HirResultShape? Capture(UnionTypeSymbol result)
+	{
+		if (!result.IsDeclaredResult || result.IsUnsafe || result.Fields.Count != 2)
+			return null;
+
+		var ok = result.Fields.FirstOrDefault(field => field.Name == "Ok");
+		var err = result.Fields.FirstOrDefault(field => field.Name == "Err");
+		if (ok is null || err is null || err.IsVoidVariant)
+			return null;
+
+		return new HirResultShape(result.Identity,
+			new HirResultVariant(Array.IndexOf(result.Fields.ToArray(), ok), ok.Type.Identity),
+			new HirResultVariant(Array.IndexOf(result.Fields.ToArray(), err), err.Type.Identity));
+	}
+}
+
+internal enum HirCatchSeam
+{
+	Declaration,
+	Assignment,
+	Discard,
+	Return
+}
+
+/// <summary>
+/// Immutable selection and payload identities of one catch expression.
+/// The operand may be a stored Result rather than a call. Its handler
+/// runs only on Err; no second invocation is selected for the fallback.
+/// </summary>
+internal sealed record HirCatchExpressionPlan(HirOrigin Origin, HirResultShape Shape, HirCallSelection? Selection,
+	HirCatchSeam Seam, bool HasHandlerBinding);
 
 internal enum HirResultDisposition
 {

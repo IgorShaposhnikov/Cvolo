@@ -64,7 +64,8 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 		var fields = result.Fields;
 		var ok = fields.FirstOrDefault(field => field.Name == "Ok");
 		var err = fields.FirstOrDefault(field => field.Name == "Err");
-		if (fields.Count != 2 || ok is null || err is null || err.IsVoidVariant)
+		var shape = HirResultShape.Capture(result);
+		if (shape is null || ok is null || err is null)
 		{
 			_incomplete = true;
 			return null;
@@ -76,9 +77,6 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			return null;
 		}
 
-		var shape = new HirResultShape(result.Identity,
-			new HirResultVariant(Array.IndexOf(fields.ToArray(), ok), ok.Type.Identity),
-			new HirResultVariant(Array.IndexOf(fields.ToArray(), err), err.Type.Identity));
 		var raw = destination is not null && destination.Equals(result);
 		var disposition = raw ? HirResultDisposition.Raw : discard ? HirResultDisposition.CheckedDiscard : HirResultDisposition.CheckedValue;
 		isChecked = !raw;

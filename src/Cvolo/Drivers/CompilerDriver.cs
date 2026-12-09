@@ -303,7 +303,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// populated; enumerator-based foreach is left for the emitter to expand.
 		var foreachLoweringRewriter = new ForeachLoweringRewriter(binary =>
 			binder.Context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding, binder.Context.GetExecutableTry);
+			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding, binder.Context.GetExecutableTry, binder.Context.GetExecutableCatchStatements);
 		{
 			var expandedAsts = new List<CompilationUnitSyntax>();
 			foreach (var ast in asts)

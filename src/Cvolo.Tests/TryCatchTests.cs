@@ -116,4 +116,24 @@ public sealed class TryCatchTests : CompilerTestBase
 		Assert.Contains("CVL4139", stderr);
 	}
 
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SelectedCatchExpressionEvaluatesOperandAndFallbackOnce(string optimization)
+	{
+		const string file = "TryCatch/BoundCatchExpression.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundCatchExpression", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
+	[Fact]
+	public void CatchExpressionRejectsAnUnattributedResultLookalike()
+	{
+		var (exitCode, _, stderr) = RunCompiler("TryCatch/BoundCatchLookalikeFail.cvl");
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL1051", stderr);
+	}
+
 }

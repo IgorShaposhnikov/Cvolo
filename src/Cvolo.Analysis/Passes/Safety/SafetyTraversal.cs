@@ -33,6 +33,7 @@ internal sealed class SafetyTraversal(
 		if (block is null)
 			return;
 
+		block = context.GetExecutableBody(block);
 		var borrowState = borrows.CaptureBlockState();
 		var stmts = block.Statements;
 		for (var i = 0; i < stmts.Count; i++)

@@ -1,5 +1,6 @@
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
 
 namespace Cvolo.Syntax.Rewriters;
@@ -29,3 +30,11 @@ public sealed record SelectedTryExecution(BlockStatementSyntax Body, IReadOnlyDi
 /// the compatibility fail flag, error tag and payload slots.
 /// </summary>
 public sealed record SelectedTryHandler(string? ErrorKey, bool CoversError, ExpressionSyntax? Condition, BlockStatementSyntax Body);
+
+
+/// <summary>
+/// Ordered compatibility operations of one selected catch seam. The first
+/// declaration evaluates its operand exactly once; the guard identifies the
+/// complementary Result variant for the flow solver.
+/// </summary>
+public sealed record SelectedCatchExecution(VariableDeclarationSyntax Temporary, IReadOnlyList<SyntaxNode> Statements, IsPatternExpressionSyntax Guard);

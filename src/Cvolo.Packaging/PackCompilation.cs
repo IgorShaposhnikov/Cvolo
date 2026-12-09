@@ -394,7 +394,7 @@ internal static class PackCompilation
 			var expandedAsts = new List<CompilationUnitSyntax>();
 			var foreachLoweringRewriter = new ForeachLoweringRewriter(binary =>
 			binder.Context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding, binder.Context.GetExecutableTry);
+			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding, binder.Context.GetExecutableTry, binder.Context.GetExecutableCatchStatements);
 			foreach (var ast in asts)
 			{
 				if (binder.Context.ExternalPackageUnits.Contains(ast))

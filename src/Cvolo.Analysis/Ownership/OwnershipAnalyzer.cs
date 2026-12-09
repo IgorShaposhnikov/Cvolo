@@ -81,7 +81,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (block is null)
 			return;
 
-		foreach (var stmt in block.Statements)
+		foreach (var stmt in context.GetExecutableBody(block).Statements)
 			AnalyzeStatement(stmt, scope);
 	}
 

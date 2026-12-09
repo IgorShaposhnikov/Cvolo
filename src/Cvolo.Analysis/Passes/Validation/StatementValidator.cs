@@ -1,3 +1,4 @@
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -147,6 +148,12 @@ internal sealed class StatementValidator(
 			if (stmt is VariableDeclarationSyntax local && context.VariableSymbols.TryGetValue(local, out var symbol))
 				scope.Declare(symbol);
 
+			return;
+		}
+
+		if (TryCatchRewriter.GetCatchSeam(stmt) is { } catcher)
+		{
+			BindCatchExpression(stmt, catcher, scope, currentFunc);
 			return;
 		}
 
@@ -615,6 +622,47 @@ internal sealed class StatementValidator(
 				$"`continue {label};` refers to a label `{label}` that is not an enclosing loop.",
 				DiagnosticIds.LabelNotFoundInScope);
 		}
+	}
+
+	/// <summary>
+	/// Selects the actual operand once through ordinary local initialization,
+	/// validates the resulting shape, then checks the existing dispatch in
+	/// the same lexical scope. No default payload is manufactured.
+	/// </summary>
+	private void BindCatchExpression(SyntaxNode statement, CatchExpressionSyntax catcher, SymbolTable scope, FunctionDeclarationSyntax function)
+	{
+		context.PublishCatchExpression(statement, catcher, null, null);
+		var file = context.FileContexts[context.CurrentUnit!];
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+		var execution = new TryCatchRewriter(context.Diagnostics, file, declarationIndex: null).LowerSelectedCatch(statement, catcher);
+		CheckVariableDeclaration(execution.Temporary, scope, function);
+		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore)
+			return;
+
+		var temporary = context.VariableSymbols.GetValueOrDefault(execution.Temporary);
+		var shape = temporary?.Type is UnionTypeSymbol result ? HirResultShape.Capture(result) : null;
+		var selection = catcher.Operand is CallExpressionSyntax call ? context.GetCallSelection(call) : null;
+		if (shape is null || catcher.Operand is CallExpressionSyntax && (selection is null || !selection.Signature.ReturnType.Equals(shape.Type)))
+		{
+			ReportDiagnostics(catcher.Span, "The `catch` operator requires a valid left-hand expression yielding a Result shape.", DiagnosticIds.CatchRequiresResult);
+			return;
+		}
+
+		foreach (var operation in execution.Statements.Skip(1))
+			CheckStatement(operation, scope, function);
+
+		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore)
+			return;
+
+		var seam = statement switch
+		{
+			VariableDeclarationSyntax => HirCatchSeam.Declaration,
+			ReturnStatementSyntax => HirCatchSeam.Return,
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: not "_" } } } => HirCatchSeam.Assignment,
+			_ => HirCatchSeam.Discard
+		};
+		var plan = new HirCatchExpressionPlan(new HirOrigin(file.FilePath, catcher.Span), shape, selection, seam, catcher.Lambda is not null);
+		context.PublishCatchExpression(statement, catcher, plan, execution);
 	}
 
 	/// <summary>

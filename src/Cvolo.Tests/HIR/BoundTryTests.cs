@@ -1,6 +1,8 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Statements;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.HIR;
@@ -88,4 +90,27 @@ public sealed class BoundTryTests : CompilerTestBase
 		var syntax = Assert.Single(main.Body!.Statements.OfType<TryStatementSyntax>());
 		Assert.Null(context.GetTryPlan(syntax));
 	}
+	/// <summary>
+	/// A catch expression binds the original operand once, retaining the
+	/// selected overload, its omitted default and its actual Result identity.
+	/// </summary>
+	[Fact]
+	public void CatchExpressionPublishesSelectedOperandShape()
+	{
+		var (_, context) = AnalyzeProject("TryCatch/BoundCatchExpression.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var declaration = Assert.Single(main.Body!.Statements.OfType<VariableDeclarationSyntax>(), local => local.Name == "value");
+		var catcher = Assert.IsType<CatchExpressionSyntax>(declaration.Initializer);
+		var call = Assert.IsType<CallExpressionSyntax>(catcher.Operand);
+		var plan = Assert.IsType<HirCatchExpressionPlan>(context.GetCatchExpressionPlan(catcher));
+		Assert.Same(context.GetCallSelection(call), plan.Selection);
+		Assert.Equal(context.EnumTypes["Failure"].Identity, plan.Shape.Err.Payload);
+		Assert.Equal(TypeSymbol.Int.Identity, plan.Shape.Ok.Payload);
+		Assert.Equal(HirCatchSeam.Declaration, plan.Seam);
+		Assert.Equal("5", Assert.Single(plan.Selection!.Arguments.Where(argument => argument.Default is not null)).Default!.Value);
+		Assert.Single(call.Arguments);
+		Assert.Equal(2, context.GetEffectiveCallArguments(call).Count);
+	}
+
 }

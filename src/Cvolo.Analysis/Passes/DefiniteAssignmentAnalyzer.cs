@@ -166,6 +166,20 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private State? AnalyzeStatement(SyntaxNode stmt, SymbolTable scope, State state)
 	{
 		_closedQuery?.CheckCancellation();
+		if (context?.GetExecutableCatchStatements(stmt) is { } operations)
+		{
+			State? current = state;
+			foreach (var operation in operations)
+			{
+				if (current is null)
+					break;
+
+				current = AnalyzeStatement(operation, scope, current);
+			}
+
+			return current;
+		}
+
 		switch (stmt)
 		{
 			case VariableDeclarationSyntax v:
