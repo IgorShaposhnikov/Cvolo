@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: Global floating constants round at source operation precision,
+/// preserve float literal rounding and convert integers directly to float.
+/// </summary>
+
+public global double Widened = 16777216.0f + 1.0f - 16777216.0f;
+public global double Literal = 16777217.0f;
+public global float DirectRound = (float)9223372586610589697UL;
+
+int main()
+{
+    return Widened == 0.0 && Literal == 16777216.0 && DirectRound == 9223373136366403584.0f ? 0 : 1;
+}

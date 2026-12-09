@@ -2979,7 +2979,7 @@ internal sealed class ExpressionValidator(
 	private void ReportIntegerEdgeConstantFailure(BinaryExpressionSyntax binary, SymbolTable scope)
 	{
 		var resolved = GetOrBindBinaryExpression(binary, scope, final: true);
-		var failure = IntegerEdgeSemantics.ClassifyConstantEdge(resolved);
+		var failure = IntegerEdgeSemantics.ClassifyConstantEdge(resolved, context);
 		if (failure == IntegerEdgeConstantFailure.None)
 			return;
 
@@ -2992,7 +2992,7 @@ internal sealed class ExpressionValidator(
 				"Signed division/remainder overflow is not allowed: the dividend is the minimum value of its type and the divisor is a compile-time constant -1.",
 				DiagnosticIds.SignedMinDivisionOverflow),
 			IntegerEdgeConstantFailure.InvalidShiftCount => (
-				$"Invalid shift count: the shift count must be within [0, {resolved.IntegerEdgeValueBitWidth}) but is a compile-time constant.",
+				$"Invalid shift count: the shift count must be within [0, {resolved.GetIntegerEdgeValueBitWidth(context.Target)}) but is a compile-time constant.",
 				DiagnosticIds.InvalidShiftCountConstant),
 			_ => ("", ""),
 		};

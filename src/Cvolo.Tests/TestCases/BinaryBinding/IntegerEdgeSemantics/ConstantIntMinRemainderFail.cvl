@@ -1,0 +1,8 @@
+/// <summary>
+/// Feature: Signed int minimum remainder by -1 is invalid (CVL4211).
+/// </summary>
+
+int main()
+{
+    return (2147483647 + 1) % -1;
+}

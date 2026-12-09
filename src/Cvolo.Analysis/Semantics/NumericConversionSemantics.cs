@@ -49,136 +49,47 @@ public static class NumericConversionSemantics
 
 	public static bool TryEvaluateIntegerConstant(ExpressionSyntax expression, BindingContext? context, out BigInteger value, out TypeSymbol? typedSource)
 	{
-		switch (expression)
+		// Existing layout operators admit exact floating conversions even though
+		// their storage value has the native unsigned type.
+		if (context is not null && (expression is SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax)
+			&& ConstantExpressionEvaluator.TryEvaluateLayout(expression, context, out var layoutValue))
 		{
-			case IntegerLiteralExpressionSyntax literal:
-				value = literal.Value;
-				typedSource = LiteralType(literal.LiteralType);
-				return true;
-
-			case UnaryExpressionSyntax { Operator: "+" } unaryPlus:
-				return TryEvaluateIntegerConstant(unaryPlus.Operand, context, out value, out typedSource);
-
-			case UnaryExpressionSyntax { Operator: "-" } unaryMinus:
-				if (TryEvaluateIntegerConstant(unaryMinus.Operand, context, out var operand, out typedSource))
-				{
-					value = -operand;
-					return true;
-				}
-				break;
-
-			case UnaryExpressionSyntax cast when TryParseCastOperator(cast.Operator, out var castTypeName):
-				if (context is not null && context.ResolveType(castTypeName) is { } castTarget
-					&& TypeSymbol.IsNumericIntegerType(castTarget)
-					&& TryEvaluateIntegerConstant(cast.Operand, context, out var castOperand, out _))
-				{
-					value = TruncateIntegerToType(castOperand, castTarget, context);
-					typedSource = castTarget;
-					return true;
-				}
-				break;
-
-			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
-				if (context is not null && Constants.ConstantExpressionEvaluator.TryEvaluateLayout(expression, context, out var layoutConstant))
-				{
-					value = layoutConstant;
-					typedSource = null;
-					return true;
-				}
-				break;
-
-			case BinaryExpressionSyntax binary when binary.Operator is "+" or "-" or "*" or "/" or "%":
-				if (context is not null)
-				{
-					// Bind declaration-side candidates from their already typed operands;
-					// a published binding, when present, is authoritative.
-					if (!ConstantExpressionEvaluator.TryEvaluateTypedInteger(binary, context, out value, out var operationType))
-						break;
-
-					typedSource = operationType;
-					return true;
-				}
-
-				if (!TryEvaluateIntegerConstant(binary.Left, context, out var left, out _)
-					|| !TryEvaluateIntegerConstant(binary.Right, context, out var right, out _))
-				{
-					break;
-				}
-
-				// The context-free compatibility probe has no selected operation.
-				// It is not an authority for target-dependent typed arithmetic.
-				if ((binary.Operator is "/" or "%") && right.IsZero)
-					break;
-
-				value = binary.Operator switch
-				{
-					"+" => left + right,
-					"-" => left - right,
-					"*" => left * right,
-					"/" => left / right,
-					"%" => left % right,
-					_ => throw new InvalidOperationException()
-				};
-				typedSource = null;
-
-				return true;
+			value = layoutValue;
+			typedSource = null;
+			return true;
 		}
 
-		value = BigInteger.Zero;
+		if (ConstantExpressionEvaluator.TryEvaluateTypedInteger(expression, context, out value, out var type, IntegerConstantPolicy.NumericProbe))
+		{
+			typedSource = type;
+			return true;
+		}
+
 		typedSource = null;
 		return false;
 	}
 
 	public static bool TryGetFloatingConstant(ExpressionSyntax expression, TypeSymbol target, BindingContext? context, out double value)
 	{
-		// An explicit numeric cast to a floating type is always legal and may round; it is a
-		// compile-time constant whenever its operand is one. Round through binary32 when the cast
-		// target is `float` so the emitted value matches the explicit cast's defined semantics.
-		if (expression is UnaryExpressionSyntax castExpression
-			&& TryParseCastOperator(castExpression.Operator, out var castTypeName)
-			&& context?.ResolveType(castTypeName) is { } castTarget
-			&& TypeSymbol.IsFloatingPointType(castTarget))
+		if (!TypeSymbol.IsFloatingPointType(target))
 		{
-			var roundToFloat = castTarget.Equals(TypeSymbol.Float);
-			if (TryEvaluateIntegerConstant(castExpression.Operand, context, out var castInteger, out _))
-			{
-				var asDouble = (double)castInteger;
-				value = roundToFloat ? (float)asDouble : asDouble;
-				return true;
-			}
-
-			if (TryGetFloatingConstant(castExpression.Operand, castTarget, context, out var castFloating))
-			{
-				value = castFloating;
-				return true;
-			}
+			value = 0;
+			return false;
 		}
 
-		if (TypeSymbol.IsFloatingPointType(target)
-			&& TryEvaluateIntegerConstant(expression, context, out var integer, out var typedSource)
+		if (TryEvaluateIntegerConstant(expression, context, out var integer, out var typedSource)
 			&& (typedSource is null || (!typedSource.Equals(TypeSymbol.NInt) && !typedSource.Equals(TypeSymbol.NUInt)))
 			&& IsExactlyRepresentable(integer, target))
 		{
-			value = (double)integer;
+			value = FloatingConstant.FromInteger(integer, target).Value;
 			return true;
 		}
 
-		if (expression is DoubleLiteralExpressionSyntax doubleLiteral)
+		if (ConstantExpressionEvaluator.TryEvaluateFloating(expression, context, out var floating)
+			&& IsImplicitConversionAllowed(target, floating.Type))
 		{
-			if (target.Equals(TypeSymbol.Double) || (target.Equals(TypeSymbol.Float) && doubleLiteral.IsFloat))
-			{
-				value = doubleLiteral.Value;
-				return true;
-			}
-		}
-
-		if (expression is UnaryExpressionSyntax { Operator: "-", Operand: DoubleLiteralExpressionSyntax negativeDouble })
-		{
-			if (target.Equals(TypeSymbol.Double) || (target.Equals(TypeSymbol.Float) && negativeDouble.IsFloat))
-			{
-				value = -negativeDouble.Value;
-				return true;
-			}
+			value = FloatingConstant.FromDouble(floating.Value, target).Value;
+			return true;
 		}
 
 		value = 0;
@@ -263,13 +174,4 @@ public static class NumericConversionSemantics
 		return IntegerConstantOperations.Normalize(value, width, TypeSymbol.IsSignedIntegerType(type));
 	}
 
-	private static TypeSymbol? LiteralType(string? literalType) => literalType switch
-	{
-		"uint" => TypeSymbol.UInt,
-		"long" => TypeSymbol.Long,
-		"ulong" => TypeSymbol.ULong,
-		"nint" => TypeSymbol.NInt,
-		"nuint" => TypeSymbol.NUInt,
-		_ => null
-	};
 }

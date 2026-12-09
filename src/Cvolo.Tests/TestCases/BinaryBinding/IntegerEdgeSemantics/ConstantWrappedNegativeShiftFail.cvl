@@ -1,0 +1,8 @@
+/// <summary>
+/// Feature: A shift count that wraps to a negative int is rejected (CVL4212).
+/// </summary>
+
+int main()
+{
+    return 1 << (2147483647 + 1);
+}

@@ -1,0 +1,8 @@
+/// <summary>
+/// Feature: A divisor that wraps to zero at int width is rejected (CVL4210).
+/// </summary>
+
+int main()
+{
+    return 1 / (2147483647 + 1 + 2147483647 + 1);
+}

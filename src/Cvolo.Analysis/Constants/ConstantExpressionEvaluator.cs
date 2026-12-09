@@ -10,6 +10,17 @@ using Cvolo.Core.AST.Expressions;
 namespace Cvolo.Analysis.Constants;
 
 /// <summary>
+/// Static consumer policies preserve the previously admitted default and
+/// conversion subsets while allowing runtime edge proofs over bound operations.
+/// </summary>
+internal enum IntegerConstantPolicy
+{
+	DefaultArgument,
+	NumericProbe,
+	EdgeOperand
+}
+
+/// <summary>
 /// One canonical evaluator for restricted compile-time integer expressions, used by static array
 /// extents (and available to any other compile-time integer context). It walks the ordinary
 /// <see cref="ExpressionSyntax"/> tree the parser built, so operator precedence, associativity and
@@ -78,7 +89,7 @@ internal static class ConstantExpressionEvaluator
 	/// Evaluates the restricted constant subset with ordinary integer expression semantics.
 	/// Unlike array extent evaluation, this preserves the source value's width and signedness.
 	/// </summary>
-	public static bool TryEvaluateTypedInteger(ExpressionSyntax expression, BindingContext context, out BigInteger value, out TypeSymbol type)
+	public static bool TryEvaluateTypedInteger(ExpressionSyntax expression, BindingContext? context, out BigInteger value, out TypeSymbol type, IntegerConstantPolicy policy = IntegerConstantPolicy.DefaultArgument)
 	{
 		value = BigInteger.Zero;
 		type = TypeSymbol.Int;
@@ -92,11 +103,10 @@ internal static class ConstantExpressionEvaluator
 					"nuint" => TypeSymbol.NUInt,
 					_ => TypeSymbol.IntegerLiteralType(literal.Value, literal.LiteralType)
 				};
-				value = Normalize(literal.Value, type, context);
-				return true;
+				return TryNormalize(literal.Value, type, context, out value);
 
 			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
-				if (TryEvaluateLayout(expression, context, out var layoutValue))
+				if (context is not null && TryEvaluateLayout(expression, context, out var layoutValue))
 				{
 					type = TypeSymbol.NUInt;
 					value = Normalize(layoutValue, type, context);
@@ -106,7 +116,7 @@ internal static class ConstantExpressionEvaluator
 				break;
 
 			case MemberAccessExpressionSyntax member:
-				if (TryEvaluateEnumMetadata(member, context, out var metadataValue))
+				if (policy != IntegerConstantPolicy.NumericProbe && context is not null && TryEvaluateEnumMetadata(member, context, out var metadataValue))
 				{
 					value = Normalize(metadataValue, type, context);
 					return true;
@@ -115,55 +125,51 @@ internal static class ConstantExpressionEvaluator
 				break;
 
 			case UnaryExpressionSyntax unary:
-				if (!TryEvaluateTypedInteger(unary.Operand, context, out var operand, out var operandType)
-					|| context.FindOperatorOverload(unary.Operator, operandType) is not null)
+				if (!TryEvaluateTypedInteger(unary.Operand, context, out var operand, out var operandType, policy)
+					|| context?.FindOperatorOverload(unary.Operator, operandType) is not null)
 				{
 					break;
 				}
 
 				if (NumericConversionSemantics.TryParseCastOperator(unary.Operator, out var castName))
 				{
-					if (context.ResolveType(castName) is { } castType && TypeSymbol.IsNumericIntegerType(castType))
+					if (context?.ResolveType(castName) is { } castType && TypeSymbol.IsNumericIntegerType(castType))
 					{
 						type = castType;
-						value = Normalize(operand, type, context);
-						return true;
+						return TryNormalize(operand, type, context, out value);
 					}
 
 					break;
 				}
 
-				if (unary.Operator is "+" or "-" or "~")
+				if ((unary.Operator is "+" or "-") || (unary.Operator == "~" && policy != IntegerConstantPolicy.NumericProbe))
 				{
 					type = operandType;
-					value = Normalize(unary.Operator switch
+					return TryNormalize(unary.Operator switch
 					{
 						"-" => -operand,
 						"~" => ~operand,
 						_ => operand
-					}, type, context);
-					return true;
+					}, type, context, out value);
 				}
 
 				break;
 
-			case BinaryExpressionSyntax binary when binary.Operator is "+" or "-" or "*" or "/" or "%":
-				if (!TryEvaluateTypedInteger(binary.Left, context, out var left, out var leftType)
-					|| !TryEvaluateTypedInteger(binary.Right, context, out var right, out var rightType))
+			case BinaryExpressionSyntax binary when (binary.Operator is "+" or "-" or "*" or "/" or "%")
+				|| (policy == IntegerConstantPolicy.EdgeOperand && (binary.Operator is "&" or "|" or "^" or "<<" or ">>" or ">>>")):
+				if (!TryEvaluateTypedInteger(binary.Left, context, out var left, out var leftType, policy)
+					|| !TryEvaluateTypedInteger(binary.Right, context, out var right, out var rightType, policy))
 				{
 					break;
 				}
 
-				var binding = context.ResolvedBinaryExpressions.TryGetValue(binary, out var resolved)
-					? resolved
-					: BinaryExpressionBinder.Bind(context, binary, leftType, rightType);
-				if (!binding.IsSuccess || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.IntegerArithmetic
-					|| binding.OperationType is not { } operationType)
+				var binding = BindNumericOperation(binary, context, leftType, rightType);
+				if (binding is null || !binding.IsSuccess || binding.OperationType is not { } operationType)
 				{
 					break;
 				}
 
-				var result = IntegerConstantOperations.EvaluateArithmetic(binding, left, right, context.Target);
+				var result = IntegerConstantOperations.EvaluateArithmetic(binding, left, right, context?.Target);
 				if (result.Value is not { } integer)
 					break;
 
@@ -173,6 +179,120 @@ internal static class ConstantExpressionEvaluator
 		}
 
 		return false;
+	}
+
+	/// <summary>
+	/// Evaluates admitted floating literals, numeric casts and selected arithmetic
+	/// at their source operation precision, independently of the destination.
+	/// </summary>
+	internal static bool TryEvaluateFloating(ExpressionSyntax expression, BindingContext? context, out FloatingConstant value)
+	{
+		switch (expression)
+		{
+			case DoubleLiteralExpressionSyntax literal:
+				value = FloatingConstant.FromDouble(literal.Value, literal.IsFloat ? TypeSymbol.Float : TypeSymbol.Double);
+				return true;
+
+			case UnaryExpressionSyntax unary when unary.Operator is "+" or "-":
+				if (TryEvaluateFloating(unary.Operand, context, out var operand)
+					&& context?.FindOperatorOverload(unary.Operator, operand.Type) is null)
+				{
+					value = unary.Operator == "-" ? FloatingConstant.FromDouble(-operand.Value, operand.Type) : operand;
+					return true;
+				}
+
+				break;
+
+			case UnaryExpressionSyntax cast when NumericConversionSemantics.TryParseCastOperator(cast.Operator, out var castName):
+				if (context?.ResolveType(castName) is not { } castType || !TypeSymbol.IsFloatingPointType(castType))
+					break;
+
+				if (TryEvaluateTypedInteger(cast.Operand, context, out var integer, out _, IntegerConstantPolicy.NumericProbe))
+				{
+					value = FloatingConstant.FromInteger(integer, castType);
+					return true;
+				}
+
+				if (TryEvaluateFloating(cast.Operand, context, out var floating))
+				{
+					value = FloatingConstant.FromDouble(floating.Value, castType);
+					return true;
+				}
+
+				break;
+
+			case BinaryExpressionSyntax binary when binary.Operator is "+" or "-" or "*" or "/" or "%":
+				if (!TryGetFloatingOperand(binary.Left, context, out var left, out var leftInteger, out var leftType)
+					|| !TryGetFloatingOperand(binary.Right, context, out var right, out var rightInteger, out var rightType))
+				{
+					break;
+				}
+
+				var binding = BindNumericOperation(binary, context, leftType, rightType);
+				if (binding is not { IsSuccess: true, IsUserDefined: false, BuiltinOperatorKind: BuiltinBinaryOperatorKind.FloatingArithmetic, OperationType: { } operationType })
+					break;
+
+				var convertedLeft = left is { } leftFloat
+					? FloatingConstant.FromDouble(leftFloat.Value, operationType)
+					: FloatingConstant.FromInteger(leftInteger, operationType);
+				var convertedRight = right is { } rightFloat
+					? FloatingConstant.FromDouble(rightFloat.Value, operationType)
+					: FloatingConstant.FromInteger(rightInteger, operationType);
+				value = FloatingConstant.EvaluateArithmetic(binding, convertedLeft, convertedRight);
+				return true;
+		}
+
+		value = default;
+		return false;
+	}
+
+	/// <summary>
+	/// Obtain the operand's actual source type and value before a floating
+	/// operation is selected. No destination-driven promotion of its subtree.
+	/// </summary>
+	private static bool TryGetFloatingOperand(ExpressionSyntax expression, BindingContext? context, out FloatingConstant? floating, out BigInteger integer, out TypeSymbol type)
+	{
+		if (TryEvaluateFloating(expression, context, out var value))
+		{
+			floating = value;
+			integer = BigInteger.Zero;
+			type = value.Type;
+			return true;
+		}
+
+		floating = null;
+		return TryEvaluateTypedInteger(expression, context, out integer, out type, IntegerConstantPolicy.NumericProbe);
+	}
+
+	/// <summary>
+	/// Use published bindings when available. Declaration-side binding consumes
+	/// already typed operands and does not publish a speculative binding.
+	/// </summary>
+	private static ResolvedBinaryExpression? BindNumericOperation(BinaryExpressionSyntax binary, BindingContext? context, TypeSymbol left, TypeSymbol right)
+	{
+		if (context is null)
+			return BinaryExpressionBinder.BindNumericBuiltin(binary, left, right);
+
+		if (context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding))
+			return binding;
+
+		return BinaryExpressionBinder.Bind(context, binary, left, right);
+	}
+
+	/// <summary>
+	/// A native integer without a target is not a concrete constant.
+	/// </summary>
+	private static bool TryNormalize(BigInteger value, TypeSymbol type, BindingContext? context, out BigInteger normalized)
+	{
+		var width = IntegerConstantOperations.GetWidth(type, context?.Target);
+		if (width == 0)
+		{
+			normalized = BigInteger.Zero;
+			return false;
+		}
+
+		normalized = IntegerConstantOperations.Normalize(value, width, TypeSymbol.IsSignedIntegerType(type));
+		return true;
 	}
 
 	/// <summary>
