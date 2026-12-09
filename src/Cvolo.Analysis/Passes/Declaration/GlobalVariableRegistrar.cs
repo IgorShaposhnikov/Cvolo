@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -66,10 +67,13 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 			return;
 		}
 
-		if (ContainsConstantIntegerDivisionByZero(globalDecl.Initializer))
+		if (FindInvalidNumericInitializer(globalDecl.Initializer) is { } invalid)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(currentFileContext, globalDecl.Span, $"Division by zero in constant initializer for global variable '{globalDecl.Name}'.", DiagnosticIds.ConstantIntegerDivisionByZero);
+			var diagnosticId = invalid.DiagnosticId == DiagnosticIds.DivisionByZeroConstant
+				? DiagnosticIds.ConstantIntegerDivisionByZero
+				: invalid.DiagnosticId ?? DiagnosticIds.GlobalInitializerNotConstant;
+			context.Diagnostics.Report(currentFileContext, globalDecl.Span, $"Invalid constant initializer for global variable '{globalDecl.Name}': {invalid.Reason}", diagnosticId);
 			return;
 		}
 
@@ -663,62 +667,50 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 	}
 
 	/// <summary>
-	/// True when the initializer divides or takes the remainder of a PURE-INTEGER constant by zero.
-	/// Float literals switch the expression into IEEE context (1.0 / 0.0 yields +Inf and is legal),
-	/// so the fold bails the moment it meets a non-integer node. Mirrors the wrapping arithmetic that
-	/// CodeGenerator.BuildGlobalInitializer uses when it folds the same tree.
+	/// Rejects invalid numeric operations before global formation. The existing
+	/// nonnumeric, aggregate and layout admissibility checks retain their own
+	/// diagnostics; only the common evaluator interprets arithmetic.
 	/// </summary>
-	private static bool ContainsConstantIntegerDivisionByZero(ExpressionSyntax? expr)
+	private ConstantInvalid? FindInvalidNumericInitializer(ExpressionSyntax? expression, int depth = 0)
 	{
-		return expr switch
-		{
-			BinaryExpressionSyntax { Operator: "/" or "%" } bin
-				=> (TryFoldIntegerConstant(bin.Right, out var divisor) && divisor == 0)
-					|| ContainsConstantIntegerDivisionByZero(bin.Left)
-					|| ContainsConstantIntegerDivisionByZero(bin.Right),
-			BinaryExpressionSyntax { Operator: "+" or "-" or "*" } bin
-						=> ContainsConstantIntegerDivisionByZero(bin.Left) || ContainsConstantIntegerDivisionByZero(bin.Right),
-			BinaryExpressionSyntax { Operator: "==" or "!=" or "<" or "<=" or ">" or ">=" } bin
-				=> ContainsConstantIntegerDivisionByZero(bin.Left) || ContainsConstantIntegerDivisionByZero(bin.Right),
-			UnaryExpressionSyntax { Operator: "+" or "-" } unary => ContainsConstantIntegerDivisionByZero(unary.Operand),
-			UnaryExpressionSyntax cast when NumericConversionSemantics.TryParseCastOperator(cast.Operator, out _) => ContainsConstantIntegerDivisionByZero(cast.Operand),
-			StructInitializationExpressionSyntax structInit => structInit.Initializers.Any(static m => ContainsConstantIntegerDivisionByZero(m.Expression)),
-			_ => false
-		};
-	}
+		if (expression is null)
+			return null;
 
-	/// <summary>
-	/// Folds a subtree of integer literals with the same wrapping arithmetic used by global
-	/// initializer lowering; returns false as soon as any non-integer node is encountered.
-	/// </summary>
-	private static bool TryFoldIntegerConstant(ExpressionSyntax expr, out long value)
-	{
-		switch (expr)
+		if (depth > 256)
+			return new ConstantInvalid("Constant expression evaluation limit exceeded.", DiagnosticIds.GlobalInitializerNotConstant);
+
+		if (expression is StructInitializationExpressionSyntax aggregate)
 		{
-			case IntegerLiteralExpressionSyntax lit:
-				value = unchecked((long)lit.Value);
-				return true;
-			case UnaryExpressionSyntax { Operator: "-" } unary when TryFoldIntegerConstant(unary.Operand, out var inner):
-				value = unchecked(-inner);
-				return true;
-			case UnaryExpressionSyntax { Operator: "+" } unary when TryFoldIntegerConstant(unary.Operand, out var inner):
-				value = inner;
-				return true;
-			case BinaryExpressionSyntax bin when bin.Operator is "+" or "-" or "*" or "/" or "%"
-				&& TryFoldIntegerConstant(bin.Left, out var l) && TryFoldIntegerConstant(bin.Right, out var r):
-				value = bin.Operator switch
-				{
-					"+" => unchecked(l + r),
-					"-" => unchecked(l - r),
-					"*" => unchecked(l * r),
-					"/" => unchecked(l / r),
-					"%" => r == 0 ? 0 : unchecked(l % r),
-					_ => 0
-				};
-				return true;
-			default:
-				value = 0;
-				return false;
+			foreach (var member in aggregate.Initializers)
+			{
+				if (FindInvalidNumericInitializer(member.Expression, depth + 1) is { } failure)
+					return failure;
+			}
+
+			return null;
 		}
+
+		if (expression is not (UnaryExpressionSyntax or BinaryExpressionSyntax))
+			return null;
+
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.NumericProbe);
+		if (result is ConstantInvalid { DiagnosticId: not null } invalid)
+			return invalid;
+
+		if (result is ConstantResourceLimit limit)
+			return new ConstantInvalid(limit.Reason, DiagnosticIds.GlobalInitializerNotConstant);
+
+		if (result is IntegerConstant or FloatingConstant)
+			return null;
+
+		// Comparisons and other admitted nonnumeric forms can contain a numeric
+		// operation. Inspect their operands without interpreting the parent here.
+		return expression switch
+		{
+			UnaryExpressionSyntax unary => FindInvalidNumericInitializer(unary.Operand, depth + 1),
+			BinaryExpressionSyntax binary => FindInvalidNumericInitializer(binary.Left, depth + 1)
+				?? FindInvalidNumericInitializer(binary.Right, depth + 1),
+			_ => null
+		};
 	}
 }

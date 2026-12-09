@@ -1464,4 +1464,10 @@ public static class DiagnosticIds
 
 	/// <summary>A default value depends on a concrete generic specialization that is not available.</summary>
 	public const string DefaultParameterRequiresConcreteType = "CVL4228";
+
+	/// <summary>
+	/// A statically known floating-to-integer conversion is non-finite or its
+	/// value truncated toward zero is outside the destination integer range.
+	/// </summary>
+	public const string FloatingToIntegerConstantOutOfRange = "CVL4229";
 }

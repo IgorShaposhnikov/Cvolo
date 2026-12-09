@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Resolution;
@@ -3792,6 +3793,14 @@ internal sealed class ExpressionValidator(
 		var operandType = GetType(unary.Operand, scope);
 		if (targetType is null || operandType is null)
 			return;
+
+		if (TypeSymbol.IsNumericIntegerType(targetType) && TypeSymbol.IsFloatingPointType(operandType)
+			&& ConstantExpressionEvaluator.Evaluate(unary, context, IntegerConstantPolicy.NumericProbe) is ConstantInvalid
+				{ DiagnosticId: DiagnosticIds.FloatingToIntegerConstantOutOfRange } invalid)
+		{
+			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], unary.Span, invalid.Reason, DiagnosticIds.FloatingToIntegerConstantOutOfRange);
+			return;
+		}
 
 		var targetDelegate = targetType as DelegateTypeSymbol;
 		var operandDelegate = operandType as DelegateTypeSymbol;

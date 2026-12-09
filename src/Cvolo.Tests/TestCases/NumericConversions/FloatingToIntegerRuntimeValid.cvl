@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: Runtime floating conversions truncate toward zero before range checking.
+/// </summary>
+
+int Signed(double value)
+{
+    return (int)value;
+}
+
+uint Unsigned(double value)
+{
+    return (uint)value;
+}
+
+int Single(float value)
+{
+    return (int)value;
+}
+
+int main()
+{
+    return Signed(-2147483648.5) == (-2147483647 - 1)
+        && Unsigned(-0.75) == 0U
+        && Single(-2147483648.0f) == (-2147483647 - 1) ? 0 : 1;
+}

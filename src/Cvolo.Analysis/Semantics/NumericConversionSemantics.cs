@@ -97,6 +97,29 @@ public static class NumericConversionSemantics
 		return expression is SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax;
 	}
 
+	/// <summary>
+	/// Bounds on the floating operand before truncation toward zero.
+	/// The lower endpoint is inclusive only when the exact minimum-minus-one
+	/// cannot be represented in the source format and rounds to the minimum.
+	/// Ordered comparisons against these endpoints also reject NaN and infinity.
+	/// </summary>
+	public static (double Lower, bool LowerInclusive, double UpperExclusive) GetFloatingIntegerRange(TypeSymbol source, int width, bool signed)
+	{
+		if (!TypeSymbol.IsFloatingPointType(source) || width is not (8 or 16 or 32 or 64))
+			throw new ArgumentException("Expected a floating source and supported integer destination width.");
+
+		var upper = Math.ScaleB(1d, signed ? width - 1 : width);
+		if (!signed)
+			return (-1d, false, upper);
+
+		var minimum = -upper;
+		var lower = minimum - 1d;
+		if (source.Equals(TypeSymbol.Float))
+			lower = (float)lower;
+
+		return (lower, lower == minimum, upper);
+	}
+
 	private static bool IsIntegerDomainExactlyRepresentable(TypeSymbol source, TypeSymbol target)
 	{
 		if (!TypeSymbol.IsFloatingPointType(target))

@@ -1,0 +1,12 @@
+/// <summary>
+/// Feature: Global floating-to-integer conversions use truncation and IEEE floating division is legal.
+/// </summary>
+
+public global int Signed = (int)-2147483648.5;
+public global uint Unsigned = (uint)-0.75;
+public global double Infinity = 1.0 / 0;
+
+int main()
+{
+    return Signed == (-2147483647 - 1) && Unsigned == 0U && Infinity > 1.0 ? 0 : 1;
+}

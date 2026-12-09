@@ -282,7 +282,8 @@ public sealed class NumericConversionTests : CompilerTestBase
 		var result = ConstantExpressionEvaluator.Evaluate(cast, context, IntegerConstantPolicy.NumericProbe);
 		if (expected is null)
 		{
-			Assert.IsType<ConstantInvalid>(result.Value);
+			var invalid = Assert.IsType<ConstantInvalid>(result.Value);
+			Assert.Equal(DiagnosticIds.FloatingToIntegerConstantOutOfRange, invalid.DiagnosticId);
 			return;
 		}
 
@@ -328,6 +329,85 @@ public sealed class NumericConversionTests : CompilerTestBase
 
 		Assert.Throws<OperationCanceledException>(() =>
 			ConstantExpressionEvaluator.Evaluate(expression, null, IntegerConstantPolicy.NumericProbe, cancellation.Token));
+	}
+
+	/// <summary>
+	/// The dynamic guard boundaries must reflect the representable source
+	/// values, including fractional inputs immediately below the signed minimum.
+	/// </summary>
+	[Theory]
+	[InlineData(true, 8, true, -129d, false, 128d)]
+	[InlineData(true, 32, true, -2147483648d, true, 2147483648d)]
+	[InlineData(false, 32, true, -2147483649d, false, 2147483648d)]
+	[InlineData(false, 64, true, -9223372036854775808d, true, 9223372036854775808d)]
+	[InlineData(true, 32, false, -1d, false, 4294967296d)]
+	[InlineData(false, 64, false, -1d, false, 18446744073709551616d)]
+	public void FloatingIntegerGuardUsesSourcePrecision(bool single, int width, bool signed, double lower, bool inclusive, double upper)
+	{
+		var range = NumericConversionSemantics.GetFloatingIntegerRange(single ? TypeSymbol.Float : TypeSymbol.Double, width, signed);
+		Assert.Equal((lower, inclusive, upper), range);
+	}
+
+	/// <summary>
+	/// Required constant failures are diagnosed before emission; the global
+	/// zero-divisor diagnostic keeps its existing identity.
+	/// </summary>
+	[Theory]
+	[InlineData("FloatingToIntegerConstantReject", "CVL4229")]
+	[InlineData("FloatingToIntegerGlobalReject", "CVL4229")]
+	[InlineData("IntegerWrappedGlobalDivisorReject", "CVL2404")]
+	[InlineData("IntegerGlobalMinRemainderReject", "CVL4211")]
+	public void InvalidRequiredNumericConstantsAreRejected(string caseName, string diagnostic)
+	{
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, _, stderr) = RunCompiler(fileName);
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains(diagnostic, stderr);
+	}
+
+	/// <summary>
+	/// Checks actual runtime outcomes against an independent expected exit
+	/// status, not only parity between optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("FloatingToIntegerRuntimeValid", "-O0", false)]
+	[InlineData("FloatingToIntegerRuntimeValid", "-O3", false)]
+	[InlineData("FloatingToIntegerRuntimeOverflow", "-O0", true)]
+	[InlineData("FloatingToIntegerRuntimeOverflow", "-O3", true)]
+	[InlineData("FloatingToIntegerRuntimeNaN", "-O0", true)]
+	[InlineData("FloatingToIntegerRuntimeNaN", "-O3", true)]
+	[InlineData("FloatingToIntegerRuntimeUnsignedReject", "-O0", true)]
+	[InlineData("FloatingToIntegerRuntimeUnsignedReject", "-O3", true)]
+	[InlineData("FloatingToIntegerGlobalValid", "-O0", false)]
+	[InlineData("FloatingToIntegerGlobalValid", "-O3", false)]
+	public void FloatingToIntegerConversionRuntime(string caseName, string optimization, bool traps)
+	{
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		if (traps)
+			Assert.NotEqual(0, runCode);
+		else
+			Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Dynamic floating conversion emits an ordered range check and the
+	/// canonical trap before its potentially invalid LLVM instruction.
+	/// </summary>
+	[Fact]
+	public void FloatingToIntegerRuntimeGuardIsEmitted()
+	{
+		var fileName = $"{Category}/FloatingToIntegerRuntimeOverflow.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		Assert.Contains("fcmp ogt", stdout);
+		Assert.Contains("fcmp olt", stdout);
+		Assert.Contains("llvm.trap", stdout);
+		Assert.Contains("fptosi", stdout);
 	}
 
 }

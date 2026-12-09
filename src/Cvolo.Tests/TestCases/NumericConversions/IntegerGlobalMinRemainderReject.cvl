@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: Signed minimum remainder by minus one is invalid in a global initializer (CVL4211).
+/// </summary>
+
+public global int Invalid = (2147483647 + 1) % -1;
+
+int main()
+{
+    return 0;
+}

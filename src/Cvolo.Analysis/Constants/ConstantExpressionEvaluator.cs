@@ -6,6 +6,7 @@ using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Constants;
 
@@ -309,14 +310,14 @@ internal static class ConstantExpressionEvaluator
 			return new ConstantDependent("Integer conversion requires the target width.", target.Identity);
 
 		if (!double.IsFinite(source.Value))
-			return new ConstantInvalid("A non-finite floating value cannot convert to an integer.");
+			return new ConstantInvalid("A non-finite floating value cannot convert to an integer.", DiagnosticIds.FloatingToIntegerConstantOutOfRange);
 
 		var integer = new BigInteger(source.Value);
 		var signed = TypeSymbol.IsSignedIntegerType(target);
 		var magnitude = BigInteger.One << (signed ? width - 1 : width);
 		var minimum = signed ? -magnitude : BigInteger.Zero;
 		if (integer < minimum || integer >= magnitude)
-			return new ConstantInvalid("Truncated floating value is outside the destination integer range.");
+			return new ConstantInvalid("Truncated floating value is outside the destination integer range.", DiagnosticIds.FloatingToIntegerConstantOutOfRange);
 
 		return new IntegerConstant(target, integer, width);
 	}
