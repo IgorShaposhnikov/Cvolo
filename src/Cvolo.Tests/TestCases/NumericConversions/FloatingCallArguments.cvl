@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: Explicit binary32 arguments widen to binary64 after source
+/// rounding, matching the same declaration-bound ordinary default.
+/// </summary>
+
+double Read(double value = 16777217.0f)
+{
+    return value;
+}
+
+double Forward(float value)
+{
+    return Read(value);
+}
+
+int main()
+{
+    return Read() == 16777216.0
+        && Read(16777217.0f) == Read()
+        && Forward(16777217.0f) == Read() ? 0 : 1;
+}

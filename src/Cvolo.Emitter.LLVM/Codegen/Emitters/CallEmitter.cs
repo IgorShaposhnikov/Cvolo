@@ -458,6 +458,12 @@ internal sealed class CallEmitter(
 					valTy = paramTy;
 				}
 
+				else if (valTy.Equals(TypeSymbol.Float) && paramTy.Equals(TypeSymbol.Double))
+				{
+					val = coercion.CoerceFloatWidth(val, valTy, paramTy);
+					valTy = paramTy;
+				}
+
 				var actualParamIndex = (uint)(i + actualParamOffset + (nativePlan?.HasSRet == true ? 1 : 0));
 				if (actualParamIndex < callee.ParamsCount)
 				{

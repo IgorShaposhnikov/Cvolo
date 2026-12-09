@@ -453,4 +453,22 @@ public sealed class NumericConversionTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Explicit floating arguments must widen from their rounded source value,
+	/// exactly like declaration-bound defaults, before LLVM call formation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FloatingCallArgumentsMatchCanonicalDefaults(string optimization)
+	{
+		const string caseName = "FloatingCallArguments";
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		Assert.Equal(0, runCode);
+	}
+
 }
