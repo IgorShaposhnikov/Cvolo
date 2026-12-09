@@ -448,7 +448,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
-				if (BindCall(call) is not { } value || !value.Type.Equals(TypeSymbol.Void.Identity))
+				if (BindCall(call) is not { } value || !IsDiscardableCallResult(value.Type))
 					return null;
 
 				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
@@ -1151,6 +1151,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			selected.IntegerEdgeCheckShiftCountDomain, selected.GetIntegerEdgeValueBitWidth(context.Target));
 		return Add(new HirBinary(NextId(), Origin(binary), result.Identity, operation.Identity,
 			selected.Operator, selected.BuiltinOperatorKind, left.Id, right.Id, checks));
+	}
+
+	/// <summary>
+	/// Ordinary binding already checked the discarded result. Only the
+	/// finite scalar domain and void need no additional cleanup plan.
+	/// </summary>
+	private static bool IsDiscardableCallResult(TypeIdentity type)
+	{
+		return type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.Int.Identity)
+			|| type.Equals(TypeSymbol.Long.Identity) || type.Equals(TypeSymbol.Bool.Identity);
 	}
 
 	private HirCall? BindCall(CallExpressionSyntax call)

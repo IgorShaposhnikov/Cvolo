@@ -564,7 +564,9 @@ internal static class HirVerifier
 				case HirExpressionStatement statement:
 				{
 					var discarded = Operand(statement.Value);
-					if (discarded is not HirMutation && (discarded is not (HirCall or HirOptionalChain) || !discarded.Type.Equals(TypeSymbol.Void.Identity)))
+					if (discarded is not HirMutation
+						&& !(discarded is HirCall callValue && (IsScalar(callValue.Type) || callValue.Type.Equals(TypeSymbol.Void.Identity)))
+						&& !(discarded is HirOptionalChain chainValue && chainValue.Type.Equals(TypeSymbol.Void.Identity)))
 						return false;
 
 					break;

@@ -593,4 +593,40 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+
+	/// <summary>
+	/// Discarding a scalar result retains the selected call and its effective
+	/// arguments without treating the expression as a void-returning call.
+	/// </summary>
+	[Fact]
+	public void DiscardedScalarCallRetainsSelectedReturnType()
+	{
+		var (_, context) = AnalyzeProject("DefaultFunctionParameters/DiscardedBoundCall.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var statement = Assert.Single(body.Operations.OfType<HirExpressionStatement>());
+		var call = Assert.IsType<HirCall>(body.GetOperation(statement.Value));
+		Assert.Equal(TypeSymbol.Int.Identity, call.Type);
+		Assert.Equal(TypeSymbol.Int.Identity, call.Signature.ReturnType);
+		Assert.IsType<HirDefault>(body.GetOperation(Assert.Single(call.Arguments)));
+
+		var invalid = call with { Type = TypeSymbol.Void.Identity };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DiscardedScalarCallPreservesNativeExecution(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/DiscardedBoundCall.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("DiscardedBoundCall", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+		Assert.Equal("7", output.Trim());
+	}
 }
