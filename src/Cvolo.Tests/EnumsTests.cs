@@ -334,4 +334,22 @@ public sealed class EnumsTests : CompilerTestBase
 		Assert.Equal(ulong.MaxValue, unchecked((ulong)flags.FindVariant("All")!.Value));
 	}
 
+	/// <summary>
+	/// Atomic flags use the unsigned storage interpretation both when forming
+	/// an extent and when reading the ordinary enum metadata surface.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void WideFlagMetadataMatchesExtent(string optimization)
+	{
+		const string caseName = "WideFlagMetadata";
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		Assert.Equal(0, runCode);
+	}
+
 }

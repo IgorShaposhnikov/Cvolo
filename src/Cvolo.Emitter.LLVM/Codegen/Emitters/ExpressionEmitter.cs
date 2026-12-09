@@ -327,15 +327,7 @@ internal sealed class ExpressionEmitter(
 
 						if (m.MemberName is "Min" or "Max" or "Count")
 						{
-							var metaValue = m.MemberName switch
-							{
-								"Min" => enumMetaType.Variants.Min(v => v.Value),
-								"Max" => enumMetaType.Variants.Max(v => v.Value),
-								"Count" => enumMetaType.IsFlags
-									? enumMetaType.Variants.Count(v => v.Value > 0 && IsPowerOfTwo(v.Value))
-									: enumMetaType.Variants.Count,
-								_ => 0,
-							};
+							var metaValue = BindingContext.RequireEnumMetadata(enumMetaType, m.MemberName);
 							return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, unchecked((ulong)metaValue));
 						}
 					}
@@ -2372,11 +2364,4 @@ internal sealed class ExpressionEmitter(
 		return Builder.BuildLoad2(sliceLayout, sliceAlloc, "slice_val");
 	}
 
-	/// <summary>
-	/// Returns whether a positive enum value represents exactly one atomic flag bit.
-	/// </summary>
-	private static bool IsPowerOfTwo(long value)
-	{
-		return value > 0 && (value & (value - 1)) == 0;
-	}
 }

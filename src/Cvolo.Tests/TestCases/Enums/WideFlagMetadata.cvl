@@ -1,0 +1,18 @@
+/// <summary>
+/// Feature: Atomic ulong flags include the high bit in both ordinary Count
+/// and checked array extent evaluation; composite masks do not add a bit.
+/// </summary>
+
+[Flags]
+enum Wide : ulong
+{
+    Low = 1,
+    High = 9223372036854775808UL,
+    Both = Low | High
+}
+
+int main()
+{
+    var byte[Wide.Count] values = {};
+    return Wide.Count == 2 && sizeof<byte[Wide.Count]>() == 2 ? 0 : 1;
+}

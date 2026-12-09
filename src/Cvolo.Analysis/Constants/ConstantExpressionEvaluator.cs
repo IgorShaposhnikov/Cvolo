@@ -183,11 +183,8 @@ internal static class ConstantExpressionEvaluator
 				return layout;
 
 			case MemberAccessExpressionSyntax member:
-				if (policy is not (IntegerConstantPolicy.NumericProbe or IntegerConstantPolicy.GlobalInitializer or IntegerConstantPolicy.EnumInitializer) && context is not null
-					&& TryEvaluateEnumMetadata(member, context, budget.Cancellation, out var metadata))
-				{
-					return extent ? IntegerConstantOperations.FormExtent(metadata) : FormInteger(metadata, TypeSymbol.Int, context);
-				}
+				if (policy is not (IntegerConstantPolicy.NumericProbe or IntegerConstantPolicy.GlobalInitializer or IntegerConstantPolicy.EnumInitializer) && context is not null)
+					return EvaluateEnumMetadata(member, context, policy, budget.Cancellation);
 
 				return new ConstantNotConstant("Member is not admitted static enum metadata.");
 
@@ -558,55 +555,70 @@ internal static class ConstantExpressionEvaluator
 		return storage is { } value ? key.Alignment ? value.Alignment : value.Size : null;
 	}, revisionIndependent: true);
 
-	private static bool TryEvaluateEnumMetadata(MemberAccessExpressionSyntax memberAccess, BindingContext context, CancellationToken cancellation, out long value)
+	/// <summary>
+	/// Selects the enum declaration in the current lexical environment before
+	/// requesting its immutable metadata facts.
+	/// </summary>
+	private static ConstantResult EvaluateEnumMetadata(MemberAccessExpressionSyntax memberAccess, BindingContext context, IntegerConstantPolicy policy, CancellationToken cancellation)
 	{
-		value = 0;
 		if (!TryGetDottedName(memberAccess, out var dottedName))
-			return false;
+			return new ConstantNotConstant("Member is not admitted static enum metadata.");
 
 		var dot = dottedName.LastIndexOf('.');
-		if (dot <= 0 || dot == dottedName.Length - 1)
-			return false;
+		if (dot <= 0 || dot == dottedName.Length - 1 || context.ResolveType(dottedName[..dot]) is not EnumTypeSymbol enumeration)
+			return new ConstantNotConstant("Member is not admitted static enum metadata.");
 
-		var enumName = dottedName[..dot];
-		var memberName = dottedName[(dot + 1)..];
-		if (context.ResolveType(enumName) is not EnumTypeSymbol enumType || enumType.Variants.Count == 0)
-			return false;
-
-		var key = new EnumMetadataKey(memberName, enumType.IsFlags, new EnumValues(enumType.Variants.Select(variant => variant.Value)));
-		var result = context.SemanticQueries.Get(EnumMetadata, key, cancellation);
-		if (result is not { } constant)
-			return false;
-
-		value = constant;
-		return true;
+		return EvaluateEnumMetadata(enumeration, dottedName[(dot + 1)..], context, policy, cancellation);
 	}
 
 	/// <summary>
-	/// Enum metadata depends on the exact numeric variants and flags policy,
-	/// not the spelling or the mutable enum symbol.
+	/// Shares the exact enum metadata calculation between static consumers
+	/// and executable expressions. Preserve the established int result type
+	/// for ordinary expressions and the separate checked extent domain.
 	/// </summary>
-	private static readonly QueryDefinition<EnumMetadataKey, long?> EnumMetadata = new("constant.enum.metadata", (query, key) =>
+	internal static ConstantResult EvaluateEnumMetadata(EnumTypeSymbol enumeration, string member, BindingContext context, IntegerConstantPolicy policy, CancellationToken cancellation = default)
+	{
+		var width = TypeSymbol.IntegerBitWidth(enumeration.StorageType);
+		var signed = TypeSymbol.IsSignedIntegerType(enumeration.StorageType);
+		var values = new EnumValues(enumeration.Variants.Select(variant => IntegerConstantOperations.Normalize(variant.Value, width, signed)));
+		var requireNonnegative = policy is IntegerConstantPolicy.CheckedExtent or IntegerConstantPolicy.DefaultArgument or IntegerConstantPolicy.EdgeOperand;
+		var key = new EnumMetadataKey(member, enumeration.IsFlags, requireNonnegative, values);
+		var result = context.SemanticQueries.Get(EnumMetadata, key, cancellation);
+		if (result is not { } constant)
+			return new ConstantInvalid("Enum metadata is not available under the selected constant policy.");
+
+		if (policy == IntegerConstantPolicy.CheckedExtent)
+			return IntegerConstantOperations.FormExtent(constant);
+
+		return FormInteger(constant, TypeSymbol.Int, context);
+	}
+
+	/// <summary>
+	/// Query keys retain mathematical discriminants, including unsigned high
+	/// bits, and the flags/consumer policy instead of mutable enum symbols.
+	/// </summary>
+	private static readonly QueryDefinition<EnumMetadataKey, BigInteger?> EnumMetadata = new("constant.enum.metadata", (query, key) =>
 	{
 		var values = key.Values.Items;
 		if (values.Count == 0)
 			return null;
 
+		var allowsBounds = !key.RequireNonnegative || values.All(value => value >= 0);
 		return key.Member switch
 		{
-			"Min" when values.All(value => value >= 0) => values.Min(),
-			"Max" when values.All(value => value >= 0) => values.Max(),
-			"Count" when key.IsFlags => values.Count(value => value > 0 && (value & (value - 1)) == 0),
-			"Count" => values.Count,
+			"Min" when allowsBounds => values.Min(),
+			"Max" when allowsBounds => values.Max(),
+			"Count" when key.IsFlags => new BigInteger(values.Count(value => value > 0 && (value & (value - 1)) == 0)),
+			"Count" => new BigInteger(values.Count),
 			_ => null
 		};
 	}, revisionIndependent: true);
 
-	private sealed record EnumMetadataKey(string Member, bool IsFlags, EnumValues Values);
+	private sealed record EnumMetadataKey(string Member, bool IsFlags, bool RequireNonnegative, EnumValues Values);
 
-	private sealed class EnumValues(IEnumerable<long> values) : IEquatable<EnumValues>
+	private sealed class EnumValues(IEnumerable<BigInteger> values) : IEquatable<EnumValues>
 	{
-		public IReadOnlyList<long> Items { get; } = Array.AsReadOnly(values.ToArray());
+		public IReadOnlyList<BigInteger> Items { get; } = Array.AsReadOnly(values.ToArray());
 
 		public bool Equals(EnumValues? other)
 		{

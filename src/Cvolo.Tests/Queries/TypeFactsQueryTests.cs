@@ -494,6 +494,28 @@ public sealed class TypeFactsQueryTests
 	}
 
 	/// <summary>
+	/// A ulong flag's high bit is atomic, not negative. Extents still reject
+	/// a mathematical maximum that exceeds their checked signed range.
+	/// </summary>
+	[Fact]
+	public void EnumMetadataUsesUnsignedStorage()
+	{
+		var context = new BindingContext();
+		var enumeration = new EnumTypeSymbol("WideFlags", [new("Low", 1), new("High", long.MinValue), new("Both", long.MinValue + 1)], TypeSymbol.ULong)
+		{
+			IsFlags = true
+		};
+		context.EnumTypes[enumeration.Name] = enumeration;
+		var count = new MemberAccessExpressionSyntax(default, new IdentifierExpressionSyntax(default, enumeration.Name), "Count");
+		var maximum = new MemberAccessExpressionSyntax(default, new IdentifierExpressionSyntax(default, enumeration.Name), "Max");
+
+		Assert.Equal(2, context.RequireEnumMetadata(enumeration, "Count"));
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out var extent));
+		Assert.Equal(2L, extent);
+		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out _));
+	}
+
+	/// <summary>
 	/// The complete signature reuses its physical transport but attaches current
 	/// nominal identities. A changed aggregate invalidates the signature.
 	/// </summary>
