@@ -239,109 +239,122 @@ internal sealed class GenericFunctionInstantiator(
 		return instSymbol;
 	}
 
-	// ---------------------------------------------------------------------------
-	// Generic extension members.
-	// A member that declares its own type parameters is parked as a template at declaration time
-	// because its signature may not resolve yet. A call site resolves the owner type, substitutes
-	// the supplied type arguments, and registers one concrete candidate in the owner's associated
-	// or instance overload table. Overload validation and code generation then see an ordinary
-	// symbol, so generic associated functions use exactly the same machinery as generic free
-	// functions: nothing here knows about receivers, except that an instance form keeps its
-	// synthetic 'this' at parameter index 0 and an associated form has none.
-	// ---------------------------------------------------------------------------
-
 	/// <summary>
-	/// Materializes one concrete candidate for a generic extension member template and registers it in
-	/// the owner's associated or instance overload table so the call being validated resolves against
-	/// a real signature. Returns null when the substituted signature does not resolve, in which case
-	/// the caller keeps its own "no matching candidate" reporting.
+	/// The selected concrete method signature and its exact declaration are retained until
+	/// commitment. A prepared candidate does not register an overload or enqueue a body.
 	/// </summary>
-	public FunctionSymbol? InstantiateGenericExtensionMethod(GenericExtensionMethodTemplate template, IReadOnlyList<TypeSymbol> typeArgs)
+	internal sealed record ExtensionCandidate(
+		GenericExtensionMethodTemplate Template,
+		TypeIdentity Key,
+		CompilationUnitSyntax Unit,
+		FunctionSymbol? Symbol,
+		IReadOnlyList<ParameterSyntax> Parameters,
+		Dictionary<string, TypeSymbol> Substitution,
+		IReadOnlyList<Diagnostic> Diagnostics,
+		bool Cached);
+
+	internal ExtensionCandidate PrepareGenericExtensionMethod(GenericExtensionMethodTemplate template, IReadOnlyList<TypeSymbol> typeArgs)
 	{
 		var method = template.Method;
-		if (typeArgs.Count != method.GenericParameters.Count)
-			return null;
-
-		// The declaration identifies the member and its receiver form. The concrete owner
-		// is part of the semantic key even for receiverless members; linkage spelling is
-		// retained separately for the existing overload and emission consumers.
-		var key = context.GetFunctionSpecializationKey(method, [template.OwnerType, .. typeArgs]);
-		var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(template.BaseMangledName, typeArgs.Select(t => t.Name)).CanonicalKey);
-		if (context.TryGetFunctionSpecialization(key, instName, method, out var existing))
-			return existing;
-
-		var declaringUnit = template.DeclaringUnit ?? context.RequireFunctionTemplateUnit(method);
-		var isAssociated = method.IsAssociated;
-		var overloadTable = isAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
-
+		var unit = template.DeclaringUnit ?? context.RequireFunctionTemplateUnit(method);
 		var methodSubstitution = context.CreateGenericSubstitution(method, method.GenericParameters, typeArgs);
 		var substitution = template.OwnerSubstitution?.WithInner(methodSubstitution) ?? methodSubstitution;
-		var substitutionMap = substitution.GetLexicalArguments();
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
-		try
+		var arguments = substitution.GetLexicalArguments();
+		var diagnosticStart = context.Diagnostics.Diagnostics.Count;
+		var constraints = context.ProbeGenericConstraints(method.GenericParameters, method.GenericParameterConstraints, typeArgs, arguments, substitution, unit);
+		foreach (var failure in constraints.Where(result => !result.Passed))
 		{
-			context.CurrentUnit = declaringUnit;
-			context.CurrentNamespace = declaringUnit.NamespaceDeclaration?.Name;
-			context.ValidateGenericConstraints(method.GenericParameters, method.GenericParameterConstraints, typeArgs, substitutionMap, method.Span, substitution);
-		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
+			context.ReportConstraintFailure(failure, unit, method.Span);
 		}
 
-		if (context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore)
+		var evidence = constraints.Where(result => result.Passed).Select(result => result.ProtocolEvidence).OfType<ProtocolConformanceEvidence>().ToArray();
+		var key = context.GetFunctionSpecializationKey(method, [template.OwnerType, .. typeArgs], evidence);
+		var name = context.NormalizeGenericName(MonomorphizationIdentity.For(template.BaseMangledName, typeArgs.Select(type => type.Name)).CanonicalKey);
+		// A declaration overload is a separate instance even when its generic arguments
+		// coincide. Keep stable source signature discrimination only for overloaded slots.
+		if (context.GenericExtensionMethodTemplates.TryGetValue((template.OwnerType.Identity, template.BaseMangledName), out var siblings) && siblings.Count > 1)
+		{
+			var signature = $"{method.IsAssociated}:{method.Receiver}:{string.Join(",", method.GenericParameters)}:({string.Join(",", method.Parameters.Select(parameter => parameter.Type))})";
+			name += "$overload$" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(signature)));
+		}
+
+		name = context.GetEvidenceSpecializationName(name, evidence);
+		var syntax = new List<ParameterSyntax>();
+		FunctionSymbol? symbol = null;
+		var cached = false;
+
+		if (constraints.All(result => result.Passed))
+		{
+			if (context.TryGetFunctionSpecialization(key, name, method, out var existing))
+			{
+				symbol = existing;
+				cached = true;
+			}
+			else if (ResolveRequiredSignatureType(method.ReturnType, substitution, unit, method.NameSpan) is { } returnType)
+			{
+				var parameters = new List<ParameterSymbol>();
+				if (!method.IsAssociated)
+					parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(template.OwnerType, isMutable: method.Receiver == ReceiverContract.Refvar)));
+
+				foreach (var parameter in method.Parameters)
+				{
+					var type = ResolveRequiredSignatureType(parameter.Type, substitution, unit, parameter.Span);
+					if (type is null)
+						break;
+
+					var bound = SubstituteParameter(parameter, type, arguments, unit, legacyDispatch: false);
+					parameters.Add(bound.Symbol);
+					syntax.Add(bound.Syntax);
+				}
+
+				if (syntax.Count == method.Parameters.Count)
+				{
+					symbol = new FunctionSymbol(name, returnType, parameters)
+					{
+						Visibility = method.Visibility,
+						SafetyTier = method.Modifier ?? SafetyTier.Safe,
+						DeclaringUnit = unit,
+						CallableKind = method.IsAssociated ? CallableKind.Associated : CallableKind.InstanceExtension
+					};
+
+					if (method.Attributes.Any(attribute => attribute.Name.Contains("UnsafeBody", StringComparison.Ordinal)))
+					{
+						symbol.IsUnsafeBody = true;
+						symbol.SafetyTier = SafetyTier.Unsafe;
+					}
+
+					if (method.Attributes.Any(attribute => attribute.Name.Contains("MustUse", StringComparison.Ordinal)))
+						symbol.IsMustUse = true;
+				}
+			}
+		}
+
+		var diagnostics = context.Diagnostics.TakeSince(diagnosticStart);
+		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+			symbol = null;
+
+		return new ExtensionCandidate(template, key, unit, symbol, syntax.AsReadOnly(), arguments, diagnostics, cached);
+	}
+
+	/// <summary>
+	/// Registers only the uniquely selected extension candidate. Deferred validation consumes
+	/// its exact symbol and original unit, rather than selecting another overload by name.
+	/// </summary>
+	internal FunctionSymbol? CommitGenericExtensionMethod(ExtensionCandidate candidate)
+	{
+		if (candidate.Symbol is not { } symbol)
 			return null;
 
-		var returnType = ResolveRequiredSignatureType(method.ReturnType, substitution, declaringUnit, method.NameSpan);
-		if (returnType is null)
-			return null;
+		if (candidate.Cached)
+			return symbol;
 
-		// The receiver is part of the signature shape, not of the substitution map: the owner is
-		// already concrete, and an associated function must not acquire one.
-		var parameters = new List<ParameterSymbol>();
-		var instParameters = new List<ParameterSyntax>();
-
-		if (!isAssociated)
-			parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(template.OwnerType, isMutable: false)));
-
-		for (var index = 0; index < method.Parameters.Count; index++)
-		{
-			var param = method.Parameters[index];
-			var paramType = ResolveRequiredSignatureType(param.Type, substitution, declaringUnit, param.Span);
-			if (paramType is null)
-				return null;
-
-			var substituted = SubstituteParameter(param, paramType, substitutionMap, declaringUnit, legacyDispatch: false);
-			parameters.Add(substituted.Symbol);
-			instParameters.Add(substituted.Syntax);
-		}
-
-		var instSymbol = new FunctionSymbol(instName, returnType, parameters)
-		{
-			Visibility = method.Visibility,
-			SafetyTier = method.Modifier ?? SafetyTier.Safe,
-			DeclaringUnit = declaringUnit,
-			CallableKind = isAssociated ? CallableKind.Associated : CallableKind.InstanceExtension
-		};
-
-		if (method.Attributes.Any(a => a.Name.Contains("UnsafeBody", StringComparison.Ordinal)))
-		{
-			instSymbol.IsUnsafeBody = true;
-			instSymbol.SafetyTier = SafetyTier.Unsafe;
-		}
-
-		if (method.Attributes.Any(a => a.Name.Contains("MustUse", StringComparison.Ordinal)))
-			instSymbol.IsMustUse = true;
-
-		context.RegisterFunctionSpecialization(key, instSymbol);
-		// Extension bodies are validated later (ValidationPass drains
-		// MonomorphizedExtensionDecls); mark the specialization Pending until that completes.
-		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
-		context.Globals.Declare(instSymbol);
-		context.SymbolUnits[instName] = declaringUnit;
+		var template = candidate.Template;
+		var method = template.Method;
+		var overloadTable = method.IsAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
+		context.RegisterFunctionSpecialization(candidate.Key, symbol);
+		context.SetMonomorphizationState(symbol, MonomorphizationState.Pending);
+		context.Globals.Declare(symbol);
+		context.SymbolUnits[symbol.Name] = candidate.Unit;
 
 		if (!overloadTable.TryGetValue(template.BaseMangledName, out var candidates))
 		{
@@ -349,19 +362,15 @@ internal sealed class GenericFunctionInstantiator(
 			overloadTable[template.BaseMangledName] = candidates;
 		}
 
-		candidates.Add(instSymbol);
-
-		// The body and node are registered as a monomorphized extension member so that validation,
-		// prototype declaration, and body emission all pick the candidate up through the existing
-		// generic-owner path (which already distinguishes associated from receiver-backed members).
-		var instBody = new GenericSyntaxSpecializer(substitutionMap).RewriteBlock(method.Body);
-		var instDecl = new FunctionDeclarationSyntax(
+		candidates.Add(symbol);
+		var body = new GenericSyntaxSpecializer(candidate.Substitution).RewriteBlock(method.Body);
+		var declaration = new FunctionDeclarationSyntax(
 			method.Span,
-			returnType.Name,
-			instName,
+			symbol.ReturnType.Name,
+			symbol.Name,
 			[],
-			instParameters,
-			instBody,
+			candidate.Parameters,
+			body,
 			method.Attributes,
 			method.Modifier,
 			method.Receiver,
@@ -371,9 +380,8 @@ internal sealed class GenericFunctionInstantiator(
 			method.CallingConvention,
 			method.BindingKind);
 
-		context.RegisterGeneratedExtension(instDecl, instSymbol, template.OwnerType);
-
-		return instSymbol;
+		context.RegisterGeneratedExtension(declaration, symbol, template.OwnerType);
+		return symbol;
 	}
 
 	// ---------------------------------------------------------------------------

@@ -272,15 +272,11 @@ internal sealed class ExpressionValidator(
 
 					if (call.TypeArguments.Count > 0)
 					{
-						// A generic extension member is reached through its owner type. Instantiate it first so a
-						// concrete candidate lands in the owner's overload table, then let the ordinary
-						// receiver-splitting overload path resolve the call against it.
-						var extensionMember = TryInstantiateGenericExtensionMember(call, argTypes, scope);
-						if (extensionMember is not null)
+						// Explicit extension candidates are ranked before committing any specialization.
+						if (TryResolveGenericExtensionMember(call, argTypes, scope, out func))
 						{
-							func = extensionMember == true
-								? ResolveInstantiatedExtensionMember(call, argTypes, scope, out mismatch, out mismatchOwnerName)
-								: null;
+							if (func is null)
+								return;
 						}
 						else
 						{
@@ -437,15 +433,8 @@ internal sealed class ExpressionValidator(
 						// unresolved and the generic overload message is suppressed.
 						if (func is null)
 						{
-							var extensionMember = TryInstantiateGenericExtensionMember(call, argTypes, scope);
-							if (extensionMember is not null)
-							{
-								func = extensionMember == true
-									? ResolveInstantiatedExtensionMember(call, argTypes, scope, out mismatch, out mismatchOwnerName)
-									: null;
-								if (func is null)
-									return;
-							}
+							if (TryResolveGenericExtensionMember(call, argTypes, scope, out func) && func is null)
+								return;
 						}
 					}
 
@@ -1567,10 +1556,11 @@ internal sealed class ExpressionValidator(
 	/// (invalid arguments, or an open TypeParameterSymbol argument while binding a template). True when
 	/// a concrete candidate was registered and the call should be resolved again.
 	/// </returns>
-	private bool? TryInstantiateGenericExtensionMember(CallExpressionSyntax call, IReadOnlyList<TypeSymbol> argTypes, SymbolTable scope)
+	private bool TryResolveGenericExtensionMember(CallExpressionSyntax call, IReadOnlyList<TypeSymbol> argTypes, SymbolTable scope, out FunctionSymbol? selected)
 	{
+		selected = null;
 		if (!Overloads.TrySplitDottedReceiver(call.FunctionName, scope, out var receiverIsValue, out var receiverType, out var memberName))
-			return null;
+			return false;
 
 		TypeSymbol? ownerType;
 		if (receiverIsValue)
@@ -1580,12 +1570,12 @@ internal sealed class ExpressionValidator(
 				ownerType = receiverPointer.ReferencedType;
 
 			if (ownerType is null)
-				return null;
+				return true;
 		}
 		else if (!context.TrySplitTypeQualifiedName(call.FunctionName, context.CurrentUnit, out var ownerTypeName, out _)
 			|| !context.TryResolveTypeByLookupName(ownerTypeName, context.CurrentUnit, out ownerType))
 		{
-			return null;
+			return false;
 		}
 
 		// A value receiver can only reach a receiver-backed member, and a type receiver only a
@@ -1595,17 +1585,17 @@ internal sealed class ExpressionValidator(
 			.ToList();
 
 		if (templates.Count == 0)
-			return null;
+			return false;
 
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
-		var template = templates.FirstOrDefault(t => t.Method.GenericParameters.Count == call.TypeArguments.Count);
-		if (template is null)
+		var eligible = templates.Where(template => template.Method.GenericParameters.Count == call.TypeArguments.Count).ToList();
+		if (eligible.Count == 0)
 		{
 			var expected = templates.Min(t => t.Method.GenericParameters.Count);
 			var expectedArgs = expected == 1 ? "argument" : "arguments";
 			context.Diagnostics.Report(currentFileContext, call.Span,
 				$"Function '{call.FunctionName}' expects {expected} type {expectedArgs} but received {call.TypeArguments.Count}", DiagnosticIds.FunctionExpectsTypeButReceived);
-			return false;
+			return true;
 		}
 
 		var typeArgs = new List<TypeSymbol>(call.TypeArguments.Count);
@@ -1615,7 +1605,7 @@ internal sealed class ExpressionValidator(
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Unknown type '{writtenTypeArg}' in type argument list of '{call.FunctionName}'", DiagnosticIds.UnknownTypeInTypeArgumentListOf);
-				return false;
+				return true;
 			}
 
 			typeArgs.Add(resolvedTypeArg);
@@ -1629,15 +1619,34 @@ internal sealed class ExpressionValidator(
 		// concrete type arguments; generic-scope validation intentionally suppresses the unresolved
 		// concrete-overload diagnostic for that open call.
 		if (typeArgs.Any(ContainsTypeParameter))
-			return false;
+			return true;
 
-		if (Generics.InstantiateGenericExtensionMethod(template, typeArgs) is null)
+		var candidates = eligible.Select(template => Generics.PrepareGenericExtensionMethod(template, typeArgs)).ToList();
+		var symbols = candidates.Select(candidate => candidate.Symbol).OfType<FunctionSymbol>().ToList();
+		var winner = Overloads.SelectExplicitExtensionCandidate(call, argTypes, scope, ownerType, symbols, out var ambiguous);
+		if (winner is null)
 		{
-			context.Diagnostics.Report(currentFileContext, call.Span,
-				$"Cannot resolve the signature of '{call.FunctionName}' for the given type arguments", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
-			return false;
+			if (ambiguous)
+			{
+				context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan,
+					$"Call to '{call.FunctionName}' is ambiguous between multiple overloads.", DiagnosticIds.AmbiguousFunctionConversion);
+			}
+			else if (symbols.Count == 0 && candidates.FirstOrDefault(candidate => candidate.Diagnostics.Count > 0) is { } failed)
+			{
+				context.Diagnostics.AddDiagnostics(failed.Diagnostics);
+			}
+			else
+			{
+				context.Diagnostics.Report(currentFileContext, call.Span,
+					$"Cannot resolve the signature of '{call.FunctionName}' for the given type arguments", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+			}
+
+			return true;
 		}
 
+		var chosen = candidates.Single(candidate => ReferenceEquals(candidate.Symbol, winner));
+		context.Diagnostics.AddDiagnostics(chosen.Diagnostics);
+		selected = Generics.CommitGenericExtensionMethod(chosen);
 		return true;
 	}
 
@@ -1763,19 +1772,6 @@ internal sealed class ExpressionValidator(
 
 		return Generics.PrepareGenericFunction(templateDecl, typeArgs, templateName);
 	}
-
-	/// <summary>
-	/// Resolves a call whose generic extension member was just instantiated, reusing the ordinary
-	/// overload path so receiver form, receiver conversion, and the wrong-receiver-form diagnostics
-	/// behave exactly as they do for a non-generic member.
-	/// </summary>
-	private FunctionSymbol? ResolveInstantiatedExtensionMember(
-		CallExpressionSyntax call,
-		IReadOnlyList<TypeSymbol> argTypes,
-		SymbolTable scope,
-		out DottedCallMismatch mismatch,
-		out string? mismatchOwnerName)
-		=> Calls.ResolveOrdinaryCall(call, argTypes, scope, out mismatch, out mismatchOwnerName);
 
 	/// <summary>
 	/// Validates member access and returns the resolved semantic member type when available.

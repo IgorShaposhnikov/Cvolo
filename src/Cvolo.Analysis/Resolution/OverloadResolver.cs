@@ -303,6 +303,9 @@ internal sealed class OverloadResolver(BindingContext context)
 		var writtenParameterCount = call is null
 			? adjustedArgumentTypes.Count
 			: adjustedArgumentTypes.Count - call.Arguments.Count + call.WrittenArgumentCount;
+		candidates.RemoveAll(candidate => (candidate.IsInstanceExtension || candidate.IsAssociated)
+			&& context.MonomorphizedFunctions.TryGetValue(candidate.Name, out var instance)
+			&& ReferenceEquals(instance, candidate));
 		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
 	}
 
@@ -315,6 +318,29 @@ internal sealed class OverloadResolver(BindingContext context)
 		out bool ambiguous)
 	{
 		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, null, out ambiguous);
+	}
+
+	/// <summary>
+	/// Ranks only eligible generic extension declarations using the ordinary receiver
+	/// adjustment and conversion policy. Already generated instances are not a second
+	/// source of candidates for explicit generic arguments.
+	/// </summary>
+	internal FunctionSymbol? SelectExplicitExtensionCandidate(CallExpressionSyntax call, IReadOnlyList<TypeSymbol> argumentTypes,
+		SymbolTable scope, TypeSymbol owner, IReadOnlyList<FunctionSymbol> candidates, out bool ambiguous)
+	{
+		ambiguous = false;
+		if (!TrySplitDottedReceiver(call.FunctionName, scope, out var receiver))
+			return null;
+
+		var adjusted = argumentTypes.ToList();
+		var writtenCount = call.WrittenArgumentCount;
+		if (receiver.IsValue)
+		{
+			adjusted.Insert(0, new PointerTypeSymbol(owner, isMutable: receiver.IsMutable));
+			writtenCount++;
+		}
+
+		return SelectBestCandidate(candidates, adjusted, writtenCount, call, out ambiguous);
 	}
 
 	private FunctionSymbol? SelectBestCandidateCore(IReadOnlyList<FunctionSymbol> candidates, IReadOnlyList<TypeSymbol> adjustedArgumentTypes, int writtenParameterCount, CallExpressionSyntax? call, LookupShape? lookup, out bool ambiguous)
