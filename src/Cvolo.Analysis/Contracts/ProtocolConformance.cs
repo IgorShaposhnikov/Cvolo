@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -131,32 +132,44 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			}
 		}
 
+		// Capture only defaults for this requirement. Resolve their canonical signatures in
+		// the current context before publishing immutable evidence to the query runtime.
 		if (!context.ProtocolDefaults.TryGetValue(ownerName, out var defaults))
-			return false;
+		{
+			return context.SemanticQueries.Get(DefaultMemberMatch,
+				new DefaultMatchKey(ownerName, member.Name, null, new CanonicalSignatureSet([])));
+		}
 
 		var memberToken = ProtocolCanonicalizer.BuildMemberToken(
-			member,
-			ownerGenerics,
-			context,
-			selfReplacement: null,
-			protocol.GenericTypeArguments);
-
+			member, ownerGenerics, context, selfReplacement: null, protocol.GenericTypeArguments);
+		var tokens = new List<string>();
 		foreach (var (defaultName, declaration) in defaults)
 		{
 			if (defaultName != member.Name)
 				continue;
 
-			var defaultToken = ProtocolCanonicalizer.BuildFunctionToken(
-				declaration,
-				ownerGenerics,
-				context,
-				protocol.GenericTypeArguments);
-			if (defaultToken == memberToken)
-				return true;
+			var token = ProtocolCanonicalizer.BuildFunctionToken(declaration, ownerGenerics, context, protocol.GenericTypeArguments);
+			tokens.Add(token);
+			if (token == memberToken)
+				break;
 		}
 
-		return false;
+		var signatures = new CanonicalSignatureSet(tokens);
+		var key = new DefaultMatchKey(ownerName, member.Name, memberToken, signatures);
+		return context.SemanticQueries.Get(DefaultMemberMatch, key);
 	}
+
+	private sealed record DefaultMatchKey(string Owner, string Member, string? RequiredToken, CanonicalSignatureSet Signatures);
+
+	/// <summary>
+	/// Determines default applicability from the observed signature set, including
+	/// an empty set. A change in an inherited default's signature changes the key.
+	/// No default body or declaration from another universe is retained.
+	/// </summary>
+	private static readonly QueryDefinition<DefaultMatchKey, bool> DefaultMemberMatch = new("conformance.protocol.default", (query, key) =>
+	{
+		return key.RequiredToken is not null && key.Signatures.Tokens.Contains(key.RequiredToken, StringComparer.Ordinal);
+	}, revisionIndependent: true);
 
 	/// <summary>
 	/// Returns the declared generic arity of a concrete generic struct or union instance.
@@ -193,7 +206,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			return false;
 
 		var concreteToken = BuildConcreteCanonicalToken(candidate, member.Name);
-		if (protocol.CanonicalMembers.Contains(concreteToken))
+		if (context.SemanticQueries.Get(CanonicalMemberMatch, new CanonicalMatchKey(new CanonicalSignatureSet(protocol.CanonicalMembers), concreteToken)))
 			return true;
 
 		if (MemberReferencesSelf(member)
@@ -219,6 +232,42 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			return false;
 
 		return true;
+	}
+
+	/// <summary>
+	/// Canonical signature matching uses the complete set of protocol signature tokens.
+	/// Negative matches are reusable only for equal immutable signature evidence.
+	/// Deferred semantic type matching still runs in the current binding context.
+	/// </summary>
+	private static readonly QueryDefinition<CanonicalMatchKey, bool> CanonicalMemberMatch = new("conformance.protocol.canonical", (_, key) =>
+	{
+		return key.Signatures.Tokens.Contains(key.Candidate, StringComparer.Ordinal);
+	}, revisionIndependent: true);
+
+	private sealed record CanonicalMatchKey(CanonicalSignatureSet Signatures, string Candidate);
+
+	private sealed class CanonicalSignatureSet(IEnumerable<string> tokens) : IEquatable<CanonicalSignatureSet>
+	{
+		public IReadOnlyList<string> Tokens { get; } = Array.AsReadOnly(tokens.OrderBy(token => token, StringComparer.Ordinal).ToArray());
+
+		public bool Equals(CanonicalSignatureSet? other)
+		{
+			return other is not null && Tokens.SequenceEqual(other.Tokens, StringComparer.Ordinal);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is CanonicalSignatureSet other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var token in Tokens)
+				hash.Add(token, StringComparer.Ordinal);
+
+			return hash.ToHashCode();
+		}
 	}
 
 	/// <summary>

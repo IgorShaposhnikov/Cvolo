@@ -40,6 +40,12 @@ public sealed record ExternalSemanticUnit(
 	public Func<CompilationUnitSyntax>? SyntaxFactory { get; init; }
 
 	/// <summary>
+	/// Exact serialized producer API used to reconstruct synthetic declarations.
+	/// Null means no verified serialized representation is available.
+	/// </summary>
+	public string? SerializedApi { get; init; }
+
+	/// <summary>
 	/// Creates a generation-owned syntax tree, preserving metadata and source provenance.
 	/// </summary>
 	public ExternalSemanticUnit CreateIndependentUnit()
@@ -194,6 +200,7 @@ public static class ProjectUniverseLoader
 			var certificates = artifact.ApiMetadata.GetDefaultabilityCertificates();
 			var callableDefaults = artifact.ApiMetadata.GetCallableDefaults();
 			var skipGenericTemplates = artifact.TemplateUnits.Count > 0;
+			var serializedApi = Convert.ToBase64String(artifact.ApiMetadata.Serialize());
 			var packageUnits = artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates);
 			for (var index = 0; index < packageUnits.Count; index++)
 			{
@@ -209,6 +216,7 @@ public static class ProjectUniverseLoader
 					artifact.ArtifactFingerprint,
 					artifact.ApiMetadata.GetAbiContracts(TargetTriple.HostTriple(), IntPtr.Size))
 				{
+					SerializedApi = serializedApi,
 					SyntaxFactory = () => artifact.ApiMetadata.CreateCompilationUnits(artifact.PackageId, artifact.Version, skipGenericTemplates)[unitIndex]
 				});
 			}

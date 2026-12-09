@@ -28,6 +28,7 @@ public sealed class ProjectSnapshot
 	private string? _snapshotId;
 
 	internal QuerySnapshot SemanticQueries { get; }
+	internal QueryInputs CompilationInputs { get; }
 
 	/// <summary>
 	/// The identifier of the project this snapshot belongs to.
@@ -78,7 +79,8 @@ public sealed class ProjectSnapshot
 		IReadOnlyList<string> baseSourceFiles,
 		(IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? preparsed,
 		ICompilerObserver? observer,
-		ProjectSnapshot? previous)
+		ProjectSnapshot? previous,
+		QueryCacheMode? queryMode)
 	{
 		ProjectId = projectId;
 		_documents = documents;
@@ -87,7 +89,8 @@ public sealed class ProjectSnapshot
 		BaseSourceFiles = baseSourceFiles;
 		_preparsed = preparsed;
 		Observer = observer ?? NoopCompilerObserver.Instance;
-		SemanticQueries = new QuerySnapshot(new QueryInputs(), previous?.SemanticQueries, Observer);
+		CompilationInputs = WorkspaceSemanticInputs.Capture(documents, externalUnits, baseSourceFiles, previous?.CompilationInputs);
+		SemanticQueries = new QuerySnapshot(CompilationInputs, previous?.SemanticQueries, Observer, mode: queryMode);
 		// Preserve eager identity when recording is already enabled; defer it otherwise.
 		var initialSnapshotId = SnapshotId;
 		DocumentIds = [.. documents.Keys];
@@ -96,7 +99,7 @@ public sealed class ProjectSnapshot
 		_lazyCodeFixes = new ObservedLazy<CodeFixIndex>(() => CodeFixIndex.Build(this), Observer, "code_fixes", initialSnapshotId, this);
 		_lazyOccurrences = new ObservedLazy<OccurrenceIndex>(() => OccurrenceIndex.Build(this), Observer, "occurrences", initialSnapshotId, this);
 		_lazyParsedUnits = new ObservedLazy<IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?>>(
-			() => ParserAdapter.ParseFresh(_documents, Observer).UnitsByDocument, Observer, "parsed_units", initialSnapshotId, this);
+			() => ParserAdapter.ParseFresh(_documents, Observer, CompilationInputs).UnitsByDocument, Observer, "parsed_units", initialSnapshotId, this);
 	}
 
 	internal static ProjectSnapshot CreateOwned(
@@ -107,9 +110,10 @@ public sealed class ProjectSnapshot
 		IReadOnlyList<string>? baseSourceFiles = null,
 		(IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics)? preparsed = null,
 		ICompilerObserver? observer = null,
-		ProjectSnapshot? previous = null)
+		ProjectSnapshot? previous = null,
+		QueryCacheMode? queryMode = null)
 	{
-		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous);
+		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous, queryMode);
 
 		foreach (var document in snapshot.Documents.Values)
 			document.OwningSnapshot = snapshot;
@@ -124,7 +128,7 @@ public sealed class ProjectSnapshot
 	/// </summary>
 	internal (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll()
 	{
-		return _preparsed ?? ParserAdapter.ParseAll(_documents, Observer);
+		return _preparsed ?? ParserAdapter.ParseAll(_documents, Observer, CompilationInputs);
 	}
 
 	/// <summary>
@@ -411,6 +415,15 @@ public sealed class ProjectSnapshot
 	/// </summary>
 	public ProjectSnapshot WithDocument(DocumentId documentId, SourceText source)
 	{
+		return WithDocument(documentId, source, null);
+	}
+
+	/// <summary>
+	/// Constructs a real edited workspace revision with a selected query retention
+	/// policy, so acceptance tests exercise the ordinary parser and binder.
+	/// </summary>
+	internal ProjectSnapshot WithDocument(DocumentId documentId, SourceText source, QueryCacheMode? queryMode)
+	{
 		ArgumentNullException.ThrowIfNull(source);
 
 		if (!_documents.TryGetValue(documentId, out var existing))
@@ -425,6 +438,6 @@ public sealed class ProjectSnapshot
 		}
 
 		var externalUnits = _externalUnits.Select(unit => unit.CreateIndependentUnit()).ToArray();
-		return CreateOwned(ProjectId, newDocuments, externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this);
+		return CreateOwned(ProjectId, newDocuments, externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this, queryMode: queryMode);
 	}
 }

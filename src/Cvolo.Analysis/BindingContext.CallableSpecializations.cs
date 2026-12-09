@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -141,7 +142,12 @@ public sealed partial class BindingContext
 	/// </summary>
 	public MonomorphizationState GetMonomorphizationState(FunctionSymbol symbol)
 	{
-		return _monomorphizationStates.GetValueOrDefault(symbol, MonomorphizationState.Absent);
+		var key = new SpecializationStateKey(_specializationQueryScope, symbol);
+		var input = SpecializationStateInput(key);
+		if (!_monomorphizationStates.ContainsKey(symbol))
+			SemanticQueries.SetBindingInput(input, MonomorphizationState.Absent);
+
+		return SemanticQueries.Get(SpecializationStateQuery, key);
 	}
 
 	/// <summary>
@@ -151,7 +157,50 @@ public sealed partial class BindingContext
 	internal void SetMonomorphizationState(FunctionSymbol symbol, MonomorphizationState state)
 	{
 		_monomorphizationStates[symbol] = state;
+		SemanticQueries.SetBindingInput(SpecializationStateInput(new SpecializationStateKey(_specializationQueryScope, symbol)), state);
 	}
+
+	private readonly object _specializationQueryScope = new();
+
+	/// <summary>
+	/// A readiness key is scoped to the exact callable in its owning binding context.
+	/// Reference equality prevents a linkage name from serving as semantic identity.
+	/// </summary>
+	private sealed class SpecializationStateKey(object scope, FunctionSymbol symbol) : IEquatable<SpecializationStateKey>
+	{
+		public object Scope { get; } = scope;
+		public FunctionSymbol Symbol { get; } = symbol;
+
+		public bool Equals(SpecializationStateKey? other)
+		{
+			return other is not null && ReferenceEquals(Scope, other.Scope) && ReferenceEquals(Symbol, other.Symbol);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is SpecializationStateKey other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			return HashCode.Combine(Scope, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Symbol));
+		}
+	}
+
+	private static QueryInput<MonomorphizationState> SpecializationStateInput(SpecializationStateKey key)
+	{
+		return new QueryInput<MonomorphizationState>("specialization.state", key);
+	}
+
+	/// <summary>
+	/// Reads the current state of a registered specialization. Pending is explicit
+	/// provisional evidence and never implies a completed body. State publications
+	/// invalidate earlier readers, and the callable identity cannot cross revisions.
+	/// </summary>
+	private static readonly QueryDefinition<SpecializationStateKey, MonomorphizationState> SpecializationStateQuery = new("specialization.state", (query, key) =>
+	{
+		return query.Read(SpecializationStateInput(key));
+	});
 
 	/// <summary>
 	/// Read-only diagnostic and compatibility snapshot indexed by existing linkage names.

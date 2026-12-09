@@ -925,4 +925,34 @@ public sealed class TypeLayoutServiceTests
 		Assert.True(service.TryGetLayout(outer, out var completed));
 		Assert.Equal(16L, completed.Size);
 	}
+
+	/// <summary>
+	/// Nested offset queries depend on the current physical shape and reuse only
+	/// immutable plans. A removed member cannot inherit its former offset.
+	/// </summary>
+	[Fact]
+	public void FieldOffsetsReuseAndInvalidateNestedPhysicalPlans()
+	{
+		var inputs = new QueryInputs();
+		var firstQueries = new QuerySnapshot(inputs);
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8);
+		var first = new TypeLayoutService(target, firstQueries);
+		var oldType = SequentialStruct("Outer", ("Prefix", TypeSymbol.Byte),
+			("Child", SequentialStruct("Inner", ("Prefix", TypeSymbol.Byte), ("Value", TypeSymbol.Int))));
+		Assert.Equal<long?>(8L, first.TryGetFieldOffset(oldType, ["Child", "Value"]));
+
+		var nextQueries = firstQueries.ApplyChanges(inputs);
+		var next = new TypeLayoutService(target, nextQueries);
+		var inner = SequentialStruct("Inner", ("Prefix", TypeSymbol.Byte), ("Value", TypeSymbol.Int));
+		var outer = SequentialStruct("Outer", ("Prefix", TypeSymbol.Byte), ("Child", inner));
+		Assert.Equal<long?>(8L, next.TryGetFieldOffset(outer, ["Child", "Value"]));
+		Assert.Equal(1L, nextQueries.GetFamilyStatistics("layout.offset").Reuses);
+
+		inner.PopulateFields([new StructFieldSymbol("Prefix", TypeSymbol.Byte), new StructFieldSymbol("Value", TypeSymbol.Long)]);
+		Assert.Equal<long?>(16L, next.TryGetFieldOffset(outer, ["Child", "Value"]));
+		Assert.Equal(1L, nextQueries.GetFamilyStatistics("layout.offset").Computations);
+		Assert.Null(next.TryGetFieldOffset(outer, ["Child", "Missing"]));
+		Assert.Equal<long?>(8L, first.TryGetFieldOffset(oldType, ["Child", "Value"]));
+		GC.KeepAlive(firstQueries);
+	}
 }

@@ -8,22 +8,51 @@ namespace Cvolo.Analysis.Queries;
 internal sealed class QueryContext(QueryExecution execution, Dictionary<object, object> reads)
 {
 	private bool _active = true;
+	private readonly List<QueryDiagnostic> _diagnostics = [];
+	internal QueryResultStatus Status { get; private set; } = QueryResultStatus.Success;
+	internal IReadOnlyList<QueryDiagnostic> Diagnostics => _diagnostics;
 
 	public T Read<T>(QueryInput<T> input)
 	{
 		CheckCancellation();
-		var entry = execution.Snapshot.Inputs.Read(input);
+		if (!execution.Snapshot.Inputs.TryRead(input, out var entry))
+			throw new MissingQueryInputException(input.Name);
 		reads[input] = entry.Stamp;
 		return (T)entry.Value!;
 	}
 
 	public TResult Require<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
 	{
+		return RequireResult(definition, key).Value;
+	}
+
+	/// <summary>
+	/// Demands a dependency's complete result. Diagnostic propagation is explicit
+	/// so rejecting a speculative overload cannot leak its diagnostics.
+	/// </summary>
+	public QueryResult<TResult> RequireResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
+	{
 		CheckCancellation();
 		var request = definition.Request(key);
 		var entry = execution.Get(request);
 		reads[request] = entry.Stamp;
-		return (TResult)entry.Value!;
+		return entry.AsResult<TResult>();
+	}
+
+	/// <summary>
+	/// Reports a diagnostic into this computation only. Failed or cancelled
+	/// evaluations never publish the collector.
+	/// </summary>
+	public void Report(QueryDiagnostic diagnostic)
+	{
+		CheckCancellation();
+		_diagnostics.Add(diagnostic);
+	}
+
+	public void SetStatus(QueryResultStatus status)
+	{
+		CheckCancellation();
+		Status = status;
 	}
 
 	public void CheckCancellation()
@@ -41,20 +70,40 @@ internal sealed class QueryContext(QueryExecution execution, Dictionary<object, 
 }
 
 /// <summary>
+/// A historical child may require an input that the current binding stage has not captured.
+/// Fresh evaluation still treats a missing required input as an internal contract violation.
+/// </summary>
+internal sealed class MissingQueryInputException(string name) : InvalidOperationException($"Semantic query input '{name}' has not been captured.")
+{
+}
+
+/// <summary>
 /// An actual unresolved dependency cycle, distinct from speculative validation recursion.
-/// Domain callers must translate this into their own semantic diagnostic where appropriate.
 /// </summary>
 internal sealed class QueryCycleException(string chain) : InvalidOperationException(chain)
 {
 }
 
 /// <summary>
+/// Resource exhaustion is distinct from cancellation and an invalid semantic program.
+/// </summary>
+internal sealed class QueryBudgetExceededException(string message) : InvalidOperationException(message)
+{
+}
+
+/// <summary>
+/// Initial configurable runtime safeguards, not limits on Cvolo type or generic arity.
+/// </summary>
+internal sealed record QueryLimits(int MaxDepth = 512, int MaxWork = 1_000_000, int MaxRetainedEntries = 32768);
+
+/// <summary>
 /// Executes one request chain. Failed validation and failed evaluation never publish
 /// their collectors. A validation-only cycle unwinds to its owning validation frame.
 /// </summary>
-internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken cancellation)
+internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken cancellation, QueryLimits limits)
 {
 	private readonly List<Frame> _active = new();
+	private int _work;
 
 	internal QuerySnapshot Snapshot { get; } = snapshot;
 
@@ -63,9 +112,22 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 		cancellation.ThrowIfCancellationRequested();
 	}
 
-	internal QueryEntry Get(QueryRequest request)
+	/// <summary>
+	/// Charges actual demand and dependency validation work rather than language arity.
+	/// Resource exhaustion aborts the request without publishing an artificial semantic result.
+	/// </summary>
+	private void ChargeWork()
 	{
 		CheckCancellation();
+		if (_work >= limits.MaxWork)
+			throw new QueryBudgetExceededException("Semantic query work budget exhausted.");
+
+		_work++;
+	}
+
+	internal QueryEntry Get(QueryRequest request)
+	{
+		ChargeWork();
 		var index = _active.FindIndex(frame => frame.Request.Equals(request));
 		if (index >= 0)
 		{
@@ -79,6 +141,9 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 
 		if (Snapshot.TryGet(request, out var existing))
 			return existing;
+
+		if (_active.Count >= limits.MaxDepth)
+			throw new QueryBudgetExceededException("Semantic query dependency depth budget exhausted.");
 
 		var frame = new Frame(request);
 		_active.Add(frame);
@@ -95,12 +160,17 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 					if (Validate(candidate, validationReads))
 					{
 						CheckCancellation();
-						return Snapshot.Publish(request, candidate.Value, candidate.Stamp, validationReads, reused: true);
+						return Snapshot.Publish(request, candidate.Value, candidate.Stamp, validationReads, candidate.Status, candidate.Diagnostics, reused: true);
 					}
 				}
 				catch (ValidationCycleException exception) when (ReferenceEquals(exception.Owner, frame))
 				{
 					// The old edge is not evidence of a cycle in the current program.
+				}
+				catch (MissingQueryInputException)
+				{
+					// Historical dependencies can refer to inputs captured only on the
+					// previous branch. Fresh evaluation decides which current inputs it needs.
 				}
 			}
 
@@ -112,7 +182,7 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 			{
 				var value = request.Evaluate(context);
 				CheckCancellation();
-				return Snapshot.Publish(request, value, new object(), reads, reused: false);
+				return Snapshot.Publish(request, value, new object(), reads, context.Status, context.Diagnostics, reused: false);
 			}
 			finally
 			{
@@ -129,10 +199,16 @@ internal sealed class QueryExecution(QuerySnapshot snapshot, CancellationToken c
 	{
 		foreach (var dependency in candidate.Dependencies)
 		{
-			CheckCancellation();
+			ChargeWork();
 			object stamp;
 			if (dependency.Key is QueryRequest request)
 			{
+				// The historical request may retain an arena-local key or callback.
+				// Never execute it in the current revision to test its validity.
+				// Recompute the parent, which must demand current dependencies.
+				if (!request.Reusable)
+					return false;
+
 				stamp = Get(request).Stamp;
 			}
 			else

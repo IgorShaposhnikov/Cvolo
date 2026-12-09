@@ -112,7 +112,14 @@ public sealed class TypeLayoutService
 	/// </summary>
 	internal StorageQueryKey CaptureStorageQuery(TypeSymbol type)
 	{
-		return new StorageQueryKey(Target.IsLayoutSupported ? CaptureShape(type, new HashSet<TypeSymbol>()) : new UnknownShape(), PointerSize);
+		try
+		{
+			return new StorageQueryKey(Target.IsLayoutSupported ? CaptureShape(type, new HashSet<TypeSymbol>()) : new UnknownShape(), PointerSize);
+		}
+		catch (OverflowException)
+		{
+			return new StorageQueryKey(new UnknownShape(), PointerSize);
+		}
 	}
 
 	internal static readonly QueryDefinition<StorageQueryKey, TypeLayout?> ConcreteStorage = new("layout.concrete", EvaluateConcreteStorage, revisionIndependent: true);
@@ -136,6 +143,7 @@ public sealed class TypeLayoutService
 	}
 
 
+	internal QuerySnapshot SemanticQueries => _queries;
 	internal QueryStatistics QueryStatistics => _queries.Statistics;
 
 	/// <summary>
@@ -534,41 +542,89 @@ public sealed class TypeLayoutService
 	/// </summary>
 	public long? TryGetFieldOffset(TypeSymbol aggregate, IReadOnlyList<string> memberPath)
 	{
-		if (memberPath.Count == 0 || !TryGetLayout(aggregate, out _))
+		if (memberPath.Count == 0)
 			return null;
 
-		long offset = 0;
+		var root = CaptureStorageQuery(aggregate);
+		var steps = new List<OffsetStep>();
 		var current = aggregate;
+		var valid = true;
+
 		foreach (var member in memberPath)
 		{
 			switch (current)
 			{
-				case StructTypeSymbol structType:
-					{
-						var plan = GetStructPlan(structType);
-						if (structType.FindField(member) is null || !plan.TryGetField(member, out var field))
-							return null;
-
-						offset = checked(offset + field.Offset);
-						current = structType.Fields[field.DeclarationIndex].Type;
-						break;
-					}
-				case UnionTypeSymbol unionType when unionType.IsUnsafe:
-					{
-						var field = unionType.FindField(member);
-						if (field is null)
-							return null;
-
-						current = field.Type;
-						break;
-					}
+				case StructTypeSymbol structure when structure.FindField(member) is { } field:
+					steps.Add(new OffsetStep(CaptureStorageQuery(structure).Shape, member));
+					current = field.Type;
+					break;
+				case UnionTypeSymbol { IsUnsafe: true } union when union.FindField(member) is { } field:
+					current = field.Type;
+					break;
 				default:
-					return null;
+					valid = false;
+					break;
 			}
+
+			if (!valid)
+				break;
+		}
+
+		return _queries.Get(FieldOffset, new OffsetKey(root, new OffsetPath(steps), valid));
+	}
+
+	private readonly record struct OffsetStep(LayoutShape Shape, string Member);
+
+	private sealed class OffsetPath(IEnumerable<OffsetStep> steps) : IEquatable<OffsetPath>
+	{
+		private readonly OffsetStep[] _steps = steps.ToArray();
+
+		public IEnumerable<OffsetStep> Steps => _steps;
+
+		public bool Equals(OffsetPath? other)
+		{
+			return other is not null && _steps.SequenceEqual(other._steps);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is OffsetPath other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var step in _steps)
+				hash.Add(step);
+
+			return hash.ToHashCode();
+		}
+	}
+
+	private sealed record OffsetKey(StorageQueryKey Root, OffsetPath Path, bool Valid);
+
+	/// <summary>
+	/// Resolves offsets from the same physical plans consumed by layout and emission.
+	/// The source-visible path is captured before evaluation; synthetic storage fields
+	/// are not exposed and raw union projections contribute no additional offset.
+	/// </summary>
+	private static readonly QueryDefinition<OffsetKey, long?> FieldOffset = new("layout.offset", (query, key) =>
+	{
+		if (query.Require(ConcreteStorage, key.Root) is null || !key.Valid)
+			return null;
+
+		long offset = 0;
+		foreach (var step in key.Path.Steps)
+		{
+			var layout = query.Require(PhysicalLayout, step.Shape);
+			if (layout.StructPlan is not { } plan || !plan.TryGetField(step.Member, out var field))
+				return null;
+
+			offset = checked(offset + field.Offset);
 		}
 
 		return offset;
-	}
+	}, revisionIndependent: true);
 
 	/// <summary>
 	/// Captures a value-only description at the mutable binding boundary. Inline recursion

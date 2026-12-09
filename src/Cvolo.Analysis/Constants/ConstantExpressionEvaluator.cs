@@ -1,3 +1,5 @@
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Queries;
 using System.Numerics;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
@@ -231,18 +233,10 @@ internal static class ConstantExpressionEvaluator
 		switch (expression)
 		{
 			case SizeofExpressionSyntax sizeofExpression:
-				if (!TryResolveLayoutType(sizeofExpression.TypeName, context, out var sizedType)
-					|| !context.LayoutService.TryGetLayout(sizedType, out var sizedLayout))
-					return false;
-				value = sizedLayout.Size;
-				return true;
+				return TryEvaluateStorageConstant(sizeofExpression.TypeName, context, alignment: false, out value);
 
 			case AlignofExpressionSyntax alignofExpression:
-				if (!TryResolveLayoutType(alignofExpression.TypeName, context, out var alignedType)
-					|| !context.LayoutService.TryGetLayout(alignedType, out var alignedLayout))
-					return false;
-				value = alignedLayout.Alignment;
-				return true;
+				return TryEvaluateStorageConstant(alignofExpression.TypeName, context, alignment: true, out value);
 
 			case OffsetofExpressionSyntax offsetofExpression:
 				if (!TryResolveLayoutType(offsetofExpression.TypeName, context, out var offsetType))
@@ -263,6 +257,33 @@ internal static class ConstantExpressionEvaluator
 				return false;
 		}
 	}
+
+	/// <summary>
+	/// Resolves the operand in the current lexical environment and demands the
+	/// authoritative concrete storage query. The result is a value-only constant.
+	/// </summary>
+	private static bool TryEvaluateStorageConstant(string typeName, BindingContext context, bool alignment, out long value)
+	{
+		value = 0;
+		if (!TryResolveLayoutType(typeName, context, out var type))
+			return false;
+
+		var key = new StorageConstantKey(context.LayoutService.CaptureStorageQuery(type), alignment);
+		var result = context.SemanticQueries.Get(StorageConstant, key);
+		if (result is not { } constant)
+			return false;
+
+		value = constant;
+		return true;
+	}
+
+	private sealed record StorageConstantKey(TypeLayoutService.StorageQueryKey Storage, bool Alignment);
+
+	private static readonly QueryDefinition<StorageConstantKey, long?> StorageConstant = new("constant.storage", (query, key) =>
+	{
+		var storage = query.Require(TypeLayoutService.ConcreteStorage, key.Storage);
+		return storage is { } value ? key.Alignment ? value.Alignment : value.Size : null;
+	}, revisionIndependent: true);
 
 	private static bool TryResolveLayoutType(string typeName, BindingContext context, out TypeSymbol type)
 	{
@@ -332,26 +353,58 @@ internal static class ConstantExpressionEvaluator
 		if (context.ResolveType(enumName) is not EnumTypeSymbol enumType || enumType.Variants.Count == 0)
 			return false;
 
-		var hasNegative = enumType.Variants.Any(variant => variant.Value < 0);
-		switch (memberName)
+		var key = new EnumMetadataKey(memberName, enumType.IsFlags, new EnumValues(enumType.Variants.Select(variant => variant.Value)));
+		var result = context.SemanticQueries.Get(EnumMetadata, key);
+		if (result is not { } constant)
+			return false;
+
+		value = constant;
+		return true;
+	}
+
+	/// <summary>
+	/// Enum metadata depends on the exact numeric variants and flags policy,
+	/// not the spelling or the mutable enum symbol.
+	/// </summary>
+	private static readonly QueryDefinition<EnumMetadataKey, long?> EnumMetadata = new("constant.enum.metadata", (query, key) =>
+	{
+		var values = key.Values.Items;
+		if (values.Count == 0)
+			return null;
+
+		return key.Member switch
 		{
-			case "Min":
-				if (hasNegative)
-					return false;
-				value = enumType.Variants.Min(variant => variant.Value);
-				return true;
-			case "Max":
-				if (hasNegative)
-					return false;
-				value = enumType.Variants.Max(variant => variant.Value);
-				return true;
-			case "Count":
-				value = enumType.IsFlags
-					? enumType.Variants.Count(variant => variant.Value > 0 && (variant.Value & (variant.Value - 1)) == 0)
-					: enumType.Variants.Count;
-				return true;
-			default:
-				return false;
+			"Min" when values.All(value => value >= 0) => values.Min(),
+			"Max" when values.All(value => value >= 0) => values.Max(),
+			"Count" when key.IsFlags => values.Count(value => value > 0 && (value & (value - 1)) == 0),
+			"Count" => values.Count,
+			_ => null
+		};
+	}, revisionIndependent: true);
+
+	private sealed record EnumMetadataKey(string Member, bool IsFlags, EnumValues Values);
+
+	private sealed class EnumValues(IEnumerable<long> values) : IEquatable<EnumValues>
+	{
+		public IReadOnlyList<long> Items { get; } = Array.AsReadOnly(values.ToArray());
+
+		public bool Equals(EnumValues? other)
+		{
+			return other is not null && Items.SequenceEqual(other.Items);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is EnumValues other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var value in Items)
+				hash.Add(value);
+
+			return hash.ToHashCode();
 		}
 	}
 

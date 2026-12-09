@@ -1,3 +1,6 @@
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Analysis.Queries;
+using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Compiler.Tooling;
 
 namespace Cvolo.Tests.Tooling;
@@ -200,5 +203,157 @@ public sealed class SnapshotTests
 		var analysis = snapshot.GetAnalysis();
 		Assert.NotNull(analysis.UnitsByDocument[document]);
 		Assert.NotSame(syntax, analysis.UnitsByDocument[document]);
+	}
+
+	/// <summary>
+	/// Workspace source versions change only for edited documents, and the target
+	/// remains an explicit captured input of each independently analyzed revision.
+	/// </summary>
+	[Fact]
+	public void CompilationInputsPreserveUnchangedDocumentVersions()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", OriginalText), ("Lib.cvl", "int Helper() { return 42; }"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var main = project.GetDocumentId("Main.cvl");
+		var library = project.GetDocumentId("Lib.cvl");
+		var edited = original.WithDocument(main, SourceText.From(EditedText));
+
+		var mainKey = WorkspaceSemanticInputs.Document(main);
+		var libraryKey = WorkspaceSemanticInputs.Document(library);
+		Assert.NotSame(original.CompilationInputs.Read(mainKey).Stamp, edited.CompilationInputs.Read(mainKey).Stamp);
+		Assert.Same(original.CompilationInputs.Read(libraryKey).Stamp, edited.CompilationInputs.Read(libraryKey).Stamp);
+		Assert.Same(original.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp, edited.CompilationInputs.Read(WorkspaceSemanticInputs.Target).Stamp);
+		Assert.Equal(OriginalText, WorkspaceSemanticInputs.ReadDocument(original.CompilationInputs, main).Content);
+		Assert.Equal(EditedText, WorkspaceSemanticInputs.ReadDocument(edited.CompilationInputs, main).Content);
+		Assert.Equal(EditedText, edited.GetAnalysis().UnitsByDocument[main]!.Context.Source);
+	}
+
+	/// <summary>
+	/// A package API revision is independent of a consumer body edit. Replacing the
+	/// producer artifact under the same package identity changes the captured version.
+	/// </summary>
+	[Fact]
+	public void PackageInputsTrackArtifactRevisionIndependentlyOfConsumerSource()
+	{
+		var (original, document) = ExternalPackageToolingFixture.Create(OriginalText, ExternalPackageToolingFixture.NativeSurface());
+		var edited = original.WithDocument(document.Id, SourceText.From(EditedText));
+		var key = WorkspaceSemanticInputs.Package(0);
+		Assert.Same(original.CompilationInputs.Read(key).Stamp, edited.CompilationInputs.Read(key).Stamp);
+
+		var package = Assert.Single(edited.ExternalUnits);
+		var replaced = ProjectSnapshot.CreateOwned(edited.ProjectId,
+			new Dictionary<DocumentId, DocumentSnapshot>(), [package with { ArtifactFingerprint = "new-artifact" }], previous: edited);
+		Assert.NotSame(edited.CompilationInputs.Read(key).Stamp, replaced.CompilationInputs.Read(key).Stamp);
+		Assert.Equal("new-artifact", WorkspaceSemanticInputs.ReadPackage(replaced.CompilationInputs, 0).ArtifactFingerprint);
+	}
+
+	/// <summary>
+	/// Editing only a callee's default must change the already selected caller's
+	/// materialized argument, without mutating the old revision's call syntax.
+	/// </summary>
+	[Fact]
+	public void DefaultEditChangesUneditedCallerAcrossCacheModes()
+	{
+		const string main = "int main() { return Read(); }";
+		const string library = "int Read(int value = 5) { return value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var libraryId = project.GetDocumentId("Lib.cvl");
+
+		CallExpressionSyntax ReadCall(ProjectSnapshot snapshot, ulong expected)
+		{
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var entry = Assert.Single(context.ResolvedCalls.Where(pair => pair.Key.FunctionName == "Read"));
+			Assert.Equal("Read", entry.Key.FunctionName);
+			Assert.Equal(0, entry.Key.WrittenArgumentCount);
+			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(entry.Key.Arguments)).Value);
+			return entry.Key;
+		}
+
+		var oldCall = ReadCall(original, 5);
+		var unchanged = original.WithDocument(libraryId, SourceText.From(library));
+		Assert.NotSame(oldCall, ReadCall(unchanged, 5));
+		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("call.defaults").Reuses > 0);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = original.WithDocument(libraryId, SourceText.From(library.Replace("= 5", "= 7", StringComparison.Ordinal)), mode);
+			Assert.NotSame(oldCall, ReadCall(edited, 7));
+			Assert.True(edited.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
+		}
+
+		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(oldCall.Arguments)).Value);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// The return fact can be reused after a source shift, but the reported
+	/// diagnostic must refer to the current declaration. Repair removes the error.
+	/// </summary>
+	[Fact]
+	public void ReturnContractDiagnosticTracksEditedBody()
+	{
+		const string missing = "int Read() { val int value = 1; }\nint main() { return 0; }";
+		using var fixture = TempProject.Create(("Main.cvl", missing));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var id = project.GetDocumentId("Main.cvl");
+		var original = project.InitialSnapshot;
+		var error = Assert.Single(original.GetDocument(id).GetDiagnostics().Where(d => d.Message.Contains("is missing a return statement.", StringComparison.Ordinal)));
+
+		var shifted = original.WithDocument(id, SourceText.From("\n\n" + missing));
+		var shiftedError = Assert.Single(shifted.GetDocument(id).GetDiagnostics().Where(d => d.Id == error.Id));
+		Assert.NotEqual(error.Location, shiftedError.Location);
+		Assert.True(shifted.SemanticQueries.GetFamilyStatistics("body.terminal-return").Reuses > 0);
+
+		var corrected = shifted.WithDocument(id, SourceText.From(missing.Replace("val int value = 1;", "return 1;", StringComparison.Ordinal)));
+		Assert.DoesNotContain(corrected.GetDocument(id).GetDiagnostics(), d => d.Id == error.Id);
+		Assert.Contains(original.GetDocument(id).GetDiagnostics(), d => d.Id == error.Id);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// The unchanged caller selects a newly introduced better overload and its
+	/// default, then returns to the old conversion after removal. All revisions
+	/// are independently usable; cold and uncached binding agree.
+	/// </summary>
+	[Fact]
+	public void OverloadAdditionAndRemovalChangesUneditedCaller()
+	{
+		const string main = "int main() { return Read(1); }";
+		const string library = "int Read(long value) { return 1; }";
+		const string better = "\nint Read(int value, int mode = 5) { return 2; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var id = project.GetDocumentId("Lib.cvl");
+		var original = project.InitialSnapshot;
+
+		void AssertCall(ProjectSnapshot snapshot, bool exact)
+		{
+			var analysis = snapshot.GetAnalysis();
+			var entry = Assert.Single(analysis.BinderContext!.ResolvedCalls.Where(pair => pair.Key.FunctionName == "Read"));
+			Assert.Equal(exact ? "int" : "long", entry.Value.Parameters[0].Type.Name);
+			Assert.Equal(exact ? 2 : 1, entry.Key.Arguments.Count);
+			if (exact)
+				Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(entry.Key.Arguments[1]).Value);
+		}
+
+		AssertCall(original, false);
+		var edited = original.WithDocument(id, SourceText.From(library + better));
+		AssertCall(edited, true);
+		Assert.True(edited.SemanticQueries.GetFamilyStatistics("call.resolve.visible").Computations > 0);
+		var restored = edited.WithDocument(id, SourceText.From(library));
+		AssertCall(restored, false);
+		AssertCall(original, false);
+		AssertCall(edited, true);
+
+		foreach (var mode in new[] { QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var reference = original.WithDocument(id, SourceText.From(library + better), mode);
+			AssertCall(reference, true);
+		}
+
+		GC.KeepAlive(original);
 	}
 }

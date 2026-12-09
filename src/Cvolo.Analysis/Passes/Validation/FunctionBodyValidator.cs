@@ -87,15 +87,7 @@ internal sealed class FunctionBodyValidator(
 		statements.CheckBlock(func.Body!, localScope, func);
 
 		// Guard: Ensure non-void functions end with a return statement
-		if (func.ReturnType != "void" && !EndsWithReturn(func.Body!))
-		{
-			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(
-				currentFileContext,
-				func.NameSpan,
-				$"Function '{func.Name}' is declared to return '{func.ReturnType}' but is missing a return statement."
-			, DiagnosticIds.FunctionIsDeclaredToReturnButIsMissingAReturnStatement);
-		}
+		CheckRequiredReturn(func, isMethod: false);
 
 		CheckUnsafeBodyEffectiveness(func, errorCountBefore);
 
@@ -180,16 +172,27 @@ internal sealed class FunctionBodyValidator(
 	}
 
 	/// <summary>
-	/// Returns whether the supplied statement shape is known to terminate with a return.
+	/// Applies a complete return-contract result to the current source origin.
+	/// Binding of the rest of the body remains revision-local.
 	/// </summary>
-	public static bool EndsWithReturn(SyntaxNode s) => s switch
+	private void CheckRequiredReturn(FunctionDeclarationSyntax declaration, bool isMethod)
 	{
-		BlockStatementSyntax b => b.Statements.Count > 0 && EndsWithReturn(b.Statements[^1]),
-		LabeledBlockStatementSyntax lb => lb.Body.Statements.Count > 0 && EndsWithReturn(lb.Body.Statements[^1]),
-		ReturnStatementSyntax => true,
-		TryStatementSyntax t => EndsWithReturn(t.Body) && t.CatchClauses.All(c => EndsWithReturn(c.Body)),
-		_ => false,
-	};
+		if (declaration.ReturnType == "void")
+			return;
+
+		var file = context.FileContexts[context.CurrentUnit!];
+		var result = BodyReturnQueries.Check(context.SemanticQueries, declaration, file.FilePath, isMethod);
+		foreach (var diagnostic in result.Diagnostics)
+			context.Diagnostics.Report(file, diagnostic.Span, diagnostic.Message, diagnostic.Id);
+	}
+
+	/// <summary>
+	/// Returns the existing terminal-return fact without an active snapshot.
+	/// </summary>
+	public static bool EndsWithReturn(SyntaxNode node)
+	{
+		return BodyReturnQueries.Evaluate(node);
+	}
 
 	/// <summary>
 	/// Validates an extension/default/destructor body and its receiver mutability contract.
@@ -376,15 +379,8 @@ internal sealed class FunctionBodyValidator(
 
 		statements.CheckBlock(method.Body, localScope, method);
 
-		if (!isCtorOrDtor && method.ReturnType != "void" && !EndsWithReturn(method.Body!))
-		{
-			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(
-				currentFileContext,
-				method.NameSpan,
-				$"Method '{method.Name}' is declared to return '{method.ReturnType}' but is missing a return statement."
-			, DiagnosticIds.MethodIsDeclaredToReturnButIsMissingAReturnStatement);
-		}
+		if (!isCtorOrDtor)
+			CheckRequiredReturn(method, isMethod: true);
 
 		CheckUnsafeBodyEffectiveness(method, errorCountBefore2);
 
@@ -447,15 +443,7 @@ internal sealed class FunctionBodyValidator(
 
 		statements.CheckBlock(method.Body, localScope, method);
 
-		if (method.ReturnType != "void" && !EndsWithReturn(method.Body!))
-		{
-			var currentFileContext = context.FileContexts[context.CurrentUnit!];
-			context.Diagnostics.Report(
-				currentFileContext,
-				method.NameSpan,
-				$"Function '{method.Name}' is declared to return '{method.ReturnType}' but is missing a return statement."
-			, DiagnosticIds.FunctionIsDeclaredToReturnButIsMissingAReturnStatement);
-		}
+		CheckRequiredReturn(method, isMethod: false);
 
 		CheckUnsafeBodyEffectiveness(method, errorCountBefore);
 

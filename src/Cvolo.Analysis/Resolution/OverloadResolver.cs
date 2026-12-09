@@ -133,6 +133,7 @@ internal sealed class OverloadResolver(BindingContext context)
 	{
 		ambiguous = false;
 		var candidates = new List<FunctionSymbol>();
+		LookupShape? lookup = null;
 		var baseName = name;
 		var adjustedArgumentTypes = new List<TypeSymbol>(argumentTypes);
 		mismatch = DottedCallMismatch.None;
@@ -266,7 +267,7 @@ internal sealed class OverloadResolver(BindingContext context)
 				}
 
 				if (allowTypeReceiverInstanceFallback)
-					GatherCandidates(baseName, candidates);
+					lookup = GatherCandidatesCore(baseName, candidates);
 			}
 		}
 		else if (form == DottedCallForm.None)
@@ -274,7 +275,7 @@ internal sealed class OverloadResolver(BindingContext context)
 			if (implicitThisCandidates is { Count: > 0 })
 				candidates.AddRange(implicitThisCandidates);
 			else
-				GatherCandidates(baseName, candidates);
+				lookup = GatherCandidatesCore(baseName, candidates);
 		}
 
 
@@ -286,7 +287,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		var writtenParameterCount = call is null
 			? adjustedArgumentTypes.Count
 			: adjustedArgumentTypes.Count - call.Arguments.Count + call.WrittenArgumentCount;
-		return SelectBestCandidate(candidates, adjustedArgumentTypes, writtenParameterCount, call, out ambiguous);
+		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
 	}
 
 	/// <summary>Ranks already discovered callables using only source-written arguments.</summary>
@@ -296,6 +297,11 @@ internal sealed class OverloadResolver(BindingContext context)
 		int writtenParameterCount,
 		CallExpressionSyntax? call,
 		out bool ambiguous)
+	{
+		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, null, out ambiguous);
+	}
+
+	private FunctionSymbol? SelectBestCandidateCore(IReadOnlyList<FunctionSymbol> candidates, IReadOnlyList<TypeSymbol> adjustedArgumentTypes, int writtenParameterCount, CallExpressionSyntax? call, LookupShape? lookup, out bool ambiguous)
 	{
 		var applicable = new List<(FunctionSymbol Candidate, List<int> Ranks, int OmittedDefaults)>();
 		var includeVectorDominance = true;
@@ -332,7 +338,9 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		var facts = new CandidateFacts(includeVectorDominance, applicable.Select(entry =>
 			new RankedCandidate(entry.Ranks.ToArray(), entry.OmittedDefaults)));
-		var decision = context.SemanticQueries.Get(SelectionQuery, facts);
+		var decision = lookup is null
+			? context.SemanticQueries.Get(SelectionQuery, facts)
+			: context.SemanticQueries.Get(ResolveVisibleCall, new VisibleCallKey(lookup, facts));
 		ambiguous = decision.Ambiguous;
 		return decision.Index is { } index ? applicable[index].Candidate : null;
 	}
@@ -454,6 +462,19 @@ internal sealed class OverloadResolver(BindingContext context)
 
 		return ambiguous ? null : bestMatch;
 	}
+
+	private sealed record VisibleCallKey(LookupShape Lookup, CandidateFacts Ranking);
+
+	/// <summary>
+	/// A free or qualified ordinary call depends on the complete consulted lookup
+	/// set, including absent overloads, as well as the current applicability facts.
+	/// The returned index is interpreted only against the caller's current list.
+	/// </summary>
+	private static readonly QueryDefinition<VisibleCallKey, SelectionDecision> ResolveVisibleCall = new("call.resolve.visible", (query, key) =>
+	{
+		query.Require(LookupQuery, key.Lookup);
+		return query.Require(SelectionQuery, key.Ranking);
+	}, revisionIndependent: true);
 
 	private static readonly QueryDefinition<CandidateFacts, SelectionDecision> SelectionQuery = new("overload.selection", SelectRankedCandidate, revisionIndependent: true);
 
@@ -657,6 +678,11 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// </summary>
 	public void GatherCandidates(string name, List<FunctionSymbol> targetList)
 	{
+		GatherCandidatesCore(name, targetList);
+	}
+
+	private LookupShape GatherCandidatesCore(string name, List<FunctionSymbol> targetList)
+	{
 		var names = new List<string>();
 		GatherLookupNames(name, names);
 
@@ -670,6 +696,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		foreach (var lookupName in names)
 		{
 			var indices = new List<int>();
+			var signatures = new List<CallableLookupEvidence>();
 			if (context.OverloadedFunctions.TryGetValue(lookupName, out var matches))
 			{
 				foreach (var match in matches)
@@ -682,12 +709,13 @@ internal sealed class OverloadResolver(BindingContext context)
 					}
 
 					indices.Add(index);
+					signatures.Add(CallableLookupEvidence.Capture(match));
 				}
 			}
 
 			// Empty buckets are evidence too: later declarations under this spelling
 			// must not inherit the previous negative lookup result.
-			buckets.Add(new LookupBucket(lookupName, indices));
+			buckets.Add(new LookupBucket(lookupName, indices, signatures));
 		}
 
 		// The stable lookup identity is the ordered list of searched spellings.
@@ -698,6 +726,8 @@ internal sealed class OverloadResolver(BindingContext context)
 		var selected = context.SemanticQueries.Get(LookupQuery, shape);
 		foreach (var index in selected)
 			AddRangeUnique(targetList, [symbols[index]]);
+
+		return shape;
 	}
 
 	private void GatherLookupNames(string name, List<string> names)
@@ -736,14 +766,72 @@ internal sealed class OverloadResolver(BindingContext context)
 		return result.AsReadOnly();
 	}
 
-	private sealed class LookupBucket(string name, IEnumerable<int> indices) : IEquatable<LookupBucket>
+	/// <summary>
+	/// Captures immutable callable evidence, including bound default values and
+	/// the exact semantic type identities. The lookup result still contains only
+	/// indices into the current registration table.
+	/// </summary>
+	private sealed class CallableLookupEvidence(FunctionSymbol symbol) : IEquatable<CallableLookupEvidence>
+	{
+		private readonly string _name = symbol.Name;
+		private readonly string? _file = symbol.DeclaringUnit?.Context.FilePath;
+		private readonly TypeIdentity _returnType = symbol.ReturnType.Identity;
+		private readonly bool _variadic = symbol.IsVariadic;
+		private readonly bool _extern = symbol.IsExtern;
+		private readonly bool _associated = symbol.IsAssociated;
+		private readonly string _visibility = symbol.Visibility.ToString();
+		private readonly string _safety = symbol.SafetyTier.ToString();
+		private readonly ParameterEvidence[] _parameters = symbol.Parameters.Select(parameter =>
+			new ParameterEvidence(parameter.Name, parameter.Type.Identity, parameter.DefaultArgument)).ToArray();
+
+		public static CallableLookupEvidence Capture(FunctionSymbol symbol)
+		{
+			return new CallableLookupEvidence(symbol);
+		}
+
+		public bool Equals(CallableLookupEvidence? other)
+		{
+			return other is not null && _name == other._name && _file == other._file
+				&& _returnType.Equals(other._returnType) && _variadic == other._variadic
+				&& _extern == other._extern && _associated == other._associated
+				&& _visibility == other._visibility && _safety == other._safety
+				&& _parameters.SequenceEqual(other._parameters);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is CallableLookupEvidence other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			hash.Add(_name, StringComparer.Ordinal);
+			hash.Add(_file, StringComparer.Ordinal);
+			hash.Add(_returnType);
+			hash.Add(_variadic);
+			hash.Add(_extern);
+			hash.Add(_associated);
+			hash.Add(_visibility, StringComparer.Ordinal);
+			hash.Add(_safety, StringComparer.Ordinal);
+			foreach (var parameter in _parameters)
+				hash.Add(parameter);
+
+			return hash.ToHashCode();
+		}
+
+		private sealed record ParameterEvidence(string Name, TypeIdentity Type, BoundDefaultArgument? Default);
+	}
+
+	private sealed class LookupBucket(string name, IEnumerable<int> indices, IEnumerable<CallableLookupEvidence> signatures) : IEquatable<LookupBucket>
 	{
 		public string Name { get; } = name;
 		public IReadOnlyList<int> Indices { get; } = Array.AsReadOnly(indices.ToArray());
+		public IReadOnlyList<CallableLookupEvidence> Signatures { get; } = Array.AsReadOnly(signatures.ToArray());
 
 		public bool Equals(LookupBucket? other)
 		{
-			return other is not null && Name == other.Name && Indices.SequenceEqual(other.Indices);
+			return other is not null && Name == other.Name && Indices.SequenceEqual(other.Indices) && Signatures.SequenceEqual(other.Signatures);
 		}
 
 		public override bool Equals(object? obj)
@@ -757,6 +845,8 @@ internal sealed class OverloadResolver(BindingContext context)
 			hash.Add(Name, StringComparer.Ordinal);
 			foreach (var index in Indices)
 				hash.Add(index);
+			foreach (var signature in Signatures)
+				hash.Add(signature);
 
 			return hash.ToHashCode();
 		}

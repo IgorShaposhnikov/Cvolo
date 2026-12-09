@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
@@ -33,8 +34,8 @@ internal static class ParserAdapter
 
 	/// <summary>Parses all documents with observability: one <c>parse.document</c> span per
 	/// document inside a <c>parse.project</c> span (§38). Never changes parse results.</summary>
-	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer)
-		=> Parse(documents, observer);
+	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseAll(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer, QueryInputs? inputs = null)
+		=> Parse(documents, observer, inputs);
 
 	/// <summary>
 	/// Parses all <paramref name="documents"/> into generation-owned syntax. Every call allocates fresh <see cref="CompilationUnitSyntax"/> instances so that no live
@@ -44,10 +45,10 @@ internal static class ParserAdapter
 		=> Parse(documents, NoopCompilerObserver.Instance);
 
 	/// <summary>Parses all documents fresh with observability (same results as <see cref="ParseFresh(IReadOnlyDictionary{DocumentId, DocumentSnapshot})"/>).</summary>
-	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseFresh(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer)
-		=> Parse(documents, observer);
+	public static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) ParseFresh(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer, QueryInputs? inputs = null)
+		=> Parse(documents, observer, inputs);
 
-	private static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) Parse(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer)
+	private static (IReadOnlyList<CompilationUnitSyntax> Units, IReadOnlyDictionary<DocumentId, CompilationUnitSyntax?> UnitsByDocument, IReadOnlyList<Diagnostic> Diagnostics) Parse(IReadOnlyDictionary<DocumentId, DocumentSnapshot> documents, ICompilerObserver observer, QueryInputs? inputs = null)
 	{
 		var units = new List<CompilationUnitSyntax>();
 		var unitsByDocument = new Dictionary<DocumentId, CompilationUnitSyntax?>();
@@ -80,7 +81,10 @@ internal static class ParserAdapter
 				ParentOperationId = projectScope.OperationId,
 			});
 
-			var (unit, diagnostics) = ParseOne(doc.FilePath, doc.Text.ToString());
+			var source = inputs is null
+				? new WorkspaceSemanticInputs.DocumentInput(doc.FilePath, doc.Text.ToString())
+				: WorkspaceSemanticInputs.ReadDocument(inputs, docId);
+			var (unit, diagnostics) = ParseOne(source.FilePath, source.Content);
 
 			unitsByDocument[docId] = unit;
 

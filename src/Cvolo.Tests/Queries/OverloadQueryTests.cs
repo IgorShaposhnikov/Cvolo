@@ -69,4 +69,79 @@ public sealed class OverloadQueryTests
 		context.OverloadedFunctions.Remove("Read");
 		Assert.False(resolver.HasCandidates("Read"));
 	}
+
+	/// <summary>
+	/// Both named and enumerated member lookups observe new and removed buckets.
+	/// Replacing a callable in an existing bucket always exposes its current symbol.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void MemberLookupTracksRegistrationAndRemoval(bool associated)
+	{
+		var context = new BindingContext();
+		var owner = TypeSymbol.Int;
+		var table = associated ? context.AssociatedFunctions : context.OverloadedFunctions;
+		var name = owner.Name + ".QueryMember";
+		FunctionSymbol Create()
+		{
+			return new FunctionSymbol(name, TypeSymbol.Int, associated
+				? []
+				: [new ParameterSymbol("this", new Cvolo.Analysis.Symbols.Structs.PointerTypeSymbol(owner, false))])
+			{
+				CallableKind = associated ? CallableKind.Associated : CallableKind.InstanceExtension
+			};
+		}
+
+		IReadOnlyList<(string MemberName, FunctionSymbol Function)> Lookup(string? member)
+		{
+			return associated
+				? context.GetAssociatedFunctionCandidates(owner, null, member)
+				: context.GetExtensionMethodCandidates(owner, null, member);
+		}
+
+		Assert.Empty(Lookup("QueryMember"));
+		Assert.Empty(Lookup(null));
+		var first = Create();
+		table[name] = [first];
+		Assert.Same(first, Assert.Single(Lookup("QueryMember")).Function);
+		Assert.Same(first, Assert.Single(Lookup(null)).Function);
+
+		var replacement = Create();
+		table[name] = [replacement];
+		Assert.Same(replacement, Assert.Single(Lookup("QueryMember")).Function);
+		Assert.Same(replacement, Assert.Single(Lookup(null)).Function);
+
+		table.Remove(name);
+		Assert.Empty(Lookup("QueryMember"));
+		Assert.Empty(Lookup(null));
+	}
+
+	/// <summary>
+	/// Replacing an overload with one of the same arity and types but a changed
+	/// declaration-bound default must invalidate its lookup evidence.
+	/// </summary>
+	[Fact]
+	public void LookupTracksChangedDefaultWithoutChangingArity()
+	{
+		var context = new BindingContext();
+		var resolver = new OverloadResolver(context);
+		FunctionSymbol Create(string value)
+		{
+			return new FunctionSymbol("Read", TypeSymbol.Int,
+				[new ParameterSymbol("value", TypeSymbol.Int, new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, "int", value))]);
+		}
+
+		context.OverloadedFunctions["Read"] = [Create("5")];
+		var candidates = new List<FunctionSymbol>();
+		resolver.GatherCandidates("Read", candidates);
+		Assert.Equal("5", Assert.Single(candidates).Parameters[0].DefaultArgument!.Value);
+		var before = context.SemanticQueries.GetFamilyStatistics("lookup.overload.visible");
+
+		context.OverloadedFunctions["Read"] = [Create("7")];
+		candidates.Clear();
+		resolver.GatherCandidates("Read", candidates);
+		Assert.Equal("7", Assert.Single(candidates).Parameters[0].DefaultArgument!.Value);
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("lookup.overload.visible").Computations > before.Computations);
+	}
 }

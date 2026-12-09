@@ -1,3 +1,5 @@
+using Cvolo.Core.Diagnostics;
+using System.Collections.Immutable;
 using System.Threading;
 using Cvolo.Observability.Abstractions;
 
@@ -9,14 +11,14 @@ namespace Cvolo.Analysis.Queries;
 /// </summary>
 internal sealed class QueryInputs
 {
-	private readonly Dictionary<object, InputEntry> _entries;
+	private readonly ImmutableDictionary<object, InputEntry> _entries;
 
 	public QueryInputs()
 	{
-		_entries = new();
+		_entries = ImmutableDictionary<object, InputEntry>.Empty;
 	}
 
-	private QueryInputs(Dictionary<object, InputEntry> entries)
+	private QueryInputs(ImmutableDictionary<object, InputEntry> entries)
 	{
 		_entries = entries;
 	}
@@ -26,11 +28,21 @@ internal sealed class QueryInputs
 		return WithEntry(key, new InputEntry(value, new object()));
 	}
 
+	/// <summary>
+	/// Captures a current value, preserving a previous version only on full value equality.
+	/// The new input map includes only explicitly captured keys.
+	/// </summary>
+	internal QueryInputs Capture<T>(QueryInput<T> key, T value, QueryInputs? previous)
+	{
+		if (previous is not null && previous.TryRead(key, out var entry) && EqualityComparer<T>.Default.Equals((T)entry.Value!, value))
+			return WithEntry(key, entry);
+
+		return With(key, value);
+	}
+
 	internal QueryInputs WithEntry(object key, InputEntry entry)
 	{
-		var entries = new Dictionary<object, InputEntry>(_entries);
-		entries[key] = entry;
-		return new QueryInputs(entries);
+		return new QueryInputs(_entries.SetItem(key, entry));
 	}
 
 	internal InputEntry Read(object key)
@@ -46,16 +58,58 @@ internal sealed class QueryInputs
 
 internal sealed record InputEntry(object? Value, object Stamp);
 internal sealed record QueryDependency(object Key, object Stamp);
-internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<QueryDependency> Dependencies);
-internal readonly record struct QueryStatistics(long Hits, long Computations, long Reuses, int Entries);
+/// <summary>
+/// Source diagnostics are immutable values, not mutable compilation contexts.
+/// Until source-origin remapping exists, entries carrying diagnostics are not
+/// eligible for ancestor reuse.
+/// </summary>
+internal sealed record QueryDiagnostic(string FilePath, TextSpan Span, string Id, string Message, DiagnosticSeverity Severity);
+
+internal enum QueryResultStatus
+{
+	Success,
+	Dependent,
+	SemanticError,
+	Unsupported
+}
+
+internal sealed record QueryResult<T>(T Value, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics);
+
+internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<QueryDependency> Dependencies, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics)
+{
+	internal QueryResult<T> AsResult<T>()
+	{
+		return new QueryResult<T>((T)Value!, Status, Diagnostics);
+	}
+}
+internal readonly record struct QueryStatistics(long Hits, long Computations, long Reuses, int Entries)
+{
+	public long Evictions { get; init; }
+}
+
+internal readonly record struct QueryFamilyStatistics(long Hits, long Computations, long Reuses);
+
+/// <summary>
+/// Verification modes change retention only, never the semantic evaluator.
+/// Cold retains local results without ancestor reuse. Uncached retains a dependency
+/// graph for one root transaction, then discards it before the next demand.
+/// </summary>
+internal enum QueryCacheMode
+{
+	Warm,
+	Cold,
+	Uncached
+}
 
 /// <summary>
 /// Owns one revision's publication store. Evaluation is synchronous and serialized per
 /// snapshot; ancestor locks are only acquired to copy an already published candidate.
 /// </summary>
-internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null)
+internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null, QueryLimits? limits = null, QueryCacheMode? mode = null)
 {
 	private readonly object _gate = new();
+	private readonly QueryLimits _limits = limits ?? new QueryLimits();
+	private bool _executing;
 	// A weak ancestor link permits reuse while the previous revision is live without
 	// pinning an unbounded chain of obsolete compilation snapshots.
 	private readonly WeakReference<QuerySnapshot>? _parent = parent is null ? null : new(parent);
@@ -65,8 +119,11 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private long _hits;
 	private long _computations;
 	private long _reuses;
+	private long _evictions;
+	private readonly Dictionary<string, QueryFamilyStatistics> _families = new(StringComparer.Ordinal);
 
 	internal QueryInputs Inputs { get; private set; } = inputs;
+	internal QueryCacheMode Mode { get; } = mode ?? parent?.Mode ?? QueryCacheMode.Warm;
 
 	/// <summary>
 	/// Updates a binding-stage input before demand. Previously published entries are
@@ -77,6 +134,9 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	{
 		lock (_gate)
 		{
+			if (_executing)
+				throw new InvalidOperationException("Cannot replace semantic inputs during query evaluation.");
+
 			if (Inputs.TryRead(key, out var existing) && EqualityComparer<T>.Default.Equals((T)existing.Value!, value))
 				return;
 
@@ -93,7 +153,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 
 	private InputEntry? FindAncestorInput(object key)
 	{
-		return _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindInput(key) : null;
+		return Mode == QueryCacheMode.Warm && _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindInput(key) : null;
 	}
 
 	private InputEntry? FindInput(object key)
@@ -137,18 +197,48 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		}
 	}
 
-	public QuerySnapshot ApplyChanges(QueryInputs nextInputs)
+	public QuerySnapshot ApplyChanges(QueryInputs nextInputs, QueryCacheMode? mode = null)
 	{
-		return new QuerySnapshot(nextInputs, this, _observer);
+		return new QuerySnapshot(nextInputs, this, _observer, _limits, mode);
 	}
 
 	public TResult Get<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
 	{
-		lock (_gate)
+		return GetResult(definition, key, cancellation).Value;
+	}
+
+	/// <summary>
+	/// Demands the complete result, including its status and local diagnostics.
+	/// Consumers choose which diagnostics to commit; speculative child results
+	/// are not automatically added to the compilation's diagnostic bag.
+	/// </summary>
+	public QueryResult<TResult> GetResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
+	{
+		// A waiting requester may cancel independently of the active evaluation.
+		while (!Monitor.TryEnter(_gate, 25))
+			cancellation.ThrowIfCancellationRequested();
+
+		try
 		{
 			cancellation.ThrowIfCancellationRequested();
-			var execution = new QueryExecution(this, cancellation);
-			return (TResult)execution.Get(definition.Request(key)).Value!;
+			if (_executing)
+				throw new InvalidOperationException("Nested semantic demands must use QueryContext.Require.");
+
+			_executing = true;
+			try
+			{
+				var execution = new QueryExecution(this, cancellation, _limits);
+				return execution.Get(definition.Request(key)).AsResult<TResult>();
+			}
+			finally
+			{
+				_executing = false;
+				TrimPublishedEntries();
+			}
+		}
+		finally
+		{
+			Monitor.Exit(_gate);
 		}
 	}
 
@@ -158,9 +248,35 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		{
 			lock (_gate)
 			{
-				return new QueryStatistics(_hits, _computations, _reuses, _entries.Count);
+				return new QueryStatistics(_hits, _computations, _reuses, _entries.Count) { Evictions = _evictions };
 			}
 		}
+	}
+
+	/// <summary>
+	/// Counts work by query family independently of the observer's recording mode.
+	/// </summary>
+	public QueryFamilyStatistics GetFamilyStatistics(string family)
+	{
+		lock (_gate)
+		{
+			return _families.GetValueOrDefault(family);
+		}
+	}
+
+	/// <summary>
+	/// Applies a coarse retention limit only between root demands. A complete graph is
+	/// discarded together, so no surviving result refers to an evicted dependency stamp.
+	/// Input versions and previously returned immutable values remain unchanged.
+	/// </summary>
+	private void TrimPublishedEntries()
+	{
+		if (Mode != QueryCacheMode.Uncached && _entries.Count <= _limits.MaxRetainedEntries)
+			return;
+
+		_evictions += _entries.Count;
+		_entries.Clear();
+		_dependents.Clear();
 	}
 
 	public IReadOnlyList<QueryDependency> InspectDependencies<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key) where TKey : notnull
@@ -177,33 +293,42 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			return false;
 
 		_hits++;
+		var statistics = _families.GetValueOrDefault(request.Name);
+		_families[request.Name] = statistics with { Hits = statistics.Hits + 1 };
 		Observe(request, "hit", entry.Dependencies.Count);
 		return true;
 	}
 
 	internal QueryEntry? FindCandidate(QueryRequest request)
 	{
-		if (!request.Reusable || _parent is null || !_parent.TryGetTarget(out var ancestor))
+		if (Mode != QueryCacheMode.Warm || !request.Reusable || _parent is null || !_parent.TryGetTarget(out var ancestor))
 			return null;
 
-		return ancestor.FindPublished(request);
+		var candidate = ancestor.FindPublished(request);
+		return candidate is { Diagnostics.Count: 0 } ? candidate : null;
 	}
 
 	private QueryEntry? FindPublished(QueryRequest request)
 	{
-		lock (_gate)
+		QuerySnapshot? current = this;
+		while (current is not null)
 		{
-			if (_entries.TryGetValue(request, out var entry))
-				return entry;
+			lock (current._gate)
+			{
+				if (current._entries.TryGetValue(request, out var entry))
+					return entry;
+			}
+
+			current = current._parent is not null && current._parent.TryGetTarget(out var ancestor) ? ancestor : null;
 		}
 
-		return _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindPublished(request) : null;
+		return null;
 	}
 
-	internal QueryEntry Publish(QueryRequest request, object? value, object stamp, Dictionary<object, object> dependencies, bool reused)
+	internal QueryEntry Publish(QueryRequest request, object? value, object stamp, Dictionary<object, object> dependencies, QueryResultStatus status, IReadOnlyList<QueryDiagnostic> diagnostics, bool reused)
 	{
 		var reads = Array.AsReadOnly(dependencies.Select(read => new QueryDependency(read.Key, read.Value)).ToArray());
-		var entry = new QueryEntry(value, stamp, reads);
+		var entry = new QueryEntry(value, stamp, reads, status, Array.AsReadOnly(diagnostics.Distinct().ToArray()));
 		_entries.Add(request, entry);
 		foreach (var read in reads)
 		{
@@ -216,10 +341,19 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			readers.Add(request);
 		}
 
+		var statistics = _families.GetValueOrDefault(request.Name);
 		if (reused)
+		{
 			_reuses++;
+			statistics = statistics with { Reuses = statistics.Reuses + 1 };
+		}
 		else
+		{
 			_computations++;
+			statistics = statistics with { Computations = statistics.Computations + 1 };
+		}
+
+		_families[request.Name] = statistics;
 
 		Observe(request, reused ? "reuse" : "computed", reads.Count);
 		return entry;

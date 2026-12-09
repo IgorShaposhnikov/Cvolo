@@ -1,3 +1,4 @@
+using Cvolo.Core.Diagnostics;
 using System.Threading;
 using Cvolo.Analysis.Queries;
 
@@ -155,5 +156,328 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(4, current.Statistics.Computations);
 		Assert.Equal(7, current.Get(unrelated, 0));
 		Assert.Equal(13, old.Get(root, 0));
+	}
+
+	/// <summary>
+	/// Expanding dependency chains exhaust a request budget without fabricating a result.
+	/// A smaller independent demand remains usable after the failed request.
+	/// </summary>
+	[Theory]
+	[InlineData(4, 100)]
+	[InlineData(100, 4)]
+	public void BudgetExhaustionDoesNotPoisonSnapshot(int depth, int work)
+	{
+		QueryDefinition<int, int> expanding = null!;
+		expanding = new QueryDefinition<int, int>("expanding", (query, key) =>
+			key == 0 ? 0 : query.Require(expanding, key - 1) + 1);
+		var snapshot = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(depth, work));
+		Assert.Throws<QueryBudgetExceededException>(() => snapshot.Get(expanding, 20, TestContext.Current.CancellationToken));
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(2, snapshot.Get(expanding, 2, TestContext.Current.CancellationToken));
+	}
+
+	/// <summary>
+	/// Concurrent duplicate demands publish only one result in a revision.
+	/// </summary>
+	[Fact]
+	public async Task ConcurrentDemandPublishesOnce()
+	{
+		var computations = 0;
+		var definition = new QueryDefinition<int, int>("concurrent", (_, key) =>
+		{
+			Interlocked.Increment(ref computations);
+			return key + 1;
+		});
+		var snapshot = new QuerySnapshot(new QueryInputs());
+		var cancellation = TestContext.Current.CancellationToken;
+		var tasks = Enumerable.Range(0, 16).Select(_ => Task.Run(() => snapshot.Get(definition, 4, cancellation), cancellation));
+		Assert.All(await Task.WhenAll(tasks), result => Assert.Equal(5, result));
+		Assert.Equal(1, computations);
+		Assert.Equal(1, snapshot.Statistics.Entries);
+	}
+
+	/// <summary>
+	/// An evaluator cannot mutate input versions while collecting dependencies.
+	/// </summary>
+	[Fact]
+	public void InputMutationDuringEvaluationIsRejected()
+	{
+		var input = new QueryInput<int>("input");
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 1));
+		var invalid = new QueryDefinition<int, int>("invalid", (query, _) =>
+		{
+			var value = query.Read(input);
+			snapshot.SetBindingInput(input, 2);
+			return value;
+		});
+		Assert.Throws<InvalidOperationException>(() => snapshot.Get(invalid, 0, TestContext.Current.CancellationToken));
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		var valid = new QueryDefinition<int, int>("valid", (query, _) => query.Read(input));
+		Assert.Equal(1, snapshot.Get(valid, 0, TestContext.Current.CancellationToken));
+	}
+
+	/// <summary>
+	/// Eviction removes complete dependency graphs without changing their meaning or input
+	/// versions. A later demand may recompute, but cannot reuse an orphaned dependency.
+	/// </summary>
+	[Fact]
+	public void RetentionLimitEvictsCompletedGraphsWithoutChangingResults()
+	{
+		var input = new QueryInput<int>("retained");
+		var child = new QueryDefinition<int, int>("retention.child", (query, key) => query.Read(input) + key, revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("retention.root", (query, key) => query.Require(child, key) + 1, revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 10), limits: new QueryLimits(MaxRetainedEntries: 2));
+		var cancellation = TestContext.Current.CancellationToken;
+		Assert.Equal(11, snapshot.Get(root, 0, cancellation));
+		Assert.Equal(11, snapshot.Get(root, 0, cancellation));
+		Assert.Equal(12, snapshot.Get(root, 1, cancellation));
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(4, snapshot.Statistics.Evictions);
+		Assert.Equal(11, snapshot.Get(root, 0, cancellation));
+		Assert.Equal(3, snapshot.GetFamilyStatistics("retention.root").Computations);
+		Assert.Equal(1, snapshot.GetFamilyStatistics("retention.root").Hits);
+
+		snapshot.SetBindingInput(input, 20);
+		Assert.Equal(21, snapshot.Get(root, 0, cancellation));
+	}
+
+	/// <summary>
+	/// All cache policies execute the same dependency graph. An uncached root still
+	/// shares its diamond dependencies within the transaction, never between roots.
+	/// </summary>
+	[Theory]
+	[InlineData(0, 0L, 2L, 1L)]
+	[InlineData(1, 2L, 0L, 1L)]
+	[InlineData(2, 4L, 0L, 0L)]
+	public void CacheModesPreserveQueryMeaning(int cacheMode, long computations, long reuses, long rootHits)
+	{
+		var mode = (QueryCacheMode)cacheMode;
+		var input = new QueryInput<int>("mode.value");
+		var child = new QueryDefinition<int, int>("mode.child", (query, _) => query.Read(input), revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("mode.root", (query, key) =>
+			query.Require(child, key) + query.Require(child, key), revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 7);
+		var first = new QuerySnapshot(inputs);
+		Assert.Equal(14, first.Get(root, 0));
+
+		var next = first.ApplyChanges(inputs, mode);
+		Assert.Equal(14, next.Get(root, 0));
+		Assert.Equal(14, next.Get(root, 0));
+		Assert.Equal(computations, next.Statistics.Computations);
+		Assert.Equal(reuses, next.Statistics.Reuses);
+		Assert.Equal(rootHits, next.GetFamilyStatistics("mode.root").Hits);
+		if (mode == QueryCacheMode.Uncached)
+			Assert.Equal(0, next.Statistics.Entries);
+
+		Assert.Equal(14, first.Get(root, 0));
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// Cancellation during nested demand abandons the parent and the unfinished
+	/// child without retaining either result. A subsequent demand can retry.
+	/// </summary>
+	[Fact]
+	public void CancellationDuringNestedDemandDoesNotPublishIncompleteResults()
+	{
+		using var cancellation = new CancellationTokenSource();
+		var child = new QueryDefinition<int, int>("cancel.child", (_, key) =>
+		{
+			cancellation.Cancel();
+			return key;
+		});
+		var root = new QueryDefinition<int, int>("cancel.root", (query, key) => query.Require(child, key) + 1);
+		var snapshot = new QuerySnapshot(new QueryInputs());
+		Assert.Throws<OperationCanceledException>(() => snapshot.Get(root, 4, cancellation.Token));
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(5, snapshot.Get(root, 4));
+	}
+
+	/// <summary>
+	/// Once the conditional branch changes, its former dependency must no longer
+	/// invalidate the published result. The previous snapshot retains its answer.
+	/// </summary>
+	[Fact]
+	public void DynamicDependencyReplacementRemovesOldReverseEdges()
+	{
+		var select = new QueryInput<bool>("select");
+		var left = new QueryInput<int>("left");
+		var right = new QueryInput<int>("right");
+		var root = new QueryDefinition<int, int>("conditional", (query, _) =>
+			query.Read(select) ? query.Read(left) : query.Read(right), revisionIndependent: true);
+		var inputs = new QueryInputs().With(select, true).With(left, 2).With(right, 3);
+		var first = new QuerySnapshot(inputs);
+		Assert.Equal(2, first.Get(root, 0));
+		var next = first.ApplyChanges(inputs.With(select, false));
+		Assert.Equal(3, next.Get(root, 0));
+		Assert.DoesNotContain(next.InspectDependencies(root, 0), dependency => Equals(left, dependency.Key));
+		var before = next.Statistics.Computations;
+		next.SetBindingInput(left, 7);
+		Assert.Equal(3, next.Get(root, 0));
+		Assert.Equal(before, next.Statistics.Computations);
+		next.SetBindingInput(right, 9);
+		Assert.Equal(9, next.Get(root, 0));
+		Assert.Equal(2, first.Get(root, 0));
+	}
+
+	/// <summary>
+	/// A completed semantic error has a cacheable result and deduplicated local
+	/// diagnostics. Faults and cancellation do not publish a diagnostic collector.
+	/// </summary>
+	[Fact]
+	public void SemanticErrorsAndDiagnosticTransactions()
+	{
+		var valid = new QueryInput<bool>("diagnostic.valid");
+		var diagnostic = new QueryDiagnostic("Test.cvl", new TextSpan(1, 2), "CVL1200", "Missing type.", DiagnosticSeverity.Error);
+		var definition = new QueryDefinition<int, bool>("diagnostic.lookup", (query, _) =>
+		{
+			if (query.Read(valid))
+				return true;
+
+			query.Report(diagnostic);
+			query.Report(diagnostic);
+			query.SetStatus(QueryResultStatus.SemanticError);
+			return false;
+		}, revisionIndependent: true);
+		var inputs = new QueryInputs().With(valid, false);
+		var first = new QuerySnapshot(inputs);
+		var failure = first.GetResult(definition, 0);
+		Assert.False(failure.Value);
+		Assert.Equal(QueryResultStatus.SemanticError, failure.Status);
+		Assert.Equal(diagnostic, Assert.Single(failure.Diagnostics));
+		Assert.Same(failure.Diagnostics, first.GetResult(definition, 0).Diagnostics);
+
+		// The old diagnostic's source range must not be blindly reused in another revision.
+		var unchanged = first.ApplyChanges(inputs);
+		Assert.Equal(QueryResultStatus.SemanticError, unchanged.GetResult(definition, 0).Status);
+		Assert.Equal(0L, unchanged.Statistics.Reuses);
+
+		var corrected = first.ApplyChanges(inputs.With(valid, true));
+		var success = corrected.GetResult(definition, 0);
+		Assert.True(success.Value);
+		Assert.Equal(QueryResultStatus.Success, success.Status);
+		Assert.Empty(success.Diagnostics);
+		Assert.Single(first.GetResult(definition, 0).Diagnostics);
+
+		var attempts = 0;
+		var faulty = new QueryDefinition<int, int>("diagnostic.fault", (query, key) =>
+		{
+			if (++attempts == 1)
+			{
+				query.Report(diagnostic);
+				throw new InvalidOperationException("fault");
+			}
+
+			return key;
+		});
+		Assert.Throws<InvalidOperationException>(() => corrected.GetResult(faulty, 1));
+		Assert.Empty(corrected.GetResult(faulty, 1).Diagnostics);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// A parent consumes a rejected probe's outcome without publishing that
+	/// probe's local diagnostics as its own. A chosen diagnostic can be forwarded.
+	/// </summary>
+	[Fact]
+	public void RejectedProbeDiagnosticsRemainLocal()
+	{
+		var diagnostic = new QueryDiagnostic("Test.cvl", new TextSpan(0, 1), "CVL1200", "Rejected probe.", DiagnosticSeverity.Error);
+		var probe = new QueryDefinition<int, bool>("diagnostic.probe", (query, _) =>
+		{
+			query.SetStatus(QueryResultStatus.SemanticError);
+			query.Report(diagnostic);
+			return false;
+		});
+		var parent = new QueryDefinition<bool, bool>("diagnostic.selection", (query, forward) =>
+		{
+			var rejected = query.RequireResult(probe, 0);
+			if (forward)
+			{
+				foreach (var item in rejected.Diagnostics)
+					query.Report(item);
+
+				query.SetStatus(rejected.Status);
+			}
+
+			return !forward;
+		});
+		var snapshot = new QuerySnapshot(new QueryInputs());
+		var accepted = snapshot.GetResult(parent, false);
+		Assert.True(accepted.Value);
+		Assert.Empty(accepted.Diagnostics);
+		Assert.Equal(diagnostic, Assert.Single(snapshot.GetResult(parent, true).Diagnostics));
+		Assert.Equal(1L, snapshot.GetFamilyStatistics("diagnostic.probe").Computations);
+	}
+
+	/// <summary>
+	/// Revalidating a stable parent must not execute its old arena-local child.
+	/// The current evaluator supplies the replacement key from current inputs.
+	/// </summary>
+	[Fact]
+	public void AncestorValidationDoesNotExecuteSnapshotLocalDependency()
+	{
+		var currentKey = new QueryInput<object>("current.local.key");
+		var oldKey = new object();
+		var newKey = new object();
+		var allowed = oldKey;
+		var local = new QueryDefinition<object, int>("local", (_, key) =>
+		{
+			Assert.Same(allowed, key);
+			return ReferenceEquals(key, oldKey) ? 1 : 2;
+		});
+		var parent = new QueryDefinition<int, int>("stable", (query, _) =>
+		{
+			var key = query.Read(currentKey);
+			return query.Require(local, key);
+		}, revisionIndependent: true);
+		var inputs = new QueryInputs().With(currentKey, oldKey);
+		var first = new QuerySnapshot(inputs);
+		Assert.Equal(1, first.Get(parent, 0));
+
+		// Directly exercise the dangerous ordering: the local dependency can be
+		// encountered before the input that selects a different local key.
+		var dependent = new QueryDefinition<int, int>("dependent", (query, _) =>
+			query.Require(local, allowed), revisionIndependent: true);
+		Assert.Equal(1, first.Get(dependent, 0));
+		allowed = newKey;
+
+		var next = first.ApplyChanges(inputs.With(currentKey, newKey));
+		Assert.Equal(2, next.Get(dependent, 0));
+		Assert.Equal(2, next.Get(parent, 0));
+		Assert.Equal(0L, next.Statistics.Reuses);
+		Assert.Equal(1L, next.GetFamilyStatistics("local").Computations);
+		Assert.Equal(1, first.Get(dependent, 0));
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// Validation may encounter an old child before the input selecting a new
+	/// branch. An absent historical input is a reuse miss, not a compiler fault.
+	/// A genuinely missing input on the fresh path still fails.
+	/// </summary>
+	[Fact]
+	public void HistoricalChildWithMissingInputDoesNotPoisonFreshEvaluation()
+	{
+		var oldInput = new QueryInput<int>("historical");
+		var currentInput = new QueryInput<int>("current");
+		var child = new QueryDefinition<int, int>("historical.child", (query, _) => query.Read(oldInput), revisionIndependent: true);
+		var captureHistorical = true;
+		var parent = new QueryDefinition<int, int>("historical.parent", (query, _) =>
+		{
+			// Test-only adapter selecting the captured current branch. Its old
+			// child is deliberately the first historical dependency.
+			return captureHistorical ? query.Require(child, 0) : query.Read(currentInput);
+		}, revisionIndependent: true);
+		var first = new QuerySnapshot(new QueryInputs().With(oldInput, 5));
+		Assert.Equal(5, first.Get(parent, 0));
+
+		captureHistorical = false;
+		var next = first.ApplyChanges(new QueryInputs().With(currentInput, 9));
+		Assert.Equal(9, next.Get(parent, 0));
+		Assert.Equal(currentInput, Assert.Single(next.InspectDependencies(parent, 0)).Key);
+		Assert.Throws<MissingQueryInputException>(() => next.Get(child, 0));
+		Assert.Equal(5, first.Get(parent, 0));
+		GC.KeepAlive(first);
 	}
 }

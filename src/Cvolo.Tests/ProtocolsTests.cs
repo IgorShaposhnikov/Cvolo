@@ -176,4 +176,29 @@ public sealed class ProtocolsTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
 	}
+
+	/// <summary>
+	/// The production structural matcher observes current protocol signatures and
+	/// visible extension methods. Removing a required method must reject conformance
+	/// even after successful canonical signature queries.
+	/// </summary>
+	[Fact]
+	public void StructuralConformanceTracksRemovedRequiredMember()
+	{
+		var (_, context) = AnalyzeProject("Protocols/ValueDispatch.cvl");
+		var owner = context.StructTypes["Point"];
+		var protocol = context.ProtocolTypes["IWidget"];
+		var contracts = new Cvolo.Analysis.Contracts.ContractService(context);
+		Assert.True(contracts.ConformsToProtocol(owner, protocol));
+		var before = context.SemanticQueries.GetFamilyStatistics("conformance.protocol.canonical");
+		Assert.True(contracts.ConformsToProtocol(owner, protocol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol.canonical").Hits > before.Hits);
+
+		var key = Assert.Single(context.OverloadedFunctions.Keys.Where(key => key == "Point.Contains"));
+		context.OverloadedFunctions.Remove(key);
+		Assert.False(contracts.ConformsToProtocol(owner, protocol));
+		var missing = context.SemanticQueries.GetFamilyStatistics("conformance.protocol.default");
+		Assert.False(contracts.ConformsToProtocol(owner, protocol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol.default").Hits > missing.Hits);
+	}
 }

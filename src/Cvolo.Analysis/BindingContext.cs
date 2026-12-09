@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Constants;
@@ -591,7 +592,8 @@ public sealed partial class BindingContext
 	public Dictionary<string, InterfaceTypeSymbol> InterfaceTypes { get; } = [];
 
 	// Published nominal conformance evidence belongs to the exact concrete and interface identities.
-	private readonly Dictionary<TypeIdentity, HashSet<TypeIdentity>> _conformance = [];
+	private readonly Dictionary<TypeIdentity, ImmutableHashSet<TypeIdentity>> _conformance = [];
+	private readonly object _conformanceScope = new();
 
 	/// <summary>
 	/// Read-only snapshot of published nominal evidence for inspection and verification.
@@ -610,8 +612,31 @@ public sealed partial class BindingContext
 	/// </summary>
 	public bool HasInterfaceConformance(TypeSymbol owner, InterfaceTypeSymbol iface)
 	{
-		return _conformance.TryGetValue(owner.Identity, out var interfaces) && interfaces.Contains(iface.Identity);
+		var key = new ConformanceLookupKey(_conformanceScope, owner.Identity, iface.Identity);
+		var input = ConformanceInput(key.Scope, key.Owner);
+		if (!_conformance.ContainsKey(owner.Identity))
+			SemanticQueries.SetBindingInput(input, ImmutableHashSet<TypeIdentity>.Empty);
+
+		return SemanticQueries.Get(NominalConformance, key);
 	}
+
+	private sealed record ConformanceLookupKey(object Scope, TypeIdentity Owner, TypeIdentity Interface);
+
+	private static QueryInput<ImmutableHashSet<TypeIdentity>> ConformanceInput(object scope, TypeIdentity owner)
+	{
+		return new QueryInput<ImmutableHashSet<TypeIdentity>>("conformance.nominal.owner", (scope, owner));
+	}
+
+	/// <summary>
+	/// Only validated, published nominal evidence is visible to consumers.
+	/// An absent relation is an ordinary negative dependency; publication of an
+	/// owner or ancestor relation invalidates that owner's previous answers.
+	/// Keys contain local identities, so no result is reusable across universes.
+	/// </summary>
+	private static readonly QueryDefinition<ConformanceLookupKey, bool> NominalConformance = new("conformance.nominal", (query, key) =>
+	{
+		return query.Read(ConformanceInput(key.Scope, key.Owner)).Contains(key.Interface);
+	});
 
 	// A conformance is only published after its members and requires-clause are validated.
 	// Records stay pending while a required contract may still be proved by a later extension.
@@ -1075,21 +1100,33 @@ public sealed partial class BindingContext
 		if (prefixEnd <= 0)
 			return name;
 
-		var aliases = GetNamespaceAliases(unit);
-		if (aliases.Count == 0)
-			return name;
-
 		var prefix = name[..prefixEnd];
-		if (!aliases.TryGetValue(prefix, out var alias) || alias.NamespaceName.Length == 0)
-			return name;
-
-		// A runtime value already owning this spelling keeps the path; alias expansion is a
-		// namespace-prefix fallback, never a takeover of a value path.
-		if (valueScope?.Lookup(prefix) is VariableSymbol || GlobalsByShortName.ContainsKey(prefix))
-			return name;
-
-		return alias.NamespaceName + name[prefixEnd..];
+		var aliases = GetNamespaceAliases(unit);
+		var target = aliases.TryGetValue(prefix, out var alias) ? alias.NamespaceName : null;
+		var shadowed = !string.IsNullOrEmpty(target) &&
+			(valueScope?.Lookup(prefix) is VariableSymbol || GlobalsByShortName.ContainsKey(prefix));
+		var key = new NamespaceAliasKey(unit.Context.FilePath, prefix, shadowed);
+		SemanticQueries.SetBindingInput(NamespaceAliasBucket(key), target);
+		var expanded = SemanticQueries.Get(NamespaceAliasLookup, key);
+		return expanded is null ? name : expanded + name[prefixEnd..];
 	}
+
+	private sealed record NamespaceAliasKey(string FilePath, string Prefix, bool Shadowed);
+
+	private static QueryInput<string?> NamespaceAliasBucket(NamespaceAliasKey key)
+	{
+		return new QueryInput<string?>($"lookup.namespace.alias:{key.FilePath.Length}:{key.FilePath}{key.Prefix}");
+	}
+
+	/// <summary>
+	/// Resolves a namespace alias from the current file's captured declaration, including
+	/// its absence. Value-path precedence is explicit and no lexical scope or syntax is retained.
+	/// </summary>
+	private static readonly QueryDefinition<NamespaceAliasKey, string?> NamespaceAliasLookup = new("lookup.namespace.alias", (query, key) =>
+	{
+		var target = query.Read(NamespaceAliasBucket(key));
+		return key.Shadowed || string.IsNullOrEmpty(target) ? null : target;
+	}, revisionIndependent: true);
 
 	/// <summary>
 	/// Index of the first '.' that is not nested inside a generic argument list, so
@@ -1242,8 +1279,6 @@ public sealed partial class BindingContext
 		if (!string.Equals(namespaceAliased, name, StringComparison.Ordinal))
 		{
 			var aliasedType = ResolveType(namespaceAliased);
-			if (aliasedType is not null)
-				_typeCache[cacheKey] = aliasedType;
 			return aliasedType;
 		}
 
@@ -1283,8 +1318,6 @@ public sealed partial class BindingContext
 					return null;
 
 				var aliasResolved = ResolveType(aliasTarget);
-				if (aliasResolved?.Name == name)
-					_typeCache[cacheKey] = aliasResolved;
 				return aliasResolved;
 			}
 			finally
@@ -1300,9 +1333,7 @@ public sealed partial class BindingContext
 			var innerType = ResolveType(innerName);
 			if (innerType is not null)
 			{
-				var ptrType = new RawPointerTypeSymbol(innerType);
-				_typeCache[cacheKey] = ptrType;
-				return ptrType;
+				return ConstructCompound(CompoundKind.RawPointer, innerType);
 			}
 		}
 
@@ -1315,9 +1346,7 @@ public sealed partial class BindingContext
 			if (innerType is null)
 				return null;
 
-			var ptrType = new PointerTypeSymbol(innerType, isMutable);
-			_typeCache[cacheKey] = ptrType;
-			return ptrType;
+			return ConstructCompound(isMutable ? CompoundKind.MutableReference : CompoundKind.Reference, innerType);
 		}
 
 		// 3b. Desugar Optional Type Syntax (X? -> Option<X>; ref X? -> Option<ref X>). This is a safety net
@@ -1345,8 +1374,6 @@ public sealed partial class BindingContext
 			if (innerName.StartsWith("ref ", StringComparison.Ordinal) || innerName.StartsWith("refvar ", StringComparison.Ordinal))
 			{
 				var npoOptionType = ResolveType($"Option<{innerName}>");
-				if (npoOptionType is not null)
-					_typeCache[cacheKey] = npoOptionType;
 				return npoOptionType;
 			}
 
@@ -1355,8 +1382,6 @@ public sealed partial class BindingContext
 				return null;
 
 			var optionType = ResolveType($"Option<{innerName}>");
-			if (optionType is not null)
-				_typeCache[cacheKey] = optionType;
 			return optionType;
 		}
 
@@ -1372,9 +1397,7 @@ public sealed partial class BindingContext
 				&& computedSize >= 0
 				&& computedSize <= int.MaxValue)
 			{
-				var arrType = new ArrayTypeSymbol(innerType, (int)computedSize);
-				_typeCache[cacheKey] = arrType;
-				return arrType;
+				return ConstructCompound(CompoundKind.Array, innerType, (int)computedSize);
 			}
 		}
 
@@ -1385,9 +1408,7 @@ public sealed partial class BindingContext
 			var innerType = ResolveType(inner);
 			if (innerType is not null)
 			{
-				var sliceType = new SliceTypeSymbol(innerType);
-				_typeCache[cacheKey] = sliceType;
-				return sliceType;
+				return ConstructCompound(CompoundKind.Slice, innerType);
 			}
 		}
 
@@ -1573,85 +1594,154 @@ public sealed partial class BindingContext
 			return new TypeParameterSymbol(name, parameterScope.GetParameterIdentity(name));
 		}
 
-		// 6. Resolve Namespaced/Imported Structures/Unions nominal match (Hierarchical Scoping)
-		var candidates = new List<TypeSymbol>();
+		return ResolveNominalType(name);
+	}
 
-		// Priority 1: Local Namespace Match (Highest Priority)
-		if (CurrentNamespace != null)
+	/// <summary>
+	/// Constructs compound symbols only after resolving their current element and extent.
+	/// The key retains a generation-local operand reference, never a reusable symbol from
+	/// an ancestor. Structural type identity remains owned by TypeUniverse.
+	/// </summary>
+	private TypeSymbol ConstructCompound(CompoundKind kind, TypeSymbol element, int extent = 0)
+	{
+		return SemanticQueries.Get(CompoundType, new CompoundKey(kind, element, extent));
+	}
+
+	private enum CompoundKind
+	{
+		RawPointer,
+		Reference,
+		MutableReference,
+		Array,
+		Slice
+	}
+
+	private sealed class CompoundKey(CompoundKind kind, TypeSymbol element, int extent) : IEquatable<CompoundKey>
+	{
+		public CompoundKind Kind { get; } = kind;
+		public TypeSymbol Element { get; } = element;
+		public int Extent { get; } = extent;
+
+		public bool Equals(CompoundKey? other)
 		{
-			var localMangled = GetMangledName(name, CurrentNamespace);
-			if (StructTypes.TryGetValue(localMangled, out var localStruct))
-				candidates.Add(localStruct);
-			if (UnionTypes.TryGetValue(localMangled, out var localUnion))
-				candidates.Add(localUnion);
-			if (InterfaceTypes.TryGetValue(localMangled, out var localInterface))
-				candidates.Add(localInterface);
-			if (ProtocolTypes.TryGetValue(localMangled, out var localProtocol))
-				candidates.Add(localProtocol);
-			if (EnumTypes.TryGetValue(localMangled, out var localEnum))
-				candidates.Add(localEnum);
-			if (DelegateTypes.TryGetValue(localMangled, out var localDelegate))
-				candidates.Add(localDelegate);
+			return other is not null && Kind == other.Kind && Extent == other.Extent && ReferenceEquals(Element, other.Element);
 		}
 
-		// Priority 2: Exact/Global Match (Only used if no local namespace match is found)
-		if (candidates.Count == 0)
+		public override bool Equals(object? obj)
 		{
-			if (StructTypes.TryGetValue(name, out var exactMatch))
-				candidates.Add(exactMatch);
-			if (UnionTypes.TryGetValue(name, out var exactUnionMatch))
-				candidates.Add(exactUnionMatch);
-			if (InterfaceTypes.TryGetValue(name, out var exactInterfaceMatch))
-				candidates.Add(exactInterfaceMatch);
-			if (ProtocolTypes.TryGetValue(name, out var exactProtocolMatch))
-				candidates.Add(exactProtocolMatch);
-			if (EnumTypes.TryGetValue(name, out var exactEnumMatch))
-				candidates.Add(exactEnumMatch);
-			if (DelegateTypes.TryGetValue(name, out var exactDelegateMatch))
-				candidates.Add(exactDelegateMatch);
+			return obj is CompoundKey other && Equals(other);
 		}
 
-		if (candidates.Count == 1)
+		public override int GetHashCode()
 		{
-			CacheCandidate(name, candidates[0]);
-			return candidates[0];
+			return HashCode.Combine(Kind, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Element), Extent);
 		}
-		else if (candidates.Count > 1)
+	}
+
+	private static readonly QueryDefinition<CompoundKey, TypeSymbol> CompoundType = new("type.compound", (_, key) =>
+	{
+		return key.Kind switch
 		{
-			// Ambiguous match between global/local definitions
-			return null;
+			CompoundKind.RawPointer => new RawPointerTypeSymbol(key.Element),
+			CompoundKind.Reference => new PointerTypeSymbol(key.Element, false),
+			CompoundKind.MutableReference => new PointerTypeSymbol(key.Element, true),
+			CompoundKind.Array => new ArrayTypeSymbol(key.Element, key.Extent),
+			CompoundKind.Slice => new SliceTypeSymbol(key.Element),
+			_ => throw new InvalidOperationException("Unknown compound type kind.")
+		};
+	});
+
+	private static readonly QueryDefinition<NominalLookupKey, string?> NominalLookup = new("lookup.type.nominal", EvaluateNominalLookup, revisionIndependent: true);
+
+	/// <summary>
+	/// Captures the explicit lookup environment and candidate sets. Only the selected
+	/// index is reusable; the actual type always comes from the current binding universe.
+	/// </summary>
+	private TypeSymbol? ResolveNominalType(string name)
+	{
+		var local = CurrentNamespace is null ? null : GetMangledName(name, CurrentNamespace);
+		var imports = CurrentUnit is null
+			? Array.Empty<string>()
+			: GetActiveUsings(CurrentUnit).Select(ns => GetMangledName(name, ns)).ToArray();
+		var key = new NominalLookupKey(local, name, new OrderedLookupNames(imports));
+		var candidates = new Dictionary<string, List<TypeSymbol>>(StringComparer.Ordinal);
+
+		void Capture(string spelling)
+		{
+			if (candidates.ContainsKey(spelling))
+				return;
+
+			var bucket = new List<TypeSymbol>();
+			AppendNominalCandidates(spelling, bucket);
+			candidates.Add(spelling, bucket);
+			SemanticQueries.SetBindingInput(NominalBucket(spelling), bucket.Count);
 		}
 
-		// Priority 3: Imported usings (Consulted ONLY IF no local or global match was found)
-		if (candidates.Count == 0 && CurrentUnit is not null)
-		{
-			var activeUsings = GetActiveUsings(CurrentUnit);
+		if (local is not null)
+			Capture(local);
 
-			foreach (var ns in activeUsings)
-			{
-				var candidateMangled = GetMangledName(name, ns);
-				if (StructTypes.TryGetValue(candidateMangled, out var match))
-					candidates.Add(match);
-				if (UnionTypes.TryGetValue(candidateMangled, out var unionMatch))
-					candidates.Add(unionMatch);
-				if (InterfaceTypes.TryGetValue(candidateMangled, out var interfaceMatch))
-					candidates.Add(interfaceMatch);
-				if (ProtocolTypes.TryGetValue(candidateMangled, out var protocolMatch))
-					candidates.Add(protocolMatch);
-				if (EnumTypes.TryGetValue(candidateMangled, out var enumMatch))
-					candidates.Add(enumMatch);
-				if (DelegateTypes.TryGetValue(candidateMangled, out var delegateMatch))
-					candidates.Add(delegateMatch);
-			}
+		Capture(name);
+		foreach (var spelling in imports)
+			Capture(spelling);
+
+		var selected = SemanticQueries.Get(NominalLookup, key);
+		return selected is not null ? candidates[selected][0] : null;
+	}
+
+	private void AppendNominalCandidates(string name, List<TypeSymbol> candidates)
+	{
+		if (StructTypes.TryGetValue(name, out var structure))
+			candidates.Add(structure);
+		if (UnionTypes.TryGetValue(name, out var union))
+			candidates.Add(union);
+		if (InterfaceTypes.TryGetValue(name, out var contract))
+			candidates.Add(contract);
+		if (ProtocolTypes.TryGetValue(name, out var protocol))
+			candidates.Add(protocol);
+		if (EnumTypes.TryGetValue(name, out var enumeration))
+			candidates.Add(enumeration);
+		if (DelegateTypes.TryGetValue(name, out var callable))
+			candidates.Add(callable);
+	}
+
+	private sealed record NominalLookupKey(string? Local, string Global, OrderedLookupNames Imports);
+
+	private static QueryInput<int> NominalBucket(string spelling)
+	{
+		return new QueryInput<int>("lookup.type.nominal.bucket:" + spelling);
+	}
+
+	/// <summary>
+	/// Reads only the priority groups that determine the answer. Empty buckets are
+	/// dependencies, including every imported bucket when neither nearer group wins.
+	/// The selected spelling is a lookup decision, not a persistent type identity.
+	/// </summary>
+	private static string? EvaluateNominalLookup(QueryContext query, NominalLookupKey key)
+	{
+		if (key.Local is not null)
+		{
+			var local = query.Read(NominalBucket(key.Local));
+			if (local != 0)
+				return local == 1 ? key.Local : null;
 		}
 
-		if (candidates.Count == 1)
+		var global = query.Read(NominalBucket(key.Global));
+		if (global != 0)
+			return global == 1 ? key.Global : null;
+
+		string? selected = null;
+		var count = 0;
+		foreach (var spelling in key.Imports.Names)
 		{
-			CacheCandidate(name, candidates[0]);
-			return candidates[0];
+			var imported = query.Read(NominalBucket(spelling));
+			if (imported == 0)
+				continue;
+
+			count += imported;
+			selected = spelling;
 		}
 
-		return null;
+		return count == 1 ? selected : null;
 	}
 
 	/// <summary>
@@ -2039,30 +2129,78 @@ public sealed partial class BindingContext
 			typeArgs = splitArguments;
 		}
 
-		// Priority 1: current namespace
+		var names = new List<string>();
 		if (CurrentNamespace is not null)
-		{
-			var localMangled = GetMangledName(baseName, CurrentNamespace);
-			if (TypeAliases.TryGetValue(localMangled, out var localAlias))
-				return (localMangled, localAlias);
-		}
+			names.Add(GetMangledName(baseName, CurrentNamespace));
 
-		// Priority 2: global / exact
-		if (TypeAliases.TryGetValue(baseName, out var globalAlias))
-			return (baseName, globalAlias);
-
-		// Priority 3: imported usings
+		names.Add(baseName);
 		if (CurrentUnit is not null)
 		{
 			foreach (var ns in GetActiveUsings(CurrentUnit))
+				names.Add(GetMangledName(baseName, ns));
+		}
+
+		var environment = new OrderedLookupNames(names);
+		foreach (var spelling in names)
+		{
+			AliasDeclarationFact? fact = null;
+			if (TypeAliases.TryGetValue(spelling, out var declaration))
 			{
-				var importedMangled = GetMangledName(baseName, ns);
-				if (TypeAliases.TryGetValue(importedMangled, out var importedAlias))
-					return (importedMangled, importedAlias);
+				var rhs = _aliasValidationRhs.GetValueOrDefault(spelling, declaration.Type);
+				var parameters = string.Concat(declaration.GenericParameters.Select(parameter =>
+					parameter.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + parameter));
+				fact = new AliasDeclarationFact(rhs, parameters, declaration.Visibility);
 			}
+
+			SemanticQueries.SetBindingInput(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + spelling), fact);
+		}
+
+		var selected = SemanticQueries.Get(AliasLookup, environment);
+		return selected is not null ? (selected, TypeAliases[selected]) : null;
+	}
+
+	private sealed record AliasDeclarationFact(string Target, string Parameters, Visibility Visibility);
+
+	private static readonly QueryDefinition<OrderedLookupNames, string?> AliasLookup = new("lookup.type.alias", EvaluateAliasLookup, revisionIndependent: true);
+
+	/// <summary>
+	/// Reads ordered declaration buckets only up to the winning alias. An empty bucket
+	/// is a real input; a newly introduced higher-priority alias invalidates the lookup.
+	/// No syntax nodes or generic parameter scopes are retained by this query.
+	/// </summary>
+	private static string? EvaluateAliasLookup(QueryContext query, OrderedLookupNames environment)
+	{
+		foreach (var spelling in environment.Names)
+		{
+			if (query.Read(new QueryInput<AliasDeclarationFact?>("lookup.alias.bucket:" + spelling)) is not null)
+				return spelling;
 		}
 
 		return null;
+	}
+
+	private sealed class OrderedLookupNames(IEnumerable<string> names) : IEquatable<OrderedLookupNames>
+	{
+		public IReadOnlyList<string> Names { get; } = Array.AsReadOnly(names.ToArray());
+
+		public bool Equals(OrderedLookupNames? other)
+		{
+			return other is not null && Names.SequenceEqual(other.Names, StringComparer.Ordinal);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is OrderedLookupNames other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var name in Names)
+				hash.Add(name, StringComparer.Ordinal);
+
+			return hash.ToHashCode();
+		}
 	}
 
 	/// <summary>
@@ -2152,23 +2290,12 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Stores a resolved candidate in the flyweight type cache. Only bare-name (unqualified)
-	/// resolutions are cached under their own key; a namespaced symbol (whose mangled name
-	/// differs from the lookup name) is context-dependent and must not poison the shared
-	/// unqualified key — otherwise a `using`-imported `System.Result` cached under `Result`
-	/// would shadow a user's global `Result` declared in another namespace context.
+	/// Scope-local construction cache key. Nominal lookup is handled by the query runtime.
 	/// </summary>
 	private (CompilationUnitSyntax? Unit, string? Namespace, GenericParameterScope? Scope, string Name) TypeCacheKey(string name)
 	{
 		return (CurrentUnit, CurrentNamespace, GenericParameterScopes.TryPeek(out var scope) ? scope : null, name);
 	}
-
-	private void CacheCandidate(string name, TypeSymbol candidate)
-	{
-		if (candidate.Name == name)
-			_typeCache[TypeCacheKey(name)] = candidate;
-	}
-
 
 	private StructTypeSymbol InstantiateGenericStruct(StructDeclarationSyntax templateDecl, string templateMangledName, List<TypeSymbol> typeArgs)
 	{
@@ -2300,7 +2427,7 @@ public sealed partial class BindingContext
 		DelegateTypes[instName] = placeholder;
 		_constructedTypes.Add(identity, placeholder);
 
-		var returnTypeName = SubstituteTypeString(templateDecl.ReturnType, substitutionMap);
+		var returnTypeName = QuerySubstitutedSignature(templateDecl.ReturnType, substitutionMap);
 		var returnType = ResolveType(returnTypeName);
 		if (returnType is null)
 		{
@@ -2320,7 +2447,7 @@ public sealed partial class BindingContext
 		var parameters = new List<ParameterSymbol>();
 		foreach (var p in templateDecl.Parameters)
 		{
-			var paramTypeName = SubstituteTypeString(p.Type, substitutionMap);
+			var paramTypeName = QuerySubstitutedSignature(p.Type, substitutionMap);
 			var paramType = ResolveType(paramTypeName);
 			if (paramType is null)
 			{
@@ -2339,16 +2466,49 @@ public sealed partial class BindingContext
 		return placeholder;
 	}
 
+	/// <summary>
+	/// Substitutes a signature spelling using the current ordered argument names.
+	/// Only immutable textual evidence is reusable; binding the resulting spelling
+	/// to a concrete type remains the responsibility of the current universe.
+	/// </summary>
+	internal string QuerySubstitutedSignature(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap, bool matchConstructedTokens = false)
+	{
+		if (substitutionMap.Count == 0)
+			return typeName;
+
+		var key = new SignatureSubstitutionKey(typeName, new OrderedLookupNames(substitutionMap.SelectMany(pair => new[] { pair.Key, pair.Value.Name })), matchConstructedTokens);
+		return SemanticQueries.Get(SignatureSubstitution, key);
+	}
+
 	private static string SubstituteTypeString(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
 	{
 		var result = typeName;
-		foreach (var kv in substitutionMap)
+		foreach (var pair in substitutionMap)
 		{
-			result = Regex.Replace(result, $@"\b{Regex.Escape(kv.Key)}\b", kv.Value.Name);
+			result = Regex.Replace(result, $@"\b{Regex.Escape(pair.Key)}\b", pair.Value.Name);
 		}
 
 		return result;
 	}
+
+	private sealed record SignatureSubstitutionKey(string Text, OrderedLookupNames Arguments, bool MatchConstructedTokens);
+
+	private static readonly QueryDefinition<SignatureSubstitutionKey, string> SignatureSubstitution = new("signature.substitution", (query, key) =>
+	{
+		var result = key.Text;
+		var arguments = key.Arguments.Names;
+		for (var index = 0; index < arguments.Count; index += 2)
+		{
+			query.CheckCancellation();
+			var parameter = arguments[index];
+			var argument = arguments[index + 1];
+			result = key.MatchConstructedTokens && parameter.Contains('<')
+				? result.Replace(parameter, argument)
+				: Regex.Replace(result, $@"\b{Regex.Escape(parameter)}\b", argument);
+		}
+
+		return result;
+	}, revisionIndependent: true);
 
 	/// <summary>
 	/// Publishes only a concrete interface specialization to the conformance registry.
@@ -2617,15 +2777,10 @@ public sealed partial class BindingContext
 		if (!_publishedInterfaceConformanceKeys.Add(key))
 			return;
 
-		if (!_conformance.TryGetValue(owner.Identity, out var interfaces))
-		{
-			interfaces = [];
-			_conformance[owner.Identity] = interfaces;
-		}
-
-		interfaces.Add(iface.Identity);
-		foreach (var ancestor in GetInterfaceAncestors(iface))
-			interfaces.Add(ancestor);
+		var interfaces = _conformance.GetValueOrDefault(owner.Identity, ImmutableHashSet<TypeIdentity>.Empty);
+		interfaces = interfaces.Add(iface.Identity).Union(GetInterfaceAncestors(iface));
+		_conformance[owner.Identity] = interfaces;
+		SemanticQueries.SetBindingInput(ConformanceInput(_conformanceScope, owner.Identity), interfaces);
 	}
 
 	public string NormalizeGenericName(string name)
@@ -3378,64 +3533,84 @@ public sealed partial class BindingContext
 		if (baseType is PointerTypeSymbol pointer)
 			baseType = pointer.ReferencedType;
 
-		var leafName = GetUnqualifiedTypeName(baseType.Name);
-		var prefixes = new List<string>();
-		var seenPrefixes = new HashSet<string>(StringComparer.Ordinal);
+		return GetMemberCandidates(BuildOwnerTypePrefixes(baseType, unit), memberName, OverloadedFunctions, false, function => IsExtensionReceiverFor(baseType, function));
+	}
 
-		void AddPrefix(string prefix)
-		{
-			if (!string.IsNullOrEmpty(prefix) && seenPrefixes.Add(prefix))
-				prefixes.Add(prefix);
-		}
-
-		// Extension blocks may be registered under the concrete fully-qualified type,
-		// a global-namespace leaf type, the call-site namespace, or an imported namespace.
-		AddPrefix(baseType.Name);
-		AddPrefix(leafName);
-
-		var currentNamespace = unit?.NamespaceDeclaration?.Name;
-		if (!string.IsNullOrEmpty(currentNamespace))
-			AddPrefix(GetMangledName(leafName, currentNamespace));
-
-		foreach (var ns in GetActiveUsings(unit).OrderBy(n => n, StringComparer.Ordinal))
-			AddPrefix(GetMangledName(leafName, ns));
-
-		var results = new List<(string MemberName, FunctionSymbol Function)>();
-		var seenFunctions = new HashSet<FunctionSymbol>();
-
-		void AddFromEntry(string resolvedMemberName, IReadOnlyList<FunctionSymbol> functions)
-		{
-			foreach (var function in functions)
-			{
-				if (!IsExtensionReceiverFor(baseType, function) || !seenFunctions.Add(function))
-					continue;
-
-				results.Add((resolvedMemberName, function));
-			}
-		}
-
+	/// <summary>
+	/// Tracks named member buckets and the visible member inventory for enumeration.
+	/// Selection is remapped against the current callable table, and receiver applicability
+	/// is evaluated against the current owner instead of retaining symbols from an ancestor.
+	/// </summary>
+	private IReadOnlyList<(string MemberName, FunctionSymbol Function)> GetMemberCandidates(
+		List<string> prefixes, string? memberName, Dictionary<string, List<FunctionSymbol>> table, bool associated, Func<FunctionSymbol, bool> accepts)
+	{
+		var key = new MemberLookupKey(associated, new OrderedLookupNames(prefixes), memberName);
+		var bucketNames = new List<string>();
 		if (memberName is not null)
 		{
 			foreach (var prefix in prefixes)
+				bucketNames.Add($"{prefix}.{memberName}");
+		}
+		else
+		{
+			var allowedPrefixes = new HashSet<string>(prefixes, StringComparer.Ordinal);
+			foreach (var name in table.Keys.OrderBy(name => name, StringComparer.Ordinal))
 			{
-				if (OverloadedFunctions.TryGetValue($"{prefix}.{memberName}", out var functions))
-					AddFromEntry(memberName, functions);
+				var separator = name.LastIndexOf('.');
+				if (separator >= 0 && allowedPrefixes.Contains(name[..separator]))
+					bucketNames.Add(name);
 			}
 
-			return results;
+			SemanticQueries.SetBindingInput(MemberInventory(key), new OrderedLookupNames(bucketNames));
 		}
 
-		var allowedPrefixes = new HashSet<string>(prefixes, StringComparer.Ordinal);
-		foreach (var entry in OverloadedFunctions.OrderBy(e => e.Key, StringComparer.Ordinal))
-		{
-			var separator = entry.Key.LastIndexOf('.');
-			if (separator < 0 || !allowedPrefixes.Contains(entry.Key[..separator]))
-				continue;
+		foreach (var name in bucketNames)
+			SemanticQueries.SetBindingInput(MemberBucket(associated, name), table.TryGetValue(name, out var functions) && functions.Count != 0);
 
-			AddFromEntry(entry.Key[(separator + 1)..], entry.Value);
+		var visible = SemanticQueries.Get(MemberLookup, key);
+		var results = new List<(string MemberName, FunctionSymbol Function)>();
+		var seen = new HashSet<FunctionSymbol>();
+		foreach (var name in visible.Names)
+		{
+			var resolvedMemberName = memberName ?? name[(name.LastIndexOf('.') + 1)..];
+			foreach (var function in table[name])
+			{
+				if (accepts(function) && seen.Add(function))
+					results.Add((resolvedMemberName, function));
+			}
 		}
 
 		return results;
+	}
+
+	private sealed record MemberLookupKey(bool Associated, OrderedLookupNames Prefixes, string? MemberName);
+
+	private static QueryInput<bool> MemberBucket(bool associated, string name)
+	{
+		return new QueryInput<bool>($"lookup.member.bucket:{associated}:{name}");
+	}
+
+	private static QueryInput<OrderedLookupNames> MemberInventory(MemberLookupKey key)
+	{
+		var prefixes = string.Concat(key.Prefixes.Names.Select(name => name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + name));
+		return new QueryInput<OrderedLookupNames>($"lookup.member.inventory:{key.Associated}:{prefixes}");
+	}
+
+	private static readonly QueryDefinition<MemberLookupKey, OrderedLookupNames> MemberLookup = new("lookup.member.visible", EvaluateMemberLookup, revisionIndependent: true);
+
+	private static OrderedLookupNames EvaluateMemberLookup(QueryContext query, MemberLookupKey key)
+	{
+		var names = key.MemberName is null
+			? query.Read(MemberInventory(key)).Names
+			: key.Prefixes.Names.Select(prefix => $"{prefix}.{key.MemberName}").ToArray();
+		var visible = new List<string>();
+		foreach (var name in names)
+		{
+			if (query.Read(MemberBucket(key.Associated, name)))
+				visible.Add(name);
+		}
+
+		return new OrderedLookupNames(visible);
 	}
 
 	/// <summary>
@@ -3525,44 +3700,7 @@ public sealed partial class BindingContext
 		CompilationUnitSyntax? unit,
 		string? memberName = null)
 	{
-		var prefixes = BuildOwnerTypePrefixes(ownerType, unit);
-
-		var results = new List<(string MemberName, FunctionSymbol Function)>();
-		var seenFunctions = new HashSet<FunctionSymbol>();
-
-		void AddFromEntry(string resolvedMemberName, IReadOnlyList<FunctionSymbol> functions)
-		{
-			foreach (var function in functions)
-			{
-				if (!function.IsAssociated || !seenFunctions.Add(function))
-					continue;
-
-				results.Add((resolvedMemberName, function));
-			}
-		}
-
-		if (memberName is not null)
-		{
-			foreach (var prefix in prefixes)
-			{
-				if (AssociatedFunctions.TryGetValue($"{prefix}.{memberName}", out var functions))
-					AddFromEntry(memberName, functions);
-			}
-
-			return results;
-		}
-
-		var allowedPrefixes = new HashSet<string>(prefixes, StringComparer.Ordinal);
-		foreach (var entry in AssociatedFunctions.OrderBy(e => e.Key, StringComparer.Ordinal))
-		{
-			var separator = entry.Key.LastIndexOf('.');
-			if (separator < 0 || !allowedPrefixes.Contains(entry.Key[..separator]))
-				continue;
-
-			AddFromEntry(entry.Key[(separator + 1)..], entry.Value);
-		}
-
-		return results;
+		return GetMemberCandidates(BuildOwnerTypePrefixes(ownerType, unit), memberName, AssociatedFunctions, true, function => function.IsAssociated);
 	}
 
 	/// <summary>
@@ -3894,7 +4032,7 @@ public sealed partial class BindingContext
 		TypeSymbol concreteType,
 		IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
 	{
-		var substitutedText = SubstituteTypeString(contractText, substitutionMap);
+		var substitutedText = QuerySubstitutedSignature(contractText, substitutionMap);
 
 		var contractType = ResolveType(substitutedText);
 		if (contractType is null)
@@ -3991,7 +4129,7 @@ public sealed partial class BindingContext
 
 				foreach (var contractText in contractNames)
 				{
-					var contractType = ResolveType(SubstituteTypeString(contractText, substitutionMap));
+					var contractType = ResolveType(QuerySubstitutedSignature(contractText, substitutionMap));
 					if (contractType is null)
 						return false;
 

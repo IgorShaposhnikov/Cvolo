@@ -1,3 +1,11 @@
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Constants;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Directives;
+using Cvolo.Syntax.Antlr;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Validation;
@@ -75,5 +83,281 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(CopyKind.LargeCopy, context.Classification.Classify(type, out size));
 		Assert.Equal(24L, size);
 		Assert.False(context.Classification.IsResourceMove(type));
+	}
+
+	/// <summary>
+	/// A negative nominal lookup is invalidated when a declaration appears. Cached
+	/// selection indices always resolve against the currently registered type symbol.
+	/// </summary>
+	[Fact]
+	public void NominalLookupTracksRegistrationAndReplacement()
+	{
+		var context = new BindingContext();
+		Assert.Null(context.ResolveType("QueryNominal"));
+		var first = new StructTypeSymbol("QueryNominal", []);
+		context.StructTypes["QueryNominal"] = first;
+		Assert.Same(first, context.ResolveType("QueryNominal"));
+
+		var replacement = new StructTypeSymbol("QueryNominal", []);
+		context.StructTypes["QueryNominal"] = replacement;
+		Assert.Same(replacement, context.ResolveType("QueryNominal"));
+
+		context.StructTypes.Remove("QueryNominal");
+		Assert.Null(context.ResolveType("QueryNominal"));
+	}
+
+	/// <summary>
+	/// Alias lookup observes a missing declaration, then the current target and its removal.
+	/// Its result cannot retain syntax from the previous declaration.
+	/// </summary>
+	[Fact]
+	public void AliasLookupTracksNegativeAndChangedDeclarations()
+	{
+		var context = new BindingContext();
+		Assert.Null(context.ResolveType("QueryAlias"));
+		context.TypeAliases["QueryAlias"] = new TypeAliasDeclarationSyntax(new TextSpan(0, 0), "QueryAlias", "int", []);
+		Assert.Same(TypeSymbol.Int, context.ResolveType("QueryAlias"));
+
+		var before = context.SemanticQueries.GetFamilyStatistics("lookup.type.alias");
+		context.TypeAliases["QueryAlias"] = new TypeAliasDeclarationSyntax(new TextSpan(0, 0), "QueryAlias", "long", []);
+		Assert.Same(TypeSymbol.Long, context.ResolveType("QueryAlias"));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("lookup.type.alias").Computations > before.Computations);
+
+		context.TypeAliases.Remove("QueryAlias");
+		Assert.Null(context.ResolveType("QueryAlias"));
+	}
+
+	/// <summary>
+	/// Compound resolution follows the currently registered element, even when the
+	/// spelling has not changed. No symbol from the old declaration is reused.
+	/// </summary>
+	[Fact]
+	public void CompoundTypeTracksReplacementOfElement()
+	{
+		var context = new BindingContext();
+		var original = new StructTypeSymbol("QueryElement", []);
+		context.StructTypes["QueryElement"] = original;
+
+		var pointer = Assert.IsType<RawPointerTypeSymbol>(context.ResolveType("QueryElement*"));
+		Assert.Same(original, pointer.ElementType);
+		Assert.Same(pointer, context.ResolveType("QueryElement*"));
+
+		var replacement = new StructTypeSymbol("QueryElement", []);
+		context.StructTypes["QueryElement"] = replacement;
+		var current = Assert.IsType<RawPointerTypeSymbol>(context.ResolveType("QueryElement*"));
+		Assert.Same(replacement, current.ElementType);
+		Assert.NotSame(pointer, current);
+		Assert.Same(original, pointer.ElementType);
+		context.StructTypes.Remove("QueryElement");
+		Assert.Null(context.ResolveType("QueryElement*"));
+	}
+
+	/// <summary>
+	/// A previously absent nearer declaration invalidates a global lookup, while a
+	/// hidden global declaration does not affect a successful local lookup.
+	/// </summary>
+	[Fact]
+	public void NominalLookupTracksPriorityBucketsIndependently()
+	{
+		var context = new BindingContext();
+		context.CurrentNamespace = "QueryNamespace";
+		var global = new StructTypeSymbol("QueryPriority", []);
+		context.StructTypes["QueryPriority"] = global;
+		Assert.Same(global, context.ResolveType("QueryPriority"));
+
+		var localName = context.GetMangledName("QueryPriority", "QueryNamespace");
+		var local = new StructTypeSymbol(localName, []);
+		context.StructTypes[localName] = local;
+		Assert.Same(local, context.ResolveType("QueryPriority"));
+
+		var before = context.SemanticQueries.GetFamilyStatistics("lookup.type.nominal");
+		context.StructTypes.Remove("QueryPriority");
+		Assert.Same(local, context.ResolveType("QueryPriority"));
+		Assert.Equal(before.Computations, context.SemanticQueries.GetFamilyStatistics("lookup.type.nominal").Computations);
+
+		context.StructTypes.Remove(localName);
+		Assert.Null(context.ResolveType("QueryPriority"));
+	}
+
+	/// <summary>
+	/// Namespace aliases observe an absent prefix and subsequent replacement without
+	/// caching a rewritten source spelling across declaration changes.
+	/// </summary>
+	[Fact]
+	public void NamespaceAliasLookupTracksChangedPrefix()
+	{
+		var context = new BindingContext();
+		var unit = new AntlrSyntaxParser().Parse(new CompilationContext("int main() { return 0; }", "QueryAlias.cvl"))!;
+		Assert.Equal("Native.Value", context.ExpandNamespaceAlias(unit, "Native.Value"));
+		context.NamespaceAliases[unit.Context] = new Dictionary<string, UsingDirectiveSyntax>
+		{
+			["Native"] = new UsingDirectiveSyntax(new TextSpan(0, 0), "First", aliasName: "Native")
+		};
+		Assert.Equal("First.Value", context.ExpandNamespaceAlias(unit, "Native.Value"));
+
+		context.NamespaceAliases[unit.Context]["Native"] = new UsingDirectiveSyntax(new TextSpan(0, 0), "Second", aliasName: "Native");
+		Assert.Equal("Second.Value", context.ExpandNamespaceAlias(unit, "Native.Value"));
+		context.NamespaceAliases[unit.Context].Clear();
+		Assert.Equal("Native.Value", context.ExpandNamespaceAlias(unit, "Native.Value"));
+	}
+
+	/// <summary>
+	/// Signature substitutions use the complete ordered argument spelling and may
+	/// be reused without retaining a type symbol from the previous binding context.
+	/// </summary>
+	[Fact]
+	public void SignatureSubstitutionUsesCurrentArguments()
+	{
+		var context = new BindingContext();
+		var arguments = new Dictionary<string, TypeSymbol> { ["T"] = TypeSymbol.Int };
+		Assert.Equal("Pair<int, int>", context.QuerySubstitutedSignature("Pair<T, T>", arguments));
+		Assert.Equal("Pair<int, int>", context.QuerySubstitutedSignature("Pair<T, T>", arguments));
+		Assert.Equal(1, context.SemanticQueries.GetFamilyStatistics("signature.substitution").Hits);
+
+		arguments["T"] = TypeSymbol.Long;
+		Assert.Equal("Pair<long, long>", context.QuerySubstitutedSignature("Pair<T, T>", arguments));
+		var next = new BindingContext(context.SemanticQueries.ApplyChanges(new QueryInputs()));
+		Assert.Equal("Pair<long, long>", next.QuerySubstitutedSignature("Pair<T, T>", arguments));
+		Assert.Equal(1, next.SemanticQueries.GetFamilyStatistics("signature.substitution").Reuses);
+		GC.KeepAlive(context);
+	}
+
+	/// <summary>
+	/// Contract dispatch substitutes constructed owner tokens literally, whereas
+	/// ordinary signature substitution retains its original word-boundary semantics.
+	/// The two policies must never share a cached answer.
+	/// </summary>
+	[Fact]
+	public void ConstructedSignatureSubstitutionSeparatesPolicies()
+	{
+		var context = new BindingContext();
+		var arguments = new Dictionary<string, TypeSymbol> { ["IContainer<int>"] = TypeSymbol.Int };
+		Assert.Equal("ref IContainer<int>", context.QuerySubstitutedSignature("ref IContainer<int>", arguments));
+		Assert.Equal("ref int", context.QuerySubstitutedSignature("ref IContainer<int>", arguments, matchConstructedTokens: true));
+		Assert.Equal("ref int", context.QuerySubstitutedSignature("ref IContainer<int>", arguments, matchConstructedTokens: true));
+		Assert.Equal(1, context.SemanticQueries.GetFamilyStatistics("signature.substitution").Hits);
+	}
+
+	/// <summary>
+	/// Compile-time size queries depend on the physical shape, not the operand's
+	/// spelling. An unchanged snapshot reuses the fact; field changes recompute it.
+	/// </summary>
+	[Fact]
+	public void StorageConstantTracksLayoutChanges()
+	{
+		var first = new BindingContext();
+		var type = new StructTypeSymbol("QueryStorage", [new StructFieldSymbol("A", TypeSymbol.Int)]);
+		first.StructTypes[type.Name] = type;
+		var expression = new SizeofExpressionSyntax(new TextSpan(0, 0), type.Name);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, first, out var size));
+		Assert.Equal(4L, size);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var current = new StructTypeSymbol(type.Name, [new StructFieldSymbol("A", TypeSymbol.Int)]);
+		next.StructTypes[current.Name] = current;
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, next, out size));
+		Assert.Equal(4L, size);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Reuses);
+
+		current.PopulateFields([new StructFieldSymbol("A", TypeSymbol.Long)]);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, next, out size));
+		Assert.Equal(8L, size);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("constant.storage").Computations);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(expression, first, out size));
+		Assert.Equal(4L, size);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// ABI transport is recomputed when either storage shape or integer-class evidence
+	/// changes, while unchanged revisions reuse physical transport without old symbols.
+	/// </summary>
+	[Fact]
+	public void AbiTransportTracksStorageAndAggregateClass()
+	{
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8);
+		var first = new QuerySnapshot(new QueryInputs());
+		var oldType = new StructTypeSymbol("QueryAbi", [new StructFieldSymbol("Field", TypeSymbol.Int)]);
+		var oldService = new AbiPlanService(new TypeLayoutService(target, first));
+		Assert.True(oldService.TryGetValue(oldType, AbiSignatureKind.Native, false, out var oldPlan));
+		Assert.Equal(AbiPassingMode.IntegerAggregate, oldPlan.PassingMode);
+		Assert.Equal(4, oldPlan.ObjectSize);
+
+		var next = first.ApplyChanges(new QueryInputs());
+		var current = new StructTypeSymbol(oldType.Name, [new StructFieldSymbol("Field", TypeSymbol.Int)]);
+		var service = new AbiPlanService(new TypeLayoutService(target, next));
+		Assert.True(service.TryGetValue(current, AbiSignatureKind.Native, false, out var plan));
+		Assert.Same(current, plan.SemanticType);
+		Assert.Equal(1L, next.GetFamilyStatistics("abi.native.aggregate").Reuses);
+
+		current.PopulateFields([new StructFieldSymbol("Field", TypeSymbol.Float)]);
+		Assert.False(service.TryGetValue(current, AbiSignatureKind.Native, false, out _));
+		Assert.True(service.TryGetValue(current, AbiSignatureKind.Internal, false, out plan));
+		Assert.Equal(4, plan.ObjectSize);
+
+		current.PopulateFields([new StructFieldSymbol("Field", TypeSymbol.Long)]);
+		Assert.True(service.TryGetValue(current, AbiSignatureKind.Native, false, out plan));
+		Assert.Equal(8, plan.ObjectSize);
+		Assert.Equal(64, plan.IntegerBits);
+		Assert.Equal(4, oldPlan.ObjectSize);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// Changing enum values or flags policy changes the corresponding constant
+	/// even when the nominal type and number of variants stay unchanged.
+	/// </summary>
+	[Fact]
+	public void EnumMetadataTracksValuesAndFlagsPolicy()
+	{
+		var context = new BindingContext();
+		var variants = new List<EnumVariantSymbol> { new("A", 1), new("B", 3) };
+		var type = new EnumTypeSymbol("QueryEnum", variants, TypeSymbol.Int);
+		context.EnumTypes[type.Name] = type;
+		var span = new TextSpan(0, 0);
+		var maximum = new MemberAccessExpressionSyntax(span, new IdentifierExpressionSyntax(span, type.Name), "Max");
+		var count = new MemberAccessExpressionSyntax(span, new IdentifierExpressionSyntax(span, type.Name), "Count");
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out var value));
+		Assert.Equal(3L, value);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out value));
+		Assert.Equal(2L, value);
+
+		type.IsFlags = true;
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(count, context, out value));
+		Assert.Equal(1L, value);
+		variants[1] = new EnumVariantSymbol("B", 8);
+		Assert.True(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out value));
+		Assert.Equal(8L, value);
+		variants[1] = new EnumVariantSymbol("B", -1);
+		Assert.False(ConstantExpressionEvaluator.TryEvaluateInteger(maximum, context, out _));
+	}
+
+	/// <summary>
+	/// The complete signature reuses its physical transport but attaches current
+	/// nominal identities. A changed aggregate invalidates the signature.
+	/// </summary>
+	[Fact]
+	public void AbiSignatureReusesTransportAndRemapsSemanticTypes()
+	{
+		var target = TargetContext.Create("x86_64-pc-linux-gnu", 8);
+		var first = new QuerySnapshot(new QueryInputs());
+		var original = new StructTypeSymbol("Payload", [new StructFieldSymbol("Value", TypeSymbol.Int)]);
+		var service = new AbiPlanService(new TypeLayoutService(target, first));
+		Assert.True(service.TryGetSignature(TypeSymbol.Int, [original], AbiSignatureKind.Native, "C", false, out var previous));
+		Assert.Equal(4, previous.Parameters[0].ObjectSize);
+
+		var next = first.ApplyChanges(new QueryInputs());
+		var replacement = new StructTypeSymbol(original.Name, [new StructFieldSymbol("Value", TypeSymbol.Int)]);
+		var current = new AbiPlanService(new TypeLayoutService(target, next));
+		Assert.True(current.TryGetSignature(TypeSymbol.Int, [replacement], AbiSignatureKind.Native, "C", false, out var reused));
+		Assert.Same(replacement, reused.Parameters[0].SemanticType);
+		Assert.Equal(1L, next.GetFamilyStatistics("abi.signature").Reuses);
+
+		replacement.PopulateFields([new StructFieldSymbol("Value", TypeSymbol.Long)]);
+		Assert.True(current.TryGetSignature(TypeSymbol.Int, [replacement], AbiSignatureKind.Native, "C", false, out var changed));
+		Assert.Equal(8, changed.Parameters[0].ObjectSize);
+		Assert.Equal(1L, next.GetFamilyStatistics("abi.signature").Computations);
+		Assert.Equal(4, previous.Parameters[0].ObjectSize);
+		GC.KeepAlive(first);
 	}
 }
