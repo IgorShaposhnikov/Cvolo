@@ -312,6 +312,29 @@ public sealed class NumericConversionTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A bound tree contains selected target-width values and must not be
+	/// executed in another semantic revision, even when its syntax is equal.
+	/// </summary>
+	[Fact]
+	public void BoundConstantRequestCannotCrossBindingContexts()
+	{
+		var first = new BindingContext();
+		first.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4));
+		var literal = new IntegerLiteralExpressionSyntax(default, 4294967295UL, "ulong");
+		var cast = new UnaryExpressionSyntax(default, "(nint)", literal);
+		var request = ConstantExpressionEvaluator.BindConstant(cast, first, IntegerConstantPolicy.NumericProbe);
+
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(request, first).Value).Value);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		next.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		Assert.Throws<InvalidOperationException>(() => ConstantExpressionEvaluator.EvaluateBoundConstant(request, next));
+
+		var rebound = ConstantExpressionEvaluator.BindConstant(cast, next, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(new BigInteger(4294967295UL), Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(rebound, next).Value).Value);
+	}
+
+	/// <summary>
 	/// An invalid left operation remains the result when a later operand
 	/// is nonconstant; binding the tree does not replace evaluation order.
 	/// </summary>

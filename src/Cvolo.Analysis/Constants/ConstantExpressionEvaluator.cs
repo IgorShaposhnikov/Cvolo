@@ -140,7 +140,7 @@ internal static class ConstantExpressionEvaluator
 	/// </summary>
 	internal static ConstantResult EvaluateEnumInitializer(ExpressionSyntax expression, TypeSymbol storage, Func<string, BigInteger?> variantLookup)
 	{
-		var bound = BindCore(expression, null, IntegerConstantPolicy.EnumInitializer, new EvaluationBudget(default, variantLookup, storage), 0);
+		var bound = new BoundConstantRequest(BindCore(expression, null, IntegerConstantPolicy.EnumInitializer, new EvaluationBudget(default, variantLookup, storage), 0), null);
 		return EvaluateBoundConstant(bound, null);
 	}
 
@@ -149,9 +149,10 @@ internal static class ConstantExpressionEvaluator
 	/// concrete leaf facts and explicit failure results survive into execution.
 	/// The result belongs to this request and the same target/binding context.
 	/// </summary>
-	internal static BoundConstantExpression BindConstant(ExpressionSyntax expression, BindingContext? context, IntegerConstantPolicy policy, CancellationToken cancellation = default, bool requirePublishedBinaryBindings = false)
+	internal static BoundConstantRequest BindConstant(ExpressionSyntax expression, BindingContext? context, IntegerConstantPolicy policy, CancellationToken cancellation = default, bool requirePublishedBinaryBindings = false)
 	{
-		return BindCore(expression, context, policy, new EvaluationBudget(cancellation, requirePublishedBinaryBindings: requirePublishedBinaryBindings), 0);
+		var root = BindCore(expression, context, policy, new EvaluationBudget(cancellation, requirePublishedBinaryBindings: requirePublishedBinaryBindings), 0);
+		return new BoundConstantRequest(root, context);
 	}
 
 	/// <summary>
@@ -352,7 +353,20 @@ internal static class ConstantExpressionEvaluator
 	/// supplies only target facts and selected-operation query publication;
 	/// no syntax traversal, name resolution or overload search occurs here.
 	/// </summary>
-	internal static ConstantResult EvaluateBoundConstant(BoundConstantExpression expression, BindingContext? context, CancellationToken cancellation = default)
+	internal static ConstantResult EvaluateBoundConstant(BoundConstantRequest request, BindingContext? context, CancellationToken cancellation = default)
+	{
+		cancellation.ThrowIfCancellationRequested();
+
+		if (!ReferenceEquals(request.Owner, context))
+			throw new InvalidOperationException("A bound constant request must execute in its original binding context.");
+
+		return EvaluateBoundCore(request.Root, context, cancellation);
+	}
+
+	/// <summary>
+	/// Executes child nodes only after the request owner has been verified.
+	/// </summary>
+	private static ConstantResult EvaluateBoundCore(BoundConstantExpression expression, BindingContext? context, CancellationToken cancellation)
 	{
 		cancellation.ThrowIfCancellationRequested();
 
@@ -362,49 +376,49 @@ internal static class ConstantExpressionEvaluator
 				return value.Value;
 
 			case BoundUnary unary:
-				var operand = EvaluateBoundConstant(unary.Operand, context, cancellation);
+				var operand = EvaluateBoundCore(unary.Operand, context, cancellation);
 				if (operand is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return operand;
 
 				return ConstantOperationQueries.EvaluateUnary(unary.Operation, operand, context, cancellation);
 
 			case BoundEnumNegation negation:
-				var enumOperand = EvaluateBoundConstant(negation.Operand, context, cancellation);
+				var enumOperand = EvaluateBoundCore(negation.Operand, context, cancellation);
 				if (enumOperand is IntegerConstant integer)
 					return IntegerConstantOperations.FormEnumInteger(-integer.Value, negation.Storage);
 
 				return enumOperand;
 
 			case BoundBinary binary:
-				var left = EvaluateBoundConstant(binary.Left, context, cancellation);
+				var left = EvaluateBoundCore(binary.Left, context, cancellation);
 				if (left is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return left;
 
-				var right = EvaluateBoundConstant(binary.Right, context, cancellation);
+				var right = EvaluateBoundCore(binary.Right, context, cancellation);
 				if (right is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return right;
 
 				return ConstantOperationQueries.EvaluateBinary(binary.Operation, left, right, context, cancellation);
 
 			case BoundExtentBinary extent:
-				var extentLeft = EvaluateBoundConstant(extent.Left, context, cancellation);
+				var extentLeft = EvaluateBoundCore(extent.Left, context, cancellation);
 				if (extentLeft is not IntegerConstant leftInteger)
 					return extentLeft;
 
-				var extentRight = EvaluateBoundConstant(extent.Right, context, cancellation);
+				var extentRight = EvaluateBoundCore(extent.Right, context, cancellation);
 				if (extentRight is not IntegerConstant rightInteger)
 					return extentRight;
 
 				return IntegerConstantOperations.EvaluateCheckedExtent(extent.Operator, (long)leftInteger.Value, (long)rightInteger.Value);
 
 			case BoundRejected rejected:
-				var first = EvaluateBoundConstant(rejected.Left, context, cancellation);
+				var first = EvaluateBoundCore(rejected.Left, context, cancellation);
 				if (first is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return first;
 
 				if (rejected.Right is { } secondOperand)
 				{
-					var second = EvaluateBoundConstant(secondOperand, context, cancellation);
+					var second = EvaluateBoundCore(secondOperand, context, cancellation);
 					if (second is not (IntegerConstant or FloatingConstant or BooleanConstant))
 						return second;
 				}
@@ -414,6 +428,15 @@ internal static class ConstantExpressionEvaluator
 			default:
 				throw new InvalidOperationException("Unknown bound constant expression.");
 		}
+	}
+
+	/// <summary>
+	/// Owns a completed bound tree in its original declaration environment.
+	/// A new binding context, even with the same target, requires a new bind.
+	/// </summary>
+	internal sealed record BoundConstantRequest(BoundConstantExpression Root, BindingContext? Owner)
+	{
+		internal TypeSymbol? ResultType => Root.ResultType;
 	}
 
 	/// <summary>
