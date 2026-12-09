@@ -313,7 +313,7 @@ internal static class ScalarBodyBindingQueries
 	/// </summary>
 	private static void PublishAggregateInputs(BindingContext context, FunctionDeclarationSyntax function, BindingPlan plan, CallCapture calls)
 	{
-		if (!calls.AggregatesComplete || calls.Aggregates.Count == 0)
+		if (!calls.AggregatesComplete)
 			return;
 
 		var shapes = ImmutableDictionary.CreateBuilder<TypeIdentity, HirStorageShape>();
@@ -332,16 +332,26 @@ internal static class ScalarBodyBindingQueries
 			expressions.Add(syntax, new HirAggregateFact(calls.Restore(fact.Type).Identity, fact.FieldOrdinals));
 		}
 
-		context.HirAggregateInputs[function] = new HirAggregateBindings(shapes.ToImmutable(), expressions.ToImmutable());
+		if (shapes.Count != 0 || expressions.Count != 0)
+			context.HirAggregateInputs[function] = new HirAggregateBindings(shapes.ToImmutable(), expressions.ToImmutable());
 
 		bool CaptureShape(StorageType storage)
 		{
-			if (storage.ReferenceMutable is not null || !calls.CanRestore(storage))
+			if (!calls.CanRestore(storage))
 				return false;
 
 			var type = calls.Restore(storage).Identity;
 			if (shapes.ContainsKey(type) || storage.IsPrimitive)
 				return true;
+
+			if (storage.ReferenceMutable is { } mutable && storage.Item is { } referent)
+			{
+				if (!CaptureShape(referent))
+					return false;
+
+				shapes.Add(type, new HirReferenceShape(type, calls.Restore(referent).Identity, mutable));
+				return true;
+			}
 
 			if (storage.Length is { } extent && storage.Item is { } item)
 			{

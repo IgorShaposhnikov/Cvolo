@@ -186,6 +186,24 @@ internal static class HirVerifier
 
 					break;
 
+				case HirBorrow borrow:
+					if (Use(borrow.Place) is not HirPlace borrowed
+						|| body.StorageShapes.GetValueOrDefault(borrow.Type) is not HirReferenceShape borrowShape
+						|| !borrowShape.Referent.Equals(borrowed.Type) || borrow.IsMutable != borrowShape.IsMutable
+						|| borrow.IsMutable && !borrowed.IsWritable)
+						return false;
+
+					break;
+
+				case HirDereferencePlace dereference:
+					if (Operand(dereference.Reference) is not { } referenceValue
+						|| body.StorageShapes.GetValueOrDefault(referenceValue.Type) is not HirReferenceShape referenceShape
+						|| !dereference.Type.Equals(referenceShape.Referent) || dereference.IsWritable != referenceShape.IsMutable
+						|| dereference.Origin != referenceValue.Origin)
+						return false;
+
+					break;
+
 				case HirStructValue aggregate:
 				{
 					if (body.StorageShapes.GetValueOrDefault(aggregate.Type) is not HirStructShape shape
@@ -235,7 +253,8 @@ internal static class HirVerifier
 				case HirAssignment assignment:
 				{
 					if (Use(assignment.Place) is not HirPlace { IsWritable: true } destination || Operand(assignment.Value) is not { } assigned
-						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal)
+						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal
+						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape)
 						return false;
 
 					break;
@@ -282,10 +301,11 @@ internal static class HirVerifier
 
 					if (declaration.Initializer is { } initializer)
 					{
-						if (Operand(initializer) is not { } initialValue || !local.Type.Equals(initialValue.Type))
+						if (Operand(initializer) is not { } initialValue || !local.Type.Equals(initialValue.Type)
+							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape && initialValue is not HirBorrow)
 							return false;
 					}
-					else if (!local.IsMutable)
+					else if (!local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
 					{
 						return false;
 					}
@@ -375,8 +395,11 @@ internal static class HirVerifier
 			{
 				HirStructShape structure => type.IsNominalDeclaration
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
-					&& structure.Fields.All(field => Visit(field.Type)),
-				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent) && Visit(array.Element),
+					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
+				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
+					&& body.StorageShapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
+				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
+					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
 				_ => false
 			};
 
@@ -532,6 +555,8 @@ internal static class HirVerifier
 				HirFieldPlace field => Visit(field.Receiver),
 				HirIndexPlace index => Visit(index.Receiver) && Visit(index.Index),
 				HirLoad load => Visit(load.Place),
+				HirBorrow borrow => Visit(borrow.Place),
+				HirDereferencePlace dereference => Visit(dereference.Reference),
 				HirStructValue aggregate => aggregate.Fields.All(field => Visit(field.Value)),
 				HirArrayValue array => array.Elements.All(Visit),
 				HirArrayReplication replication => Visit(replication.Element),

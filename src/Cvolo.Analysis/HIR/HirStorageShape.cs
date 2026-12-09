@@ -11,6 +11,7 @@ namespace Cvolo.Analysis.HIR;
 internal abstract record HirStorageShape(TypeIdentity Type);
 internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type);
 internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
+internal sealed record HirReferenceShape(TypeIdentity Type, TypeIdentity Referent, bool IsMutable) : HirStorageShape(Type);
 internal readonly record struct HirStorageField(string Name, TypeIdentity Type);
 
 /// <summary>

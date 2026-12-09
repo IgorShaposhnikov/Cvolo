@@ -117,6 +117,21 @@ internal sealed record HirIndexPlace(HirOperationId Id, HirOrigin Origin, TypeId
 
 internal sealed record HirLoad(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// Forms a safe reference to an existing place. Its access capability is
+/// independent of whether the reference's own storage can be reassigned.
+/// Loan validity and lifetime remain flow-analysis obligations.
+/// </summary>
+internal sealed record HirBorrow(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Place, bool IsMutable) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Accesses the referent of a safe reference value, without interpreting
+/// the storage slot containing the reference as the referent itself.
+/// </summary>
+internal sealed record HirDereferencePlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
+	HirOperationId Reference) : HirPlace(Id, Origin, Type, IsWritable);
+
 internal readonly record struct HirFieldInitializer(int FieldOrdinal, HirOperationId Value);
 
 /// <summary>

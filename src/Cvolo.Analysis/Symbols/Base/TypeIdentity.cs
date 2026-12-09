@@ -67,6 +67,14 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return _kind == Kind.Array && _value == extent && _components[0].Equals(element);
 	}
 
+	/// <summary>
+	/// Validates the referent and access capability of a safe reference key.
+	/// </summary>
+	internal bool MatchesReference(TypeIdentity referent, bool isMutable)
+	{
+		return _kind == Kind.Reference && _value == (isMutable ? 1 : 0) && _components[0].Equals(referent);
+	}
+
 	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components, PackageDeclarationKey? declarationKey = null, TypeUniverse? universe = null)
 	{
 		_kind = kind;
