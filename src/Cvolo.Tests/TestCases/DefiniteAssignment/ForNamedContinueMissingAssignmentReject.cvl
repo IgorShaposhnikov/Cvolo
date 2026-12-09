@@ -1,0 +1,24 @@
+/// <summary>
+/// Feature: A named continue from a nested loop reaches the outer increment.
+/// The increment can read uninitialized storage and must produce CVL4139.
+/// </summary>
+int Read(bool stop)
+{
+    var int next;
+    outer: for (var i = 0; i < 3; i = next)
+    {
+        while (stop)
+        {
+            continue outer;
+        }
+
+        next = i + 1;
+    }
+
+    return 0;
+}
+
+int main()
+{
+    return Read(true);
+}

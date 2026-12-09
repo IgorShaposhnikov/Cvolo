@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: A break does not reach the for increment, so its unreachable
+/// read cannot produce a definite-assignment error.
+/// </summary>
+using System;
+
+int main()
+{
+    var int next;
+    for (var i = 0; i < 3; i = next)
+    {
+        break;
+    }
+
+    Console.WriteLine(7);
+    return 0;
+}

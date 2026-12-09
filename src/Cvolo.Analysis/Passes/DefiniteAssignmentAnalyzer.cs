@@ -224,9 +224,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 				RegisterBreak(state, jump.TargetLabel);
 				return null;
 
-			case ContinueStatementSyntax:
-				// A continue edge returns to the loop header and, like the backedge, is not
-				// iterated; it cannot reach the loop exit without first passing a break.
+			case ContinueStatementSyntax jump:
+				RegisterContinue(state, jump.Label);
 				return null;
 
 			// Deferred and try/catch bodies run on edges that this pass does not model; their
@@ -428,7 +427,9 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		if (bodyIn != null)
 		{
 			var bodyOut = AnalyzeStatement(f.Body, new SymbolTable(loopScope), bodyIn);
-			AnalyzeExpression(f.Increment, loopScope, bodyOut ?? bodyIn);
+			var incrementIn = Join(bodyOut, JoinAll(frame.Continues));
+			if (incrementIn is not null)
+				AnalyzeExpression(f.Increment, loopScope, incrementIn);
 		}
 
 		_frames.RemoveAt(_frames.Count - 1);
@@ -1503,6 +1504,23 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		}
 	}
 
+	/// <summary>
+	/// Continue reaches the selected loop's next-iteration edge. For loops
+	/// must merge this state into their increment, including named exits
+	/// from nested constructs. Break and return never reach the increment.
+	/// </summary>
+	private void RegisterContinue(State state, string? label)
+	{
+		for (var i = _frames.Count - 1; i >= 0; i--)
+		{
+			if (_frames[i] is not LoopFrame loop || (label is not null && loop.Label != label))
+				continue;
+
+			loop.Continues.Add(state);
+			return;
+		}
+	}
+
 	private static State AddAssigned(State state, MovePath path)
 	{
 		var assigned = new HashSet<MovePath>(state.Assigned) { path };
@@ -1575,6 +1593,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 	private sealed class LoopFrame(string? label) : FlowFrameBase(label)
 	{
+		public List<State> Continues { get; } = [];
 	}
 
 	private sealed class BlockFrame(string label) : FlowFrameBase(label)
