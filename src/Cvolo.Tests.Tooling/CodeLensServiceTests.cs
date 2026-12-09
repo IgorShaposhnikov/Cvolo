@@ -187,6 +187,26 @@ public sealed class CodeLensServiceTests
 		}
 	}
 
+	[Theory]
+	[InlineData("val\n        value = 1;")]
+	[InlineData("var\n        value = 1;")]
+	[InlineData("val int\n        value = 1;")]
+	[InlineData("var int\n        value = 1;")]
+	[InlineData("val value =\n        1;")]
+	[InlineData("var int value\n        = 1;")]
+	public void MultilineLocalDeclaration_RemainsValid(string declaration)
+	{
+		var source = "int Main() {\n    " + declaration + "\n    return value;\n}\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			Assert.Empty(x.Document.GetDiagnostics());
+			var locals = x.Document.GetSemanticTokens().Where(token => x.Document.Text.GetText(token.Span) == "value").ToArray();
+			Assert.Equal(2, locals.Length);
+			Assert.All(locals, token => Assert.Equal(ToolingSymbolKind.Local, token.Kind));
+		}
+	}
+
 	[Fact]
 	public void MemberLenses_AreOffByDefaultAndAppearWhenEnabled()
 	{
