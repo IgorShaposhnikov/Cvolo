@@ -33,7 +33,7 @@ internal static class ToolingCaptureService
 		{
 			var projectPath = Path.GetFullPath(request.ProjectPath);
 
-			var (documents, externalUnits, packageSources, baseSourceFiles) = CompilerProjectAdapter.DiscoverDocuments(
+			var (documents, externalUnits, packageSources, baseSourceFiles, _) = CompilerProjectAdapter.DiscoverDocuments(
 				projectPath,
 				workspace.AllocateDocumentId,
 				request.LibraryPaths,

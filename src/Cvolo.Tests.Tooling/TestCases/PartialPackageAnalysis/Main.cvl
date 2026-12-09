@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: independent project functions retain semantic navigation in a
+/// snapshot whose package graph is incomplete.
+/// </summary>
+int Add(int left, int right)
+{
+    return left + right;
+}
+
+int Main()
+{
+    return Add(1, 2);
+}

@@ -123,21 +123,33 @@ public sealed class CvoloWorkspace
 		return ToolingCaptureService.Build(this, capture, priorProject);
 	}
 
-	private CvoloProject OpenProjectCore(string projectPath, IReadOnlyList<string> libraryPaths, PackageCache? packageCache)
+	/// <summary>
+	/// Opens a project for editor analysis, retaining verified independent packages
+	/// when the locked package graph is partially unavailable. Restore and project
+	/// discovery can still fail. Inspect the initial snapshot's package failures
+	/// before treating semantic results as complete.
+	/// </summary>
+	public CvoloProject OpenProjectForAnalysis(string projectPath)
+	{
+		return OpenProjectCore(projectPath, [], packageCache: null, allowPartialPackageAnalysis: true);
+	}
+
+	private CvoloProject OpenProjectCore(string projectPath, IReadOnlyList<string> libraryPaths, PackageCache? packageCache, bool allowPartialPackageAnalysis = false)
 	{
 		ArgumentNullException.ThrowIfNull(projectPath);
 		ArgumentNullException.ThrowIfNull(libraryPaths);
 
 		var absolutePath = Path.GetFullPath(projectPath);
 		var projectId = AllocateProjectId();
-		var (documents, externalUnits, packageSources, baseSourceFiles) = CompilerProjectAdapter.DiscoverDocuments(
+		var (documents, externalUnits, packageSources, baseSourceFiles, packageFailures) = CompilerProjectAdapter.DiscoverDocuments(
 			absolutePath,
 			AllocateDocumentId,
 			libraryPaths,
-			packageCache);
-		var snapshot = ProjectSnapshot.CreateOwned(projectId, documents, externalUnits, packageSources, baseSourceFiles, observer: Observer);
+			packageCache,
+			allowPartialPackageAnalysis: allowPartialPackageAnalysis);
+		var snapshot = ProjectSnapshot.CreateOwned(projectId, documents, externalUnits, packageSources, baseSourceFiles, observer: Observer, packageFailures: packageFailures);
 
-		return new CvoloProject(this, projectId, absolutePath, snapshot, libraryPaths, packageCache);
+		return new CvoloProject(this, projectId, absolutePath, snapshot, libraryPaths, packageCache, allowPartialPackageAnalysis: allowPartialPackageAnalysis);
 	}
 
 	internal ProjectId AllocateProjectId()

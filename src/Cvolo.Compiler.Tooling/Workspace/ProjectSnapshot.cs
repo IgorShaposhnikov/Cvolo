@@ -34,6 +34,17 @@ public sealed class ProjectSnapshot
 	/// The identifier of the project this snapshot belongs to.
 	/// </summary>
 	public ProjectId ProjectId { get; }
+
+	/// <summary>
+	/// Project-level dependency failures captured with this revision. These do not
+	/// belong to a particular source span and survive ordinary text edits.
+	/// </summary>
+	public IReadOnlyList<ToolingPackageFailure> PackageFailures { get; }
+
+	/// <summary>
+	/// Indicates that semantic queries may see only a subset of the locked packages.
+	/// </summary>
+	public bool IsPartial => PackageFailures.Count > 0;
 	/// <summary>
 	/// The document identifiers, in snapshot order.
 	/// </summary>
@@ -81,9 +92,11 @@ public sealed class ProjectSnapshot
 		ICompilerObserver? observer,
 		ProjectSnapshot? previous,
 		QueryCacheMode? queryMode,
-		WorkspaceSemanticInputs.TargetInput? target)
+		WorkspaceSemanticInputs.TargetInput? target,
+		IReadOnlyList<ToolingPackageFailure> packageFailures)
 	{
 		ProjectId = projectId;
+		PackageFailures = Array.AsReadOnly(packageFailures.ToArray());
 		_documents = documents;
 		_externalUnits = externalUnits;
 		_packageSources = packageSources;
@@ -113,9 +126,10 @@ public sealed class ProjectSnapshot
 		ICompilerObserver? observer = null,
 		ProjectSnapshot? previous = null,
 		QueryCacheMode? queryMode = null,
-		WorkspaceSemanticInputs.TargetInput? target = null)
+		WorkspaceSemanticInputs.TargetInput? target = null,
+		IReadOnlyList<ToolingPackageFailure>? packageFailures = null)
 	{
-		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous, queryMode, target);
+		var snapshot = new ProjectSnapshot(projectId, documents, externalUnits ?? [], packageSources ?? [], baseSourceFiles ?? [], preparsed, observer, previous, queryMode, target, packageFailures ?? []);
 
 		foreach (var document in snapshot.Documents.Values)
 			document.OwningSnapshot = snapshot;
@@ -451,6 +465,6 @@ public sealed class ProjectSnapshot
 		}
 
 		var externalUnits = _externalUnits.Select(unit => unit.CreateIndependentUnit()).ToArray();
-		return CreateOwned(ProjectId, newDocuments, externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this, queryMode: queryMode);
+		return CreateOwned(ProjectId, newDocuments, externalUnits, _packageSources, BaseSourceFiles, observer: Observer, previous: this, queryMode: queryMode, packageFailures: PackageFailures);
 	}
 }

@@ -20,7 +20,8 @@ internal static class CompilerProjectAdapter
 		IReadOnlyDictionary<DocumentId, DocumentSnapshot> Documents,
 		IReadOnlyList<ExternalSemanticUnit> ExternalUnits,
 		IReadOnlyList<PackageSourceDocument> PackageSources,
-		IReadOnlyList<string> BaseSourceFiles) DiscoverDocuments(
+		IReadOnlyList<string> BaseSourceFiles,
+		IReadOnlyList<ToolingPackageFailure> PackageFailures) DiscoverDocuments(
 		string projectPath,
 		Func<DocumentId> allocateDocumentId,
 		IReadOnlyList<string>? libraryPaths = null,
@@ -28,7 +29,8 @@ internal static class CompilerProjectAdapter
 		IReadOnlyDictionary<string, string>? sourceOverrides = null,
 		IReadOnlyDictionary<string, DocumentId>? existingDocumentIds = null,
 		bool allowRestore = true,
-		Func<string, string>? readText = null)
+		Func<string, string>? readText = null,
+		bool allowPartialPackageAnalysis = false)
 	{
 		var semanticRoot = Directory.Exists(projectPath)
 			? Path.GetFullPath(projectPath)
@@ -52,7 +54,10 @@ internal static class CompilerProjectAdapter
 			LibraryPaths: resolvedLibraryPaths,
 			RestorePackages: manifestBacked && allowRestore,
 			IgnoreAncestorProject: !manifestBacked,
-			SourceOverrides: sourceOverrides));
+			SourceOverrides: sourceOverrides)
+		{
+			AllowPartialPackageAnalysis = manifestBacked && allowPartialPackageAnalysis
+		});
 
 		var documents = new Dictionary<DocumentId, DocumentSnapshot>();
 
@@ -79,7 +84,11 @@ internal static class CompilerProjectAdapter
 				source.Source))
 			.ToArray();
 
-		return (documents, universe.ExternalUnits, packageSources, universe.Project.BaseSourceFiles);
+		var failures = universe.PackageFailures
+			.Select(failure => new ToolingPackageFailure(failure.PackageId, failure.Version, failure.Code, failure.Message, failure.Detail))
+			.ToArray();
+
+		return (documents, universe.ExternalUnits, packageSources, universe.Project.BaseSourceFiles, failures);
 	}
 	private static bool IsManifestBackedInput(string projectPath)
 	{

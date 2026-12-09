@@ -53,6 +53,9 @@ internal static class ReferenceRenameService
 
 	internal static RenamePreparation? PrepareRename(ProjectSnapshot snapshot, DocumentSnapshot document, int position)
 	{
+		if (snapshot.IsPartial)
+			return null;
+
 		var lookup = snapshot.GetNavigationIndex().Lookup(document.Id, position);
 		if (lookup is null || !snapshot.GetNavigationIndex().IsSourceOwned(lookup.SymbolId))
 			return null;
@@ -69,6 +72,9 @@ internal static class ReferenceRenameService
 
 	internal static RenameResult Rename(ProjectSnapshot snapshot, SymbolId symbol, string newName)
 	{
+		if (snapshot.IsPartial)
+			return new RenameFailure("Rename requires a complete package dependency graph. Resolve the project package errors first.");
+
 		var index = snapshot.GetNavigationIndex();
 		if (!index.Owns(symbol) || !index.IsSourceOwned(symbol))
 			return new RenameFailure("The selected symbol is not renameable in this project.");

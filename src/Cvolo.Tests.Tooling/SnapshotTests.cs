@@ -7,6 +7,7 @@ using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Compiler.Tooling.Internal;
 using Cvolo.Compiler.Tooling;
+using Cvolo.Tests.Shared;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -57,6 +58,59 @@ public sealed class SnapshotTests
 
 		Assert.Equal(baseSnapshot.GetDocument(libId).Text.ToString(),
 			derived.GetDocument(libId).Text.ToString());
+	}
+
+	/// <summary>
+	/// A partial snapshot preserves immutable project-level failures across text
+	/// edits and still supports local navigation, but cannot produce a rename plan.
+	/// </summary>
+	[Fact]
+	public void PartialSnapshot_PreservesFailuresAndRestrictsRename()
+	{
+		var source = TestCases.ReadText("PartialPackageAnalysis/Main.cvl");
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var complete = project.InitialSnapshot;
+		var id = project.GetDocumentId("Main.cvl");
+		var failure = new ToolingPackageFailure("Obsolete", "1.0.0", "CVLP3024", "Package 'Obsolete@1.0.0' has incompatible API metadata.", null);
+		var failures = new List<ToolingPackageFailure> { failure };
+		var documents = complete.Documents.ToDictionary(
+			pair => pair.Key,
+			pair => new DocumentSnapshot(pair.Key, pair.Value.FilePath, pair.Value.Text, null));
+		var partial = ProjectSnapshot.CreateOwned(project.Id, documents, baseSourceFiles: complete.BaseSourceFiles, packageFailures: failures);
+		failures.Clear();
+
+		var edited = partial.WithDocument(id, SourceText.From("\n" + source));
+
+		Assert.False(complete.IsPartial);
+		Assert.Empty(complete.PackageFailures);
+		foreach (var snapshot in new[] { partial, edited })
+		{
+			Assert.True(snapshot.IsPartial);
+			Assert.Equal(failure, Assert.Single(snapshot.PackageFailures));
+			var document = snapshot.GetDocument(id);
+			var position = document.Text.ToString().LastIndexOf("Add(", StringComparison.Ordinal);
+			var symbol = document.GetSymbolAtPosition(position);
+			Assert.NotNull(symbol);
+			Assert.Equal("Add", symbol.Name);
+			Assert.Equal(id, Assert.Single(snapshot.GetDefinitions(symbol.SymbolId)).DocumentId);
+			Assert.Single(snapshot.GetReferences(symbol.SymbolId));
+			Assert.Null(document.PrepareRename(position));
+			Assert.IsType<RenameFailure>(snapshot.RenameSymbol(symbol.SymbolId, "Sum"));
+		}
+	}
+
+	/// <summary>
+	/// Opting into editor loading does not mark a complete project as degraded.
+	/// </summary>
+	[Fact]
+	public void OpenProjectForAnalysis_CompleteProjectRemainsComplete()
+	{
+		using var fixture = TempProject.FromFixtureDirectory("PartialPackageAnalysis");
+		var project = CvoloWorkspace.Create().OpenProjectForAnalysis(fixture.ProjectFilePath);
+		Assert.False(project.InitialSnapshot.IsPartial);
+		Assert.Empty(project.InitialSnapshot.PackageFailures);
+		Assert.False(project.Advance(null).InitialSnapshot.IsPartial);
 	}
 
 	[Fact]

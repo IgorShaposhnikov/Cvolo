@@ -12,6 +12,7 @@ public sealed class CvoloProject
 	private readonly CvoloWorkspace _workspace;
 	private readonly IReadOnlyList<string> _libraryPaths;
 	private readonly PackageCache? _packageCache;
+	private readonly bool _allowPartialPackageAnalysis;
 	private readonly IReadOnlyDictionary<string, DocumentId> _documentIds;
 
 	/// <summary>
@@ -34,7 +35,8 @@ public sealed class CvoloProject
 		ProjectSnapshot initialSnapshot,
 		IReadOnlyList<string>? libraryPaths = null,
 		PackageCache? packageCache = null,
-		IReadOnlyDictionary<string, DocumentId>? documentIds = null)
+		IReadOnlyDictionary<string, DocumentId>? documentIds = null,
+		bool allowPartialPackageAnalysis = false)
 	{
 		_workspace = workspace;
 		Id = id;
@@ -42,6 +44,7 @@ public sealed class CvoloProject
 		InitialSnapshot = initialSnapshot;
 		_libraryPaths = libraryPaths ?? [];
 		_packageCache = packageCache;
+		_allowPartialPackageAnalysis = allowPartialPackageAnalysis;
 		_documentIds = documentIds ?? CreateDocumentIdMap(initialSnapshot, null);
 	}
 
@@ -53,16 +56,17 @@ public sealed class CvoloProject
 	/// </summary>
 	public CvoloProject Advance(IReadOnlyDictionary<string, string>? sourceOverrides)
 	{
-		var (documents, externalUnits, packageSources, baseSourceFiles) = CompilerProjectAdapter.DiscoverDocuments(
+		var (documents, externalUnits, packageSources, baseSourceFiles, packageFailures) = CompilerProjectAdapter.DiscoverDocuments(
 			ProjectPath,
 			_workspace.AllocateDocumentId,
 			_libraryPaths,
 			_packageCache,
 			sourceOverrides,
 			_documentIds,
-			allowRestore: false);
+			allowRestore: false,
+			allowPartialPackageAnalysis: _allowPartialPackageAnalysis);
 
-		var snapshot = ProjectSnapshot.CreateOwned(Id, documents, externalUnits, packageSources, baseSourceFiles, observer: _workspace.Observer, previous: InitialSnapshot);
+		var snapshot = ProjectSnapshot.CreateOwned(Id, documents, externalUnits, packageSources, baseSourceFiles, observer: _workspace.Observer, previous: InitialSnapshot, packageFailures: packageFailures);
 		return new CvoloProject(
 			_workspace,
 			Id,
@@ -70,7 +74,8 @@ public sealed class CvoloProject
 			snapshot,
 			_libraryPaths,
 			_packageCache,
-			CreateDocumentIdMap(snapshot, _documentIds));
+			CreateDocumentIdMap(snapshot, _documentIds),
+			_allowPartialPackageAnalysis);
 	}
 
 	private static IReadOnlyDictionary<string, DocumentId> CreateDocumentIdMap(
