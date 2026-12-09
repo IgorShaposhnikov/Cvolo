@@ -10,6 +10,7 @@ namespace Cvolo.Analysis.HIR;
 internal abstract record HirFormattingPlan(TypeIdentity Type);
 
 internal sealed record HirPrimitiveFormatting(TypeIdentity Type) : HirFormattingPlan(Type);
+internal sealed record HirStringFormatting(TypeIdentity Type) : HirFormattingPlan(Type);
 
 internal sealed record HirOptionFormatting(TypeIdentity Type, int SomeOrdinal, int NoneOrdinal,
 	HirFormattingPlan Payload, string Open, string Close, string NoneText) : HirFormattingPlan(Type);

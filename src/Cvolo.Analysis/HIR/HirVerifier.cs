@@ -137,6 +137,7 @@ internal static class HirVerifier
 				case HirFloating single when single.Type.Equals(TypeSymbol.Float.Identity) && single.Bits <= uint.MaxValue:
 				case HirFloating wideFloat when wideFloat.Type.Equals(TypeSymbol.Double.Identity):
 				case HirCharacter character when character.Type.Equals(TypeSymbol.Char.Identity):
+				case HirString text when text.Type.Equals(TypeSymbol.String.Identity) && text.Value is not null:
 				case HirLayoutConstant layout when layout.Type.Equals(TypeSymbol.NUInt.Identity)
 					&& (body.NativeIntegerBits == 64 || layout.Value <= uint.MaxValue):
 					break;
@@ -223,11 +224,28 @@ internal static class HirVerifier
 
 					break;
 
+				case HirStringComparison comparison:
+					if (!comparison.Type.Equals(TypeSymbol.Bool.Identity) || comparison.Operator is not ("==" or "!=")
+						|| Operand(comparison.Left) is not { } leftString || !leftString.Type.Equals(TypeSymbol.String.Identity)
+						|| Operand(comparison.Right) is not { } rightString || !rightString.Type.Equals(TypeSymbol.String.Identity)
+						|| comparison.Left.Ordinal >= comparison.Right.Ordinal)
+						return false;
+
+					break;
+
+				case HirStringView stringView:
+					if (!stringView.Type.Equals(TypeSymbol.String.Identity) || Use(stringView.Storage) is not HirPlace stringBacking
+						|| !MatchesStringView(body, stringView, stringBacking.Type) || stringView.Origin != stringBacking.Origin)
+						return false;
+
+					break;
+
 				case HirConditional conditional:
 					if (Operand(conditional.Condition) is not { } testValue || !testValue.Type.Equals(TypeSymbol.Bool.Identity)
 						|| Operand(conditional.Then) is not { } thenValue || !thenValue.Type.Equals(conditional.Type)
 						|| Operand(conditional.Else) is not { } elseValue || !elseValue.Type.Equals(conditional.Type)
-						|| !IsScalar(conditional.Type) || conditional.Condition.Ordinal >= conditional.Then.Ordinal
+						|| !(IsScalar(conditional.Type) || conditional.Type.Equals(TypeSymbol.String.Identity))
+						|| conditional.Condition.Ordinal >= conditional.Then.Ordinal
 						|| conditional.Then.Ordinal >= conditional.Else.Ordinal)
 						return false;
 
@@ -835,7 +853,8 @@ internal static class HirVerifier
 							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape && initialValue is not HirBorrow)
 							return false;
 					}
-					else if (!local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape or HirDelegateShape)
+					else if (!local.IsMutable || local.Type.Equals(TypeSymbol.String.Identity)
+						|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape or HirDelegateShape)
 					{
 						return false;
 					}
@@ -872,7 +891,7 @@ internal static class HirVerifier
 						return false;
 
 					if (discarded is not HirMutation
-						&& !(discarded is HirCall callValue && (IsScalar(callValue.Type) || callValue.Type.Equals(TypeSymbol.Void.Identity)))
+						&& !(discarded is HirCall callValue && (IsScalar(callValue.Type) || callValue.Type.Equals(TypeSymbol.Void.Identity) || callValue.Type.Equals(TypeSymbol.String.Identity)))
 						&& !(discarded is HirOptionalChain chainValue && chainValue.Type.Equals(TypeSymbol.Void.Identity)))
 						return false;
 
@@ -983,6 +1002,7 @@ internal static class HirVerifier
 		return plan switch
 		{
 			HirPrimitiveFormatting primitive => IsScalar(primitive.Type),
+			HirStringFormatting text => text.Type.Equals(TypeSymbol.String.Identity),
 			HirOptionFormatting option => body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape shape
 				&& option.SomeOrdinal == shape.SomeOrdinal && option.NoneOrdinal == shape.NoneOrdinal
 				&& option.Payload.Type.Equals(shape.Payload) && option.Open == "Some(" && option.Close == ")" && option.NoneText == "None"
@@ -1063,7 +1083,7 @@ internal static class HirVerifier
 
 	private static bool IsStorage(HirBody body, TypeIdentity type)
 	{
-		return IsScalar(type) || body.StorageShapes.ContainsKey(type);
+		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || body.StorageShapes.ContainsKey(type);
 	}
 
 	/// <summary>
@@ -1074,6 +1094,9 @@ internal static class HirVerifier
 	{
 		if (IsScalar(parameter.Type))
 			return parameter.PassingMode == HirPassingMode.Value;
+
+		if (parameter.Type.Equals(TypeSymbol.String.Identity))
+			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
 
 		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape or HirDelegateShape or HirSliceShape or HirStructShape { Destructor: null })
 			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
@@ -1118,7 +1141,7 @@ internal static class HirVerifier
 
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
 	{
-		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity)
+		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
 			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape or HirResultShape or HirEnumShape or HirStructShape { Destructor: null };
 	}
 
@@ -1234,6 +1257,20 @@ internal static class HirVerifier
 		};
 	}
 
+	/// <summary>
+	/// A character view is distinct from an arbitrary array or slice and
+	/// must retain the original place instead of a detached value copy.
+	/// </summary>
+	private static bool MatchesStringView(HirBody body, HirStringView view, TypeIdentity source)
+	{
+		return body.StorageShapes.GetValueOrDefault(source) switch
+		{
+			HirArrayShape array => view.Kind == CallArgumentConversionKind.ArrayToString && array.Element.Equals(TypeSymbol.Char.Identity),
+			HirSliceShape slice => view.Kind == CallArgumentConversionKind.SliceToString && slice.Element.Equals(TypeSymbol.Char.Identity),
+			_ => false
+		};
+	}
+
 	private static bool MatchesCallConversion(HirBody body, HirValue argument, HirArgumentConversion selected)
 	{
 		if (!argument.Type.Equals(selected.Target))
@@ -1242,7 +1279,9 @@ internal static class HirVerifier
 		return selected.Kind switch
 		{
 			CallArgumentConversionKind.Identity => argument.Type.Equals(selected.Source)
-				&& argument is not (HirIntegerConversion or HirFloatingConversion or HirReferenceQualification or HirSliceFromArray),
+				&& argument is not (HirIntegerConversion or HirFloatingConversion or HirReferenceQualification or HirSliceFromArray or HirStringView),
+			CallArgumentConversionKind.ArrayToString or CallArgumentConversionKind.SliceToString => argument is HirStringView viewString
+				&& viewString.Kind == selected.Kind && body.GetOperation(viewString.Storage) is HirPlace backing && backing.Type.Equals(selected.Source),
 			CallArgumentConversionKind.ContextualNull => argument is HirRawNull && Equals(selected.Source, TypeSymbol.Null.Identity),
 			CallArgumentConversionKind.ArrayToSlice => argument is HirSliceFromArray view
 				&& body.GetOperation(view.Array) is HirPlace array && array.Type.Equals(selected.Source),
@@ -1553,6 +1592,8 @@ internal static class HirVerifier
 				HirIntegerConversion conversion => Visit(conversion.Operand),
 				HirFloatingConversion conversion => Visit(conversion.Operand),
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
+				HirStringComparison comparison => Visit(comparison.Left) && Visit(comparison.Right),
+				HirStringView view => Visit(view.Storage),
 				HirUserBinary user => Visit(user.Left) && Visit(user.Right),
 				HirUserUnary userUnary => Visit(userUnary.Operand),
 				HirEnumUnary enumUnary => (enumUnary.Kind != EnumUnaryKind.UncheckedIntegerToEnum || unsafeDepth > 0)

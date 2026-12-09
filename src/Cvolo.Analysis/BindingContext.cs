@@ -426,6 +426,11 @@ public sealed partial class BindingContext
 	public Dictionary<ExpressionSyntax, long> ResolvedLayoutConstants { get; } = [];
 
 	/// <summary>
+	/// Validated nameof results. The operand is not a runtime evaluation.
+	/// </summary>
+	internal Dictionary<NameofExpressionSyntax, string> ResolvedNameofValues { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Pre-bind target spelling. After target publication this is a read-only projection.
 	/// </summary>
 	public string NativeTargetDisplay

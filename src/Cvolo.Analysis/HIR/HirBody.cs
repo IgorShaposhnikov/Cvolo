@@ -51,6 +51,27 @@ internal sealed record HirFloating(HirOperationId Id, HirOrigin Origin, TypeIden
 internal sealed record HirCharacter(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, char Value) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Static string data from a literal, validated nameof or folded constant
+/// concatenation. Materialization uses the existing string pool contract.
+/// </summary>
+internal sealed record HirString(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, string Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// The selected string equality operation retains the existing address
+/// comparison semantics; it does not introduce a content comparison.
+/// </summary>
+internal sealed record HirStringComparison(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	string Operator, HirOperationId Left, HirOperationId Right) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// An argument view of existing character storage. The selected array or
+/// slice conversion preserves backing storage without allocating or copying.
+/// Lifetime and valid termination remain downstream obligations.
+/// </summary>
+internal sealed record HirStringView(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Storage, CallArgumentConversionKind Kind) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// Value of a successful managed layout query on the binding target.
 /// Neither the original type spelling nor a backend layout lookup is needed.
 /// </summary>

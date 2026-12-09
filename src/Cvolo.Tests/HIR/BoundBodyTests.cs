@@ -1726,4 +1726,61 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+
+	/// <summary>
+	/// String HIR preserves static materialization, selected comparison and
+	/// character-storage argument views without inventing dynamic concatenation.
+	/// </summary>
+	[Fact]
+	public void StringBodyRetainsConstantAndComparisonContracts()
+	{
+		var (_, context) = AnalyzeProject("Strings/BoundStringBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var text = Assert.Single(Body("Label").Operations.OfType<HirString>());
+		Assert.Equal("cvolo", text.Value);
+		var named = Assert.Single(Body("Name").Operations.OfType<HirString>());
+		Assert.Equal("value", named.Value);
+
+		var comparisonBody = Body("Different");
+		var comparison = Assert.Single(comparisonBody.Operations.OfType<HirStringComparison>());
+		Assert.Equal("!=", comparison.Operator);
+		Assert.False(HirVerifier.IsValid(comparisonBody with
+		{
+			Operations = comparisonBody.Operations.SetItem(comparison.Id.Ordinal, comparison with { Operator = "+" })
+		}));
+
+		var viewBody = Body("ArrayView");
+		var view = Assert.Single(viewBody.Operations.OfType<HirStringView>());
+		Assert.Equal(CallArgumentConversionKind.ArrayToString, view.Kind);
+		Assert.IsType<HirLocalPlace>(viewBody.GetOperation(view.Storage));
+		Assert.False(HirVerifier.IsValid(viewBody with
+		{
+			Operations = viewBody.Operations.SetItem(view.Id.Ordinal, view with { Kind = CallArgumentConversionKind.SliceToString })
+		}));
+
+		var sliceView = Assert.Single(Body("SliceView").Operations.OfType<HirStringView>());
+		Assert.Equal(CallArgumentConversionKind.SliceToString, sliceView.Kind);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void StringBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Strings/BoundStringBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundStringBody", "Strings");
+		Assert.Equal(0, runCode);
+	}
+
 }
