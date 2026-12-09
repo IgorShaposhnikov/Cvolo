@@ -249,10 +249,12 @@ public sealed partial class BindingContext
 	/// The specialization identity is already canonical, including any selected
 	/// constraint evidence incorporated by the generic kernel.
 	/// </summary>
-	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null)
+	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false)
 	{
-		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs);
-		if (builder.Build(declaration, callable) is not { } publication)
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);
+		if (builder.Build(declaration, callable) is not { } publication
+			|| ownershipReady && !publication.Body.Locals.Any(local => !local.IsParameter
+				&& publication.Body.StorageShapes.GetValueOrDefault(local.Type) is HirStructShape { Destructor: not null }))
 			return;
 
 		if (specialization is not null)
@@ -322,6 +324,39 @@ public sealed partial class BindingContext
 		}
 
 		return false;
+	}
+
+	/// <summary>
+	/// Admits ownership-dependent bodies only after the existing safety and
+	/// ownership passes have supplied their facts. Already published bodies
+	/// retain their revision and invocation index.
+	/// </summary>
+	internal void PublishOwnedLocalHir()
+	{
+		if (Diagnostics.HasErrors)
+			return;
+
+		var previousUnit = CurrentUnit;
+		var previousNamespace = CurrentNamespace;
+		try
+		{
+			foreach (var (declaration, callable) in DeclaredFunctionSymbols)
+			{
+				if (_hirBodies.ContainsKey(declaration) || GetBodyBindingObservation(declaration) is not { HasNewErrors: false }
+					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
+					|| callable.CallableKind != CallableKind.Free || callable.IsExtern)
+					continue;
+
+				CurrentUnit = unit;
+				CurrentNamespace = unit.NamespaceDeclaration?.Name;
+				PublishHirBody(declaration, callable, null, ownershipReady: true);
+			}
+		}
+		finally
+		{
+			CurrentUnit = previousUnit;
+			CurrentNamespace = previousNamespace;
+		}
 	}
 
 	internal HirBody? GetHirBody(SyntaxNode declaration)

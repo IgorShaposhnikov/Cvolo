@@ -2005,4 +2005,48 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// A resource declaration retains the destructor and its lexical exit
+	/// obligation; replacement consumes the existing ownership decision.
+	/// </summary>
+	[Fact]
+	public void OwnedLocalBodyRetainsReplacementAndReverseCleanup()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundOwnedLocals.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var shape = Assert.Single(body.StorageShapes.Values.OfType<HirStructShape>());
+		Assert.NotNull(shape.Destructor);
+		var replacement = Assert.Single(body.Operations.OfType<HirOwnedReplace>());
+		Assert.Equal(shape.Destructor, replacement.Destructor);
+		Assert.Equal(Cvolo.Analysis.Ownership.DestinationCleanupPlan.WholeLive, replacement.Cleanup);
+		var declarations = body.Operations.OfType<HirDeclaration>().ToArray();
+		Assert.Equal(2, declarations.Length);
+		Assert.Equal(new[] { declarations[1].Local, declarations[0].Local }, body.Root.OwnedCleanup);
+		Assert.False(HirVerifier.IsValid(body with { Root = body.Root with { OwnedCleanup = [] } }));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(replacement.Id.Ordinal, replacement with
+			{
+				Cleanup = Cvolo.Analysis.Ownership.DestinationCleanupPlan.None
+			})
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwnedLocalBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundOwnedLocals.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundOwnedLocals", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n3\n2", output.Trim().Replace("\r\n", "\n"));
+	}
+
 }

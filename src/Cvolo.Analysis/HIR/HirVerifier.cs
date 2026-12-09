@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Numerics;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Formatting;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -97,7 +98,8 @@ internal static class HirVerifier
 				return false;
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
-				|| value.Type.Equals(body.DestructorOwner)))
+				|| value.Type.Equals(body.DestructorOwner)
+				|| IsOwned(body, value.Type) && value is not HirStructValue))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -108,6 +110,10 @@ internal static class HirVerifier
 				var used = body.Operations[id.Ordinal];
 				if (used is HirConstructionPlace && (operation is not HirCall constructor
 					|| constructor.ReceiverPlace != id || constructor.Selection.Receiver?.Source.Kind != HirReceiverKind.ConstructorDestination))
+					return null;
+
+				if (used is HirStructValue ownedValue && IsOwned(body, ownedValue.Type)
+					&& operation is not (HirDeclaration or HirOwnedReplace))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -726,9 +732,23 @@ internal static class HirVerifier
 
 					break;
 
+				case HirOwnedReplace ownedReplacement:
+					if (Use(ownedReplacement.Place) is not HirLocalPlace { IsWritable: true } ownerPlace
+						|| Local(ownerPlace.Local) is not { IsParameter: false }
+						|| Operand(ownedReplacement.Value) is not HirStructValue freshValue || !freshValue.Type.Equals(ownerPlace.Type)
+						|| ownedReplacement.Value.Ordinal >= ownedReplacement.Place.Ordinal
+						|| body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: { } drop }
+						|| !drop.Equals(ownedReplacement.Destructor)
+						|| !(ownedReplacement.PreviousState == DestinationOwnershipState.WholeLive && ownedReplacement.Cleanup == DestinationCleanupPlan.WholeLive
+							|| ownedReplacement.PreviousState == DestinationOwnershipState.Unavailable && ownedReplacement.Cleanup == DestinationCleanupPlan.None))
+						return false;
+
+					break;
+
 				case HirAssignment assignment:
 				{
 					if (Use(assignment.Place) is not HirPlace { IsWritable: true } destination || destination is HirUnionPayloadPlace
+						|| IsOwned(body, destination.Type)
 						|| Operand(assignment.Value) is not { } assigned
 						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal
 						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape or HirSliceShape)
@@ -950,7 +970,7 @@ internal static class HirVerifier
 				case HirDeclaration declaration:
 				{
 					var local = Local(declaration.Local);
-					if (local is null || local.IsParameter)
+					if (local is null || local.IsParameter || IsOwned(body, local.Type) && declaration.Initializer is null)
 						return false;
 
 					if (declaration.Initializer is { } initializer)
@@ -1038,7 +1058,10 @@ internal static class HirVerifier
 				previous = statement.Ordinal;
 			}
 
-			return true;
+			var cleanup = region.Statements.Select(statement => body.GetOperation(statement)).OfType<HirDeclaration>()
+				.Where(declaration => IsOwned(body, body.Locals[declaration.Local.Ordinal].Type))
+				.Select(declaration => declaration.Local).Reverse();
+			return region.OwnedCleanup.SequenceEqual(cleanup);
 		}
 	}
 
@@ -1063,8 +1086,11 @@ internal static class HirVerifier
 			var valid = shape switch
 			{
 				HirStructShape structure => type.IsNominalDeclaration
-					&& (structure.Destructor is null || Equals(body.DestructorOwner, type)
-						&& structure.Destructor.Equals(body.Signature.Callable) && structure.Fields.All(field => IsScalar(field.Type)))
+					&& (structure.Destructor is null || !structure.Destructor.IsDependent
+						&& ReferenceEquals(structure.Destructor.Universe, body.Signature.Callable.Universe)
+						&& structure.Fields.All(field => IsScalar(field.Type))
+						&& (Equals(body.DestructorOwner, type) ? structure.Destructor.Equals(body.Signature.Callable)
+							: body.Locals.Any(local => !local.IsParameter && local.Type.Equals(type))))
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
 					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
@@ -1235,6 +1261,11 @@ internal static class HirVerifier
 			HirResultShape result when ordinal == result.Err.Ordinal => result.Err.Payload,
 			_ => null
 		};
+	}
+
+	private static bool IsOwned(HirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null };
 	}
 
 	private static bool IsStorage(HirBody body, TypeIdentity type)
@@ -1813,6 +1844,7 @@ internal static class HirVerifier
 				HirCall call => (!call.Selection.IsNative || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
+				HirOwnedReplace replacement => Visit(replacement.Value) && Visit(replacement.Place),
 				HirUnionStore store => Visit(store.Value) && Visit(store.Place),
 				HirCompoundAssignment compound => Visit(compound.Place) && Visit(compound.Right),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),

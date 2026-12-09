@@ -19,7 +19,7 @@ namespace Cvolo.Analysis.HIR;
 /// Only completed ordinary binding or its validated replay may enter here.
 /// This adapter does not select overloads or infer types for unsupported nodes.
 /// </summary>
-internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null)
+internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false)
 {
 	private readonly HirBodyRevision _revision = new();
 	private readonly List<HirOperation> _operations = [];
@@ -125,6 +125,28 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			Destructor = context.GetSelectedCallableIdentity(callable)
 		};
 		_shapes[reference.Identity] = new HirReferenceShape(reference.Identity, structure.Identity, reference.IsMutable);
+		return true;
+	}
+
+	/// <summary>
+	/// Admits whole local resources with scalar fields and an exact bound
+	/// destructor. Nested resource shapes require projection-aware cleanup.
+	/// </summary>
+	private bool CaptureOwnedLocal(TypeSymbol type)
+	{
+		if (!ownershipReady || type is not StructTypeSymbol { HasDestructor: true, IsLayoutComplete: true } structure
+			|| !structure.Identity.IsNominalDeclaration || structure.RequiresProducerLayout || structure.ProjectOpenFields is not null
+			|| structure.EmbeddedType is not null || structure.IsCanonicalFormatter
+			|| context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
+			|| structure.Fields.Any(field => field.IsCycleCut || !IsScalar(field.Type))
+			|| context.Destructors.GetValueOrDefault(type.Identity) is not { } destructor)
+			return false;
+
+		_shapes.TryAdd(type.Identity, new HirStructShape(type.Identity,
+			[.. structure.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))])
+		{
+			Destructor = context.GetSelectedCallableIdentity(destructor)
+		});
 		return true;
 	}
 
@@ -662,7 +684,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				statements.Add(operation);
 			}
 
-			return new HirRegion(id, Origin(block), statements.ToImmutable());
+			var cleanup = statements.Select(statement => _operations[statement.Ordinal]).OfType<HirDeclaration>()
+				.Where(declaration => _shapes.GetValueOrDefault(_locals[declaration.Local.Ordinal].Type) is HirStructShape { Destructor: not null })
+				.Select(declaration => declaration.Local).Reverse().ToImmutableArray();
+
+			return new HirRegion(id, Origin(block), statements.ToImmutable()) { OwnedCleanup = cleanup };
 		}
 		finally
 		{
@@ -717,8 +743,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			case VariableDeclarationSyntax declaration:
 			{
-				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || !IsStorage(symbol.Type)
+				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol)
 					|| symbol.IsHeapAllocated || symbol.Type is SliceTypeSymbol)
+					return null;
+
+				if (OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
+				{
+					if (!CaptureOwnedLocal(symbol.Type) || declaration.Initializer is not StructInitializationExpressionSyntax fresh
+						|| BindOwnedInitializer(fresh, symbol.Type.Identity) is not { } initialized
+						|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var owned))
+						return null;
+
+					return Add(new HirDeclaration(NextId(), Origin(statement), owned.Id, initialized.Id)).Id;
+				}
+
+				if (!IsStorage(symbol.Type))
 					return null;
 
 				var value = declaration.Initializer switch
@@ -1274,6 +1313,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| selected.LeftType is not { } leftType)
 			return null;
 
+		if (OwnershipTypeFacts.NeedsDestruction(leftType, context))
+			return BindOwnedReplacement(assignment, leftType.Identity);
+
 		if (leftType is PointerTypeSymbol reference)
 			return BindReferenceStore(assignment, selected, reference);
 
@@ -1289,8 +1331,31 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Copies the selected whole-local replacement and destruction plan.
+	/// Fresh resource formation is evaluated before the destination place.
+	/// </summary>
+	private HirOwnedReplace? BindOwnedReplacement(BinaryExpressionSyntax syntax, TypeIdentity type)
+	{
+		if (!ownershipReady || syntax.Left is not IdentifierExpressionSyntax identifier
+			|| FindLocal(identifier.Name) is not { IsMutable: true, IsParameter: false } local || !local.Type.Equals(type)
+			|| _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: { } destructor }
+			|| !context.ResolvedAssignments.TryGetValue(syntax, out var plan) || !plan.DestinationType.Identity.Equals(type)
+			|| plan.DestinationMovePath is not { Depth: 0 } path || path.Root != identifier.Name
+			|| plan.DestinationOwnershipRegion is not null || plan.SourceMovePath is not null
+			|| plan.SourceOwnershipAction != SourceOwnershipAction.Copy || plan.ReplacementKind != ReplacementKind.Ordinary
+			|| plan.MovePathRelation != MovePathRelation.None
+			|| !(plan.DestinationOwnershipState == DestinationOwnershipState.WholeLive && plan.DestinationCleanupPlan == DestinationCleanupPlan.WholeLive
+				|| plan.DestinationOwnershipState == DestinationOwnershipState.Unavailable && plan.DestinationCleanupPlan == DestinationCleanupPlan.None)
+			|| syntax.Right is not StructInitializationExpressionSyntax fresh || BindOwnedInitializer(fresh, type) is not { } value
+			|| BindPlace(syntax.Left) is not HirLocalPlace { IsWritable: true } place)
+			return null;
+
+		return Add(new HirOwnedReplace(NextId(), Origin(syntax), place.Id, value.Id,
+			plan.DestinationOwnershipState, plan.DestinationCleanupPlan, destructor));
+	}
+
+	/// <summary>
 	/// Writes a scalar through a mutable loan without rebinding its slot.
-	/// Reference-to-reference and resource stores remain excluded.
 	/// </summary>
 	private HirAssignment? BindReferenceStore(BinaryExpressionSyntax assignment, ResolvedBinaryExpression selected, PointerTypeSymbol reference)
 	{
@@ -1648,8 +1713,32 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Aggregate formation uses the checked storage type and field slots.
-	/// Operand order is preserved even when declaration order differs.
+	/// Forms a fresh resource from the validated logical field slots.
+	/// No owned local is copied or implicitly consumed by this operation.
+	/// </summary>
+	private HirStructValue? BindOwnedInitializer(StructInitializationExpressionSyntax syntax, TypeIdentity type)
+	{
+		if (!context.ResolvedOwnedInitializers.TryGetValue(syntax, out var selected) || !selected.Type.Identity.Equals(type)
+			|| _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: not null } shape
+			|| selected.Ordinals.Length != shape.Fields.Length || syntax.Initializers.Count != shape.Fields.Length)
+			return null;
+
+		var fields = ImmutableArray.CreateBuilder<HirFieldInitializer>();
+		for (var index = 0; index < syntax.Initializers.Count; index++)
+		{
+			var ordinal = selected.Ordinals[index];
+			if (ordinal < 0 || ordinal >= shape.Fields.Length || BindValue(syntax.Initializers[index].Expression) is not { } value
+				|| !value.Type.Equals(shape.Fields[ordinal].Type))
+				return null;
+
+			fields.Add(new HirFieldInitializer(ordinal, value.Id));
+		}
+
+		return Add(new HirStructValue(NextId(), Origin(syntax), type, fields.ToImmutable()));
+	}
+
+	/// <summary>
+	/// Consumes the finite aggregate replay descriptor.
 	/// </summary>
 	private HirValue? BindAggregate(ExpressionSyntax expression)
 	{

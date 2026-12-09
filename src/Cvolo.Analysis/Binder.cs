@@ -88,6 +88,10 @@ public sealed class Binder
 		RunPass("safety", () => new SafetyPass(_context).Process(units));
 
 		// Pass 5: Bind flow-sensitive ownership decisions for replacement and partial-move cleanup
-		RunPass("ownership", () => new OwnershipPass(_context).Process(units));
+		RunPass("ownership", () =>
+		{
+			new OwnershipPass(_context).Process(units);
+			_context.PublishOwnedLocalHir();
+		});
 	}
 }

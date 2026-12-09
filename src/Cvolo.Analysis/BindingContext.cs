@@ -348,6 +348,11 @@ public sealed partial class BindingContext
 	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedTaggedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Fully selected resource literal slots, in written evaluation order.
+	/// </summary>
+	internal Dictionary<StructInitializationExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> ResolvedOwnedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Selected scoped enum constants, retaining the declaration slot even
 	/// when several variants share the same numeric representation.
 	/// </summary>
