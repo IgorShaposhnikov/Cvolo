@@ -1165,7 +1165,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirCall? BindCall(CallExpressionSyntax call)
 	{
-		if (!context.ResolvedCalls.TryGetValue(call, out var selected) || selected.CallableKind != CallableKind.Free
+		if (!context.ResolvedCalls.TryGetValue(call, out var selected)
+			|| selected.CallableKind is not (CallableKind.Free or CallableKind.Associated)
 			|| selected.DeclaredParameterStart != 0 || selected.IsVariadic || selected.IsExtern
 			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
 			|| selected.IntrinsicName is not null || selected.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
@@ -1174,7 +1175,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var selection = context.GetCallSelection(call);
-		if (selection is null || selection.Arguments.Length != selected.Parameters.Count || selection.ReceiverParameterCount != 0)
+		if (selection is null || selection.Kind != selected.CallableKind
+			|| selection.Arguments.Length != selected.Parameters.Count || selection.ReceiverParameterCount != 0)
 			return null;
 
 		var defaults = context.GetSelectedCallDefaults(call);

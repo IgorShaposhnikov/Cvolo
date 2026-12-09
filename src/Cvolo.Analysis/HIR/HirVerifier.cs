@@ -234,6 +234,7 @@ internal static class HirVerifier
 				case HirCall call:
 				{
 					if (!call.Selection.IsValid() || call.Selection.ReceiverParameterCount != 0 || call.Selection.IsDelegate
+						|| call.Selection.Kind is not (CallableKind.Free or CallableKind.Associated)
 						|| call.Selection.IsVariadic || call.Signature.Callable.IsDependent || !call.Type.Equals(call.Signature.ReturnType)
 						|| !IsReturnStorage(body, call.Type)
 						|| call.Arguments.Length != call.Signature.Parameters.Length

@@ -1,5 +1,6 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
 
@@ -628,5 +629,50 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, output) = ExecuteBinary("DiscardedBoundCall", "DefaultFunctionParameters");
 		Assert.Equal(0, runCode);
 		Assert.Equal("7", output.Trim());
+	}
+
+	/// <summary>
+	/// Associated calls retain the concrete selected declaration and declared
+	/// arguments without inventing an instance receiver for the owner type.
+	/// </summary>
+	[Fact]
+	public void AssociatedCallsPublishReceiverlessBoundOperations()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundAssociatedCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		foreach (var call in calls)
+		{
+			Assert.Equal(CallableKind.Associated, call.Selection.Kind);
+			Assert.Equal(0, call.Selection.ReceiverParameterCount);
+			Assert.Null(call.Selection.Receiver);
+			Assert.Equal(TypeSymbol.Int.Identity, call.Type);
+			var syntax = Assert.Single(context.ResolvedCalls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), call));
+			Assert.Equal(context.GetSelectedCallableIdentity(context.ResolvedCalls[syntax]), call.Signature.Callable);
+			Assert.All(call.Signature.Parameters, parameter => Assert.Equal(TypeSymbol.Int.Identity, parameter.Type));
+		}
+
+		Assert.Equal(2, calls[0].Arguments.Length);
+		Assert.IsType<HirDefault>(body.GetOperation(calls[0].Arguments[1]));
+		Assert.Single(calls[1].Arguments);
+		var invalid = calls[0] with { Selection = calls[0].Selection with { ReceiverParameterCount = 1 } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void AssociatedCallsPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundAssociatedCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundAssociatedCalls", "Objects");
+		Assert.Equal(0, runCode);
 	}
 }
