@@ -109,4 +109,40 @@ public sealed class NumericConversionTests : CompilerTestBase
 		Assert.Equal(new BigInteger(expected), integer);
 		Assert.Equal(nativeType, typedSource);
 	}
+
+	/// <summary>
+	/// Required constant probes use selected operation width and signedness before
+	/// any destination conversion, including invalid signed division and remainder.
+	/// </summary>
+	[Theory]
+	[InlineData(2147483647UL, "int", "+", 1UL, "int", "-2147483648")]
+	[InlineData(18446744073709551615UL, "ulong", "/", 2UL, "ulong", "9223372036854775807")]
+	[InlineData(18446744073709551615UL, "ulong", "%", 2UL, "ulong", "1")]
+	[InlineData(1UL, "int", "/", 0UL, "int", null)]
+	[InlineData(2147483648UL, "int", "/", 4294967295UL, "int", null)]
+	[InlineData(2147483648UL, "int", "%", 4294967295UL, "int", null)]
+	public void BoundIntegerArithmeticUsesSelectedWidth(ulong leftMagnitude, string leftSuffix, string op, ulong rightMagnitude, string rightSuffix, string? expected)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+
+		var type = leftSuffix == "ulong" ? TypeSymbol.ULong : TypeSymbol.Int;
+		var left = new IntegerLiteralExpressionSyntax(default, leftMagnitude, leftSuffix);
+		var right = new IntegerLiteralExpressionSyntax(default, rightMagnitude, rightSuffix);
+		var binary = new BinaryExpressionSyntax(default, left, op, right);
+		var conversion = new BinaryOperandConversion(type, type, type, false, BinaryNumericConversionKind.None);
+		context.ResolvedBinaryExpressions.Add(binary, new ResolvedBinaryExpression(binary, BinaryBindingState.Success, type, type, conversion, conversion, type, type, BuiltinBinaryOperatorKind.IntegerArithmetic, useUnsignedIntegerSemantics: type.Equals(TypeSymbol.ULong)));
+
+		var success = NumericConversionSemantics.TryEvaluateIntegerConstant(binary, context, out var value, out var source);
+		if (expected is null)
+		{
+			Assert.False(success);
+			return;
+		}
+
+		Assert.True(success);
+		Assert.Equal(BigInteger.Parse(expected, System.Globalization.CultureInfo.InvariantCulture), value);
+		Assert.Equal(type, source);
+	}
+
 }

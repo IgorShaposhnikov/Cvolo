@@ -1,4 +1,5 @@
 using System.Numerics;
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
@@ -87,12 +88,25 @@ public static class NumericConversionSemantics
 				break;
 
 			case BinaryExpressionSyntax binary when binary.Operator is "+" or "-" or "*" or "/" or "%":
+				if (context is not null)
+				{
+					// Bind declaration-side candidates from their already typed operands;
+					// a published binding, when present, is authoritative.
+					if (!ConstantExpressionEvaluator.TryEvaluateTypedInteger(binary, context, out value, out var operationType))
+						break;
+
+					typedSource = operationType;
+					return true;
+				}
+
 				if (!TryEvaluateIntegerConstant(binary.Left, context, out var left, out _)
 					|| !TryEvaluateIntegerConstant(binary.Right, context, out var right, out _))
 				{
 					break;
 				}
 
+				// The context-free compatibility probe has no selected operation.
+				// It is not an authority for target-dependent typed arithmetic.
 				if ((binary.Operator is "/" or "%") && right.IsZero)
 					break;
 
@@ -103,25 +117,9 @@ public static class NumericConversionSemantics
 					"*" => left * right,
 					"/" => left / right,
 					"%" => left % right,
-					_ => BigInteger.Zero
+					_ => throw new InvalidOperationException()
 				};
-
-				// Post-overflow signed normalization (§8.2.1): truncate the magnitude to the resolved
-				// operand width and reinterpret it under the operands' signedness, so a legal wrapping
-				// operation yields the semantically correct value before exactness is checked.
-				if (context is not null && context.ResolvedBinaryExpressions.TryGetValue(binary, out var binaryBinding)
-					&& binaryBinding.IsSuccess
-					&& binaryBinding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.IntegerArithmetic
-					&& binaryBinding.OperationType is { } operationType
-					&& TypeSymbol.IsNumericIntegerType(operationType))
-				{
-					value = TruncateIntegerToType(value, operationType, context);
-					typedSource = operationType;
-				}
-				else
-				{
-					typedSource = null;
-				}
+				typedSource = null;
 
 				return true;
 		}
@@ -262,15 +260,7 @@ public static class NumericConversionSemantics
 	{
 		var width = context is null ? TypeSymbol.IntegerBitWidth(type) : context.Target.GetIntegerBitWidth(type);
 
-		var modulus = BigInteger.One << width;
-		var truncated = value % modulus;
-		if (truncated.Sign < 0)
-			truncated += modulus;
-
-		if (TypeSymbol.IsSignedIntegerType(type) && (truncated & (BigInteger.One << (width - 1))) != BigInteger.Zero)
-			truncated -= modulus;
-
-		return truncated;
+		return IntegerConstantOperations.Normalize(value, width, TypeSymbol.IsSignedIntegerType(type));
 	}
 
 	private static TypeSymbol? LiteralType(string? literalType) => literalType switch
