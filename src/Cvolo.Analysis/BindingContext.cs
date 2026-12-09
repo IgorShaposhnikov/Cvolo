@@ -4015,37 +4015,58 @@ public sealed partial class BindingContext
 		TextSpan reportSpan,
 		GenericSubstitution? substitution)
 	{
-		if (constraints is null || constraints.Count == 0)
-			return;
-
-		for (var i = 0; i < genericParameters.Count && i < typeArgs.Count; i++)
+		foreach (var result in ProbeGenericConstraints(genericParameters, constraints, typeArgs, substitutionMap, substitution))
 		{
-			var paramName = genericParameters[i];
-			if (!constraints.TryGetValue(paramName, out var requiredContracts))
+			if (!result.Passed)
+				ReportConstraintFailure(result, CurrentUnit!, reportSpan);
+		}
+	}
+
+	/// <summary>
+	/// Collects the actual ordered obligations of one candidate without publishing
+	/// candidate-specific failures or demanding the callable's body.
+	/// </summary>
+	internal IReadOnlyList<GenericConstraintEvaluation> ProbeGenericConstraints(
+		IReadOnlyList<string> genericParameters,
+		IReadOnlyDictionary<string, List<string>> constraints,
+		IReadOnlyList<TypeSymbol> typeArgs,
+		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
+		GenericSubstitution? substitution,
+		CompilationUnitSyntax? definingUnit = null)
+	{
+		var results = new List<GenericConstraintEvaluation>();
+		for (var index = 0; index < genericParameters.Count && index < typeArgs.Count; index++)
+		{
+			var name = genericParameters[index];
+			if (!constraints.TryGetValue(name, out var contracts))
 				continue;
 
-			var concreteType = typeArgs[i];
-
-			foreach (var contractText in requiredContracts)
+			foreach (var contract in contracts)
 			{
-				var result = EvaluateConstraint(paramName, contractText, concreteType, substitutionMap, substitution);
-				if (result.Passed)
-					continue;
-
-				var currentFileContext = FileContexts[CurrentUnit!];
-				if (result.UnknownContract)
-				{
-					Diagnostics.Report(currentFileContext, reportSpan,
-						$"Unknown contract '{result.SubstitutedText}' in constraint for parameter '{paramName}'.",
-						DiagnosticIds.UnknownContractInConstraintForParameter);
-				}
-				else
-				{
-					Diagnostics.Report(currentFileContext, reportSpan,
-						$"Type '{concreteType.Name}' does not satisfy required constraint '{result.SubstitutedText}' for type parameter '{paramName}'.",
-						DiagnosticIds.TypeDoesNotSatisfyConstraintOfGenericParameter);
-				}
+				results.Add(EvaluateConstraint(name, contract, typeArgs[index], substitutionMap, substitution, definingUnit));
 			}
+		}
+
+		return results.AsReadOnly();
+	}
+
+	/// <summary>
+	/// Publishes the original constraint finding only when the candidate failure is relevant.
+	/// </summary>
+	internal void ReportConstraintFailure(GenericConstraintEvaluation result, CompilationUnitSyntax unit, TextSpan span)
+	{
+		var file = FileContexts[unit];
+		if (result.UnknownContract)
+		{
+			Diagnostics.Report(file, span,
+				$"Unknown contract '{result.SubstitutedText}' in constraint for parameter '{result.ParamName}'.",
+				DiagnosticIds.UnknownContractInConstraintForParameter);
+		}
+		else
+		{
+			Diagnostics.Report(file, span,
+				$"Type '{result.TypeName}' does not satisfy required constraint '{result.SubstitutedText}' for type parameter '{result.ParamName}'.",
+				DiagnosticIds.TypeDoesNotSatisfyConstraintOfGenericParameter);
 		}
 	}
 

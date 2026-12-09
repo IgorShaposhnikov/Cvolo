@@ -1,0 +1,34 @@
+/// <summary>
+/// Feature: Ordinary and inferred generic candidates use effective signatures
+/// and declaration defaults before body demand. Better written conversions win;
+/// a losing generic candidate must not instantiate its body.
+/// </summary>
+using System;
+
+int Read(long value)
+{
+    return 11;
+}
+
+int Read<T>(T value, int extra = 42)
+{
+    return extra;
+}
+
+int Skip(int value)
+{
+    return 22;
+}
+
+int Skip<T>(T value, int extra = 33)
+{
+    return extra;
+}
+
+int main()
+{
+    val first = Read(1);
+    val second = Skip(1);
+    Console.WriteLine($"{first}:{second}");
+    return 0;
+}

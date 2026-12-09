@@ -129,7 +129,8 @@ internal sealed class OverloadResolver(BindingContext context)
 		out DottedCallMismatch mismatch,
 		out string? mismatchOwnerName,
 		out bool ambiguous,
-		bool allowTypeReceiverInstanceFallback = false)
+		bool allowTypeReceiverInstanceFallback = false,
+		FunctionSymbol? genericCandidate = null)
 	{
 		ambiguous = false;
 		var candidates = new List<FunctionSymbol>();
@@ -288,6 +289,9 @@ internal sealed class OverloadResolver(BindingContext context)
 				candidates.AddRange(implicitThisCandidates);
 			else
 				lookup = GatherCandidatesCore(baseName, candidates);
+
+			if (genericCandidate is not null && implicitThisCandidates is not { Count: > 0 })
+				AddRangeUnique(candidates, [genericCandidate]);
 		}
 
 

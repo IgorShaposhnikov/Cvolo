@@ -260,6 +260,7 @@ internal sealed class ExpressionValidator(
 						return;
 
 					FunctionSymbol? func = null;
+					GenericFunctionInstantiator.GenericCandidate? inferredCandidate = null;
 					var mismatch = DottedCallMismatch.None;
 					string? mismatchOwnerName = null;
 
@@ -374,8 +375,17 @@ internal sealed class ExpressionValidator(
 					}
 					else
 					{
-						// Use overload resolution logic for standard non-generic functions / constructors
-						func = Calls.ResolveOrdinaryCall(call, argTypes, scope, out mismatch, out mismatchOwnerName, out var ambiguousOverload);
+						// A free generic candidate competes using its concrete defaults and conversion
+						// ranks, without demanding its body until the common resolver selects it.
+						inferredCandidate = TryInferTopLevelGenericFunction(call, argTypes, scope);
+						func = Calls.ResolveOrdinaryCall(call, argTypes, scope, out mismatch, out mismatchOwnerName, out var ambiguousOverload, inferredCandidate?.Symbol);
+						if (func is not null && ReferenceEquals(func, inferredCandidate?.Symbol))
+						{
+							context.Diagnostics.AddDiagnostics(inferredCandidate!.Diagnostics);
+							func = Generics.CommitGenericFunction(inferredCandidate);
+							if (func is null)
+								return;
+						}
 
 						// Two or more distinct applicable candidates were equally best: this is
 						// ambiguity, not a missing overload. Reporting it before the generic/template
@@ -442,8 +452,7 @@ internal sealed class ExpressionValidator(
 					// constraints participate in applicability: a failing bound makes this candidate
 					// non-applicable without poisoning a viable competing overload, and it becomes the
 					// primary diagnostic only when nothing else resolves (§11.1).
-					BindingContext.GenericConstraintEvaluation? inferredConstraintFailure = null;
-					func ??= TryInferTopLevelGenericFunction(call, argTypes, scope, out inferredConstraintFailure);
+					var inferredConstraintFailure = inferredCandidate?.Failure;
 
 					if (func is null)
 					{
@@ -512,6 +521,12 @@ internal sealed class ExpressionValidator(
 								context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan,
 									$"Type '{constraintFailure.TypeName}' does not satisfy required constraint '{constraintFailure.SubstitutedText}' for type parameter '{constraintFailure.ParamName}'.",
 									DiagnosticIds.TypeDoesNotSatisfyConstraintOfGenericParameter);
+							return;
+						}
+
+						if (inferredCandidate is { Diagnostics.Count: > 0 })
+						{
+							context.Diagnostics.AddDiagnostics(inferredCandidate.Diagnostics);
 							return;
 						}
 
@@ -1634,17 +1649,17 @@ internal sealed class ExpressionValidator(
 	/// pointer argument, conflicting or unfillable positions — falls through to ordinary
 	/// no-overload reporting.
 	/// </summary>
-	private FunctionSymbol? TryInferTopLevelGenericFunction(
+	private GenericFunctionInstantiator.GenericCandidate? TryInferTopLevelGenericFunction(
 		CallExpressionSyntax call,
 		IReadOnlyList<TypeSymbol> argTypes,
-		SymbolTable scope,
-		out BindingContext.GenericConstraintEvaluation? constraintFailure)
+		SymbolTable scope)
 	{
-		constraintFailure = null;
-
 		var templateName = Generics.ResolveFunctionTemplateName(call.FunctionName, scope);
-		if (templateName is null || !context.GenericFunctionTemplates.TryGetValue(templateName, out var templateDecl))
+		if (templateName is null || !context.GenericFunctionTemplates.TryGetValue(templateName, out var templateDecl)
+			|| context.InterfaceFunctionTemplates.ContainsKey(templateName))
+		{
 			return null;
+		}
 
 		var requiredCount = 0;
 		foreach (var parameter in templateDecl.Parameters)
@@ -1676,10 +1691,9 @@ internal sealed class ExpressionValidator(
 			var paramIndex = genericParams.IndexOf(typeText);
 			if (paramIndex < 0)
 			{
-				// Composed parameter types (`List<T>`, `T[]`, ...) are not decomposed by inference;
-				// the call falls through to the ordinary finding unless every position is inferable
-				// from a direct generic parameter (the INC's §10/§11 examples).
-				return null;
+				// A non-inferential slot participates in effective-signature conversion ranking.
+				// This does not infer a type parameter from an omitted value default.
+				continue;
 			}
 
 			if (inferred[paramIndex] is { } existing && !existing.Equals(effectiveArg))
@@ -1701,31 +1715,11 @@ internal sealed class ExpressionValidator(
 				return null;
 		}
 
-		var typeArgs = inferred.Select(static t => t!).ToList();
-		var substitutionMap = new Dictionary<string, TypeSymbol>();
-		for (var i = 0; i < genericParams.Count; i++)
-			substitutionMap[genericParams[i]] = typeArgs[i];
+		var typeArgs = inferred.Select(static type => type!).ToList();
+		if (typeArgs.Any(ContainsTypeParameter))
+			return null;
 
-		var substitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
-		var declarationUnit = context.RequireFunctionTemplateUnit(templateDecl);
-		foreach (var (paramName, requiredContracts) in templateDecl.GenericParameterConstraints)
-		{
-			var paramIndex = genericParams.IndexOf(paramName);
-			if (paramIndex < 0)
-				continue;
-
-			foreach (var contractText in requiredContracts)
-			{
-				var result = context.EvaluateConstraint(paramName, contractText, typeArgs[paramIndex], substitutionMap, substitution, declarationUnit);
-				if (!result.Passed)
-				{
-					constraintFailure = result;
-					return null;
-				}
-			}
-		}
-
-		return Generics.InstantiateGenericFunction(templateDecl, typeArgs, templateName);
+		return Generics.PrepareGenericFunction(templateDecl, typeArgs, templateName);
 	}
 
 	/// <summary>

@@ -215,4 +215,30 @@ public sealed class GenericsTests : CompilerTestBase
 		var diagnostics = context.Diagnostics.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
 		Assert.Contains(diagnostics, d => d.Id == DiagnosticIds.DefaultMustBeTrivialCopy);
 	}
+	/// <summary>
+	/// An inferred generic signature competes with an ordinary overload before a body
+	/// is demanded. Only the selected generic instance enters the specialization cache.
+	/// </summary>
+	[Fact]
+	public void GenericCandidateRankingDemandsOnlySelectedBody()
+	{
+		var (_, context) = AnalyzeProject("Generics/EffectiveCandidateRanking.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		Assert.Single(context.MonomorphizedFunctions.Keys.Where(name => name == "Read<int>"));
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Skip<", StringComparison.Ordinal));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GenericCandidateRankingUsesEffectiveDefaults(string optimization)
+	{
+		const string file = "Generics/EffectiveCandidateRanking.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("EffectiveCandidateRanking", "Generics");
+		Assert.Equal(0, runCode);
+		Assert.Equal("42:22", output.Trim());
+	}
+
 }

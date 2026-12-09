@@ -52,7 +52,8 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 		SymbolTable scope,
 		out DottedCallMismatch mismatch,
 		out string? mismatchOwnerName,
-		out bool ambiguous)
+		out bool ambiguous,
+		FunctionSymbol? genericCandidate = null)
 	{
 		mismatch = DottedCallMismatch.None;
 		mismatchOwnerName = null;
@@ -64,7 +65,7 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 			return synthesized;
 		}
 
-		return overloads.Resolve(call.FunctionName, argumentTypes, scope, call, out mismatch, out mismatchOwnerName, out ambiguous);
+		return overloads.Resolve(call.FunctionName, argumentTypes, scope, call, out mismatch, out mismatchOwnerName, out ambiguous, genericCandidate: genericCandidate);
 	}
 
 	/// <summary>
