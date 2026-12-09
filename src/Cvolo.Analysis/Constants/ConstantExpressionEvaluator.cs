@@ -84,11 +84,11 @@ internal static class ConstantExpressionEvaluator
 	/// the ordinary selected operation except for the checked extent policy.
 	/// A request owns its budget; no evaluation state survives the request.
 	/// </summary>
-	internal static ConstantResult Evaluate(ExpressionSyntax expression, BindingContext? context, IntegerConstantPolicy policy, CancellationToken cancellation = default)
+	internal static ConstantResult Evaluate(ExpressionSyntax expression, BindingContext? context, IntegerConstantPolicy policy, CancellationToken cancellation = default, bool requirePublishedBinaryBindings = false)
 	{
 		try
 		{
-			return EvaluateCore(expression, context, policy, new EvaluationBudget(cancellation), 0);
+			return EvaluateCore(expression, context, policy, new EvaluationBudget(cancellation, requirePublishedBinaryBindings: requirePublishedBinaryBindings), 0);
 		}
 		catch (QueryBudgetExceededException exception)
 		{
@@ -230,7 +230,7 @@ internal static class ConstantExpressionEvaluator
 				if (right is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return right;
 
-				return EvaluateBinary(binary, left, right, context, policy);
+				return EvaluateBinary(binary, left, right, context, policy, budget.RequirePublishedBinaryBindings);
 
 			case IdentifierExpressionSyntax identifier:
 				if (enumInitializer && budget.VariantLookup?.Invoke(identifier.Name) is { } variant)
@@ -326,7 +326,7 @@ internal static class ConstantExpressionEvaluator
 	/// arithmetic to the common kernel. Extent arithmetic has a separate
 	/// checked policy, not separate mathematical operators.
 	/// </summary>
-	private static ConstantResult EvaluateBinary(BinaryExpressionSyntax binary, ConstantResult left, ConstantResult right, BindingContext? context, IntegerConstantPolicy policy)
+	private static ConstantResult EvaluateBinary(BinaryExpressionSyntax binary, ConstantResult left, ConstantResult right, BindingContext? context, IntegerConstantPolicy policy, bool requirePublishedBinaryBindings)
 	{
 		if (policy == IntegerConstantPolicy.CheckedExtent)
 		{
@@ -336,7 +336,7 @@ internal static class ConstantExpressionEvaluator
 			return new ConstantUnsupported("Extent arithmetic requires integer operands.");
 		}
 
-		var binding = BindNumericOperation(binary, context, GetNumericType(left), GetNumericType(right));
+		var binding = BindNumericOperation(binary, context, GetNumericType(left), GetNumericType(right), requirePublishedBinaryBindings);
 		if (binding is not { IsSuccess: true, IsUserDefined: false, OperationType: { } type })
 			return new ConstantUnsupported("No admitted builtin numeric operation was selected.");
 
@@ -428,7 +428,7 @@ internal static class ConstantExpressionEvaluator
 	/// Request-local bounds prevent deep syntax and excessive work from
 	/// overflowing the host stack. Cancellation never becomes a result case.
 	/// </summary>
-	private sealed class EvaluationBudget(CancellationToken cancellation, Func<string, BigInteger?>? variantLookup = null, TypeSymbol? enumStorage = null)
+	private sealed class EvaluationBudget(CancellationToken cancellation, Func<string, BigInteger?>? variantLookup = null, TypeSymbol? enumStorage = null, bool requirePublishedBinaryBindings = false)
 	{
 		private const int MaxDepth = 256;
 		private const int MaxNodes = 16384;
@@ -437,6 +437,7 @@ internal static class ConstantExpressionEvaluator
 		internal CancellationToken Cancellation { get; } = cancellation;
 		internal Func<string, BigInteger?>? VariantLookup { get; } = variantLookup;
 		internal TypeSymbol? EnumStorage { get; } = enumStorage;
+		internal bool RequirePublishedBinaryBindings { get; } = requirePublishedBinaryBindings;
 
 		internal bool TryEnter(int depth)
 		{
@@ -448,14 +449,19 @@ internal static class ConstantExpressionEvaluator
 	/// <summary>
 	/// Use published bindings when available. Declaration-side binding consumes
 	/// already typed operands and does not publish a speculative binding.
+	/// Final static storage planning requires a published operation and cannot
+	/// perform another overload search if validation did not supply one.
 	/// </summary>
-	private static ResolvedBinaryExpression? BindNumericOperation(BinaryExpressionSyntax binary, BindingContext? context, TypeSymbol left, TypeSymbol right)
+	private static ResolvedBinaryExpression? BindNumericOperation(BinaryExpressionSyntax binary, BindingContext? context, TypeSymbol left, TypeSymbol right, bool requirePublishedBinaryBindings)
 	{
+		if (context is not null && context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding))
+			return binding;
+
+		if (requirePublishedBinaryBindings)
+			return null;
+
 		if (context is null)
 			return left.Equals(right) ? BinaryExpressionBinder.BindScalarBuiltin(binary, left) : BinaryExpressionBinder.BindNumericBuiltin(binary, left, right);
-
-		if (context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding))
-			return binding;
 
 		return BinaryExpressionBinder.Bind(context, binary, left, right);
 	}

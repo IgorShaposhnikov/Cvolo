@@ -169,6 +169,83 @@ public sealed class NumericConversionTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Declaration probes do not publish provisional operations. Final
+	/// storage evaluation consumes the operation supplied by validation.
+	/// </summary>
+	[Fact]
+	public void FinalStaticEvaluationRequiresPublishedBinaryBinding()
+	{
+		var context = new BindingContext();
+		var left = new IntegerLiteralExpressionSyntax(default, 2147483647);
+		var right = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, left, "+", right);
+		var expression = new UnaryExpressionSyntax(default, "+", sum);
+
+		var preliminary = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer);
+		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(preliminary.Value).Value);
+		Assert.Empty(context.ResolvedBinaryExpressions);
+
+		var missing = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		Assert.IsType<ConstantUnsupported>(missing.Value);
+		Assert.Empty(context.ResolvedBinaryExpressions);
+
+		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
+		Assert.True(binding.IsSuccess);
+		context.ResolvedBinaryExpressions.Add(sum, binding);
+
+		var final = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(final.Value).Value);
+		Assert.Same(binding, Assert.Single(context.ResolvedBinaryExpressions).Value);
+	}
+
+	/// <summary>
+	/// Ordinary consumers agree on the independently expected wrapped value.
+	/// Checked extents deliberately retain their wider signed arithmetic.
+	/// </summary>
+	[Fact]
+	public void OrdinaryAndCheckedConstantPoliciesPreserveTheirDomains()
+	{
+		var context = new BindingContext();
+		var left = new IntegerLiteralExpressionSyntax(default, 2147483647);
+		var right = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, left, "+", right);
+
+		foreach (var policy in new[] { IntegerConstantPolicy.DefaultArgument, IntegerConstantPolicy.NumericProbe, IntegerConstantPolicy.EdgeOperand, IntegerConstantPolicy.GlobalInitializer })
+		{
+			var result = ConstantExpressionEvaluator.Evaluate(sum, context, policy);
+			var integer = Assert.IsType<IntegerConstant>(result.Value);
+			Assert.Equal(TypeSymbol.Int, integer.Type);
+			Assert.Equal(new BigInteger(int.MinValue), integer.Value);
+			Assert.Equal(32, integer.Width);
+		}
+
+		var extent = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.CheckedExtent).Value);
+		Assert.Equal(TypeSymbol.Long, extent.Type);
+		Assert.Equal(new BigInteger(2147483648L), extent.Value);
+		Assert.Equal(64, extent.Width);
+	}
+
+	/// <summary>
+	/// Fixed binary32 bit oracles straddle the midpoint at large integer
+	/// magnitudes, including the signed path and ties to even.
+	/// </summary>
+	[Theory]
+	[InlineData(9223372586610589695UL, false, 0x5f000000UL)]
+	[InlineData(9223372586610589696UL, false, 0x5f000000UL)]
+	[InlineData(9223372586610589697UL, false, 0x5f000001UL)]
+	[InlineData(4611686293305294847UL, true, 0xde800000UL)]
+	[InlineData(4611686293305294848UL, true, 0xde800000UL)]
+	[InlineData(4611686293305294849UL, true, 0xde800001UL)]
+	public void IntegerToBinary32RoundsAtExactMidpoints(ulong magnitude, bool negative, ulong expectedBits)
+	{
+		var value = new BigInteger(magnitude);
+		if (negative)
+			value = -value;
+
+		Assert.Equal(expectedBits, FloatingConstant.FromInteger(value, TypeSymbol.Float).Bits);
+	}
+
+	/// <summary>
 	/// The destination cannot change the source precision of a literal or
 	/// intermediate binary32 operation.
 	/// </summary>

@@ -76,3 +76,9 @@ Constant requests translate query budget exhaustion and semantic query cycles in
 The enum metadata reconstruction test now exercises the actual binder with matching package identity, a different package ID, a different package version and changed variant bits. A legacy payload is used as a compatibility control; the external key is obtained from a bound declaration rather than synthesized in the test.
 
 The direct enum metadata entry point (also used by executable metadata consumers) now classifies query work exhaustion without relying on the enclosing syntax evaluator. A zero-work-budget test verifies that no metadata computation is published and that cancellation remains an exception. These new regressions await execution in CI.
+
+## C7 final static binding boundary and C1/C2 oracles
+
+Declaration-time scalar probes continue to select operations without publishing speculative bindings because operator registration may not be complete. Final static storage planning now requires the existing published binary descriptor; a missing descriptor cannot trigger another overload search. The boundary is tested with a nested binary under a unary operation, including the missing and published cases. This is a final-consumer guarantee, not a complete bind-once architecture for every declaration-time request or unary operator.
+
+Added independent expected values for the four ordinary integer consumer policies versus checked extent arithmetic, and six binary32 bit-pattern oracles around positive and negative large-integer midpoints. The preceding package provenance fixture correction was reported passing locally by the maintainer. New tests and the latest full CI remain pending; private dependency edits and full G-CONST closure are not certified here.
