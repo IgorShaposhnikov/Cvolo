@@ -1334,4 +1334,53 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary(name, "Delegates");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// Selected numeric semantics preserve the original width and sign before
+	/// promotion, exact floating payloads, and the target's layout constants.
+	/// </summary>
+	[Fact]
+	public void NumericBodyRetainsPrimitiveOperationsAndConversions()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Builtins/BoundNumericBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var shift = Assert.Single(body.Operations.OfType<HirBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.ShiftRightLogical);
+		Assert.True(shift.UseUnsignedIntegerSemantics);
+		Assert.Equal(new HirIntegerEdgeChecks(false, false, true, 8), shift.EdgeChecks);
+		var division = Assert.Single(body.Operations.OfType<HirBinary>(), operation => operation.Operator == "/");
+		Assert.Equal(TypeSymbol.UInt.Identity, division.OperationType);
+		Assert.Equal(new HirIntegerEdgeChecks(true, false, false, 32), division.EdgeChecks);
+		Assert.Contains(body.Operations.OfType<HirFloating>(), value => value.Type.Equals(TypeSymbol.Float.Identity) && value.Bits == 0x3fc00000UL);
+		Assert.Contains(body.Operations.OfType<HirFloatingConversion>(), conversion => conversion.Kind == BinaryNumericConversionKind.FloatToDouble);
+		Assert.Contains(body.Operations.OfType<HirFloatingConversion>(), conversion => conversion.Kind == BinaryNumericConversionKind.IntegerToFloating);
+		Assert.Contains(body.Operations.OfType<HirUnary>(), unary => unary.Selection.Kind == ScalarUnaryKind.NumericCast);
+		Assert.Contains(body.Operations.OfType<HirCharacter>(), character => character.Value == 'A');
+		var layout = Assert.Single(body.Operations.OfType<HirLayoutConstant>());
+		Assert.Equal(TypeSymbol.NUInt.Identity, layout.Type);
+		Assert.Equal((ulong)context.Target.PointerBytes, layout.Value);
+		Assert.Equal(context.Target.PointerBytes * 8, body.NativeIntegerBits);
+		var omitted = Assert.Single(body.Operations.OfType<HirDefault>());
+		Assert.Equal(TypeSymbol.Float.Identity, omitted.Type);
+		Assert.Equal(BoundDefaultArgumentKind.Floating, omitted.Value.Kind);
+
+		var wrong = shift with { EdgeChecks = shift.EdgeChecks with { ValueBitWidth = 32 } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(shift.Id.Ordinal, wrong) }));
+		var signed = division with { UseUnsignedIntegerSemantics = false };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(division.Id.Ordinal, signed) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NumericBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "BinaryBinding/Builtins/BoundNumericBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundNumericBody", "BinaryBinding/Builtins");
+		Assert.Equal(0, runCode);
+	}
 }

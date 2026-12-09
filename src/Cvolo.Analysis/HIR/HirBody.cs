@@ -43,6 +43,18 @@ internal abstract record HirValue(HirOperationId Id, HirOrigin Origin, TypeIdent
 
 internal sealed record HirInteger(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Value) : HirValue(Id, Origin, Type);
 internal sealed record HirBoolean(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Exact literal payload in the selected binary32 or binary64 representation.
+/// </summary>
+internal sealed record HirFloating(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Bits) : HirValue(Id, Origin, Type);
+internal sealed record HirCharacter(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, char Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Value of a successful managed layout query on the binding target.
+/// Neither the original type spelling nor a backend layout lookup is needed.
+/// </summary>
+internal sealed record HirLayoutConstant(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Value) : HirValue(Id, Origin, Type);
 internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : HirValue(Id, Origin, Type);
 internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirValue(Id, Origin, Type);
 
@@ -52,6 +64,12 @@ internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, Ty
 /// </summary>
 internal sealed record HirIntegerConversion(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	TypeIdentity SourceType, HirOperationId Operand) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Selected numeric promotion that produces a floating value.
+/// </summary>
+internal sealed record HirFloatingConversion(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	TypeIdentity SourceType, HirOperationId Operand, BinaryNumericConversionKind Kind) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// A selected nonmutating unary operation, including an explicit signed
@@ -79,7 +97,7 @@ internal readonly record struct HirIntegerEdgeChecks(bool DivisorNonZero, bool S
 /// </summary>
 internal sealed record HirBinary(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, TypeIdentity OperationType,
 	string Operator, BuiltinBinaryOperatorKind Builtin, HirOperationId Left, HirOperationId Right,
-	HirIntegerEdgeChecks EdgeChecks) : HirValue(Id, Origin, Type);
+	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics = false) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// Only the selected branch is evaluated after the condition. Operand
@@ -350,6 +368,11 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// attribute. Lexical unsafe regions are represented separately.
 	/// </summary>
 	internal bool AllowsUnsafe { get; init; }
+
+	/// <summary>
+	/// Native integer width from the selected target, not the compiler host.
+	/// </summary>
+	internal int NativeIntegerBits { get; init; }
 
 	/// <summary>
 	/// Constructor bodies write caller-owned storage and return void.

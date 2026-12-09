@@ -4178,12 +4178,13 @@ internal sealed class ExpressionValidator(
 		if (operand is null)
 			return;
 
-		var integer = operand == TypeSymbol.Int || operand == TypeSymbol.Long;
+		var integer = TypeSymbol.IsNumericIntegerType(operand);
+		var numeric = integer || TypeSymbol.IsFloatingPointType(operand);
 		var result = operand;
 		ScalarUnaryKind? kind = unary.Operator switch
 		{
-			"+" when integer => ScalarUnaryKind.Plus,
-			"-" when integer => ScalarUnaryKind.Negate,
+			"+" when numeric => ScalarUnaryKind.Plus,
+			"-" when numeric => ScalarUnaryKind.Negate,
 			"~" when integer => ScalarUnaryKind.BitwiseNot,
 			"!" when operand == TypeSymbol.Bool => ScalarUnaryKind.LogicalNot,
 			"++_prefix" when integer => ScalarUnaryKind.PrefixIncrement,
@@ -4193,14 +4194,15 @@ internal sealed class ExpressionValidator(
 			_ => null
 		};
 
-		if (kind is null && integer && unary.Operator.Length >= 3
+		if (kind is null && (numeric || operand == TypeSymbol.Char) && unary.Operator.Length >= 3
 			&& unary.Operator.StartsWith('(') && unary.Operator.EndsWith(')'))
 		{
 			var target = context.ResolveType(unary.Operator[1..^1]);
-			if (target is not null && (target == TypeSymbol.Int || target == TypeSymbol.Long))
+			if (target is not null && (TypeSymbol.IsIntegerType(target) || TypeSymbol.IsFloatingPointType(target)))
 			{
 				result = target;
-				kind = ScalarUnaryKind.IntegerCast;
+				kind = TypeSymbol.IsFloatingPointType(operand) || TypeSymbol.IsFloatingPointType(target)
+					? ScalarUnaryKind.NumericCast : ScalarUnaryKind.IntegerCast;
 			}
 		}
 

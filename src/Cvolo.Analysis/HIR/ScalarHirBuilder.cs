@@ -93,7 +93,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			ConstructorOwner = isConstructor ? callable.ReturnType.Identity : null,
 			DestructorOwner = isDestructor ? ((PointerTypeSymbol)callable.Parameters[0].Type).ReferencedType.Identity : null,
 			Delegation = initializer,
-			AllowsUnsafe = callable.IsUnsafeBody || callable.SafetyTier == SafetyTier.Unsafe
+			AllowsUnsafe = callable.IsUnsafeBody || callable.SafetyTier == SafetyTier.Unsafe,
+			NativeIntegerBits = context.Target.PointerBytes * 8
 		};
 		return Freeze(body);
 	}
@@ -125,7 +126,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private static bool IsScalar(TypeSymbol type)
 	{
-		return type == TypeSymbol.Int || type == TypeSymbol.Long || type == TypeSymbol.Bool;
+		return ScalarPrimitiveFacts.IsScalar(type.Identity);
 	}
 
 	private bool IsStorage(TypeSymbol type)
@@ -353,7 +354,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			StorageShapes = _shapes.ToImmutable(),
 			LambdaOrigin = Origin(lambda),
-			CaptureSlots = slots.ToImmutable()
+			CaptureSlots = slots.ToImmutable(),
+			NativeIntegerBits = context.Target.PointerBytes * 8
 		});
 	}
 
@@ -1240,6 +1242,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case BooleanLiteralExpressionSyntax boolean:
 				return Add(new HirBoolean(NextId(), Origin(boolean), TypeSymbol.Bool.Identity, boolean.Value));
 
+			case DoubleLiteralExpressionSyntax floating:
+			{
+				var type = floating.IsFloat ? TypeSymbol.Float.Identity : TypeSymbol.Double.Identity;
+				var bits = floating.IsFloat
+					? unchecked((uint)BitConverter.SingleToInt32Bits((float)floating.Value))
+					: unchecked((ulong)BitConverter.DoubleToInt64Bits(floating.Value));
+				return Add(new HirFloating(NextId(), Origin(floating), type, bits));
+			}
+
+			case CharacterLiteralExpressionSyntax character:
+				return Add(new HirCharacter(NextId(), Origin(character), TypeSymbol.Char.Identity, character.Value));
+
+			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
+				return context.ResolvedLayoutConstants.TryGetValue(expression, out var layout) && layout >= 0
+					? Add(new HirLayoutConstant(NextId(), Origin(expression), TypeSymbol.NUInt.Identity, (ulong)layout))
+					: null;
+
 			case IdentifierExpressionSyntax identifier when context.ResolvedReceiverFields.ContainsKey(identifier):
 				return BindPlace(identifier) is { } field ? Add(new HirLoad(NextId(), Origin(identifier), field.Type, field.Id)) : null;
 
@@ -1432,29 +1451,48 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// Materializes a conversion already selected by binding. This adapter
 	/// admits only identity and fixed signed integer width adjustments.
 	/// </summary>
-	private HirValue? ConvertValue(HirValue value, TypeIdentity source, TypeIdentity target, bool integerWidth)
+	/// <summary>
+	/// Consumes the already selected numeric adjustment. Same-width signed
+	/// and unsigned nominal conversions remain distinct semantic operations.
+	/// </summary>
+	private HirValue? ConvertValue(HirValue value, TypeIdentity source, TypeIdentity target, BinaryNumericConversionKind kind)
 	{
 		if (!value.Type.Equals(source))
 			return null;
 
-		if (!integerWidth)
+		if (kind == BinaryNumericConversionKind.None)
 			return source.Equals(target) ? value : null;
 
-		if (source.Equals(target) || !IsSignedInteger(source) || !IsSignedInteger(target))
+		if (source.Equals(target))
 			return null;
 
-		return Add(new HirIntegerConversion(NextId(), value.Origin, target, source, value.Id));
+		return kind switch
+		{
+			BinaryNumericConversionKind.IntegerWidth when ScalarPrimitiveFacts.IsInteger(source) && ScalarPrimitiveFacts.IsInteger(target)
+				=> Add(new HirIntegerConversion(NextId(), value.Origin, target, source, value.Id)),
+			BinaryNumericConversionKind.IntegerToFloating when ScalarPrimitiveFacts.IsInteger(source) && ScalarPrimitiveFacts.IsFloating(target)
+				=> Add(new HirFloatingConversion(NextId(), value.Origin, target, source, value.Id, kind)),
+			BinaryNumericConversionKind.FloatToDouble when source.Equals(TypeSymbol.Float.Identity) && target.Equals(TypeSymbol.Double.Identity)
+				=> Add(new HirFloatingConversion(NextId(), value.Origin, target, source, value.Id, kind)),
+			_ => null
+		};
 	}
 
-	private static bool IsSignedInteger(TypeIdentity type)
+	private HirValue? ConvertCallValue(HirValue value, TypeIdentity source, TypeIdentity target, CallArgumentConversionKind kind)
 	{
-		return type.Equals(TypeSymbol.Int.Identity) || type.Equals(TypeSymbol.Long.Identity);
+		return kind switch
+		{
+			CallArgumentConversionKind.Identity => ConvertValue(value, source, target, BinaryNumericConversionKind.None),
+			CallArgumentConversionKind.IntegerWidth => ConvertValue(value, source, target, BinaryNumericConversionKind.IntegerWidth),
+			CallArgumentConversionKind.IntegerToFloating => ConvertValue(value, source, target, BinaryNumericConversionKind.IntegerToFloating),
+			CallArgumentConversionKind.FloatToDouble => ConvertValue(value, source, target, BinaryNumericConversionKind.FloatToDouble),
+			_ => null
+		};
 	}
 
 	private HirValue? BindBinaryOperand(ExpressionSyntax expression, BinaryOperandConversion conversion)
 	{
-		if (conversion.NumericKind is not (BinaryNumericConversionKind.None or BinaryNumericConversionKind.IntegerWidth)
-			|| BindValue(expression) is not { } value || !value.Type.Equals(conversion.SourceType.Identity))
+		if (BindValue(expression) is not { } value || !value.Type.Equals(conversion.SourceType.Identity))
 			return null;
 
 		if (conversion.Dereference)
@@ -1469,14 +1507,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 		}
 
-		return ConvertValue(value, conversion.ValueType.Identity, conversion.TargetType.Identity,
-			conversion.NumericKind == BinaryNumericConversionKind.IntegerWidth);
+		return ConvertValue(value, conversion.ValueType.Identity, conversion.TargetType.Identity, conversion.NumericKind);
 	}
 
 	private HirValue? BindBinary(BinaryExpressionSyntax binary)
 	{
 		if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var selected) || !selected.IsSuccess
-			|| selected.IsUserDefined || selected.UseUnsignedIntegerSemantics
+			|| selected.IsUserDefined
+			|| selected.BuiltinOperatorKind is not (BuiltinBinaryOperatorKind.IntegerArithmetic or BuiltinBinaryOperatorKind.IntegerBitwise
+				or BuiltinBinaryOperatorKind.IntegerComparison or BuiltinBinaryOperatorKind.FloatingArithmetic or BuiltinBinaryOperatorKind.FloatingComparison
+				or BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical
+				or BuiltinBinaryOperatorKind.BooleanComparison or BuiltinBinaryOperatorKind.BooleanLogicalAnd or BuiltinBinaryOperatorKind.BooleanLogicalOr)
 			|| selected.LeftConversion is not { } leftConversion || selected.RightConversion is not { } rightConversion
 			|| selected.ResultType is not { } result || !IsScalar(result)
 			|| selected.OperationType is not { } operation || !IsScalar(operation)
@@ -1487,7 +1528,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var checks = new HirIntegerEdgeChecks(selected.IntegerEdgeCheckDivisorNonZero, selected.IntegerEdgeCheckSignedMinMinusOne,
 			selected.IntegerEdgeCheckShiftCountDomain, selected.GetIntegerEdgeValueBitWidth(context.Target));
 		return Add(new HirBinary(NextId(), Origin(binary), result.Identity, operation.Identity,
-			selected.Operator, selected.BuiltinOperatorKind, left.Id, right.Id, checks));
+			selected.Operator, selected.BuiltinOperatorKind, left.Id, right.Id, checks, selected.UseUnsignedIntegerSemantics));
 	}
 
 	/// <summary>
@@ -1496,8 +1537,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private static bool IsDiscardableCallResult(TypeIdentity type)
 	{
-		return type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.Int.Identity)
-			|| type.Equals(TypeSymbol.Long.Identity) || type.Equals(TypeSymbol.Bool.Identity);
+		return type.Equals(TypeSymbol.Void.Identity) || ScalarPrimitiveFacts.IsScalar(type);
 	}
 
 	/// <summary>
@@ -1664,14 +1704,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				else
 				{
 					if (conversion.Source is not { } source
-						|| conversion.Kind is not (CallArgumentConversionKind.Identity or CallArgumentConversionKind.IntegerWidth))
+						|| conversion.Kind is not (CallArgumentConversionKind.Identity or CallArgumentConversionKind.IntegerWidth
+							or CallArgumentConversionKind.IntegerToFloating or CallArgumentConversionKind.FloatToDouble))
 						return null;
 
 					var written = expression is BorrowExpressionSyntax borrow ? BindBorrow(borrow, source) : BindValue(expression);
 					if (written is null)
 						return null;
 
-					argument = ConvertValue(written, source, target, conversion.Kind == CallArgumentConversionKind.IntegerWidth);
+					argument = ConvertCallValue(written, source, target, conversion.Kind);
 				}
 			}
 			else
@@ -1719,9 +1760,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		for (var index = 0; index < call.WrittenArgumentCount; index++)
 		{
 			if (selection.Arguments[index].Conversion is not { Source: { } source, Target: { } destination } conversion
-				|| conversion.Kind is not (CallArgumentConversionKind.Identity or CallArgumentConversionKind.IntegerWidth)
+				|| conversion.Kind is not (CallArgumentConversionKind.Identity or CallArgumentConversionKind.IntegerWidth
+							or CallArgumentConversionKind.IntegerToFloating or CallArgumentConversionKind.FloatToDouble)
 				|| BindValue(call.Arguments[index]) is not { } written
-				|| ConvertValue(written, source, destination, conversion.Kind == CallArgumentConversionKind.IntegerWidth) is not { } argument
+				|| ConvertCallValue(written, source, destination, conversion.Kind) is not { } argument
 				|| !argument.Type.Equals(target.Parameters[index].Type.Identity))
 				return null;
 
