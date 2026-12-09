@@ -55,8 +55,13 @@ internal static class HirVerifier
 				if (!ReferenceEquals(id.Revision, body.Revision) || id.Ordinal < 0 || id.Ordinal >= index)
 					return null;
 
+				var used = body.Operations[id.Ordinal];
+				if (used is HirConstructionPlace && (operation is not HirCall constructor
+					|| constructor.ReceiverPlace != id || constructor.Selection.Receiver?.Source.Kind != HirReceiverKind.ConstructorDestination))
+					return null;
+
 				uses[id.Ordinal]++;
-				return body.Operations[id.Ordinal];
+				return used;
 			}
 
 			HirValue? Operand(HirOperationId id)
@@ -239,12 +244,14 @@ internal static class HirVerifier
 
 				case HirCall call:
 				{
+					var constructs = call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination;
 					if (!call.Selection.IsValid() || call.Selection.IsDelegate
 						|| call.Selection.Kind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
-						|| call.Selection.ReceiverParameterCount != (call.Selection.Kind == CallableKind.InstanceExtension ? 1 : 0)
+						|| constructs && call.Selection.Kind != CallableKind.Free
+						|| call.Selection.ReceiverParameterCount != (call.Selection.Kind == CallableKind.InstanceExtension || constructs ? 1 : 0)
 						|| (call.ReceiverPlace is not null) != (call.Selection.ReceiverParameterCount == 1)
 						|| call.Selection.IsVariadic || call.Signature.Callable.IsDependent || !call.Type.Equals(call.Signature.ReturnType)
-						|| !IsReturnStorage(body, call.Type)
+						|| !(constructs ? IsConstructionStorage(body, call.Type) : IsReturnStorage(body, call.Type))
 						|| call.Arguments.Length != call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
 						return false;
@@ -252,7 +259,10 @@ internal static class HirVerifier
 					if (call.ReceiverPlace is { } receiverId)
 					{
 						if (Use(receiverId) is not HirPlace receiverPlace || call.Selection.Receiver is not { } receiver
-							|| !MatchesReceiverSource(body, receiverPlace, receiver.Source)
+							|| (constructs
+								? receiverPlace is not HirConstructionPlace || !receiverPlace.Type.Equals(call.Type)
+									|| !receiverPlace.Type.Equals(receiver.Source.Type) || receiver.PassingMode != HirPassingMode.MutableReference
+								: !MatchesReceiverSource(body, receiverPlace, receiver.Source))
 							|| receiver.Source.UsesConstraintWitness && (receiver.Source.ConstraintWitnesses.IsEmpty
 								|| receiver.Source.ConstraintWitnesses.Any(witness => !witness.Subject.Equals(receiverPlace.Type)))
 							|| receiver.Origin != call.Origin || receiverPlace.Origin != receiver.Origin
@@ -289,6 +299,9 @@ internal static class HirVerifier
 
 					break;
 				}
+
+				case HirConstructionPlace destination when IsConstructionStorage(body, destination.Type) && destination.IsWritable:
+					break;
 
 				case HirLocalPlace place when Local(place.Local) is { } storage && storage.IsMutable == place.IsWritable && storage.Type.Equals(place.Type):
 					break;
@@ -733,6 +746,15 @@ internal static class HirVerifier
 	private static bool IsScalar(TypeIdentity type)
 	{
 		return IsSignedInteger(type) || type.Equals(TypeSymbol.Bool.Identity);
+	}
+
+	/// <summary>
+	/// Only frozen finite value shapes can use the fresh destination contract.
+	/// Resource initialization and cleanup require their own obligations.
+	/// </summary>
+	private static bool IsConstructionStorage(HirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirOptionShape or HirResultShape;
 	}
 
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)

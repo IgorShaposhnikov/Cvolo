@@ -74,7 +74,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool IsStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || _shapes.ContainsKey(type.Identity) || CaptureFixedArray(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+		return IsScalar(type) || _shapes.ContainsKey(type.Identity) || CaptureFixedArray(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
+			|| type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
 
 	/// <summary>
@@ -1291,18 +1292,40 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return place;
 	}
 
+	/// <summary>
+	/// The constructor initializes fresh logical storage, not an existing
+	/// receiver value. Only finite non-owning objects are admitted here.
+	/// </summary>
+	private HirConstructionPlace? BindConstructionDestination(CallExpressionSyntax call, FunctionSymbol target, HirCallSelection selection)
+	{
+		if (selection.Receiver is not { Source: { Kind: HirReceiverKind.ConstructorDestination, IsMutable: true }, PassingMode: HirPassingMode.MutableReference } receiver
+			|| target.Parameters[0].Type is not PointerTypeSymbol { IsMutable: true } parameter
+			|| !parameter.Identity.Equals(receiver.ParameterType) || !parameter.ReferencedType.Equals(target.ReturnType)
+			|| !target.ReturnType.Identity.Equals(receiver.Source.Type) || !CaptureConstructionStorage(target.ReturnType))
+			return null;
+
+		return Add(new HirConstructionPlace(NextId(), Origin(call), target.ReturnType.Identity));
+	}
+
+	private bool CaptureConstructionStorage(TypeSymbol type)
+	{
+		return type is StructTypeSymbol && CaptureOptionPayload(type) || CaptureOption(type) || CaptureResult(type);
+	}
+
 	private HirCall? BindCall(CallExpressionSyntax call)
 	{
+		var selection = context.GetCallSelection(call);
+		var constructs = selection?.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination;
 		if (!context.ResolvedCalls.TryGetValue(call, out var selected)
 			|| selected.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
-			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension ? 1 : 0) || selected.IsVariadic || selected.IsExtern
+			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension || constructs ? 1 : 0) || selected.IsVariadic || selected.IsExtern
+			|| constructs && selected.CallableKind != CallableKind.Free
 			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
 			|| selected.IntrinsicName is not null || selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| !IsReturnStorage(selected.ReturnType)
+			|| !(constructs ? CaptureConstructionStorage(selected.ReturnType) : IsReturnStorage(selected.ReturnType))
 			|| context.GetEffectiveCallArguments(call).Count != selected.TotalDeclaredParameterCount)
 			return null;
 
-		var selection = context.GetCallSelection(call);
 		if (selection is null || selection.Kind != selected.CallableKind
 			|| selection.Arguments.Length != selected.TotalDeclaredParameterCount || selection.ReceiverParameterCount != selected.DeclaredParameterStart)
 			return null;
@@ -1312,7 +1335,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		HirOperationId? receiverPlace = null;
-		if (selected.IsInstanceExtension)
+		if (constructs)
+		{
+			if (BindConstructionDestination(call, selected, selection) is not { } destination)
+				return null;
+
+			receiverPlace = destination.Id;
+		}
+		else if (selected.IsInstanceExtension)
 		{
 			if (BindCallReceiver(call, selected, selection) is not { } receiver)
 				return null;

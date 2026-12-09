@@ -1015,4 +1015,49 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundConstraintWitness", "Generics");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// A constructor owns a fresh destination and retains its selected
+	/// default operands, rather than reading uninitialized receiver storage.
+	/// </summary>
+	[Fact]
+	public void ConstructorCallsRetainFreshDestination()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundConstructorCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().Where(call => call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination).ToArray();
+		Assert.Equal(2, calls.Length);
+		foreach (var call in calls)
+		{
+			var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+			var destination = Assert.IsType<HirConstructionPlace>(body.GetOperation(call.ReceiverPlace!.Value));
+			Assert.Equal(call.Type, destination.Type);
+			Assert.Equal(HirPassingMode.MutableReference, receiver.PassingMode);
+			Assert.All(call.Arguments, argument => Assert.True(destination.Id.Ordinal < argument.Ordinal));
+			Assert.Contains(body.Operations.OfType<HirDeclaration>(), local => local.Initializer == call.Id);
+			var invalid = call with { ReceiverPlace = null };
+			Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, invalid) }));
+		}
+
+		var omitted = Assert.IsType<HirDefault>(body.GetOperation(calls[0].Arguments[1]));
+		Assert.Equal(2, omitted.Origin.DefaultParameter);
+		Assert.IsType<HirStructShape>(body.StorageShapes[calls[0].Type]);
+		Assert.IsType<HirOptionShape>(body.StorageShapes[calls[1].Type]);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConstructorCallsPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundConstructorCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundConstructorCalls", "Objects");
+		Assert.Equal(0, runCode);
+	}
 }
