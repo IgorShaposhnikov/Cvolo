@@ -15,7 +15,9 @@ internal static class HirVerifier
 	internal static bool IsValid(HirBody body)
 	{
 		if (!VerifyStorageShapes(body) || body.Signature.Callable.IsDependent || !IsReturnStorage(body, body.Signature.ReturnType)
-			|| body.Locals.Length < body.Signature.Parameters.Length)
+			|| body.Locals.Length < body.Signature.Parameters.Length
+			|| body.Specialization is { } specialization && (specialization.IsDependent
+				|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))
 			return false;
 
 		for (var index = 0; index < body.Locals.Length; index++)

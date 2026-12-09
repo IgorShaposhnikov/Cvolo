@@ -902,4 +902,67 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundExtensionBodies", "Objects");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// Closed specializations publish the exact registered callable and
+	/// concrete body, independently of the open template's syntax.
+	/// </summary>
+	[Fact]
+	public void ReadyGenericBodiesRetainConcreteIdentity()
+	{
+		var (_, context) = AnalyzeProject("Generics/BoundGenericBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var calls = caller.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		Assert.NotEqual(calls[0].Signature.Callable, calls[1].Signature.Callable);
+
+		var bodies = new List<HirBody>();
+		foreach (var call in calls)
+		{
+			var generated = Assert.Single(context.MonomorphizedFunctionDecls, function =>
+				context.GetSelectedCallableIdentity(context.GetGeneratedFunctionSymbol(function)).Equals(call.Signature.Callable));
+			var symbol = context.GetGeneratedFunctionSymbol(generated);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(generated));
+			Assert.True(HirVerifier.IsValid(body));
+			Assert.Equal(call.Signature.Callable, body.Signature.Callable);
+			Assert.Equal(call.Type, body.Signature.ReturnType);
+			Assert.Equal(call.Type, Assert.Single(body.Signature.Parameters).Type);
+			Assert.NotNull(body.Specialization);
+			Assert.False(body.Specialization!.IsDependent);
+			bodies.Add(body);
+		}
+
+		Assert.NotEqual(bodies[0].Specialization, bodies[1].Specialization);
+	}
+
+	[Fact]
+	public void GeneratedAssociatedBodyRetainsSelectedIdentity()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundAssociatedCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var call = caller.Operations.OfType<HirCall>().Last();
+		var generated = Assert.Single(context.MonomorphizedExtensionDecls.OfType<FunctionDeclarationSyntax>(), method =>
+			context.GetSelectedCallableIdentity(context.GetGeneratedFunctionSymbol(method)).Equals(call.Signature.Callable));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(generated));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(call.Signature.Callable, body.Signature.Callable);
+		Assert.Null(body.Receiver);
+		Assert.Equal(TypeSymbol.Int.Identity, body.Signature.ReturnType);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GenericBodiesPreserveNativeExecution(string optimization)
+	{
+		const string file = "Generics/BoundGenericBodies.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundGenericBodies", "Generics");
+		Assert.Equal(0, runCode);
+	}
 }

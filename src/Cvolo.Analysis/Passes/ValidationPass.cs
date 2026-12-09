@@ -333,6 +333,7 @@ public sealed class ValidationPass(BindingContext context)
 		}
 
 		context.RejectSpecializationsWithFailedDependencies();
+		context.PublishReadyGeneratedHir();
 		_validation.NoAlias.Complete(context);
 	}
 

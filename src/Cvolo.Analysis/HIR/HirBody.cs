@@ -297,6 +297,12 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// </summary>
 	internal HirLocalId? Receiver { get; init; }
 
+	/// <summary>
+	/// Canonical generic-kernel specialization key, including constraint
+	/// evidence when part of that key. Ordinary bodies have no such key.
+	/// </summary>
+	internal TypeIdentity? Specialization { get; init; }
+
 	internal HirOperation GetOperation(HirOperationId id)
 	{
 		if (!ReferenceEquals(id.Revision, Revision) || id.Ordinal < 0 || id.Ordinal >= Operations.Length)

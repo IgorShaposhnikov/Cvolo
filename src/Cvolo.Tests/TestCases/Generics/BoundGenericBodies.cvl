@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: Concrete generic bodies retain distinct specialization and
+/// callable identities for independently substituted scalar types.
+/// </summary>
+T Identity<T>(T value)
+{
+    return value;
+}
+
+int Calculate()
+{
+    int first = Identity<int>(7);
+    long second = Identity<long>(9L);
+    if (second != 9L)
+    {
+        return 1;
+    }
+
+    return first - 7;
+}
+
+int main()
+{
+    return Calculate();
+}
