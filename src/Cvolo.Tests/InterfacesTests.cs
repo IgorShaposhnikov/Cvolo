@@ -162,6 +162,29 @@ public sealed class InterfacesTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Qualified names in base and requires clauses cannot be captured by an
+	/// identically spelled generic parameter.
+	/// </summary>
+	[Fact]
+	public void ClosedInterfaceEdgesPreserveQualifiedTypeIdentity()
+	{
+		const string folder = "Interfaces/QualifiedContractArguments";
+		var (_, context) = AnalyzeProject(folder);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var owner = context.StructTypes["Reader"];
+		var required = Assert.IsType<Cvolo.Analysis.Symbols.Structs.InterfaceTypeSymbol>(context.ResolveType("IBase<Types.T>"));
+		var unrelated = Assert.IsType<Cvolo.Analysis.Symbols.Structs.InterfaceTypeSymbol>(context.ResolveType("IBase<Types.Other>"));
+		Assert.True(context.HasInterfaceConformance(owner, required));
+		Assert.False(context.HasInterfaceConformance(owner, unrelated));
+
+		var (exitCode, stdout, stderr) = RunCompiler(folder);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
+		var (runCode, _) = ExecuteBinary("QualifiedContractArguments", folder);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
 	/// Real published nominal evidence is queried by exact type identities, not names.
 	/// Unregistered declarations with the same spelling cannot acquire that evidence.
 	/// </summary>

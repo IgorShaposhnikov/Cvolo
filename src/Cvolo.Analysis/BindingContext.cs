@@ -2646,6 +2646,21 @@ public sealed partial class BindingContext
 		return result;
 	}
 
+	/// <summary>
+	/// Binds the interface's own parameter slots to its actual ordered arguments,
+	/// retaining dependent identities for an open definition. Self is supplied only
+	/// when checking the requires-clause against a concrete owner.
+	/// </summary>
+	private GenericSubstitution BindInterfaceArguments(InterfaceTypeSymbol iface, InterfaceDeclarationSyntax declaration, TypeSymbol? subject = null)
+	{
+		var arguments = declaration.GenericParameters.Select((name, ordinal) =>
+			ordinal < iface.TypeArguments.Count ? iface.TypeArguments[ordinal] : new TypeParameterSymbol(name, TypeIdentity.Parameter(GetGenericOwner(declaration), ordinal))).ToArray();
+
+		return subject is null
+			? CreateGenericSubstitution(declaration, declaration.GenericParameters, arguments)
+			: CreateGenericSubstitution(declaration, [.. declaration.GenericParameters, "Self"], [.. arguments, subject]);
+	}
+
 	internal TypeSymbol? ResolveDeclaredTypeInUnit(string typeName, CompilationUnitSyntax? unit, GenericSubstitution? substitution = null)
 	{
 		var previousUnit = CurrentUnit;
@@ -2687,16 +2702,17 @@ public sealed partial class BindingContext
 		}
 
 		var substitution = GetInterfaceSubstitution(iface);
+		var boundArguments = BindInterfaceArguments(iface, decl);
 		var unit = SymbolUnits.TryGetValue(iface.TemplateName, out var declaredUnit) ? declaredUnit : CurrentUnit;
 		var result = new List<InterfaceMethodDeclarationSyntax>();
 
 		foreach (var baseName in decl.Bases)
 		{
-			if (ResolveDeclaredTypeInUnit(SubstituteTypeString(baseName, substitution), unit) is InterfaceTypeSymbol baseIface)
+			if (ResolveDeclaredTypeInUnit(baseName, unit, boundArguments) is InterfaceTypeSymbol baseIface)
 			{
 				result.AddRange(GetEffectiveInterfaceMembers(baseIface));
 			}
-			else if (ResolveDeclaredTypeInUnit(SubstituteTypeString(baseName, substitution), unit) is ProtocolTypeSymbol baseProtocol)
+			else if (ResolveDeclaredTypeInUnit(baseName, unit, boundArguments) is ProtocolTypeSymbol baseProtocol)
 			{
 				foreach (var member in baseProtocol.Members)
 					result.Add(new InterfaceMethodDeclarationSyntax(member.Span, member.ReturnType, member.Name, member.Parameters));
@@ -2746,11 +2762,11 @@ public sealed partial class BindingContext
 		var decl = GetInterfaceDeclaration(iface);
 		if (decl is not null)
 		{
-			var substitution = GetInterfaceSubstitution(iface);
+			var boundArguments = BindInterfaceArguments(iface, decl);
 			var unit = SymbolUnits.TryGetValue(iface.TemplateName, out var declaredUnit) ? declaredUnit : CurrentUnit;
 			foreach (var baseName in decl.Bases)
 			{
-				if (ResolveDeclaredTypeInUnit(SubstituteTypeString(baseName, substitution), unit) is not InterfaceTypeSymbol baseIface)
+				if (ResolveDeclaredTypeInUnit(baseName, unit, boundArguments) is not InterfaceTypeSymbol baseIface)
 					continue;
 				if (result.Add(baseIface.Identity))
 					CollectInterfaceAncestors(baseIface, result);
@@ -2837,10 +2853,9 @@ public sealed partial class BindingContext
 
 		// The requires clause belongs to the interface's scope, not the owner's.
 		// Identically named owner and interface parameters can bind different types.
-		var constraintText = SubstituteTypeString(decl.Constraint, GetInterfaceSubstitution(pending.Interface));
-		constraintText = Regex.Replace(constraintText, @"\bSelf\b", _ => pending.Owner.Name);
+		var substitution = BindInterfaceArguments(pending.Interface, decl, pending.Owner);
 		var unit = SymbolUnits.TryGetValue(pending.Interface.TemplateName, out var declaredUnit) ? declaredUnit : pending.Unit;
-		var contract = ResolveDeclaredTypeInUnit(constraintText, unit);
+		var contract = ResolveDeclaredTypeInUnit(decl.Constraint, unit, substitution);
 
 		return contract switch
 		{
