@@ -543,6 +543,7 @@ internal static class HirVerifier
 				case HirUnionPayloadPlace payloadPlace:
 					if (Use(payloadPlace.Receiver) is not HirPlace unionReceiver || !unionReceiver.Type.Equals(payloadPlace.Owner)
 						|| payloadPlace.IsWritable != unionReceiver.IsWritable || payloadPlace.Type.Equals(TypeSymbol.Void.Identity)
+						|| body.StorageShapes.GetValueOrDefault(payloadPlace.Owner) is HirOptionShape { IsNpo: true }
 						|| !Equals(GetTaggedVariant(body, payloadPlace.Owner, payloadPlace.VariantOrdinal), payloadPlace.Type))
 						return false;
 
@@ -846,6 +847,17 @@ internal static class HirVerifier
 						|| !CheckRegion(branch.Then, index) || branch.Else is { } otherwise && !CheckRegion(otherwise, index))
 						return false;
 
+					if (branch.PatternBinding is { } matchedBinding)
+					{
+						if (condition is not HirVariantTest match || body.GetOperation(match.Operand) is not HirValue matchSubject
+							|| GetTaggedVariant(body, match.Union, match.VariantOrdinal) is not { } matchPayload
+							|| matchPayload.Equals(TypeSymbol.Void.Identity)
+							|| Local(matchedBinding) is not { IsParameter: false, IsMutable: true } matchedLocal
+							|| matchedLocal.Origin != match.Origin
+							|| !MatchesPatternBinding(body, matchSubject.Type, match.Union, matchPayload, matchedLocal.Type))
+							return false;
+					}
+
 					break;
 
 				case HirSwitch dispatch:
@@ -891,6 +903,7 @@ internal static class HirVerifier
 						var casePayload = GetTaggedVariant(body, dispatch.SubjectType, ordinal);
 						if (casePayload is null || arm.Binding is { } binding && (casePayload.Equals(TypeSymbol.Void.Identity)
 							|| Local(binding) is not { IsParameter: false, IsMutable: false } localBinding
+							|| body.StorageShapes.GetValueOrDefault(dispatch.SubjectType) is HirOptionShape { IsNpo: true } && switchSubject.Type.Equals(dispatch.SubjectType)
 							|| !MatchesPatternBinding(body, switchSubject.Type, dispatch.SubjectType, casePayload, localBinding.Type) || localBinding.Origin != arm.Origin))
 							return false;
 					}
@@ -1061,7 +1074,7 @@ internal static class HirVerifier
 					&& (pointer.Element.Equals(TypeSymbol.Void.Identity) || IsScalar(pointer.Element)
 						|| body.StorageShapes.GetValueOrDefault(pointer.Element) is HirArrayShape && Visit(pointer.Element)),
 				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload)
-					&& body.StorageShapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload)
+					&& option.IsNpo == (body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape) && Visit(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
 				HirUnionShape union => (type.IsNominalDeclaration || type.ConstructedArity > 0)
 					&& !union.Variants.IsDefaultOrEmpty && union.Variants.Select(variant => variant.Name).Distinct(StringComparer.Ordinal).Count() == union.Variants.Length
@@ -1196,6 +1209,9 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool MatchesPatternBinding(HirBody body, TypeIdentity source, TypeIdentity owner, TypeIdentity payload, TypeIdentity binding)
 	{
+		if (body.StorageShapes.GetValueOrDefault(owner) is HirOptionShape { IsNpo: true })
+			return binding.Equals(payload);
+
 		if (source.Equals(owner))
 			return binding.Equals(payload);
 
@@ -1282,7 +1298,7 @@ internal static class HirVerifier
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
-			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape or HirResultShape or HirUnionShape or HirEnumShape or HirStructShape { Destructor: null };
+			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape or HirEnumShape or HirStructShape { Destructor: null };
 	}
 
 	/// <summary>
@@ -1657,6 +1673,23 @@ internal static class HirVerifier
 			return valid;
 		}
 
+		bool VisitIf(HirIf branch)
+		{
+			if (!Visit(branch.Condition))
+				return false;
+
+			if (branch.PatternBinding is { } binding && (!declared.Add(binding) || !visible.Add(binding)))
+				return false;
+
+			if (!VisitRegion(branch.Then))
+				return false;
+
+			if (branch.PatternBinding is { } introduced)
+				visible.Remove(introduced);
+
+			return branch.Else is null || VisitRegion(branch.Else);
+		}
+
 		bool VisitSwitch(HirSwitch dispatch)
 		{
 			if (!Visit(dispatch.Subject) || !targets.TryAdd(dispatch.Exit, false))
@@ -1790,7 +1823,7 @@ internal static class HirVerifier
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),
 				HirBlock block => VisitBlock(block),
-				HirIf branch => Visit(branch.Condition) && VisitRegion(branch.Then) && (branch.Else is null || VisitRegion(branch.Else)),
+				HirIf branch => VisitIf(branch),
 				HirSwitch dispatch => VisitSwitch(dispatch),
 				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),
 				HirFor loop => VisitFor(loop),

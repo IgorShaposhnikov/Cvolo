@@ -1952,4 +1952,57 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Nullable reference Options keep their nominal shape and extract the
+	/// existing loan, including when the container itself is borrowed.
+	/// </summary>
+	[Fact]
+	public void NpoBodyRetainsInnerReferenceAndMatchedEdge()
+	{
+		var (_, context) = AnalyzeProject("NPO/BoundNullablePatterns.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var matched = Body("Match");
+		var option = Assert.Single(matched.StorageShapes.Values.OfType<HirOptionShape>());
+		Assert.True(option.IsNpo);
+		var payload = Assert.IsType<HirReferenceShape>(matched.StorageShapes[option.Payload]);
+		Assert.Equal(TypeSymbol.Int.Identity, payload.Referent);
+		var some = Assert.Single(matched.Operations.OfType<HirOptionValue>());
+		Assert.IsType<HirBorrow>(matched.GetOperation(some.Payload!.Value));
+		var branch = Assert.Single(matched.Operations.OfType<HirIf>());
+		var binding = Assert.IsType<HirLocalId>(branch.PatternBinding);
+		Assert.Equal(option.Payload, matched.Locals[binding.Ordinal].Type);
+		Assert.False(HirVerifier.IsValid(matched with
+		{
+			StorageShapes = matched.StorageShapes.SetItem(option.Type, option with { IsNpo = false })
+		}));
+
+		var switched = Body("Dispatch");
+		var dispatch = Assert.Single(switched.Operations.OfType<HirSwitch>());
+		var inner = Assert.IsType<HirLocalId>(dispatch.Arms[0].Binding);
+		var shape = Assert.IsType<HirOptionShape>(switched.StorageShapes[dispatch.SubjectType]);
+		Assert.Equal(shape.Payload, switched.Locals[inner.Ordinal].Type);
+		Assert.IsType<HirBorrow>(switched.GetOperation(dispatch.Subject));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NpoBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "NPO/BoundNullablePatterns.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundNullablePatterns", "NPO");
+		Assert.Equal(0, runCode);
+	}
+
 }

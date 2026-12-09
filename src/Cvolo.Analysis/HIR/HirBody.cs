@@ -450,7 +450,14 @@ internal sealed record HirCompoundAssignment(HirOperationId Id, HirOrigin Origin
 	TypeIdentity OperationType, string Operator, BuiltinBinaryOperatorKind Builtin, BinaryNumericConversionKind LeftConversion,
 	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics) : HirOperation(Id, Origin);
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin);
-internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin);
+internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// A direct variant condition introduces its selected payload on the
+	/// matched edge only. No second evaluation of the subject is required.
+	/// </summary>
+	internal HirLocalId? PatternBinding { get; init; }
+}
 
 /// <summary>
 /// An ordered dispatch arm. A null variant is the default; the payload

@@ -363,7 +363,7 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Selected tagged-union variant test without a promoted binding.
 	/// </summary>
-	internal Dictionary<IsPatternExpressionSyntax, (UnionTypeSymbol Type, TypeSymbol Source, int Ordinal)> ResolvedVariantTests { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<IsPatternExpressionSyntax, (UnionTypeSymbol Type, TypeSymbol Source, int Ordinal, TypeSymbol? Binding)> ResolvedVariantTests { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Semantic ownership decisions for assignments whose destination may contain an owned

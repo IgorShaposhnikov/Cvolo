@@ -4190,7 +4190,7 @@ internal sealed class ExpressionValidator(
 		}
 
 		if (isPat.BoundName is null)
-			context.ResolvedVariantTests[isPat] = (unionType, sourceType, Array.IndexOf(unionType.Fields.ToArray(), variant));
+			context.ResolvedVariantTests[isPat] = (unionType, sourceType, Array.IndexOf(unionType.Fields.ToArray(), variant), null);
 
 		// NPO options (Option<ref T>) carry the stored reference flat, so the match test is a
 		// single null-check and the bound value is the payload pointer; tagged unions (Option<T>
@@ -4218,6 +4218,7 @@ internal sealed class ExpressionValidator(
 					: variant.Type;
 
 			scope.Declare(new VariableSymbol(isPat.BoundName, promotedType, isMutable: true) { IsInitialized = true });
+			context.ResolvedVariantTests[isPat] = (unionType, sourceType, Array.IndexOf(unionType.Fields.ToArray(), variant), promotedType);
 		}
 	}
 

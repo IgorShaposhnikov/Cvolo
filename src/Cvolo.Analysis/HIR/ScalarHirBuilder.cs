@@ -205,7 +205,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return existing is HirReferenceShape;
 
 		if (type is not PointerTypeSymbol reference
-			|| !(CaptureEnum(reference.ReferencedType) || CaptureFixedArray(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)))
+			|| !(CaptureEnum(reference.ReferencedType) || CaptureFixedArray(reference.ReferencedType)
+				|| CaptureOption(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)))
 			return false;
 
 		_shapes.Add(type.Identity, new HirReferenceShape(type.Identity, reference.ReferencedType.Identity, reference.IsMutable));
@@ -409,6 +410,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool IsReturnStorage(TypeSymbol type)
 	{
+		if (type is UnionTypeSymbol { IsNpoEligible: true })
+			return false;
+
 		return type == TypeSymbol.Void || IsScalar(type) || type.Equals(TypeSymbol.String) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
 			|| CaptureTaggedUnion(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
@@ -430,11 +434,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		try
 		{
-			if (!CaptureOptionPayload(some.Type))
+			if (!(option.IsNpoEligible ? CaptureReference(some.Type) : CaptureOptionPayload(some.Type)))
 				return false;
 
 			var fields = option.Fields.ToArray();
-			_shapes.Add(type.Identity, new HirOptionShape(type.Identity, some.Type.Identity, Array.IndexOf(fields, some), Array.IndexOf(fields, none)));
+			_shapes.Add(type.Identity, new HirOptionShape(type.Identity, some.Type.Identity, Array.IndexOf(fields, some), Array.IndexOf(fields, none))
+			{
+				IsNpo = option.IsNpoEligible
+			});
 			return true;
 		}
 		finally
@@ -454,7 +461,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return true;
 
 		if (_shapes.TryGetValue(type.Identity, out var existing))
-			return existing is HirStructShape { Destructor: null } or HirOptionShape or HirResultShape or HirUnionShape or HirArrayShape or HirEnumShape;
+			return existing is HirStructShape { Destructor: null } or HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape or HirArrayShape or HirEnumShape;
 
 		if (type is EnumTypeSymbol)
 			return CaptureEnum(type);
@@ -462,8 +469,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (type is ArrayTypeSymbol)
 			return CaptureFixedArray(type);
 
-		if (type is UnionTypeSymbol)
-			return CaptureOption(type) || CaptureResult(type) || CaptureTaggedUnion(type);
+		if (type is UnionTypeSymbol union)
+			return !union.IsNpoEligible && (CaptureOption(type) || CaptureResult(type) || CaptureTaggedUnion(type));
 
 		if (type is not StructTypeSymbol { IsLayoutComplete: true } structure
 			|| !type.Identity.IsNominalDeclaration || structure.IsCanonicalFormatter || structure.RequiresProducerLayout
@@ -763,6 +770,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return region is null ? null : Add(new HirBlock(NextId(), Origin(labeled), region, true)).Id;
 			}
 
+			case IfStatementSyntax { Condition: IsPatternExpressionSyntax { BoundName: not null } pattern } matched:
+				return BindPatternBranch(matched, pattern);
+
 			case IfStatementSyntax branch:
 			{
 				if (BindValue(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
@@ -918,6 +928,56 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Preserves an existing loan instead of materializing a detached subject.
+	/// </summary>
+	private HirVariantTest? BindVariantTest(IsPatternExpressionSyntax pattern)
+	{
+		if (!context.ResolvedVariantTests.TryGetValue(pattern, out var test) || !IsStorage(test.Type)
+			|| BindPatternSubject(pattern.Operand, test.Source) is not { } tested)
+			return null;
+
+		return Add(new HirVariantTest(NextId(), Origin(pattern), TypeSymbol.Bool.Identity, test.Type.Identity, test.Ordinal, tested.Id));
+	}
+
+	/// <summary>
+	/// Admits direct matched-edge bindings only. Compound conditions and
+	/// tagged reference promotion require additional flow contracts.
+	/// </summary>
+	private HirOperationId? BindPatternBranch(IfStatementSyntax branch, IsPatternExpressionSyntax pattern)
+	{
+		if (pattern.BoundName is not { } name || FindLocal(name) is not null
+			|| !context.ResolvedVariantTests.TryGetValue(pattern, out var selected) || selected.Binding is not { } type
+			|| selected.Source is PointerTypeSymbol && !selected.Type.IsNpoEligible
+			|| !(selected.Type.IsNpoEligible ? CaptureReference(type) : CaptureOptionPayload(type))
+			|| BindVariantTest(pattern) is not { } condition)
+			return null;
+
+		HirRegion? thenRegion;
+		HirLocal local;
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		try
+		{
+			if (!AddLocal(name, type, pattern, false, true, out local))
+				return null;
+
+			thenRegion = BindBranch(branch.ThenStatement);
+		}
+		finally
+		{
+			_scopes.Pop();
+		}
+
+		if (thenRegion is null)
+			return null;
+
+		var elseRegion = branch.ElseClause is null ? null : BindRegion(branch.ElseClause.Body, NewRegion());
+		if (branch.ElseClause is not null && elseRegion is null)
+			return null;
+
+		return Add(new HirIf(NextId(), Origin(branch), condition.Id, thenRegion, elseRegion) { PatternBinding = local.Id }).Id;
+	}
+
+	/// <summary>
+	/// Retains the selected value or reference subject without copying a loan.
 	/// </summary>
 	private HirValue? BindPatternSubject(ExpressionSyntax expression, TypeSymbol source)
 	{
@@ -1496,7 +1556,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirGlobalPlace? BindGlobalPlace(ExpressionSyntax expression, VariableSymbol symbol)
 	{
-		if (symbol.IsForeign || symbol.Type is PointerTypeSymbol or SliceTypeSymbol or RawPointerTypeSymbol || !IsStorage(symbol.Type)
+		if (symbol.IsForeign || symbol.Type is PointerTypeSymbol or SliceTypeSymbol or RawPointerTypeSymbol or UnionTypeSymbol { IsNpoEligible: true }
+			|| !IsStorage(symbol.Type)
 			|| context.GetHirGlobalStorage(symbol) is not { } global)
 			return null;
 
@@ -1730,11 +1791,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case BinaryExpressionSyntax binary:
 				return BindBinary(binary);
 
-			case IsPatternExpressionSyntax pattern when context.ResolvedVariantTests.TryGetValue(pattern, out var test):
-				if (!IsStorage(test.Type) || BindPatternSubject(pattern.Operand, test.Source) is not { } tested)
-					return null;
-
-				return Add(new HirVariantTest(NextId(), Origin(pattern), TypeSymbol.Bool.Identity, test.Type.Identity, test.Ordinal, tested.Id));
+			case IsPatternExpressionSyntax { BoundName: null } pattern:
+				return BindVariantTest(pattern);
 
 			case CoalesceExpressionSyntax coalesce:
 				return BindCoalesce(coalesce);
@@ -1858,8 +1916,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (selected.Ordinal == shape.NoneOrdinal && initializer.Expression is VoidLiteralExpressionSyntax)
 			return Add(new HirOptionValue(NextId(), Origin(syntax), shape.Type, selected.Ordinal, null));
 
-		if (selected.Ordinal != shape.SomeOrdinal || BindValue(initializer.Expression) is not { } payload
-			|| !payload.Type.Equals(shape.Payload))
+		if (selected.Ordinal != shape.SomeOrdinal)
+			return null;
+
+		var payload = shape.IsNpo && initializer.Expression is BorrowExpressionSyntax borrow
+			? BindBorrow(borrow, shape.Payload) : BindValue(initializer.Expression);
+		if (payload is null || !payload.Type.Equals(shape.Payload))
 			return null;
 
 		return Add(new HirOptionValue(NextId(), Origin(syntax), shape.Type, selected.Ordinal, payload.Id));
