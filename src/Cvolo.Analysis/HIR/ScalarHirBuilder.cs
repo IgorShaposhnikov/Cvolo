@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -442,6 +443,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
 			}
 
+			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when context.ResolvedFormattingOperations.TryGetValue(call, out var formatting):
+				return BindConsoleFormat(call, formatting);
+
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
 				if (BindCall(call) is not { } value || !value.Type.Equals(TypeSymbol.Void.Identity))
@@ -453,6 +457,50 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Lifts the already bound console operation. Explicit formatter
+	/// receivers, string storage and user conformance calls require their
+	/// own complete typed operands before publication.
+	/// </summary>
+	private HirOperationId? BindConsoleFormat(CallExpressionSyntax call, ResolvedFormattingOperation operation)
+	{
+		if (operation.Context is not (FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine)
+			|| call.Arguments.Count != 1 || CaptureFormatting(operation) is not { } selection
+			|| BindValue(call.Arguments[0]) is not { } value || !value.Type.Equals(selection.Type))
+			return null;
+
+		return Add(new HirConsoleFormat(NextId(), Origin(call), value.Id, operation.Context, selection)).Id;
+	}
+
+	/// <summary>
+	/// Copies the resolver's recursive formatting selection, including the
+	/// exact nominal payload and delimiters, without checking conformance again.
+	/// </summary>
+	private HirFormattingPlan? CaptureFormatting(ResolvedFormattingOperation operation)
+	{
+		if (operation.TargetMethod is not null)
+			return null;
+
+		var type = operation.ValueType;
+		if (operation.Kind == FormattingOperationKind.Primitive && IsScalar(type))
+			return new HirPrimitiveFormatting(type.Identity);
+
+		if (operation.Kind == FormattingOperationKind.Option && CaptureOption(type)
+			&& _shapes[type.Identity] is HirOptionShape option && operation.Payload is { } payload
+			&& CaptureFormatting(payload) is { } selectedPayload && selectedPayload.Type.Equals(option.Payload)
+			&& operation.OpenText is { } open && operation.CloseText is { } close && operation.AlternateText is { } none)
+			return new HirOptionFormatting(type.Identity, option.SomeOrdinal, option.NoneOrdinal, selectedPayload, open, close, none);
+
+		if (operation.Kind == FormattingOperationKind.Result && CaptureResult(type)
+			&& _shapes[type.Identity] is HirResultShape result && operation.SuccessPayload is { } success && operation.ErrorPayload is { } error
+			&& CaptureFormatting(success) is { } selectedSuccess && CaptureFormatting(error) is { } selectedError
+			&& selectedSuccess.Type.Equals(result.Ok.Payload) && selectedError.Type.Equals(result.Err.Payload)
+			&& operation.OpenText is { } okOpen && operation.AlternateOpenText is { } errOpen && operation.CloseText is { } resultClose)
+			return new HirResultFormatting(type.Identity, result.Ok.Ordinal, result.Err.Ordinal, selectedSuccess, selectedError, okOpen, errOpen, resultClose);
+
+		return null;
 	}
 
 	/// <summary>

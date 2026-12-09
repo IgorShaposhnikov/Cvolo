@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
@@ -255,6 +256,14 @@ internal sealed record HirJump(HirOperationId Id, HirOrigin Origin, HirRegionId 
 /// </summary>
 internal sealed record HirDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local, HirOperationId? Initializer) : HirOperation(Id, Origin);
 internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin);
+/// <summary>
+/// A console formatting statement evaluates its value once and formats
+/// the selected active payload. The context controls the newline, not a
+/// synthesized string or a second source invocation.
+/// </summary>
+internal sealed record HirConsoleFormat(HirOperationId Id, HirOrigin Origin, HirOperationId Value,
+	FormattingContextKind Context, HirFormattingPlan Selection) : HirOperation(Id, Origin);
+
 internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>

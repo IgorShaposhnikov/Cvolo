@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Bound console formatting preserves primitive and nested
+/// Option selections, logical alternatives and the newline context.
+/// </summary>
+using System;
+
+int main()
+{
+    Option<int> some = Option<int>(42);
+    Option<int> none = Option.None;
+    Option<Option<int>> nested = Option<Option<int>> { Some: some };
+    Console.Write(1);
+    Console.WriteLine(some);
+    Console.WriteLine(none);
+    Console.WriteLine(nested);
+    return 0;
+}

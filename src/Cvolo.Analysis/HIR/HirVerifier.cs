@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -552,6 +553,14 @@ internal static class HirVerifier
 
 					break;
 
+				case HirConsoleFormat formatting:
+					if (formatting.Context is not (FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine)
+						|| Operand(formatting.Value) is not { } formatted || !formatted.Type.Equals(formatting.Selection.Type)
+						|| !IsValidFormatting(body, formatting.Selection))
+						return false;
+
+					break;
+
 				case HirExpressionStatement statement:
 				{
 					var discarded = Operand(statement.Value);
@@ -645,6 +654,28 @@ internal static class HirVerifier
 
 			return valid;
 		}
+	}
+
+	/// <summary>
+	/// Checks recursive formatting against the same logical storage contracts
+	/// used by construction and projection. No conformance lookup is allowed.
+	/// </summary>
+	private static bool IsValidFormatting(HirBody body, HirFormattingPlan plan)
+	{
+		return plan switch
+		{
+			HirPrimitiveFormatting primitive => IsScalar(primitive.Type),
+			HirOptionFormatting option => body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape shape
+				&& option.SomeOrdinal == shape.SomeOrdinal && option.NoneOrdinal == shape.NoneOrdinal
+				&& option.Payload.Type.Equals(shape.Payload) && option.Open == "Some(" && option.Close == ")" && option.NoneText == "None"
+				&& IsValidFormatting(body, option.Payload),
+			HirResultFormatting result => body.StorageShapes.GetValueOrDefault(result.Type) is HirResultShape shape
+				&& result.OkOrdinal == shape.Ok.Ordinal && result.ErrOrdinal == shape.Err.Ordinal
+				&& result.Success.Type.Equals(shape.Ok.Payload) && result.Error.Type.Equals(shape.Err.Payload)
+				&& result.Open == "Ok(" && result.AlternateOpen == "Err(" && result.Close == ")"
+				&& IsValidFormatting(body, result.Success) && IsValidFormatting(body, result.Error),
+			_ => false
+		};
 	}
 
 	private static bool IsStorage(HirBody body, TypeIdentity type)
@@ -908,6 +939,7 @@ internal static class HirVerifier
 				HirDeclaration { Initializer: { } initializer } => Visit(initializer),
 				HirReturn { Value: { } value } => Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
+				HirConsoleFormat formatting => Visit(formatting.Value),
 				HirBlock block => VisitRegion(block.Body, block.IsBreakTarget ? false : null),
 				HirIf branch => Visit(branch.Condition) && VisitRegion(branch.Then) && (branch.Else is null || VisitRegion(branch.Else)),
 				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),
