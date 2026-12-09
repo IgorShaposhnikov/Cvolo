@@ -1,0 +1,43 @@
+/// <summary>
+/// Feature: Concrete extension bodies retain the registered signature and
+/// implicit receiver for sibling calls, including mutable reference access.
+/// </summary>
+struct Counter
+{
+    int Value;
+}
+
+extension Counter
+{
+    int Read(ref this, int offset)
+    {
+        return Value + offset;
+    }
+
+    int ReadViaSibling(ref this, int offset)
+    {
+        return Read(offset);
+    }
+
+    void Update(refvar this, int value)
+    {
+        Value = value;
+    }
+
+    void UpdateViaSibling(refvar this, int value)
+    {
+        Update(value);
+    }
+
+    int .Twice(int value)
+    {
+        return value * 2;
+    }
+}
+
+int main()
+{
+    var Counter counter(Value: 3);
+    counter.UpdateViaSibling(7);
+    return counter.ReadViaSibling(Counter.Twice(2)) - 11;
+}

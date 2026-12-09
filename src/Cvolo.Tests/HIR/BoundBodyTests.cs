@@ -2,6 +2,7 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.HIR;
@@ -751,6 +752,66 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("BoundInstanceCalls", "Objects");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Concrete extension bodies use the registered callable and the exact
+	/// enclosing receiver parameter, preserving its distinct access mode.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadViaSibling", false)]
+	[InlineData("UpdateViaSibling", true)]
+	public void ExtensionBodiesRetainImplicitThis(string name, bool isMutable)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Counter");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == name);
+		var symbol = Assert.IsType<FunctionSymbol>(context.FindDeclaredExtensionSymbol(declaration));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Equal(body.Locals[0].Id, body.Receiver);
+		Assert.False(body.Locals[0].IsMutable);
+
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+		Assert.Equal(HirReceiverKind.ImplicitThis, receiver.Source.Kind);
+		Assert.Equal(isMutable, receiver.Source.IsMutable);
+		var place = Assert.IsType<HirDereferencePlace>(body.GetOperation(call.ReceiverPlace!.Value));
+		Assert.Equal(isMutable, place.IsWritable);
+		var reference = Assert.IsType<HirLoad>(body.GetOperation(place.Reference));
+		var local = Assert.IsType<HirLocalPlace>(body.GetOperation(reference.Place));
+		Assert.Equal(body.Receiver, local.Local);
+		Assert.False(HirVerifier.IsValid(body with { Receiver = null }));
+	}
+
+	[Fact]
+	public void AssociatedBodyRetainsItsRegisteredCallableWithoutReceiver()
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Counter");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == "Twice");
+		var symbol = Assert.IsType<FunctionSymbol>(context.FindDeclaredExtensionSymbol(declaration));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Null(body.Receiver);
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Single(body.Signature.Parameters);
+		Assert.Single(body.Operations.OfType<HirBinary>());
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ExtensionBodiesPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundExtensionBodies.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundExtensionBodies", "Objects");
 		Assert.Equal(0, runCode);
 	}
 }

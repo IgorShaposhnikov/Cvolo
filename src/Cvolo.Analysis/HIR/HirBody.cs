@@ -291,6 +291,12 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } =
 		ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
 
+	/// <summary>
+	/// The synthetic receiver parameter of an instance body, if present.
+	/// It is reference storage, not a copied owner value.
+	/// </summary>
+	internal HirLocalId? Receiver { get; init; }
+
 	internal HirOperation GetOperation(HirOperationId id)
 	{
 		if (!ReferenceEquals(id.Revision, Revision) || id.Ordinal < 0 || id.Ordinal >= Operations.Length)

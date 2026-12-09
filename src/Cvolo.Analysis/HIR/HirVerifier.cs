@@ -31,6 +31,10 @@ internal static class HirVerifier
 				return false;
 		}
 
+		if (body.Receiver is { } receiverLocal && (body.Signature.Parameters.IsEmpty
+			|| receiverLocal != body.Locals[0].Id || body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape))
+			return false;
+
 		var uses = new int[body.Operations.Length];
 		var regionIds = new HashSet<HirRegionId>();
 		for (var index = 0; index < body.Operations.Length; index++)
@@ -246,7 +250,7 @@ internal static class HirVerifier
 					if (call.ReceiverPlace is { } receiverId)
 					{
 						if (Use(receiverId) is not HirPlace receiverPlace || call.Selection.Receiver is not { } receiver
-							|| receiver.Source.Kind != HirReceiverKind.ExplicitValue || !MatchesReceiverSource(body, receiverPlace, receiver.Source)
+							|| !MatchesReceiverSource(body, receiverPlace, receiver.Source)
 							|| receiver.Origin != call.Origin || receiverPlace.Origin != receiver.Origin
 							|| receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
 							|| !receiver.ParameterType.MatchesReference(receiverPlace.Type, receiver.PassingMode == HirPassingMode.MutableReference)
@@ -789,8 +793,8 @@ internal static class HirVerifier
 
 	/// <summary>
 	/// A selected local receiver is either the original place or a single
-	/// dereference of a load from that place. Source capability describes
-	/// the local slot; referent capability is verified independently.
+	/// dereference of a load from that place. Implicit this uses the enclosing
+	/// receiver parameter's referent capability, not its slot mutability.
 	/// </summary>
 	private static bool MatchesReceiverSource(HirBody body, HirPlace place, HirReceiverSource source)
 	{
@@ -803,7 +807,16 @@ internal static class HirVerifier
 			local = reference;
 		}
 
-		return local is not null && local.Type.Equals(source.Type) && local.IsWritable == source.IsMutable;
+		if (local is null || !local.Type.Equals(source.Type))
+			return false;
+
+		return source.Kind switch
+		{
+			HirReceiverKind.ExplicitValue => local.IsWritable == source.IsMutable,
+			HirReceiverKind.ImplicitThis => source.StoragePath == "this" && body.Receiver == local.Local
+				&& place is HirDereferencePlace && place.IsWritable == source.IsMutable,
+			_ => false
+		};
 	}
 
 	private static bool MatchesCallConversion(HirValue argument, HirArgumentConversion selected)
