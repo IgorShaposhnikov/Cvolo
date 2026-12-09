@@ -12,7 +12,7 @@ internal static class HirVerifier
 {
 	internal static bool IsValid(HirBody body)
 	{
-		if (!VerifyStorageShapes(body) || body.Signature.Callable.IsDependent || !IsScalarOrVoid(body.Signature.ReturnType)
+		if (!VerifyStorageShapes(body) || body.Signature.Callable.IsDependent || !IsReturnStorage(body, body.Signature.ReturnType)
 			|| body.Locals.Length < body.Signature.Parameters.Length)
 			return false;
 
@@ -122,10 +122,18 @@ internal static class HirVerifier
 
 					break;
 
+				case HirCoalesce coalesce:
+					if (Operand(coalesce.Left) is not { } optional || Operand(coalesce.Right) is not { } fallback
+						|| coalesce.Left.Ordinal >= coalesce.Right.Ordinal || !IsValidCoalesce(body, coalesce, optional, fallback))
+						return false;
+
+					break;
+
 				case HirCall call:
 				{
 					if (!call.Selection.IsValid() || call.Selection.ReceiverParameterCount != 0 || call.Selection.IsDelegate
 						|| call.Selection.IsVariadic || call.Signature.Callable.IsDependent || !call.Type.Equals(call.Signature.ReturnType)
+						|| !IsReturnStorage(body, call.Type)
 						|| call.Arguments.Length != call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
 						return false;
@@ -399,6 +407,8 @@ internal static class HirVerifier
 					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
 					&& body.StorageShapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
+				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload) && IsScalar(option.Payload)
+					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
 					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
 				_ => false
@@ -426,6 +436,9 @@ internal static class HirVerifier
 		if (IsScalar(parameter.Type))
 			return parameter.PassingMode == HirPassingMode.Value;
 
+		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape)
+			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
+
 		return body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
 			&& parameter.Default is null
 			&& parameter.PassingMode == (reference.IsMutable ? HirPassingMode.MutableReference : HirPassingMode.ReadOnlyReference);
@@ -441,9 +454,37 @@ internal static class HirVerifier
 		return IsSignedInteger(type) || type.Equals(TypeSymbol.Bool.Identity);
 	}
 
-	private static bool IsScalarOrVoid(TypeIdentity type)
+	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
 	{
-		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity);
+		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || body.StorageShapes.GetValueOrDefault(type) is HirOptionShape;
+	}
+
+	/// <summary>
+	/// Checks both fallback modes against the frozen Option shapes.
+	/// A payload fallback in preserve mode is wrapped only on None.
+	/// </summary>
+	private static bool IsValidCoalesce(HirBody body, HirCoalesce operation, HirValue left, HirValue right)
+	{
+		if (body.StorageShapes.GetValueOrDefault(left.Type) is not HirOptionShape option)
+			return false;
+
+		if (operation.RightConversion == CoalesceRightConversion.Payload)
+		{
+			if (!right.Type.Equals(option.Payload))
+				return false;
+		}
+		else if (operation.RightConversion != CoalesceRightConversion.Optional || !right.Type.Equals(left.Type))
+		{
+			return false;
+		}
+
+		return operation.Mode switch
+		{
+			CoalesceResultMode.ExtractPayloadOrFallback => operation.RightConversion == CoalesceRightConversion.Payload
+				&& operation.Type.Equals(option.Payload),
+			CoalesceResultMode.PreserveOptionalOrFallback => operation.Type.Equals(left.Type),
+			_ => false
+		};
 	}
 
 	private static bool IsValidDefault(HirDefault argument)
@@ -580,6 +621,7 @@ internal static class HirVerifier
 				HirIntegerConversion conversion => Visit(conversion.Operand),
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
 				HirConditional conditional => Visit(conditional.Condition) && Visit(conditional.Then) && Visit(conditional.Else),
+				HirCoalesce coalesce => Visit(coalesce.Left) && Visit(coalesce.Right),
 				HirCall call => call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirDeclaration { Initializer: { } initializer } => Visit(initializer),

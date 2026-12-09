@@ -1,0 +1,53 @@
+/// <summary>
+/// Feature: Bound fallback retains the selected Option result mode and
+/// evaluates the right operand only on the absent path.
+/// </summary>
+int FallbackBound(int divisor)
+{
+    return 12 / divisor;
+}
+
+int ExtractBound(Option<int> value, int divisor)
+{
+    return value ?? FallbackBound(divisor);
+}
+
+Option<int> PreserveBound(Option<int> left, Option<int> right)
+{
+    return left ?? right;
+}
+
+Option<int> WrapBound(Option<int> value)
+{
+    Option<int> result = value ?? 7;
+    return result;
+}
+
+int CombineBound(Option<int> left, Option<int> right)
+{
+    val selected = PreserveBound(left, right);
+    val wrapped = WrapBound(selected);
+    return ExtractBound(wrapped, 0) + (selected ?? 0);
+}
+
+int main()
+{
+    Option<int> present = Option<int> { Some: 5 };
+    Option<int> absent = Option<int> { None: void };
+    if (ExtractBound(present, 0) != 5)
+    {
+        return 1;
+    }
+
+    if (ExtractBound(absent, 3) != 4)
+    {
+        return 2;
+    }
+
+    if (CombineBound(absent, present) != 10)
+    {
+        return 3;
+    }
+
+    return CombineBound(absent, absent) - 7;
+}

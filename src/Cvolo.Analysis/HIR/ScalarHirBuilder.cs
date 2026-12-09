@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -22,6 +23,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Stack<Dictionary<string, HirLocal>> _scopes = new();
 	private readonly Stack<(HirRegionId Region, string? Label, bool IsLoop)> _targets = new();
 	private int _regionCount;
+	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
+		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
 	private readonly Dictionary<CallExpressionSyntax, HirOperationId> _calls = new(ReferenceEqualityComparer.Instance);
 
 	internal sealed record Publication(HirBody Body, ImmutableDictionary<CallExpressionSyntax, HirOperationId> Calls);
@@ -30,7 +33,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		if (declaration.Body is null || declaration.GenericParameters.Count != 0 || callable.DeclaredParameterStart != 0 || callable.Parameters.Count != declaration.Parameters.Count
 			|| callable.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| (!IsScalar(callable.ReturnType) && callable.ReturnType != TypeSymbol.Void))
+			|| !IsReturnStorage(callable.ReturnType))
 			return null;
 
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
@@ -47,7 +50,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		var body = new HirBody(_revision, Signature(callable), [.. _locals], root, [.. _operations])
 		{
-			StorageShapes = aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty
+			StorageShapes = _shapes.ToImmutable()
 		};
 		if (!HirVerifier.IsValid(body))
 			return null;
@@ -62,16 +65,42 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool IsStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || aggregates?.Shapes.ContainsKey(type.Identity) == true;
+		return IsScalar(type) || _shapes.ContainsKey(type.Identity) || CaptureOption(type);
 	}
 
 	/// <summary>
 	/// Safe reference parameters require a checked finite referent shape.
-	/// Raw pointers and aggregate ABI transport remain outside this slice.
+	/// Scalar-payload Options use their selected nominal value type.
+	/// Other aggregate ABI transport remains outside this slice.
 	/// </summary>
 	private bool IsParameterStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || aggregates?.Shapes.GetValueOrDefault(type.Identity) is HirReferenceShape;
+		return IsScalar(type) || _shapes.GetValueOrDefault(type.Identity) is HirReferenceShape || CaptureOption(type);
+	}
+
+	private bool IsReturnStorage(TypeSymbol type)
+	{
+		return type == TypeSymbol.Void || IsScalar(type) || CaptureOption(type);
+	}
+
+	/// <summary>
+	/// Freezes the actual compiler-authorized Option declaration and its
+	/// selected payload. This is not a source-name lookup or layout query.
+	/// Only tagged scalar payloads are admitted until ownership is modeled.
+	/// </summary>
+	private bool CaptureOption(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirOptionShape;
+
+		if (type is not UnionTypeSymbol { IsCanonicalOption: true, IsLayoutComplete: true, IsUnsafe: false } option
+			|| option.ProjectOpenFields is not null || option.Identity.IsDependent
+			|| option.PayloadVariant is not { } some || option.NoneVariant is not { } none || !IsScalar(some.Type))
+			return false;
+
+		var fields = option.Fields.ToArray();
+		_shapes.Add(type.Identity, new HirOptionShape(type.Identity, some.Type.Identity, Array.IndexOf(fields, some), Array.IndexOf(fields, none)));
+		return true;
 	}
 
 	private HirOrigin Origin(SyntaxNode syntax)
@@ -524,6 +553,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case BinaryExpressionSyntax binary:
 				return BindBinary(binary);
 
+			case CoalesceExpressionSyntax coalesce:
+				return BindCoalesce(coalesce);
+
 			case TernaryExpressionSyntax conditional:
 			{
 				if (BindValue(conditional.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
@@ -541,6 +573,24 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Copies the final contextual fallback selection without rebinding
+	/// either operand or inferring the result from the surrounding syntax.
+	/// </summary>
+	private HirCoalesce? BindCoalesce(CoalesceExpressionSyntax syntax)
+	{
+		if (!context.ResolvedCoalesceExpressions.TryGetValue(syntax, out var selected) || !selected.IsSuccess
+			|| selected.OptionType is not { } option || !CaptureOption(option)
+			|| selected.LeftType is not { } leftType || selected.RightType is not { } rightType
+			|| selected.ResultType is not { } result || !IsReturnStorage(result)
+			|| selected.Mode is not { } mode || selected.RightConversion is not { } conversion
+			|| BindValue(syntax.Left) is not { } left || !left.Type.Equals(leftType.Identity)
+			|| BindValue(syntax.Right) is not { } right || !right.Type.Equals(rightType.Identity))
+			return null;
+
+		return Add(new HirCoalesce(NextId(), Origin(syntax), result.Identity, left.Id, right.Id, mode, conversion));
 	}
 
 	/// <summary>
@@ -611,7 +661,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| selected.DeclaredParameterStart != 0 || selected.IsVariadic || selected.IsExtern
 			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
 			|| selected.IntrinsicName is not null || selected.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| (!IsScalar(selected.ReturnType) && selected.ReturnType != TypeSymbol.Void)
+			|| !IsReturnStorage(selected.ReturnType)
 			|| context.GetEffectiveCallArguments(call).Count != selected.Parameters.Count)
 			return null;
 

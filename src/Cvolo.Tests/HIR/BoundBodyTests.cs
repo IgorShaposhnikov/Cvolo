@@ -401,6 +401,66 @@ public sealed class BoundBodyTests : CompilerTestBase
 	}
 
 	[Fact]
+	public void CoalesceBodyRetainsSelectedFallbackModesAndVariantIdentity()
+	{
+		const string file = "Coalesce/BoundFallback/BoundFallback.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var extract = GetBody("ExtractBound");
+		var extractOperation = Assert.Single(extract.Operations.OfType<HirCoalesce>());
+		var shape = Assert.Single(extract.StorageShapes.Values.OfType<HirOptionShape>());
+		Assert.Equal(TypeSymbol.Int.Identity, shape.Payload);
+		Assert.NotEqual(shape.SomeOrdinal, shape.NoneOrdinal);
+		Assert.Equal(CoalesceResultMode.ExtractPayloadOrFallback, extractOperation.Mode);
+		Assert.Equal(CoalesceRightConversion.Payload, extractOperation.RightConversion);
+		Assert.IsType<HirCall>(extract.GetOperation(extractOperation.Right));
+
+		var preserve = GetBody("PreserveBound");
+		var preserveOperation = Assert.Single(preserve.Operations.OfType<HirCoalesce>());
+		Assert.Equal(CoalesceResultMode.PreserveOptionalOrFallback, preserveOperation.Mode);
+		Assert.Equal(CoalesceRightConversion.Optional, preserveOperation.RightConversion);
+		Assert.Equal(shape.Type, preserveOperation.Type);
+
+		var wrap = GetBody("WrapBound");
+		var wrapOperation = Assert.Single(wrap.Operations.OfType<HirCoalesce>());
+		Assert.Equal(CoalesceResultMode.PreserveOptionalOrFallback, wrapOperation.Mode);
+		Assert.Equal(CoalesceRightConversion.Payload, wrapOperation.RightConversion);
+		Assert.Equal(shape.Type, wrapOperation.Type);
+
+		var invalidMode = extractOperation with { Mode = CoalesceResultMode.PreserveOptionalOrFallback };
+		Assert.False(HirVerifier.IsValid(extract with { Operations = extract.Operations.SetItem(invalidMode.Id.Ordinal, invalidMode) }));
+		var invalidConversion = preserveOperation with { RightConversion = CoalesceRightConversion.Payload };
+		Assert.False(HirVerifier.IsValid(preserve with { Operations = preserve.Operations.SetItem(invalidConversion.Id.Ordinal, invalidConversion) }));
+		var invalidShape = shape with { NoneOrdinal = shape.SomeOrdinal };
+		Assert.False(HirVerifier.IsValid(extract with { StorageShapes = extract.StorageShapes.SetItem(shape.Type, invalidShape) }));
+
+		var caller = GetBody("CombineBound");
+		Assert.Equal(3, caller.Operations.OfType<HirCall>().Count());
+		Assert.Single(caller.Operations.OfType<HirCoalesce>());
+
+		HirBody GetBody(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CoalesceBodyPreservesLazyNativeExecution(string optimization)
+	{
+		const string file = "Coalesce/BoundFallback/BoundFallback.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundFallback", "Coalesce/BoundFallback");
+		Assert.Equal(0, runCode);
+	}
+
+	[Fact]
 	public void ForBodyPreservesUninitializedStorageAndLoopScope()
 	{
 		var (_, context) = AnalyzeProject("DefiniteAssignment/ForBoundBody.cvl");

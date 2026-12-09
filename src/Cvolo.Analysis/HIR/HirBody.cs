@@ -85,6 +85,14 @@ internal sealed record HirBinary(HirOperationId Id, HirOrigin Origin, TypeIdenti
 internal sealed record HirConditional(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Condition, HirOperationId Then, HirOperationId Else) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// Evaluates the left Option once. Only None evaluates the fallback.
+/// The selected result mode determines whether a payload is extracted
+/// or wrapped into the result Option; no recursive flattening occurs.
+/// </summary>
+internal sealed record HirCoalesce(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Left, HirOperationId Right, CoalesceResultMode Mode, CoalesceRightConversion RightConversion) : HirValue(Id, Origin, Type);
+
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
 	ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type)
 {
