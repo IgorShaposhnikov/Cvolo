@@ -156,6 +156,38 @@ public sealed class SemanticTokenTests
 	}
 
 	[Theory]
+	[InlineData("Point", "struct Point { int X; int Y; }", "Point", "Point")]
+	[InlineData("Pair", "struct Pair<T, U> { T X; U Y; }", "Pair<int, int>", "Pair<int, int>")]
+	[InlineData("Pair", "struct Pair<T, U> { T X; U Y; }", "Pair<int, int>", "Pair<int,int>")]
+	public void StructInitializer_ClassifiesExactTypeIdentifier(string name, string declaration, string localType, string initializerType)
+	{
+		var source = $"int Main() {{ {localType} value = {initializerType} {{ X = 1, Y = 2 }}; return value.X; }}\n";
+		using var fixture = TempProject.Create(("Main.cvl", source), ("Types.cvl", declaration));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		var tokens = document.GetSemanticTokens();
+		var start = source.IndexOf("= " + initializerType, StringComparison.Ordinal) + 2;
+		var token = Assert.Single(tokens.Where(t => t.Span.Start == start));
+
+		Assert.Equal(ToolingSymbolKind.Struct, token.Kind);
+		Assert.Equal(name, document.Text.GetText(token.Span));
+		Assert.False(token.Modifiers.HasFlag(SemanticTokenModifiers.Declaration));
+		Assert.DoesNotContain(tokens, t => t.Span.Start < token.Span.End && t.Span.End > token.Span.Start && t != token);
+	}
+
+	[Fact]
+	public void UnresolvedStructInitializer_IsNotClassifiedAsType()
+	{
+		const string source = "int Main() { val value = MissingType { X = 1 }; return 0; }\n";
+		var x = Open(source);
+		using (x.Fixture)
+		{
+			var start = source.IndexOf("MissingType", StringComparison.Ordinal);
+			Assert.DoesNotContain(x.Document.GetSemanticTokens(), t => t.Span.Start == start);
+		}
+	}
+
+	[Theory]
 	[InlineData("Window x =", true)]
 	[InlineData("Window* x =", true)]
 	[InlineData("Window? x =", true)]

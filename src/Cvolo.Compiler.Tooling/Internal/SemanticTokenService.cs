@@ -624,6 +624,12 @@ internal static class SemanticTokenService
 					&& TryIndexOf(source, call.Span, callReceiver, out var callReceiverPosition))
 					yield return callReceiverPosition;
 				break;
+			case StructInitializationExpressionSyntax initializer:
+				// The explicit initializer starts at its type identifier. Generic arguments
+				// are normalized in StructTypeName, so searching for that whole string can
+				// miss valid source spellings. Let the resolver identify the exact name span.
+				yield return initializer.Span.Start;
+				break;
 			case SizeofExpressionSyntax sizeofExpression:
 				if (TryIndexOf(source, sizeofExpression.Span, sizeofExpression.TypeName, out var sizeofType))
 					yield return sizeofType;
