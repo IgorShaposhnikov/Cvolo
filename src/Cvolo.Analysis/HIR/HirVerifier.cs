@@ -39,8 +39,8 @@ internal static class HirVerifier
 
 		if (body.ConstructorOwner is { } owner && (body.Receiver is null
 			|| !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
-			|| body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape { IsMutable: true } destination
-			|| !destination.Referent.Equals(owner) || !IsConstructionStorage(body, owner)))
+			|| body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape { IsMutable: true } constructorReference
+			|| !constructorReference.Referent.Equals(owner) || !IsConstructionStorage(body, owner)))
 			return false;
 
 		if (body.Delegation is { } delegation && (body.ConstructorOwner is null || body.Root.Statements.IsEmpty
