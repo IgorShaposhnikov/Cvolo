@@ -49,6 +49,14 @@ internal static class HirVerifier
 			|| body.Operations[delegation.Ordinal] is not HirExpressionStatement))
 			return false;
 
+		if (body.DestructorOwner is { } destructorOwner && (body.ConstructorOwner is not null || body.Delegation is not null
+			|| body.Receiver is null || body.Signature.Parameters.Length != 1 || !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			|| body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape destructorReference
+			|| !destructorReference.Referent.Equals(destructorOwner)
+			|| body.StorageShapes.GetValueOrDefault(destructorOwner) is not HirStructShape { Destructor: { } destructor }
+			|| !destructor.Equals(body.Signature.Callable) || body.Locals.Any(local => local.Type.Equals(destructorOwner))))
+			return false;
+
 		var uses = new int[body.Operations.Length];
 		var regionIds = new HashSet<HirRegionId>();
 		for (var index = 0; index < body.Operations.Length; index++)
@@ -59,7 +67,8 @@ internal static class HirVerifier
 				|| (operation is HirDefault) != operation.Origin.DefaultParameter.HasValue)
 				return false;
 
-			if (operation is HirValue value && !IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
+			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
+				|| value.Type.Equals(body.DestructorOwner)))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -687,6 +696,8 @@ internal static class HirVerifier
 			var valid = shape switch
 			{
 				HirStructShape structure => type.IsNominalDeclaration
+					&& (structure.Destructor is null || Equals(body.DestructorOwner, type)
+						&& structure.Destructor.Equals(body.Signature.Callable) && structure.Fields.All(field => IsScalar(field.Type)))
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
 					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
@@ -774,7 +785,7 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsConstructionStorage(HirBody body, TypeIdentity type)
 	{
-		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirOptionShape or HirResultShape;
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } or HirOptionShape or HirResultShape;
 	}
 
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)

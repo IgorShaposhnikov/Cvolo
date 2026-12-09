@@ -57,6 +57,43 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Records the original destructor declaration rather than its temporary
+	/// function-shaped validation adapter.
+	/// </summary>
+	internal void RegisterDeclaredDestructor(DestructorDeclarationSyntax declaration, FunctionSymbol symbol)
+	{
+		_declaredDestructorSymbols.Add(declaration, symbol);
+	}
+
+	internal FunctionSymbol? FindDeclaredDestructor(DestructorDeclarationSyntax declaration)
+	{
+		return _declaredDestructorSymbols.GetValueOrDefault(declaration);
+	}
+
+	/// <summary>
+	/// Publishes the checked destructor body under its original declaration.
+	/// The registered lifecycle symbol, not a spelling such as ~T, identifies it.
+	/// </summary>
+	internal void PublishDestructorHir(DestructorDeclarationSyntax declaration, FunctionDeclarationSyntax wrapper)
+	{
+		if (CurrentUnit is null || GetBodyBindingObservation(wrapper) is not { HasNewErrors: false }
+			|| FindDeclaredDestructor(declaration) is not { } callable
+			|| !ReferenceEquals(callable.DeclaringUnit, CurrentUnit))
+			return;
+
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
+		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)
+			return;
+
+		_hirBodies.Add(declaration, publication);
+		foreach (var (syntax, id) in publication.Calls)
+		{
+			_hirCalls[syntax] = (HirCall)publication.Body.GetOperation(id);
+		}
+	}
 	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<ForEachStatementSyntax, HirForeachPlan> ResolvedForeachPlans { get; } = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<CallExpressionSyntax, HirCall> _hirCalls = new(ReferenceEqualityComparer.Instance);

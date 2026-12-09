@@ -1116,4 +1116,48 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.NotEmpty(constructors);
 		Assert.All(constructors, constructor => Assert.Null(context.GetHirBody(constructor)));
 	}
+
+	/// <summary>
+	/// The destructor body uses the registered lifecycle identity and an
+	/// existing resource receiver, without admitting copies of that owner.
+	/// </summary>
+	[Fact]
+	public void DestructorBodyRetainsRegisteredResourceReceiver()
+	{
+		var (units, context) = AnalyzeProject("Lifecycle/BoundDestructorBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Resource");
+		var declaration = Assert.Single(extension.Destructors);
+		var symbol = Assert.IsType<FunctionSymbol>(context.FindDeclaredDestructor(declaration));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Equal(TypeSymbol.Void.Identity, body.Signature.ReturnType);
+		Assert.NotNull(body.DestructorOwner);
+		Assert.Same(symbol, context.Destructors[body.DestructorOwner!]);
+		Assert.Null(body.ConstructorOwner);
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[body.DestructorOwner!]);
+		Assert.Equal(body.Signature.Callable, shape.Destructor);
+		var field = Assert.Single(body.Operations.OfType<HirFieldPlace>());
+		Assert.Equal("Handle", shape.Fields[field.FieldOrdinal].Name);
+		var receiver = Assert.IsType<HirDereferencePlace>(body.GetOperation(field.Receiver));
+		var reference = Assert.IsType<HirLoad>(body.GetOperation(receiver.Reference));
+		Assert.Equal(body.Receiver, Assert.IsType<HirLocalPlace>(body.GetOperation(reference.Place)).Local);
+		Assert.Empty(body.Operations.OfType<HirConstructionPlace>());
+		Assert.False(HirVerifier.IsValid(body with { DestructorOwner = null }));
+		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(shape.Type, shape with { Destructor = null }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DestructorBodyPreservesNativeCleanup(string optimization)
+	{
+		const string file = "Lifecycle/BoundDestructorBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundDestructorBody", "Lifecycle");
+		Assert.Equal(0, runCode);
+		Assert.Equal("7", output.Trim());
+	}
 }

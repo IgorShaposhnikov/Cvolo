@@ -138,9 +138,10 @@ internal sealed class ExtensionRegistrar(
 		// carrying its stable operator token as the source name.
 		var operatorFunctions = PrepareOperatorFunctions(extDecl, extendedType);
 
-		// Destructors register as ordinary extension methods named "~T" (void, this-only)
+		// Keep the original destructor declaration paired with its validation adapter.
+		var destructorMethods = extDecl.Destructors.ToDictionary(declaration => declaration.ToFunctionDeclaration());
 		foreach (var method in extDecl.Methods
-			.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration()))
+			.Concat(destructorMethods.Keys)
 			.Concat(operatorFunctions))
 		{
 			var isDestructor = method.Name.StartsWith('~');
@@ -285,6 +286,8 @@ internal sealed class ExtensionRegistrar(
 			if (isDestructor)
 			{
 				destructors.Register(extendedType, newSymbol);
+				if (destructorMethods.TryGetValue(method, out var declaration))
+					context.RegisterDeclaredDestructor(declaration, newSymbol);
 			}
 		}
 

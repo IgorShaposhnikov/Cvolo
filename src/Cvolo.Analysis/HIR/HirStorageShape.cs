@@ -9,7 +9,14 @@ namespace Cvolo.Analysis.HIR;
 /// semantic symbols. Struct field order is declaration order.
 /// </summary>
 internal abstract record HirStorageShape(TypeIdentity Type);
-internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type);
+internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type)
+{
+	/// <summary>
+	/// Resource storage admitted solely for the enclosing destructor receiver.
+	/// Such an owner cannot be transported as a value in the finite HIR domain.
+	/// </summary>
+	internal TypeIdentity? Destructor { get; init; }
+}
 internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
 /// <summary>
 /// A canonical tagged Option with a finite, non-owning value payload. Ordinals identify

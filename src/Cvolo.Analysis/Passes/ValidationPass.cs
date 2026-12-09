@@ -229,8 +229,9 @@ public sealed class ValidationPass(BindingContext context)
 					if (genericExtendedType)
 						context.PushGenericScope("extension", extDecl.ExtendedTypeName, extDecl.GenericParameters, extDecl);
 
+					var destructorMethods = extDecl.Destructors.ToDictionary(declaration => declaration.ToFunctionDeclaration());
 					foreach (var method in extDecl.Methods
-						.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration()))
+						.Concat(destructorMethods.Keys)
 						.Concat(extDecl.Operators.Select(static o => o.ToFunctionDeclaration())))
 					{
 						// A method's own type parameters are not registered while the pass walks the
@@ -254,6 +255,9 @@ public sealed class ValidationPass(BindingContext context)
 								FunctionBodies.ValidateAssociatedFunctionBody(extDecl.ExtendedTypeName, method);
 							else
 								FunctionBodies.ValidateExtensionBody(extDecl.ExtendedTypeName, method);
+
+							if (destructorMethods.TryGetValue(method, out var destructor))
+								context.PublishDestructorHir(destructor, method);
 						}
 						finally
 						{

@@ -33,12 +33,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	internal sealed record Publication(HirBody Body, ImmutableDictionary<CallExpressionSyntax, HirOperationId> Calls);
 
-	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable, bool isConstructor = false, CallExpressionSyntax? delegation = null)
+	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable, bool isConstructor = false, CallExpressionSyntax? delegation = null, bool isDestructor = false)
 	{
 		var receiverCount = callable.IsInstanceExtension || isConstructor ? 1 : 0;
 		if (declaration.Body is null || declaration.GenericParameters.Count != 0
 			|| callable.DeclaredParameterStart != receiverCount || callable.TotalDeclaredParameterCount != declaration.Parameters.Count
 			|| receiverCount == 1 && callable.Parameters[0].Type is not PointerTypeSymbol
+			|| isDestructor && (isConstructor || !CaptureDestructorReceiver(callable))
 			|| callable.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
 			|| !(isConstructor ? CaptureConstructionStorage(callable.ReturnType) : IsReturnStorage(callable.ReturnType))
 			|| isConstructor && (callable.Parameters[0].Type is not PointerTypeSymbol { IsMutable: true } destination
@@ -77,12 +78,38 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			StorageShapes = _shapes.ToImmutable(),
 			Receiver = receiverCount == 1 ? _locals[0].Id : null,
 			ConstructorOwner = isConstructor ? callable.ReturnType.Identity : null,
+			DestructorOwner = isDestructor ? ((PointerTypeSymbol)callable.Parameters[0].Type).ReferencedType.Identity : null,
 			Delegation = initializer
 		};
 		if (!HirVerifier.IsValid(body))
 			return null;
 
 		return new Publication(body, _calls.ToImmutableDictionary(ReferenceEqualityComparer.Instance));
+	}
+
+	/// <summary>
+	/// A destructor may inspect its existing resource through the receiver
+	/// without admitting the resource as a copyable value. Initially only
+	/// scalar field storage is represented; nested cleanup is not inferred.
+	/// </summary>
+	private bool CaptureDestructorReceiver(FunctionSymbol callable)
+	{
+		if (!callable.IsInstanceExtension || callable.Parameters.Count != 1 || callable.ReturnType != TypeSymbol.Void
+			|| callable.Parameters[0].Type is not PointerTypeSymbol { ReferencedType: StructTypeSymbol structure } reference
+			|| !ReferenceEquals(context.Destructors.GetValueOrDefault(structure.Identity), callable)
+			|| !structure.Identity.IsNominalDeclaration || !structure.IsLayoutComplete || structure.RequiresProducerLayout
+			|| structure.ProjectOpenFields is not null || structure.EmbeddedType is not null || structure.IsCanonicalFormatter
+			|| context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
+			|| structure.Fields.Any(field => field.IsCycleCut || !IsScalar(field.Type)))
+			return false;
+
+		_shapes[structure.Identity] = new HirStructShape(structure.Identity,
+			[.. structure.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))])
+		{
+			Destructor = context.GetSelectedCallableIdentity(callable)
+		};
+		_shapes[reference.Identity] = new HirReferenceShape(reference.Identity, structure.Identity, reference.IsMutable);
+		return true;
 	}
 
 	private static bool IsScalar(TypeSymbol type)
@@ -183,7 +210,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return true;
 
 		if (_shapes.TryGetValue(type.Identity, out var existing))
-			return existing is HirStructShape or HirOptionShape or HirArrayShape;
+			return existing is HirStructShape { Destructor: null } or HirOptionShape or HirArrayShape;
 
 		if (type is UnionTypeSymbol)
 			return CaptureOption(type);

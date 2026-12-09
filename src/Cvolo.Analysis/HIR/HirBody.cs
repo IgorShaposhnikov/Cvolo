@@ -309,6 +309,12 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// A delegating body begins with the recorded initializer statement.
 	/// </summary>
 	internal TypeIdentity? ConstructorOwner { get; init; }
+
+	/// <summary>
+	/// Existing resource consumed by the registered destructor lifecycle entry.
+	/// This does not establish cleanup scheduling or prove ownership at a call site.
+	/// </summary>
+	internal TypeIdentity? DestructorOwner { get; init; }
 	internal HirOperationId? Delegation { get; init; }
 
 	/// <summary>
