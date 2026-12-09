@@ -239,6 +239,59 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		Assert.Equal(["Alpha", "Zulu"], artifacts.Select(a => a.PackageId).ToArray());
 	}
 
+	/// <summary>
+	/// The editor-only load retains independent verified packages, reports all
+	/// direct failures and excludes their transitive dependents. The strict
+	/// compiler load must still fail on the same graph.
+	/// </summary>
+	[Fact]
+	public void LoadForAnalysis_ExcludesFailedPackagesAndTheirTransitiveDependents()
+	{
+		var project = CreateProject("partial-app", [new PackageReference("Alpha", "1.0.0"), new PackageReference("Good", "1.0.0"), new PackageReference("Missing", "1.0.0")]);
+		var cache = new PackageCache(Path.Combine(_root, "cache-partial"));
+		var installer = new PackageInstaller(cache);
+		var alpha = CreateArchive("Alpha", "1.0.0", [0x41], dependencies: [new PackageReference("Middle", "1.0.0")]);
+		var middle = CreateArchive("Middle", "1.0.0", [0x42], dependencies: [new PackageReference("Obsolete", "1.0.0")]);
+		var obsolete = CreateArchive("Obsolete", "1.0.0", [0x43], apiFormat: "cvolo.package-api.v5");
+		var good = CreateArchive("Good", "1.0.0", [0x44]);
+
+		foreach (var archive in new[] { alpha, middle, obsolete, good })
+		{
+			installer.InstallFromFile(archive);
+		}
+
+		var lockFile = new LockFile
+		{
+			Sources = [],
+			Packages = new Dictionary<string, LockedPackage>(StringComparer.OrdinalIgnoreCase)
+			{
+				["Alpha"] = new("1.0.0", LocalFeed.ComputeHash(alpha), new Dictionary<string, string> { ["Middle"] = "1.0.0" }),
+				["Middle"] = new("1.0.0", LocalFeed.ComputeHash(middle), new Dictionary<string, string> { ["Obsolete"] = "1.0.0" }),
+				["Obsolete"] = new("1.0.0", LocalFeed.ComputeHash(obsolete), new Dictionary<string, string>()),
+				["Good"] = new("1.0.0", LocalFeed.ComputeHash(good), new Dictionary<string, string>()),
+				["Missing"] = new("1.0.0", ValidHash("missing"), new Dictionary<string, string>())
+			}
+		};
+		lockFile.Write(LockFile.GetPath(project));
+		var loader = new PackageDependencyLoader(cache, installer);
+		var locked = LockFile.Read(LockFile.GetPath(project));
+
+		var analysis = loader.LoadForAnalysis(project, locked);
+
+		Assert.Equal("Good", Assert.Single(analysis.Artifacts).PackageId);
+		Assert.Equal(["Alpha", "Middle", "Missing", "Obsolete"], analysis.Failures.Select(failure => failure.PackageId).ToArray());
+		var failures = analysis.Failures.ToDictionary(failure => failure.PackageId);
+		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, failures["Obsolete"].Code);
+		Assert.Contains("Obsolete@1.0.0", failures["Obsolete"].Message);
+		Assert.Contains("cvolo.package-api.v5", failures["Obsolete"].Message);
+		Assert.Equal(PackageDiagnosticIds.LockOutOfSync, failures["Missing"].Code);
+		Assert.Null(failures["Middle"].Code);
+		Assert.Contains("Obsolete@1.0.0", failures["Middle"].Message);
+		Assert.Null(failures["Alpha"].Code);
+		Assert.Contains("Middle@1.0.0", failures["Alpha"].Message);
+		Assert.Throws<PackageException>(() => loader.Load(project, locked));
+	}
+
 	[Fact]
 	public void Load_BitcodeOnlyHostSlice_IsValidForPhase4Build()
 	{
@@ -384,7 +437,8 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		byte[]? bitcodeBytes = null,
 		string? sourceBuffer = null,
 		string? triple = null,
-		string apiFormat = PackageApiMetadata.FormatId)
+		string apiFormat = PackageApiMetadata.FormatId,
+		IReadOnlyList<PackageReference>? dependencies = null)
 	{
 		var path = Path.Combine(_root, $"{id}.{version}.{Guid.NewGuid():N}.cvlib");
 		bitcodeBytes ??= [0x42];
@@ -395,7 +449,7 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 			Format = "cvlib.slice-manifest.v1",
 			PackageId = id,
 			Version = version,
-			Dependencies = Array.Empty<PackageReference>(),
+			Dependencies = dependencies ?? [],
 			Slices = new[] { slice }
 		});
 		var layoutJson = new PackageApiMetadata

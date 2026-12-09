@@ -32,6 +32,20 @@ public sealed record PackageSourceFile(
 	string Source);
 
 /// <summary>
+/// A dependency that cannot participate in a partial analysis. A null code
+/// denotes a package blocked by another unavailable dependency, not an archive error.
+/// </summary>
+public sealed record PackageAnalysisFailure(string PackageId, string Version, string? Code, string Message, string? Detail = null);
+
+/// <summary>
+/// Verified artifacts whose locked dependency closure is available, and the
+/// reasons the remaining packages could not be included. Not a build input.
+/// </summary>
+public sealed record PackageAnalysisLoadResult(
+	IReadOnlyList<ResolvedPackageArtifacts> Artifacts,
+	IReadOnlyList<PackageAnalysisFailure> Failures);
+
+/// <summary>
 /// Resolves every package pinned by cvolo.lock.json from the local package cache,
 /// verifies it at build start, and extracts deterministic host artifacts into a
 /// project-local build directory.
@@ -42,6 +56,64 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 	private readonly PackageInstaller _installer = installer ?? throw new ArgumentNullException(nameof(installer));
 
 	public IReadOnlyList<ResolvedPackageArtifacts> Load(ProjectManifest manifest, LockFile lockFile)
+	{
+		return LoadCore(manifest, lockFile, null);
+	}
+
+	/// <summary>
+	/// Loads independent verified packages for editor analysis without accepting
+	/// an incomplete dependency closure for any retained package. A malformed
+	/// lock graph or unexpected runtime failure still aborts the operation.
+	/// Ordinary compilation must use <see cref="Load"/>.
+	/// </summary>
+	public PackageAnalysisLoadResult LoadForAnalysis(ProjectManifest manifest, LockFile lockFile)
+	{
+		ArgumentNullException.ThrowIfNull(manifest);
+		ArgumentNullException.ThrowIfNull(lockFile);
+
+		if (!PackageLockValidator.Validate(manifest, lockFile, out var message))
+			throw new PackageException(PackageDiagnosticIds.LockOutOfSync, message);
+
+		var failures = new List<PackageAnalysisFailure>();
+		var artifacts = LoadCore(manifest, lockFile, failures);
+		var available = artifacts.ToDictionary(artifact => artifact.PackageId, StringComparer.OrdinalIgnoreCase);
+
+		// Eliminate reverse dependents to a fixed point, including multi-hop
+		// dependencies and cycles containing a failed package.
+		bool changed;
+		do
+		{
+			changed = false;
+			foreach (var artifact in artifacts)
+			{
+				if (!available.ContainsKey(artifact.PackageId))
+					continue;
+
+				var unavailableDependency = lockFile.Packages[artifact.PackageId].Dependencies.Keys
+					.Order(StringComparer.OrdinalIgnoreCase)
+					.FirstOrDefault(dependency => !available.ContainsKey(dependency));
+				if (unavailableDependency is null)
+					continue;
+
+				available.Remove(artifact.PackageId);
+				var version = lockFile.Packages[unavailableDependency].Resolved;
+				var reason = $"Package '{artifact.PackageId}@{artifact.Version}' depends on unavailable package '{unavailableDependency}@{version}'.";
+				failures.Add(new PackageAnalysisFailure(artifact.PackageId, artifact.Version, null, reason));
+				changed = true;
+			}
+		}
+		while (changed);
+
+		return new PackageAnalysisLoadResult(
+			artifacts.Where(artifact => available.ContainsKey(artifact.PackageId)).ToArray(),
+			failures.OrderBy(failure => failure.PackageId, StringComparer.OrdinalIgnoreCase).ToArray());
+	}
+
+	/// <summary>
+	/// Shares archive verification and extraction between strict and analysis
+	/// loading. Only explicitly requested package failures may be collected.
+	/// </summary>
+	private IReadOnlyList<ResolvedPackageArtifacts> LoadCore(ProjectManifest manifest, LockFile lockFile, List<PackageAnalysisFailure>? failures)
 	{
 		ArgumentNullException.ThrowIfNull(manifest);
 		ArgumentNullException.ThrowIfNull(lockFile);
@@ -71,7 +143,14 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
 			.ThenBy(p => p.Value.Resolved, StringComparer.Ordinal))
 		{
-			artifacts.Add(LoadPackage(extractionRoot, package.Key, package.Value));
+			try
+			{
+				artifacts.Add(LoadPackage(extractionRoot, package.Key, package.Value));
+			}
+			catch (PackageException ex) when (failures is not null)
+			{
+				failures.Add(new PackageAnalysisFailure(package.Key, package.Value.Resolved, ex.Code, ex.Message, ex.Detail));
+			}
 		}
 
 		return artifacts;
