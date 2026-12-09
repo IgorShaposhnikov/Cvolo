@@ -7,6 +7,51 @@ namespace Cvolo.Analysis;
 
 public sealed partial class BindingContext
 {
+	// Only the active constant extent evaluation may resolve its written type operands
+	// against this substitution; nested declaration resolution must not inherit it.
+	private GenericSubstitution? _extentTypeSubstitution;
+
+	/// <summary>
+	/// Creates an immutable substitution for the lexical parameter slots of one declaration.
+	/// Names bind written slots, while the actual argument symbols retain their semantic identities.
+	/// </summary>
+	internal GenericSubstitution CreateGenericSubstitution(SyntaxNode declaration, IReadOnlyList<string> parameters, IReadOnlyList<TypeSymbol> arguments)
+	{
+		return new GenericSubstitution(GetGenericOwner(declaration), parameters, arguments);
+	}
+
+	/// <summary>
+	/// Owner-scoped type arguments. This mapping belongs to the active binding context
+	/// and is never shared across compilation universes.
+	/// </summary>
+	internal sealed class GenericSubstitution
+	{
+		private readonly Dictionary<string, TypeIdentity> _parameters = new(StringComparer.Ordinal);
+		private readonly Dictionary<TypeIdentity, TypeSymbol> _arguments = [];
+
+		internal GenericSubstitution(TypeIdentity owner, IReadOnlyList<string> parameters, IReadOnlyList<TypeSymbol> arguments)
+		{
+			if (parameters.Count != arguments.Count)
+				throw new ArgumentException("Generic argument count must match the declaration's parameters.", nameof(arguments));
+
+			for (var ordinal = 0; ordinal < parameters.Count; ordinal++)
+			{
+				var parameter = TypeIdentity.Parameter(owner, ordinal);
+				_parameters[parameters[ordinal]] = parameter;
+				_arguments.Add(parameter, arguments[ordinal]);
+			}
+		}
+
+		/// <summary>
+		/// Resolves a written parameter without substituting into the argument's own spelling.
+		/// </summary>
+		internal bool TryGetArgument(string name, out TypeSymbol? argument)
+		{
+			argument = null;
+			return _parameters.TryGetValue(name, out var parameter) && _arguments.TryGetValue(parameter, out argument);
+		}
+	}
+
 	/// <summary>
 	/// Resolves an extension body's value receiver, rather than the declaration named in its header.
 	/// The receiver of an open extension is an application of the owner to the bound owner parameters.

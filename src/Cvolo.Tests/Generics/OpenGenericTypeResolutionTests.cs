@@ -316,4 +316,39 @@ public sealed class OpenGenericTypeResolutionTests
 		}
 	}
 
+	/// <summary>
+	/// Identically spelled arguments from independent owners remain distinct even when
+	/// nested in a constructed type or wrapped by a reference.
+	/// </summary>
+	[Fact]
+	public void StructuredSubstitution_PreservesDependentArgumentOwner()
+	{
+		var context = new BindingContext();
+		var span = new TextSpan(0, 0);
+		var declaration = new StructDeclarationSyntax(span, "Pair", ["T", "U"], []);
+		var definition = new StructTypeSymbol("Pair", []);
+		context.GenericStructTemplates["Pair"] = declaration;
+		context.StructTypes["Pair"] = definition;
+
+		context.PushGenericScope("test", "First", ["T"]);
+		var first = context.ResolveType("T")!;
+		context.PopGenericScope();
+		context.PushGenericScope("test", "Second", ["T"]);
+		var second = context.ResolveType("T")!;
+		context.PopGenericScope();
+
+		var firstSubstitution = context.CreateGenericSubstitution(declaration, declaration.GenericParameters, [first, TypeSymbol.Int]);
+		var secondSubstitution = context.CreateGenericSubstitution(declaration, declaration.GenericParameters, [second, TypeSymbol.Int]);
+		var firstReference = Assert.IsType<PointerTypeSymbol>(context.ResolveType("ref Pair<T, U>", firstSubstitution));
+		var secondReference = Assert.IsType<PointerTypeSymbol>(context.ResolveType("ref Pair<T, U>", secondSubstitution));
+		Assert.Equal(firstReference.Name, secondReference.Name);
+		Assert.NotEqual(firstReference.Identity, secondReference.Identity);
+		Assert.Same(first, firstReference.ReferencedType.OpenApplication!.Arguments[0]);
+		Assert.Same(second, secondReference.ReferencedType.OpenApplication!.Arguments[0]);
+		Assert.Same(TypeSymbol.Int, firstReference.ReferencedType.OpenApplication.Arguments[1]);
+		Assert.Same(firstReference, context.ResolveType("ref Pair<T, U>", firstSubstitution));
+		Assert.Single(context.StructTypes);
+		Assert.Empty(context.MonomorphizedExtensionDecls);
+	}
+
 }

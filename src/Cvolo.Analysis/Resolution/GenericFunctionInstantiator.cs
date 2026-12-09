@@ -64,8 +64,8 @@ internal sealed class GenericFunctionInstantiator(
 			substitutionMap[templateDecl.GenericParameters[i]] = typeArgs[i];
 		}
 
-		var signature = context.QueryCallableSignature(templateDecl.ReturnType, templateDecl.Parameters.Select(parameter => parameter.Type), substitutionMap);
-		var returnType = ResolveRequiredSignatureType(signature.Return, substitutionMap, templateUnit, templateDecl.NameSpan);
+		var substitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
+		var returnType = ResolveRequiredSignatureType(templateDecl.ReturnType, substitution, templateUnit, templateDecl.NameSpan);
 		if (returnType is null)
 			return null;
 
@@ -75,7 +75,7 @@ internal sealed class GenericFunctionInstantiator(
 		for (var index = 0; index < templateDecl.Parameters.Count; index++)
 		{
 			var param = templateDecl.Parameters[index];
-			var paramType = ResolveRequiredSignatureType(signature.Parameters[index], substitutionMap, templateUnit, param.Span);
+			var paramType = ResolveRequiredSignatureType(param.Type, substitution, templateUnit, param.Span);
 			if (paramType is null)
 				return null;
 
@@ -200,8 +200,8 @@ internal sealed class GenericFunctionInstantiator(
 		for (var i = 0; i < method.GenericParameters.Count; i++)
 			substitutionMap[method.GenericParameters[i]] = typeArgs[i];
 
-		var signature = context.QueryCallableSignature(method.ReturnType, method.Parameters.Select(parameter => parameter.Type), substitutionMap);
-		var returnType = ResolveRequiredSignatureType(signature.Return, substitutionMap, declaringUnit, method.NameSpan);
+		var substitution = context.CreateGenericSubstitution(method, method.GenericParameters, typeArgs);
+		var returnType = ResolveRequiredSignatureType(method.ReturnType, substitution, declaringUnit, method.NameSpan);
 		if (returnType is null)
 			return null;
 
@@ -216,7 +216,7 @@ internal sealed class GenericFunctionInstantiator(
 		for (var index = 0; index < method.Parameters.Count; index++)
 		{
 			var param = method.Parameters[index];
-			var paramType = ResolveRequiredSignatureType(signature.Parameters[index], substitutionMap, declaringUnit, param.Span);
+			var paramType = ResolveRequiredSignatureType(param.Type, substitution, declaringUnit, param.Span);
 			if (paramType is null)
 				return null;
 
@@ -847,6 +847,22 @@ internal sealed class GenericFunctionInstantiator(
 	/// Reports an unresolved specialization signature at the defining source.
 	/// Do not register a generated callable with a missing semantic type.
 	/// </summary>
+	private TypeSymbol? ResolveRequiredSignatureType(string typeName, BindingContext.GenericSubstitution substitution, CompilationUnitSyntax declaringUnit, TextSpan span)
+	{
+		var type = ResolveDefinitionType(typeName, declaringUnit, substitution);
+		if (type is null)
+		{
+			context.Diagnostics.Report(context.FileContexts[declaringUnit], span,
+				$"Cannot resolve type '{typeName}'.", DiagnosticIds.CannotResolveType);
+		}
+
+		return type;
+	}
+
+	/// <summary>
+	/// Resolves the legacy interface/protocol dispatch signature plan. Ordinary generic
+	/// declarations bind their owner-scoped arguments directly instead.
+	/// </summary>
 	private TypeSymbol? ResolveRequiredSignatureType(BindingContext.SignatureTypePlan plan, IReadOnlyDictionary<string, TypeSymbol> substitutions, CompilationUnitSyntax declaringUnit, TextSpan span)
 	{
 		var type = ResolveSignatureType(plan, substitutions, declaringUnit);
@@ -881,7 +897,7 @@ internal sealed class GenericFunctionInstantiator(
 	/// Resolves a substituted spelling under the defining unit, restoring the
 	/// caller's namespace and imports even if resolution fails.
 	/// </summary>
-	private TypeSymbol? ResolveDefinitionType(string typeName, CompilationUnitSyntax declaringUnit)
+	private TypeSymbol? ResolveDefinitionType(string typeName, CompilationUnitSyntax declaringUnit, BindingContext.GenericSubstitution? substitution = null)
 	{
 		var previousUnit = context.CurrentUnit;
 		var previousNamespace = context.CurrentNamespace;
@@ -889,7 +905,7 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			context.CurrentUnit = declaringUnit;
 			context.CurrentNamespace = declaringUnit.NamespaceDeclaration?.Name;
-			return context.ResolveType(typeName);
+			return context.ResolveType(typeName, substitution);
 		}
 		finally
 		{

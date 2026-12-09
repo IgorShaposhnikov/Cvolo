@@ -68,6 +68,7 @@ public sealed class GenericsTests : CompilerTestBase
 	[Theory]
 	[InlineData("FunctionGenericDefaultCall", "42\n42")]
 	[InlineData("NestedGenericSpecialization", "42")]
+	[InlineData("GenericSubstitutionIdentity", "42")]
 	public void Specialization_ExactOutput(string caseName, string expected)
 	{
 		foreach (var optimization in new[] { "-O0", "-O3" })
@@ -80,6 +81,24 @@ public sealed class GenericsTests : CompilerTestBase
 			Assert.Equal(0, runCode);
 			Assert.Equal(expected, runStdout.Replace("\r\n", "\n").Trim());
 		}
+	}
+
+	/// <summary>
+	/// The first argument must not be rewritten by the second parameter's substitution.
+	/// Verify both the aggregate member and the specialized callable's nested parameter.
+	/// </summary>
+	[Fact]
+	public void GenericSubstitution_PreservesNominalArgumentIdentity()
+	{
+		var (_, context) = AnalyzeProject("Generics/GenericSubstitutionIdentity.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var nominal = context.StructTypes["U"];
+		var pair = Assert.IsType<StructTypeSymbol>(context.ResolveType("Pair<U, int>"));
+		Assert.Same(nominal, pair.FindField("First")!.Type);
+		Assert.Same(Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, pair.FindField("Second")!.Type);
+		var function = Assert.Single(context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Read<", StringComparison.Ordinal)));
+		var reference = Assert.IsType<PointerTypeSymbol>(Assert.Single(function.Parameters).Type);
+		Assert.Same(pair, reference.ReferencedType);
 	}
 
 	/// <summary>

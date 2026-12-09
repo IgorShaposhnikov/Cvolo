@@ -1250,18 +1250,36 @@ public sealed partial class BindingContext
 	/// </summary>
 	public TypeSymbol? ResolveType(string name)
 	{
+		var substitution = _extentTypeSubstitution;
+		_extentTypeSubstitution = null;
+		try
+		{
+			return ResolveType(name, substitution);
+		}
+		finally
+		{
+			_extentTypeSubstitution = substitution;
+		}
+	}
+
+	/// <summary>
+	/// Binds a written type with the already resolved arguments of its defining declaration.
+	/// Recursive components retain argument symbols instead of rebinding display names.
+	/// </summary>
+	internal TypeSymbol? ResolveType(string name, GenericSubstitution? substitution)
+	{
 		if (string.IsNullOrEmpty(name))
 			return null;
 
 		if (!name.Contains('<'))
-			return ResolveTypeCore(name);
+			return ResolveTypeCore(name, substitution);
 
 		if (!TryEnterGenericTypeResolution(name))
 			return null;
 
 		try
 		{
-			return ResolveTypeCore(name);
+			return ResolveTypeCore(name, substitution);
 		}
 		finally
 		{
@@ -1272,14 +1290,20 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Resolves a string type name without the generic demand budget; call through <see cref="ResolveType"/>.
 	/// </summary>
-	private TypeSymbol? ResolveTypeCore(string name)
+	private TypeSymbol? ResolveTypeCore(string name, GenericSubstitution? substitution)
 	{
 		if (string.IsNullOrEmpty(name))
 			return null;
 
+		// Lexical parameter references are bound before nominal lookup.
+		if (substitution is not null && substitution.TryGetArgument(name, out var argument))
+			return argument;
+
+		// Substituted spellings are not cache keys. The compound and constructed-type
+		// interners below already reuse the actual semantic identities.
 		// 1. Check Canonical Type Cache first (Flyweight Pattern)
 		var cacheKey = TypeCacheKey(name);
-		if (_typeCache.TryGetValue(cacheKey, out var cached))
+		if (substitution is null && _typeCache.TryGetValue(cacheKey, out var cached))
 			return cached;
 
 		// 1a. Expand Namespace Aliases ('using Alias = Namespace.Path;'). Only the namespace prefix of
@@ -1289,7 +1313,7 @@ public sealed partial class BindingContext
 		var namespaceAliased = ExpandNamespaceAlias(CurrentUnit, name);
 		if (!string.Equals(namespaceAliased, name, StringComparison.Ordinal))
 		{
-			var aliasedType = ResolveType(namespaceAliased);
+			var aliasedType = ResolveType(namespaceAliased, substitution);
 			return aliasedType;
 		}
 
@@ -1324,11 +1348,28 @@ public sealed partial class BindingContext
 
 			try
 			{
+				if (substitution is not null && aliasTypeArgs is { Count: > 0 }
+					&& aliasTypeArgs.Count == aliasHit.Value.Decl.GenericParameters.Count)
+				{
+					var aliasArguments = new List<TypeSymbol>();
+					foreach (var writtenArgument in aliasTypeArgs)
+					{
+						var aliasArgument = ResolveType(writtenArgument, substitution);
+						if (aliasArgument is null)
+							return null;
+
+						aliasArguments.Add(aliasArgument);
+					}
+
+					var aliasSubstitution = CreateGenericSubstitution(aliasHit.Value.Decl, aliasHit.Value.Decl.GenericParameters, aliasArguments);
+					return ResolveType(aliasHit.Value.Decl.Type, aliasSubstitution);
+				}
+
 				var aliasTarget = ExpandAliasTarget(aliasHit.Value, aliasTypeArgs);
 				if (aliasTarget is null)
 					return null;
 
-				var aliasResolved = ResolveType(aliasTarget);
+				var aliasResolved = ResolveType(aliasTarget, null);
 				return aliasResolved;
 			}
 			finally
@@ -1341,7 +1382,7 @@ public sealed partial class BindingContext
 		if (name.EndsWith('*') && !name.StartsWith("ref"))
 		{
 			var innerName = name[..^1];
-			var innerType = ResolveType(innerName);
+			var innerType = ResolveType(innerName, substitution);
 			if (innerType is not null)
 			{
 				return ConstructCompound(CompoundKind.RawPointer, innerType);
@@ -1353,7 +1394,7 @@ public sealed partial class BindingContext
 		{
 			var isMutable = name.StartsWith("refvar ");
 			var innerName = isMutable ? name[7..] : name[4..];
-			var innerType = ResolveType(innerName);
+			var innerType = ResolveType(innerName, substitution);
 			if (innerType is null)
 				return null;
 
@@ -1384,15 +1425,15 @@ public sealed partial class BindingContext
 			// 'ref X?' / 'refvar X?' resolve straight to the flat NPO Option<ref X> specialization.
 			if (innerName.StartsWith("ref ", StringComparison.Ordinal) || innerName.StartsWith("refvar ", StringComparison.Ordinal))
 			{
-				var npoOptionType = ResolveType($"Option<{innerName}>");
+				var npoOptionType = ResolveType($"Option<{innerName}>", substitution);
 				return npoOptionType;
 			}
 
-			var elementType = ResolveType(innerName);
+			var elementType = ResolveType(innerName, substitution);
 			if (elementType is null)
 				return null;
 
-			var optionType = ResolveType($"Option<{innerName}>");
+			var optionType = ResolveType($"Option<{innerName}>", substitution);
 			return optionType;
 		}
 
@@ -1402,9 +1443,9 @@ public sealed partial class BindingContext
 			var openBracket = name.LastIndexOf('[');
 			var sizePart = name.Substring(openBracket + 1, name.Length - openBracket - 2);
 			var innerName = name[..openBracket];
-			var innerType = ResolveType(innerName);
+			var innerType = ResolveType(innerName, substitution);
 			if (innerType is not null
-				&& TryEvaluateArrayExtent(name, sizePart) is { } computedSize
+				&& TryEvaluateArrayExtent(name, sizePart, substitution) is { } computedSize
 				&& computedSize >= 0
 				&& computedSize <= int.MaxValue)
 			{
@@ -1416,7 +1457,7 @@ public sealed partial class BindingContext
 		if (name.EndsWith("[]") && !name.StartsWith("ref"))
 		{
 			var inner = name[..^2];
-			var innerType = ResolveType(inner);
+			var innerType = ResolveType(inner, substitution);
 			if (innerType is not null)
 			{
 				return ConstructCompound(CompoundKind.Slice, innerType);
@@ -1426,17 +1467,17 @@ public sealed partial class BindingContext
 		// 5b. Resolve Generic Instantiations (e.g., Point<int>, Option<int>)
 		if (name.Contains('<'))
 		{
-			if (_typeCache.TryGetValue(cacheKey, out var cachedType))
+			if (substitution is null && _typeCache.TryGetValue(cacheKey, out var cachedType))
 				return cachedType;
 
 			var openBracket = name.IndexOf('<');
 			var baseName = name[..openBracket];
 			var argsPart = name.Substring(openBracket + 1, name.Length - openBracket - 2);
 
-			var baseType = ResolveType(baseName);
+			var baseType = ResolveType(baseName, substitution);
 			if (baseType is StructTypeSymbol baseStruct && GenericStructTemplates.TryGetValue(baseStruct.Name, out var templateDecl))
 			{
-				if (!TryResolveTypeArguments(argsPart, out var typeArgs))
+				if (!TryResolveTypeArguments(argsPart, out var typeArgs, substitution))
 					return null;
 				if (typeArgs.Count > templateDecl.GenericParameters.Count)
 					return null;
@@ -1454,7 +1495,7 @@ public sealed partial class BindingContext
 						var paramName = templateDecl.GenericParameters[i];
 						if (templateDecl.GenericParameterDefaults.TryGetValue(paramName, out var defaultTypeName))
 						{
-							var defaultType = ResolveType(defaultTypeName);
+							var defaultType = ResolveType(defaultTypeName, null);
 							if (defaultType is null)
 								return null;
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
@@ -1481,12 +1522,13 @@ public sealed partial class BindingContext
 					return GetOrCreateOpenApplication(baseStruct, typeArgs);
 
 				var instantiatedType = InstantiateGenericStruct(templateDecl, baseType.Name, typeArgs);
-				_typeCache[cacheKey] = instantiatedType;
+				if (substitution is null)
+					_typeCache[cacheKey] = instantiatedType;
 				return instantiatedType;
 			}
 			else if (baseType is UnionTypeSymbol baseUnion && GenericUnionTemplates.TryGetValue(baseUnion.Name, out var unionTemplateDecl))
 			{
-				if (!TryResolveTypeArguments(argsPart, out var unionTypeArgs))
+				if (!TryResolveTypeArguments(argsPart, out var unionTypeArgs, substitution))
 					return null;
 				if (unionTypeArgs.Count > unionTemplateDecl.GenericParameters.Count)
 					return null;
@@ -1503,7 +1545,7 @@ public sealed partial class BindingContext
 						var paramName = unionTemplateDecl.GenericParameters[i];
 						if (unionTemplateDecl.GenericParameterDefaults.TryGetValue(paramName, out var defaultTypeName))
 						{
-							var defaultType = ResolveType(defaultTypeName);
+							var defaultType = ResolveType(defaultTypeName, null);
 							if (defaultType is null)
 								return null;
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
@@ -1529,12 +1571,13 @@ public sealed partial class BindingContext
 					return GetOrCreateOpenApplication(baseUnion, unionTypeArgs);
 
 				var instantiatedType = InstantiateGenericUnion(unionTemplateDecl, baseUnion.Name, unionTypeArgs);
-				_typeCache[cacheKey] = instantiatedType;
+				if (substitution is null)
+					_typeCache[cacheKey] = instantiatedType;
 				return instantiatedType;
 			}
 			else if (baseType is InterfaceTypeSymbol baseInterface && InterfaceTemplates.TryGetValue(baseInterface.Name, out var interfaceDecl))
 			{
-				if (!TryResolveTypeArguments(argsPart, out var interfaceTypeArgs))
+				if (!TryResolveTypeArguments(argsPart, out var interfaceTypeArgs, substitution))
 					return null;
 				if (interfaceTypeArgs.Count != interfaceDecl.GenericParameters.Count)
 					return null;
@@ -1548,12 +1591,13 @@ public sealed partial class BindingContext
 					return GetOrCreateOpenApplication(baseInterface, interfaceTypeArgs);
 
 				var closedInterface = InstantiateGenericInterface(baseInterface, interfaceDecl, interfaceTypeArgs);
-				_typeCache[cacheKey] = closedInterface;
+				if (substitution is null)
+					_typeCache[cacheKey] = closedInterface;
 				return closedInterface;
 			}
 			else if (baseType is ProtocolTypeSymbol baseProtocol && ProtocolTemplates.TryGetValue(baseProtocol.Name, out var protocolDecl))
 			{
-				if (!TryResolveTypeArguments(argsPart, out var protocolTypeArgs))
+				if (!TryResolveTypeArguments(argsPart, out var protocolTypeArgs, substitution))
 					return null;
 				if (protocolTypeArgs.Count != baseProtocol.GenericParameters.Count)
 					return null;
@@ -1567,12 +1611,13 @@ public sealed partial class BindingContext
 				}
 
 				var instantiatedProtocol = InstantiateGenericProtocol(protocolDecl, baseProtocol.Name, protocolTypeArgs);
-				_typeCache[cacheKey] = instantiatedProtocol;
+				if (substitution is null)
+					_typeCache[cacheKey] = instantiatedProtocol;
 				return instantiatedProtocol;
 			}
 			else if (baseType is DelegateTypeSymbol baseDelegate && GenericDelegateTemplates.TryGetValue(baseDelegate.Name, out var delegateDecl))
 			{
-				if (!TryResolveTypeArguments(argsPart, out var delegateTypeArgs))
+				if (!TryResolveTypeArguments(argsPart, out var delegateTypeArgs, substitution))
 					return null;
 				if (delegateTypeArgs.Count != delegateDecl.GenericParameters.Count)
 					return null;
@@ -1583,7 +1628,8 @@ public sealed partial class BindingContext
 				var instantiatedType = InstantiateGenericDelegate(delegateDecl, baseDelegate.Name, delegateTypeArgs);
 				if (instantiatedType is not null)
 				{
-					_typeCache[cacheKey] = instantiatedType;
+					if (substitution is null)
+						_typeCache[cacheKey] = instantiatedType;
 				}
 
 				return instantiatedType;
@@ -1594,7 +1640,8 @@ public sealed partial class BindingContext
 		var primitive = TypeSymbol.FromName(name);
 		if (primitive is not null)
 		{
-			_typeCache[cacheKey] = primitive;
+			if (substitution is null)
+				_typeCache[cacheKey] = primitive;
 			return primitive;
 		}
 
@@ -1769,15 +1816,24 @@ public sealed partial class BindingContext
 	/// Returns null when the extent is not a compile-time integer, so the caller treats the type as
 	/// unresolvable rather than inventing a value.
 	/// </summary>
-	private long? TryEvaluateArrayExtent(string typeName, string sizeText)
+	private long? TryEvaluateArrayExtent(string typeName, string sizeText, GenericSubstitution? substitution)
 	{
 		if (FindArrayExtentExpression(typeName) is { } extent)
 		{
 			// The parsed expression is authoritative. An invalid source extent
 			// must not be retried as an unrelated serialized integer.
-			return Constants.ConstantExpressionEvaluator.TryEvaluateInteger(extent, this, out var evaluated)
-				? evaluated
-				: null;
+			var previousSubstitution = _extentTypeSubstitution;
+			_extentTypeSubstitution = substitution;
+			try
+			{
+				return Constants.ConstantExpressionEvaluator.TryEvaluateInteger(extent, this, out var evaluated)
+					? evaluated
+					: null;
+			}
+			finally
+			{
+				_extentTypeSubstitution = previousSubstitution;
+			}
 		}
 
 		if (long.TryParse(sizeText.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var literal))
@@ -1860,14 +1916,14 @@ public sealed partial class BindingContext
 	/// Returns false with a diagnostic if any argument cannot be resolved, so a
 	/// null type is never smuggled into generic instantiation (which would NRE).
 	/// </summary>
-	private bool TryResolveTypeArguments(string argsPart, out List<TypeSymbol> typeArgs)
+	private bool TryResolveTypeArguments(string argsPart, out List<TypeSymbol> typeArgs, GenericSubstitution? substitution = null)
 	{
 		typeArgs = [];
 		if (!TrySplitTypeArguments(argsPart, out var arguments))
 			return false;
 		foreach (var rawArg in arguments)
 		{
-			var argType = ResolveType(rawArg.Trim());
+			var argType = ResolveType(rawArg.Trim(), substitution);
 			if (argType is null)
 			{
 				// Alias failures already produce their own diagnosis (CVL1200/1201/arity);
@@ -2360,6 +2416,7 @@ public sealed partial class BindingContext
 		}
 
 		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span);
+		var substitution = CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
 
 		var fields = new List<StructFieldSymbol>();
 
@@ -2391,15 +2448,7 @@ public sealed partial class BindingContext
 
 		foreach (var field in templateDecl.Fields)
 		{
-			// 1. Substitute placeholders inside type name strings
-			var substitutedTypeName = field.Type;
-			foreach (var kv in substitutionMap)
-			{
-				substitutedTypeName = Regex.Replace(substitutedTypeName, $@"\b{kv.Key}\b", kv.Value.Name);
-			}
-
-			// 2. Resolve the concrete, substituted type safely
-			var fieldType = ResolveType(substitutedTypeName);
+			var fieldType = ResolveType(field.Type, substitution);
 			if (fieldType is null)
 			{
 				// The template's field declaration owns this failure. Do not re-report it
@@ -2407,7 +2456,7 @@ public sealed partial class BindingContext
 				if (!TryFindInvalidAggregateMember(templateMangledName, field.Name, isUnion: false, out _))
 				{
 					var currentFileContext = FileContexts[CurrentUnit!];
-					Diagnostics.Report(currentFileContext, field.Span, $"Could not resolve field type '{substitutedTypeName}' during generic instantiation of '{instName}'", DiagnosticIds.CouldNotResolveFieldTypeDuringGenericInstantiationOf);
+					Diagnostics.Report(currentFileContext, field.Span, $"Could not resolve field type '{QuerySubstitutedSignature(field.Type, substitutionMap)}' during generic instantiation of '{instName}'", DiagnosticIds.CouldNotResolveFieldTypeDuringGenericInstantiationOf);
 					RegisterInvalidAggregateMember(instName, field.Name, field, DiagnosticIds.CouldNotResolveFieldTypeDuringGenericInstantiationOf, isUnion: false);
 				}
 				continue;
@@ -2447,10 +2496,6 @@ public sealed partial class BindingContext
 		CurrentUnit = originalUnit;
 		CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
 
-		var substitutionMap = new Dictionary<string, TypeSymbol>();
-		for (var i = 0; i < templateDecl.GenericParameters.Count; i++)
-			substitutionMap[templateDecl.GenericParameters[i]] = typeArgs[i];
-
 		var placeholder = new DelegateTypeSymbol(
 			instName,
 			TypeSymbol.Void,
@@ -2465,8 +2510,8 @@ public sealed partial class BindingContext
 		DelegateTypes[instName] = placeholder;
 		_constructedTypes.Add(identity, placeholder);
 
-		var returnTypeName = QuerySubstitutedSignature(templateDecl.ReturnType, substitutionMap);
-		var returnType = ResolveType(returnTypeName);
+		var substitution = CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
+		var returnType = ResolveType(templateDecl.ReturnType, substitution);
 		if (returnType is null)
 		{
 			CurrentUnit = prevUnit;
@@ -2485,8 +2530,7 @@ public sealed partial class BindingContext
 		var parameters = new List<ParameterSymbol>();
 		foreach (var p in templateDecl.Parameters)
 		{
-			var paramTypeName = QuerySubstitutedSignature(p.Type, substitutionMap);
-			var paramType = ResolveType(paramTypeName);
+			var paramType = ResolveType(p.Type, substitution);
 			if (paramType is null)
 			{
 				CurrentUnit = prevUnit;
@@ -3389,31 +3433,26 @@ public sealed partial class BindingContext
 		}
 
 		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span);
+		var substitution = CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
 
 		var fields = new List<UnionFieldSymbol>();
 		foreach (var field in templateDecl.Fields)
 		{
-			var substitutedTypeName = field.Type;
-			foreach (var kv in substitutionMap)
-			{
-				substitutedTypeName = System.Text.RegularExpressions.Regex.Replace(substitutedTypeName, $@"\b{kv.Key}\b", kv.Value.Name);
-			}
-
-			TypeSymbol fieldType;
-			var isVoidVariant = substitutedTypeName == "void";
+			TypeSymbol? fieldType;
+			var isVoidVariant = field.Type == "void" || (substitution.TryGetArgument(field.Type, out var argument) && argument == TypeSymbol.Void);
 			if (isVoidVariant)
 			{
 				fieldType = TypeSymbol.Void;
 			}
 			else
 			{
-				fieldType = ResolveType(substitutedTypeName);
+				fieldType = ResolveType(field.Type, substitution);
 				if (fieldType is null)
 				{
 					if (!TryFindInvalidAggregateMember(templateMangledName, field.Name, isUnion: true, out _))
 					{
 						var currentFileContext = FileContexts[CurrentUnit!];
-						Diagnostics.Report(currentFileContext, field.Span, $"Could not resolve field type '{substitutedTypeName}' during generic instantiation of '{instName}'", DiagnosticIds.CouldNotResolveFieldTypeDuringGenericInstantiationOf);
+						Diagnostics.Report(currentFileContext, field.Span, $"Could not resolve field type '{QuerySubstitutedSignature(field.Type, substitutionMap)}' during generic instantiation of '{instName}'", DiagnosticIds.CouldNotResolveFieldTypeDuringGenericInstantiationOf);
 						RegisterInvalidAggregateMember(instName, field.Name, field, DiagnosticIds.CouldNotResolveFieldTypeDuringGenericInstantiationOf, isUnion: true);
 					}
 					continue;
