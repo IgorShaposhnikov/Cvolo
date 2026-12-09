@@ -182,6 +182,14 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Resolves an exact generated declaration without reconstructing its linkage name.
+	/// </summary>
+	internal FunctionSymbol? FindGeneratedFunctionSymbol(SyntaxNode declaration)
+	{
+		return _generatedFunctionSymbols.GetValueOrDefault(declaration);
+	}
+
+	/// <summary>
 	/// Registers a materialized extension member, constructor or promoted embedded method.
 	/// The exact generated symbol is retained even when multiple declarations share a
 	/// linkage spelling. Existing owner and linkage indexes serve name-based consumers.

@@ -333,7 +333,7 @@ internal sealed class FunctionBodyValidator(
 		}
 
 		var lookupOverloadedName = context.GetOverloadedMangledName(baseMangledName, lookupParams);
-		var funcSymbol = context.Globals.Lookup(lookupOverloadedName) as FunctionSymbol;
+		var funcSymbol = context.FindGeneratedFunctionSymbol(method) ?? context.Globals.Lookup(lookupOverloadedName) as FunctionSymbol;
 
 		if (funcSymbol is not null)
 		{

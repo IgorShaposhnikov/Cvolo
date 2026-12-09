@@ -73,7 +73,8 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 		var symbol = new FunctionSymbol(overloadedName, returnType, parameters)
 		{
 			Visibility = declaration.Visibility,
-			DeclaringUnit = context.CurrentUnit
+			DeclaringUnit = context.CurrentUnit,
+			CallableKind = CallableKind.InstanceExtension
 		};
 		context.Globals.Declare(symbol);
 
@@ -95,7 +96,8 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 			declaration.Attributes,
 			declaration.Modifier,
 			visibility: declaration.Visibility);
-		context.RegisterGeneratedFunction(generated, symbol);
+		context.RegisterGeneratedExtension(generated, symbol, baseType);
+		context.SetMonomorphizationState(symbol, MonomorphizationState.Pending);
 		context.RegisterProtocolDefaultImplementation(baseType, declaration, symbol);
 		return symbol;
 	}
