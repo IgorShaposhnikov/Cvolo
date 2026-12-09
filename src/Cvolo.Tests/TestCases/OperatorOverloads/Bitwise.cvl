@@ -57,6 +57,8 @@ int main() {
     Console.WriteLine($"left={left.Bits}");
     Console.WriteLine($"right={right.Bits}");
     Console.WriteLine($"complement={complement.Bits}");
+    uint fixedComplement = ~(uint)12;
+    Console.WriteLine($"fixedComplement={fixedComplement}");
     Console.WriteLine($"empty={!b}");
     return 0;
 }
