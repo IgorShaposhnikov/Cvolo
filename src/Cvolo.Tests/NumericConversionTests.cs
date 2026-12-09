@@ -4,6 +4,7 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Core.AST.Base;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Expressions;
@@ -166,6 +167,237 @@ public sealed class NumericConversionTests : CompilerTestBase
 		Assert.True(NumericConversionSemantics.TryEvaluateIntegerConstant(binary, null, out var value, out var type));
 		Assert.Equal(new BigInteger(expected), value);
 		Assert.Equal(TypeSymbol.Int, type);
+	}
+
+	/// <summary>
+	/// Declaration probes do not publish provisional operations. Final
+	/// storage evaluation consumes the operation supplied by validation.
+	/// </summary>
+	[Fact]
+	public void FinalStaticEvaluationRequiresPublishedBinaryBinding()
+	{
+		var context = new BindingContext();
+		var left = new IntegerLiteralExpressionSyntax(default, 2147483647);
+		var right = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, left, "+", right);
+		var expression = new UnaryExpressionSyntax(default, "+", sum);
+
+		var preliminary = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer);
+		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(preliminary.Value).Value);
+		Assert.Empty(context.ResolvedBinaryExpressions);
+
+		var missing = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		Assert.IsType<ConstantUnsupported>(missing.Value);
+		Assert.Empty(context.ResolvedBinaryExpressions);
+
+		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
+		Assert.True(binding.IsSuccess);
+		context.ResolvedBinaryExpressions.Add(sum, binding);
+
+		var final = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		Assert.Equal(new BigInteger(int.MinValue), Assert.IsType<IntegerConstant>(final.Value).Value);
+		Assert.Same(binding, Assert.Single(context.ResolvedBinaryExpressions).Value);
+	}
+
+	/// <summary>
+	/// The operation execution boundary consumes selected types and target
+	/// facts directly, without a binding context or source name resolution.
+	/// </summary>
+	[Fact]
+	public void SelectedConstantOperationsExecuteWithoutBindingContext()
+	{
+		var target = TargetContext.Create("i686-pc-linux-gnu", 4);
+		var input = new IntegerConstant(TypeSymbol.ULong, new BigInteger(4294967295UL), 64);
+		var cast = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.ConvertInteger, TypeSymbol.ULong, TypeSymbol.NInt);
+		var native = Assert.IsType<IntegerConstant>(ConstantOperationEvaluator.EvaluateUnary(cast, input, target).Value);
+		Assert.Equal(TypeSymbol.NInt, native.Type);
+		Assert.Equal(32, native.Width);
+		Assert.Equal(new BigInteger(-1), native.Value);
+		Assert.IsType<ConstantDependent>(ConstantOperationEvaluator.EvaluateUnary(cast, input, null).Value);
+		Assert.IsType<ConstantUnsupported>(ConstantOperationEvaluator.EvaluateUnary(cast, new BooleanConstant(true), target).Value);
+
+		var negate = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.Negate, TypeSymbol.NInt, TypeSymbol.NInt);
+		var positive = Assert.IsType<IntegerConstant>(ConstantOperationEvaluator.EvaluateUnary(negate, native, target).Value);
+		Assert.Equal(BigInteger.One, positive.Value);
+
+		var left = new IntegerLiteralExpressionSyntax(default, 2147483647);
+		var right = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, left, "+", right);
+		var binding = BinaryExpressionBinder.BindScalarBuiltin(sum, TypeSymbol.Int)!;
+		var maximum = new IntegerConstant(TypeSymbol.Int, new BigInteger(int.MaxValue), 32);
+		var one = new IntegerConstant(TypeSymbol.Int, BigInteger.One, 32);
+		var wrapped = Assert.IsType<IntegerConstant>(ConstantOperationEvaluator.EvaluateBinary(binding, maximum, one, target).Value);
+		Assert.Equal(TypeSymbol.Int, wrapped.Type);
+		Assert.Equal(new BigInteger(int.MinValue), wrapped.Value);
+		Assert.IsType<ConstantUnsupported>(ConstantOperationEvaluator.EvaluateBinary(binding, new BooleanConstant(true), one, target).Value);
+	}
+
+	/// <summary>
+	/// Selected operation requests reuse exact scalar facts in one snapshot.
+	/// A different operand or a new revision cannot inherit a stale result.
+	/// </summary>
+	[Fact]
+	public void SelectedConstantOperationQueriesTrackInputsAndPublication()
+	{
+		var context = new BindingContext();
+		var cast = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.ConvertInteger, TypeSymbol.ULong, TypeSymbol.NInt);
+		context.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4));
+		var maximum = new IntegerConstant(TypeSymbol.ULong, new BigInteger(4294967295UL), 64);
+		var one = new IntegerConstant(TypeSymbol.ULong, BigInteger.One, 64);
+
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, context, default).Value).Value);
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, context, default).Value).Value);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Hits);
+		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, one, context, default).Value).Value);
+		Assert.Equal(2L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
+
+		var next = new BindingContext(context.SemanticQueries.ApplyChanges(new QueryInputs()));
+		next.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		Assert.Equal(new BigInteger(4294967295UL), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, next, default).Value).Value);
+		Assert.Equal(0L, next.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Reuses);
+
+		var literal = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, literal, "+", literal);
+		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
+		var operand = new IntegerConstant(TypeSymbol.Int, BigInteger.One, 32);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
+		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+
+		context.ResolvedBinaryExpressions.Add(sum, binding);
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+		Assert.Throws<OperationCanceledException>(() => ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, cancellation.Token));
+		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Hits);
+		GC.KeepAlive(context);
+	}
+
+	/// <summary>
+	/// Binding selects every compound operation before execution. The
+	/// evaluator can then reuse the bound tree without rebinding source.
+	/// </summary>
+	[Fact]
+	public void ConstantBindingAndExecutionAreSeparate()
+	{
+		var context = new BindingContext();
+		var left = new IntegerLiteralExpressionSyntax(default, 2147483647);
+		var right = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, left, "+", right);
+		var cast = new UnaryExpressionSyntax(default, "(long)", sum);
+
+		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
+		context.ResolvedBinaryExpressions.Add(sum, binding);
+
+		var bound = ConstantExpressionEvaluator.BindConstant(cast, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		Assert.Equal(TypeSymbol.Long, bound.ResultType);
+		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
+
+		var result = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
+		Assert.Equal(TypeSymbol.Long, result.Type);
+		Assert.Equal(new BigInteger(int.MinValue), result.Value);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
+
+		// The tree owns the selected operations; removing the publication
+		// cannot force execution to resolve the original source expression.
+		context.ResolvedBinaryExpressions.Clear();
+		var repeated = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
+		Assert.Equal(result, repeated);
+		Assert.Empty(context.ResolvedBinaryExpressions);
+	}
+
+	/// <summary>
+	/// A bound tree contains selected target-width values and must not be
+	/// executed in another semantic revision, even when its syntax is equal.
+	/// </summary>
+	[Fact]
+	public void BoundConstantRequestCannotCrossBindingContexts()
+	{
+		var first = new BindingContext();
+		first.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4));
+		var literal = new IntegerLiteralExpressionSyntax(default, 4294967295UL, "ulong");
+		var cast = new UnaryExpressionSyntax(default, "(nint)", literal);
+		var request = ConstantExpressionEvaluator.BindConstant(cast, first, IntegerConstantPolicy.NumericProbe);
+
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(request, first).Value).Value);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		next.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		Assert.Throws<InvalidOperationException>(() => ConstantExpressionEvaluator.EvaluateBoundConstant(request, next));
+
+		var rebound = ConstantExpressionEvaluator.BindConstant(cast, next, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(new BigInteger(4294967295UL), Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(rebound, next).Value).Value);
+	}
+
+	/// <summary>
+	/// An invalid left operation remains the result when a later operand
+	/// is nonconstant; binding the tree does not replace evaluation order.
+	/// </summary>
+	[Fact]
+	public void BoundConstantRetainsEarlierOperandFailure()
+	{
+		var context = new BindingContext();
+		var one = new IntegerLiteralExpressionSyntax(default, 1);
+		var zero = new IntegerLiteralExpressionSyntax(default, 0);
+		var division = new BinaryExpressionSyntax(default, one, "/", zero);
+		var runtime = new IdentifierExpressionSyntax(default, "runtime");
+		var expression = new BinaryExpressionSyntax(default, division, "+", runtime);
+
+		var bound = ConstantExpressionEvaluator.BindConstant(expression, context, IntegerConstantPolicy.NumericProbe);
+		var result = Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
+		Assert.Equal(DiagnosticIds.DivisionByZeroConstant, result.DiagnosticId);
+	}
+
+	/// <summary>
+	/// Ordinary consumers agree on the independently expected wrapped value.
+	/// Checked extents deliberately retain their wider signed arithmetic.
+	/// </summary>
+	[Fact]
+	public void OrdinaryAndCheckedConstantPoliciesPreserveTheirDomains()
+	{
+		var context = new BindingContext();
+		var left = new IntegerLiteralExpressionSyntax(default, 2147483647);
+		var right = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, left, "+", right);
+
+		foreach (var policy in new[] { IntegerConstantPolicy.DefaultArgument, IntegerConstantPolicy.NumericProbe, IntegerConstantPolicy.EdgeOperand, IntegerConstantPolicy.GlobalInitializer })
+		{
+			var result = ConstantExpressionEvaluator.Evaluate(sum, context, policy);
+			var integer = Assert.IsType<IntegerConstant>(result.Value);
+			Assert.Equal(TypeSymbol.Int, integer.Type);
+			Assert.Equal(new BigInteger(int.MinValue), integer.Value);
+			Assert.Equal(32, integer.Width);
+		}
+
+		var extent = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.Evaluate(sum, context, IntegerConstantPolicy.CheckedExtent).Value);
+		Assert.Equal(TypeSymbol.Long, extent.Type);
+		Assert.Equal(new BigInteger(2147483648L), extent.Value);
+		Assert.Equal(64, extent.Width);
+	}
+
+	/// <summary>
+	/// Fixed binary32 bit oracles straddle the midpoint at large integer
+	/// magnitudes, including the signed path and ties to even.
+	/// </summary>
+	[Theory]
+	[InlineData(9223372586610589695UL, false, 0x5f000000UL)]
+	[InlineData(9223372586610589696UL, false, 0x5f000000UL)]
+	[InlineData(9223372586610589697UL, false, 0x5f000001UL)]
+	[InlineData(4611686293305294847UL, true, 0xde800000UL)]
+	[InlineData(4611686293305294848UL, true, 0xde800000UL)]
+	[InlineData(4611686293305294849UL, true, 0xde800001UL)]
+	public void IntegerToBinary32RoundsAtExactMidpoints(ulong magnitude, bool negative, ulong expectedBits)
+	{
+		var value = new BigInteger(magnitude);
+		if (negative)
+			value = -value;
+
+		Assert.Equal(expectedBits, FloatingConstant.FromInteger(value, TypeSymbol.Float).Bits);
 	}
 
 	/// <summary>

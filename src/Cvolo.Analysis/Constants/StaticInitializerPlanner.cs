@@ -27,7 +27,7 @@ internal sealed class StaticInitializerPlanner(BindingContext context)
 		if (expression is StructInitializationExpressionSyntax initializer && target is StructTypeSymbol structure)
 			return BuildAggregate(structure, initializer);
 
-		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer);
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
 		if (result is BooleanConstant boolean && target.Equals(TypeSymbol.Bool))
 			return new StaticInitializerPlan(new StaticIntegerInitializer(boolean.Value ? 1UL : 0UL));
 

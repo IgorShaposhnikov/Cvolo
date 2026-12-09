@@ -37,7 +37,8 @@ public sealed class DefaultFunctionParameterPackageTests : IDisposable
   </PropertyGroup>
 </Project>
 """);
-		File.WriteAllText(Path.Combine(producerDirectory, "DefaultApi.cvl"), """
+		var producerSourcePath = Path.Combine(producerDirectory, "DefaultApi.cvl");
+		File.WriteAllText(producerSourcePath, """
 namespace DefaultApi;
 
 public int Add(int first, int second = 5)
@@ -66,6 +67,17 @@ public enum Mode : ulong
 }
 
 public Mode Select(Mode value = Mode.High)
+{
+    return value;
+}
+
+enum HiddenMode : byte
+{
+    First,
+    Second
+}
+
+public int CountModes(int value = HiddenMode.Count)
 {
     return value;
 }
@@ -108,6 +120,13 @@ public Mode Select(Mode value = Mode.High)
 			var enumDefault = Assert.Single(select.Parameters).Default!;
 			Assert.StartsWith("type-key-v1:", enumDefault.EnumIdentity);
 			Assert.Equal("8000000000000000", enumDefault.EnumBits);
+
+			Assert.DoesNotContain(unit.Enums, candidate => candidate.Name == "HiddenMode");
+			var countModes = Assert.Single(unit.Functions, candidate => candidate.Name == "CountModes");
+			var countDefault = Assert.Single(countModes.Parameters).Default!;
+			Assert.Equal("Integer", countDefault.Kind);
+			Assert.Equal("int", countDefault.TypeName);
+			Assert.Equal("2", countDefault.Value);
 		}
 
 		var cache = new PackageCache(Path.Combine(_root, "cache"));
@@ -139,7 +158,8 @@ int main()
         && Wrapped() == (-2147483647L - 1L)
         && Wrapped() == Wrapped(2147483647 + 1)
         && Rounded() == 16777216.0 && Rounded() == Rounded(16777217.0f)
-        && Select() == Mode.High && Select() == Select(Mode.High) ? 0 : 1;
+        && Select() == Mode.High && Select() == Select(Mode.High)
+        && CountModes() == 2 && CountModes() == CountModes(2) ? 0 : 1;
 }
 """);
 
@@ -169,6 +189,42 @@ int main()
 		Assert.NotNull(process);
 		Assert.True(process!.WaitForExit(10_000), $"Compiled app '{executable}' did not exit within 10 seconds.");
 		Assert.Equal(0, process.ExitCode);
+
+		// Change only the producer-private dependency, not the public signature.
+		// A new build must bake the new value while the original archive remains unchanged.
+		var producerSource = File.ReadAllText(producerSourcePath);
+		var updatedSource = producerSource.Replace("    Second", "    Second,\n    Third", StringComparison.Ordinal);
+		Assert.NotEqual(producerSource, updatedSource);
+		File.WriteAllText(producerSourcePath, updatedSource);
+
+		var rebuiltPackagePath = Path.Combine(_root, "DefaultApi.rebuilt.cvlib");
+		PackPipeline.Execute(producerDirectory, new PackOptions
+		{
+			OutputPath = rebuiltPackagePath,
+			SigningKeyPath = signingKey,
+			Targets = [TargetTriple.HostTriple()],
+			StripSource = true
+		});
+
+		AssertPrivateEnumDefault(packagePath, "2");
+		AssertPrivateEnumDefault(rebuiltPackagePath, "3");
+	}
+
+	/// <summary>
+	/// The public default payload is a canonical integer; the private enum
+	/// that produced it is not needed to reconstruct the public callable.
+	/// </summary>
+	private static void AssertPrivateEnumDefault(string packagePath, string expected)
+	{
+		using var archive = CvlArchiveReader.Read(packagePath);
+		var api = PackageApiMetadata.Read(archive);
+		var unit = Assert.Single(api.Units);
+		Assert.DoesNotContain(unit.Enums, candidate => candidate.Name == "HiddenMode");
+		var function = Assert.Single(unit.Functions, candidate => candidate.Name == "CountModes");
+		var payload = Assert.Single(function.Parameters).Default!;
+		Assert.Equal("Integer", payload.Kind);
+		Assert.Equal("int", payload.TypeName);
+		Assert.Equal(expected, payload.Value);
 	}
 
 	/// <summary>
