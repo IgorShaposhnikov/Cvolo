@@ -13,6 +13,13 @@ Adds explicit partial package analysis for editors while preserving strict proje
   semantic coverage and package-specific failures. Snapshot edits preserve these facts.
 - Local navigation and references remain available in partial snapshots; rename is
   rejected because the complete reference set cannot be established.
+- `Diagnostic.IsProvisional` marks call-resolution findings that may change when unavailable
+  package declarations become available. Diagnostic IDs, messages, and original severity are
+  preserved; clients may present these findings as preliminary without hiding other errors.
+- Immutable local semantic tokens carry `Readonly` consistently at declarations and uses.
+  The declared type does not inherit the local's modifier.
+- Compact named initializer recovery preserves the written fields, semantic tokens, and
+  reference lenses during trailing-comma edits. Trailing commas remain syntax errors.
 - Incompatible package API metadata is reported with package identity. Unavailable
   packages and their blocked dependants do not contribute unverified symbols.
 - Package locks are published only after successful installation, with complete
