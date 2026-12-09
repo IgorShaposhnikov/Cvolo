@@ -41,7 +41,7 @@ public sealed class Binder
 	{
 		ArgumentNullException.ThrowIfNull(observer);
 		// Seal target inputs before any pass can publish a target-sensitive fact.
-		_ = _context.Target;
+		BodyEnvironmentInputs.Prepare(_context, units);
 
 		void RunPass(string passName, Action run)
 		{

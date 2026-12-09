@@ -1,5 +1,7 @@
 namespace BankSystem.IO;
 
+using BankSystem.Core;
+
 extern int SetConsoleOutputCP(int codePage);
 extern void printf(string format, ...);
 

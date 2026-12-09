@@ -37,25 +37,7 @@ internal sealed class GenericFunctionInstantiator(
 	/// </summary>
 	public string? ResolveFunctionTemplateName(string name, SymbolTable scope)
 	{
-		var localMangled = context.GetMangledName(name, context.CurrentNamespace);
-		if (context.GenericFunctionTemplates.ContainsKey(localMangled))
-			return localMangled;
-
-		if (context.CurrentUnit is not null)
-		{
-			var activeUsings = context.GetActiveUsings(context.CurrentUnit);
-
-			foreach (var ns in activeUsings)
-			{
-				var candidateMangled = context.GetMangledName(name, ns);
-				if (context.GenericFunctionTemplates.ContainsKey(candidateMangled))
-					return candidateMangled;
-			}
-		}
-
-		if (context.GenericFunctionTemplates.ContainsKey(name))
-			return name;
-		return null;
+		return context.ResolveCallableTemplate(name, BindingContext.CallableTemplateKind.Generic);
 	}
 
 	/// <summary>
@@ -82,30 +64,21 @@ internal sealed class GenericFunctionInstantiator(
 			substitutionMap[templateDecl.GenericParameters[i]] = typeArgs[i];
 		}
 
-		// Resolves one template signature type after applying the current substitution map.
-		TypeSymbol ResolveSubstitutedType(string typeName)
-		{
-			// Substitute placeholders inside type name strings first
-			var substitutedTypeName = context.QuerySubstitutedSignature(typeName, substitutionMap, matchConstructedTokens: true);
+		var signature = context.QueryCallableSignature(templateDecl.ReturnType, templateDecl.Parameters.Select(parameter => parameter.Type), substitutionMap);
+		var returnType = ResolveRequiredSignatureType(signature.Return, substitutionMap, templateUnit, templateDecl.NameSpan);
+		if (returnType is null)
+			return null;
 
-			if (substitutedTypeName.StartsWith("refvar ") || substitutedTypeName.StartsWith("ref "))
-			{
-				var isMutable = substitutedTypeName.StartsWith("refvar ");
-				var innerName = isMutable ? substitutedTypeName.Substring(7) : substitutedTypeName.Substring(4);
-				var innerType = ResolveSubstitutedType(innerName);
-				return new PointerTypeSymbol(innerType, isMutable);
-			}
-
-			return context.ResolveType(substitutedTypeName)!;
-		}
-
-		var returnType = ResolveSubstitutedType(templateDecl.ReturnType);
 		var parameters = new List<ParameterSymbol>();
 		var instParameters = new List<ParameterSyntax>();
 
-		foreach (var param in templateDecl.Parameters)
+		for (var index = 0; index < templateDecl.Parameters.Count; index++)
 		{
-			var paramType = ResolveSubstitutedType(param.Type);
+			var param = templateDecl.Parameters[index];
+			var paramType = ResolveRequiredSignatureType(signature.Parameters[index], substitutionMap, templateUnit, param.Span);
+			if (paramType is null)
+				return null;
+
 			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
@@ -219,6 +192,7 @@ internal sealed class GenericFunctionInstantiator(
 		if (context.TryGetFunctionSpecialization(key, instName, method, out var existing))
 			return existing;
 
+		var declaringUnit = template.DeclaringUnit ?? context.RequireFunctionTemplateUnit(method);
 		var isAssociated = method.IsAssociated;
 		var overloadTable = isAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
 
@@ -226,24 +200,8 @@ internal sealed class GenericFunctionInstantiator(
 		for (var i = 0; i < method.GenericParameters.Count; i++)
 			substitutionMap[method.GenericParameters[i]] = typeArgs[i];
 
-		// Resolves one template signature type after applying the current substitution map.
-		TypeSymbol? ResolveSubstitutedType(string typeName)
-		{
-			var substitutedTypeName = context.QuerySubstitutedSignature(typeName, substitutionMap, matchConstructedTokens: true);
-
-			if (substitutedTypeName.StartsWith("refvar ", StringComparison.Ordinal)
-				|| substitutedTypeName.StartsWith("ref ", StringComparison.Ordinal))
-			{
-				var isMutable = substitutedTypeName.StartsWith("refvar ", StringComparison.Ordinal);
-				var innerName = isMutable ? substitutedTypeName[7..] : substitutedTypeName[4..];
-				var innerType = ResolveSubstitutedType(innerName);
-				return innerType is null ? null : new PointerTypeSymbol(innerType, isMutable);
-			}
-
-			return context.ResolveType(substitutedTypeName);
-		}
-
-		var returnType = ResolveSubstitutedType(method.ReturnType);
+		var signature = context.QueryCallableSignature(method.ReturnType, method.Parameters.Select(parameter => parameter.Type), substitutionMap);
+		var returnType = ResolveRequiredSignatureType(signature.Return, substitutionMap, declaringUnit, method.NameSpan);
 		if (returnType is null)
 			return null;
 
@@ -255,13 +213,14 @@ internal sealed class GenericFunctionInstantiator(
 		if (!isAssociated)
 			parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(template.OwnerType, isMutable: false)));
 
-		foreach (var param in method.Parameters)
+		for (var index = 0; index < method.Parameters.Count; index++)
 		{
-			var paramType = ResolveSubstitutedType(param.Type);
+			var param = method.Parameters[index];
+			var paramType = ResolveRequiredSignatureType(signature.Parameters[index], substitutionMap, declaringUnit, param.Span);
 			if (paramType is null)
 				return null;
 
-			var substituted = SubstituteParameter(param, paramType, substitutionMap, template.DeclaringUnit);
+			var substituted = SubstituteParameter(param, paramType, substitutionMap, declaringUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
 		}
@@ -270,7 +229,7 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			Visibility = method.Visibility,
 			SafetyTier = method.Modifier ?? SafetyTier.Safe,
-			DeclaringUnit = context.CurrentUnit,
+			DeclaringUnit = declaringUnit,
 			CallableKind = isAssociated ? CallableKind.Associated : CallableKind.InstanceExtension
 		};
 
@@ -288,7 +247,7 @@ internal sealed class GenericFunctionInstantiator(
 		// MonomorphizedExtensionDecls); mark the specialization Pending until that completes.
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
 		context.Globals.Declare(instSymbol);
-		context.SymbolUnits[instName] = context.CurrentUnit!;
+		context.SymbolUnits[instName] = declaringUnit;
 
 		if (!overloadTable.TryGetValue(template.BaseMangledName, out var candidates))
 		{
@@ -335,25 +294,7 @@ internal sealed class GenericFunctionInstantiator(
 	/// </summary>
 	public string? ResolveInterfaceFunctionTemplateName(string name, SymbolTable scope)
 	{
-		var localMangled = context.GetMangledName(name, context.CurrentNamespace);
-		if (context.InterfaceFunctionTemplates.ContainsKey(localMangled))
-			return localMangled;
-
-		if (context.CurrentUnit is not null)
-		{
-			var activeUsings = context.GetActiveUsings(context.CurrentUnit);
-
-			foreach (var ns in activeUsings)
-			{
-				var candidateMangled = context.GetMangledName(name, ns);
-				if (context.InterfaceFunctionTemplates.ContainsKey(candidateMangled))
-					return candidateMangled;
-			}
-		}
-
-		if (context.InterfaceFunctionTemplates.ContainsKey(name))
-			return name;
-		return null;
+		return context.ResolveCallableTemplate(name, BindingContext.CallableTemplateKind.Interface);
 	}
 
 
@@ -563,29 +504,21 @@ internal sealed class GenericFunctionInstantiator(
 		// specializations are never promoted to Ready.
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
 
-		// Resolves one dispatch signature type after applying the current substitution map.
-		TypeSymbol ResolveSubstitutedType(string typeName)
-		{
-			var substitutedTypeName = context.QuerySubstitutedSignature(typeName, substitutionMap, matchConstructedTokens: true);
+		var signature = context.QueryCallableSignature(templateDecl.ReturnType, templateDecl.Parameters.Select(parameter => parameter.Type), substitutionMap);
+		var returnType = ResolveRequiredSignatureType(signature.Return, substitutionMap, templateUnit, templateDecl.NameSpan);
+		if (returnType is null)
+			return null;
 
-			if (substitutedTypeName.StartsWith("refvar ") || substitutedTypeName.StartsWith("ref "))
-			{
-				var isMutable = substitutedTypeName.StartsWith("refvar ");
-				var innerName = isMutable ? substitutedTypeName.Substring(7) : substitutedTypeName.Substring(4);
-				var innerType = ResolveSubstitutedType(innerName);
-				return new PointerTypeSymbol(innerType, isMutable);
-			}
-
-			return context.ResolveType(substitutedTypeName)!;
-		}
-
-		var returnType = ResolveSubstitutedType(templateDecl.ReturnType);
 		var parameters = new List<ParameterSymbol>();
 		var instParameters = new List<ParameterSyntax>();
 
-		foreach (var param in templateDecl.Parameters)
+		for (var index = 0; index < templateDecl.Parameters.Count; index++)
 		{
-			var paramType = ResolveSubstitutedType(param.Type);
+			var param = templateDecl.Parameters[index];
+			var paramType = ResolveRequiredSignatureType(signature.Parameters[index], substitutionMap, templateUnit, param.Span);
+			if (paramType is null)
+				return null;
+
 			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
@@ -682,25 +615,7 @@ internal sealed class GenericFunctionInstantiator(
 	/// </summary>
 	public string? ResolveProtocolFunctionTemplateName(string name, SymbolTable scope)
 	{
-		var localMangled = context.GetMangledName(name, context.CurrentNamespace);
-		if (context.ProtocolFunctionTemplates.ContainsKey(localMangled))
-			return localMangled;
-
-		if (context.CurrentUnit is not null)
-		{
-			var activeUsings = context.GetActiveUsings(context.CurrentUnit);
-
-			foreach (var ns in activeUsings)
-			{
-				var candidateMangled = context.GetMangledName(name, ns);
-				if (context.ProtocolFunctionTemplates.ContainsKey(candidateMangled))
-					return candidateMangled;
-			}
-		}
-
-		if (context.ProtocolFunctionTemplates.ContainsKey(name))
-			return name;
-		return null;
+		return context.ResolveCallableTemplate(name, BindingContext.CallableTemplateKind.Protocol);
 	}
 
 	/// <summary>
@@ -917,6 +832,61 @@ internal sealed class GenericFunctionInstantiator(
 
 			var boundDefault = DefaultArgumentBinder.Bind(syntax, parameterType, context);
 			return (new ParameterSymbol(parameter.Name, parameterType, boundDefault), syntax);
+		}
+		finally
+		{
+			context.CurrentUnit = previousUnit;
+			context.CurrentNamespace = previousNamespace;
+		}
+	}
+
+	/// <summary>
+	/// Reports an unresolved specialization signature at the defining source.
+	/// Do not register a generated callable with a missing semantic type.
+	/// </summary>
+	private TypeSymbol? ResolveRequiredSignatureType(BindingContext.SignatureTypePlan plan, IReadOnlyDictionary<string, TypeSymbol> substitutions, CompilationUnitSyntax declaringUnit, TextSpan span)
+	{
+		var type = ResolveSignatureType(plan, substitutions, declaringUnit);
+		if (type is null)
+		{
+			context.Diagnostics.Report(context.FileContexts[declaringUnit], span,
+				$"Cannot resolve type '{plan.Text}'.", DiagnosticIds.CannotResolveType);
+		}
+
+		return type;
+	}
+
+	/// <summary>
+	/// Signature type names belong to the declaring unit, just like canonical
+	/// defaults and body binding. Restore the caller even on a failed resolution.
+	/// </summary>
+	private TypeSymbol? ResolveSignatureType(BindingContext.SignatureTypePlan plan, IReadOnlyDictionary<string, TypeSymbol> substitutions, CompilationUnitSyntax declaringUnit)
+	{
+		if (plan.Argument is { } argument)
+			return substitutions[argument];
+
+		if (plan.IsReference)
+		{
+			var referent = ResolveSignatureType(plan.Referent!, substitutions, declaringUnit);
+			return referent is null ? null : new PointerTypeSymbol(referent, plan.IsMutable);
+		}
+
+		return ResolveDefinitionType(plan.Text, declaringUnit);
+	}
+
+	/// <summary>
+	/// Resolves a substituted spelling under the defining unit, restoring the
+	/// caller's namespace and imports even if resolution fails.
+	/// </summary>
+	private TypeSymbol? ResolveDefinitionType(string typeName, CompilationUnitSyntax declaringUnit)
+	{
+		var previousUnit = context.CurrentUnit;
+		var previousNamespace = context.CurrentNamespace;
+		try
+		{
+			context.CurrentUnit = declaringUnit;
+			context.CurrentNamespace = declaringUnit.NamespaceDeclaration?.Name;
+			return context.ResolveType(typeName);
 		}
 		finally
 		{

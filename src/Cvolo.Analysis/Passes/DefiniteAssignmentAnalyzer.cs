@@ -1,3 +1,5 @@
+using Cvolo.Analysis.Queries;
+using System.Runtime.CompilerServices;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -18,8 +20,16 @@ namespace Cvolo.Analysis.Passes;
 /// reaching it has initialized the accessed storage. Projections (struct fields and constant array
 /// elements) are tracked with <see cref="MovePath"/> identities shared with the ownership pass.
 /// </summary>
-internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
+internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 {
+	private BindingContext Context => context ?? throw new InvalidOperationException("Closed body analysis cannot read the binder.");
+	private IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol>? _closedVariables;
+	private string? _closedFile;
+	private IReadOnlyDictionary<string, TypeSymbol>? _closedResolvedTypes;
+	private IReadOnlyDictionary<string, VariableSymbol?>? _closedGlobals;
+	private QueryContext? _closedQuery;
+	private IReadOnlyDictionary<LambdaExpressionSyntax, IReadOnlyList<TypeSymbol>>? _closedLambdas;
+
 	// Maps a live 'ref'/'refvar' local name to the move path of the storage it references, so
 	// assignments to the reference project onto the underlying owner's path.
 	private readonly Dictionary<string, MovePath> _referenceProvenance = [];
@@ -34,44 +44,100 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	// Innermost breakable/continuable constructs, used to route break/continue edge states.
 	private readonly List<FlowFrameBase> _frames = [];
+	private readonly List<QueryDiagnostic> _diagnostics = [];
+	private readonly ConditionalWeakTable<SymbolTable, object> _scopeIdentities = new();
+	private IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> _callPlans = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
 
 	/// <summary>
 	/// Analyzes a concrete function body, seeding its local scope with initialized parameters.
 	/// </summary>
-	public void Analyze(FunctionDeclarationSyntax func)
+	public BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func)
+	{
+		return Analyze(func, allowReuse: true);
+	}
+
+	/// <summary>
+	/// Runs the original binder-local adapter for a differential check against
+	/// the immutable body adapter. Both paths share the same flow solver.
+	/// </summary>
+	internal BodyFlowAnalysisResult AnalyzeRevisionLocal(FunctionDeclarationSyntax func)
+	{
+		return Analyze(func, allowReuse: false);
+	}
+
+	private BodyFlowAnalysisResult Analyze(FunctionDeclarationSyntax func, bool allowReuse)
 	{
 		if (!func.HasBody)
-			return;
+			return new BodyFlowAnalysisResult([], []);
 
+		using var reads = Context.SemanticQueries.BeginReadCapture();
+		if (allowReuse && ClosedBodyFlowQueries.TryAnalyze(Context, func, out var closed))
+			return new BodyFlowAnalysisResult(closed.Diagnostics, reads.Complete());
+
+		_diagnostics.Clear();
 		_referenceProvenance.Clear();
 		_reportedSpans.Clear();
 		_reportedVariantSpans.Clear();
 		_frames.Clear();
+		_callPlans = BodyFlowQueries.Prepare(Context, func.Body!);
 
-		var scope = new SymbolTable(context.Globals);
+		var scope = new SymbolTable(Context.Globals);
 
 		// Template bodies reference their own type parameters; resolve them as placeholders so
 		// flow analysis can inspect concrete union operations without reporting bogus unknown types.
 		if (func.GenericParameters.Count > 0)
-			context.PushGenericScope("Function", func.Name, func.GenericParameters);
+			Context.PushGenericScope("Function", func.Name, func.GenericParameters);
 
 		try
 		{
 			// Parameters are initialized on function entry.
 			foreach (var param in func.Parameters)
 			{
-				var type = context.ResolveType(param.Type);
+				var type = Context.ResolveType(param.Type);
 				if (type != null)
 					scope.Declare(new VariableSymbol(param.Name, type, false) { IsInitialized = true, Origin = OriginKind.Parameter });
 			}
 
 			AnalyzeBlock(func.Body, scope, new State());
+			return new BodyFlowAnalysisResult(Array.AsReadOnly(_diagnostics.ToArray()), reads.Complete());
 		}
 		finally
 		{
 			if (func.GenericParameters.Count > 0)
-				context.PopGenericScope();
+				Context.PopGenericScope();
+
+			_callPlans = new Dictionary<CallExpressionSyntax, CallFlowPlan>();
+			_diagnostics.Clear();
 		}
+	}
+
+	/// <summary>
+	/// Runs the same solver on a reconstructed body with captured bindings. Every
+	/// symbol belongs to this computation and no binder is available.
+	/// </summary>
+	internal static void AnalyzeClosed(QueryContext query, BlockStatementSyntax body, SymbolTable scope,
+		IReadOnlyDictionary<VariableDeclarationSyntax, VariableSymbol> variables, IReadOnlyDictionary<CallExpressionSyntax, CallFlowPlan> calls,
+		IReadOnlyDictionary<string, TypeSymbol> resolvedTypes, IReadOnlyDictionary<string, VariableSymbol?> globals,
+		IReadOnlyDictionary<LambdaExpressionSyntax, IReadOnlyList<TypeSymbol>> lambdas, string filePath)
+	{
+		var analyzer = new DefiniteAssignmentAnalyzer(null)
+		{
+			_closedVariables = variables,
+			_callPlans = calls,
+			_closedResolvedTypes = resolvedTypes,
+			_closedGlobals = globals,
+			_closedLambdas = lambdas,
+			_closedFile = filePath,
+			_closedQuery = query
+		};
+		analyzer.AnalyzeBlock(body, scope, new State());
+		foreach (var diagnostic in analyzer._diagnostics)
+		{
+			query.Report(diagnostic);
+		}
+
+		if (analyzer._diagnostics.Count != 0)
+			query.SetStatus(QueryResultStatus.SemanticError);
 	}
 
 	// Statement flow
@@ -98,6 +164,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	private State? AnalyzeStatement(SyntaxNode stmt, SymbolTable scope, State state)
 	{
+		_closedQuery?.CheckCancellation();
 		switch (stmt)
 		{
 			case VariableDeclarationSyntax v:
@@ -156,7 +223,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	private State? AnalyzeDeclaration(VariableDeclarationSyntax v, SymbolTable scope, State state)
 	{
-		if (!context.VariableSymbols.TryGetValue(v, out var symbol))
+		var variables = _closedVariables ?? Context.VariableSymbols;
+		if (!variables.TryGetValue(v, out var symbol))
 		{
 			if (v.Initializer != null)
 				state = AnalyzeExpression(v.Initializer, scope, state);
@@ -256,8 +324,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		var entry = AnalyzeExpression(fe.Collection, scope, state);
 
 		var bodyScope = new SymbolTable(scope);
-		var itemType = context.ResolveType(fe.ItemBindingTypeName ?? fe.ItemTypeName ?? string.Empty)
-			?? TypeSymbol.Int;
+		var itemTypeName = fe.ItemBindingTypeName ?? fe.ItemTypeName ?? string.Empty;
+		var itemType = ResolveNamedType(itemTypeName) ?? TypeSymbol.Int;
 		bodyScope.Declare(new VariableSymbol(fe.ItemName, itemType, isMutable: false) { IsInitialized = true });
 
 		var frame = new LoopFrame();
@@ -299,7 +367,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 				{
 					caseState = afterExpr;
 				}
-				else if (switchUnion?.FindField(@case.VariantName) is not null)
+				else if (GetMemberType(switchUnion, @case.VariantName) is not null)
 				{
 					caseState = SetActiveVariant(afterExpr, switchPath, @case.VariantName);
 				}
@@ -327,6 +395,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	private State AnalyzeExpression(ExpressionSyntax expr, SymbolTable scope, State state)
 	{
+		_closedQuery?.CheckCancellation();
 		switch (expr)
 		{
 			case IdentifierExpressionSyntax id:
@@ -455,14 +524,15 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	private void AnalyzeLambda(LambdaExpressionSyntax lambda, SymbolTable scope, State state)
 	{
 		var lambdaScope = new SymbolTable(scope);
-		var delegateType = context.ResolvedLambdas.TryGetValue(lambda, out var binding) ? binding.Delegate : null;
+		var delegateType = _closedLambdas is null && Context.ResolvedLambdas.TryGetValue(lambda, out var binding) ? binding.Delegate : null;
+		var closedParameters = _closedLambdas is { } lambdas ? lambdas[lambda] : null;
 
 		for (var i = 0; i < lambda.Parameters.Count; i++)
 		{
 			var param = lambda.Parameters[i];
-			var type = delegateType is not null && i < delegateType.Parameters.Count
-				? delegateType.Parameters[i].Type
-				: param.ExplicitType is not null ? context.ResolveType(param.ExplicitType) : null;
+			var type = closedParameters is not null
+				? closedParameters[i]
+				: ResolveLambdaParameterType(delegateType, param, i);
 
 			if (type is not null)
 			{
@@ -485,6 +555,18 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		{
 			AnalyzeBlock(bodyBlock, lambdaScope, lambdaState);
 		}
+	}
+
+	/// <summary>
+	/// Resolves the parameter of a binder-local lambda when no captured signature
+	/// is available. Closed execution supplies the already bound parameter types.
+	/// </summary>
+	private TypeSymbol? ResolveLambdaParameterType(DelegateTypeSymbol? delegateType, LambdaParameterSyntax parameter, int index)
+	{
+		if (delegateType is not null && index < delegateType.Parameters.Count)
+			return delegateType.Parameters[index].Type;
+
+		return parameter.ExplicitType is not null ? Context.ResolveType(parameter.ExplicitType) : null;
 	}
 
 	private State AnalyzeUnary(UnaryExpressionSyntax u, SymbolTable scope, State state)
@@ -558,14 +640,16 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	private State AnalyzeCall(CallExpressionSyntax call, SymbolTable scope, State state)
 	{
-		context.ResolvedCalls.TryGetValue(call, out var func);
+		// A synthetic node not exposed by the syntax traversal still uses the
+		// same flow-plan authority, never an independent classification rule.
+		var plan = _callPlans.TryGetValue(call, out var captured)
+			? captured
+			: BodyFlowQueries.GetCallPlan(Context, call);
 
 		for (var i = 0; i < call.Arguments.Count; i++)
 		{
 			var argument = call.Arguments[i];
-			var mutableReference = func != null
-				&& i < func.Parameters.Count
-				&& func.Parameters[i].Type is PointerTypeSymbol { IsMutable: true };
+			var mutableReference = plan.IsMutableReference(i);
 
 			if (mutableReference)
 			{
@@ -621,6 +705,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	/// </summary>
 	private (State? True, State? False) AnalyzeCondition(ExpressionSyntax expr, SymbolTable scope, State state)
 	{
+		_closedQuery?.CheckCancellation();
 		switch (expr)
 		{
 			case BooleanLiteralExpressionSyntax b:
@@ -657,7 +742,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 					var evaluated = AnalyzeExpression(ip.Operand, scope, state);
 					var testedUnion = GetTaggedUnionType(ip.Operand, scope);
 					var testedPath = testedUnion is not null ? ResolveMovePath(ip.Operand) : null;
-					if (testedPath is not null && testedUnion?.FindField(ip.VariantName) is not null)
+					if (testedPath is not null && GetMemberType(testedUnion, ip.VariantName) is not null)
 					{
 						// The true edge proves the tested variant; the false edge only rules it out,
 						// leaving an already-known different variant intact.
@@ -684,9 +769,10 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	// Reads and assignments
 	private void CheckIdentifierRead(IdentifierExpressionSyntax id, SymbolTable scope, State state)
 	{
-		if (scope.Lookup(id.Name) is not VariableSymbol symbol)
+		var symbol = ReadScopeVariable(scope, id.Name, out var facts);
+		if (symbol is null)
 			return;
-		if (symbol.IsInitialized || symbol.Origin == OriginKind.Global)
+		if (facts!.IsInitialized || facts.IsGlobal)
 			return;
 
 		var path = ResolveMovePath(id) ?? new MovePath(id.Name);
@@ -746,7 +832,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		if (lvalue is MemberAccessExpressionSyntax member
 			&& GetTaggedUnionType(member.Expression, scope) is { } union
 			&& ResolveMovePath(member.Expression) is { } unionRoot
-			&& union.FindField(member.MemberName) is not null)
+			&& GetMemberType(union, member.MemberName) is not null)
 		{
 			state = AddAssigned(state, unionRoot);
 			return SetActiveVariant(state, unionRoot, member.MemberName);
@@ -783,34 +869,94 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	/// </summary>
 	private bool IsAggregateFullyAssigned(MovePath path, TypeSymbol? type, State state)
 	{
+		if (type is not (StructTypeSymbol or ArrayTypeSymbol))
+			return false;
+
+		if (_closedQuery is { } query)
+		{
+			if (AggregateAssignmentQueries.TryEvaluate(query, path, type, state.Assigned, out var covered))
+				return covered;
+
+			throw new InvalidOperationException("Closed aggregate shape was not captured.");
+		}
+
+		if (AggregateAssignmentQueries.TryEvaluate(Context.SemanticQueries, path, type, state.Assigned, out var assigned))
+			return assigned;
+
 		switch (type)
 		{
 			case StructTypeSymbol structType:
-				if (structType.Fields.Count == 0)
-					return false;
-				foreach (var field in structType.Fields)
-					if (!IsDefinitelyAssigned(path.Append(ProjectionStep.Field(field.Name)), field.Type, state))
-						return false;
-				return true;
+				return BodyFlowTypeQueries.AreStructFieldsAssigned(Context.SemanticQueries, structType,
+					(step, childType) => IsDefinitelyAssigned(path.Append(step), childType, state));
 
 			case ArrayTypeSymbol arrayType:
-				if (arrayType.Size == 0)
-					return false;
-				for (var i = 0; i < arrayType.Size; i++)
-					if (!IsDefinitelyAssigned(path.Append(ProjectionStep.FixedIndex(i)), arrayType.ElementType, state))
-						return false;
-				return true;
+				return BodyFlowTypeQueries.AreArrayElementsAssigned(arrayType,
+					(step, childType) => IsDefinitelyAssigned(path.Append(step), childType, state));
 
 			default:
 				return false;
 		}
 	}
 
+	/// <summary>
+	/// Captures the exact lexical lookup result, including absence and entry
+	/// availability. Scope tokens and type identities remain revision-local.
+	/// The symbol itself is used only by the current solver.
+	/// </summary>
+	private VariableSymbol? ReadScopeVariable(SymbolTable scope, string name, out VariableReadFact? facts)
+	{
+		var symbol = scope.Lookup(name) as VariableSymbol;
+		if (_closedVariables is not null)
+		{
+			facts = CaptureVariable(symbol);
+			return symbol;
+		}
+
+		var scopeIdentity = _scopeIdentities.GetValue(scope, static _ => new object());
+		var key = new QueryInput<VariableReadFact?>("body.flow.scope-variable", (scopeIdentity, name));
+		facts = Context.SemanticQueries.ObserveBindingInput(key, CaptureVariable(symbol));
+		return symbol;
+	}
+
+	/// <summary>
+	/// Separates selected global type and availability from spelling selection.
+	/// A replacement of the selected declaration's type is a distinct read
+	/// even when the name lookup result can be reused.
+	/// </summary>
+	private VariableSymbol? ReadGlobalVariable(string name)
+	{
+		if (_closedGlobals is { } globals)
+			return globals[name];
+
+		var symbol = Context.ResolveGlobalReference(name, out _);
+		if (symbol is not null)
+		{
+			var key = new QueryInput<VariableReadFact?>("body.flow.global-variable", symbol.QualifiedGlobalName);
+			Context.SemanticQueries.ObserveBindingInput(key, CaptureVariable(symbol));
+		}
+
+		return symbol;
+	}
+
+	private bool IsScopeGlobal(SymbolTable scope, string name)
+	{
+		ReadScopeVariable(scope, name, out var facts);
+		return facts is { IsGlobal: true };
+	}
+
+	private static VariableReadFact? CaptureVariable(VariableSymbol? symbol)
+	{
+		return symbol is null ? null : new VariableReadFact(symbol.Type.Identity, symbol.IsInitialized, symbol.Origin == OriginKind.Global);
+	}
+
+	private sealed record VariableReadFact(TypeIdentity Type, bool IsInitialized, bool IsGlobal);
+
 	private bool IsRootInitialized(string root, SymbolTable scope)
 	{
-		if (scope.Lookup(root) is VariableSymbol variable)
-			return variable.IsInitialized || variable.Origin == OriginKind.Global;
-		return context.ResolveGlobalReference(root, out _) != null;
+		if (ReadScopeVariable(scope, root, out var facts) is not null)
+			return facts!.IsInitialized || facts.IsGlobal;
+
+		return ReadGlobalVariable(root) is not null;
 	}
 
 	private bool IsExhaustive(SwitchStatementSyntax s, SymbolTable scope)
@@ -818,20 +964,17 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		if (s.Cases.Any(c => c.IsDefault))
 			return true;
 
-		return ResolveType(s.Expression, scope) switch
-		{
-			EnumTypeSymbol enumType when !enumType.IsFlags =>
-				enumType.Variants.All(v => s.Cases.Any(c => c.VariantName == v.Name)),
-			UnionTypeSymbol unionType =>
-				unionType.Fields.All(f => s.Cases.Any(c => c.VariantName == f.Name)),
-			_ => false
-		};
+		var type = ResolveType(s.Expression, scope);
+		var cases = s.Cases.Select(c => c.VariantName);
+		return _closedQuery is { } query
+			? BodyFlowTypeQueries.IsExhaustive(query, type, cases)
+			: BodyFlowTypeQueries.IsExhaustive(Context.SemanticQueries, type, cases);
 	}
 
 	private TypeSymbol? ResolveCaseVariableType(SwitchCaseSyntax @case, SwitchStatementSyntax s, SymbolTable scope)
 		=> ResolveType(s.Expression, scope) switch
 		{
-			UnionTypeSymbol unionType => unionType.FindField(@case.VariantName)?.Type,
+			UnionTypeSymbol unionType => GetMemberType(unionType, @case.VariantName),
 			EnumTypeSymbol enumType => enumType.StorageType,
 			_ => null
 		};
@@ -851,7 +994,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		var type = ResolveType(expr, scope);
 		if (type is PointerTypeSymbol pointer)
 			type = pointer.ReferencedType;
-		return type is UnionTypeSymbol { IsUnsafe: false } union ? union : null;
+		return GetTaggedUnion(type);
 	}
 
 	/// <summary>
@@ -867,6 +1010,15 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		return path is not null && state.ActiveVariants.TryGetValue(path, out var active)
 			? active
 			: null;
+	}
+
+	/// <summary>
+	/// Reads the captured type spelling in closed execution and the current
+	/// binder otherwise. An uncaptured closed lookup is a contract violation.
+	/// </summary>
+	private TypeSymbol? ResolveNamedType(string name)
+	{
+		return _closedResolvedTypes is { } types ? types[name] : Context.ResolveType(name);
 	}
 
 	private bool TryGetInitializerVariant(ExpressionSyntax expr, out string? variant)
@@ -889,9 +1041,14 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 			_ => null
 		};
 
-		if (typeName is null || context.ResolveType(typeName) is not UnionTypeSymbol { IsUnsafe: false } union)
+		if (typeName is null)
 			return false;
-		if (union.FindField(initializers[0].MemberName) is null)
+
+		var type = ResolveNamedType(typeName);
+		if (GetTaggedUnion(type) is not { } union)
+			return false;
+
+		if (GetMemberType(union, initializers[0].MemberName) is null)
 			return false;
 
 		variant = initializers[0].MemberName;
@@ -929,7 +1086,22 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	}
 
 	private UnionTypeSymbol? GetTaggedUnionTypeForPath(MovePath path, SymbolTable scope)
-		=> ResolvePathType(path, scope) is UnionTypeSymbol { IsUnsafe: false } union ? union : null;
+	{
+		return GetTaggedUnion(ResolvePathType(path, scope));
+	}
+
+	/// <summary>
+	/// Uses the same tag-policy query in local and closed execution.
+	/// </summary>
+	private UnionTypeSymbol? GetTaggedUnion(TypeSymbol? type)
+	{
+		if (type is not UnionTypeSymbol)
+			return null;
+
+		return _closedQuery is { } query
+			? BodyFlowTypeQueries.GetTaggedUnion(query, type)
+			: BodyFlowTypeQueries.GetTaggedUnion(Context.SemanticQueries, type);
+	}
 
 	/// <summary>
 	/// Rejects every dotted projection of a tagged union whose variant is not proven active.
@@ -945,7 +1117,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 		if (GetTaggedUnionType(member.Expression, scope) is not { } unionType)
 			return;
-		if (unionType.FindField(member.MemberName) is null)
+		if (GetMemberType(unionType, member.MemberName) is null)
 			return; // The validator already reports unknown variants.
 
 		var unionPath = ResolveMovePath(member.Expression);
@@ -970,13 +1142,19 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 			return;
 		if (!_reportedVariantSpans.Add((member.Span.Start, member.Span.End)))
 			return;
-		if (context.CurrentUnit is not { } unit)
-			return;
+		var filePath = _closedFile;
+		if (filePath is null)
+		{
+			if (Context.CurrentUnit is not { } unit)
+				return;
+
+			filePath = Context.FileContexts[unit].FilePath;
+		}
 
 		var message = active is null
 			? $"Cannot read variant '{member.MemberName}' of union '{unionType.Name}': the active variant is not known at this point. Use 'is' or 'switch'."
 			: $"Cannot read variant '{member.MemberName}' of union '{unionType.Name}': its active variant is '{active}'. Use 'is' or 'switch' to check the variant.";
-		context.Diagnostics.Report(context.FileContexts[unit], member.Span, message, DiagnosticIds.InactiveUnionVariantRead);
+		_diagnostics.Add(new QueryDiagnostic(filePath, member.Span, DiagnosticIds.InactiveUnionVariantRead, message, DiagnosticSeverity.Error));
 	}
 
 	private static State SetActiveVariant(State state, MovePath path, string variant)
@@ -1018,8 +1196,8 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 	private State InvalidateGlobalActiveFacts(State state, SymbolTable scope)
 	{
 		var globals = state.ActiveVariants.Keys
-			.Where(path => context.ResolveGlobalReference(path.Root, out _) is not null
-				|| scope.Lookup(path.Root) is VariableSymbol { Origin: OriginKind.Global })
+			.Where(path => ReadGlobalVariable(path.Root) is not null
+				|| IsScopeGlobal(scope, path.Root))
 			.ToList();
 		if (globals.Count == 0)
 			return state;
@@ -1046,6 +1224,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	private void CollectAssignedPaths(SyntaxNode node, List<MovePath> paths)
 	{
+		_closedQuery?.CheckCancellation();
 		switch (node)
 		{
 			case BinaryExpressionSyntax { Operator: "=" } assign
@@ -1091,21 +1270,32 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		return path;
 	}
 
+	/// <summary>
+	/// Both execution paths use the same member selection query. Closed bodies
+	/// demand it through their active parent rather than starting another root.
+	/// </summary>
+	private TypeSymbol? GetMemberType(TypeSymbol? type, string? name)
+	{
+		return _closedQuery is { } query
+			? BodyFlowTypeQueries.GetMemberType(query, type, name)
+			: BodyFlowTypeQueries.GetMemberType(Context.SemanticQueries, type, name);
+	}
+
 	private TypeSymbol? ResolveType(ExpressionSyntax expr, SymbolTable scope)
 	{
 		switch (expr)
 		{
 			case IdentifierExpressionSyntax id:
-				if (scope.Lookup(id.Name) is VariableSymbol variable)
+				if (ReadScopeVariable(scope, id.Name, out _) is { } variable)
 					return variable.Type;
-				return context.ResolveGlobalReference(id.Name, out _)?.Type;
+				return ReadGlobalVariable(id.Name)?.Type;
 
 			case MemberAccessExpressionSyntax m:
 				return ResolveType(m.Expression, scope) switch
 				{
-					StructTypeSymbol s => s.FindField(m.MemberName)?.Type,
-					UnionTypeSymbol u => u.FindField(m.MemberName)?.Type,
-					PointerTypeSymbol p when p.ReferencedType is StructTypeSymbol ps => ps.FindField(m.MemberName)?.Type,
+					StructTypeSymbol structure => GetMemberType(structure, m.MemberName),
+					UnionTypeSymbol union => GetMemberType(union, m.MemberName),
+					PointerTypeSymbol p when p.ReferencedType is StructTypeSymbol ps => GetMemberType(ps, m.MemberName),
 					_ => null
 				};
 
@@ -1135,9 +1325,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 
 	private TypeSymbol? ResolvePathType(MovePath path, SymbolTable scope)
 	{
-		var type = scope.Lookup(path.Root) is VariableSymbol variable
-			? variable.Type
-			: context.ResolveGlobalReference(path.Root, out _)?.Type;
+		var type = (ReadScopeVariable(scope, path.Root, out _) ?? ReadGlobalVariable(path.Root))?.Type;
 
 		if (type is null)
 			return null;
@@ -1147,8 +1335,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 			type = step.Kind == ProjectionStepKind.Field
 				? type switch
 				{
-					StructTypeSymbol s => s.FindField(step.Name!)?.Type,
-					UnionTypeSymbol u => u.FindField(step.Name!)?.Type,
+					StructTypeSymbol or UnionTypeSymbol => GetMemberType(type, step.Name),
 					_ => null
 				}
 				: type switch
@@ -1230,14 +1417,19 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext context)
 		if (!_reportedSpans.Add((span.Start, span.End)))
 			return;
 
-		var unit = context.CurrentUnit;
-		if (unit is null)
-			return;
+		var filePath = _closedFile;
+		if (filePath is null)
+		{
+			if (Context.CurrentUnit is not { } unit)
+				return;
+
+			filePath = Context.FileContexts[unit].FilePath;
+		}
 
 		var message = path.Depth == 0
 			? $"Variable '{path.Root}' may be uninitialized on this path."
 			: $"'{path}' may be uninitialized on this path.";
-		context.Diagnostics.Report(context.FileContexts[unit], span, message, DiagnosticIds.UseOfPossiblyUninitializedVariable);
+		_diagnostics.Add(new QueryDiagnostic(filePath, span, DiagnosticIds.UseOfPossiblyUninitializedVariable, message, DiagnosticSeverity.Error));
 	}
 
 	// Support types

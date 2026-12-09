@@ -21,24 +21,7 @@ internal static class BinaryExpressionBinder
 		TypeSymbol? rightType)
 	{
 		if (binary.Operator == "=")
-		{
-			// Discard assignment intentionally has no semantic left type. Every other assignment
-			// whose operand typing is incomplete is an error-bound operation rather than a
-			// fabricated successful primitive assignment.
-			var isDiscard = binary.Left is IdentifierExpressionSyntax { Name: "_" };
-			if ((!isDiscard && leftType is null) || rightType is null)
-				return Error(binary, leftType, rightType, BinaryBindingErrorKind.UnresolvedOperand);
-
-			return Success(
-				binary,
-				leftType,
-				rightType,
-				IdentityOrNull(leftType),
-				IdentityOrNull(rightType),
-				leftType ?? rightType,
-				leftType ?? rightType,
-				BuiltinBinaryOperatorKind.Assignment);
-		}
+			return BindAssignment(binary, leftType, rightType);
 
 		if (leftType is null || rightType is null)
 			return Error(binary, leftType, rightType, BinaryBindingErrorKind.UnresolvedOperand);
@@ -114,6 +97,40 @@ internal static class BinaryExpressionBinder
 			rightType,
 			errorOwner is null ? BinaryBindingErrorKind.InvalidOperator : BinaryBindingErrorKind.OperatorOverloadNoMatch,
 			errorOwner);
+	}
+
+	/// <summary>
+	/// Binds an already proven builtin scalar operation without accessing a
+	/// declaration universe. The caller must establish absence of overloads.
+	/// The primitive rules are shared with ordinary binary binding.
+	/// </summary>
+	internal static ResolvedBinaryExpression? BindScalarBuiltin(BinaryExpressionSyntax binary, TypeSymbol type)
+	{
+		if (binary.Operator == "=")
+			return BindAssignment(binary, type, type);
+
+		return TryBindBoolean(binary, type, type, type, type)
+			?? TryBindNumeric(binary, type, type, type, type);
+	}
+
+	private static ResolvedBinaryExpression BindAssignment(BinaryExpressionSyntax binary, TypeSymbol? leftType, TypeSymbol? rightType)
+	{
+		// Discard assignment intentionally has no semantic left type. Every other assignment
+		// whose operand typing is incomplete is an error-bound operation rather than a
+		// fabricated successful primitive assignment.
+		var isDiscard = binary.Left is IdentifierExpressionSyntax { Name: "_" };
+		if ((!isDiscard && leftType is null) || rightType is null)
+			return Error(binary, leftType, rightType, BinaryBindingErrorKind.UnresolvedOperand);
+
+		return Success(
+			binary,
+			leftType,
+			rightType,
+			IdentityOrNull(leftType),
+			IdentityOrNull(rightType),
+			leftType ?? rightType,
+			leftType ?? rightType,
+			BuiltinBinaryOperatorKind.Assignment);
 	}
 
 	private static ResolvedBinaryExpression? TryBindNullEquality(

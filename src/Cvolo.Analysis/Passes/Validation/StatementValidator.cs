@@ -104,6 +104,10 @@ internal sealed class StatementValidator(
 		if (block is null)
 			return;
 
+		// Only the root block owns a binding observation scope. Nested lexical
+		// blocks contribute to it; recursively demanded specializations have
+		// independent scopes and also contribute their actual reads to the caller.
+		using var reads = ReferenceEquals(block, currentFunc.Body) ? context.SemanticQueries.BeginReadCapture() : null;
 		_validation.LabelScopes.Push([]);
 		try
 		{
@@ -111,6 +115,9 @@ internal sealed class StatementValidator(
 			{
 				CheckStatement(stmt, scope, currentFunc);
 			}
+
+			if (reads is not null)
+				context.RecordBodyBindingReads(currentFunc, reads.Complete());
 		}
 		finally
 		{
@@ -781,15 +788,24 @@ internal sealed class StatementValidator(
 			context.Diagnostics.Report(currentFileContext, varDecl.Span, "Array size exceeds stack allocation safety threshold", DiagnosticIds.ArraySizeExceedsStackAllocationSafetyThreshold);
 		}
 
-		var varSymbol = new VariableSymbol(varDecl.Name, resolvedType, varDecl.IsMutable)
+		scope.Declare(PublishLocal(context, varDecl, resolvedType));
+	}
+
+	/// <summary>
+	/// Publishes the current local symbol for an already validated declaration.
+	/// Cached binding results use the same publication path as ordinary binding.
+	/// </summary>
+	internal static VariableSymbol PublishLocal(BindingContext context, VariableDeclarationSyntax declaration, TypeSymbol type)
+	{
+		var symbol = new VariableSymbol(declaration.Name, type, declaration.IsMutable)
 		{
-			IsInitialized = varDecl.Initializer != null,
-			IsExplicitVal = varDecl.IsExplicitVal,
-			IsHeapAllocated = varDecl.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax
+			IsInitialized = declaration.Initializer is not null,
+			IsExplicitVal = declaration.IsExplicitVal,
+			IsHeapAllocated = declaration.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax
 		};
 
-		scope.Declare(varSymbol);
-		context.VariableSymbols[varDecl] = varSymbol;
+		context.VariableSymbols[declaration] = symbol;
+		return symbol;
 	}
 
 	/// <summary>

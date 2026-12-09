@@ -1,0 +1,62 @@
+# INC 11.2 — architecture checkpoint and remaining work
+
+Authority: INC 11.2 v0.5.0 R3 + ID1, especially §§2–8, 10–19 and 20.4; Work Package 11.2; common contracts in 11.8. Inspected implementation baseline: `a47f791588a74951c9fd030f0de4ac230219013c` (develop/0.0.21-architecture).
+
+This is a checkpoint, not final acceptance. No language-policy change is proposed.
+
+## Architectural finding
+
+The runtime and its real clients are valuable progress. The restricted `ScalarBodyBindingQueries` evaluator, however, has grown a parallel lexical/type validation path alongside `StatementValidator` and `ExpressionValidator`. Its current finite domain is useful evidence of reuse, not a general BindBody implementation. Continuing to add syntax cases one by one would introduce duplicate semantic authority, increase capture cost, and make parity harder to establish. A completed flow diagnostic result is not a complete bound body or a verified normalized graph.
+
+Stop extending that parallel evaluator by language-feature enumeration. Preserve existing regressions and positive reuse evidence while converging on the existing Binder as the sole semantic producer. Use explicit immutable body inputs and complete result publication (or validated remapping of the entire result). If a computation cannot safely be reused, bind through the ordinary path and record the actual dependency; never label the rejection Success or claim that a full body was reused. Do not retire existing working paths until equivalence and actual reuse are demonstrated.
+
+## Current consumer ledger (inspected, incomplete)
+
+| Domain | Actual producer / consumer | Disposition |
+|---|---|---|
+| Runtime | Queries/QueryDefinition, QueryExecution, QuerySnapshot, QueryReadCapture | Typed request families, stamped inputs, recorded reads, validation, publication, cache modes; unit coverage exists. |
+| Workspace | ProjectSnapshot, WorkspaceSemanticInputs, BinderAdapter | Real managed snapshot client. BinderAdapter creates Binder with snapshot.SemanticQueries; still runs Binder per changed snapshot. Rebinding is not evidence of complete body reuse. |
+| Lookup | BindingContext global exact/bucket/qualified queries, OverloadResolver | Actual selected lookup evidence and negative dependencies; audit import/package/type-resolution completeness. |
+| Layout and type facts | TypeLayoutService, ClassificationAnalyzer, DefaultabilityAnalyzer, ABI consumers | Existing migrated clients; verify every independent cache and target/producer input before certifying. |
+| Callable defaults / evidence | CallDefaultQueries, callable specialization and contract resolution | Actual call/default/evidence consumers; complete generic body and producer dependency proof outstanding. |
+| Binding | FunctionBodyValidator, StatementValidator, ExpressionValidator, ScalarBodyBindingQueries | Restricted immutable result and current-syntax reattachment; not a complete canonical body. Consolidate computation rather than extending duplicate rules. |
+| Flow | FlowAnalysisPass, DefiniteAssignmentAnalyzer, ClosedBodyFlowQueries, BodyFlowQueries, AggregateAssignmentQueries | Real solver and immutable finite plans; complete diagnostic observation, actual reuse tests. Unsupported inputs use ordinary solver. |
+| Graph / proof | Existing compiler pipeline and downstream lowering | No complete normalized/verified graph integration established by the inspected body query tests. Exact effect/ABI/graph revision dependency and actual CLI/pack consumers remain to be audited with 11.4–11.8. |
+| Synchronization | BinderAdapter, ObservedBinderLock | No static BindLock in inspected BinderAdapter. Remaining call sites and shared mutable state must be audited before Q7 certification. |
+| Observation | QuerySnapshot statistics and semantic.query.completed | Counts and observer isolation present. Full overhead, retained memory and deterministic CLI/LSP evidence not established. |
+
+## Remaining implementation blocks
+
+Treat these as cohesive implementation blocks, not one commit per syntax case. Each block must have actual consumer coverage, documented oracle, tests, and a reviewable Conventional Commit. A separate defect fix is justified when CI exposes a defect. Do not rewrite history without explicit permission.
+
+1. **Canonical body boundary (Q5 migration slice).** Inventory all outputs of ordinary body validation, including diagnostics, syntax normalization/defaults, binary/call descriptors, locals, contextual results and later semantic registries. Define the complete immutable publication/remap contract and stable environment/body input. Refactor only the needed common producer boundary, keeping the existing algorithms. Prove parity with ordinary binding and actual warm reuse; retire the competing restricted semantic rules when their coverage is replaced. No requirement to independently implement every language feature in a second evaluator.
+2. **Semantic input closure.** Verify the real dependencies of the canonical producer: header/body, positive/negative lookup, visibility/imports, package/SDK, target, specialization/evidence, effect and ABI revisions. Close actual uncovered reads instead of adding speculative query families. Coordinate downstream graph/proof migration at the assigned INC boundaries; do not implement the entirety of future INCs here.
+3. **Runtime and consumer finalization.** Audit competing caches, cycle policies, cancellation and publication, isolation and remaining process-wide locks, result statuses and remap. Route actual managed CLI/tooling/pack consumers through shared lifecycle where required; preserve established orchestration and coordinate 11.8.
+4. **Acceptance and evidence.** Execute Q1–Q8 and §§15/19/20.5 scenarios, record exact SHA and commands, warm/cold/uncached results, real computation/reuse and dependency traces, old/new isolation, package/target edits, observer neutrality and measured overhead. Update this ledger with verified evidence and explicit gaps. Close only after mandatory gates are satisfied.
+
+## Evidence at inspected baseline
+
+- GitHub Actions run 48102991345, job 147607034570: Build + Tooling boundary checks passed; 1159 passed, 0 failed, 0 skipped. Compiler + package job not yet completed at inspection.
+- QueryRuntimeTests covers typed family identity, concurrent demand, nested cancellation, fault retry, validation recursion, dynamic dependency replacement, cache modes, observer-independent dependency capture and diagnostic transactions. Individual assertions and complete acceptance matrix still require audit.
+- SnapshotTests includes real default changes, overload addition/removal, old snapshot isolation, body plan absence/recovery, aggregate and reference binding, and comparison of closed body flow with revision-local solver. These are not by themselves proof of the complete Q1–Q8 matrix.
+- All new work after the inspected baseline requires its own CI evidence. No local build was run for this checkpoint.
+
+## Stop conditions
+
+Do not mark INC 11.2 complete based on test count, feature checklist, or a successful restricted query. Explicit Unsupported is not a complete bound body. Preserve full ordinary semantics and lifetime/ownership/safety diagnostics. No new Cvolo language features, PR or MR are authorized.
+
+## Canonical producer cutover (first bounded slice)
+
+The finite `body.bind.scalar` publication now stages the actual ordinary `StatementValidator.CheckBlock` result on misses. The duplicate block/local/assignment validator is removed; capture-time type probes remain solely for current lookup and remapping evidence. The staged result uses the existing query execution/publication algorithm; the root transfer contains immutable facts and actual observed dependency stamps, not a callback retaining the mutable Binder. Unavailable producer data is a reuse miss, not Success. The admitted format retains local declarations, complete builtin binary descriptors and exact selected calls/defaults; any diagnostic or unexpected output-registry growth rejects reuse. The finite shape and registry safeguard are not proof of coverage of all Binder outputs or all environment reads. Future expansion must extend the canonical output contract, not reimplement language validation. CI and consumer parity still need confirmation for this cutover.
+
+### Canonical cutover CI follow-up
+
+Baseline `404721e385728966e19d4d967db2348ca32ae179`: Actions 48106017293 / 147617850651 compiled but Tooling reported 1151 passed / 8 failed. The failures concern reuse of fixed arrays and aggregate borrows, not a reported semantic difference. Ordinary binding observes the snapshot-local `type.compound` symbol construction, which is not safe to validate across revisions. Compound wrapper interning is now explicitly local representation storage after element and extent resolution, not a competing semantic query. Actual alias/nominal and constant dependencies remain at resolution; the wrapper is never reused across universes. Existing reference identity tests and a new read-ledger test cover this distinction. Follow-up CI is required before declaring the regression resolved.
+
+## Producer environment closure (conservative body boundary)
+
+The body binding and closed flow queries now explicitly require the actual sealed target/SDK facts and captured workspace package inputs, including the package count (removal). The common input is captured once at the Binder entry; workspace metadata includes serialized API, artifact fingerprint and contract data. This intentionally invalidates all admitted body queries on producer changes until narrower proven producer-specific dependencies exist. Ordinary project document text is excluded from this environment input. This is not complete semantic-input closure: standalone package contract capture, specialization/effect/ABI dependencies and finer invalidation remain to be audited. Baseline e909fb22c9ca18c8e1748c052680f651a40c0bff: Tooling job 147632519142 passed 1165 tests; the compiler/package job was still running at inspection.
+
+### Specialization signature CI follow-up
+
+Baseline 67cd2c865be55b495bd9728bca41edafa3800c16 passed Tooling 1166/1166 (job 147636251694). The preceding compiler run (147632519837) failed BankSystem with a null signature parameter during instantiation (1768 passed, 1 failed). The BankSystem printer definition lacks its own Core import; definition-site resolution must not inherit the caller's imports. Add the missing import and diagnose unresolved specialized signatures before registration, rather than dereferencing null. Preserve exact argument slots under reference wrappers before textual substitution. Full compiler/package CI remains required.

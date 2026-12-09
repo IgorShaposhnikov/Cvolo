@@ -75,6 +75,12 @@ internal enum QueryResultStatus
 
 internal sealed record QueryResult<T>(T Value, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics);
 
+/// <summary>
+/// Root-demand-only transfer of an already completed builder result.
+/// The value and observations are immutable; the mutable builder is never retained.
+/// </summary>
+internal sealed record PreparedQueryValue(QueryRequest Request, object? Value, QueryResultStatus Status, IReadOnlyList<QueryDependency> Reads);
+
 internal sealed record QueryEntry(object? Value, object Stamp, IReadOnlyList<QueryDependency> Dependencies, QueryResultStatus Status, IReadOnlyList<QueryDiagnostic> Diagnostics)
 {
 	internal QueryResult<T> AsResult<T>()
@@ -116,6 +122,7 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	private readonly ICompilerObserver _observer = observer ?? NoopCompilerObserver.Instance;
 	private readonly Dictionary<QueryRequest, QueryEntry> _entries = new();
 	private readonly Dictionary<object, HashSet<QueryRequest>> _dependents = new();
+	private readonly Dictionary<int, QueryReadCapture> _captures = new();
 	private long _hits;
 	private long _computations;
 	private long _reuses;
@@ -148,6 +155,30 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 				: new InputEntry(value, new object());
 			Inputs = Inputs.WithEntry(key, entry);
 			InvalidateDependents(key);
+		}
+	}
+
+	/// <summary>
+	/// Records an immutable binding input actually read by a local consumer.
+	/// Unlike a query demand this does not create a synthetic computation.
+	/// Nested captures see the same stamp; uncached mode retains the observation.
+	/// </summary>
+	internal T ObserveBindingInput<T>(QueryInput<T> key, T value)
+	{
+		lock (_gate)
+		{
+			if (!_captures.TryGetValue(Environment.CurrentManagedThreadId, out var capture))
+				return value;
+
+			SetBindingInput(key, value);
+			var entry = Inputs.Read(key);
+			var dependency = new QueryDependency(key, entry.Stamp);
+			for (var current = capture; current is not null; current = current.Parent)
+			{
+				current.Add(dependency);
+			}
+
+			return (T)entry.Value!;
 		}
 	}
 
@@ -214,6 +245,42 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	/// </summary>
 	public QueryResult<TResult> GetResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, CancellationToken cancellation = default) where TKey : notnull
 	{
+		return GetResultCore<TResult>(definition.Request(key), null, cancellation);
+	}
+
+	/// <summary>
+	/// Attempts the ordinary lifecycle for a staged producer without supplying
+	/// a fresh result. On a miss the caller must run its canonical producer.
+	/// </summary>
+	internal bool TryGetPreparedResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key, out QueryResult<TResult> result) where TKey : notnull
+	{
+		try
+		{
+			result = GetResult(definition, key);
+			return true;
+		}
+		catch (PreparedQueryUnavailableException)
+		{
+			result = null!;
+			return false;
+		}
+	}
+
+	/// <summary>
+	/// Completes the same query lifecycle using an already produced immutable
+	/// value and its observed dependencies. No nested builder runs under the
+	/// evaluation gate, and no old builder can be invoked during validation.
+	/// </summary>
+	internal QueryResult<TResult> GetPreparedResult<TKey, TResult>(QueryDefinition<TKey, TResult> definition, TKey key,
+		TResult value, QueryResultStatus status, IReadOnlyList<QueryDependency> reads, CancellationToken cancellation = default) where TKey : notnull
+	{
+		var request = definition.Request(key);
+		var prepared = new PreparedQueryValue(request, value, status, reads);
+		return GetResultCore<TResult>(request, prepared, cancellation);
+	}
+
+	private QueryResult<TResult> GetResultCore<TResult>(QueryRequest request, PreparedQueryValue? prepared, CancellationToken cancellation)
+	{
 		// A waiting requester may cancel independently of the active evaluation.
 		while (!Monitor.TryEnter(_gate, 25))
 			cancellation.ThrowIfCancellationRequested();
@@ -227,8 +294,10 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			_executing = true;
 			try
 			{
-				var execution = new QueryExecution(this, cancellation, _limits);
-				return execution.Get(definition.Request(key)).AsResult<TResult>();
+				var execution = new QueryExecution(this, cancellation, _limits, prepared);
+				var entry = execution.Get(request);
+				RecordDemand(request, entry);
+				return entry.AsResult<TResult>();
 			}
 			finally
 			{
@@ -239,6 +308,71 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		finally
 		{
 			Monitor.Exit(_gate);
+		}
+	}
+
+	/// <summary>
+	/// Records the actual dependencies observed by a revision-local builder pass.
+	/// The scope is thread-confined, nestable, and independent of cache retention.
+	/// It does not authorize cross-revision reuse of the mutable builder.
+	/// </summary>
+	internal QueryReadCapture BeginReadCapture()
+	{
+		lock (_gate)
+		{
+			var thread = Environment.CurrentManagedThreadId;
+			var capture = new QueryReadCapture(this, thread, _captures.GetValueOrDefault(thread));
+			_captures[thread] = capture;
+			return capture;
+		}
+	}
+
+	internal void EndReadCapture(QueryReadCapture capture)
+	{
+		lock (_gate)
+		{
+			if (capture.Thread != Environment.CurrentManagedThreadId
+				|| !_captures.TryGetValue(capture.Thread, out var active) || !ReferenceEquals(active, capture))
+				throw new InvalidOperationException("Semantic read captures must close in their owning thread and nesting order.");
+
+			if (capture.Parent is { } parent)
+				_captures[capture.Thread] = parent;
+			else
+				_captures.Remove(capture.Thread);
+		}
+	}
+
+	/// <summary>
+	/// Captures the completed graph before eviction. Cache hits and validated
+	/// ancestor entries contribute the same reads as fresh evaluations.
+	/// </summary>
+	private void RecordDemand(QueryRequest request, QueryEntry entry)
+	{
+		if (!_captures.TryGetValue(Environment.CurrentManagedThreadId, out var capture))
+			return;
+
+		for (var current = capture; current is not null; current = current.Parent)
+		{
+			var pending = new Stack<(QueryRequest Request, QueryEntry Entry)>();
+			pending.Push((request, entry));
+			while (pending.TryPop(out var item))
+			{
+				if (!current.Add(new QueryDependency(item.Request, item.Entry.Stamp)))
+					continue;
+
+				foreach (var dependency in item.Entry.Dependencies)
+				{
+					if (dependency.Key is QueryRequest child && _entries.TryGetValue(child, out var published)
+						&& ReferenceEquals(published.Stamp, dependency.Stamp))
+					{
+						pending.Push((child, published));
+					}
+					else
+					{
+						current.Add(dependency);
+					}
+				}
+			}
 		}
 	}
 
@@ -285,6 +419,24 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		{
 			return _entries.TryGetValue(definition.Request(key), out var entry) ? entry.Dependencies : Array.Empty<QueryDependency>();
 		}
+	}
+
+	/// <summary>
+	/// Checks a staged producer's recorded stamp against this revision. An
+	/// uncached query's entry was deliberately discarded between root demands;
+	/// its actual observation can be recorded but cannot be reused by an ancestor.
+	/// </summary>
+	internal bool IsCurrentObservation(QueryDependency dependency)
+	{
+		if (dependency.Key is QueryRequest request)
+		{
+			if (_entries.TryGetValue(request, out var entry))
+				return ReferenceEquals(entry.Stamp, dependency.Stamp);
+
+			return Mode == QueryCacheMode.Uncached;
+		}
+
+		return Inputs.TryRead(dependency.Key, out var input) && ReferenceEquals(input.Stamp, dependency.Stamp);
 	}
 
 	internal bool TryGet(QueryRequest request, out QueryEntry entry)

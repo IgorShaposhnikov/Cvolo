@@ -480,4 +480,124 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(5, first.Get(parent, 0));
 		GC.KeepAlive(first);
 	}
+
+	/// <summary>
+	/// Actual read observation works even after graph eviction and includes
+	/// dependencies reached through hits and ancestor reuse. Nested observations
+	/// do not replace their parent's read set.
+	/// </summary>
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	public void BodyReadCaptureIncludesTransitiveDependencies(int mode)
+	{
+		var input = new QueryInput<int>("body.input");
+		var leaf = new QueryDefinition<int, int>("body.leaf", (query, _) => query.Read(input), revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("body.root", (query, key) => query.Require(leaf, key) + 1, revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 2);
+		var original = new QuerySnapshot(inputs);
+		Assert.Equal(3, original.Get(root, 0));
+		var next = original.ApplyChanges(inputs, (QueryCacheMode)mode);
+
+		using var outer = next.BeginReadCapture();
+		Assert.Equal(3, next.Get(root, 0));
+		using (var nested = next.BeginReadCapture())
+		{
+			Assert.Equal(3, next.Get(root, 0));
+			var observations = nested.Complete();
+			Assert.Contains(observations, read => Equals(input, read.Key));
+			Assert.Contains(observations, read => Equals(leaf.Request(0), read.Key));
+		}
+
+		next.SetBindingInput(input, 8);
+		Assert.Equal(9, next.Get(root, 0));
+		var reads = outer.Complete();
+		Assert.Equal(2, reads.Count(read => Equals(input, read.Key)));
+		Assert.Equal(2, reads.Where(read => Equals(input, read.Key)).Select(read => read.Stamp).Distinct().Count());
+		Assert.Contains(reads, read => Equals(root.Request(0), read.Key));
+		Assert.Equal(3, original.Get(root, 0));
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
+	/// Direct builder reads participate in nested capture and input invalidation
+	/// without fabricating a query or depending on graph retention.
+	/// </summary>
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	public void BindingInputObservationRecordsActualVersions(int mode)
+	{
+		var key = new QueryInput<int>("body.variable");
+		var definition = new QueryDefinition<int, int>("body.variable.consumer", (query, _) => query.Read(key), revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs(), mode: (QueryCacheMode)mode);
+		using var outer = snapshot.BeginReadCapture();
+		Assert.Equal(1, snapshot.ObserveBindingInput(key, 1));
+		Assert.Equal(1, snapshot.Get(definition, 0));
+
+		using (var nested = snapshot.BeginReadCapture())
+		{
+			Assert.Equal(1, snapshot.ObserveBindingInput(key, 1));
+			Assert.Equal(2, snapshot.ObserveBindingInput(key, 2));
+			var reads = nested.Complete();
+			Assert.Equal(2, reads.Count);
+			Assert.All(reads, read => Assert.Equal(key, read.Key));
+		}
+
+		Assert.Equal(2, snapshot.Get(definition, 0));
+		var observations = outer.Complete();
+		Assert.Equal(2, observations.Count(read => Equals(key, read.Key)));
+		Assert.Equal(2, observations.Where(read => Equals(key, read.Key)).Select(read => read.Stamp).Distinct().Count());
+	}
+
+	/// <summary>
+	/// A staged computation can reuse only a fully validated result. Missing
+	/// producer data is not a semantic result and is never cached.
+	/// </summary>
+	[Fact]
+	public void PreparedQueriesUseTheSamePublicationAndInvalidationLifecycle()
+	{
+		var input = new QueryInput<int>("prepared.input");
+		var definition = new QueryDefinition<string, int>("prepared.body", (query, key) =>
+		{
+			_ = query.Read(input);
+			return query.ReadPrepared<int>();
+		}, revisionIndependent: true);
+		var original = new QuerySnapshot(new QueryInputs().With(input, 1));
+
+		Assert.False(original.TryGetPreparedResult(definition, "body", out _));
+		Assert.Equal(0, original.Statistics.Entries);
+		IReadOnlyList<QueryDependency> reads;
+		using (var capture = original.BeginReadCapture())
+		{
+			original.ObserveBindingInput(input, 1);
+			reads = capture.Complete();
+		}
+
+		var first = original.GetPreparedResult(definition, "body", 10, QueryResultStatus.Success, reads);
+		Assert.Equal(10, first.Value);
+		Assert.Equal(QueryResultStatus.Success, first.Status);
+
+		var unchanged = original.ApplyChanges(original.Inputs);
+		Assert.True(unchanged.TryGetPreparedResult(definition, "body", out var reused));
+		Assert.Equal(first.Value, reused.Value);
+		Assert.Equal(first.Status, reused.Status);
+		Assert.Equal(1, unchanged.GetFamilyStatistics("prepared.body").Reuses);
+
+		var edited = original.ApplyChanges(original.Inputs.With(input, 2));
+		Assert.False(edited.TryGetPreparedResult(definition, "body", out _));
+		Assert.Equal(0, edited.Statistics.Entries);
+		using (var capture = edited.BeginReadCapture())
+		{
+			edited.ObserveBindingInput(input, 2);
+			reads = capture.Complete();
+		}
+
+		var changed = edited.GetPreparedResult(definition, "body", 20, QueryResultStatus.Success, reads);
+		Assert.Equal(20, changed.Value);
+		Assert.Equal(10, original.Get(definition, "body"));
+		GC.KeepAlive(original);
+	}
 }

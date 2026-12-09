@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Resolution;
 using System.Collections.Immutable;
 using System.Text.RegularExpressions;
 using Cvolo.Analysis.ABI;
@@ -1598,13 +1599,31 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Constructs compound symbols only after resolving their current element and extent.
-	/// The key retains a generation-local operand reference, never a reusable symbol from
-	/// an ancestor. Structural type identity remains owned by TypeUniverse.
+	/// Interns a current-revision compound symbol after semantic resolution of its
+	/// element and extent. Construction is a representation operation, not an
+	/// independent semantic fact: callers retain the actual lookup/extent reads.
+	/// The local table owns only wrappers over current symbol references.
 	/// </summary>
+	private readonly Dictionary<CompoundKey, TypeSymbol> _compoundSymbols = [];
+
 	private TypeSymbol ConstructCompound(CompoundKind kind, TypeSymbol element, int extent = 0)
 	{
-		return SemanticQueries.Get(CompoundType, new CompoundKey(kind, element, extent));
+		var key = new CompoundKey(kind, element, extent);
+		if (_compoundSymbols.TryGetValue(key, out var existing))
+			return existing;
+
+		TypeSymbol symbol = kind switch
+		{
+			CompoundKind.RawPointer => new RawPointerTypeSymbol(element),
+			CompoundKind.Reference => new PointerTypeSymbol(element, false),
+			CompoundKind.MutableReference => new PointerTypeSymbol(element, true),
+			CompoundKind.Array => new ArrayTypeSymbol(element, extent),
+			CompoundKind.Slice => new SliceTypeSymbol(element),
+			_ => throw new InvalidOperationException("Unknown compound type kind.")
+		};
+
+		_compoundSymbols.Add(key, symbol);
+		return symbol;
 	}
 
 	private enum CompoundKind
@@ -1637,19 +1656,6 @@ public sealed partial class BindingContext
 			return HashCode.Combine(Kind, System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(Element), Extent);
 		}
 	}
-
-	private static readonly QueryDefinition<CompoundKey, TypeSymbol> CompoundType = new("type.compound", (_, key) =>
-	{
-		return key.Kind switch
-		{
-			CompoundKind.RawPointer => new RawPointerTypeSymbol(key.Element),
-			CompoundKind.Reference => new PointerTypeSymbol(key.Element, false),
-			CompoundKind.MutableReference => new PointerTypeSymbol(key.Element, true),
-			CompoundKind.Array => new ArrayTypeSymbol(key.Element, key.Extent),
-			CompoundKind.Slice => new SliceTypeSymbol(key.Element),
-			_ => throw new InvalidOperationException("Unknown compound type kind.")
-		};
-	});
 
 	private static readonly QueryDefinition<NominalLookupKey, string?> NominalLookup = new("lookup.type.nominal", EvaluateNominalLookup, revisionIndependent: true);
 
@@ -1940,70 +1946,76 @@ public sealed partial class BindingContext
 	public VariableSymbol? ResolveGlobalReference(string shortName, SymbolTable? valueScope, out List<string>? ambiguousCandidates)
 	{
 		ambiguousCandidates = null;
-
-		// A namespace alias rewrites only the namespace prefix, so the canonical spelling is tried as
-		// a declaration key. Value precedence still comes first: ExpandNamespaceAlias declines to
-		// rewrite when 'valueScope' or a module global already owns the leading segment.
 		var canonicalName = ExpandNamespaceAlias(CurrentUnit, shortName, valueScope);
+		var own = string.IsNullOrEmpty(CurrentNamespace) ? null : GetMangledName(shortName, CurrentNamespace);
+		var imports = CurrentUnit is null
+			? Enumerable.Empty<string>()
+			: GetActiveUsings(CurrentUnit).Select(ns => GetMangledName(shortName, ns));
+		var key = new GlobalLookupKey(canonicalName, shortName, own, new OrderedLookupNames(imports));
 
-		// Qualified value paths are already canonical declaration keys. Accept them directly
-		// before applying short-name namespace/using resolution so calls such as
-		// Native.Callback(...) can bind a delegate-valued module global.
-		if (GlobalsByQualifiedName.TryGetValue(canonicalName, out var qualifiedGlobal))
-			return qualifiedGlobal;
+		GlobalsByQualifiedName.TryGetValue(canonicalName, out var qualified);
+		GlobalsByShortName.TryGetValue(shortName, out var candidates);
+		SemanticQueries.SetBindingInput(GlobalExactInput(canonicalName), qualified is not null);
+		SemanticQueries.SetBindingInput(GlobalBucketInput(shortName),
+			new OrderedLookupNames(candidates?.Select(candidate => candidate.QualifiedGlobalName) ?? []));
 
-		if (!GlobalsByShortName.TryGetValue(shortName, out var candidates))
+		var result = SemanticQueries.Get(GlobalLookup, key);
+		if (result.Exact)
+			return qualified;
+
+		if (result.Names.Names.Count > 1)
+		{
+			ambiguousCandidates = result.Names.Names.ToList();
 			return null;
-
-		// Own-namespace symbol shadows everything (C# nearer-scope rule).
-		if (!string.IsNullOrEmpty(CurrentNamespace))
-		{
-			var own = GetMangledName(shortName, CurrentNamespace);
-			foreach (var candidate in candidates)
-			{
-				if (candidate.QualifiedGlobalName == own)
-					return candidate;
-			}
 		}
 
-		var distinct = new List<string>();
-		VariableSymbol? single = null;
+		return result.Names.Names.Count == 1
+			? candidates!.First(candidate => candidate.QualifiedGlobalName == result.Names.Names[0])
+			: null;
+	}
 
-		// Root-namespace global.
-		foreach (var candidate in candidates)
+	private sealed record GlobalLookupKey(string Canonical, string ShortName, string? Own, OrderedLookupNames Imports);
+	private sealed record GlobalLookupResult(bool Exact, OrderedLookupNames Names);
+
+	private static readonly QueryDefinition<GlobalLookupKey, GlobalLookupResult> GlobalLookup =
+		new("lookup.global.visible", EvaluateGlobalLookup, revisionIndependent: true);
+
+	private static QueryInput<bool> GlobalExactInput(string name)
+	{
+		return new QueryInput<bool>("lookup.global.exact", name);
+	}
+
+	private static QueryInput<OrderedLookupNames> GlobalBucketInput(string name)
+	{
+		return new QueryInput<OrderedLookupNames>("lookup.global.bucket", name);
+	}
+
+	/// <summary>
+	/// Selects only a spelling, never a mutable symbol. Empty buckets and
+	/// exact-name absence participate in invalidation. The adapter resolves
+	/// the selected spelling against the current binding universe.
+	/// </summary>
+	private static GlobalLookupResult EvaluateGlobalLookup(QueryContext query, GlobalLookupKey key)
+	{
+		if (query.Read(GlobalExactInput(key.Canonical)))
+			return new GlobalLookupResult(true, new OrderedLookupNames([]));
+
+		var candidates = query.Read(GlobalBucketInput(key.ShortName)).Names;
+		if (key.Own is not null && candidates.Contains(key.Own, StringComparer.Ordinal))
+			return new GlobalLookupResult(false, new OrderedLookupNames([key.Own]));
+
+		var visible = new List<string>();
+		if (candidates.Contains(key.ShortName, StringComparer.Ordinal))
+			visible.Add(key.ShortName);
+
+		foreach (var name in key.Imports.Names)
 		{
-			if (candidate.QualifiedGlobalName == shortName)
-			{
-				single = candidate;
-				distinct.Add(shortName);
-				break;
-			}
+			query.CheckCancellation();
+			if (candidates.Contains(name, StringComparer.Ordinal) && !visible.Contains(name, StringComparer.Ordinal))
+				visible.Add(name);
 		}
 
-		// Imported namespaces (expanded with 'expose using').
-		if (CurrentUnit is not null)
-		{
-			foreach (var ns in GetActiveUsings(CurrentUnit))
-			{
-				var qualifiedUsingGlobal = GetMangledName(shortName, ns);
-				foreach (var candidate in candidates)
-				{
-					if (candidate.QualifiedGlobalName == qualifiedUsingGlobal && !distinct.Contains(qualifiedUsingGlobal))
-					{
-						single = candidate;
-						distinct.Add(qualifiedUsingGlobal);
-						break;
-					}
-				}
-			}
-		}
-
-		if (distinct.Count == 0)
-			return null;
-		if (distinct.Count == 1)
-			return single;
-		ambiguousCandidates = distinct;
-		return null;
+		return new GlobalLookupResult(false, new OrderedLookupNames(visible));
 	}
 
 	/// <summary>
@@ -2016,38 +2028,51 @@ public sealed partial class BindingContext
 	/// <param name="valueScope">Optional call-site scope consulted for value-path precedence.</param>
 	public VariableSymbol? ResolveQualifiedGlobal(string namespacePath, string memberName, SymbolTable? valueScope = null)
 	{
-		VariableSymbol? single = null;
-		var count = 0;
-
-		void TryPath(string ns)
-		{
-			if (count > 1)
-				return;
-			var key = GetMangledName(memberName, ns);
-			if (GlobalsByQualifiedName.TryGetValue(key, out var symbol))
-			{
-				single = symbol;
-				count++;
-			}
-		}
-
-		// 'using Alias = Namespace.Path;' rewrites the namespace prefix before the ordinary
-		// namespace-priority search runs, so the alias reaches exactly the same declaration key.
-		// The path may be the alias alone, hence ResolveNamespacePathAlias rather than the
-		// qualified-only ExpandNamespaceAlias.
 		var resolvedNamespacePath = ResolveNamespacePathAlias(CurrentUnit, namespacePath, valueScope);
-
-		TryPath(resolvedNamespacePath);
+		var paths = new List<string> { GetMangledName(memberName, resolvedNamespacePath) };
 		if (!string.IsNullOrEmpty(CurrentNamespace))
-			TryPath(GetMangledName(resolvedNamespacePath, CurrentNamespace));
+			paths.Add(GetMangledName(memberName, GetMangledName(resolvedNamespacePath, CurrentNamespace)));
+
 		if (CurrentUnit is not null)
 		{
 			foreach (var ns in GetActiveUsings(CurrentUnit))
-				TryPath(GetMangledName(resolvedNamespacePath, ns));
+			{
+				paths.Add(GetMangledName(memberName, GetMangledName(resolvedNamespacePath, ns)));
+			}
 		}
 
+		foreach (var path in paths)
+		{
+			SemanticQueries.SetBindingInput(GlobalExactInput(path), GlobalsByQualifiedName.ContainsKey(path));
+		}
 
-		return count == 1 ? single : null;
+		var selected = SemanticQueries.Get(QualifiedGlobalLookup, new OrderedLookupNames(paths));
+		return selected is null ? null : GlobalsByQualifiedName[selected];
+	}
+
+	private static readonly QueryDefinition<OrderedLookupNames, string?> QualifiedGlobalLookup =
+		new("lookup.global.qualified", EvaluateQualifiedGlobalLookup, revisionIndependent: true);
+
+	/// <summary>
+	/// Preserves the existing qualified lookup ambiguity rule, including repeated
+	/// successful paths. Only consulted buckets are dependencies; two matches
+	/// are sufficient to establish ambiguity.
+	/// </summary>
+	private static string? EvaluateQualifiedGlobalLookup(QueryContext query, OrderedLookupNames key)
+	{
+		string? selected = null;
+		foreach (var path in key.Names)
+		{
+			if (!query.Read(GlobalExactInput(path)))
+				continue;
+
+			if (selected is not null)
+				return null;
+
+			selected = path;
+		}
+
+		return selected;
 	}
 
 	// CVL1038: a generic instantiation must not be visibly 'wider' than any of its type
@@ -2179,7 +2204,7 @@ public sealed partial class BindingContext
 		return null;
 	}
 
-	private sealed class OrderedLookupNames(IEnumerable<string> names) : IEquatable<OrderedLookupNames>
+	internal sealed class OrderedLookupNames(IEnumerable<string> names) : IEquatable<OrderedLookupNames>
 	{
 		public IReadOnlyList<string> Names { get; } = Array.AsReadOnly(names.ToArray());
 
@@ -2479,6 +2504,62 @@ public sealed partial class BindingContext
 		var key = new SignatureSubstitutionKey(typeName, new OrderedLookupNames(substitutionMap.SelectMany(pair => new[] { pair.Key, pair.Value.Name })), matchConstructedTokens);
 		return SemanticQueries.Get(SignatureSubstitution, key);
 	}
+
+	/// <summary>
+	/// Produces one immutable substituted signature plan. Exact argument references
+	/// retain their substitution slot, rather than being resolved again by display name.
+	/// The plan contains no types or declaration handles and is safe across revisions.
+	/// </summary>
+	internal CallableSignaturePlan QueryCallableSignature(string returnType, IEnumerable<string> parameters, IReadOnlyDictionary<string, TypeSymbol> substitutions)
+	{
+		var arguments = new OrderedLookupNames(substitutions.SelectMany(pair => new[] { pair.Key, pair.Value.Name }));
+		var key = new CallableSignatureKey(returnType, new OrderedLookupNames(parameters), arguments);
+		return SemanticQueries.Get(CallableSignature, key);
+	}
+
+	internal sealed record SignatureTypePlan(string Text, string? Argument, bool IsReference, bool IsMutable, SignatureTypePlan? Referent);
+
+	internal sealed record CallableSignaturePlan(SignatureTypePlan Return, IReadOnlyList<SignatureTypePlan> Parameters);
+
+	private sealed record CallableSignatureKey(string Return, OrderedLookupNames Parameters, OrderedLookupNames Arguments);
+
+	private sealed record SignatureTypeKey(string Text, OrderedLookupNames Arguments);
+
+	private static readonly QueryDefinition<SignatureTypeKey, SignatureTypePlan> SignatureType = new("signature.type.plan", EvaluateSignatureType, revisionIndependent: true);
+
+	private static SignatureTypePlan EvaluateSignatureType(QueryContext query, SignatureTypeKey key)
+	{
+		var arguments = key.Arguments.Names;
+		for (var index = 0; index < arguments.Count; index += 2)
+		{
+			if (arguments[index] == key.Text)
+				return new SignatureTypePlan(arguments[index + 1], arguments[index], false, false, null);
+		}
+
+		// Unwrap the written reference before substitution. An exact generic
+		// referent must retain its argument slot rather than resolve a spelling
+		// again in the defining namespace.
+		var mutable = key.Text.StartsWith("refvar ", StringComparison.Ordinal);
+		if (mutable || key.Text.StartsWith("ref ", StringComparison.Ordinal))
+		{
+			var prefixLength = mutable ? 7 : 4;
+			var referent = query.Require(SignatureType, new SignatureTypeKey(key.Text[prefixLength..], key.Arguments));
+			return new SignatureTypePlan(key.Text[..prefixLength] + referent.Text, null, true, mutable, referent);
+		}
+
+		var text = query.Require(SignatureSubstitution, new SignatureSubstitutionKey(key.Text, key.Arguments, true));
+		return new SignatureTypePlan(text, null, false, false, null);
+	}
+
+	private static readonly QueryDefinition<CallableSignatureKey, CallableSignaturePlan> CallableSignature = new("specialization.signature", (query, key) =>
+	{
+		var result = query.Require(SignatureType, new SignatureTypeKey(key.Return, key.Arguments));
+		var parameters = new List<SignatureTypePlan>(key.Parameters.Names.Count);
+		foreach (var parameter in key.Parameters.Names)
+			parameters.Add(query.Require(SignatureType, new SignatureTypeKey(parameter, key.Arguments)));
+
+		return new CallableSignaturePlan(result, parameters.AsReadOnly());
+	}, revisionIndependent: true);
 
 	private static string SubstituteTypeString(string typeName, IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
 	{
@@ -3530,10 +3611,15 @@ public sealed partial class BindingContext
 		CompilationUnitSyntax? unit,
 		string? memberName = null)
 	{
+		return GetExtensionMethodCandidates(baseType, unit, memberName, out _);
+	}
+
+	internal IReadOnlyList<(string MemberName, FunctionSymbol Function)> GetExtensionMethodCandidates(TypeSymbol baseType, CompilationUnitSyntax? unit, string? memberName, out MemberLookupKey lookup)
+	{
 		if (baseType is PointerTypeSymbol pointer)
 			baseType = pointer.ReferencedType;
 
-		return GetMemberCandidates(BuildOwnerTypePrefixes(baseType, unit), memberName, OverloadedFunctions, false, function => IsExtensionReceiverFor(baseType, function));
+		return GetMemberCandidates(BuildOwnerTypePrefixes(baseType, unit), memberName, OverloadedFunctions, false, function => IsExtensionReceiverFor(baseType, function), out lookup);
 	}
 
 	/// <summary>
@@ -3542,7 +3628,7 @@ public sealed partial class BindingContext
 	/// is evaluated against the current owner instead of retaining symbols from an ancestor.
 	/// </summary>
 	private IReadOnlyList<(string MemberName, FunctionSymbol Function)> GetMemberCandidates(
-		List<string> prefixes, string? memberName, Dictionary<string, List<FunctionSymbol>> table, bool associated, Func<FunctionSymbol, bool> accepts)
+		List<string> prefixes, string? memberName, Dictionary<string, List<FunctionSymbol>> table, bool associated, Func<FunctionSymbol, bool> accepts, out MemberLookupKey lookup)
 	{
 		var key = new MemberLookupKey(associated, new OrderedLookupNames(prefixes), memberName);
 		var bucketNames = new List<string>();
@@ -3565,8 +3651,15 @@ public sealed partial class BindingContext
 		}
 
 		foreach (var name in bucketNames)
-			SemanticQueries.SetBindingInput(MemberBucket(associated, name), table.TryGetValue(name, out var functions) && functions.Count != 0);
+		{
+			var evidence = table.TryGetValue(name, out var functions)
+				? new MemberBucketEvidence(functions.Select(CallableLookupEvidence.Capture))
+				: new MemberBucketEvidence([]);
 
+			SemanticQueries.SetBindingInput(MemberBucket(associated, name), evidence);
+		}
+
+		lookup = key;
 		var visible = SemanticQueries.Get(MemberLookup, key);
 		var results = new List<(string MemberName, FunctionSymbol Function)>();
 		var seen = new HashSet<FunctionSymbol>();
@@ -3583,11 +3676,41 @@ public sealed partial class BindingContext
 		return results;
 	}
 
-	private sealed record MemberLookupKey(bool Associated, OrderedLookupNames Prefixes, string? MemberName);
+	internal sealed record MemberLookupKey(bool Associated, OrderedLookupNames Prefixes, string? MemberName);
 
-	private static QueryInput<bool> MemberBucket(bool associated, string name)
+	private static QueryInput<MemberBucketEvidence> MemberBucket(bool associated, string name)
 	{
-		return new QueryInput<bool>($"lookup.member.bucket:{associated}:{name}");
+		return new QueryInput<MemberBucketEvidence>($"lookup.member.bucket:{associated}:{name}");
+	}
+
+	/// <summary>
+	/// Full ordered callable evidence distinguishes an empty bucket from a
+	/// changed signature, default or safety contract in an existing bucket.
+	/// </summary>
+	private sealed class MemberBucketEvidence(IEnumerable<CallableLookupEvidence> callables) : IEquatable<MemberBucketEvidence>
+	{
+		private readonly CallableLookupEvidence[] _callables = callables.ToArray();
+
+		public int Count => _callables.Length;
+
+		public bool Equals(MemberBucketEvidence? other)
+		{
+			return other is not null && _callables.SequenceEqual(other._callables);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is MemberBucketEvidence other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var callable in _callables)
+				hash.Add(callable);
+
+			return hash.ToHashCode();
+		}
 	}
 
 	private static QueryInput<OrderedLookupNames> MemberInventory(MemberLookupKey key)
@@ -3596,7 +3719,7 @@ public sealed partial class BindingContext
 		return new QueryInput<OrderedLookupNames>($"lookup.member.inventory:{key.Associated}:{prefixes}");
 	}
 
-	private static readonly QueryDefinition<MemberLookupKey, OrderedLookupNames> MemberLookup = new("lookup.member.visible", EvaluateMemberLookup, revisionIndependent: true);
+	internal static readonly QueryDefinition<MemberLookupKey, OrderedLookupNames> MemberLookup = new("lookup.member.visible", EvaluateMemberLookup, revisionIndependent: true);
 
 	private static OrderedLookupNames EvaluateMemberLookup(QueryContext query, MemberLookupKey key)
 	{
@@ -3606,7 +3729,7 @@ public sealed partial class BindingContext
 		var visible = new List<string>();
 		foreach (var name in names)
 		{
-			if (query.Read(MemberBucket(key.Associated, name)))
+			if (query.Read(MemberBucket(key.Associated, name)).Count > 0)
 				visible.Add(name);
 		}
 
@@ -3700,7 +3823,7 @@ public sealed partial class BindingContext
 		CompilationUnitSyntax? unit,
 		string? memberName = null)
 	{
-		return GetMemberCandidates(BuildOwnerTypePrefixes(ownerType, unit), memberName, AssociatedFunctions, true, function => function.IsAssociated);
+		return GetMemberCandidates(BuildOwnerTypePrefixes(ownerType, unit), memberName, AssociatedFunctions, true, function => function.IsAssociated, out _);
 	}
 
 	/// <summary>
@@ -4177,16 +4300,74 @@ public sealed partial class BindingContext
 
 		// 2. Structural Protocol Check
 		if (contract is ProtocolTypeSymbol proto)
-		{
-			foreach (var member in proto.Members)
-			{
-				if (GetExtensionMethodCandidates(baseType, CurrentUnit, member.Name).Count == 0)
-					return false;
-			}
-
-			return true;
-		}
+			return SatisfiesProtocolMemberPresence(baseType, proto);
 
 		return false;
 	}
+
+	/// <summary>
+	/// Preserves the legacy name-presence rule for non-constructed protocol bounds.
+	/// Each requirement records the consulted buckets, including empty buckets,
+	/// and the receiver-filtered candidates from this semantic universe.
+	/// </summary>
+	private bool SatisfiesProtocolMemberPresence(TypeSymbol subject, ProtocolTypeSymbol protocol)
+	{
+		var requirements = new List<PresenceRequirement>();
+		var members = protocol.Members;
+		foreach (var member in members)
+		{
+			var candidates = GetExtensionMethodCandidates(subject, CurrentUnit, member.Name, out var lookup);
+			var evidence = new MemberBucketEvidence(candidates.Select(candidate => CallableLookupEvidence.Capture(candidate.Function)));
+			requirements.Add(new PresenceRequirement(lookup, evidence));
+			if (evidence.Count == 0)
+				break;
+		}
+
+		var key = new ProtocolPresenceKey(subject.Identity, protocol.Identity, members.Count, new PresenceRequirements(requirements));
+		return SemanticQueries.Get(ProtocolPresence, key);
+	}
+
+	private sealed record PresenceRequirement(MemberLookupKey Lookup, MemberBucketEvidence Candidates);
+
+	private sealed record ProtocolPresenceKey(TypeIdentity Subject, TypeIdentity Protocol, int Count, PresenceRequirements Requirements);
+
+	private sealed class PresenceRequirements(IEnumerable<PresenceRequirement> requirements) : IEquatable<PresenceRequirements>
+	{
+		public IReadOnlyList<PresenceRequirement> Items { get; } = Array.AsReadOnly(requirements.ToArray());
+
+		public bool Equals(PresenceRequirements? other)
+		{
+			return other is not null && Items.SequenceEqual(other.Items);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is PresenceRequirements other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var requirement in Items)
+				hash.Add(requirement);
+
+			return hash.ToHashCode();
+		}
+	}
+
+	/// <summary>
+	/// The historical simple-protocol constraint is distinct from signature-aware
+	/// dispatch conformance. Do not silently strengthen it during cache migration.
+	/// </summary>
+	private static readonly QueryDefinition<ProtocolPresenceKey, bool> ProtocolPresence = new("constraint.protocol.presence", (query, key) =>
+	{
+		foreach (var requirement in key.Requirements.Items)
+		{
+			query.Require(MemberLookup, requirement.Lookup);
+			if (requirement.Candidates.Count == 0)
+				return false;
+		}
+
+		return key.Requirements.Items.Count == key.Count;
+	});
 }

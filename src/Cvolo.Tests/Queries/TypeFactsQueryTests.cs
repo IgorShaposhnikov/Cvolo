@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Constants;
@@ -359,5 +360,101 @@ public sealed class TypeFactsQueryTests
 		Assert.Equal(1L, next.GetFamilyStatistics("abi.signature").Computations);
 		Assert.Equal(4, previous.Parameters[0].ObjectSize);
 		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// Complete signature substitution reuses a value-only plan, including exact
+	/// argument slots and reference wrappers, across independent binding universes.
+	/// </summary>
+	[Fact]
+	public void CallableSignaturePlanReusesExactArgumentSlots()
+	{
+		var first = new BindingContext();
+		var original = new StructTypeSymbol("Payload", []);
+		var args = new Dictionary<string, TypeSymbol> { ["T"] = original };
+		var plan = first.QueryCallableSignature("T", ["ref T", "int"], args);
+		Assert.Equal("T", plan.Return.Argument);
+		Assert.Equal("Payload", plan.Return.Text);
+		Assert.True(plan.Parameters[0].IsReference);
+		Assert.Equal("Payload", plan.Parameters[0].Referent!.Text);
+		Assert.Equal("T", plan.Parameters[0].Referent!.Argument);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var current = new StructTypeSymbol("Payload", []);
+		args["T"] = current;
+		var reused = next.QueryCallableSignature("T", ["ref T", "int"], args);
+		Assert.Same(plan, reused);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("specialization.signature").Reuses);
+
+		args["T"] = TypeSymbol.Long;
+		var changed = next.QueryCallableSignature("T", ["ref T", "int"], args);
+		Assert.Equal("long", changed.Return.Text);
+		Assert.Equal("long", changed.Parameters[0].Referent!.Text);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("specialization.signature").Computations);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// Body-level flow plans preserve argument effects across revisions without
+	/// retaining prior call nodes. A change of selected parameter mutability
+	/// invalidates the plan even when arity and linkage spelling are identical.
+	/// </summary>
+	[Fact]
+	public void BodyFlowPlansTrackChangedCallEffects()
+	{
+		var span = new TextSpan(0, 0);
+		CallExpressionSyntax CreateCall()
+		{
+			return new CallExpressionSyntax(span, "Write", [], [new IntegerLiteralExpressionSyntax(span, 1)]);
+		}
+
+		var first = new BindingContext();
+		var original = CreateCall();
+		first.ResolvedCalls[original] = new FunctionSymbol("Write", TypeSymbol.Void, [new ParameterSymbol("value", TypeSymbol.Int)]);
+		var oldPlan = BodyFlowQueries.Prepare(first, original)[original];
+		Assert.False(oldPlan.IsMutableReference(0));
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var current = CreateCall();
+		next.ResolvedCalls[current] = new FunctionSymbol("Write", TypeSymbol.Void, [new ParameterSymbol("value", TypeSymbol.Int)]);
+		var reused = BodyFlowQueries.Prepare(next, current)[current];
+		Assert.Same(oldPlan, reused);
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Reuses);
+
+		next.ResolvedCalls[current] = new FunctionSymbol("Write", TypeSymbol.Void,
+			[new ParameterSymbol("value", new PointerTypeSymbol(TypeSymbol.Int, isMutable: true))]);
+		var changed = BodyFlowQueries.Prepare(next, current)[current];
+		Assert.True(changed.IsMutableReference(0));
+		Assert.False(changed.IsMutableReference(1));
+		Assert.False(oldPlan.IsMutableReference(0));
+		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Computations);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// Compound symbol interning must not add an arena-local query dependency
+	/// to a reusable body. The element lookup and extent are still resolved
+	/// before interning, including when a declaration is replaced.
+	/// </summary>
+	[Fact]
+	public void CompoundInterningRetainsSemanticLookupDependencies()
+	{
+		var context = new BindingContext();
+		var original = new StructTypeSymbol("QueryElement", []);
+		context.StructTypes["QueryElement"] = original;
+
+		using var reads = context.SemanticQueries.BeginReadCapture();
+		var first = Assert.IsType<RawPointerTypeSymbol>(context.ResolveType("QueryElement*"));
+		Assert.Same(first, context.ResolveType("QueryElement*"));
+		var dependencies = reads.Complete();
+		Assert.Contains(dependencies, dependency => dependency.Key is QueryRequest { Name: "lookup.type.nominal" });
+		Assert.DoesNotContain(dependencies, dependency => dependency.Key is QueryRequest { Reusable: false });
+
+		var replacement = new StructTypeSymbol("QueryElement", []);
+		context.StructTypes["QueryElement"] = replacement;
+		var current = Assert.IsType<RawPointerTypeSymbol>(context.ResolveType("QueryElement*"));
+		Assert.Same(replacement, current.ElementType);
+		Assert.NotSame(first, current);
+		Assert.Same(original, first.ElementType);
 	}
 }

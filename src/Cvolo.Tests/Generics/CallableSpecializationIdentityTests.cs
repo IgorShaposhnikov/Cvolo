@@ -41,4 +41,29 @@ public sealed class CallableSpecializationIdentityTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("11:22:22", output.Trim());
 	}
+
+	/// <summary>
+	/// Template lookup observes both the absence of a definition and replacement
+	/// by a distinct declaration under the same spelling.
+	/// </summary>
+	[Fact]
+	public void TemplateLookupTracksRemovalAndReplacement()
+	{
+		var (_, context) = AnalyzeProject(Folder);
+		const string name = "Alpha.Read";
+		var kind = BindingContext.CallableTemplateKind.Generic;
+		var original = context.GenericFunctionTemplates[name];
+		Assert.Equal(name, context.ResolveCallableTemplate(name, kind));
+		var before = context.SemanticQueries.GetFamilyStatistics("lookup.callable.template");
+		context.GenericFunctionTemplates.Remove(name);
+		Assert.Null(context.ResolveCallableTemplate(name, kind));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("lookup.callable.template").Computations > before.Computations);
+
+		context.GenericFunctionTemplates[name] = context.GenericFunctionTemplates["Beta.Read"];
+		Assert.Equal(name, context.ResolveCallableTemplate(name, kind));
+		var replaced = context.SemanticQueries.GetFamilyStatistics("lookup.callable.template");
+		context.GenericFunctionTemplates[name] = original;
+		Assert.Equal(name, context.ResolveCallableTemplate(name, kind));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("lookup.callable.template").Computations > replaced.Computations);
+	}
 }
