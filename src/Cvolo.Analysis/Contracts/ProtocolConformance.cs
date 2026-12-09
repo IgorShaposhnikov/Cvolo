@@ -220,9 +220,9 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// Nominal interface constraints use the registered interface-conformance relation, while
 	/// protocol constraints recursively use structural conformance. Unknown contracts fail closed.
 	/// </remarks>
-	public bool SatisfiesConstraint(TypeSymbol concrete, string constraintText, ProtocolTypeSymbol? requiringProtocol = null)
+	public bool SatisfiesConstraint(TypeSymbol concrete, string constraintText, ProtocolTypeSymbol requiringProtocol)
 	{
-		var contract = ResolveRequiredContract(constraintText, concrete.Name, requiringProtocol);
+		var contract = ResolveRequiredContract(constraintText, concrete, requiringProtocol);
 		return contract switch
 		{
 			ProtocolTypeSymbol protocol when protocol.GenericParameters.Count == 0 || protocol.GenericTypeArguments is not null
@@ -344,12 +344,14 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 
 	private static readonly QueryDefinition<MemberMatchKey, bool> MemberMatch = new("conformance.protocol.member", (query, key) =>
 	{
-		if (key.Canonical is null)
-			return false;
+		if (!key.HasBoundRequirement)
+		{
+			if (key.Canonical is null)
+				return false;
 
-		var canonicalMatch = query.Require(CanonicalMemberMatch, key.Canonical);
-		if (!key.HasBoundRequirement && (canonicalMatch || key.MatchesSelf))
-			return true;
+			if (query.Require(CanonicalMemberMatch, key.Canonical) || key.MatchesSelf)
+				return true;
+		}
 
 		return key.Comparisons.Items.All(comparison =>
 			comparison.Required is null ? comparison.AllowUnresolved : comparison.Required.Equals(comparison.Actual));
@@ -365,8 +367,6 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		if (candidate.Parameters.Count == 0 || candidate.Parameters[0].Name != "this" || candidate.Parameters.Count - 1 != member.Parameters.Count)
 			return new MemberMatchKey(null, false, new EvidenceList<TypeComparison>([]));
 
-		var concreteToken = BuildConcreteCanonicalToken(candidate, member.Name);
-		var canonical = new CanonicalMatchKey(new CanonicalSignatureSet(protocol.CanonicalMembers), concreteToken);
 		var substitution = context.BindProtocolRequirement(protocol, member, baseType, out var unit);
 		if (substitution is not null)
 		{
@@ -377,18 +377,21 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 				var actual = candidate.Parameters[index + 1].Type;
 				boundComparisons.Add(new TypeComparison(required?.Identity, actual.Identity, false));
 				if (required is null || !required.Identity.Equals(actual.Identity))
-					return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>(boundComparisons), HasBoundRequirement: true);
+					return new MemberMatchKey(null, false, new EvidenceList<TypeComparison>(boundComparisons), HasBoundRequirement: true);
 			}
 
 			var requiredReturn = context.ResolveDeclaredTypeInUnit(member.ReturnType, unit, substitution);
 			boundComparisons.Add(new TypeComparison(requiredReturn?.Identity, candidate.ReturnType.Identity, false));
-			return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>(boundComparisons), HasBoundRequirement: true);
+			return new MemberMatchKey(null, false, new EvidenceList<TypeComparison>(boundComparisons), HasBoundRequirement: true);
 		}
 
 		// Unapplied generic protocol definitions retain their existing topology checks.
 		// Closed applications must never fall back to matching a different requirement.
 		if (protocol.BoundTypeArguments is not null)
 			return new MemberMatchKey(null, false, new EvidenceList<TypeComparison>([]));
+
+		var concreteToken = BuildConcreteCanonicalToken(candidate, member.Name);
+		var canonical = new CanonicalMatchKey(new CanonicalSignatureSet(protocol.CanonicalMembers), concreteToken);
 		if (context.SemanticQueries.Get(CanonicalMemberMatch, canonical))
 			return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>([]));
 
@@ -542,37 +545,29 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// Resolves the entire requires-clause reference in the requiring protocol's declaration
 	/// context, substituting Self and its concrete generic arguments in one pass.
 	/// </summary>
-	private TypeSymbol? ResolveRequiredContract(string constraintText, string concreteName, ProtocolTypeSymbol? requiringProtocol)
+	private TypeSymbol? ResolveRequiredContract(string constraintText, TypeSymbol concrete, ProtocolTypeSymbol requiringProtocol)
 	{
-		var bindings = new Dictionary<string, string> { ["Self"] = concreteName };
-		if (requiringProtocol?.GenericTypeArguments is { } arguments)
+		var templateName = requiringProtocol.TemplateName;
+		if (!context.ProtocolTemplates.TryGetValue(templateName, out var declaration))
+			return null;
+
+		var unit = context.SymbolUnits.GetValueOrDefault(templateName);
+		var arguments = requiringProtocol.BoundTypeArguments ?? requiringProtocol.OpenApplication?.Arguments;
+		BindingContext.GenericSubstitution substitution;
+		if (arguments is null)
 		{
-			for (var i = 0; i < requiringProtocol.GenericParameters.Count; i++)
-				bindings[requiringProtocol.GenericParameters[i]] = arguments[i];
+			// An unapplied protocol has no concrete generic arguments to forward.
+			substitution = context.CreateGenericSubstitution(declaration, ["Self"], [concrete]);
+		}
+		else
+		{
+			if (arguments.Count != declaration.GenericParameters.Count)
+				return null;
+
+			substitution = context.CreateGenericSubstitution(declaration, [.. declaration.GenericParameters, "Self"], [.. arguments, concrete]);
 		}
 
-		var substituted = System.Text.RegularExpressions.Regex.Replace(constraintText, @"\b\w+\b",
-			match => bindings.TryGetValue(match.Value, out var value) ? value : match.Value);
-		var previousUnit = context.CurrentUnit;
-		var previousNamespace = context.CurrentNamespace;
-		try
-		{
-			if (requiringProtocol is not null)
-			{
-				var templateName = requiringProtocol.Name.Split('<')[0];
-				if (context.SymbolUnits.TryGetValue(templateName, out var unit))
-				{
-					context.CurrentUnit = unit;
-					context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-				}
-			}
-			return context.ResolveType(substituted);
-		}
-		finally
-		{
-			context.CurrentUnit = previousUnit;
-			context.CurrentNamespace = previousNamespace;
-		}
+		return context.ResolveDeclaredTypeInUnit(constraintText, unit, substitution);
 	}
 }
 
