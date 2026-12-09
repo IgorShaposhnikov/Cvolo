@@ -1160,4 +1160,48 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("7", output.Trim());
 	}
+
+	/// <summary>
+	/// Safe delegate construction retains the selected function and nominal
+	/// invocation consumes the local callable before the written arguments.
+	/// </summary>
+	[Fact]
+	public void SafeDelegateCallsRetainNominalCallableOperand()
+	{
+		var (_, context) = AnalyzeProject("Delegates/BoundDelegateCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var creation = Assert.Single(body.Operations.OfType<HirFunctionDelegate>());
+		var target = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Increment").Value;
+		Assert.Equal(context.GetSelectedCallableIdentity(target), creation.Target.Callable);
+		var call = Assert.Single(body.Operations.OfType<HirCall>(), candidate => candidate.Selection.IsDelegate);
+		Assert.Equal(creation.Type, call.Signature.Callable);
+		Assert.NotEqual(creation.Target.Callable, call.Signature.Callable);
+		var operand = Assert.IsType<HirLocalReference>(body.GetOperation(call.DelegateValue!.Value));
+		Assert.Equal(creation.Type, operand.Type);
+		Assert.All(call.Arguments, argument => Assert.True(operand.Id.Ordinal < argument.Ordinal));
+		Assert.Null(call.ReceiverPlace);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { DelegateValue = null }) }));
+
+		var apply = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Apply");
+		var parameterBody = Assert.IsType<HirBody>(context.GetHirBody(apply));
+		Assert.True(HirVerifier.IsValid(parameterBody));
+		var indirect = Assert.Single(parameterBody.Operations.OfType<HirCall>());
+		Assert.True(indirect.Selection.IsDelegate);
+		Assert.Equal(parameterBody.Locals[0].Id, Assert.IsType<HirLocalReference>(parameterBody.GetOperation(indirect.DelegateValue!.Value)).Local);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SafeDelegateCallsPreserveNativeExecution(string optimization)
+	{
+		const string file = "Delegates/BoundDelegateCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundDelegateCalls", "Delegates");
+		Assert.Equal(0, runCode);
+	}
 }

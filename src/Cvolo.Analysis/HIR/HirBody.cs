@@ -138,11 +138,18 @@ internal sealed record HirCatchValue(HirOperationId Id, HirOrigin Origin, TypeId
 /// The receiver is separate from declared argument ordinals and default origins.
 /// </summary>
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
-	ImmutableArray<HirOperationId> Arguments, HirOperationId? ReceiverPlace = null) : HirValue(Id, Origin, Type)
+	ImmutableArray<HirOperationId> Arguments, HirOperationId? ReceiverPlace = null, HirOperationId? DelegateValue = null) : HirValue(Id, Origin, Type)
 {
 	internal HirSignature Signature => Selection.Signature;
 	internal int WrittenArgumentCount => Selection.WrittenArgumentCount;
 }
+
+/// <summary>
+/// Creates a safe callable value from the selected receiverless function.
+/// No closure environment or physical thunk address is part of HIR.
+/// </summary>
+internal sealed record HirFunctionDelegate(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirSignature Target) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// An addressable local is distinct from reading its value. The assignment

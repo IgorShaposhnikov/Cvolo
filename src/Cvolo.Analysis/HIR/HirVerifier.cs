@@ -263,11 +263,21 @@ internal static class HirVerifier
 					break;
 				}
 
+				case HirFunctionDelegate function:
+					if (body.StorageShapes.GetValueOrDefault(function.Type) is not HirDelegateShape functionShape
+						|| function.Target.Callable.IsDependent || !MatchesDelegateSignature(functionShape, function.Target))
+						return false;
+
+					break;
+
 				case HirCall call:
 				{
 					var constructs = call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination;
 					var delegates = call.Selection.Receiver?.Source.Kind == HirReceiverKind.DelegatingDestination;
-					if (!call.Selection.IsValid() || call.Selection.IsDelegate
+					if (!call.Selection.IsValid()
+						|| call.Selection.IsDelegate != call.DelegateValue.HasValue
+						|| call.Selection.IsDelegate && (call.Selection.IsNative || call.Selection.Kind != CallableKind.Free
+							|| call.Selection.ReceiverParameterCount != 0 || call.WrittenArgumentCount != call.Arguments.Length)
 						|| call.Selection.Kind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
 						|| (constructs || delegates) && call.Selection.Kind != CallableKind.Free
 						|| call.Selection.ReceiverParameterCount != (call.Selection.Kind == CallableKind.InstanceExtension || constructs || delegates ? 1 : 0)
@@ -280,6 +290,16 @@ internal static class HirVerifier
 						|| call.Arguments.Length != call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
 						return false;
+
+					if (call.DelegateValue is { } delegateId)
+					{
+						if (Operand(delegateId) is not HirLocalReference callable
+							|| callable.Origin != call.Origin || !callable.Type.Equals(call.Signature.Callable)
+							|| body.StorageShapes.GetValueOrDefault(callable.Type) is not HirDelegateShape delegateShape
+							|| !MatchesDelegateSignature(delegateShape, call.Signature)
+							|| call.Arguments.Any(argument => argument.Ordinal <= delegateId.Ordinal))
+							return false;
+					}
 
 					if (call.ReceiverPlace is { } receiverId)
 					{
@@ -593,7 +613,7 @@ internal static class HirVerifier
 							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape && initialValue is not HirBorrow)
 							return false;
 					}
-					else if (!local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+					else if (!local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape or HirDelegateShape)
 					{
 						return false;
 					}
@@ -712,6 +732,9 @@ internal static class HirVerifier
 					&& body.StorageShapes.GetValueOrDefault(result.Ok.Payload) is not HirReferenceShape
 					&& body.StorageShapes.GetValueOrDefault(result.Err.Payload) is not HirReferenceShape
 					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload)) && Visit(result.Err.Payload),
+				HirDelegateShape callable => (type.IsNominalDeclaration || type.ConstructedArity > 0)
+					&& (IsScalar(callable.ReturnType) || callable.ReturnType.Equals(TypeSymbol.Void.Identity))
+					&& callable.Parameters.All(IsScalar),
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
 					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
 				_ => false
@@ -761,12 +784,23 @@ internal static class HirVerifier
 		if (IsScalar(parameter.Type))
 			return parameter.PassingMode == HirPassingMode.Value;
 
-		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape)
+		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape or HirDelegateShape)
 			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
 
 		return body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
 			&& parameter.Default is null
 			&& parameter.PassingMode == (reference.IsMutable ? HirPassingMode.MutableReference : HirPassingMode.ReadOnlyReference);
+	}
+
+	/// <summary>
+	/// Safe callable signatures contain only source parameters, with no
+	/// omitted operands or hidden thunk context.
+	/// </summary>
+	private static bool MatchesDelegateSignature(HirDelegateShape shape, HirSignature signature)
+	{
+		return shape.ReturnType.Equals(signature.ReturnType)
+			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && parameter.Default is null)
+			&& shape.Parameters.SequenceEqual(signature.Parameters.Select(parameter => parameter.Type));
 	}
 
 	private static bool IsSignedInteger(TypeIdentity type)
@@ -1054,7 +1088,8 @@ internal static class HirVerifier
 				HirOptionValue { Payload: { } payload } => Visit(payload),
 				HirResultValue { Payload: { } payload } => Visit(payload),
 				HirCatchValue catcher => Visit(catcher.Operand) && Visit(catcher.Fallback),
-				HirCall call => (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value)) && call.Arguments.All(Visit),
+				HirCall call => (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
+					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
 				HirTry attempt => VisitTry(attempt),

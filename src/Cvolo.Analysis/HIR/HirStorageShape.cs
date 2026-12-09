@@ -30,6 +30,12 @@ internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, i
 /// </summary>
 internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, ImmutableArray<long> Values) : HirStorageShape(Type);
 
+/// <summary>
+/// Nominal safe delegate signature, without hidden thunk parameters.
+/// </summary>
+internal sealed record HirDelegateShape(TypeIdentity Type, TypeIdentity ReturnType,
+	ImmutableArray<TypeIdentity> Parameters) : HirStorageShape(Type);
+
 internal sealed record HirReferenceShape(TypeIdentity Type, TypeIdentity Referent, bool IsMutable) : HirStorageShape(Type);
 internal readonly record struct HirStorageField(string Name, TypeIdentity Type);
 

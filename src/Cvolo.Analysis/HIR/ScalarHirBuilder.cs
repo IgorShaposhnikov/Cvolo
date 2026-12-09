@@ -120,7 +120,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private bool IsStorage(TypeSymbol type)
 	{
 		return IsScalar(type) || _shapes.ContainsKey(type.Identity) || CaptureFixedArray(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
-			|| type is StructTypeSymbol && CaptureOptionPayload(type);
+			|| type is StructTypeSymbol && CaptureOptionPayload(type) || CaptureDelegate(type);
 	}
 
 	/// <summary>
@@ -143,7 +143,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool IsParameterStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || CaptureReference(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+		return IsScalar(type) || CaptureReference(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type) || CaptureDelegate(type);
 	}
 
 	/// <summary>
@@ -162,6 +162,43 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		_shapes.Add(type.Identity, new HirReferenceShape(type.Identity, reference.ReferencedType.Identity, reference.IsMutable));
 		return true;
+	}
+
+	/// <summary>
+	/// Freezes the selected nominal safe delegate signature. Only scalar
+	/// parameters and scalar or void results are admitted in this slice.
+	/// </summary>
+	private bool CaptureDelegate(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirDelegateShape;
+
+		if (type is not DelegateTypeSymbol { IsNative: false } callable || type.Identity.IsDependent
+			|| callable.IsTemplate && !callable.IsInstantiation || callable.OpenApplication is not null
+			|| callable.ReturnType != TypeSymbol.Void && !IsScalar(callable.ReturnType)
+			|| callable.Parameters.Any(parameter => !IsScalar(parameter.Type) || parameter.HasDefault))
+			return false;
+
+		_shapes.Add(type.Identity, new HirDelegateShape(type.Identity, callable.ReturnType.Identity,
+			[.. callable.Parameters.Select(parameter => parameter.Type.Identity)]));
+		return true;
+	}
+
+	/// <summary>
+	/// Consumes the checked function-group selection, not an overload lookup.
+	/// Bound methods and lambda captures require separate lifetime contracts.
+	/// </summary>
+	private HirFunctionDelegate? BindFunctionDelegate(ExpressionSyntax expression, TypeIdentity type)
+	{
+		if (_shapes.GetValueOrDefault(type) is not HirDelegateShape shape
+			|| !context.ResolvedFunctionConversions.TryGetValue(expression, out var target)
+			|| target.DeclaredParameterStart != 0 || target.IsVariadic || target.IsExtern
+			|| target.IsNativeAbi || target.IsUnsafeBody || target.RequiresNoAliasPrecondition
+			|| target.IntrinsicName is not null || !target.ReturnType.Identity.Equals(shape.ReturnType)
+			|| !target.Parameters.Select(parameter => parameter.Type.Identity).SequenceEqual(shape.Parameters))
+			return null;
+
+		return Add(new HirFunctionDelegate(NextId(), Origin(expression), type, Signature(target)));
 	}
 
 	private bool IsReturnStorage(TypeSymbol type)
@@ -422,6 +459,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				var value = declaration.Initializer switch
 				{
 					BorrowExpressionSyntax borrow => BindBorrow(borrow, symbol.Type.Identity),
+					{ } initializer when context.ResolvedFunctionConversions.ContainsKey(initializer)
+						=> BindFunctionDelegate(initializer, symbol.Type.Identity),
 					ArrayInitializationExpressionSyntax array when _shapes.GetValueOrDefault(symbol.Type.Identity) is HirArrayShape shape
 						=> BindArrayInitializer(array, shape),
 					{ } initializer => BindValue(initializer),
@@ -430,7 +469,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (declaration.Initializer is not null && (value is null || !value.Type.Equals(symbol.Type.Identity)))
 					return null;
 
-				if (value is null && !symbol.IsMutable)
+				if (value is null && (!symbol.IsMutable || _shapes.GetValueOrDefault(symbol.Type.Identity) is HirDelegateShape))
 					return null;
 
 				if (aggregates?.Shapes.GetValueOrDefault(symbol.Type.Identity) is HirReferenceShape && value is not HirBorrow)
@@ -1382,6 +1421,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirCall? BindCall(CallExpressionSyntax call, bool isDelegation = false)
 	{
 		var selection = context.GetCallSelection(call);
+		if (!isDelegation && selection is { IsDelegate: true })
+			return BindDelegateCall(call, selection);
+
 		var constructs = selection?.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination;
 		var delegates = selection?.Receiver?.Source.Kind == HirReceiverKind.DelegatingDestination;
 		if (delegates != isDelegation)
@@ -1469,5 +1511,38 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return operation;
+	}
+
+	/// <summary>
+	/// Evaluates the already resolved local delegate before its arguments.
+	/// Its nominal signature is distinct from the concrete function identity.
+	/// </summary>
+	private HirCall? BindDelegateCall(CallExpressionSyntax call, HirCallSelection selection)
+	{
+		if (selection.IsNative || selection.IsVariadic || selection.Receiver is not null
+			|| !context.ResolvedDelegateCalls.TryGetValue(call, out var target) || !CaptureDelegate(target)
+			|| !context.ResolvedDelegateTargets.TryGetValue(call, out var path)
+			|| FindLocal(path) is not { } local || !local.Type.Equals(target.Identity)
+			|| !selection.Signature.Callable.Equals(target.Identity)
+			|| call.WrittenArgumentCount != target.Parameters.Count || selection.Arguments.Length != target.Parameters.Count)
+			return null;
+
+		var callable = Add(new HirLocalReference(NextId(), Origin(call), local.Type, local.Id));
+		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
+		for (var index = 0; index < call.WrittenArgumentCount; index++)
+		{
+			if (selection.Arguments[index].Conversion is not { Source: { } source, Target: { } destination } conversion
+				|| conversion.Kind is not (CallArgumentConversionKind.Identity or CallArgumentConversionKind.IntegerWidth)
+				|| BindValue(call.Arguments[index]) is not { } written
+				|| ConvertValue(written, source, destination, conversion.Kind == CallArgumentConversionKind.IntegerWidth) is not { } argument
+				|| !argument.Type.Equals(target.Parameters[index].Type.Identity))
+				return null;
+
+			arguments.Add(argument.Id);
+		}
+
+		var operation = Add(new HirCall(NextId(), Origin(call), target.ReturnType.Identity, selection, arguments.ToImmutable(),
+			DelegateValue: callable.Id));
+		return _calls.TryAdd(call, operation.Id) ? operation : null;
 	}
 }
