@@ -1783,4 +1783,74 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+
+	/// <summary>
+	/// Tagged formation and ordered dispatch retain nominal variant slots,
+	/// arm-local payloads and a distinct switch exit.
+	/// </summary>
+	[Fact]
+	public void UnionBodyRetainsVariantIdentityAndSwitchScope()
+	{
+		var (_, context) = AnalyzeProject("Unions/BoundUnionDispatch.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var construct = Body("Make");
+		var value = Assert.Single(construct.Operations.OfType<HirUnionValue>());
+		var shape = Assert.IsType<HirUnionShape>(construct.StorageShapes[value.Type]);
+		Assert.Equal(0, value.VariantOrdinal);
+		Assert.Equal(TypeSymbol.Int.Identity, shape.Variants[0].Type);
+		Assert.Equal(TypeSymbol.Void.Identity, shape.Variants[1].Type);
+
+		var testBody = Body("HasNumber");
+		var test = Assert.Single(testBody.Operations.OfType<HirVariantTest>());
+		Assert.Equal(0, test.VariantOrdinal);
+		Assert.False(HirVerifier.IsValid(testBody with
+		{
+			Operations = testBody.Operations.SetItem(test.Id.Ordinal, test with { VariantOrdinal = 3 })
+		}));
+
+		var dispatchBody = Body("Read");
+		var dispatch = Assert.Single(dispatchBody.Operations.OfType<HirSwitch>());
+		Assert.Equal(2, dispatch.Arms.Length);
+		Assert.False(dispatch.TrapUnmatched);
+		var binding = Assert.IsType<HirLocalId>(dispatch.Arms[0].Binding);
+		Assert.Equal(TypeSymbol.Int.Identity, dispatchBody.Locals[binding.Ordinal].Type);
+		Assert.Equal(dispatch.Exit, Assert.Single(dispatchBody.Operations.OfType<HirJump>()).Target);
+		Assert.False(HirVerifier.IsValid(dispatchBody with
+		{
+			Operations = dispatchBody.Operations.SetItem(dispatch.Id.Ordinal, dispatch with
+			{
+				Arms = dispatch.Arms.SetItem(1, dispatch.Arms[1] with { Binding = binding })
+			})
+		}));
+
+		var enumBody = Body("ReadState");
+		var enumDispatch = Assert.Single(enumBody.Operations.OfType<HirSwitch>());
+		Assert.True(enumDispatch.TrapUnmatched);
+		Assert.False(HirVerifier.IsValid(enumBody with
+		{
+			Operations = enumBody.Operations.SetItem(enumDispatch.Id.Ordinal, enumDispatch with { TrapUnmatched = false })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void UnionDispatchBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Unions/BoundUnionDispatch.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundUnionDispatch", "Unions");
+		Assert.Equal(0, runCode);
+	}
+
 }

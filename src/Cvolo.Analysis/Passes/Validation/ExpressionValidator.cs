@@ -4145,6 +4145,7 @@ internal sealed class ExpressionValidator(
 	/// </summary>
 	private void CheckIsPatternExpression(IsPatternExpressionSyntax isPat, SymbolTable scope)
 	{
+		context.ResolvedVariantTests.Remove(isPat);
 		Check(isPat.Operand, scope);
 		var operandType = GetType(isPat.Operand, scope);
 		if (operandType is null)
@@ -4178,6 +4179,9 @@ internal sealed class ExpressionValidator(
 			context.Diagnostics.Report(currentFileContext, isPat.Span, $"Union '{unionType.Name}' does not contain variant '{isPat.VariantName}'", DiagnosticIds.UnionDoesNotContainVariant);
 			return;
 		}
+
+		if (isPat.BoundName is null)
+			context.ResolvedVariantTests[isPat] = (unionType, Array.IndexOf(unionType.Fields.ToArray(), variant));
 
 		// NPO options (Option<ref T>) carry the stored reference flat, so the match test is a
 		// single null-check and the bound value is the payload pointer; tagged unions (Option<T>

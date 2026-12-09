@@ -189,6 +189,20 @@ internal sealed record HirResultValue(HirOperationId Id, HirOrigin Origin, TypeI
 	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Constructs a tagged union at a logical declaration ordinal. A void
+/// variant has no payload operand; physical tags are a lowering detail.
+/// </summary>
+internal sealed record HirUnionValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Tests the active variant of a tagged value, without introducing a
+/// payload binding or touching the storage of an inactive alternative.
+/// </summary>
+internal sealed record HirVariantTest(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	TypeIdentity Union, int VariantOrdinal, HirOperationId Operand) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// Evaluates the complete Result operand once. Ok supplies its payload;
 /// only Err evaluates the fallback. The raw operand retains its full type.
 /// </summary>
@@ -422,6 +436,20 @@ internal sealed record HirCompoundAssignment(HirOperationId Id, HirOrigin Origin
 	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics) : HirOperation(Id, Origin);
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin);
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin);
+
+/// <summary>
+/// An ordered dispatch arm. A null variant is the default; the payload
+/// local, if present, is initialized only when this arm is entered.
+/// </summary>
+internal sealed record HirSwitchArm(HirOrigin Origin, int? VariantOrdinal, HirLocalId? Binding, HirRegion Body);
+
+/// <summary>
+/// Evaluates the subject once and selects the first matching arm. Break
+/// targets the dispatch exit. Unmatched enum values trap unless a default
+/// handles them; tagged-union dispatch otherwise exits normally.
+/// </summary>
+internal sealed record HirSwitch(HirOperationId Id, HirOrigin Origin, TypeIdentity SubjectType, HirOperationId Subject,
+	HirRegionId Exit, ImmutableArray<HirSwitchArm> Arms, bool TrapUnmatched) : HirOperation(Id, Origin);
 internal sealed record HirWhile(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Body) : HirOperation(Id, Origin);
 
 /// <summary>

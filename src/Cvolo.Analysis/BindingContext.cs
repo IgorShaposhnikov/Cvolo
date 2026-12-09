@@ -348,6 +348,18 @@ public sealed partial class BindingContext
 	internal Dictionary<MemberAccessExpressionSyntax, (EnumTypeSymbol Type, int Ordinal)> ResolvedEnumVariants { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Validated switch subject and case selections. Null ordinal denotes
+	/// the default arm; a payload binding retains its selected type.
+	/// </summary>
+	internal Dictionary<SwitchStatementSyntax, TypeSymbol> ResolvedSwitchSubjects { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<SwitchCaseSyntax, (TypeIdentity Owner, int? Ordinal, TypeSymbol? Binding)> ResolvedSwitchCases { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Selected tagged-union variant test without a promoted binding.
+	/// </summary>
+	internal Dictionary<IsPatternExpressionSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedVariantTests { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Semantic ownership decisions for assignments whose destination may contain an owned
 	/// resource-move value, keyed by the assignment (<c>=</c>) syntax node. Populated by the
 	/// ownership pass and consumed by code generation, which must never rediscover ownership

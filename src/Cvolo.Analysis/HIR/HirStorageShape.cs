@@ -37,6 +37,12 @@ internal sealed record HirRawPointerShape(TypeIdentity Type, TypeIdentity Elemen
 internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, int SomeOrdinal, int NoneOrdinal) : HirStorageShape(Type);
 
 /// <summary>
+/// Finite ordinary tagged-union storage. Variants are ordered by their
+/// logical declaration slots, including void alternatives.
+/// </summary>
+internal sealed record HirUnionShape(TypeIdentity Type, ImmutableArray<HirStorageField> Variants) : HirStorageShape(Type);
+
+/// <summary>
 /// Enum constants retain the selected declaration ordinal and the exact
 /// numeric representation, without resolving a variant name again.
 /// </summary>
