@@ -16,21 +16,33 @@ public sealed class BoundFormattingTests : CompilerTestBase
 		var body = Assert.IsType<HirBody>(context.GetHirBody(main));
 		Assert.True(HirVerifier.IsValid(body));
 
+		var primitive = Assert.Single(body.Operations.OfType<HirCall>());
+		var syntax = Assert.Single(context.ResolvedCalls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), primitive));
+		Assert.Equal("Console.Write", syntax.FunctionName);
+		Assert.Equal(context.GetSelectedCallableIdentity(context.ResolvedCalls[syntax]), primitive.Signature.Callable);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.Single(primitive.Signature.Parameters).Type);
+		Assert.Equal(1UL, Assert.IsType<HirInteger>(body.GetOperation(Assert.Single(primitive.Arguments))).Value);
+
 		var operations = body.Operations.OfType<HirConsoleFormat>().ToArray();
-		Assert.Equal(4, operations.Length);
-		Assert.Equal(FormattingContextKind.ConsoleWrite, operations[0].Context);
-		Assert.Equal(TypeSymbol.Int.Identity, Assert.IsType<HirPrimitiveFormatting>(operations[0].Selection).Type);
-		Assert.All(operations.Skip(1), operation => Assert.Equal(FormattingContextKind.ConsoleWriteLine, operation.Context));
-		var option = Assert.IsType<HirOptionFormatting>(operations[1].Selection);
+		Assert.Equal(3, operations.Length);
+		Assert.All(operations, operation => Assert.Equal(FormattingContextKind.ConsoleWriteLine, operation.Context));
+		var option = Assert.IsType<HirOptionFormatting>(operations[0].Selection);
 		var shape = Assert.IsType<HirOptionShape>(body.StorageShapes[option.Type]);
 		Assert.Equal(shape.SomeOrdinal, option.SomeOrdinal);
 		Assert.Equal(shape.NoneOrdinal, option.NoneOrdinal);
 		Assert.Equal(TypeSymbol.Int.Identity, Assert.IsType<HirPrimitiveFormatting>(option.Payload).Type);
-		Assert.Equal(option, operations[2].Selection);
-		var nested = Assert.IsType<HirOptionFormatting>(operations[3].Selection);
+		Assert.Equal(option, operations[1].Selection);
+		var nested = Assert.IsType<HirOptionFormatting>(operations[2].Selection);
 		Assert.Equal(option, nested.Payload);
 
-		var wrong = operations[1] with { Selection = option with { SomeOrdinal = option.NoneOrdinal } };
+		var withoutNewline = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "PrintWithoutNewline");
+		var withoutNewlineBody = Assert.IsType<HirBody>(context.GetHirBody(withoutNewline));
+		Assert.True(HirVerifier.IsValid(withoutNewlineBody));
+		var write = Assert.Single(withoutNewlineBody.Operations.OfType<HirConsoleFormat>());
+		Assert.Equal(FormattingContextKind.ConsoleWrite, write.Context);
+		Assert.Equal(option, write.Selection);
+
+		var wrong = operations[0] with { Selection = option with { SomeOrdinal = option.NoneOrdinal } };
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(wrong.Id.Ordinal, wrong) }));
 	}
 

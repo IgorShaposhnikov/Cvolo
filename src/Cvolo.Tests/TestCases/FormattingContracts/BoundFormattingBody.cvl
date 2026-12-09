@@ -12,6 +12,11 @@ void PrintBoundFormatting(Option<int> some, Option<int> none, Option<Option<int>
     Console.WriteLine(nested);
 }
 
+void PrintWithoutNewline(Option<int> value)
+{
+    Console.Write(value);
+}
+
 int main()
 {
     Option<int> some = Option<int>(42);
