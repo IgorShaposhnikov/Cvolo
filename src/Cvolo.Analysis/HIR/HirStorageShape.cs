@@ -17,6 +17,12 @@ internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, in
 /// </summary>
 internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, int SomeOrdinal, int NoneOrdinal) : HirStorageShape(Type);
 
+/// <summary>
+/// Enum constants retain the selected declaration ordinal and the exact
+/// numeric representation, without resolving a variant name again.
+/// </summary>
+internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, ImmutableArray<long> Values) : HirStorageShape(Type);
+
 internal sealed record HirReferenceShape(TypeIdentity Type, TypeIdentity Referent, bool IsMutable) : HirStorageShape(Type);
 internal readonly record struct HirStorageField(string Name, TypeIdentity Type);
 

@@ -116,6 +116,22 @@ internal sealed record HirOptionalMethod(HirSignature Signature) : HirOptionalMe
 internal sealed record HirOptionalChain(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Receiver, TypeIdentity MemberType, HirOptionalMember Member, ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type);
 
+internal sealed record HirEnumValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, int VariantOrdinal) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Constructs a full Result value, without implicitly extracting Ok or
+/// propagating Err. A void Ok variant has no payload operation.
+/// </summary>
+internal sealed record HirResultValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Evaluates the complete Result operand once. Ok supplies its payload;
+/// only Err evaluates the fallback. The raw operand retains its full type.
+/// </summary>
+internal sealed record HirCatchValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Operand, HirOperationId Fallback) : HirValue(Id, Origin, Type);
+
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
 	ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type)
 {

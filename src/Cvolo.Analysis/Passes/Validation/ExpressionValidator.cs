@@ -1808,6 +1808,8 @@ internal sealed class ExpressionValidator(
 	/// </param>
 	private TypeSymbol? CheckMemberAccessExpression(MemberAccessExpressionSyntax expr, SymbolTable scope, TypeSymbol? expectedType = null)
 	{
+		context.ResolvedEnumVariants.Remove(expr);
+
 		// Context-typed `Option.None`. The bare `Option` template has no payload type of its own, so
 		// the surrounding target type is the only thing that can supply `T`. Like the enum path below,
 		// the receiver is a *type name* here, so this must resolve before the receiver is checked as a
@@ -1844,6 +1846,10 @@ internal sealed class ExpressionValidator(
 					$"Enum '{enumType.Name}' does not contain variant '{expr.MemberName}'", DiagnosticIds.EnumDoesNotContainVariant);
 				return null;
 			}
+
+			var ordinal = Array.IndexOf(enumType.Variants.ToArray(), variant);
+			if (ordinal >= 0)
+				context.ResolvedEnumVariants[expr] = (enumType, ordinal);
 
 			return enumType;
 		}
@@ -3744,7 +3750,7 @@ internal sealed class ExpressionValidator(
 		}
 
 		var init = initializers[0];
-		context.ResolvedOptionInitializers.Remove(init);
+		context.ResolvedTaggedInitializers.Remove(init);
 		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
 		var field = unionType.FindField(init.MemberName);
 		if (field is null)
@@ -3809,12 +3815,12 @@ internal sealed class ExpressionValidator(
 		if (context.HasInvalidAggregateMembers(unionType.Name, isUnion: true))
 			return null;
 
-		if (unionType.IsCanonicalOption && !unionType.Identity.IsDependent
+		if ((unionType.IsCanonicalOption || unionType.IsDeclaredResult) && !unionType.Identity.IsDependent
 			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && initType is not null && field.Type.Equals(initType))
 		{
 			var ordinal = Array.IndexOf(unionType.Fields.ToArray(), field);
 			if (ordinal >= 0)
-				context.ResolvedOptionInitializers[init] = (unionType, ordinal);
+				context.ResolvedTaggedInitializers[init] = (unionType, ordinal);
 		}
 
 		return unionType;

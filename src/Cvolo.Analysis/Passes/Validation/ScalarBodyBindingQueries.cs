@@ -1265,8 +1265,9 @@ internal static class ScalarBodyBindingQueries
 				VariableDeclarationSyntax declaration => context.ResolvedDeclarationMoves.ContainsKey(declaration),
 				IndexExpressionSyntax index => context.ResolvedDynamicMoves.ContainsKey(index),
 				CoalesceExpressionSyntax coalesce => context.ResolvedCoalesceExpressions.ContainsKey(coalesce),
-				MemberAccessExpressionSyntax member => context.ResolvedTargetTypedOptionNone.ContainsKey(member),
-				MemberInitializerSyntax initializer => context.ResolvedOptionInitializers.ContainsKey(initializer),
+				MemberAccessExpressionSyntax member => context.ResolvedTargetTypedOptionNone.ContainsKey(member)
+					|| context.ResolvedEnumVariants.ContainsKey(member),
+				MemberInitializerSyntax initializer => context.ResolvedTaggedInitializers.ContainsKey(initializer),
 				OptionalChainExpressionSyntax optional => context.ResolvedOptionalChains.ContainsKey(optional),
 				LambdaExpressionSyntax lambda => context.ResolvedLambdas.ContainsKey(lambda),
 				UnaryExpressionSyntax unary => context.ResolvedNativeFunctionAddresses.ContainsKey(unary)
@@ -1293,7 +1294,7 @@ internal static class ScalarBodyBindingQueries
 					context.ResolvedLayoutConstants.Count, context.ResolvedLambdas.Count, context.ResolvedDelegateCalls.Count,
 					context.ResolvedDelegateTargets.Count, context.ResolvedFunctionConversions.Count, context.ResolvedNativeFunctionAddresses.Count,
 					context.ContextualDefaultTypes.Count, context.BuiltinBindings.Count, context.MonomorphizedFunctions.Count,
-					context.ResolvedScalarUnaryExpressions.Count, context.ResolvedOptionInitializers.Count,
+					context.ResolvedScalarUnaryExpressions.Count, context.ResolvedTaggedInitializers.Count, context.ResolvedEnumVariants.Count,
 					context.MonomorphizedExtensionNames.Count, context.MaterializedProtocolDefaults.Count,
 					context.DeclaredFunctionSymbols.Count, context.StructTypes.Count, context.UnionTypes.Count, context.EnumTypes.Count,
 					context.DelegateTypes.Count, context.InterfaceTypes.Count, context.ProtocolTypes.Count,

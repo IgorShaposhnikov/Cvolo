@@ -90,6 +90,63 @@ public sealed class BoundTryTests : CompilerTestBase
 		var syntax = Assert.Single(main.Body!.Statements.OfType<TryStatementSyntax>());
 		Assert.Null(context.GetTryPlan(syntax));
 	}
+	[Fact]
+	public void RawResultAndCatchBodiesRetainFullOperandAndLazyRecovery()
+	{
+		const string file = "TryCatch/BoundResultBody.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var producer = GetBody("ProduceBoundResult");
+		var shape = Assert.Single(producer.StorageShapes.Values.OfType<HirResultShape>());
+		var variants = producer.Operations.OfType<HirResultValue>().ToArray();
+		Assert.Equal(2, variants.Length);
+		var err = Assert.Single(variants, value => value.VariantOrdinal == shape.Err.Ordinal);
+		var error = Assert.IsType<HirEnumValue>(producer.GetOperation(err.Payload!.Value));
+		var errorShape = Assert.IsType<HirEnumShape>(producer.StorageShapes[error.Type]);
+		Assert.Equal(3L, errorShape.Values[error.VariantOrdinal]);
+		var ok = Assert.Single(variants, value => value.VariantOrdinal == shape.Ok.Ordinal);
+		Assert.Equal(TypeSymbol.Int.Identity, producer.GetOperation(ok.Payload!.Value) is HirValue payload ? payload.Type : null);
+
+		var raw = GetBody("ForwardBoundResult");
+		var rawCall = Assert.Single(raw.Operations.OfType<HirCall>());
+		Assert.Equal(shape.Type, rawCall.Type);
+		Assert.Empty(raw.Operations.OfType<HirCatchValue>());
+
+		var checkedBody = GetBody("RecoverBoundResult");
+		var catcher = Assert.Single(checkedBody.Operations.OfType<HirCatchValue>());
+		var selected = Assert.IsType<HirCall>(checkedBody.GetOperation(catcher.Operand));
+		Assert.Equal(shape.Type, selected.Type);
+		Assert.Equal(TypeSymbol.Int.Identity, catcher.Type);
+		Assert.Equal("5", Assert.IsType<HirDefault>(checkedBody.GetOperation(selected.Arguments[1])).Value.Value);
+		Assert.IsType<HirCall>(checkedBody.GetOperation(catcher.Fallback));
+
+		var wrong = catcher with { Type = shape.Type };
+		Assert.False(HirVerifier.IsValid(checkedBody with { Operations = checkedBody.Operations.SetItem(wrong.Id.Ordinal, wrong) }));
+		var wrongVariant = err with { VariantOrdinal = shape.Ok.Ordinal };
+		Assert.False(HirVerifier.IsValid(producer with { Operations = producer.Operations.SetItem(wrongVariant.Id.Ordinal, wrongVariant) }));
+
+		HirBody GetBody(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void RawResultAndCatchPreserveNativeExecution(string optimization)
+	{
+		const string file = "TryCatch/BoundResultBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundResultBody", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
 	/// <summary>
 	/// A catch expression binds the original operand once, retaining the
 	/// selected overload, its omitted default and its actual Result identity.

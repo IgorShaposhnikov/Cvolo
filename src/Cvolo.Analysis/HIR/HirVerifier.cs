@@ -122,6 +122,46 @@ internal static class HirVerifier
 
 					break;
 
+				case HirEnumValue enumValue:
+					if (body.StorageShapes.GetValueOrDefault(enumValue.Type) is not HirEnumShape enumShape
+						|| enumValue.VariantOrdinal < 0 || enumValue.VariantOrdinal >= enumShape.Values.Length)
+						return false;
+
+					break;
+
+				case HirResultValue resultValue:
+				{
+					if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirResultShape resultShape)
+						return false;
+
+					var variant = resultValue.VariantOrdinal == resultShape.Ok.Ordinal ? resultShape.Ok
+						: resultValue.VariantOrdinal == resultShape.Err.Ordinal ? resultShape.Err : null;
+					if (variant is null)
+						return false;
+
+					if (variant.Payload.Equals(TypeSymbol.Void.Identity))
+					{
+						if (resultValue.Payload is not null)
+							return false;
+					}
+					else if (resultValue.Payload is not { } resultPayloadId || Operand(resultPayloadId) is not { } resultPayload
+						|| !resultPayload.Type.Equals(variant.Payload))
+					{
+						return false;
+					}
+
+					break;
+				}
+
+				case HirCatchValue catcher:
+					if (Operand(catcher.Operand) is not { } caught || body.StorageShapes.GetValueOrDefault(caught.Type) is not HirResultShape caughtShape
+						|| !catcher.Type.Equals(caughtShape.Ok.Payload) || catcher.Type.Equals(TypeSymbol.Void.Identity)
+						|| Operand(catcher.Fallback) is not { } recovery || !recovery.Type.Equals(catcher.Type)
+						|| catcher.Operand.Ordinal >= catcher.Fallback.Ordinal)
+						return false;
+
+					break;
+
 				case HirOptionValue optionValue:
 					if (body.StorageShapes.GetValueOrDefault(optionValue.Type) is not HirOptionShape optionShape)
 						return false;
@@ -470,6 +510,13 @@ internal static class HirVerifier
 				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload)
 					&& body.StorageShapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
+				HirEnumShape enumeration => type.IsNominalDeclaration && IsSignedInteger(enumeration.Storage)
+					&& (enumeration.Storage.Equals(TypeSymbol.Long.Identity) || enumeration.Values.All(value => value is >= int.MinValue and <= int.MaxValue)),
+				HirResultShape result => (type.IsNominalDeclaration || type.ConstructedArity > 0)
+					&& result.Ok.Ordinal is 0 or 1 && result.Err.Ordinal == 1 - result.Ok.Ordinal
+					&& body.StorageShapes.GetValueOrDefault(result.Ok.Payload) is not HirReferenceShape
+					&& body.StorageShapes.GetValueOrDefault(result.Err.Payload) is not HirReferenceShape
+					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload)) && Visit(result.Err.Payload),
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
 					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
 				_ => false
@@ -497,7 +544,7 @@ internal static class HirVerifier
 		if (IsScalar(parameter.Type))
 			return parameter.PassingMode == HirPassingMode.Value;
 
-		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape)
+		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape)
 			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
 
 		return body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
@@ -517,7 +564,8 @@ internal static class HirVerifier
 
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
 	{
-		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || body.StorageShapes.GetValueOrDefault(type) is HirOptionShape;
+		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity)
+			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape or HirResultShape or HirEnumShape;
 	}
 
 	/// <summary>
@@ -697,6 +745,8 @@ internal static class HirVerifier
 				HirCoalesce coalesce => Visit(coalesce.Left) && Visit(coalesce.Right),
 				HirOptionalChain chain => Visit(chain.Receiver) && chain.Arguments.All(Visit),
 				HirOptionValue { Payload: { } payload } => Visit(payload),
+				HirResultValue { Payload: { } payload } => Visit(payload),
+				HirCatchValue catcher => Visit(catcher.Operand) && Visit(catcher.Fallback),
 				HirCall call => call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirDeclaration { Initializer: { } initializer } => Visit(initializer),

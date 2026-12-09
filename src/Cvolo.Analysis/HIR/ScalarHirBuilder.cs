@@ -67,7 +67,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool IsStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || _shapes.ContainsKey(type.Identity) || CaptureOption(type);
+		return IsScalar(type) || _shapes.ContainsKey(type.Identity) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
 	}
 
 	/// <summary>
@@ -77,12 +77,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool IsParameterStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || _shapes.GetValueOrDefault(type.Identity) is HirReferenceShape || CaptureOption(type);
+		return IsScalar(type) || _shapes.GetValueOrDefault(type.Identity) is HirReferenceShape
+			|| CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
 	}
 
 	private bool IsReturnStorage(TypeSymbol type)
 	{
-		return type == TypeSymbol.Void || IsScalar(type) || CaptureOption(type);
+		return type == TypeSymbol.Void || IsScalar(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
 	}
 
 	/// <summary>
@@ -156,6 +157,54 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			_activeShapes.Remove(type.Identity);
 		}
+	}
+
+	/// <summary>
+	/// Reuses the attributed Result shape shared with checked try/catch
+	/// binding. Only finite non-owning payloads are admitted here.
+	/// </summary>
+	private bool CaptureResult(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirResultShape;
+
+		if (type is not UnionTypeSymbol { IsLayoutComplete: true } result || result.ProjectOpenFields is not null
+			|| result.Identity.IsDependent || HirResultShape.Capture(result) is not { } shape || !_activeShapes.Add(type.Identity))
+			return false;
+
+		try
+		{
+			var ok = result.Fields[shape.Ok.Ordinal].Type;
+			var err = result.Fields[shape.Err.Ordinal].Type;
+			if ((ok != TypeSymbol.Void && !CaptureResultPayload(ok)) || !CaptureResultPayload(err))
+				return false;
+
+			_shapes.Add(type.Identity, shape);
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
+	}
+
+	private bool CaptureResultPayload(TypeSymbol type)
+	{
+		return CaptureEnum(type) || CaptureOptionPayload(type);
+	}
+
+	private bool CaptureEnum(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirEnumShape;
+
+		if (type is not EnumTypeSymbol { IsFlags: false } enumeration || !type.Identity.IsNominalDeclaration
+			|| (enumeration.StorageType != TypeSymbol.Int && enumeration.StorageType != TypeSymbol.Long))
+			return false;
+
+		_shapes.Add(type.Identity, new HirEnumShape(type.Identity, enumeration.StorageType.Identity,
+			[.. enumeration.Variants.Select(variant => variant.Value)]));
+		return true;
 	}
 
 	private HirOrigin Origin(SyntaxNode syntax)
@@ -604,6 +653,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case IdentifierExpressionSyntax identifier when FindLocal(identifier.Name) is { } local:
 				return Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));
 
+			case MemberAccessExpressionSyntax member when context.ResolvedEnumVariants.TryGetValue(member, out var variant):
+				if (!CaptureEnum(variant.Type))
+					return null;
+
+				return Add(new HirEnumValue(NextId(), Origin(member), variant.Type.Identity, variant.Ordinal));
+
 			case MemberAccessExpressionSyntax member when context.ResolvedTargetTypedOptionNone.TryGetValue(member, out var target):
 				if (target is null || !CaptureOption(target) || _shapes[target.Identity] is not HirOptionShape none)
 					return null;
@@ -614,11 +669,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return BindPlace(expression) is { } place ? Add(new HirLoad(NextId(), Origin(expression), place.Type, place.Id)) : null;
 
 			case StructInitializationExpressionSyntax initializer when initializer.Initializers.Count == 1
-				&& context.ResolvedOptionInitializers.ContainsKey(initializer.Initializers[0]):
-				return BindOptionInitializer(initializer, initializer.Initializers[0]);
+				&& context.ResolvedTaggedInitializers.ContainsKey(initializer.Initializers[0]):
+				return BindTaggedInitializer(initializer, initializer.Initializers[0]);
 
 			case ParenthesizedStructInitializerExpressionSyntax initializer when initializer.Initializers.Count == 1:
-				return BindOptionInitializer(initializer, initializer.Initializers[0]);
+				return BindTaggedInitializer(initializer, initializer.Initializers[0]);
 
 			case StructInitializationExpressionSyntax or ArrayInitializationExpressionSyntax or ArrayReplicationExpressionSyntax:
 				return BindAggregate(expression);
@@ -631,6 +686,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case CoalesceExpressionSyntax coalesce:
 				return BindCoalesce(coalesce);
+
+			case CatchExpressionSyntax catcher:
+				return BindCatchValue(catcher);
 
 			case OptionalChainExpressionSyntax chain:
 				return BindOptionalChain(chain);
@@ -706,10 +764,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// Consumes the exact variant selected by union validation. No field
 	/// lookup, contextual lifting or implicit payload conversion is repeated.
 	/// </summary>
-	private HirOptionValue? BindOptionInitializer(ExpressionSyntax syntax, MemberInitializerSyntax initializer)
+	private HirValue? BindTaggedInitializer(ExpressionSyntax syntax, MemberInitializerSyntax initializer)
 	{
-		if (!context.ResolvedOptionInitializers.TryGetValue(initializer, out var selected)
-			|| !CaptureOption(selected.Type) || _shapes[selected.Type.Identity] is not HirOptionShape shape)
+		if (!context.ResolvedTaggedInitializers.TryGetValue(initializer, out var selected))
+			return null;
+
+		if (CaptureResult(selected.Type) && _shapes[selected.Type.Identity] is HirResultShape result)
+		{
+			var variant = selected.Ordinal == result.Ok.Ordinal ? result.Ok : selected.Ordinal == result.Err.Ordinal ? result.Err : null;
+			if (variant is null)
+				return null;
+
+			if (variant.Payload.Equals(TypeSymbol.Void.Identity) && initializer.Expression is VoidLiteralExpressionSyntax)
+				return Add(new HirResultValue(NextId(), Origin(syntax), result.Type, selected.Ordinal, null));
+
+			if (BindValue(initializer.Expression) is not { } resultPayload || !resultPayload.Type.Equals(variant.Payload))
+				return null;
+
+			return Add(new HirResultValue(NextId(), Origin(syntax), result.Type, selected.Ordinal, resultPayload.Id));
+		}
+
+		if (!CaptureOption(selected.Type) || _shapes[selected.Type.Identity] is not HirOptionShape shape)
 			return null;
 
 		if (selected.Ordinal == shape.NoneOrdinal && initializer.Expression is VoidLiteralExpressionSyntax)
@@ -720,6 +795,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return Add(new HirOptionValue(NextId(), Origin(syntax), shape.Type, selected.Ordinal, payload.Id));
+	}
+
+	/// <summary>
+	/// Consumes the existing checked catch plan, preserving the original
+	/// invocation and its full Result type. Lambda handlers need their own
+	/// lexical region and are not admitted as simple fallback expressions.
+	/// </summary>
+	private HirCatchValue? BindCatchValue(CatchExpressionSyntax syntax)
+	{
+		if (context.GetCatchExpressionPlan(syntax) is not { HasHandlerBinding: false } plan || syntax.Fallback is not { } fallbackSyntax
+			|| BindValue(syntax.Operand) is not { } operand
+			|| _shapes.GetValueOrDefault(operand.Type) is not HirResultShape shape || shape != plan.Shape
+			|| (plan.Selection is not null && (operand is not HirCall call || !ReferenceEquals(call.Selection, plan.Selection)))
+			|| BindValue(fallbackSyntax) is not { } fallback || !fallback.Type.Equals(shape.Ok.Payload))
+			return null;
+
+		return Add(new HirCatchValue(NextId(), Origin(syntax), shape.Ok.Payload, operand.Id, fallback.Id));
 	}
 
 	/// <summary>

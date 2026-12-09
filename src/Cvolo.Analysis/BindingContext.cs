@@ -301,10 +301,16 @@ public sealed partial class BindingContext
 	internal Dictionary<UnaryExpressionSyntax, ResolvedScalarUnary> ResolvedScalarUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
-	/// Exact variant selected during validation of a canonical Option literal.
-	/// This revision-local adapter never enters a reusable query result.
+	/// Exact variant selected during validation of a canonical Option or
+	/// attributed Result literal. This adapter is revision-local.
 	/// </summary>
-	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedOptionInitializers { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedTaggedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Selected scoped enum constants, retaining the declaration slot even
+	/// when several variants share the same numeric representation.
+	/// </summary>
+	internal Dictionary<MemberAccessExpressionSyntax, (EnumTypeSymbol Type, int Ordinal)> ResolvedEnumVariants { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Semantic ownership decisions for assignments whose destination may contain an owned
