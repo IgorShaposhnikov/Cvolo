@@ -382,4 +382,29 @@ public sealed class OpenGenericTypeResolutionTests
 		Assert.Same(TypeSymbol.Int, context.ResolveType("T", ownerSubstitution));
 	}
 
+	/// <summary>
+	/// Alias validation is dependent and a finite nested use of the same alias
+	/// is not a recursive alias declaration.
+	/// </summary>
+	[Fact]
+	public void GenericAliasValidationDoesNotMaterializeInventedArguments()
+	{
+		var context = new BindingContext();
+		var span = new TextSpan(0, 0);
+		var box = new StructDeclarationSyntax(span, "Box", ["T"], []);
+		context.GenericStructTemplates["Box"] = box;
+		context.StructTypes["Box"] = new StructTypeSymbol("Box", []);
+		var alias = new TypeAliasDeclarationSyntax(span, "Wrap", "Box<T>", ["T"]);
+		context.TypeAliases["Wrap"] = alias;
+
+		var validated = Assert.IsType<StructTypeSymbol>(context.ResolveAliasForValidation("Wrap", alias));
+		Assert.NotNull(validated.OpenApplication);
+		Assert.Single(context.StructTypes);
+		Assert.Empty(context.MonomorphizedExtensionDecls);
+		var nested = context.ResolveType("Wrap<Wrap<int>>");
+		Assert.NotNull(nested);
+		Assert.Empty(context.ReportedAliasCycles);
+		Assert.Same(nested, context.ResolveType("Box<Box<int>>"));
+	}
+
 }

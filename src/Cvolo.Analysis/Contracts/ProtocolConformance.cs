@@ -27,6 +27,22 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// </param>
 	public bool Conforms(TypeSymbol type, ProtocolTypeSymbol protocol, bool enforceWidthLock = true)
 	{
+		return Evaluate(type, protocol, enforceWidthLock, out _);
+	}
+
+	/// <summary>
+	/// Resolves every required member against the same candidate lookup and signature
+	/// queries as dispatch conformance. A successful proof identifies the actual member
+	/// or declared default, not just the existence of a matching name.
+	/// </summary>
+	internal bool TryResolveEvidence(TypeSymbol type, ProtocolTypeSymbol protocol, bool enforceWidthLock, out ProtocolConformanceEvidence? evidence)
+	{
+		return Evaluate(type, protocol, enforceWidthLock, out evidence) && evidence is { IsAmbiguous: false };
+	}
+
+	private bool Evaluate(TypeSymbol type, ProtocolTypeSymbol protocol, bool enforceWidthLock, out ProtocolConformanceEvidence? evidence)
+	{
+		evidence = null;
 		var baseType = type is PointerTypeSymbol pointer ? pointer.ReferencedType : type;
 		if (baseType is ProtocolTypeSymbol or InterfaceTypeSymbol)
 			return false;
@@ -44,23 +60,37 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		}
 
 		var requirements = new List<RequirementKey>();
+		var witnesses = new List<ProtocolMemberWitness>();
+		var ambiguous = false;
 		foreach (var member in protocol.Members)
 		{
 			var candidates = context.GetExtensionMethodCandidates(baseType, context.CurrentUnit, member.Name, out var lookup);
 			var probes = new List<MemberMatchKey>();
-			var matched = false;
-			foreach (var (_, candidate) in candidates)
+			var matches = new List<FunctionSymbol>();
+			foreach (var candidate in candidates.Select(entry => entry.Function).Distinct())
 			{
 				var probe = CaptureMemberMatch(member, candidate, protocol, baseType);
 				probes.Add(probe);
 				if (context.SemanticQueries.Get(MemberMatch, probe))
 				{
-					matched = true;
-					break;
+					matches.Add(candidate);
 				}
 			}
 
-			var defaultKey = matched ? null : CaptureDefault(member, protocol);
+			IReadOnlyList<FunctionDeclarationSyntax> defaults = [];
+			var defaultKey = matches.Count > 0 ? null : CaptureDefault(member, protocol, out defaults);
+			if (matches.Count == 1)
+			{
+				witnesses.Add(new ProtocolMemberWitness(member, matches[0], null));
+			}
+			else if (matches.Count == 0 && defaults.Count == 1)
+			{
+				witnesses.Add(new ProtocolMemberWitness(member, null, defaults[0]));
+			}
+			else if (matches.Count > 1 || defaults.Count > 1)
+			{
+				ambiguous = true;
+			}
 			var requirement = new RequirementKey(lookup, new EvidenceList<MemberMatchKey>(probes), defaultKey);
 			requirements.Add(requirement);
 			if (!context.SemanticQueries.Get(RequirementMatch, requirement))
@@ -68,7 +98,11 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		}
 
 		var key = new ConformanceKey(baseType.Identity, protocol.Identity, enforceWidthLock, protocol.Members.Count, new EvidenceList<RequirementKey>(requirements));
-		return context.SemanticQueries.Get(StructuralConformance, key);
+		if (!context.SemanticQueries.Get(StructuralConformance, key))
+			return false;
+
+		evidence = new ProtocolConformanceEvidence(baseType.Identity, protocol.Identity, witnesses.AsReadOnly(), ambiguous);
+		return true;
 	}
 
 	/// <summary>
@@ -175,8 +209,10 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// Returns whether the protocol or the owning base protocol supplies a canonical default
 	/// implementation for the requested member.
 	/// </summary>
-	private DefaultMatchKey CaptureDefault(ProtocolMethodDeclarationSyntax member, ProtocolTypeSymbol protocol)
+	private DefaultMatchKey CaptureDefault(ProtocolMethodDeclarationSyntax member, ProtocolTypeSymbol protocol, out IReadOnlyList<FunctionDeclarationSyntax> matches)
 	{
+		var selected = new List<FunctionDeclarationSyntax>();
+		matches = selected.AsReadOnly();
 		var protocolName = protocol.TemplateName;
 
 		var ownerName = protocolName;
@@ -212,7 +248,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			var token = ProtocolCanonicalizer.BuildFunctionToken(declaration, ownerGenerics, context, protocol.GenericTypeArguments);
 			tokens.Add(token);
 			if (token == memberToken)
-				break;
+				selected.Add(declaration);
 		}
 
 		var signatures = new CanonicalSignatureSet(tokens);
@@ -473,3 +509,14 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		}
 	}
 }
+
+/// <summary>
+/// Snapshot-local evidence for a structural requirement. A concrete witness points to
+/// the exact implementation symbol or the exact inherited default declaration.
+/// </summary>
+internal sealed record ProtocolMemberWitness(ProtocolMethodDeclarationSyntax Requirement, FunctionSymbol? Implementation, FunctionDeclarationSyntax? Default);
+
+/// <summary>
+/// Complete structural proof; ambiguous evidence cannot authorize a constrained instance.
+/// </summary>
+internal sealed record ProtocolConformanceEvidence(TypeIdentity Subject, TypeIdentity Requirement, IReadOnlyList<ProtocolMemberWitness> Members, bool IsAmbiguous);

@@ -1706,6 +1706,8 @@ internal sealed class ExpressionValidator(
 		for (var i = 0; i < genericParams.Count; i++)
 			substitutionMap[genericParams[i]] = typeArgs[i];
 
+		var substitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
+		var declarationUnit = context.RequireFunctionTemplateUnit(templateDecl);
 		foreach (var (paramName, requiredContracts) in templateDecl.GenericParameterConstraints)
 		{
 			var paramIndex = genericParams.IndexOf(paramName);
@@ -1714,7 +1716,7 @@ internal sealed class ExpressionValidator(
 
 			foreach (var contractText in requiredContracts)
 			{
-				var result = context.EvaluateConstraint(paramName, contractText, typeArgs[paramIndex], substitutionMap);
+				var result = context.EvaluateConstraint(paramName, contractText, typeArgs[paramIndex], substitutionMap, substitution, declarationUnit);
 				if (!result.Passed)
 				{
 					constraintFailure = result;

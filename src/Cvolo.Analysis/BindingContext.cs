@@ -592,12 +592,6 @@ public sealed partial class BindingContext
 	// Active alias expansions during a single ResolveType call (cycle detection).
 	private readonly HashSet<string> _aliasExpansionStack = [];
 
-	// During eager alias validation (DeclarationPass Pass 0a-post), each generic alias's
-	// RHS is substituted with its bare parameters bound to a concrete placeholder so
-	// resolution never instantiates a template with a TypeParameterSymbol argument.
-	// Keyed by the mangled alias name; populated transiently by ResolveAliasForValidation.
-	private readonly Dictionary<string, string> _aliasValidationRhs = [];
-
 	// Nominal interface declarations (mangled name -> declaration) and types.
 	public Dictionary<string, InterfaceDeclarationSyntax> InterfaceTemplates { get; } = [];
 	public Dictionary<string, InterfaceTypeSymbol> InterfaceTypes { get; } = [];
@@ -1330,7 +1324,38 @@ public sealed partial class BindingContext
 			if (ReportedAliasCycles.Contains(aliasHit.Value.Key) && !_aliasExpansionStack.Contains(aliasHit.Value.Key))
 				return null;
 
-			// Cycle: this alias is already being expanded by an outer ResolveType call.
+			var declaration = aliasHit.Value.Decl;
+			var aliasUnit = SymbolUnits.GetValueOrDefault(aliasHit.Value.Key);
+			var aliasArguments = new List<TypeSymbol>();
+			if (aliasTypeArgs is { Count: > 0 })
+			{
+				if (aliasTypeArgs.Count != declaration.GenericParameters.Count)
+				{
+					if (CurrentUnit is not null && FileContexts.TryGetValue(CurrentUnit, out var fileContext))
+					{
+						Diagnostics.Report(fileContext, declaration.Span,
+							$"Type alias '{declaration.Name}' expects {declaration.GenericParameters.Count} type argument(s), but {aliasTypeArgs.Count} was given.",
+							DiagnosticIds.TypeAliasExpectsTypeArgumentSButWasGiven);
+					}
+
+					return null;
+				}
+
+				foreach (var writtenArgument in aliasTypeArgs)
+				{
+					var aliasArgument = ResolveType(writtenArgument, substitution);
+					if (aliasArgument is null)
+						return null;
+
+					aliasArguments.Add(aliasArgument);
+				}
+			}
+			else if (declaration.GenericParameters.Count > 0)
+			{
+				return null;
+			}
+
+			// Only expansion of the declared RHS participates in alias-cycle detection.
 			if (!_aliasExpansionStack.Add(aliasHit.Value.Key))
 			{
 				foreach (var active in _aliasExpansionStack)
@@ -1348,29 +1373,8 @@ public sealed partial class BindingContext
 
 			try
 			{
-				var declaration = aliasHit.Value.Decl;
-				var aliasUnit = SymbolUnits.GetValueOrDefault(aliasHit.Value.Key);
-				if (aliasTypeArgs is { Count: > 0 } && aliasTypeArgs.Count == declaration.GenericParameters.Count)
-				{
-					var aliasArguments = new List<TypeSymbol>();
-					foreach (var writtenArgument in aliasTypeArgs)
-					{
-						var aliasArgument = ResolveType(writtenArgument, substitution);
-						if (aliasArgument is null)
-							return null;
-
-						aliasArguments.Add(aliasArgument);
-					}
-
-					var aliasSubstitution = CreateGenericSubstitution(declaration, declaration.GenericParameters, aliasArguments);
-					return ResolveDeclaredTypeInUnit(declaration.Type, aliasUnit, aliasSubstitution);
-				}
-
-				var aliasTarget = ExpandAliasTarget(aliasHit.Value, aliasTypeArgs);
-				if (aliasTarget is null)
-					return null;
-
-				return ResolveDeclaredTypeInUnit(aliasTarget, aliasUnit);
+				var aliasSubstitution = CreateGenericSubstitution(declaration, declaration.GenericParameters, aliasArguments);
+				return ResolveDeclaredTypeInUnit(declaration.Type, aliasUnit, aliasSubstitution);
 			}
 			finally
 			{
@@ -2240,7 +2244,7 @@ public sealed partial class BindingContext
 			AliasDeclarationFact? fact = null;
 			if (TypeAliases.TryGetValue(spelling, out var declaration))
 			{
-				var rhs = _aliasValidationRhs.GetValueOrDefault(spelling, declaration.Type);
+				var rhs = declaration.Type;
 				var parameters = string.Concat(declaration.GenericParameters.Select(parameter =>
 					parameter.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + parameter));
 				fact = new AliasDeclarationFact(rhs, parameters, declaration.Visibility);
@@ -2298,64 +2302,19 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Resolves an alias for eager validation (Pass 0a-post). Non-generic aliases resolve
-	/// normally; generic aliases resolve with their bare parameters bound to the concrete
-	/// placeholder 'int', so generic templates are never instantiated with a
-	/// TypeParameterSymbol argument during validation.
+	/// Checks an alias using its dependent arguments, without inventing a concrete int
+	/// specialization to validate a generic declaration.
 	/// </summary>
 	public TypeSymbol? ResolveAliasForValidation(string mangledName, TypeAliasDeclarationSyntax decl)
 	{
 		if (decl.GenericParameters.Count == 0)
 			return ResolveType(mangledName);
 
-		var substituted = decl.Type;
-		foreach (var param in decl.GenericParameters)
-		{
-			substituted = Regex.Replace(substituted, $@"\b{Regex.Escape(param)}\b", "int");
-		}
-
-		_aliasValidationRhs[mangledName] = substituted;
-		try
-		{
-			return ResolveType(mangledName);
-		}
-		finally
-		{
-			_aliasValidationRhs.Remove(mangledName);
-		}
-	}
-
-	/// <summary>
-	/// Substitutes generic arguments into an alias's underlying type string and returns the
-	/// expanded target. Reports and returns null when a generic alias is used with the wrong
-	/// arity. Does not manage the cycle-detection stack — callers (ResolveType) do.
-	/// </summary>
-	private string? ExpandAliasTarget((string Key, TypeAliasDeclarationSyntax Decl) alias, List<string>? typeArgs)
-	{
-		var decl = alias.Decl;
-		var rhs = _aliasValidationRhs.TryGetValue(alias.Key, out var validationRhs) ? validationRhs : decl.Type;
-
-		if (typeArgs is null || typeArgs.Count == 0)
-			return rhs;
-
-		if (typeArgs.Count != decl.GenericParameters.Count)
-		{
-			if (CurrentUnit is not null && FileContexts.TryGetValue(CurrentUnit, out var fileContext))
-			{
-				Diagnostics.Report(fileContext, decl.Span,
-					$"Type alias '{decl.Name}' expects {decl.GenericParameters.Count} type argument(s), but {typeArgs.Count} was given.",
-					DiagnosticIds.TypeAliasExpectsTypeArgumentSButWasGiven);
-			}
-
-			return null;
-		}
-
-		for (var i = 0; i < decl.GenericParameters.Count; i++)
-		{
-			rhs = Regex.Replace(rhs, $@"\b{Regex.Escape(decl.GenericParameters[i])}\b", typeArgs[i]);
-		}
-
-		return rhs;
+		var owner = GetGenericOwner(decl);
+		var arguments = decl.GenericParameters.Select((parameter, ordinal) =>
+			(TypeSymbol)new TypeParameterSymbol(parameter, TypeIdentity.Parameter(owner, ordinal))).ToList();
+		var substitution = CreateGenericSubstitution(decl, decl.GenericParameters, arguments);
+		return ResolveType($"{mangledName}<{string.Join(", ", decl.GenericParameters)}>", substitution);
 	}
 
 	/// <summary>
@@ -2415,8 +2374,8 @@ public sealed partial class BindingContext
 			substitutionMap[templateDecl.GenericParameters[i]] = typeArgs[i];
 		}
 
-		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span);
 		var substitution = CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
+		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span, substitution);
 
 		var fields = new List<StructFieldSymbol>();
 
@@ -3308,8 +3267,8 @@ public sealed partial class BindingContext
 			substitutionMap[templateDecl.GenericParameters[i]] = typeArgs[i];
 		}
 
-		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span);
 		var substitution = CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
+		ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span, substitution);
 
 		var fields = new List<UnionFieldSymbol>();
 		foreach (var field in templateDecl.Fields)
@@ -4020,7 +3979,12 @@ public sealed partial class BindingContext
 		bool UnknownContract,
 		string? SubstitutedText,
 		string? ParamName,
-		string? TypeName);
+		string? TypeName)
+	{
+		internal TypeIdentity? Requirement { get; init; }
+		internal TypeIdentity? Subject { get; init; }
+		internal ProtocolConformanceEvidence? ProtocolEvidence { get; init; }
+	}
 
 	/// <summary>
 	/// Validates substituted generic-parameter constraints at concrete instantiation time
@@ -4036,6 +4000,21 @@ public sealed partial class BindingContext
 		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
 		TextSpan reportSpan)
 	{
+		ValidateGenericConstraints(genericParameters, constraints, typeArgs, substitutionMap, reportSpan, null);
+	}
+
+	/// <summary>
+	/// Validates bounds using the selected declaration's bound arguments. The spelling map
+	/// is retained for diagnostic presentation and compatibility callers only.
+	/// </summary>
+	internal void ValidateGenericConstraints(
+		IReadOnlyList<string> genericParameters,
+		IReadOnlyDictionary<string, List<string>> constraints,
+		IReadOnlyList<TypeSymbol> typeArgs,
+		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
+		TextSpan reportSpan,
+		GenericSubstitution? substitution)
+	{
 		if (constraints is null || constraints.Count == 0)
 			return;
 
@@ -4049,7 +4028,7 @@ public sealed partial class BindingContext
 
 			foreach (var contractText in requiredContracts)
 			{
-				var result = EvaluateConstraint(paramName, contractText, concreteType, substitutionMap);
+				var result = EvaluateConstraint(paramName, contractText, concreteType, substitutionMap, substitution);
 				if (result.Passed)
 					continue;
 
@@ -4081,17 +4060,44 @@ public sealed partial class BindingContext
 		string paramName,
 		string contractText,
 		TypeSymbol concreteType,
-		IReadOnlyDictionary<string, TypeSymbol> substitutionMap)
+		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
+		GenericSubstitution? substitution = null,
+		CompilationUnitSyntax? definingUnit = null)
 	{
-		var substitutedText = QuerySubstitutedSignature(contractText, substitutionMap);
+		var previousUnit = CurrentUnit;
+		var previousNamespace = CurrentNamespace;
+		try
+		{
+			if (definingUnit is not null)
+			{
+				CurrentUnit = definingUnit;
+				CurrentNamespace = definingUnit.NamespaceDeclaration?.Name;
+			}
 
-		var contractType = ResolveType(substitutedText);
+			return EvaluateConstraintCore(paramName, contractText, concreteType, substitutionMap, substitution);
+		}
+		finally
+		{
+			CurrentUnit = previousUnit;
+			CurrentNamespace = previousNamespace;
+		}
+	}
+
+	/// <summary>
+	/// Evaluates the resolved requirement in the declaration environment.
+	/// Dependent identities carry obligations rather than concrete proof.
+	/// </summary>
+	private GenericConstraintEvaluation EvaluateConstraintCore(string paramName, string contractText, TypeSymbol concreteType,
+		IReadOnlyDictionary<string, TypeSymbol> substitutionMap, GenericSubstitution? substitution)
+	{
+		var contractType = substitution is null ? ResolveType(QuerySubstitutedSignature(contractText, substitutionMap)) : ResolveType(contractText, substitution);
+		var substitutedText = contractType?.Name ?? QuerySubstitutedSignature(contractText, substitutionMap);
 		if (contractType is null)
 		{
 			// A bound referencing an enclosing generic scope (e.g. `where T : IThing<U>`
 			// inside an outer generic declaration) is deferred: the outer concrete
 			// instantiation re-validates the same evidence (INC §12 evidence propagation).
-			if (ContainsActiveGenericParameter(substitutedText))
+			if (substitution is null && ContainsActiveGenericParameter(substitutedText))
 				return new GenericConstraintEvaluation(Passed: true, Deferred: true, UnknownContract: false, substitutedText, paramName, concreteType.Name);
 
 			return new GenericConstraintEvaluation(Passed: false, Deferred: false, UnknownContract: true, substitutedText, paramName, concreteType.Name);
@@ -4099,13 +4105,20 @@ public sealed partial class BindingContext
 
 		// A type-parameter argument is evidence-satisfied by the enclosing generic's own
 		// declared bounds; concrete re-validation happens at the outer instantiation.
-		if (concreteType is TypeParameterSymbol || contractType.OpenApplication is not null)
+		if (concreteType.Identity.IsDependent || contractType.Identity.IsDependent)
 			return new GenericConstraintEvaluation(Passed: true, Deferred: true, UnknownContract: false, substitutedText, paramName, concreteType.Name);
 
-		if (!SatisfiesConstraintConformance(concreteType, contractType))
-			return new GenericConstraintEvaluation(Passed: false, Deferred: false, UnknownContract: false, substitutedText, paramName, concreteType.Name);
+		ProtocolConformanceEvidence? evidence = null;
+		var satisfied = contractType is ProtocolTypeSymbol { GenericParameters.Count: > 0 } protocol
+			? Contracts.TryResolveProtocolEvidence(concreteType, protocol, out evidence, enforceWidthLock: false)
+			: SatisfiesConstraintConformance(concreteType, contractType);
 
-		return new GenericConstraintEvaluation(Passed: true, Deferred: false, UnknownContract: false, substitutedText, paramName, concreteType.Name);
+		return new GenericConstraintEvaluation(Passed: satisfied, Deferred: false, UnknownContract: false, substitutedText, paramName, concreteType.Name)
+		{
+			Requirement = contractType.Identity,
+			Subject = concreteType.Identity,
+			ProtocolEvidence = evidence
+		};
 	}
 
 	/// <summary>True when the substituted constraint text still names an active generic parameter.</summary>
@@ -4139,7 +4152,7 @@ public sealed partial class BindingContext
 			// substituted the bound's type arguments, and the monomorphized body calls through the
 			// substituted type directly — no dispatch slot is written, so the protocol width-lock
 			// (layout safety for protocol-typed parameters/refvars, WidthLockFail) does not gate it.
-			return Contracts.ConformsToProtocol(type, proto, enforceWidthLock: false);
+			return Contracts.TryResolveProtocolEvidence(type, proto, out _, enforceWidthLock: false);
 		}
 
 		return TypeSatisfiesContract(type, contract);
@@ -4209,13 +4222,13 @@ public sealed partial class BindingContext
 
 		// Nominal satisfaction: the concrete type IS the constrained type, or embeds it
 		// transitively (`embed` flattens the base's fields, so it also satisfies the name).
-		if (string.Equals(baseType.Name, contract.Name, StringComparison.Ordinal))
+		if (baseType.Identity.Equals(contract.Identity))
 			return true;
 		if (contract is StructTypeSymbol contractStruct)
 		{
 			for (var current = baseType; current is StructTypeSymbol currentStruct && currentStruct.EmbeddedType is not null; current = currentStruct.EmbeddedType)
 			{
-				if (string.Equals(currentStruct.EmbeddedType.Name, contractStruct.Name, StringComparison.Ordinal))
+				if (currentStruct.EmbeddedType.Identity.Equals(contractStruct.Identity))
 					return true;
 			}
 		}

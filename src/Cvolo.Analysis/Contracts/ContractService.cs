@@ -41,6 +41,14 @@ public sealed class ContractService
 	}
 
 	/// <summary>
+	/// Resolves unique structural witnesses in the active declaration environment.
+	/// </summary>
+	internal bool TryResolveProtocolEvidence(TypeSymbol type, ProtocolTypeSymbol protocol, out ProtocolConformanceEvidence? evidence, bool enforceWidthLock = true)
+	{
+		return _protocols.TryResolveEvidence(type, protocol, enforceWidthLock, out evidence);
+	}
+
+	/// <summary>
 	/// Whether more than one distinct method on the type could satisfy a protocol member, so the
 	/// caller can report every legitimate candidate rather than silently picking one.
 	/// </summary>

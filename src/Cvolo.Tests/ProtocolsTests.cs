@@ -237,4 +237,41 @@ public sealed class ProtocolsTests : CompilerTestBase
 		Assert.True(context.SatisfiesConstraintConformance(owner, protocol));
 		Assert.True(context.SemanticQueries.GetFamilyStatistics("constraint.protocol.presence").Hits > restored.Hits);
 	}
+	/// <summary>
+	/// Evidence attaches to current member symbols and refuses a second matching
+	/// implementation instead of selecting by registration order.
+	/// </summary>
+	[Fact]
+	public void StructuralEvidenceRetainsSelectedMemberAndRejectsAmbiguity()
+	{
+		var (_, context) = AnalyzeProject("Protocols/ValueDispatch.cvl");
+		var owner = context.StructTypes["Point"];
+		var protocol = context.ProtocolTypes["IWidget"];
+		var contracts = new Cvolo.Analysis.Contracts.ContractService(context);
+		Assert.True(contracts.TryResolveProtocolEvidence(owner, protocol, out var evidence));
+		Assert.NotNull(evidence);
+		var selected = Assert.Single(evidence.Members.Where(member => member.Requirement.Name == "Contains"));
+		var bucket = context.OverloadedFunctions["Point.Contains"];
+		var original = Assert.Single(bucket);
+		Assert.Same(original, selected.Implementation);
+
+		var replacement = new Cvolo.Analysis.Symbols.FunctionSymbol(original.Name, original.ReturnType, original.Parameters)
+		{
+			DeclaringUnit = original.DeclaringUnit,
+			CallableKind = original.CallableKind,
+			Visibility = original.Visibility
+		};
+		context.OverloadedFunctions["Point.Contains"] = [replacement];
+		Assert.True(contracts.TryResolveProtocolEvidence(owner, protocol, out var updated));
+		Assert.Same(replacement, Assert.Single(updated!.Members.Where(member => member.Requirement.Name == "Contains")).Implementation);
+
+		context.OverloadedFunctions["Point.Contains"] = [original, replacement];
+		Assert.False(contracts.TryResolveProtocolEvidence(owner, protocol, out var ambiguous));
+		Assert.True(ambiguous!.IsAmbiguous);
+
+		context.OverloadedFunctions.Remove("Point.Contains");
+		Assert.False(contracts.TryResolveProtocolEvidence(owner, protocol, out var missing));
+		Assert.Null(missing);
+	}
+
 }

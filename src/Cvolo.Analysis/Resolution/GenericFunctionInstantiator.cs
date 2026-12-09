@@ -118,7 +118,7 @@ internal sealed class GenericFunctionInstantiator(
 			// bound resolves through the template's usings and the candidate method table the
 			// template would see. A type-parameter argument is evidence-satisfied by the enclosing
 			// generic's bounds and re-checked at the outer concrete instantiation.
-			context.ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span);
+			context.ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span, substitution);
 
 			// The body may demand further specializations. Bound that demand (§4.5) so an
 			// expanding identity chain stops with a diagnostic instead of a stack overflow.
@@ -199,6 +199,24 @@ internal sealed class GenericFunctionInstantiator(
 		var methodSubstitution = context.CreateGenericSubstitution(method, method.GenericParameters, typeArgs);
 		var substitution = template.OwnerSubstitution?.WithInner(methodSubstitution) ?? methodSubstitution;
 		var substitutionMap = substitution.GetLexicalArguments();
+		var previousUnit = context.CurrentUnit;
+		var previousNamespace = context.CurrentNamespace;
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
+		try
+		{
+			context.CurrentUnit = declaringUnit;
+			context.CurrentNamespace = declaringUnit.NamespaceDeclaration?.Name;
+			context.ValidateGenericConstraints(method.GenericParameters, method.GenericParameterConstraints, typeArgs, substitutionMap, method.Span, substitution);
+		}
+		finally
+		{
+			context.CurrentUnit = previousUnit;
+			context.CurrentNamespace = previousNamespace;
+		}
+
+		if (context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore)
+			return null;
+
 		var returnType = ResolveRequiredSignatureType(method.ReturnType, substitution, declaringUnit, method.NameSpan);
 		if (returnType is null)
 			return null;
@@ -573,8 +591,9 @@ internal sealed class GenericFunctionInstantiator(
 					var scalarBindings = new Dictionary<string, TypeSymbol>();
 					for (var i = 0; i < templateDecl.GenericParameters.Count && i < scalarTypeArguments.Count; i++)
 						scalarBindings[templateDecl.GenericParameters[i]] = scalarTypeArguments[i];
+					var scalarSubstitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarTypeArguments);
 					context.ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints,
-						scalarTypeArguments, scalarBindings, templateDecl.Span);
+						scalarTypeArguments, scalarBindings, templateDecl.Span, scalarSubstitution);
 				}
 
 				validateBlock(instBody, localScope, instDecl);
