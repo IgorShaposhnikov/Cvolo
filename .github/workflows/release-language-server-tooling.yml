@@ -2,6 +2,10 @@ name: Release Language Server Tooling
 
 on:
   push:
+    # Exercise the exact release archive on the current stabilization branch.
+    # Only a real tooling tag can reach the publishing job.
+    branches:
+      - fix/struct-initializer-semantic-tokens
     tags:
       - 'tooling-*'
 
@@ -20,10 +24,18 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate tooling release tag
+      - name: Validate tooling release identity
         id: validate
         shell: pwsh
-        run: ./build/release/validate-tooling-version.ps1 -Tag '${{ github.ref_name }}'
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($env:GITHUB_REF_TYPE -ne 'tag') {
+            [xml]$props = Get-Content -LiteralPath src/Directory.Build.props
+            $version = $props.SelectSingleNode('/Project/PropertyGroup/ToolingVersion').InnerText.Trim()
+            $tag = "tooling-$version"
+            Write-Host "Validating candidate identity $tag without creating a tag or release."
+          }
+          ./build/release/validate-tooling-version.ps1 -Tag $tag
 
   build-and-package:
     needs: validate
@@ -81,6 +93,7 @@ jobs:
           if-no-files-found: error
 
   release:
+    if: github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/tooling-')
     needs: [validate, build-and-package]
     runs-on: ubuntu-24.04
     permissions:
