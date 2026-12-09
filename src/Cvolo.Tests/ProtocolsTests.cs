@@ -292,6 +292,18 @@ public sealed class ProtocolsTests : CompilerTestBase
 		Assert.Equal(2, forwarded.Length);
 		Assert.Equal(2, generic.Length);
 
+		// Each forwarding stage keeps its own concrete evidence on the immutable copy.
+		foreach (var localName in new[] { "localDispatch", "localForward", "localWorker" })
+		{
+			var locals = context.VariableSymbols.Values.Where(symbol => symbol.Name == localName && symbol.ProtocolProofs.Count != 0).ToArray();
+			Assert.Equal(2, locals.Length);
+			var witnesses = locals.Select(symbol => Assert.Single(symbol.ProtocolWitnesses).Implementation.Name)
+				.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+			Assert.All(locals, symbol => Assert.Single(symbol.ProtocolProofs));
+			Assert.StartsWith("Alpha.", witnesses[0]);
+			Assert.StartsWith("Beta.", witnesses[1]);
+		}
+
 		var targets = context.MonomorphizedFunctionDecls.Where(declaration => generic.Contains(context.GetGeneratedFunctionSymbol(declaration)))
 			.Select(declaration => Assert.Single(context.ResolvedCalls.Where(call => declaration.Body.Statements
 				.OfType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>().Any(statement => ReferenceEquals(statement.Expression, call.Key)))).Value.Name)

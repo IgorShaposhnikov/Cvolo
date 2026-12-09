@@ -244,7 +244,8 @@ internal static class ScalarBodyBindingQueries
 			if (!context.VariableSymbols.TryGetValue(declaration, out var symbol)
 				|| symbol.Name != declaration.Name || symbol.IsMutable != declaration.IsMutable
 				|| symbol.IsExplicitVal != declaration.IsExplicitVal || symbol.IsInitialized != (declaration.Initializer is not null)
-				|| symbol.Origin != OriginKind.Local || symbol.IsMoved || symbol.IsGlobal || symbol.IsHeapAllocated || symbol.IsRawPointer)
+				|| symbol.Origin != OriginKind.Local || symbol.IsMoved || symbol.IsGlobal || symbol.IsHeapAllocated || symbol.IsRawPointer
+				|| symbol.ProtocolProofs.Count != 0 || symbol.ProtocolWitnesses.Count != 0)
 				return null;
 
 			var type = CaptureBoundType(context, symbol.Type, calls);
@@ -350,7 +351,8 @@ internal static class ScalarBodyBindingQueries
 		foreach (var parameter in function.Parameters)
 		{
 			if (scope.Lookup(parameter.Name) is not VariableSymbol { Origin: OriginKind.Parameter } symbol
-				|| !ReferenceEquals(context.ResolveType(parameter.Type), symbol.Type))
+				|| !ReferenceEquals(context.ResolveType(parameter.Type), symbol.Type)
+				|| symbol.ProtocolProofs.Count != 0 || symbol.ProtocolWitnesses.Count != 0)
 				return null;
 
 			var type = CaptureBoundType(context, symbol.Type, calls);
