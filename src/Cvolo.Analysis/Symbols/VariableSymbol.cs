@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols;
@@ -15,6 +16,13 @@ public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable)
 	public bool IsHeapAllocated { get; set; } = false;
 	public bool IsInitialized { get; set; } = false;
 	public bool IsGlobal { get; set; } = false;
+
+	/// <summary>
+	/// Declaration-bound static storage plan, required for defined globals
+	/// after semantic validation. Foreign globals have no initializer.
+	/// </summary>
+	public StaticInitializerPlan? StaticInitializer { get; internal set; }
+
 	public bool IsRawPointer { get; set; } = false;
 
 	/// <summary>

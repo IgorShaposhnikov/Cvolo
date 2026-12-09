@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: Static formation uses typed source arithmetic and destination
+/// conversion before encoding scalars and logical aggregate fields.
+/// </summary>
+
+struct Pair
+{
+    int Rounded;
+    byte Narrowed;
+}
+
+global long Widened = 2147483647 + 1;
+global ulong Quotient = 18446744073709551615UL / 2UL;
+global int Negated = -(1 + 2);
+global Pair PairValue = Pair { Rounded: (int)(16777216.0f + 1.0f - 16777216.0f), Narrowed: (byte)383 };
+
+int main()
+{
+    return Widened == (-2147483647L - 1L) && Quotient == 9223372036854775807UL
+        && Negated == -3 && PairValue.Rounded == 0 && PairValue.Narrowed == 127 ? 0 : 1;
+}
