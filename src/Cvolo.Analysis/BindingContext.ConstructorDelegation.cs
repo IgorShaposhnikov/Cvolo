@@ -1,3 +1,4 @@
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Declarations;
@@ -26,7 +27,8 @@ public sealed partial class BindingContext
 	internal void PublishConstructorDelegation(string callerName, ConstructorDeclarationSyntax constructor, CallExpressionSyntax call, FunctionSymbol target,
 		IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions, IReadOnlyList<TypeSymbol> argumentTypes)
 	{
-		PublishSelectedCall(call, target, defaults, expressions, argumentTypes);
+		var receiver = new HirReceiverSource(HirReceiverKind.DelegatingDestination, target.ReturnType.Identity, true, null);
+		PublishSelectedCall(call, target, defaults, expressions, argumentTypes, receiver);
 		_constructorDelegationCalls[callerName] = call;
 		_constructorDelegationOrigins[constructor] = call;
 	}

@@ -1,3 +1,4 @@
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -145,6 +146,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		string? memberName = null;
 		List<FunctionSymbol>? implicitThisCandidates = null;
 		VariableSymbol? receiverVariable = null;
+		HirReceiverSource? receiverSource = null;
 
 		if (name.Contains('.') && TrySplitDottedReceiver(name, scope, out var receiver))
 		{
@@ -165,6 +167,7 @@ internal sealed class OverloadResolver(BindingContext context)
 					receiverVariable = receiver.Variable;
 					baseName = $"{receiverType.Name}.{receiver.MemberName}";
 					adjustedArgumentTypes.Insert(0, new PointerTypeSymbol(receiverType, isMutable: receiver.IsMutable));
+					receiverSource = CaptureValueReceiver(name, receiver);
 				}
 			}
 			else
@@ -200,7 +203,10 @@ internal sealed class OverloadResolver(BindingContext context)
 				baseName = context.Constructors.ContainsKey(constructorName) ? constructorName : shortConstructorName;
 				var constructorType = context.ResolveType(baseName);
 				if (constructorType is not null)
+				{
 					adjustedArgumentTypes.Insert(0, new PointerTypeSymbol(constructorType, isMutable: true));
+					receiverSource = new HirReceiverSource(HirReceiverKind.ConstructorDestination, constructorType.Identity, true, null);
+				}
 			}
 			else if (scope.Lookup("this") is VariableSymbol enclosingThis
 					 && enclosingThis.Type is PointerTypeSymbol thisPointer
@@ -227,7 +233,10 @@ internal sealed class OverloadResolver(BindingContext context)
 				AddRangeUnique(implicitThisCandidates, GetOpenGenericSiblingCandidates(enclosingType, name));
 
 				if (implicitThisCandidates.Count > 0)
+				{
 					adjustedArgumentTypes.Insert(0, new PointerTypeSymbol(enclosingType, isMutable: thisPointer.IsMutable));
+					receiverSource = new HirReceiverSource(HirReceiverKind.ImplicitThis, enclosingThis.Type.Identity, thisPointer.IsMutable, "this");
+				}
 			}
 		}
 
@@ -306,7 +315,11 @@ internal sealed class OverloadResolver(BindingContext context)
 		candidates.RemoveAll(candidate => (candidate.IsInstanceExtension || candidate.IsAssociated)
 			&& context.MonomorphizedFunctions.TryGetValue(candidate.Name, out var instance)
 			&& ReferenceEquals(instance, candidate));
-		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
+		var selected = SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
+		if (call is not null && selected is { DeclaredParameterStart: 1, IsAssociated: false } && receiverSource is not null)
+			context.RecordSelectedReceiver(call, selected, receiverSource);
+
+		return selected;
 	}
 
 	/// <summary>Ranks already discovered callables using only source-written arguments.</summary>
@@ -340,7 +353,11 @@ internal sealed class OverloadResolver(BindingContext context)
 			writtenCount++;
 		}
 
-		return SelectBestCandidate(candidates, adjusted, writtenCount, call, out ambiguous);
+		var selected = SelectBestCandidate(candidates, adjusted, writtenCount, call, out ambiguous);
+		if (selected is { DeclaredParameterStart: 1, IsAssociated: false } && receiver.IsValue)
+			context.RecordSelectedReceiver(call, selected, CaptureValueReceiver(call.FunctionName, receiver));
+
+		return selected;
 	}
 
 	private FunctionSymbol? SelectBestCandidateCore(IReadOnlyList<FunctionSymbol> candidates, IReadOnlyList<TypeSymbol> adjustedArgumentTypes, int writtenParameterCount, CallExpressionSyntax? call, LookupShape? lookup, out bool ambiguous)
@@ -710,6 +727,16 @@ internal sealed class OverloadResolver(BindingContext context)
 		receiverType = receiver.ValueType;
 		memberName = receiver.MemberName;
 		return true;
+	}
+
+	/// <summary>
+	/// Freezes the same value receiver used to build the adjusted argument
+	/// vector, including its original storage type and available mutability.
+	/// </summary>
+	private static HirReceiverSource CaptureValueReceiver(string name, DottedReceiver receiver)
+	{
+		var path = name[..(name.Length - receiver.MemberName.Length - 1)];
+		return new HirReceiverSource(HirReceiverKind.ExplicitValue, receiver.ValueType!.Identity, receiver.IsMutable, path);
 	}
 
 	private readonly record struct DottedReceiver(bool IsValue, TypeSymbol? ValueType, string MemberName, bool IsMutable, VariableSymbol? Variable);

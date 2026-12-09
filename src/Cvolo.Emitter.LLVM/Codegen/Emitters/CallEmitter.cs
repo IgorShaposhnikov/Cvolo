@@ -213,9 +213,10 @@ internal sealed class CallEmitter(
 			args.Add(nativeSRetStorage.Value);
 		}
 
-		var isExtensionCall = BindingContext.ResolvedCalls.TryGetValue(call, out var resolvedExt)
-			&& resolvedExt.Parameters.Count > 0
-			&& resolvedExt.Parameters[0].Name == "this";
+		BindingContext.ResolvedCalls.TryGetValue(call, out var resolvedExt);
+		var receiverCount = BindingContext.GetSelectedCallReceiverCount(call);
+		var isExtensionCall = receiverCount is not null ? receiverCount == 1
+			: resolvedExt is not null && resolvedExt.DeclaredParameterStart == 1;
 		// Set when a struct constructor is called from a position that supplies no destination
 		// storage, so the constructed value is materialized into a temporary slot.
 		LLVMValueRef? constructorDestination = null;
@@ -223,7 +224,7 @@ internal sealed class CallEmitter(
 		if (isExtensionCall && call.FunctionName.Contains('.'))
 		{
 			var lastDot = call.FunctionName.LastIndexOf('.');
-			var receiverName = call.FunctionName[..lastDot];
+			var receiverName = BindingContext.GetSelectedExplicitReceiverPath(call) ?? call.FunctionName[..lastDot];
 
 			LLVMValueRef receiverPtr = default;
 			TypeSymbol receiverType = null!;
@@ -296,7 +297,7 @@ internal sealed class CallEmitter(
 
 		// A supplied destination and the selected receiver describe the same
 		// parameter slot for constructor calls, not two independent parameters.
-		var actualParamOffset = BindingContext.GetSelectedCallReceiverCount(call) ?? (isExtensionCall ? 1 : paramOffset);
+		var actualParamOffset = receiverCount ?? (isExtensionCall ? 1 : paramOffset);
 		var selectedParameters = BindingContext.GetSelectedCallParameterTypes(call);
 		var effectiveArguments = BindingContext.GetEffectiveCallArguments(call);
 

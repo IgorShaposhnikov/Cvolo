@@ -29,22 +29,56 @@ internal sealed record HirCallArgument(int? ParameterOrdinal, TypeIdentity? Para
 /// </summary>
 internal sealed record HirArgumentConversion(CallArgumentConversionKind Kind, TypeIdentity? Source, TypeIdentity? Target);
 
+internal enum HirReceiverKind
+{
+	Unclassified,
+	ExplicitValue,
+	ImplicitThis,
+	ConstructorDestination,
+	DelegatingDestination
+}
+
+/// <summary>
+/// Receiver source facts captured by the resolver that adjusted the argument
+/// vector. StoragePath is a compatibility address spelling, not a local ID.
+/// Unknown sources remain explicit instead of claiming a capability proof.
+/// </summary>
+internal sealed record HirReceiverSource(HirReceiverKind Kind, TypeIdentity? Type, bool? IsMutable, string? StoragePath);
+
+/// <summary>
+/// The selected receiver parameter and available source capability. The
+/// storage address and ownership proof are obligations of body HIR/MIR.
+/// </summary>
+internal sealed record HirReceiver(TypeIdentity ParameterType, HirPassingMode PassingMode, HirOrigin Origin, HirReceiverSource Source);
+
 /// <summary>
 /// Immutable selection shared by scalar HIR, checked Result and the legacy
 /// executable adapter. Signature parameters are the declared arguments only.
-/// Receiver position and admitted argument conversions are fixed here; receiver
-/// capability, ownership proof and evaluation operations are not completed body HIR.
+/// Receiver requirements and captured source capability accompany argument
+/// conversions. Ownership proof and evaluation operations remain body obligations.
 /// </summary>
 internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kind, int ReceiverParameterCount, bool IsDelegate,
-	bool IsNative, bool IsVariadic, int WrittenArgumentCount, ImmutableArray<HirCallArgument> Arguments)
+	bool IsNative, bool IsVariadic, int WrittenArgumentCount, ImmutableArray<HirCallArgument> Arguments, HirReceiver? Receiver = null)
 {
 	internal bool IsValid()
 	{
 		if (ReceiverParameterCount is < 0 or > 1 || IsDelegate && ReceiverParameterCount != 0
 			|| Kind == CallableKind.Associated && ReceiverParameterCount != 0
+			|| (ReceiverParameterCount == 1) != (Receiver is not null)
 			|| WrittenArgumentCount < 0 || WrittenArgumentCount > Arguments.Length
 			|| Arguments.Length < Signature.Parameters.Length || !IsVariadic && Arguments.Length != Signature.Parameters.Length)
 			return false;
+
+		if (Receiver is { } receiver)
+		{
+			var source = receiver.Source;
+			if (receiver.Origin.DefaultParameter is not null || receiver.PassingMode == HirPassingMode.Variadic
+				|| (source.Kind == HirReceiverKind.Unclassified) != (source.Type is null)
+				|| (source.Type is null) != (source.IsMutable is null)
+				|| (source.Kind is HirReceiverKind.ExplicitValue or HirReceiverKind.ImplicitThis) != (source.StoragePath is not null)
+				|| (source.Kind is HirReceiverKind.ConstructorDestination or HirReceiverKind.DelegatingDestination) && source.IsMutable != true)
+				return false;
+		}
 
 		for (var index = 0; index < Arguments.Length; index++)
 		{

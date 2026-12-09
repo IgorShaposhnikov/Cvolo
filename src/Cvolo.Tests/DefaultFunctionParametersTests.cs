@@ -132,6 +132,11 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		var selection = Assert.IsType<HirCallSelection>(context.GetCallSelection(chain));
 		Assert.True(selection.IsValid());
 		Assert.Equal(1, selection.ReceiverParameterCount);
+		var receiver = Assert.IsType<HirReceiver>(selection.Receiver);
+		Assert.Equal(HirReceiverKind.DelegatingDestination, receiver.Source.Kind);
+		Assert.Equal(HirPassingMode.MutableReference, receiver.PassingMode);
+		Assert.True(receiver.Source.IsMutable);
+		Assert.Equal(binding.Value.Parameters[0].Type.Identity, receiver.ParameterType);
 		Assert.Equal(1, selection.Arguments[0].ParameterOrdinal);
 		Assert.Equal(2, selection.Arguments[1].ParameterOrdinal);
 		Assert.Equal(2, selection.Arguments[1].Origin.DefaultParameter);
@@ -149,6 +154,9 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		var directSelection = Assert.IsType<HirCallSelection>(context.GetCallSelection(direct));
 		Assert.Equal(selection.Signature.Callable, directSelection.Signature.Callable);
 		Assert.Equal(selection.ReceiverParameterCount, directSelection.ReceiverParameterCount);
+		Assert.Equal(HirReceiverKind.ConstructorDestination, directSelection.Receiver!.Source.Kind);
+		Assert.Equal(receiver.ParameterType, directSelection.Receiver.ParameterType);
+		Assert.False((directSelection with { Receiver = null }).IsValid());
 		Assert.Equal(selection.Arguments.Select(argument => argument.ParameterOrdinal), directSelection.Arguments.Select(argument => argument.ParameterOrdinal));
 	}
 
