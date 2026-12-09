@@ -184,6 +184,16 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Preserves the declaration binding when post-binding lowering rewrites a callable
+	/// body. Both nodes denote the same declaration in this compilation.
+	/// </summary>
+	public void TransferLoweredCallableBinding(FunctionDeclarationSyntax original, FunctionDeclarationSyntax lowered)
+	{
+		if (_declaredExtensionSymbols.TryGetValue(original, out var extension))
+			_declaredExtensionSymbols.Add(lowered, extension);
+	}
+
+	/// <summary>
 	/// Records the exact symbol of every generated free-function body, including
 	/// inherited protocol defaults that are ordinary overloads rather than generic
 	/// specializations. Emission must consume this binding instead of inferring

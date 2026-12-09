@@ -71,4 +71,25 @@ public sealed class GenericExtensionIdentityTests : CompilerTestBase
 		Assert.Equal("42:42:7", output.Trim());
 	}
 
+	/// <summary>
+	/// Lowering clones source declarations even when their bodies have no foreach.
+	/// An ordinary extension retains its exact symbol across that boundary.
+	/// </summary>
+	[Fact]
+	public void LoweredExtensionDeclarationRetainsItsBoundSymbol()
+	{
+		var (units, context) = AnalyzeProject("Generics/Templates/GenericMemberCandidateRanking.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = units.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>()
+			.SelectMany(extension => extension.Methods)
+			.Single(method => method.Name == "Read" && method.GenericParameters.Count == 0);
+		var symbol = context.FindDeclaredExtensionSymbol(original);
+		Assert.NotNull(symbol);
+		var rewriter = new Cvolo.Syntax.Rewriters.ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding);
+		var lowered = (Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax)rewriter.Rewrite(original);
+		Assert.NotSame(original, lowered);
+		Assert.Same(symbol, context.FindDeclaredExtensionSymbol(lowered));
+	}
+
 }
