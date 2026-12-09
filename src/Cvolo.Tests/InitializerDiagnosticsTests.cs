@@ -129,6 +129,30 @@ public sealed class InitializerDiagnosticsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A trailing comma is recoverable for semantic queries, but remains a
+	/// syntax error in strict compilation. The diagnostic selects the comma.
+	/// </summary>
+	[Theory]
+	[InlineData("Syntax/CompactTrailingComma.cvl")]
+	[InlineData("Syntax/ContextualTrailingComma.cvl")]
+	public void TrailingComma_PreservesParseUnitButFailsCompilerCheck(string relative)
+	{
+		var source = ReadTestCaseSource(Case(relative));
+		var parser = new AntlrSyntaxParser();
+		var unit = parser.Parse(new CompilationContext(source, relative));
+
+		Assert.NotNull(unit);
+		var diagnostic = Assert.Single(parser.Diagnostics.Diagnostics, d =>
+			d.Id == DiagnosticIds.ExpectedToken && d.Message.Contains("field initializer", StringComparison.Ordinal));
+		Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
+		Assert.Equal(source.LastIndexOf(",)", StringComparison.Ordinal), diagnostic.Span.Start);
+		Assert.Equal(1, diagnostic.Span.Length);
+
+		var (exitCode, _, _) = RunCompilerCheck(Case(relative));
+		Assert.Equal(1, exitCode);
+	}
+
+	/// <summary>
 	/// P11: valid return syntax must not trigger missing/extra token diagnostics.
 	/// </summary>
 	[Fact]

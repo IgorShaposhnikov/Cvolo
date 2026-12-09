@@ -1,0 +1,16 @@
+/// <summary>
+/// Feature: contextual parenthesized initializer recovery retains the parse unit but rejects
+/// a trailing comma with CVL4174 in strict compilation.
+/// </summary>
+
+struct Point
+{
+    int X;
+    int Y;
+}
+
+int Main()
+{
+    Point point = (X: 1, Y: 2,);
+    return 0;
+}
