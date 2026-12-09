@@ -22,7 +22,18 @@ int Calculate(Status value)
     return value.Read(first);
 }
 
+int ReadThrough(ref Status state)
+{
+    return state.Read();
+}
+
+int ReadThroughMutable(refvar Status state)
+{
+    return state.Read();
+}
+
 int main()
 {
-    return Calculate(Status.Ready) - 16;
+    var Status state = Status.Ready;
+    return Calculate(state) + ReadThrough(ref state) + ReadThroughMutable(refvar state) - 34;
 }

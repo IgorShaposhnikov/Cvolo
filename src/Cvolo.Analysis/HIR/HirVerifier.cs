@@ -245,9 +245,9 @@ internal static class HirVerifier
 
 					if (call.ReceiverPlace is { } receiverId)
 					{
-						if (Use(receiverId) is not HirLocalPlace receiverPlace || call.Selection.Receiver is not { } receiver
-							|| receiver.Source.Kind != HirReceiverKind.ExplicitValue || !receiverPlace.Type.Equals(receiver.Source.Type)
-							|| receiver.Source.IsMutable != receiverPlace.IsWritable || receiver.Origin != call.Origin || receiverPlace.Origin != receiver.Origin
+						if (Use(receiverId) is not HirPlace receiverPlace || call.Selection.Receiver is not { } receiver
+							|| receiver.Source.Kind != HirReceiverKind.ExplicitValue || !MatchesReceiverSource(body, receiverPlace, receiver.Source)
+							|| receiver.Origin != call.Origin || receiverPlace.Origin != receiver.Origin
 							|| receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
 							|| !receiver.ParameterType.MatchesReference(receiverPlace.Type, receiver.PassingMode == HirPassingMode.MutableReference)
 							|| receiver.PassingMode == HirPassingMode.MutableReference && !receiverPlace.IsWritable
@@ -785,6 +785,25 @@ internal static class HirVerifier
 			PrimitiveKind.Bool => argument.Value.TypeName == "bool" && argument.Value.Kind is BoundDefaultArgumentKind.Boolean or BoundDefaultArgumentKind.DefaultValue,
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// A selected local receiver is either the original place or a single
+	/// dereference of a load from that place. Source capability describes
+	/// the local slot; referent capability is verified independently.
+	/// </summary>
+	private static bool MatchesReceiverSource(HirBody body, HirPlace place, HirReceiverSource source)
+	{
+		HirLocalPlace? local = place as HirLocalPlace;
+		if (place is HirDereferencePlace dereference
+			&& body.GetOperation(dereference.Reference) is HirLoad load
+			&& body.GetOperation(load.Place) is HirLocalPlace reference
+			&& reference.Origin == place.Origin && load.Origin == place.Origin)
+		{
+			local = reference;
+		}
+
+		return local is not null && local.Type.Equals(source.Type) && local.IsWritable == source.IsMutable;
 	}
 
 	private static bool MatchesCallConversion(HirValue argument, HirArgumentConversion selected)

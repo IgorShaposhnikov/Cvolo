@@ -92,8 +92,25 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool IsParameterStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || _shapes.GetValueOrDefault(type.Identity) is HirReferenceShape
-			|| CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+		return IsScalar(type) || CaptureReference(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+	}
+
+	/// <summary>
+	/// Captures a safe reference parameter from its selected type, including
+	/// ordinary bodies that do not have a reusable aggregate binding plan.
+	/// The referent must remain within the admitted non-owning storage domain.
+	/// </summary>
+	private bool CaptureReference(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirReferenceShape;
+
+		if (type is not PointerTypeSymbol reference
+			|| !(CaptureEnum(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)))
+			return false;
+
+		_shapes.Add(type.Identity, new HirReferenceShape(type.Identity, reference.ReferencedType.Identity, reference.IsMutable));
+		return true;
 	}
 
 	private bool IsReturnStorage(TypeSymbol type)
@@ -833,7 +850,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirDereferencePlace? Dereference(HirValue reference)
 	{
-		if (aggregates?.Shapes.GetValueOrDefault(reference.Type) is not HirReferenceShape shape)
+		if (_shapes.GetValueOrDefault(reference.Type) is not HirReferenceShape shape)
 			return null;
 
 		return Add(new HirDereferencePlace(NextId(), reference.Origin, shape.Referent, shape.IsMutable, reference.Id));
@@ -1164,21 +1181,34 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Captures an explicit receiver backed by a lexical local. The selected
-	/// reference parameter determines the access mode; the local is not copied.
-	/// Projected, temporary and reference-valued receivers remain unsupported.
+	/// Captures an explicit receiver backed by a lexical local. An existing
+	/// reference is loaded and dereferenced once, without copying its referent.
+	/// Projected and temporary receivers remain unsupported.
 	/// </summary>
-	private HirLocalPlace? BindCallReceiver(CallExpressionSyntax call, FunctionSymbol target, HirCallSelection selection)
+	private HirPlace? BindCallReceiver(CallExpressionSyntax call, FunctionSymbol target, HirCallSelection selection)
 	{
 		if (selection.Receiver is not { Source: { Kind: HirReceiverKind.ExplicitValue, StoragePath: { } path } } receiver
 			|| target.Parameters[0].Type is not PointerTypeSymbol parameter
 			|| !parameter.Identity.Equals(receiver.ParameterType) || receiver.PassingMode != BindingContext.PassingMode(parameter)
 			|| FindLocal(path) is not { } local || !local.Type.Equals(receiver.Source.Type)
-			|| !local.Type.Equals(parameter.ReferencedType.Identity) || receiver.Source.IsMutable != local.IsMutable
-			|| parameter.IsMutable && !local.IsMutable)
+			|| receiver.Source.IsMutable != local.IsMutable)
 			return null;
 
-		return Add(new HirLocalPlace(NextId(), Origin(call), local.Type, local.Id, local.IsMutable));
+		var origin = Origin(call);
+		HirPlace place = Add(new HirLocalPlace(NextId(), origin, local.Type, local.Id, local.IsMutable));
+		if (_shapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+		{
+			var reference = Add(new HirLoad(NextId(), origin, place.Type, place.Id));
+			if (Dereference(reference) is not { } referent)
+				return null;
+
+			place = referent;
+		}
+
+		if (!place.Type.Equals(parameter.ReferencedType.Identity) || parameter.IsMutable && !place.IsWritable)
+			return null;
+
+		return place;
 	}
 
 	private HirCall? BindCall(CallExpressionSyntax call)

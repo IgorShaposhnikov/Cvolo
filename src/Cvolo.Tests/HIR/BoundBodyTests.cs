@@ -711,6 +711,37 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(forged.Id.Ordinal, forged) }));
 	}
 
+	/// <summary>
+	/// Reference receivers load the reference slot, then use its referent
+	/// place. A writable referent does not make the parameter slot writable.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadThrough", false)]
+	[InlineData("ReadThroughMutable", true)]
+	public void InstanceCallsRetainBorrowedReceiverPlace(string name, bool isMutable)
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundInstanceCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+		var place = Assert.IsType<HirDereferencePlace>(body.GetOperation(call.ReceiverPlace!.Value));
+		var load = Assert.IsType<HirLoad>(body.GetOperation(place.Reference));
+		var local = Assert.IsType<HirLocalPlace>(body.GetOperation(load.Place));
+		Assert.Equal(body.Locals[0].Id, local.Local);
+		Assert.False(local.IsWritable);
+		Assert.Equal(isMutable, place.IsWritable);
+		Assert.Equal(local.Type, receiver.Source.Type);
+		Assert.Equal(HirPassingMode.ReadOnlyReference, receiver.PassingMode);
+		Assert.True(place.Id.Ordinal < Assert.Single(call.Arguments).Ordinal);
+
+		var invalid = call with { ReceiverPlace = local.Id };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, invalid) }));
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]
