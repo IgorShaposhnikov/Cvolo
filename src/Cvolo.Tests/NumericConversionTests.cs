@@ -4,6 +4,7 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Core.AST.Base;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Expressions;
@@ -229,6 +230,50 @@ public sealed class NumericConversionTests : CompilerTestBase
 		Assert.Equal(TypeSymbol.Int, wrapped.Type);
 		Assert.Equal(new BigInteger(int.MinValue), wrapped.Value);
 		Assert.IsType<ConstantUnsupported>(ConstantOperationEvaluator.EvaluateBinary(binding, new BooleanConstant(true), one, target).Value);
+	}
+
+	/// <summary>
+	/// Selected operation requests reuse exact scalar facts in one snapshot.
+	/// A different operand or a new revision cannot inherit a stale result.
+	/// </summary>
+	[Fact]
+	public void SelectedConstantOperationQueriesTrackInputsAndPublication()
+	{
+		var context = new BindingContext();
+		var cast = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.ConvertInteger, TypeSymbol.ULong, TypeSymbol.NInt);
+		context.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4));
+		var maximum = new IntegerConstant(TypeSymbol.ULong, new BigInteger(4294967295UL), 64);
+		var one = new IntegerConstant(TypeSymbol.ULong, BigInteger.One, 64);
+
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, context, default).Value).Value);
+		Assert.Equal(new BigInteger(-1), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, context, default).Value).Value);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Hits);
+		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, one, context, default).Value).Value);
+		Assert.Equal(2L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
+
+		var next = new BindingContext(context.SemanticQueries.ApplyChanges(new QueryInputs()));
+		next.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		Assert.Equal(new BigInteger(4294967295UL), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateUnary(cast, maximum, next, default).Value).Value);
+		Assert.Equal(0L, next.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Reuses);
+
+		var literal = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, literal, "+", literal);
+		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
+		var operand = new IntegerConstant(TypeSymbol.Int, BigInteger.One, 32);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
+		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+
+		context.ResolvedBinaryExpressions.Add(sum, binding);
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+		Assert.Throws<OperationCanceledException>(() => ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, cancellation.Token));
+		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
+		Assert.Equal(new BigInteger(2), Assert.IsType<IntegerConstant>(ConstantOperationQueries.EvaluateBinary(binding, operand, operand, context, default).Value).Value);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Hits);
+		GC.KeepAlive(context);
 	}
 
 	/// <summary>

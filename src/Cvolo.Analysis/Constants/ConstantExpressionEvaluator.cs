@@ -216,7 +216,7 @@ internal static class ConstantExpressionEvaluator
 				if (enumInitializer && operand is IntegerConstant enumOperand)
 					return IntegerConstantOperations.FormEnumInteger(-enumOperand.Value, budget.EnumStorage!);
 
-				return EvaluateUnary(unary, operand, context, policy);
+				return EvaluateUnary(unary, operand, context, policy, budget.Cancellation);
 
 			case BinaryExpressionSyntax binary:
 				if (!AdmitsBinary(binary.Operator, policy))
@@ -230,7 +230,7 @@ internal static class ConstantExpressionEvaluator
 				if (right is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return right;
 
-				return EvaluateBinary(binary, left, right, context, policy, budget.RequirePublishedBinaryBindings);
+				return EvaluateBinary(binary, left, right, context, policy, budget.RequirePublishedBinaryBindings, budget.Cancellation);
 
 			case IdentifierExpressionSyntax identifier:
 				if (enumInitializer && budget.VariantLookup?.Invoke(identifier.Name) is { } variant)
@@ -260,7 +260,7 @@ internal static class ConstantExpressionEvaluator
 	/// Selects an admitted unary operation in the declaration environment.
 	/// Execution consumes the resulting descriptor without resolving names.
 	/// </summary>
-	private static ConstantResult EvaluateUnary(UnaryExpressionSyntax unary, ConstantResult operand, BindingContext? context, IntegerConstantPolicy policy)
+	private static ConstantResult EvaluateUnary(UnaryExpressionSyntax unary, ConstantResult operand, BindingContext? context, IntegerConstantPolicy policy, CancellationToken cancellation)
 	{
 		if (operand is BooleanConstant)
 			return new ConstantUnsupported("Unary numeric operations do not consume a boolean.");
@@ -307,14 +307,14 @@ internal static class ConstantExpressionEvaluator
 			operation = new BoundConstantUnaryOperation(kind.Value, type, type, policy == IntegerConstantPolicy.CheckedExtent);
 		}
 
-		return ConstantOperationEvaluator.EvaluateUnary(operation, operand, context?.Target);
+		return ConstantOperationQueries.EvaluateUnary(operation, operand, context, cancellation);
 	}
 
 	/// <summary>
 	/// Selects the ordinary operation and applies consumer admissibility before
 	/// invoking the context-independent primitive evaluator.
 	/// </summary>
-	private static ConstantResult EvaluateBinary(BinaryExpressionSyntax binary, ConstantResult left, ConstantResult right, BindingContext? context, IntegerConstantPolicy policy, bool requirePublishedBinaryBindings)
+	private static ConstantResult EvaluateBinary(BinaryExpressionSyntax binary, ConstantResult left, ConstantResult right, BindingContext? context, IntegerConstantPolicy policy, bool requirePublishedBinaryBindings, CancellationToken cancellation)
 	{
 		if (policy == IntegerConstantPolicy.CheckedExtent)
 		{
@@ -331,7 +331,7 @@ internal static class ConstantExpressionEvaluator
 		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.FloatingArithmetic && policy == IntegerConstantPolicy.DefaultArgument)
 			return new ConstantUnsupported("Floating arithmetic is not admitted by the integer default policy.");
 
-		return ConstantOperationEvaluator.EvaluateBinary(binding, left, right, context?.Target);
+		return ConstantOperationQueries.EvaluateBinary(binding, left, right, context, cancellation);
 	}
 
 	/// <summary>
