@@ -76,6 +76,22 @@ internal static class HirVerifier
 				case HirLocalReference reference when Local(reference.Local) is { } local && local.Type.Equals(reference.Type):
 					break;
 
+				case HirUnary unary:
+					if (Operand(unary.Operand) is not { } unaryOperand || unary.Selection.IsMutation
+						|| !unary.Selection.IsValid() || !unaryOperand.Type.Equals(unary.Selection.OperandType)
+						|| !unary.Type.Equals(unary.Selection.ResultType))
+						return false;
+
+					break;
+
+				case HirMutation mutation:
+					if (Use(mutation.Place) is not HirLocalPlace mutationPlace || !mutation.Selection.IsMutation
+						|| !mutation.Selection.IsValid() || !mutationPlace.Type.Equals(mutation.Selection.OperandType)
+						|| !mutation.Type.Equals(mutation.Selection.ResultType))
+						return false;
+
+					break;
+
 				case HirIntegerConversion conversion:
 					if (Operand(conversion.Operand) is not { } original || !original.Type.Equals(conversion.SourceType)
 						|| !IsSignedInteger(conversion.SourceType) || !IsSignedInteger(conversion.Type)
@@ -175,7 +191,7 @@ internal static class HirVerifier
 				case HirFor loop:
 					if (Use(loop.Initializer) is not HirDeclaration || Operand(loop.Condition) is not { } forTest
 						|| !forTest.Type.Equals(TypeSymbol.Bool.Identity) || !CheckRegion(loop.Body, index)
-						|| Use(loop.Increment) is not HirAssignment || loop.Initializer.Ordinal >= loop.Condition.Ordinal
+						|| !IsLoopIncrement(Use(loop.Increment)) || loop.Initializer.Ordinal >= loop.Condition.Ordinal
 						|| loop.Condition.Ordinal >= loop.Increment.Ordinal
 						|| loop.Body.Statements.Any(statement => statement.Ordinal <= loop.Condition.Ordinal || statement.Ordinal >= loop.Increment.Ordinal))
 						return false;
@@ -217,8 +233,14 @@ internal static class HirVerifier
 
 					break;
 
-				case HirExpressionStatement statement when Operand(statement.Value) is HirCall call && call.Type.Equals(TypeSymbol.Void.Identity):
+				case HirExpressionStatement statement:
+				{
+					var discarded = Operand(statement.Value);
+					if (discarded is not HirMutation && (discarded is not HirCall discardedCall || !discardedCall.Type.Equals(TypeSymbol.Void.Identity)))
+						return false;
+
 					break;
+				}
 
 				default:
 					return false;
@@ -230,6 +252,12 @@ internal static class HirVerifier
 			return false;
 
 		return VerifyLexicalScope(body);
+
+		bool IsLoopIncrement(HirOperation? operation)
+		{
+			return operation is HirAssignment || operation is HirExpressionStatement statement
+				&& body.GetOperation(statement.Value) is HirMutation;
+		}
 
 		bool CheckRegion(HirRegion region, int owner)
 		{
@@ -388,6 +416,8 @@ internal static class HirVerifier
 			{
 				HirLocalReference reference => visible.Contains(reference.Local),
 				HirLocalPlace place => visible.Contains(place.Local),
+				HirUnary unary => Visit(unary.Operand),
+				HirMutation mutation => Visit(mutation.Place),
 				HirIntegerConversion conversion => Visit(conversion.Operand),
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
 				HirConditional conditional => Visit(conditional.Condition) && Visit(conditional.Then) && Visit(conditional.Else),

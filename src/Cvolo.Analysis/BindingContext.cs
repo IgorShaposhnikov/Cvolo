@@ -295,6 +295,12 @@ public sealed partial class BindingContext
 	public Dictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> ResolvedBinaryExpressions { get; } = [];
 
 	/// <summary>
+	/// Selected builtin scalar unary operations from ordinary validation.
+	/// Unsupported forms and user-defined operators have no scalar entry.
+	/// </summary>
+	internal Dictionary<UnaryExpressionSyntax, ResolvedScalarUnary> ResolvedScalarUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Semantic ownership decisions for assignments whose destination may contain an owned
 	/// resource-move value, keyed by the assignment (<c>=</c>) syntax node. Populated by the
 	/// ownership pass and consumed by code generation, which must never rediscover ownership

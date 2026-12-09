@@ -51,6 +51,20 @@ internal sealed record HirIntegerConversion(HirOperationId Id, HirOrigin Origin,
 	TypeIdentity SourceType, HirOperationId Operand) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// A selected nonmutating unary operation, including an explicit signed
+/// integer cast. Unlike an implicit conversion it has its own source origin.
+/// </summary>
+internal sealed record HirUnary(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	ResolvedScalarUnary Selection, HirOperationId Operand) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Reads and updates one mutable place exactly once. The selected prefix
+/// or postfix kind determines whether the old or new value is returned.
+/// </summary>
+internal sealed record HirMutation(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	ResolvedScalarUnary Selection, HirOperationId Place) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// Runtime obligations copied from the selected integer operation. The shift
 /// domain uses the original left-value width, not the promoted operand width.
 /// </summary>

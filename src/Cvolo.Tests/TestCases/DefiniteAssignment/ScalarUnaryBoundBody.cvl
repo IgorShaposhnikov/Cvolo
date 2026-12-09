@@ -1,0 +1,34 @@
+/// <summary>
+/// Feature: Scalar HIR preserves unary selection, explicit casts, mutable
+/// places, prefix/postfix results and lazy conditional side effects.
+/// </summary>
+long Calculate(int input, bool flag)
+{
+    var value = input;
+    val previous = value--;
+    val next = ++value;
+    val chosen = !flag ? value++ : previous;
+
+    for (var i = 0; i < 2; i++)
+    {
+        value = value + i;
+    }
+
+    val wide = (long)(value + next + chosen);
+    return -(~wide);
+}
+
+int main()
+{
+    if (Calculate(5, true) != 17L)
+    {
+        return 1;
+    }
+
+    if (Calculate(5, false) != 18L)
+    {
+        return 2;
+    }
+
+    return 0;
+}

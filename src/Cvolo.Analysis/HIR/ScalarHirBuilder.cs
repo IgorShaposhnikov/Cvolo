@@ -245,6 +245,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 				return Add(new HirReturn(NextId(), Origin(ret), value?.Id)).Id;
 			}
 
+			case ExpressionStatementSyntax { Expression: UnaryExpressionSyntax unary }:
+				return BindMutationStatement(unary, statement);
+
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
 				if (BindCall(call) is not { } value || !value.Type.Equals(TypeSymbol.Void.Identity))
@@ -270,11 +273,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 			if (BindStatement(loop.Initializer) is not { } initializer
 				|| BindValue(loop.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
 				|| BindTarget(block, loop.Label, true) is not { } body
-				|| loop.Increment is not BinaryExpressionSyntax increment
-				|| BindAssignment(increment) is not { } step)
+				|| BindForIncrement(loop.Increment) is not { } step)
 				return null;
 
-			return Add(new HirFor(NextId(), Origin(loop), initializer, condition.Id, body, step.Id)).Id;
+			return Add(new HirFor(NextId(), Origin(loop), initializer, condition.Id, body, step)).Id;
 		}
 		finally
 		{
@@ -301,6 +303,50 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id));
 	}
 
+	/// <summary>
+	/// The loop step may be an assignment or a selected local mutation
+	/// whose expression result is discarded.
+	/// </summary>
+	private HirOperationId? BindForIncrement(ExpressionSyntax expression)
+	{
+		return expression switch
+		{
+			BinaryExpressionSyntax assignment => BindAssignment(assignment)?.Id,
+			UnaryExpressionSyntax unary => BindMutationStatement(unary, unary),
+			_ => null
+		};
+	}
+
+	private HirOperationId? BindMutationStatement(UnaryExpressionSyntax unary, SyntaxNode statement)
+	{
+		if (BindUnary(unary) is not HirMutation mutation)
+			return null;
+
+		return Add(new HirExpressionStatement(NextId(), Origin(statement), mutation.Id)).Id;
+	}
+
+	private HirValue? BindUnary(UnaryExpressionSyntax unary)
+	{
+		if (!context.ResolvedScalarUnaryExpressions.TryGetValue(unary, out var selected))
+			return null;
+
+		if (selected.IsMutation)
+		{
+			if (unary.Operand is not IdentifierExpressionSyntax identifier
+				|| FindLocal(identifier.Name) is not { IsMutable: true } local
+				|| !local.Type.Equals(selected.OperandType))
+				return null;
+
+			var place = Add(new HirLocalPlace(NextId(), Origin(identifier), local.Type, local.Id));
+			return Add(new HirMutation(NextId(), Origin(unary), selected.ResultType, selected, place.Id));
+		}
+
+		if (BindValue(unary.Operand) is not { } operand || !operand.Type.Equals(selected.OperandType))
+			return null;
+
+		return Add(new HirUnary(NextId(), Origin(unary), selected.ResultType, selected, operand.Id));
+	}
+
 	private HirValue? BindValue(ExpressionSyntax expression)
 	{
 		switch (expression)
@@ -319,6 +365,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 
 			case IdentifierExpressionSyntax identifier when FindLocal(identifier.Name) is { } local:
 				return Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));
+
+			case UnaryExpressionSyntax unary:
+				return BindUnary(unary);
 
 			case BinaryExpressionSyntax binary:
 				return BindBinary(binary);

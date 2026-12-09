@@ -197,6 +197,53 @@ public sealed class BoundBodyTests : CompilerTestBase
 	}
 
 	[Fact]
+	public void ScalarUnaryBodyRetainsSelectedOperationsAndMutationPlaces()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/ScalarUnaryBoundBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var cast = Assert.Single(body.Operations.OfType<HirUnary>(), operation => operation.Selection.Kind == ScalarUnaryKind.IntegerCast);
+		Assert.Equal(TypeSymbol.Int.Identity, cast.Selection.OperandType);
+		Assert.Equal(TypeSymbol.Long.Identity, cast.Type);
+		Assert.Contains(body.Operations.OfType<HirUnary>(), operation => operation.Selection.Kind == ScalarUnaryKind.BitwiseNot);
+		Assert.Contains(body.Operations.OfType<HirUnary>(), operation => operation.Selection.Kind == ScalarUnaryKind.Negate);
+		Assert.Contains(body.Operations.OfType<HirUnary>(), operation => operation.Selection.Kind == ScalarUnaryKind.LogicalNot);
+		var mutations = body.Operations.OfType<HirMutation>().ToArray();
+		Assert.Equal(4, mutations.Length);
+		Assert.Contains(mutations, mutation => mutation.Selection.Kind == ScalarUnaryKind.PrefixIncrement);
+		Assert.Contains(mutations, mutation => mutation.Selection.Kind == ScalarUnaryKind.PostfixDecrement);
+		foreach (var mutation in mutations)
+		{
+			var place = Assert.IsType<HirLocalPlace>(body.GetOperation(mutation.Place));
+			Assert.True(body.Locals[place.Local.Ordinal].IsMutable);
+		}
+
+		var loop = Assert.Single(body.Operations.OfType<HirFor>());
+		var step = Assert.IsType<HirExpressionStatement>(body.GetOperation(loop.Increment));
+		Assert.Equal(ScalarUnaryKind.PostfixIncrement, Assert.IsType<HirMutation>(body.GetOperation(step.Value)).Selection.Kind);
+
+		var invalid = mutations[0] with { Selection = mutations[0].Selection with { Kind = ScalarUnaryKind.Negate } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+		var wrongCast = cast with { Selection = cast.Selection with { OperandType = TypeSymbol.Bool.Identity } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(cast.Id.Ordinal, wrongCast) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarUnaryBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "DefiniteAssignment/ScalarUnaryBoundBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("ScalarUnaryBoundBody", "DefiniteAssignment");
+		Assert.Equal(0, runCode);
+	}
+
+	[Fact]
 	public void ForBodyPreservesUninitializedStorageAndLoopScope()
 	{
 		var (_, context) = AnalyzeProject("DefiniteAssignment/ForBoundBody.cvl");
