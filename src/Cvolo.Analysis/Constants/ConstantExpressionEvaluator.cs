@@ -90,6 +90,38 @@ internal static class ConstantExpressionEvaluator
 	}
 
 	/// <summary>
+	/// Evaluates the admitted ordinary parameter default forms. Scalar literal
+	/// categories share the typed result model; arbitrary floating arithmetic
+	/// and string concatenation are not added to the existing default grammar.
+	/// </summary>
+	internal static ConstantResult EvaluateDefaultArgument(ExpressionSyntax expression, TypeSymbol target, BindingContext context)
+	{
+		if (target is EnumTypeSymbol enumeration)
+		{
+			if (TryGetDottedName(expression, out var dottedName))
+			{
+				var dot = dottedName.LastIndexOf('.');
+				if (dot > 0 && context.ResolveType(dottedName[..dot]) is EnumTypeSymbol resolved
+					&& resolved.Equals(enumeration) && enumeration.FindVariant(dottedName[(dot + 1)..]) is { } variant)
+				{
+					return new EnumConstant(enumeration.Identity, enumeration.Name, variant.Name, variant.Value);
+				}
+			}
+
+			return new ConstantInvalid("Default must denote a variant of the declared enum.", DiagnosticIds.DefaultParameterConversionInvalid);
+		}
+
+		return expression switch
+		{
+			BooleanLiteralExpressionSyntax boolean => new BooleanConstant(boolean.Value),
+			CharacterLiteralExpressionSyntax character => new CharacterConstant(character.Value),
+			StringLiteralExpressionSyntax text => new StringConstant(text.Value),
+			DoubleLiteralExpressionSyntax => Evaluate(expression, context, IntegerConstantPolicy.NumericProbe),
+			_ => Evaluate(expression, context, IntegerConstantPolicy.DefaultArgument)
+		};
+	}
+
+	/// <summary>
 	/// Evaluates only the established enum declaration grammar. Earlier
 	/// variants are supplied by the declaring enum, not lexical name lookup.
 	/// The existing 64-bit storage pattern is retained for enum formation.
@@ -334,7 +366,7 @@ internal static class ConstantExpressionEvaluator
 			IntegerConstant integer => integer.Type,
 			FloatingConstant floating => floating.Type,
 			BooleanConstant => TypeSymbol.Bool,
-			ConstantDependent or ConstantNotConstant or ConstantInvalid or ConstantUnsupported or ConstantResourceLimit or null
+			CharacterConstant or StringConstant or EnumConstant or ConstantDependent or ConstantNotConstant or ConstantInvalid or ConstantUnsupported or ConstantResourceLimit or null
 				=> throw new InvalidOperationException("Expected a concrete numeric constant.")
 		};
 	}
@@ -348,7 +380,7 @@ internal static class ConstantExpressionEvaluator
 		{
 			IntegerConstant integer => FloatingConstant.FromInteger(integer.Value, target),
 			FloatingConstant floating => FloatingConstant.FromDouble(floating.Value, target),
-			BooleanConstant or ConstantDependent or ConstantNotConstant or ConstantInvalid or ConstantUnsupported or ConstantResourceLimit or null
+			BooleanConstant or CharacterConstant or StringConstant or EnumConstant or ConstantDependent or ConstantNotConstant or ConstantInvalid or ConstantUnsupported or ConstantResourceLimit or null
 				=> throw new InvalidOperationException("Expected a concrete numeric constant.")
 		};
 	}

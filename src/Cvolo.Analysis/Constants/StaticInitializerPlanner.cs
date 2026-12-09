@@ -46,7 +46,7 @@ internal sealed class StaticInitializerPlanner(BindingContext context)
 			ConstantDependent dependent => dependent.Obligation,
 			ConstantNotConstant notConstant => notConstant.Reason,
 			ConstantUnsupported unsupported => unsupported.Reason,
-			IntegerConstant or FloatingConstant or BooleanConstant or null => "The selected value cannot form the destination storage."
+			IntegerConstant or FloatingConstant or BooleanConstant or CharacterConstant or StringConstant or EnumConstant or null => "The selected value cannot form the destination storage."
 		};
 
 		context.Diagnostics.Report(context.CurrentUnit!.Context, expression.Span, reason, DiagnosticIds.GlobalInitializerNotConstant);

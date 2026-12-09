@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
@@ -28,6 +29,12 @@ public sealed record BoundDefaultArgument(
 	string Value,
 	string? EnumTypeName = null)
 {
+	/// <summary>
+	/// Exact binary32/binary64 payload, encoded in invariant hexadecimal.
+	/// Legacy metadata without this additive field retains its roundtrip text.
+	/// </summary>
+	public string? FloatingBits { get; init; }
+
 	public ExpressionSyntax CreateExpression(TextSpan span)
 		=> Kind switch
 		{
@@ -36,7 +43,7 @@ public sealed record BoundDefaultArgument(
 			BoundDefaultArgumentKind.Character => new CharacterLiteralExpressionSyntax(span, char.Parse(Value)),
 			BoundDefaultArgumentKind.Floating => new DoubleLiteralExpressionSyntax(
 				span,
-				double.Parse(Value, CultureInfo.InvariantCulture),
+				GetFloatingValue(),
 				string.Equals(TypeName, "float", StringComparison.Ordinal)),
 			BoundDefaultArgumentKind.String => new StringLiteralExpressionSyntax(span, Value),
 			BoundDefaultArgumentKind.DefaultValue => new DefaultExpressionSyntax(span, TypeName),
@@ -56,6 +63,100 @@ public sealed record BoundDefaultArgument(
 			BoundDefaultArgumentKind.DefaultValue => TypeName == "default" ? "default" : $"default({TypeName})",
 			_ => Value,
 		};
+
+	/// <summary>
+	/// Validates the representation without resolving a type in the consumer's
+	/// lexical environment. Native target width and nominal identity are checked
+	/// by the declaration binding that consumes this payload.
+	/// </summary>
+	public bool HasValidPayload()
+	{
+		if (string.IsNullOrWhiteSpace(TypeName) || Value is null || (Kind != BoundDefaultArgumentKind.Floating && FloatingBits is not null))
+			return false;
+
+		if (Kind != BoundDefaultArgumentKind.EnumValue && EnumTypeName is not null)
+			return false;
+
+		return Kind switch
+		{
+			BoundDefaultArgumentKind.Integer => IsValidInteger(),
+			BoundDefaultArgumentKind.Boolean => TypeName == "bool" && Value is ("true" or "false"),
+			BoundDefaultArgumentKind.Character => TypeName == "char" && Value.Length == 1,
+			BoundDefaultArgumentKind.Floating => TryGetFloatingValue(out _),
+			BoundDefaultArgumentKind.String => TypeName == "string",
+			BoundDefaultArgumentKind.DefaultValue => !string.IsNullOrWhiteSpace(Value),
+			BoundDefaultArgumentKind.EnumValue => EnumTypeName == TypeName && !string.IsNullOrWhiteSpace(Value),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Checks canonical decimal integer text and its declared fixed-width range.
+	/// The actual native target may impose a narrower range after import.
+	/// </summary>
+	private bool IsValidInteger()
+	{
+		var (width, signed) = TypeName switch
+		{
+			"sbyte" => (8, true),
+			"byte" or "char" => (8, false),
+			"short" => (16, true),
+			"ushort" => (16, false),
+			"int" => (32, true),
+			"uint" => (32, false),
+			"long" or "nint" => (64, true),
+			"ulong" or "nuint" => (64, false),
+			_ => (0, false)
+		};
+
+		if (width == 0 || !BigInteger.TryParse(Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value)
+			|| value.ToString(CultureInfo.InvariantCulture) != Value)
+		{
+			return false;
+		}
+
+		var limit = BigInteger.One << (signed ? width - 1 : width);
+		return value >= (signed ? -limit : BigInteger.Zero) && value < limit;
+	}
+
+	/// <summary>
+	/// Decodes exact bits and verifies that the accompanying display text
+	/// describes the same destination value, including the sign of zero.
+	/// </summary>
+	private bool TryGetFloatingValue(out double value)
+	{
+		value = 0;
+		if (TypeName is not ("float" or "double")
+			|| !double.TryParse(Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var text))
+		{
+			return false;
+		}
+
+		var single = TypeName == "float";
+		if (FloatingBits is null)
+		{
+			value = single ? (double)(float)text : text;
+			return true;
+		}
+
+		if (FloatingBits.Length != (single ? 8 : 16)
+			|| !ulong.TryParse(FloatingBits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var bits))
+		{
+			return false;
+		}
+
+		value = single ? BitConverter.Int32BitsToSingle(unchecked((int)bits)) : BitConverter.Int64BitsToDouble(unchecked((long)bits));
+		var expected = single ? (double)(float)text : text;
+		return double.IsNaN(value) ? double.IsNaN(expected) : BitConverter.DoubleToInt64Bits(value) == BitConverter.DoubleToInt64Bits(expected);
+	}
+
+	private double GetFloatingValue()
+	{
+		if (TryGetFloatingValue(out var value))
+			return value;
+
+		throw new InvalidOperationException("Invalid canonical floating default payload.");
+	}
 
 	private ExpressionSyntax CreateIntegerExpression(TextSpan span)
 	{

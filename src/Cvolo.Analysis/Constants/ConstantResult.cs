@@ -17,12 +17,28 @@ internal readonly record struct IntegerConstant(TypeSymbol Type, BigInteger Valu
 /// can accidentally expose a default integer or floating value. Cancellation
 /// remains an exception outside this semantic result.
 /// </summary>
-internal union ConstantResult(IntegerConstant, FloatingConstant, BooleanConstant, ConstantDependent, ConstantNotConstant, ConstantInvalid, ConstantUnsupported, ConstantResourceLimit);
+internal union ConstantResult(IntegerConstant, FloatingConstant, BooleanConstant, CharacterConstant, StringConstant, EnumConstant, ConstantDependent, ConstantNotConstant, ConstantInvalid, ConstantUnsupported, ConstantResourceLimit);
 
 /// <summary>
 /// A concrete boolean value, including the result of a selected comparison.
 /// </summary>
 internal readonly record struct BooleanConstant(bool Value);
+
+/// <summary>
+/// A character in the existing language representation, before INC10.
+/// </summary>
+internal readonly record struct CharacterConstant(char Value);
+
+/// <summary>
+/// Immutable text in the existing literal representation, without a native address.
+/// </summary>
+internal sealed record StringConstant(string Value);
+
+/// <summary>
+/// A selected nominal enum variant and its underlying storage value.
+/// Equal underlying values do not erase the declaration identity.
+/// </summary>
+internal sealed record EnumConstant(TypeIdentity Type, string TypeName, string Variant, long Value);
 
 /// <summary>
 /// The selected operation needs additional type or target information.
