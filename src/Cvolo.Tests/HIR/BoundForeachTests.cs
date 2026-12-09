@@ -68,7 +68,8 @@ public sealed class BoundForeachTests : CompilerTestBase
 		Assert.Equal(!referenceBinding, plan.Binding.Equals(plan.Element));
 		foreach (var signature in new[] { selection.GetEnumerator, selection.MoveNext, selection.Current })
 		{
-			var method = Assert.Single(context.DeclaredFunctionSymbols.Values.Distinct(), candidate => context.GetSelectedCallableIdentity(candidate).Equals(signature.Callable));
+			var methods = context.OverloadedFunctions.Values.SelectMany(candidates => candidates).Distinct();
+			var method = Assert.Single(methods, candidate => context.GetSelectedCallableIdentity(candidate).Equals(signature.Callable));
 			Assert.Equal(method.ReturnType.Identity, signature.ReturnType);
 			Assert.Equal(method.Parameters.Select(parameter => parameter.Type.Identity), signature.Parameters.Select(parameter => parameter.Type));
 		}

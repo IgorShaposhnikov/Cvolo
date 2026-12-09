@@ -12,7 +12,7 @@ public sealed class BoundFormattingTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("FormattingContracts/BoundFormattingBody.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "PrintBoundFormatting");
 		var body = Assert.IsType<HirBody>(context.GetHirBody(main));
 		Assert.True(HirVerifier.IsValid(body));
 
