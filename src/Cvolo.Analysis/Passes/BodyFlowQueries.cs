@@ -1,3 +1,4 @@
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Structs;
@@ -74,12 +75,11 @@ internal static class BodyFlowQueries
 		// Flow consumes written argument positions, not the ABI receiver slot.
 		// Delegate invocations have their own resolved signature and never
 		// include a synthetic thunk-context parameter in the source arguments.
-		if (context.GetHirCall(call) is { } bound)
+		if (context.GetCallSelection(call) is { } selected)
 		{
-			// The admitted HIR slice contains only scalar value parameters.
-			// Defaults and effective arity come from the frozen selected plan.
-			var effects = bound.Signature.Parameters.Select(parameter => new ParameterEffect(false, parameter.Default));
-			return new CallKey(bound.Signature.DisplayName, bound.WrittenArgumentCount, bound.Arguments.Length, effects);
+			var effects = selected.Signature.Parameters.Select(parameter => new ParameterEffect(
+				parameter.PassingMode == HirPassingMode.MutableReference, parameter.Default));
+			return new CallKey(selected.Signature.DisplayName, selected.WrittenArgumentCount, selected.Arguments.Length, effects, selected.IsDelegate);
 		}
 
 		if (context.ResolvedCalls.TryGetValue(call, out var callable))

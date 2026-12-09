@@ -23,7 +23,7 @@ internal readonly record struct HirLocalId(HirBodyRevision Revision, int Ordinal
 /// </summary>
 internal sealed record HirOrigin(string FilePath, TextSpan Span, int? DefaultParameter = null);
 
-internal sealed record HirParameter(TypeIdentity Type, BoundDefaultArgument? Default);
+internal sealed record HirParameter(TypeIdentity Type, BoundDefaultArgument? Default, HirPassingMode PassingMode = HirPassingMode.Value);
 
 internal sealed record HirSignature(TypeIdentity Callable, string DisplayName, TypeIdentity ReturnType, ImmutableArray<HirParameter> Parameters);
 
@@ -50,8 +50,12 @@ internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, Ty
 internal sealed record HirBinary(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, TypeIdentity OperationType,
 	string Operator, BuiltinBinaryOperatorKind Builtin, HirOperationId Left, HirOperationId Right) : HirValue(Id, Origin, Type);
 
-internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirSignature Signature,
-	int WrittenArgumentCount, ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type);
+internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
+	ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type)
+{
+	internal HirSignature Signature => Selection.Signature;
+	internal int WrittenArgumentCount => Selection.WrittenArgumentCount;
+}
 
 internal sealed record HirDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local, HirOperationId Initializer) : HirOperation(Id, Origin);
 internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin);

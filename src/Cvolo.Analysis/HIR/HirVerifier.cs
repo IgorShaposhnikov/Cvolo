@@ -81,7 +81,8 @@ internal static class HirVerifier
 
 				case HirCall call:
 				{
-					if (call.Signature.Callable.IsDependent || !call.Type.Equals(call.Signature.ReturnType)
+					if (!call.Selection.IsValid() || call.Selection.ReceiverParameterCount != 0 || call.Selection.IsDelegate
+						|| call.Selection.IsVariadic || call.Signature.Callable.IsDependent || !call.Type.Equals(call.Signature.ReturnType)
 						|| call.Arguments.Length != call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
 						return false;
@@ -90,7 +91,8 @@ internal static class HirVerifier
 					{
 						var argument = Operand(call.Arguments[argumentIndex]);
 						var parameter = call.Signature.Parameters[argumentIndex];
-						if (argument is null || !argument.Type.Equals(parameter.Type))
+						if (argument is null || !argument.Type.Equals(parameter.Type)
+							|| argument.Origin != call.Selection.Arguments[argumentIndex].Origin)
 							return false;
 
 						if (argumentIndex < call.WrittenArgumentCount)

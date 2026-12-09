@@ -295,7 +295,8 @@ internal sealed class CallEmitter(
 
 		// A supplied destination and the selected receiver describe the same
 		// parameter slot for constructor calls, not two independent parameters.
-		var actualParamOffset = isExtensionCall ? 1 : paramOffset;
+		var actualParamOffset = BindingContext.GetSelectedCallReceiverCount(call) ?? (isExtensionCall ? 1 : paramOffset);
+		var selectedParameters = BindingContext.GetSelectedCallParameterTypes(call);
 		var effectiveArguments = BindingContext.GetEffectiveCallArguments(call);
 
 		for (var i = 0; i < effectiveArguments.Count; i++)
@@ -303,7 +304,8 @@ internal sealed class CallEmitter(
 			var argExpr = effectiveArguments[i];
 			LLVMValueRef val;
 			var valTy = expressionTypes.Resolve(argExpr);
-			var paramTy = GetParamType(emitName, i + actualParamOffset);
+			var paramTy = selectedParameters is null ? GetParamType(emitName, i + actualParamOffset)
+				: i < selectedParameters.Count ? selectedParameters[i] : null;
 
 			var targetSlice = paramTy is SliceTypeSymbol sl
 				? sl

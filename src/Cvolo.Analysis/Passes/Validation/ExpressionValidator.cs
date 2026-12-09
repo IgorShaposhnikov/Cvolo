@@ -1142,7 +1142,7 @@ internal sealed class ExpressionValidator(
 		if (!Calls.TryResolveDelegateInvocation(call, scope, out var delegateType) || delegateType is null)
 			return false;
 
-		context.ResolvedDelegateCalls[call] = delegateType;
+		context.PublishSelectedDelegateCall(call, delegateType);
 
 		// Delegate calls do not pass through ordinary function overload resolution, so validate
 		// their argument shape explicitly. Reuse the ordinary signature compatibility rules to

@@ -59,20 +59,7 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			return null;
 		}
 
-		HirSignature signature;
-		var isDelegate = false;
-		if (context.ResolvedCalls.TryGetValue(call, out var selected))
-		{
-			signature = new HirSignature(context.GetSelectedCallableIdentity(selected), selected.Name, selected.ReturnType.Identity,
-				[.. selected.Parameters.Select(parameter => new HirParameter(parameter.Type.Identity, parameter.DefaultArgument))]);
-		}
-		else if (context.ResolvedDelegateCalls.TryGetValue(call, out var delegateType))
-		{
-			isDelegate = true;
-			signature = new HirSignature(delegateType.Identity, delegateType.Name, delegateType.ReturnType.Identity,
-				[.. delegateType.Parameters.Select(parameter => new HirParameter(parameter.Type.Identity, null))]);
-		}
-		else
+		if (context.GetCallSelection(call) is not { } selection || !selection.Signature.ReturnType.Equals(result.Identity))
 		{
 			_incomplete = true;
 			return null;
@@ -96,8 +83,8 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			}
 		}
 
-		_steps.Add(new HirResultStep(_statementOrdinal, Origin(call), signature, isDelegate, call.WrittenArgumentCount,
-			[.. context.GetSelectedCallDefaults(call)], shape, disposition, (destination ?? (discard ? null : ok.Type))?.Identity));
+		_steps.Add(new HirResultStep(_statementOrdinal, Origin(call), selection, shape, disposition,
+			(destination ?? (discard ? null : ok.Type))?.Identity));
 		return raw ? result : ok.Type;
 	}
 

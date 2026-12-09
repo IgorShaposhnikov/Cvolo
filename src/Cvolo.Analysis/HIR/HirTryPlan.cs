@@ -24,9 +24,14 @@ internal enum HirResultDisposition
 /// The original call keeps its full return type even when the consumer
 /// receives the Ok payload. Ownership and lowering remain separate obligations.
 /// </summary>
-internal sealed record HirResultStep(int StatementOrdinal, HirOrigin Origin, HirSignature Signature, bool IsDelegate,
-	int WrittenArgumentCount, ImmutableArray<BoundDefaultArgument> Defaults, HirResultShape Shape,
-	HirResultDisposition Disposition, TypeIdentity? Destination);
+internal sealed record HirResultStep(int StatementOrdinal, HirOrigin Origin, HirCallSelection Selection, HirResultShape Shape,
+	HirResultDisposition Disposition, TypeIdentity? Destination)
+{
+	internal HirSignature Signature => Selection.Signature;
+	internal bool IsDelegate => Selection.IsDelegate;
+	internal int WrittenArgumentCount => Selection.WrittenArgumentCount;
+	internal ImmutableArray<BoundDefaultArgument> Defaults => [.. Selection.Arguments.Where(argument => argument.Default is not null).Select(argument => argument.Default!)];
+}
 
 /// <summary>
 /// A catch pattern uses nominal error identity and logical enum variant

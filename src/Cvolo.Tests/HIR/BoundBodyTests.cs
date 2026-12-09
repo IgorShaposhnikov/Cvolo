@@ -39,6 +39,10 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Single(syntax.GetChildren());
 		Assert.Equal(2, context.GetEffectiveCallArguments(syntax).Count);
 		Assert.Equal(omitted.Value, Assert.Single(context.GetSelectedCallDefaults(syntax)));
+		Assert.Same(context.GetCallSelection(syntax), call.Selection);
+		Assert.Equal(0, call.Selection.ReceiverParameterCount);
+		Assert.Equal(1, call.Selection.Arguments[1].ParameterOrdinal);
+		Assert.Equal(omitted.Origin, call.Selection.Arguments[1].Origin);
 	}
 
 	[Fact]
@@ -55,6 +59,11 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var omitted = Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1]));
 		var wrongDefault = omitted with { Origin = omitted.Origin with { DefaultParameter = null } };
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(omitted.Id.Ordinal, wrongDefault) }));
+		var wrongSelection = call.Selection with
+		{
+			Arguments = call.Selection.Arguments.SetItem(1, call.Selection.Arguments[1] with { ParameterOrdinal = 2 })
+		};
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { Selection = wrongSelection }) }));
 		Assert.True(HirVerifier.IsValid(body));
 	}
 

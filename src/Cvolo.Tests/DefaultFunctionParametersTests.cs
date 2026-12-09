@@ -1,3 +1,4 @@
+using Cvolo.Analysis.HIR;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
@@ -128,6 +129,22 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		Assert.Same(binding.Value, context.ResolvedCalls[chain]);
 		Assert.Equal(TypeSymbol.Float, binding.Value.DeclaredParameters[0].Type);
 		Assert.Equal("7", Assert.Single(context.GetSelectedCallDefaults(chain)).Value);
+		var selection = Assert.IsType<HirCallSelection>(context.GetCallSelection(chain));
+		Assert.True(selection.IsValid());
+		Assert.Equal(1, selection.ReceiverParameterCount);
+		Assert.Equal(1, selection.Arguments[0].ParameterOrdinal);
+		Assert.Equal(2, selection.Arguments[1].ParameterOrdinal);
+		Assert.Equal(2, selection.Arguments[1].Origin.DefaultParameter);
+		Assert.Equal(TypeSymbol.Float.Identity, selection.Arguments[0].ParameterType);
+		Assert.Equal(TypeSymbol.Int.Identity, selection.Arguments[1].ParameterType);
+		Assert.Equal("7", selection.Arguments[1].Default!.Value);
+
+		var direct = Assert.Single(context.ResolvedCalls.Keys, call => !ReferenceEquals(call, chain)
+			&& context.ResolvedCalls[call] == binding.Value && call.WrittenArgumentCount == 1);
+		var directSelection = Assert.IsType<HirCallSelection>(context.GetCallSelection(direct));
+		Assert.Equal(selection.Signature.Callable, directSelection.Signature.Callable);
+		Assert.Equal(selection.ReceiverParameterCount, directSelection.ReceiverParameterCount);
+		Assert.Equal(selection.Arguments.Select(argument => argument.ParameterOrdinal), directSelection.Arguments.Select(argument => argument.ParameterOrdinal));
 	}
 
 	[Theory]

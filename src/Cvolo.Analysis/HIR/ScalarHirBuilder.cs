@@ -175,6 +175,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 			|| context.GetEffectiveCallArguments(call).Count != selected.Parameters.Count)
 			return null;
 
+		var selection = context.GetCallSelection(call);
+		if (selection is null || selection.Arguments.Length != selected.Parameters.Count || selection.ReceiverParameterCount != 0)
+			return null;
+
 		var defaults = context.GetSelectedCallDefaults(call);
 		if (call.WrittenArgumentCount + defaults.Count != selected.Parameters.Count)
 			return null;
@@ -204,8 +208,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 			arguments.Add(argument.Id);
 		}
 
-		var operation = Add(new HirCall(NextId(), Origin(call), selected.ReturnType.Identity, Signature(selected),
-			call.WrittenArgumentCount, arguments.ToImmutable()));
+		var operation = Add(new HirCall(NextId(), Origin(call), selected.ReturnType.Identity, selection, arguments.ToImmutable()));
 		if (!_calls.TryAdd(call, operation.Id))
 			return null;
 

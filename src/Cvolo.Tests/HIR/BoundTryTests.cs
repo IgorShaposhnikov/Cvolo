@@ -41,6 +41,12 @@ public sealed class BoundTryTests : CompilerTestBase
 			HirResultDisposition.CheckedDiscard
 		}, plan.Steps.Select(step => step.Disposition));
 		Assert.Equal(Enumerable.Range(0, 5), plan.Steps.Select(step => step.StatementOrdinal));
+		foreach (var step in plan.Steps)
+		{
+			var occurrence = Assert.Single(context.ResolvedCalls.Keys, call => ReferenceEquals(context.GetCallSelection(call), step.Selection));
+			Assert.Equal(step.Signature.ReturnType, context.ResolvedCalls[occurrence].ReturnType.Identity);
+			Assert.True(step.Selection.IsValid());
+		}
 
 		foreach (var step in plan.Steps.Where(step => step.Disposition == HirResultDisposition.Raw))
 		{
