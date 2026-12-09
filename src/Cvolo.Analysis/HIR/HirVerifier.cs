@@ -79,7 +79,7 @@ internal static class HirVerifier
 					var left = Operand(binary.Left);
 					var right = Operand(binary.Right);
 					if (left is null || right is null || !left.Type.Equals(binary.OperationType) || !right.Type.Equals(binary.OperationType)
-						|| binary.Builtin is BuiltinBinaryOperatorKind.None or BuiltinBinaryOperatorKind.Assignment)
+						|| !IsValidScalarBinary(binary))
 						return false;
 
 					break;
@@ -148,15 +148,34 @@ internal static class HirVerifier
 
 					break;
 
+				case HirFor loop:
+					if (Use(loop.Initializer) is not HirDeclaration || Operand(loop.Condition) is not { } forTest
+						|| !forTest.Type.Equals(TypeSymbol.Bool.Identity) || !CheckRegion(loop.Body, index)
+						|| Use(loop.Increment) is not HirAssignment || loop.Initializer.Ordinal >= loop.Condition.Ordinal
+						|| loop.Condition.Ordinal >= loop.Increment.Ordinal
+						|| loop.Body.Statements.Any(statement => statement.Ordinal <= loop.Condition.Ordinal || statement.Ordinal >= loop.Increment.Ordinal))
+						return false;
+
+					break;
+
 				case HirJump jump when ReferenceEquals(jump.Target.Revision, body.Revision) && jump.Target.Ordinal >= 0:
 					break;
 
 				case HirDeclaration declaration:
 				{
-					var initializer = Operand(declaration.Initializer);
 					var local = Local(declaration.Local);
-					if (initializer is null || local is null || local.IsParameter || !local.Type.Equals(initializer.Type))
+					if (local is null || local.IsParameter)
 						return false;
+
+					if (declaration.Initializer is { } initializer)
+					{
+						if (Operand(initializer) is not { } initialValue || !local.Type.Equals(initialValue.Type))
+							return false;
+					}
+					else if (!local.IsMutable)
+					{
+						return false;
+					}
 
 					break;
 				}
@@ -210,6 +229,30 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
+	/// The admitted scalar slice has no conversions or integer edge guards.
+	/// Reject mismatched selected kinds, operators and result types instead
+	/// of treating every pair of equal operand types as a valid operation.
+	/// </summary>
+	private static bool IsValidScalarBinary(HirBinary binary)
+	{
+		var integer = binary.OperationType.Equals(TypeSymbol.Int.Identity);
+		var boolean = binary.OperationType.Equals(TypeSymbol.Bool.Identity);
+		var intResult = binary.Type.Equals(TypeSymbol.Int.Identity);
+		var boolResult = binary.Type.Equals(TypeSymbol.Bool.Identity);
+
+		return binary.Builtin switch
+		{
+			BuiltinBinaryOperatorKind.IntegerArithmetic => integer && intResult && binary.Operator is "+" or "-" or "*",
+			BuiltinBinaryOperatorKind.IntegerBitwise => integer && intResult && binary.Operator is "&" or "|" or "^",
+			BuiltinBinaryOperatorKind.IntegerComparison => integer && boolResult && binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">=",
+			BuiltinBinaryOperatorKind.BooleanComparison => boolean && boolResult && binary.Operator is "==" or "!=",
+			BuiltinBinaryOperatorKind.BooleanLogicalAnd => boolean && boolResult && binary.Operator == "&&",
+			BuiltinBinaryOperatorKind.BooleanLogicalOr => boolean && boolResult && binary.Operator == "||",
+			_ => false
+		};
+	}
+
+	/// <summary>
 	/// Postorder alone cannot prove lexical visibility or control ancestry.
 	/// Walk the structured regions with live declaration and target sets;
 	/// every nonparameter local must be introduced exactly once.
@@ -252,6 +295,17 @@ internal static class HirVerifier
 			return true;
 		}
 
+		bool VisitFor(HirFor loop)
+		{
+			var declaration = (HirDeclaration)body.GetOperation(loop.Initializer);
+			if (!Visit(loop.Initializer) || !declared.Add(declaration.Local) || !visible.Add(declaration.Local))
+				return false;
+
+			var valid = Visit(loop.Condition) && VisitRegion(loop.Body, true) && Visit(loop.Increment);
+			visible.Remove(declaration.Local);
+			return valid;
+		}
+
 		bool Visit(HirOperationId id)
 		{
 			return body.GetOperation(id) switch
@@ -261,12 +315,13 @@ internal static class HirVerifier
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
 				HirCall call => call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
-				HirDeclaration declaration => Visit(declaration.Initializer),
+				HirDeclaration { Initializer: { } initializer } => Visit(initializer),
 				HirReturn { Value: { } value } => Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirBlock block => VisitRegion(block.Body, block.IsBreakTarget ? false : null),
 				HirIf branch => Visit(branch.Condition) && VisitRegion(branch.Then) && (branch.Else is null || VisitRegion(branch.Else)),
 				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),
+				HirFor loop => VisitFor(loop),
 				HirJump jump => targets.TryGetValue(jump.Target, out var isLoop) && (!jump.IsContinue || isLoop),
 				_ => true
 			};

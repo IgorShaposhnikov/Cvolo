@@ -70,12 +70,24 @@ internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId
 internal sealed record HirWhile(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Body) : HirOperation(Id, Origin);
 
 /// <summary>
+/// The initializer introduces a local in the loop scope. The increment runs
+/// after normal body completion or a continue targeting this loop, not a break.
+/// </summary>
+internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationId Initializer, HirOperationId Condition,
+	HirRegion Body, HirOperationId Increment) : HirOperation(Id, Origin);
+
+/// <summary>
 /// A control exit names the enclosing region identity, never a source label.
-/// Continue targets a loop body and reevaluates that loop's condition.
+/// Continue targets a loop body; the loop operation determines whether
+/// its increment must execute before reevaluating the condition.
 /// </summary>
 internal sealed record HirJump(HirOperationId Id, HirOrigin Origin, HirRegionId Target, bool IsContinue) : HirOperation(Id, Origin);
 
-internal sealed record HirDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local, HirOperationId Initializer) : HirOperation(Id, Origin);
+/// <summary>
+/// A declaration without an initializer introduces storage without a value.
+/// Definite assignment is a downstream flow obligation, not a default value.
+/// </summary>
+internal sealed record HirDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local, HirOperationId? Initializer) : HirOperation(Id, Origin);
 internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin);
 internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
 

@@ -172,14 +172,22 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 	{
 		switch (statement)
 		{
-			case VariableDeclarationSyntax { Initializer: { } initializer } declaration:
+			case VariableDeclarationSyntax declaration:
 			{
-				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || !IsScalar(symbol.Type)
-					|| BindValue(initializer) is not { } value || !value.Type.Equals(symbol.Type.Identity)
-					|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var local))
+				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || !IsScalar(symbol.Type))
 					return null;
 
-				return Add(new HirDeclaration(NextId(), Origin(statement), local.Id, value.Id)).Id;
+				var value = declaration.Initializer is { } initializer ? BindValue(initializer) : null;
+				if (declaration.Initializer is not null && (value is null || !value.Type.Equals(symbol.Type.Identity)))
+					return null;
+
+				if (value is null && !symbol.IsMutable)
+					return null;
+
+				if (!AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var local))
+					return null;
+
+				return Add(new HirDeclaration(NextId(), Origin(statement), local.Id, value?.Id)).Id;
 			}
 
 			case BlockStatementSyntax block:
@@ -216,25 +224,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 				return Add(new HirWhile(NextId(), Origin(loop), condition.Id, region)).Id;
 			}
 
+			case ForStatementSyntax { Body: BlockStatementSyntax loopBlock } loop:
+				return BindFor(loop, loopBlock);
+
 			case BreakStatementSyntax jump:
 				return BindJump(jump, jump.TargetLabel, false);
 
 			case ContinueStatementSyntax jump:
 				return BindJump(jump, jump.Label, true);
 
-			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax destination } assignment }:
-			{
-				if (FindLocal(destination.Name) is not { IsMutable: true } local
-					|| !context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
-					|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
-					|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
-					|| selected.LeftType is not { } leftType || !leftType.Identity.Equals(local.Type)
-					|| BindValue(assignment.Right) is not { } value || !value.Type.Equals(local.Type))
-					return null;
-
-				var place = Add(new HirLocalPlace(NextId(), Origin(destination), local.Type, local.Id));
-				return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id)).Id;
-			}
+			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=" } assignment }:
+				return BindAssignment(assignment)?.Id;
 
 			case ReturnStatementSyntax ret:
 			{
@@ -256,6 +256,49 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// The initializer is visible in the condition, body and increment,
+	/// but the body has its own lexical scope and cannot leak locals.
+	/// </summary>
+	private HirOperationId? BindFor(ForStatementSyntax loop, BlockStatementSyntax block)
+	{
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		try
+		{
+			if (BindStatement(loop.Initializer) is not { } initializer
+				|| BindValue(loop.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+				|| BindTarget(block, loop.Label, true) is not { } body
+				|| loop.Increment is not BinaryExpressionSyntax increment
+				|| BindAssignment(increment) is not { } step)
+				return null;
+
+			return Add(new HirFor(NextId(), Origin(loop), initializer, condition.Id, body, step.Id)).Id;
+		}
+		finally
+		{
+			_scopes.Pop();
+		}
+	}
+
+	/// <summary>
+	/// Both expression statements and for increments consume the selected
+	/// assignment without introducing a read of the destination local.
+	/// </summary>
+	private HirAssignment? BindAssignment(BinaryExpressionSyntax assignment)
+	{
+		if (assignment.Left is not IdentifierExpressionSyntax destination
+			|| FindLocal(destination.Name) is not { IsMutable: true } local
+			|| !context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
+			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
+			|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
+			|| selected.LeftType is not { } leftType || !leftType.Identity.Equals(local.Type)
+			|| BindValue(assignment.Right) is not { } value || !value.Type.Equals(local.Type))
+			return null;
+
+		var place = Add(new HirLocalPlace(NextId(), Origin(destination), local.Type, local.Id));
+		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id));
 	}
 
 	private HirValue? BindValue(ExpressionSyntax expression)

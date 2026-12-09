@@ -142,6 +142,56 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(reference.Id.Ordinal, reference with { Local = hidden.Id }) }));
 	}
 
+	[Fact]
+	public void ForBodyPreservesUninitializedStorageAndLoopScope()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/ForBoundBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var storage = Assert.Single(body.Operations.OfType<HirDeclaration>(), operation => operation.Initializer is null);
+		Assert.True(body.Locals[storage.Local.Ordinal].IsMutable);
+		var loop = Assert.Single(body.Operations.OfType<HirFor>());
+		var initializer = Assert.IsType<HirDeclaration>(body.GetOperation(loop.Initializer));
+		Assert.NotNull(initializer.Initializer);
+		var increment = Assert.IsType<HirAssignment>(body.GetOperation(loop.Increment));
+		var place = Assert.IsType<HirLocalPlace>(body.GetOperation(increment.Place));
+		Assert.Equal(initializer.Local, place.Local);
+
+		var block = Assert.Single(body.Operations.OfType<HirBlock>(), operation => operation.IsBreakTarget);
+		var jumps = body.Operations.OfType<HirJump>().ToArray();
+		Assert.Single(jumps, jump => jump.Target == block.Body.Id && !jump.IsContinue);
+		var next = Assert.Single(jumps, jump => jump.IsContinue);
+		Assert.Equal(loop.Body.Id, next.Target);
+		Assert.Single(jumps, jump => jump.Target == loop.Body.Id && !jump.IsContinue);
+
+		var returned = Assert.Single(body.Operations.OfType<HirReturn>());
+		var reference = Assert.IsType<HirLocalReference>(body.GetOperation(returned.Value!.Value));
+		Assert.Equal(storage.Local, reference.Local);
+		var hidden = reference with { Local = initializer.Local };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(reference.Id.Ordinal, hidden) }));
+
+		var condition = Assert.IsType<HirBinary>(body.GetOperation(loop.Condition));
+		var wrongKind = condition with { Builtin = BuiltinBinaryOperatorKind.BooleanComparison };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(condition.Id.Ordinal, wrongKind) }));
+		var wrongOperator = condition with { Operator = "+" };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(condition.Id.Ordinal, wrongOperator) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ForBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "DefiniteAssignment/ForBoundBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("ForBoundBody", "DefiniteAssignment");
+		Assert.Equal(0, runCode);
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]
