@@ -280,6 +280,89 @@ int main()
 		Assert.Null((decoded with { EnumBits = null }).ToBoundArgument());
 	}
 
+	/// <summary>
+	/// Imported enum defaults must match the producer declaration and variant,
+	/// even when the consumer presents the same namespace and type name.
+	/// Legacy payloads without an external key remain readable.
+	/// </summary>
+	[Theory]
+	[InlineData("DefaultApi", "1.0.0", 1, true)]
+	[InlineData("OtherApi", "1.0.0", 1, false)]
+	[InlineData("DefaultApi", "2.0.0", 1, false)]
+	[InlineData("DefaultApi", "1.0.0", 2, false)]
+	public void ImportedEnumDefaultChecksProducerIdentityAndVariant(string packageId, string version, int variantValue, bool valid)
+	{
+		var legacy = new PackageApiParameterDefault("EnumValue", "DefaultApi.Mode", "High", "DefaultApi.Mode");
+		var producer = BindEnumDefault("DefaultApi", "1.0.0", 1, legacy);
+		Assert.False(producer.Diagnostics.HasErrors, string.Join(Environment.NewLine, producer.Diagnostics.Diagnostics));
+
+		var enumType = producer.Context.EnumTypes["DefaultApi.Mode"];
+		Assert.True(enumType.Identity.TryGetExternalKey(out var identity));
+
+		var payload = legacy with { EnumIdentity = identity, EnumBits = "0000000000000001" };
+		var consumer = BindEnumDefault(packageId, version, variantValue, payload);
+
+		if (valid)
+		{
+			Assert.False(consumer.Diagnostics.HasErrors, string.Join(Environment.NewLine, consumer.Diagnostics.Diagnostics));
+		}
+		else
+		{
+			Assert.Contains(consumer.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == "CVL4227");
+		}
+	}
+
+	/// <summary>
+	/// Rehydrates a fresh external declaration and its default through the
+	/// same metadata and binding boundary used by installed packages.
+	/// </summary>
+	private static Binder BindEnumDefault(string packageId, string version, int variantValue, PackageApiParameterDefault payload)
+	{
+		var metadata = new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "DefaultApi",
+					Enums =
+					[
+						new PackageApiEnum
+						{
+							Name = "Mode",
+							StorageType = "ulong",
+							Variants =
+							[
+								new PackageApiEnumVariant
+								{
+									Name = "High",
+									Value = new PackageApiEnumExpression { Kind = "integer", IntegerValue = (ulong)variantValue, IntegerType = "ulong" }
+								}
+							]
+						}
+					],
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Select",
+							ReturnType = "DefaultApi.Mode",
+							Parameters = [new PackageApiParameter("DefaultApi.Mode", "value", payload)]
+						}
+					]
+				}
+			]
+		};
+
+		var unit = Assert.Single(metadata.CreateCompilationUnits(packageId, version));
+		var binder = new Binder();
+		binder.Context.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		binder.Context.FileContexts[unit] = unit.Context;
+		binder.Context.ExternalPackageUnits.Add(unit);
+		binder.Bind([unit]);
+		return binder;
+	}
+
 	private static (int ExitCode, string Output) CompileWithCapturedOutput(ICompilerDriver driver, string projectPath)
 	{
 		var originalOut = Console.Out;
