@@ -122,6 +122,7 @@ internal sealed class ExtensionRegistrar(
 				}
 
 				defaults.Add((method.Name, method));
+				context.RegisterProtocolDefaultOrigin(method, protoExtType.Name, context.CurrentUnit!);
 			}
 		}
 
@@ -178,7 +179,7 @@ internal sealed class ExtensionRegistrar(
 			// return types may name those parameters, and no concrete mangled signature exists until a call
 			// site supplies type arguments. Park it as a template on the owner; the call site instantiates it
 			// into the correct overload table (associated or instance) with the arguments already substituted.
-			if (method.GenericParameters.Count > 0 && method.GenericParameters.Any(p => context.ResolveType(p) is null))
+			if (method.GenericParameters.Count > 0)
 			{
 				var templateKey = (extendedType.Identity, baseMangledName);
 				if (!context.GenericExtensionMethodTemplates.TryGetValue(templateKey, out var methodTemplates))
@@ -267,6 +268,8 @@ internal sealed class ExtensionRegistrar(
 			}
 
 			context.Globals.Declare(newSymbol);
+			if (extDecl.Methods.Contains(method))
+				context.RegisterDeclaredExtensionSymbol(method, newSymbol);
 
 			var overloadTable = isAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
 			if (!overloadTable.TryGetValue(baseMangledName, out var candidates))

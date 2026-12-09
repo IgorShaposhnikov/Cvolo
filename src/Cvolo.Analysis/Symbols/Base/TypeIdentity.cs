@@ -18,7 +18,8 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		RawPointer = 5,
 		Array = 6,
 		Slice = 7,
-		Primitive = 8
+		Primitive = 8,
+		Evidence = 9
 	}
 
 	private readonly object? _detachedDeclaration;
@@ -132,6 +133,15 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 		return InternCompound(Kind.Constructed, 0, [definition, .. arguments.Select(argument => argument.Identity)]);
 	}
 
+	/// <summary>
+	/// Attaches an ordered, structured proof to an instance or requirement identity.
+	/// This is an in-process semantic key; witness declaration handles are not exported.
+	/// </summary>
+	internal static TypeIdentity WithEvidence(TypeIdentity subject, IEnumerable<TypeIdentity> evidence)
+	{
+		return InternCompound(Kind.Evidence, 0, [subject, .. evidence]);
+	}
+
 	internal static TypeIdentity Reference(TypeSymbol referent, bool isMutable)
 	{
 		return InternCompound(Kind.Reference, isMutable ? 1 : 0, [referent.Identity]);
@@ -172,6 +182,9 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 
 	private bool AppendExternalKey(StringBuilder builder)
 	{
+		if (_kind == Kind.Evidence)
+			return false;
+
 		AppendNumber(builder, (int)_kind);
 		if (_kind == Kind.Declaration)
 		{

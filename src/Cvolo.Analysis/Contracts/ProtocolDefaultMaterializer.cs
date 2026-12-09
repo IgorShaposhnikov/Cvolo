@@ -1,128 +1,80 @@
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Analysis.Resolution;
 using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.Contracts;
 
 /// <summary>
-/// Materializes inherited protocol default implementations onto structurally conforming concrete
-/// structs and unions.
+/// Materializes the exact inherited implementation selected by structural conformance.
+/// A generated method is not an independent competing protocol witness.
 /// </summary>
-/// <remarks>
-/// Materialized methods are registered through the existing monomorphized-function pipeline. This
-/// service deliberately preserves the current registration order and override behavior.
-/// </remarks>
 internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 {
 	/// <summary>
-	/// Registers inherited defaults for one concrete/protocol pair unless that pair has already been
-	/// materialized. Concrete implementations continue to override matching defaults.
+	/// Resolves a selected member to the concrete callable consumed by body binding.
+	/// Defaults are deduplicated by concrete receiver and defining declaration.
 	/// </summary>
-	public void Materialize(TypeSymbol concrete, ProtocolTypeSymbol protocol)
+	internal FunctionSymbol? MaterializeWitness(TypeSymbol subject, ProtocolMemberWitness witness)
 	{
-		var baseType = concrete is PointerTypeSymbol pointer ? pointer.ReferencedType : concrete;
+		if (witness.Implementation is { } implementation)
+			return implementation;
+
+		var declaration = witness.Default!;
+		var baseType = subject is PointerTypeSymbol pointer ? pointer.ReferencedType : subject;
 		if (baseType is not (StructTypeSymbol or UnionTypeSymbol))
-			return;
+			return null;
 
-		var protocolName = protocol.TemplateName;
+		if (context.TryGetProtocolDefaultImplementation(baseType, declaration, out var existing))
+			return existing;
 
-		var materializationKey = $"{baseType.Name}|{protocolName}";
-		if (!context.MaterializedProtocolDefaults.Add(materializationKey))
-			return;
-
-		var inheritedDefaults = GetInheritedDefaults(protocolName, protocol);
-		foreach (var (memberName, declaration) in inheritedDefaults)
-			MaterializeDefault(baseType, memberName, declaration);
+		var origin = context.GetProtocolDefaultOrigin(declaration);
+		var previousUnit = context.CurrentUnit;
+		var previousNamespace = context.CurrentNamespace;
+		try
+		{
+			context.CurrentUnit = origin.Unit;
+			context.CurrentNamespace = origin.Unit.NamespaceDeclaration?.Name;
+			return MaterializeDefault(baseType, declaration, origin.Owner);
+		}
+		finally
+		{
+			context.CurrentUnit = previousUnit;
+			context.CurrentNamespace = previousNamespace;
+		}
 	}
 
-	/// <summary>
-	/// Enumerates satisfying defaults from the owning protocol of each effective member, falling back
-	/// to the flat default registry when no inherited-member map exists.
-	/// </summary>
-	private IEnumerable<(string MemberName, FunctionDeclarationSyntax Declaration)> GetInheritedDefaults(
-		string protocolName,
-		ProtocolTypeSymbol protocol)
+	private FunctionSymbol? MaterializeDefault(TypeSymbol baseType, FunctionDeclarationSyntax declaration, string owner)
 	{
-		if (!context.ProtocolEffectiveMembers.TryGetValue(protocolName, out var effective))
-		{
-			if (!context.ProtocolDefaults.TryGetValue(protocolName, out var flatDefaults))
-				return [];
-			return flatDefaults.Select(entry => (entry.MemberName, entry.Decl));
-		}
-
-		var result = new List<(string MemberName, FunctionDeclarationSyntax Declaration)>();
-		foreach (var (owner, member) in effective)
-		{
-			var ownerGenerics = context.ProtocolTemplates.TryGetValue(owner, out var ownerDeclaration)
-				? ownerDeclaration.GenericParameters
-				: protocol.GenericParameters;
-			if (!context.ProtocolDefaults.TryGetValue(owner, out var ownerDefaults))
-				continue;
-
-			var memberToken = ProtocolCanonicalizer.BuildMemberToken(
-				member,
-				ownerGenerics,
-				context,
-				selfReplacement: null,
-				protocol.GenericTypeArguments);
-
-			foreach (var (defaultName, declaration) in ownerDefaults)
-			{
-				if (defaultName != member.Name)
-					continue;
-
-				var defaultToken = ProtocolCanonicalizer.BuildFunctionToken(
-					declaration,
-					ownerGenerics,
-					context,
-					protocol.GenericTypeArguments);
-				if (defaultToken != memberToken)
-					continue;
-
-				result.Add((defaultName, declaration));
-				break;
-			}
-		}
-
-		return result;
-	}
-
-	/// <summary>
-	/// Registers one inherited default as a concrete extension-style method when the concrete type
-	/// does not already provide the same overloaded signature.
-	/// </summary>
-	private void MaterializeDefault(
-		TypeSymbol baseType,
-		string memberName,
-		FunctionDeclarationSyntax declaration)
-	{
-		var baseMangledName = $"{baseType.Name}.{memberName}";
-		var thisParameterType = new PointerTypeSymbol(baseType, isMutable: false);
-		var parameters = new List<ParameterSymbol> { new("this", thisParameterType) };
+		var baseMangledName = $"{baseType.Name}.{declaration.Name}";
+		var parameters = new List<ParameterSymbol> { new("this", new PointerTypeSymbol(baseType, isMutable: false)) };
 
 		foreach (var parameter in declaration.Parameters)
 		{
 			var parameterType = context.ResolveType(parameter.Type);
 			if (parameterType is null)
-				return;
+				return null;
+
 			parameters.Add(new ParameterSymbol(parameter.Name, parameterType));
 		}
 
 		var returnType = context.ResolveType(declaration.ReturnType);
 		if (returnType is null)
-			return;
+			return null;
 
-		var overloadedName = context.GetOverloadedMangledName(
-			baseMangledName,
-			parameters.Select(parameter => parameter.Type).ToList());
+		var overloadedName = context.GetOverloadedMangledName(baseMangledName, parameters.Select(parameter => parameter.Type).ToList());
+		// Preserve the protocol owner in the linkage. Different contracts can provide
+		// the same member signature without having the same implementation.
+		overloadedName += "$default$" + owner;
 		if (context.Globals.Lookup(overloadedName) is not null)
-			return;
+			return null;
 
 		var symbol = new FunctionSymbol(overloadedName, returnType, parameters)
 		{
 			Visibility = declaration.Visibility,
 			DeclaringUnit = context.CurrentUnit,
+			CallableKind = CallableKind.InstanceExtension
 		};
 		context.Globals.Declare(symbol);
 
@@ -131,8 +83,8 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 			candidates = [];
 			context.OverloadedFunctions[baseMangledName] = candidates;
 		}
-		candidates.Add(symbol);
 
+		candidates.Add(symbol);
 		context.SymbolUnits[overloadedName] = context.CurrentUnit!;
 		var generated = new FunctionDeclarationSyntax(
 			declaration.Span,
@@ -140,10 +92,13 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 			overloadedName,
 			[],
 			declaration.Parameters,
-			declaration.Body,
+			new GenericSyntaxSpecializer(new Dictionary<string, TypeSymbol>()).RewriteBlock(declaration.Body),
 			declaration.Attributes,
 			declaration.Modifier,
 			visibility: declaration.Visibility);
-		context.RegisterGeneratedFunction(generated, symbol);
+		context.RegisterGeneratedExtension(generated, symbol, baseType);
+		context.SetMonomorphizationState(symbol, MonomorphizationState.Pending);
+		context.RegisterProtocolDefaultImplementation(baseType, declaration, symbol);
+		return symbol;
 	}
 }

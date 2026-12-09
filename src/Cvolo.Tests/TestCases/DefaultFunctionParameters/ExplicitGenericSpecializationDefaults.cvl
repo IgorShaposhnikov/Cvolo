@@ -1,5 +1,11 @@
-// Explicit generic specializations retain their declared ordinary defaults.
-// Omitted and explicitly supplied values must call the same specialization with full arity.
+/// <summary>
+/// Feature: D03 rejects the historical source explicit specialization declaration.
+/// </summary>
+/// <remarks>
+/// Historical output: 12:15. Approved migration (INC 11.4 §§5, 17, 20.5):
+/// source Read&lt;int&gt; declaration is rejected with CVL4230; the independent
+/// ordinary/generic default behavior is covered by IndependentGenericOverloadDefaults.
+/// </remarks>
 
 using System;
 

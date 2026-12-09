@@ -26,6 +26,7 @@ namespace Cvolo.Syntax.Rewriters;
 public sealed class ForeachLoweringRewriter : AstRewriterBase
 {
 	private readonly Action<BinaryExpressionSyntax>? _registerSynthesizedBinary;
+	private readonly Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? _transferCallableBinding;
 	private int _counter;
 
 	/// <summary>
@@ -33,9 +34,10 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 	/// expression synthesized by this pass so the semantic layer can attach a canonical binding before
 	/// LLVM emission consumes the rewritten tree.
 	/// </summary>
-	public ForeachLoweringRewriter(Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null)
+	public ForeachLoweringRewriter(Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null, Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null)
 	{
 		_registerSynthesizedBinary = registerSynthesizedBinary;
+		_transferCallableBinding = transferCallableBinding;
 	}
 
 	public override SyntaxNode Rewrite(SyntaxNode node)
@@ -83,11 +85,13 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 			case FunctionDeclarationSyntax func:
 				{
 					var body = func.Body != null ? (BlockStatementSyntax)Rewrite(func.Body) : null;
-					return new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, func.Parameters, body, func.Attributes, func.Modifier, func.Receiver, func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind, genericParameterConstraints: func.GenericParameterConstraints, genericParameterDefaults: func.GenericParameterDefaults)
+					var rewritten = new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, func.Parameters, body, func.Attributes, func.Modifier, func.Receiver, func.Visibility, func.NameSpan, func.ReturnTypeSpan, callingConvention: func.CallingConvention, bindingKind: func.BindingKind, genericParameterConstraints: func.GenericParameterConstraints, genericParameterDefaults: func.GenericParameterDefaults)
 					{
 						IsBuiltin = func.IsBuiltin,
 						BuiltinSpan = func.BuiltinSpan
 					};
+					_transferCallableBinding?.Invoke(func, rewritten);
+					return rewritten;
 				}
 
 			case DestructorDeclarationSyntax dtor:

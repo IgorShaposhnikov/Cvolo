@@ -69,6 +69,7 @@ public sealed class GenericsTests : CompilerTestBase
 	[InlineData("FunctionGenericDefaultCall", "42\n42")]
 	[InlineData("NestedGenericSpecialization", "42")]
 	[InlineData("GenericSubstitutionIdentity", "42")]
+	[InlineData("GenericOwnerMethodSubstitution", "42:42")]
 	public void Specialization_ExactOutput(string caseName, string expected)
 	{
 		foreach (var optimization in new[] { "-O0", "-O3" })
@@ -103,6 +104,20 @@ public sealed class GenericsTests : CompilerTestBase
 
 	/// <summary>
 	/// Explicit and defaulted trailing generic arguments must share one canonical key.
+	/// </summary>
+	[Fact]
+	public void FunctionGenericDefaults_UseDefiningNamespace()
+	{
+		var (_, context) = AnalyzeProject("Generics/DefinitionDefaults");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Producer.Read<", StringComparison.Ordinal)));
+		Assert.Equal("Producer.Read<int,Producer.Choice>", function.Name);
+		var aggregate = Assert.IsType<StructTypeSymbol>(context.ResolveType("Producer.Box<int>"));
+		Assert.Same(context.StructTypes["Producer.Choice"], aggregate.FindField("Other")!.Type);
+	}
+
+	/// <summary>
+	/// Explicit and defaulted trailing generic arguments share the same specialization.
 	/// </summary>
 	[Fact]
 	public void FunctionGenericDefaults_ProduceOneCanonicalSpecialization()
@@ -200,4 +215,54 @@ public sealed class GenericsTests : CompilerTestBase
 		var diagnostics = context.Diagnostics.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
 		Assert.Contains(diagnostics, d => d.Id == DiagnosticIds.DefaultMustBeTrivialCopy);
 	}
+	/// <summary>
+	/// An inferred generic signature competes with an ordinary overload before a body
+	/// is demanded. Only the selected generic instance enters the specialization cache.
+	/// </summary>
+	[Fact]
+	public void GenericCandidateRankingDemandsOnlySelectedBody()
+	{
+		var (_, context) = AnalyzeProject("Generics/EffectiveCandidateRanking.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		Assert.Single(context.MonomorphizedFunctions.Keys.Where(name => name == "Read<int>"));
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Skip<", StringComparison.Ordinal));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GenericCandidateRankingUsesEffectiveDefaults(string optimization)
+	{
+		const string file = "Generics/EffectiveCandidateRanking.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("EffectiveCandidateRanking", "Generics");
+		Assert.Equal(0, runCode);
+		Assert.Equal("42:22", output.Trim());
+	}
+
+	/// <summary>
+	/// An ordinary overload's default cannot make an explicit generic call applicable.
+	/// Rejection precedes the demand for the generic body.
+	/// </summary>
+	[Fact]
+	public void ExplicitGenericCandidateCannotBorrowOrdinaryDefaults()
+	{
+		var (_, context) = AnalyzeProject("Generics/ExplicitCandidateMissingArgumentFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.FunctionExpectsArgumentsButReceived);
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Read<", StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// Explicit generic arguments must not bypass the ordinary reference-capability
+	/// compatibility check. A readonly reference cannot satisfy a refvar parameter.
+	/// </summary>
+	[Fact]
+	public void ExplicitGenericCallRejectsReadonlyReference()
+	{
+		var (_, context) = AnalyzeProject("Generics/ReadonlyReferenceGenericCallFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.NoOverloadOfFunctionMatchesArgumentTypes);
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Write<", StringComparison.Ordinal));
+	}
+
 }

@@ -1,0 +1,22 @@
+/// <summary>
+/// Feature: Generic defaults resolve in their defining namespace rather than the consumer's.
+/// </summary>
+namespace Producer;
+
+public struct Choice
+{
+    public int Value;
+}
+
+public struct Box<T, A>
+    where default A : Choice
+{
+    public T Value;
+    public A Other;
+}
+
+public int Read<T, A>(T value)
+    where default A : Choice
+{
+    return 42;
+}

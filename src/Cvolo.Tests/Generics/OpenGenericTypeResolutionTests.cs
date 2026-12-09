@@ -351,4 +351,60 @@ public sealed class OpenGenericTypeResolutionTests
 		Assert.Empty(context.MonomorphizedExtensionDecls);
 	}
 
+	/// <summary>
+	/// The method's lexical T may shadow an owner T, but their bound parameter
+	/// identities retain independent arguments.
+	/// </summary>
+	[Fact]
+	public void StructuredSubstitution_ComposesDistinctOwnerAndMethodParameters()
+	{
+		var context = new BindingContext();
+		var span = new TextSpan(0, 0);
+		var owner = new StructDeclarationSyntax(span, "Box", ["T"], []);
+		var method = new FunctionDeclarationSyntax(span, "T", "Read", ["T"], [], null!);
+		context.PushGenericScope("struct", "Box", owner.GenericParameters, owner);
+		var ownerParameter = context.ResolveType("T")!.Identity;
+		context.PopGenericScope();
+		context.PushGenericScope("method", "Read", method.GenericParameters, method);
+		var methodParameter = context.ResolveType("T")!.Identity;
+		context.PopGenericScope();
+
+		var ownerSubstitution = context.CreateGenericSubstitution(owner, owner.GenericParameters, [TypeSymbol.Int]);
+		var methodSubstitution = context.CreateGenericSubstitution(method, method.GenericParameters, [TypeSymbol.Long]);
+		var combined = ownerSubstitution.WithInner(methodSubstitution);
+
+		Assert.NotEqual(ownerParameter, methodParameter);
+		Assert.True(combined.TryGetArgument(ownerParameter, out var ownerArgument));
+		Assert.True(combined.TryGetArgument(methodParameter, out var methodArgument));
+		Assert.Same(TypeSymbol.Int, ownerArgument);
+		Assert.Same(TypeSymbol.Long, methodArgument);
+		Assert.Same(TypeSymbol.Long, context.ResolveType("T", combined));
+		Assert.Same(TypeSymbol.Int, context.ResolveType("T", ownerSubstitution));
+	}
+
+	/// <summary>
+	/// Alias validation is dependent and a finite nested use of the same alias
+	/// is not a recursive alias declaration.
+	/// </summary>
+	[Fact]
+	public void GenericAliasValidationDoesNotMaterializeInventedArguments()
+	{
+		var context = new BindingContext();
+		var span = new TextSpan(0, 0);
+		var box = new StructDeclarationSyntax(span, "Box", ["T"], []);
+		context.GenericStructTemplates["Box"] = box;
+		context.StructTypes["Box"] = new StructTypeSymbol("Box", []);
+		var alias = new TypeAliasDeclarationSyntax(span, "Wrap", "Box<T>", ["T"]);
+		context.TypeAliases["Wrap"] = alias;
+
+		var validated = Assert.IsType<StructTypeSymbol>(context.ResolveAliasForValidation("Wrap", alias));
+		Assert.NotNull(validated.OpenApplication);
+		Assert.Single(context.StructTypes);
+		Assert.Empty(context.MonomorphizedExtensionDecls);
+		var nested = context.ResolveType("Wrap<Wrap<int>>");
+		Assert.NotNull(nested);
+		Assert.Empty(context.ReportedAliasCycles);
+		Assert.Same(nested, context.ResolveType("Box<Box<int>>"));
+	}
+
 }

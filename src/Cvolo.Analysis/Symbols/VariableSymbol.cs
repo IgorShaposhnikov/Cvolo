@@ -6,6 +6,12 @@ namespace Cvolo.Analysis.Symbols;
 public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable) : Symbol(name)
 {
 	public TypeSymbol Type { get; } = type;
+
+	/// <summary>
+	/// Selected structural members for this exact parameter binding. A same-spelled
+	/// local or an unrelated value of the same concrete type does not inherit them.
+	/// </summary>
+	internal IReadOnlyList<(string Member, FunctionSymbol Implementation)> ProtocolWitnesses { get; init; } = [];
 	public bool IsMutable { get; } = isMutable;
 	/// <summary>
 	/// Source-level `val` (distinct from a legacy bare typed declaration).

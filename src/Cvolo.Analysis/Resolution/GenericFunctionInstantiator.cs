@@ -41,60 +41,150 @@ internal sealed class GenericFunctionInstantiator(
 	}
 
 	/// <summary>
-	/// Materializes and validates one explicit generic function specialization for concrete type arguments.
+	/// An effective callable retains the concrete signature, bound defaults, selected evidence
+	/// and the defining declaration. Preparing it never registers its function or validates its body.
 	/// </summary>
-	public FunctionSymbol? InstantiateGenericFunction(FunctionDeclarationSyntax templateDecl, List<TypeSymbol> typeArgs, string templateMangledName)
+	internal sealed record GenericCandidate(
+		FunctionDeclarationSyntax Declaration,
+		CompilationUnitSyntax Unit,
+		TypeIdentity Key,
+		FunctionSymbol? Symbol,
+		IReadOnlyList<ParameterSyntax> Parameters,
+		Dictionary<string, TypeSymbol> Substitution,
+		IReadOnlyList<BindingContext.GenericConstraintEvaluation> Constraints,
+		BindingContext.GenericConstraintEvaluation? Failure,
+		IReadOnlyList<Diagnostic> Diagnostics,
+		bool Cached);
+
+	internal GenericCandidate PrepareGenericFunction(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> typeArgs, string templateName)
 	{
-		// The caller already selected the declaration. Resolving its short name again can
-		// select an unrelated template in the caller's namespace.
-		var key = context.GetFunctionSpecializationKey(templateDecl, typeArgs);
-		var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateMangledName, typeArgs.Select(t => t.Name)).CanonicalKey);
-		if (context.TryGetFunctionSpecialization(key, instName, templateDecl, out var existing))
-			return existing;
+		var unit = context.RequireFunctionTemplateUnit(declaration);
+		var substitution = context.CreateGenericSubstitution(declaration, declaration.GenericParameters, typeArgs);
+		var arguments = substitution.GetLexicalArguments();
+		var initialKey = context.GetFunctionSpecializationKey(declaration, typeArgs);
+		var baseName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateName, typeArgs.Select(type => type.Name)).CanonicalKey);
+		var diagnosticStart = context.Diagnostics.Diagnostics.Count;
+		var constraints = context.ProbeGenericConstraints(declaration.GenericParameters, declaration.GenericParameterConstraints, typeArgs, arguments, substitution, unit);
+		var failure = constraints.Where(result => !result.Passed).Select(result => (BindingContext.GenericConstraintEvaluation?)result).FirstOrDefault();
+		var evidence = constraints.Select(result => result.ProtocolEvidence).OfType<ProtocolConformanceEvidence>().ToArray();
+		var key = failure is null ? context.GetFunctionSpecializationKey(declaration, typeArgs, evidence) : initialKey;
+		var name = context.GetEvidenceSpecializationName(baseName, failure is null ? evidence : []);
+		var parameters = new List<ParameterSyntax>();
+		FunctionSymbol? symbol = null;
+		var cached = false;
 
-		var templateUnit = context.RequireFunctionTemplateUnit(templateDecl);
-
-		// Capture the diagnostic baseline before signature/constraint work so every failure in
-		// this specialization is accounted for before it can be promoted to Ready.
-		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
-
-		var substitutionMap = new Dictionary<string, TypeSymbol>();
-		for (var i = 0; i < templateDecl.GenericParameters.Count; i++)
+		if (failure is null)
 		{
-			substitutionMap[templateDecl.GenericParameters[i]] = typeArgs[i];
+			if (context.TryGetFunctionSpecialization(key, name, declaration, out var existing))
+			{
+				symbol = existing;
+				cached = true;
+			}
+			else if (ResolveRequiredSignatureType(declaration.ReturnType, substitution, unit, declaration.NameSpan) is { } returnType)
+			{
+				var symbols = new List<ParameterSymbol>();
+				foreach (var parameter in declaration.Parameters)
+				{
+					var type = ResolveRequiredSignatureType(parameter.Type, substitution, unit, parameter.Span);
+					if (type is null)
+						break;
+
+					var bound = SubstituteParameter(parameter, type, arguments, unit, legacyDispatch: false);
+					symbols.Add(bound.Symbol);
+					parameters.Add(bound.Syntax);
+				}
+
+				if (symbols.Count == declaration.Parameters.Count)
+				{
+					symbol = new FunctionSymbol(name, returnType, symbols)
+					{
+						Visibility = declaration.Visibility,
+						SafetyTier = declaration.Modifier ?? SafetyTier.Safe,
+						DeclaringUnit = unit
+					};
+				}
+			}
 		}
 
-		var substitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, typeArgs);
-		var returnType = ResolveRequiredSignatureType(templateDecl.ReturnType, substitution, templateUnit, templateDecl.NameSpan);
-		if (returnType is null)
+		var diagnostics = context.Diagnostics.TakeSince(diagnosticStart);
+		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+			symbol = null;
+
+		return new GenericCandidate(declaration, unit, key, symbol, parameters.AsReadOnly(), arguments, constraints, failure, diagnostics, cached);
+	}
+
+	/// <summary>
+	/// Commits precisely the signature that participated in ranking, then demands its body.
+	/// </summary>
+	internal FunctionSymbol? CommitGenericFunction(GenericCandidate candidate)
+	{
+		if (candidate.Symbol is not { } instSymbol)
 			return null;
 
-		var parameters = new List<ParameterSymbol>();
-		var instParameters = new List<ParameterSyntax>();
+		if (candidate.Cached)
+			return instSymbol;
 
-		for (var index = 0; index < templateDecl.Parameters.Count; index++)
+		// A compiled concrete declaration can be imported without source. A new
+		// generic instance cannot: there is no checked body to demand from API metadata.
+		if (!candidate.Declaration.HasBody && context.ExternalPackageUnits.Contains(candidate.Unit))
 		{
-			var param = templateDecl.Parameters[index];
-			var paramType = ResolveRequiredSignatureType(param.Type, substitution, templateUnit, param.Span);
-			if (paramType is null)
-				return null;
-
-			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
-			parameters.Add(substituted.Symbol);
-			instParameters.Add(substituted.Syntax);
+			var reportUnit = context.CurrentUnit ?? candidate.Unit;
+			context.Diagnostics.Report(context.FileContexts[reportUnit], candidate.Declaration.NameSpan,
+				$"Imported generic function '{candidate.Declaration.Name}' has no source template body. Rebuild the package with its generic template source.",
+				DiagnosticIds.ImportedGenericTemplateBodyUnavailable);
+			return null;
 		}
 
-		var instSymbol = new FunctionSymbol(instName, returnType, parameters)
+		var key = candidate.Key;
+		var templateDecl = candidate.Declaration;
+		var templateUnit = candidate.Unit;
+		var instName = instSymbol.Name;
+		var parameters = instSymbol.Parameters;
+		var instParameters = candidate.Parameters;
+		var returnType = instSymbol.ReturnType;
+		var substitutionMap = candidate.Substitution;
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
+		// A default's selected concrete implementation is materialized only at commitment.
+		var parameterWitnesses = new Dictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>();
+		foreach (var parameter in templateDecl.Parameters)
 		{
-			Visibility = templateDecl.Visibility,
-			SafetyTier = templateDecl.Modifier ?? SafetyTier.Safe
-		};
-		instSymbol.DeclaringUnit = templateUnit;
+			var parameterType = parameter.Type;
+			if (parameterType.StartsWith("refvar ", StringComparison.Ordinal))
+				parameterType = parameterType[7..];
+			else if (parameterType.StartsWith("ref ", StringComparison.Ordinal))
+				parameterType = parameterType[4..];
+
+			if (!substitutionMap.TryGetValue(parameterType, out var subject))
+				continue;
+
+			var members = new List<(string Member, FunctionSymbol Implementation)>();
+			foreach (var constraint in candidate.Constraints.Where(result => result.ParamName == parameterType))
+			{
+				if (constraint.ProtocolEvidence is not { } proof)
+					continue;
+
+				foreach (var witness in proof.Members)
+				{
+					var implementation = protocolDefaults.MaterializeWitness(subject, witness);
+					if (implementation is null)
+					{
+						context.Diagnostics.Report(context.FileContexts[templateUnit], parameter.Span,
+							$"Cannot resolve the selected implementation of '{witness.Requirement.Name}'.", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+						return null;
+					}
+
+					members.Add((witness.Requirement.Name, implementation));
+				}
+			}
+
+			parameterWitnesses.Add(parameter.Name, members.AsReadOnly());
+		}
+
 		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
 
-		var instBody = SubstituteBlockGenerics(templateDecl.Body, substitutionMap);
+		var instBody = new GenericSyntaxSpecializer(substitutionMap).RewriteBlock(templateDecl.Body);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
 
 		context.RegisterGeneratedFunction(instDecl, instSymbol);
@@ -114,12 +204,6 @@ internal sealed class GenericFunctionInstantiator(
 
 		try
 		{
-			// Constraint conformance is checked under the template's own unit so the substituted
-			// bound resolves through the template's usings and the candidate method table the
-			// template would see. A type-parameter argument is evidence-satisfied by the enclosing
-			// generic's bounds and re-checked at the outer concrete instantiation.
-			context.ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints, typeArgs, substitutionMap, templateDecl.Span);
-
 			// The body may demand further specializations. Bound that demand (§4.5) so an
 			// expanding identity chain stops with a diagnostic instead of a stack overflow.
 			if (!context.TryEnterGenericBodyInstantiation(instName, templateDecl.Span))
@@ -133,7 +217,12 @@ internal sealed class GenericFunctionInstantiator(
 				var localScope = new SymbolTable(context.Globals);
 				foreach (var p in parameters)
 				{
-					localScope.Declare(new VariableSymbol(p.Name, p.Type, p.Type is PointerTypeSymbol { IsMutable: true }) { IsInitialized = true, Origin = OriginKind.Parameter });
+					localScope.Declare(new VariableSymbol(p.Name, p.Type, p.Type is PointerTypeSymbol { IsMutable: true })
+					{
+						IsInitialized = true,
+						Origin = OriginKind.Parameter,
+						ProtocolWitnesses = parameterWitnesses.GetValueOrDefault(p.Name) ?? []
+					});
 				}
 
 				validateBlock(instBody, localScope, instDecl);
@@ -150,6 +239,11 @@ internal sealed class GenericFunctionInstantiator(
 				context.ExitGenericBodyInstantiation();
 			}
 		}
+		catch (OperationCanceledException)
+		{
+			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Invalidated);
+			throw;
+		}
 		finally
 		{
 			if (context.GetMonomorphizationState(instSymbol) == MonomorphizationState.Pending)
@@ -161,93 +255,122 @@ internal sealed class GenericFunctionInstantiator(
 		return instSymbol;
 	}
 
-	// ---------------------------------------------------------------------------
-	// Generic extension members.
-	// A member that declares its own type parameters is parked as a template at declaration time
-	// because its signature may not resolve yet. A call site resolves the owner type, substitutes
-	// the supplied type arguments, and registers one concrete candidate in the owner's associated
-	// or instance overload table. Overload validation and code generation then see an ordinary
-	// symbol, so generic associated functions use exactly the same machinery as generic free
-	// functions: nothing here knows about receivers, except that an instance form keeps its
-	// synthetic 'this' at parameter index 0 and an associated form has none.
-	// ---------------------------------------------------------------------------
-
 	/// <summary>
-	/// Materializes one concrete candidate for a generic extension member template and registers it in
-	/// the owner's associated or instance overload table so the call being validated resolves against
-	/// a real signature. Returns null when the substituted signature does not resolve, in which case
-	/// the caller keeps its own "no matching candidate" reporting.
+	/// The selected concrete method signature and its exact declaration are retained until
+	/// commitment. A prepared candidate does not register an overload or enqueue a body.
 	/// </summary>
-	public FunctionSymbol? InstantiateGenericExtensionMethod(GenericExtensionMethodTemplate template, IReadOnlyList<TypeSymbol> typeArgs)
+	internal sealed record ExtensionCandidate(
+		GenericExtensionMethodTemplate Template,
+		TypeIdentity Key,
+		CompilationUnitSyntax Unit,
+		FunctionSymbol? Symbol,
+		IReadOnlyList<ParameterSyntax> Parameters,
+		Dictionary<string, TypeSymbol> Substitution,
+		IReadOnlyList<Diagnostic> Diagnostics,
+		bool Cached);
+
+	internal ExtensionCandidate PrepareGenericExtensionMethod(GenericExtensionMethodTemplate template, IReadOnlyList<TypeSymbol> typeArgs)
 	{
 		var method = template.Method;
-		if (typeArgs.Count != method.GenericParameters.Count)
-			return null;
-
-		// The declaration identifies the member and its receiver form. The concrete owner
-		// is part of the semantic key even for receiverless members; linkage spelling is
-		// retained separately for the existing overload and emission consumers.
-		var key = context.GetFunctionSpecializationKey(method, [template.OwnerType, .. typeArgs]);
-		var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(template.BaseMangledName, typeArgs.Select(t => t.Name)).CanonicalKey);
-		if (context.TryGetFunctionSpecialization(key, instName, method, out var existing))
-			return existing;
-
-		var declaringUnit = template.DeclaringUnit ?? context.RequireFunctionTemplateUnit(method);
-		var isAssociated = method.IsAssociated;
-		var overloadTable = isAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
-
-		var substitutionMap = new Dictionary<string, TypeSymbol>();
-		for (var i = 0; i < method.GenericParameters.Count; i++)
-			substitutionMap[method.GenericParameters[i]] = typeArgs[i];
-
-		var substitution = context.CreateGenericSubstitution(method, method.GenericParameters, typeArgs);
-		var returnType = ResolveRequiredSignatureType(method.ReturnType, substitution, declaringUnit, method.NameSpan);
-		if (returnType is null)
-			return null;
-
-		// The receiver is part of the signature shape, not of the substitution map: the owner is
-		// already concrete, and an associated function must not acquire one.
-		var parameters = new List<ParameterSymbol>();
-		var instParameters = new List<ParameterSyntax>();
-
-		if (!isAssociated)
-			parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(template.OwnerType, isMutable: false)));
-
-		for (var index = 0; index < method.Parameters.Count; index++)
+		var unit = template.DeclaringUnit ?? context.RequireFunctionTemplateUnit(method);
+		var methodSubstitution = context.CreateGenericSubstitution(method, method.GenericParameters, typeArgs);
+		var substitution = template.OwnerSubstitution?.WithInner(methodSubstitution) ?? methodSubstitution;
+		var arguments = substitution.GetLexicalArguments();
+		var diagnosticStart = context.Diagnostics.Diagnostics.Count;
+		var constraints = context.ProbeGenericConstraints(method.GenericParameters, method.GenericParameterConstraints, typeArgs, arguments, substitution, unit);
+		foreach (var failure in constraints.Where(result => !result.Passed))
 		{
-			var param = method.Parameters[index];
-			var paramType = ResolveRequiredSignatureType(param.Type, substitution, declaringUnit, param.Span);
-			if (paramType is null)
-				return null;
-
-			var substituted = SubstituteParameter(param, paramType, substitutionMap, declaringUnit);
-			parameters.Add(substituted.Symbol);
-			instParameters.Add(substituted.Syntax);
+			context.ReportConstraintFailure(failure, unit, method.Span);
 		}
 
-		var instSymbol = new FunctionSymbol(instName, returnType, parameters)
+		var evidence = constraints.Where(result => result.Passed).Select(result => result.ProtocolEvidence).OfType<ProtocolConformanceEvidence>().ToArray();
+		var key = context.GetFunctionSpecializationKey(method, [template.OwnerType, .. typeArgs], evidence);
+		var name = context.NormalizeGenericName(MonomorphizationIdentity.For(template.BaseMangledName, typeArgs.Select(type => type.Name)).CanonicalKey);
+		// A declaration overload is a separate instance even when its generic arguments
+		// coincide. Keep stable source signature discrimination only for overloaded slots.
+		if (context.GenericExtensionMethodTemplates.TryGetValue((template.OwnerType.Identity, template.BaseMangledName), out var siblings) && siblings.Count > 1)
 		{
-			Visibility = method.Visibility,
-			SafetyTier = method.Modifier ?? SafetyTier.Safe,
-			DeclaringUnit = declaringUnit,
-			CallableKind = isAssociated ? CallableKind.Associated : CallableKind.InstanceExtension
-		};
-
-		if (method.Attributes.Any(a => a.Name.Contains("UnsafeBody", StringComparison.Ordinal)))
-		{
-			instSymbol.IsUnsafeBody = true;
-			instSymbol.SafetyTier = SafetyTier.Unsafe;
+			var signature = $"{method.IsAssociated}:{method.Receiver}:{string.Join(",", method.GenericParameters)}:({string.Join(",", method.Parameters.Select(parameter => parameter.Type))})";
+			name += "$overload$" + Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(signature)));
 		}
 
-		if (method.Attributes.Any(a => a.Name.Contains("MustUse", StringComparison.Ordinal)))
-			instSymbol.IsMustUse = true;
+		name = context.GetEvidenceSpecializationName(name, evidence);
+		var syntax = new List<ParameterSyntax>();
+		FunctionSymbol? symbol = null;
+		var cached = false;
 
-		context.RegisterFunctionSpecialization(key, instSymbol);
-		// Extension bodies are validated later (ValidationPass drains
-		// MonomorphizedExtensionDecls); mark the specialization Pending until that completes.
-		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
-		context.Globals.Declare(instSymbol);
-		context.SymbolUnits[instName] = declaringUnit;
+		if (constraints.All(result => result.Passed))
+		{
+			if (context.TryGetFunctionSpecialization(key, name, method, out var existing))
+			{
+				symbol = existing;
+				cached = true;
+			}
+			else if (ResolveRequiredSignatureType(method.ReturnType, substitution, unit, method.NameSpan) is { } returnType)
+			{
+				var parameters = new List<ParameterSymbol>();
+				if (!method.IsAssociated)
+					parameters.Add(new ParameterSymbol("this", new PointerTypeSymbol(template.OwnerType, isMutable: method.Receiver == ReceiverContract.Refvar)));
+
+				foreach (var parameter in method.Parameters)
+				{
+					var type = ResolveRequiredSignatureType(parameter.Type, substitution, unit, parameter.Span);
+					if (type is null)
+						break;
+
+					var bound = SubstituteParameter(parameter, type, arguments, unit, legacyDispatch: false);
+					parameters.Add(bound.Symbol);
+					syntax.Add(bound.Syntax);
+				}
+
+				if (syntax.Count == method.Parameters.Count)
+				{
+					symbol = new FunctionSymbol(name, returnType, parameters)
+					{
+						Visibility = method.Visibility,
+						SafetyTier = method.Modifier ?? SafetyTier.Safe,
+						DeclaringUnit = unit,
+						CallableKind = method.IsAssociated ? CallableKind.Associated : CallableKind.InstanceExtension
+					};
+
+					if (method.Attributes.Any(attribute => attribute.Name.Contains("UnsafeBody", StringComparison.Ordinal)))
+					{
+						symbol.IsUnsafeBody = true;
+						symbol.SafetyTier = SafetyTier.Unsafe;
+					}
+
+					if (method.Attributes.Any(attribute => attribute.Name.Contains("MustUse", StringComparison.Ordinal)))
+						symbol.IsMustUse = true;
+				}
+			}
+		}
+
+		var diagnostics = context.Diagnostics.TakeSince(diagnosticStart);
+		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+			symbol = null;
+
+		return new ExtensionCandidate(template, key, unit, symbol, syntax.AsReadOnly(), arguments, diagnostics, cached);
+	}
+
+	/// <summary>
+	/// Registers only the uniquely selected extension candidate. Deferred validation consumes
+	/// its exact symbol and original unit, rather than selecting another overload by name.
+	/// </summary>
+	internal FunctionSymbol? CommitGenericExtensionMethod(ExtensionCandidate candidate)
+	{
+		if (candidate.Symbol is not { } symbol)
+			return null;
+
+		if (candidate.Cached)
+			return symbol;
+
+		var template = candidate.Template;
+		var method = template.Method;
+		var overloadTable = method.IsAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
+		context.RegisterFunctionSpecialization(candidate.Key, symbol);
+		context.SetMonomorphizationState(symbol, MonomorphizationState.Pending);
+		context.Globals.Declare(symbol);
+		context.SymbolUnits[symbol.Name] = candidate.Unit;
 
 		if (!overloadTable.TryGetValue(template.BaseMangledName, out var candidates))
 		{
@@ -255,19 +378,15 @@ internal sealed class GenericFunctionInstantiator(
 			overloadTable[template.BaseMangledName] = candidates;
 		}
 
-		candidates.Add(instSymbol);
-
-		// The body and node are registered as a monomorphized extension member so that validation,
-		// prototype declaration, and body emission all pick the candidate up through the existing
-		// generic-owner path (which already distinguishes associated from receiver-backed members).
-		var instBody = SubstituteBlockGenerics(method.Body, substitutionMap);
-		var instDecl = new FunctionDeclarationSyntax(
+		candidates.Add(symbol);
+		var body = new GenericSyntaxSpecializer(candidate.Substitution).RewriteBlock(method.Body);
+		var declaration = new FunctionDeclarationSyntax(
 			method.Span,
-			returnType.Name,
-			instName,
+			symbol.ReturnType.Name,
+			symbol.Name,
 			[],
-			instParameters,
-			instBody,
+			candidate.Parameters,
+			body,
 			method.Attributes,
 			method.Modifier,
 			method.Receiver,
@@ -277,9 +396,8 @@ internal sealed class GenericFunctionInstantiator(
 			method.CallingConvention,
 			method.BindingKind);
 
-		context.RegisterGeneratedExtension(instDecl, instSymbol, template.OwnerType);
-
-		return instSymbol;
+		context.RegisterGeneratedExtension(declaration, symbol, template.OwnerType);
+		return symbol;
 	}
 
 	// ---------------------------------------------------------------------------
@@ -337,7 +455,7 @@ internal sealed class GenericFunctionInstantiator(
 				? (param.Type.StartsWith("refvar ", StringComparison.Ordinal) ? param.Type[7..] : param.Type[4..])
 				: param.Type;
 
-			if (context.ResolveType(interfaceTypeName) is not InterfaceTypeSymbol iface)
+			if (ResolveDefinitionType(interfaceTypeName, context.RequireFunctionTemplateUnit(templateDecl)) is not InterfaceTypeSymbol iface)
 				continue;
 
 			// For a ref/refvar interface parameter, the concrete argument arrives as a pointer;
@@ -413,7 +531,7 @@ internal sealed class GenericFunctionInstantiator(
 				? (annotation.StartsWith("refvar ", StringComparison.Ordinal) ? annotation[7..] : annotation[4..])
 				: annotation;
 
-			if (context.ResolveType(interfaceTypeName) is not InterfaceTypeSymbol iface)
+			if (ResolveDefinitionType(interfaceTypeName, context.RequireFunctionTemplateUnit(templateDecl)) is not InterfaceTypeSymbol iface)
 				continue;
 
 			var concreteArg = argTypes[i];
@@ -479,7 +597,8 @@ internal sealed class GenericFunctionInstantiator(
 	/// <summary>
 	/// Registers, substitutes, and validates the shared monomorphized body used by interface and protocol dispatch.
 	/// </summary>
-	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, string templateMangledName, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null)
+	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, string templateMangledName, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
+		IReadOnlyList<ProtocolConformanceEvidence>? evidence = null, IReadOnlyDictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>? parameterWitnesses = null)
 	{
 		// Substitution maps are built in different orders by the pure-interface and
 		// combined scalar/interface paths. Key the specialization by ordered scalar
@@ -493,8 +612,9 @@ internal sealed class GenericFunctionInstantiator(
 				.OrderBy(kv => kv.Key, StringComparer.Ordinal)
 				.Select(kv => kv.Value))
 			.ToArray();
-		var key = context.GetFunctionSpecializationKey(templateDecl, orderedIdentityArguments);
-		var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateMangledName, orderedIdentityArguments.Select(t => t.Name)).CanonicalKey);
+		var key = context.GetFunctionSpecializationKey(templateDecl, orderedIdentityArguments, evidence);
+		var baseName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateMangledName, orderedIdentityArguments.Select(t => t.Name)).CanonicalKey);
+		var instName = context.GetEvidenceSpecializationName(baseName, evidence);
 		if (context.TryGetFunctionSpecialization(key, instName, templateDecl, out var existing))
 			return existing;
 
@@ -565,7 +685,12 @@ internal sealed class GenericFunctionInstantiator(
 				var localScope = new SymbolTable(context.Globals);
 				foreach (var p in parameters)
 				{
-					localScope.Declare(new VariableSymbol(p.Name, p.Type, p.Type is PointerTypeSymbol { IsMutable: true }) { IsInitialized = true, Origin = OriginKind.Parameter });
+					localScope.Declare(new VariableSymbol(p.Name, p.Type, p.Type is PointerTypeSymbol { IsMutable: true })
+					{
+						IsInitialized = true,
+						Origin = OriginKind.Parameter,
+						ProtocolWitnesses = parameterWitnesses?.GetValueOrDefault(p.Name) ?? []
+					});
 				}
 
 				// Bounds use only declared scalar bindings, never the interface-to-owner rewrite.
@@ -575,8 +700,9 @@ internal sealed class GenericFunctionInstantiator(
 					var scalarBindings = new Dictionary<string, TypeSymbol>();
 					for (var i = 0; i < templateDecl.GenericParameters.Count && i < scalarTypeArguments.Count; i++)
 						scalarBindings[templateDecl.GenericParameters[i]] = scalarTypeArguments[i];
+					var scalarSubstitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarTypeArguments);
 					context.ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints,
-						scalarTypeArguments, scalarBindings, templateDecl.Span);
+						scalarTypeArguments, scalarBindings, templateDecl.Span, scalarSubstitution);
 				}
 
 				validateBlock(instBody, localScope, instDecl);
@@ -590,6 +716,11 @@ internal sealed class GenericFunctionInstantiator(
 			{
 				context.ExitGenericBodyInstantiation();
 			}
+		}
+		catch (OperationCanceledException)
+		{
+			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Invalidated);
+			throw;
 		}
 		finally
 		{
@@ -643,7 +774,9 @@ internal sealed class GenericFunctionInstantiator(
 
 		// Conforming concrete types whose protocol defaults must be materialized
 		// before the body is validated (so inherited-member calls resolve).
-		var conformedPairs = new List<(TypeSymbol Concrete, ProtocolTypeSymbol Proto)>();
+		var selectedEvidence = new List<(string Parameter, TypeSymbol Subject, ProtocolConformanceEvidence Proof)>();
+		var definingUnit = context.RequireFunctionTemplateUnit(templateDecl);
+		var ownerBindings = new Dictionary<TypeIdentity, TypeSymbol>();
 
 		// Build the substitution map: each protocol-typed parameter maps to its concrete arg type.
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
@@ -658,7 +791,7 @@ internal sealed class GenericFunctionInstantiator(
 				? (param.Type.StartsWith("refvar ", StringComparison.Ordinal) ? param.Type[7..] : param.Type[4..])
 				: param.Type;
 
-			if (context.ResolveType(protocolTypeName) is not ProtocolTypeSymbol proto)
+			if (ResolveDefinitionType(protocolTypeName, definingUnit) is not ProtocolTypeSymbol proto)
 				continue;
 
 			// For a ref/refvar protocol parameter, the concrete argument arrives as a pointer;
@@ -674,7 +807,8 @@ internal sealed class GenericFunctionInstantiator(
 				return null;
 			}
 
-			if (!protocols.Conforms(concrete, proto))
+			var hasUniqueEvidence = protocols.TryResolveEvidence(concrete, proto, enforceWidthLock: true, out var proof);
+			if (proof is null)
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Type '{concrete.Name}' does not structurally conform to protocol '{proto.Name}' for parameter '{param.Name}'", DiagnosticIds.TypeDoesNotStructurallyConformToProtocolForParameter);
@@ -691,38 +825,53 @@ internal sealed class GenericFunctionInstantiator(
 				return null;
 			}
 
-			conformedPairs.Add((concrete, proto));
-
-			// Ambiguity rule (spec §7.C): a concrete type matching several contracts
-			// (declared in different extension namespaces) for the same member
-			// signature yields more than one distinct implementation -> error.
-			if (protocols.TryFindAmbiguousMember(concrete, proto, out var ambiguousMember))
+			if (!hasUniqueEvidence)
 			{
+				var ambiguousMember = proto.Members.FirstOrDefault(member => !proof.Members.Any(witness => ReferenceEquals(witness.Requirement, member)))?.Name;
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Ambiguous implementation of '{ambiguousMember}' for protocol '{proto.Name}' on type '{concrete.Name}': multiple extension methods match the required signature.", DiagnosticIds.AmbiguousImplementationOfForProtocolOnTypeMultipleExtensionM);
 				return null;
 			}
 
-			if (substitutionMap.TryGetValue(protocolTypeName, out var existing) && !existing.Equals(concrete))
+			if (ownerBindings.TryGetValue(proto.Identity, out var existing) && !existing.Equals(concrete))
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Protocol parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.ProtocolParameterRequiresASingleConcreteTypeButBothAndWerePa);
 				return null;
 			}
 
+			ownerBindings[proto.Identity] = concrete;
+			selectedEvidence.Add((param.Name, concrete, proof));
 			substitutionMap[protocolTypeName] = concrete;
 		}
 
 		if (substitutionMap.Count == 0)
 			return null;
 
-		// Inherited default implementations (spec §4): materialize a substituted
-		// copy of each default onto its conforming concrete type so calls inside
-		// the monomorphized body resolve to a real function.
-		foreach (var (conformed, conformedProto) in conformedPairs.Distinct())
-			protocolDefaults.Materialize(conformed, conformedProto);
+		// Materialize only selected defaults. The proof continues to identify the original
+		// default declaration even after the generated callable becomes available.
+		var parameterWitnesses = new Dictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>();
+		foreach (var (parameter, subject, proof) in selectedEvidence)
+		{
+			var members = new List<(string Member, FunctionSymbol Implementation)>();
+			foreach (var witness in proof.Members)
+			{
+				var implementation = protocolDefaults.MaterializeWitness(subject, witness);
+				if (implementation is null)
+				{
+					context.Diagnostics.Report(currentFileContext, call.Span,
+						$"Cannot resolve the selected implementation of '{witness.Requirement.Name}'.", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+					return null;
+				}
 
-		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName);
+				members.Add((witness.Requirement.Name, implementation));
+			}
+
+			parameterWitnesses.Add(parameter, members.AsReadOnly());
+		}
+
+		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName,
+			evidence: selectedEvidence.Select(entry => entry.Proof).ToArray(), parameterWitnesses: parameterWitnesses);
 	}
 
 	/// <summary>
@@ -730,75 +879,7 @@ internal sealed class GenericFunctionInstantiator(
 	/// </summary>
 	private BlockStatementSyntax SubstituteBlockGenerics(BlockStatementSyntax block, Dictionary<string, TypeSymbol> substitutionMap)
 	{
-		var statements = new List<SyntaxNode>();
-		foreach (var stmt in block.Statements)
-			statements.Add(SubstituteStatementGenerics(stmt, substitutionMap));
-		return new BlockStatementSyntax(block.Span, statements);
-	}
-
-	/// <summary>
-	/// Clones one statement with generic or contract type-token substitutions applied recursively.
-	/// </summary>
-	private SyntaxNode SubstituteStatementGenerics(SyntaxNode stmt, Dictionary<string, TypeSymbol> substitutionMap)
-	{
-		switch (stmt)
-		{
-			case VariableDeclarationSyntax v:
-				var newType = v.Type;
-				if (newType != null)
-				{
-					foreach (var kv in substitutionMap)
-					{
-						newType = SubstituteTypeToken(newType, kv.Key, kv.Value.Name);
-					}
-				}
-
-				return new VariableDeclarationSyntax(v.Span, v.IsMutable, newType, v.Name, v.Initializer != null ? SubstituteExpressionGenerics(v.Initializer, substitutionMap) : null);
-
-			case BlockStatementSyntax b:
-				return SubstituteBlockGenerics(b, substitutionMap);
-
-			case IfStatementSyntax i:
-				return new IfStatementSyntax(i.Span, SubstituteExpressionGenerics(i.Condition, substitutionMap), SubstituteStatementGenerics(i.ThenStatement, substitutionMap), i.ElseClause != null ? new ElseClauseSyntax(i.ElseClause.Span, SubstituteBlockGenerics(i.ElseClause.Body, substitutionMap)) : null);
-
-			case WhileStatementSyntax w:
-				return new WhileStatementSyntax(w.Span, SubstituteExpressionGenerics(w.Condition, substitutionMap), SubstituteStatementGenerics(w.Body, substitutionMap), w.Label);
-
-			case ForStatementSyntax f:
-				return new ForStatementSyntax(f.Span, SubstituteStatementGenerics(f.Initializer, substitutionMap) as VariableDeclarationSyntax ?? f.Initializer, SubstituteExpressionGenerics(f.Condition, substitutionMap), SubstituteExpressionGenerics(f.Increment, substitutionMap), SubstituteStatementGenerics(f.Body, substitutionMap), f.Label);
-
-			case ForEachStatementSyntax forEach:
-				{
-					var newExplicitType = forEach.ExplicitItemType;
-					if (newExplicitType != null)
-					{
-						foreach (var kv in substitutionMap)
-							newExplicitType = SubstituteTypeToken(newExplicitType, kv.Key, kv.Value.Name);
-					}
-					return new ForEachStatementSyntax(forEach.Span, forEach.BindingKind, newExplicitType, forEach.ItemName, SubstituteExpressionGenerics(forEach.Collection, substitutionMap), SubstituteStatementGenerics(forEach.Body, substitutionMap) as BlockStatementSyntax ?? forEach.Body, forEach.Label);
-				}
-
-			case ReturnStatementSyntax r:
-				return new ReturnStatementSyntax(r.Span, r.Expression != null ? SubstituteExpressionGenerics(r.Expression, substitutionMap) : null);
-
-			case ExpressionStatementSyntax e:
-				return new ExpressionStatementSyntax(e.Span, SubstituteExpressionGenerics(e.Expression, substitutionMap));
-
-			case SwitchStatementSyntax s:
-				return new SwitchStatementSyntax(s.Span, SubstituteExpressionGenerics(s.Expression, substitutionMap),
-					s.Cases.Select(c => new SwitchCaseSyntax(c.Span, c.VariantName, c.VariableName, c.IsDefault,
-						c.Body.Select(st => SubstituteStatementGenerics(st, substitutionMap)).ToList())).ToList());
-
-			case SwitchCaseSyntax c:
-				return new SwitchCaseSyntax(c.Span, c.VariantName, c.VariableName, c.IsDefault,
-					c.Body.Select(st => SubstituteStatementGenerics(st, substitutionMap)).ToList());
-
-			case LabeledBlockStatementSyntax lb:
-				return new LabeledBlockStatementSyntax(lb.Span, lb.Label, SubstituteBlockGenerics(lb.Body, substitutionMap));
-
-			default:
-				return stmt;
-		}
+		return new GenericSyntaxSpecializer(substitutionMap, legacyDispatch: true).RewriteBlock(block);
 	}
 
 	/// <summary>
@@ -809,11 +890,12 @@ internal sealed class GenericFunctionInstantiator(
 		ParameterSyntax parameter,
 		TypeSymbol parameterType,
 		Dictionary<string, TypeSymbol> substitutionMap,
-		CompilationUnitSyntax? declaringUnit)
+		CompilationUnitSyntax? declaringUnit,
+		bool legacyDispatch = true)
 	{
 		var defaultExpression = parameter.DefaultValue is null
 			? null
-			: SubstituteExpressionGenerics(parameter.DefaultValue, substitutionMap);
+			: new GenericSyntaxSpecializer(substitutionMap, legacyDispatch).RewriteExpression(parameter.DefaultValue);
 		var syntax = new ParameterSyntax(
 			parameter.Span,
 			parameterType.Name,
@@ -911,110 +993,6 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			context.CurrentUnit = previousUnit;
 			context.CurrentNamespace = previousNamespace;
-		}
-	}
-
-	/// <summary>
-	/// Clones one expression with generic or contract type-token substitutions applied recursively.
-	/// </summary>
-	private ExpressionSyntax SubstituteExpressionGenerics(ExpressionSyntax expr, Dictionary<string, TypeSymbol> substitutionMap)
-	{
-		switch (expr)
-		{
-			case BinaryExpressionSyntax bin:
-				return new BinaryExpressionSyntax(bin.Span, SubstituteExpressionGenerics(bin.Left, substitutionMap), bin.Operator, SubstituteExpressionGenerics(bin.Right, substitutionMap));
-
-			case UnaryExpressionSyntax unary:
-				var newOp = unary.Operator;
-				if (newOp.StartsWith("(") && newOp.EndsWith(")"))
-				{
-					foreach (var kv in substitutionMap)
-					{
-						newOp = SubstituteTypeToken(newOp, kv.Key, kv.Value.Name);
-					}
-				}
-
-				return new UnaryExpressionSyntax(unary.Span, newOp, SubstituteExpressionGenerics(unary.Operand, substitutionMap));
-
-			case IsPatternExpressionSyntax isPat:
-				return new IsPatternExpressionSyntax(isPat.Span, SubstituteExpressionGenerics(isPat.Operand, substitutionMap), isPat.VariantName, isPat.BoundName);
-
-			case CallExpressionSyntax call:
-				var newTypeArgs = call.TypeArguments.Select(t =>
-				{
-					var substituted = t;
-					foreach (var kv in substitutionMap)
-					{
-						substituted = SubstituteTypeToken(substituted, kv.Key, kv.Value.Name);
-					}
-
-					return substituted;
-				}).ToList();
-				var newArgs = call.Arguments.Select(a => SubstituteExpressionGenerics(a, substitutionMap)).ToList();
-				return new CallExpressionSyntax(
-					call.Span,
-					call.FunctionName,
-					newTypeArgs,
-					newArgs,
-					call.ArgumentListSpan,
-					call.WrittenArgumentCount);
-
-			case StructInitializationExpressionSyntax structInit:
-				var newTypeName = structInit.StructTypeName;
-				foreach (var kv in substitutionMap)
-				{
-					newTypeName = SubstituteTypeToken(newTypeName, kv.Key, kv.Value.Name);
-				}
-
-				var newInits = structInit.Initializers.Select(i => new MemberInitializerSyntax(i.Span, i.MemberName, SubstituteExpressionGenerics(i.Expression, substitutionMap))).ToList();
-				return new StructInitializationExpressionSyntax(structInit.Span, newTypeName, newInits);
-
-			case MemberAccessExpressionSyntax m:
-				return new MemberAccessExpressionSyntax(m.Span, SubstituteExpressionGenerics(m.Expression, substitutionMap), m.MemberName);
-
-			case IndexExpressionSyntax idx:
-				return new IndexExpressionSyntax(idx.Span, SubstituteExpressionGenerics(idx.Left, substitutionMap), SubstituteExpressionGenerics(idx.Index, substitutionMap));
-
-			case BorrowExpressionSyntax b:
-				return new BorrowExpressionSyntax(b.Span, SubstituteExpressionGenerics(b.Expression, substitutionMap), b.IsMutable);
-
-			case HeapAllocationExpressionSyntax h:
-				return new HeapAllocationExpressionSyntax(h.Span, SubstituteExpressionGenerics(h.Expression, substitutionMap));
-
-			case ArrayInitializationExpressionSyntax arr:
-				return new ArrayInitializationExpressionSyntax(arr.Span, arr.Elements.Select(e => SubstituteExpressionGenerics(e, substitutionMap)).ToList());
-
-			case TernaryExpressionSyntax t:
-				return new TernaryExpressionSyntax(t.Span, SubstituteExpressionGenerics(t.Condition, substitutionMap), SubstituteExpressionGenerics(t.ThenExpression, substitutionMap), SubstituteExpressionGenerics(t.ElseExpression, substitutionMap));
-			case CoalesceExpressionSyntax c:
-				return new CoalesceExpressionSyntax(c.Span, SubstituteExpressionGenerics(c.Left, substitutionMap), SubstituteExpressionGenerics(c.Right, substitutionMap));
-
-			case OptionalChainExpressionSyntax oc:
-				return new OptionalChainExpressionSyntax(oc.Span, SubstituteExpressionGenerics(oc.Receiver, substitutionMap), oc.MemberName, oc.Arguments?.Select(a => SubstituteExpressionGenerics(a, substitutionMap)).ToList());
-
-			case DefaultExpressionSyntax def:
-				if (def.TypeName is null)
-					return def;
-
-				var newDefaultType = def.TypeName;
-				foreach (var kv in substitutionMap)
-				{
-					newDefaultType = SubstituteTypeToken(newDefaultType, kv.Key, kv.Value.Name);
-				}
-
-				return new DefaultExpressionSyntax(def.Span, newDefaultType);
-
-			case SizeofExpressionSyntax sof:
-				return new SizeofExpressionSyntax(sof.Span, SubstituteTypeName(sof.TypeName, substitutionMap));
-
-			case AlignofExpressionSyntax aof:
-				return new AlignofExpressionSyntax(aof.Span, SubstituteTypeName(aof.TypeName, substitutionMap));
-
-			case OffsetofExpressionSyntax oof:
-				return new OffsetofExpressionSyntax(oof.Span, SubstituteTypeName(oof.TypeName, substitutionMap), oof.Members);
-
-			default:
-				return expr;
 		}
 	}
 

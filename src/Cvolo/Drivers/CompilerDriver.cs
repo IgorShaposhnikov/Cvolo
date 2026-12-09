@@ -301,7 +301,8 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// Runs after binding so the binder-stamped fields on ForEachStatementSyntax are
 		// populated; enumerator-based foreach is left for the emitter to expand.
 		var foreachLoweringRewriter = new ForeachLoweringRewriter(binary =>
-			binder.Context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int));
+			binder.Context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
+			binder.Context.TransferLoweredCallableBinding);
 		{
 			var expandedAsts = new List<CompilationUnitSyntax>();
 			foreach (var ast in asts)

@@ -129,7 +129,8 @@ internal sealed class OverloadResolver(BindingContext context)
 		out DottedCallMismatch mismatch,
 		out string? mismatchOwnerName,
 		out bool ambiguous,
-		bool allowTypeReceiverInstanceFallback = false)
+		bool allowTypeReceiverInstanceFallback = false,
+		FunctionSymbol? genericCandidate = null)
 	{
 		ambiguous = false;
 		var candidates = new List<FunctionSymbol>();
@@ -143,6 +144,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		TypeSymbol? ownerType = null;
 		string? memberName = null;
 		List<FunctionSymbol>? implicitThisCandidates = null;
+		VariableSymbol? receiverVariable = null;
 
 		if (name.Contains('.') && TrySplitDottedReceiver(name, scope, out var receiver))
 		{
@@ -160,6 +162,7 @@ internal sealed class OverloadResolver(BindingContext context)
 					form = DottedCallForm.ValueReceiver;
 					ownerType = receiverType;
 					memberName = receiver.MemberName;
+					receiverVariable = receiver.Variable;
 					baseName = $"{receiverType.Name}.{receiver.MemberName}";
 					adjustedArgumentTypes.Insert(0, new PointerTypeSymbol(receiverType, isMutable: receiver.IsMutable));
 				}
@@ -238,9 +241,19 @@ internal sealed class OverloadResolver(BindingContext context)
 			}
 			else
 			{
-				candidates.AddRange(context
-					.GetExtensionMethodCandidates(ownerType, context.CurrentUnit, memberName)
-					.Select(candidate => candidate.Function));
+				var selectedWitnesses = receiverVariable?.ProtocolWitnesses
+					.Where(witness => witness.Member == memberName)
+					.Select(witness => witness.Implementation).Distinct().ToList();
+
+				if (selectedWitnesses is { Count: > 0 })
+				{
+					candidates.AddRange(selectedWitnesses);
+				}
+				else
+				{
+					candidates.AddRange(context.GetExtensionMethodCandidates(ownerType, context.CurrentUnit, memberName)
+						.Select(candidate => candidate.Function));
+				}
 
 				if (candidates.Count == 0
 					&& context.GetAssociatedFunctionCandidates(ownerType, context.CurrentUnit, memberName).Count > 0)
@@ -276,6 +289,9 @@ internal sealed class OverloadResolver(BindingContext context)
 				candidates.AddRange(implicitThisCandidates);
 			else
 				lookup = GatherCandidatesCore(baseName, candidates);
+
+			if (genericCandidate is not null && implicitThisCandidates is not { Count: > 0 })
+				AddRangeUnique(candidates, [genericCandidate]);
 		}
 
 
@@ -287,6 +303,9 @@ internal sealed class OverloadResolver(BindingContext context)
 		var writtenParameterCount = call is null
 			? adjustedArgumentTypes.Count
 			: adjustedArgumentTypes.Count - call.Arguments.Count + call.WrittenArgumentCount;
+		candidates.RemoveAll(candidate => (candidate.IsInstanceExtension || candidate.IsAssociated)
+			&& context.MonomorphizedFunctions.TryGetValue(candidate.Name, out var instance)
+			&& ReferenceEquals(instance, candidate));
 		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
 	}
 
@@ -299,6 +318,29 @@ internal sealed class OverloadResolver(BindingContext context)
 		out bool ambiguous)
 	{
 		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, null, out ambiguous);
+	}
+
+	/// <summary>
+	/// Ranks only eligible generic extension declarations using the ordinary receiver
+	/// adjustment and conversion policy. Already generated instances are not a second
+	/// source of candidates for explicit generic arguments.
+	/// </summary>
+	internal FunctionSymbol? SelectExplicitExtensionCandidate(CallExpressionSyntax call, IReadOnlyList<TypeSymbol> argumentTypes,
+		SymbolTable scope, TypeSymbol owner, IReadOnlyList<FunctionSymbol> candidates, out bool ambiguous)
+	{
+		ambiguous = false;
+		if (!TrySplitDottedReceiver(call.FunctionName, scope, out var receiver))
+			return null;
+
+		var adjusted = argumentTypes.ToList();
+		var writtenCount = call.WrittenArgumentCount;
+		if (receiver.IsValue)
+		{
+			adjusted.Insert(0, new PointerTypeSymbol(owner, isMutable: receiver.IsMutable));
+			writtenCount++;
+		}
+
+		return SelectBestCandidate(candidates, adjusted, writtenCount, call, out ambiguous);
 	}
 
 	private FunctionSymbol? SelectBestCandidateCore(IReadOnlyList<FunctionSymbol> candidates, IReadOnlyList<TypeSymbol> adjustedArgumentTypes, int writtenParameterCount, CallExpressionSyntax? call, LookupShape? lookup, out bool ambiguous)
@@ -628,7 +670,7 @@ internal sealed class OverloadResolver(BindingContext context)
 			var prefix = dottedName[..dot];
 			if ((scope.Lookup(prefix) ?? context.ResolveGlobalReference(prefix, out _)) is VariableSymbol value)
 			{
-				receiver = new DottedReceiver(true, value.Type, dottedName[(dot + 1)..], value.IsMutable);
+				receiver = new DottedReceiver(true, value.Type, dottedName[(dot + 1)..], value.IsMutable, value);
 				return true;
 			}
 
@@ -639,7 +681,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		if (!context.TrySplitTypeQualifiedName(dottedName, context.CurrentUnit, out _, out var memberName))
 			return false;
 
-		receiver = new DottedReceiver(false, null, memberName, false);
+		receiver = new DottedReceiver(false, null, memberName, false, null);
 		return true;
 	}
 
@@ -670,7 +712,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		return true;
 	}
 
-	private readonly record struct DottedReceiver(bool IsValue, TypeSymbol? ValueType, string MemberName, bool IsMutable);
+	private readonly record struct DottedReceiver(bool IsValue, TypeSymbol? ValueType, string MemberName, bool IsMutable, VariableSymbol? Variable);
 
 	/// <summary>
 	/// Appends all overloads visible for a name through exact, current-namespace, and active-using lookup.

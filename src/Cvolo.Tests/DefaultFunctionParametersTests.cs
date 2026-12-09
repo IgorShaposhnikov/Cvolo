@@ -9,7 +9,7 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 	[InlineData("TryCatchOverloadDefaults", "100\n1")]
 	[InlineData("AggregateDefaults", "ctor:10:12\nmode:1:0\nbox:0:7")]
 	[InlineData("GenericAndRanking", "5:omitted\n6:explicit\n7:omitted\nchoose:2")]
-	[InlineData("ExplicitGenericSpecializationDefaults", "12:15")]
+	[InlineData("IndependentGenericOverloadDefaults", "2:5:17:15")]
 	public void DeclaredDefaults_AreInsertedAtCallSites_AndPreserveOverloadRanking(string caseName, string expectedOutput)
 	{
 		var fileName = $"DefaultFunctionParameters/{caseName}.cvl";
@@ -27,6 +27,7 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 	}
 
 	[Theory]
+	[InlineData("ExplicitGenericSpecializationDefaults", "CVL4230")]
 	[InlineData("NonTrailingDefaultFail", "CVL4225")]
 	[InlineData("UnusedGenericNonTrailingDefaultFail", "CVL4225")]
 	[InlineData("DelegatingConstructorAmbiguousDefaultsFail", "CVL1303")]

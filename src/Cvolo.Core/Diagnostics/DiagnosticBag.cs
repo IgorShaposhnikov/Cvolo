@@ -24,6 +24,25 @@ public class DiagnosticBag
 	}
 
 	/// <summary>
+	/// Detaches findings produced by a provisional semantic candidate. The caller
+	/// publishes only the findings belonging to the selected or final failed candidate.
+	/// </summary>
+	public IReadOnlyList<Diagnostic> TakeSince(int start)
+	{
+		var diagnostics = _diagnostics.GetRange(start, _diagnostics.Count - start).AsReadOnly();
+		_diagnostics.RemoveRange(start, _diagnostics.Count - start);
+		return diagnostics;
+	}
+
+	/// <summary>
+	/// Publishes previously captured findings without changing their source locations.
+	/// </summary>
+	public void AddDiagnostics(IEnumerable<Diagnostic> diagnostics)
+	{
+		_diagnostics.AddRange(diagnostics);
+	}
+
+	/// <summary>
 	/// Removes an already-reported diagnostic with the given stable id at the exact span.
 	/// Used for diagnostic precedence: when a read is primarily an ownership / use-after-move
 	/// failure, the associated possibly-uninitialized read diagnostic at the same span is

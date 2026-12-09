@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: Both evidence-specific bodies execute; equal evidence shares the body.
+/// </summary>
+using System;
+
+int main()
+{
+    val first = CallerA.Run();
+    val second = CallerB.Run();
+    val third = CallerAgain.Run();
+    Console.WriteLine($"{first}:{second}:{third}");
+    return 0;
+}

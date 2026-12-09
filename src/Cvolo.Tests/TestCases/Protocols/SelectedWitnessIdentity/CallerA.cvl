@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: Only Alpha's implementation is selected in this use-site environment.
+/// </summary>
+using Alpha;
+
+namespace CallerA
+{
+    int Run()
+    {
+        Point point = Point { X: 1 };
+        return Use(point);
+    }
+}

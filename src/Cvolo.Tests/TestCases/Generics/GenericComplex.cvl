@@ -37,7 +37,7 @@ int Main()
 	Console.WriteLine("Before generic Swap<T>:");
     Console.WriteLine($"X: {x}, Y: {y} ");
 
-    Swap<int>(ref x, ref y);
+    Swap<int>(refvar x, refvar y);
 
     Console.WriteLine("After generic Swap<T>:");
     Console.WriteLine($"X: {x}, Y: {y} ");

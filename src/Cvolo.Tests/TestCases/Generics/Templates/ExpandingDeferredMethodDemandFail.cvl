@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: Expanding associated generic method demand is bounded across the deferred
+/// validation queue. Independent generic instances remain ready.
+/// </summary>
+/// <remarks>
+/// Expected diagnostic: CVL4200. Each Expand body demands a distinct concrete
+/// type argument; there is no finite closed specialization set.
+/// </remarks>
+struct Box
+{
+}
+
+struct Wrapper<T>
+{
+    T Value;
+}
+
+extension Box
+{
+    int .Expand<T>()
+    {
+        return Box.Expand<Wrapper<T>>();
+    }
+}
+
+int Identity<T>(T value)
+{
+    return value;
+}
+
+int main()
+{
+    val expanded = Box.Expand<int>();
+    return Identity<int>(7);
+}

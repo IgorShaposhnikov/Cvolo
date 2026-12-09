@@ -56,7 +56,7 @@ public sealed class ModularTests : CompilerTestBase
 		var (asts, context) = AnalyzeProject("Generics/BankSystem");
 
 		Assert.NotNull(asts);
-		Assert.False(context.Diagnostics.HasErrors, "BankSystem should have no analysis errors.");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 
 		// 2. Full Compilation Check
 		// This verifies function deduplication, register numbering, and LLVM type safety (icmp vs fcmp).
@@ -69,10 +69,10 @@ public sealed class ModularTests : CompilerTestBase
 
 		Assert.Equal(0, runCode);
 
-		// Verifies specialization for double (Formatting and fcmp fix)
+		// Verifies the double print overload and generic arithmetic (D03 migration).
 		Assert.Contains("Balance: 1500.50", runStdout);
 
-		// Verifies specialization for int (Arithmetic fix)
+		// Verifies the int print overload and generic arithmetic.
 		Assert.Contains("Balance: 4850", runStdout);
 
 		// Verifies Generic Function Monomorphization worked

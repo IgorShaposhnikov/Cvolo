@@ -319,8 +319,14 @@ internal sealed class DeclarationEmitter(
 
 		foreach (var decl in BindingContext.MonomorphizedExtensionDecls)
 		{
-			var emitName = BindingContext.MonomorphizedExtensionNames[decl];
-			var originalUnit = BindingContext.SymbolUnits.TryGetValue(emitName, out var declarationUnit) ? declarationUnit : null;
+			var symbol = BindingContext.GetGeneratedFunctionSymbol(decl);
+			if (BindingContext.GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
+				continue;
+
+			var emitName = symbol.Name;
+			var originalUnit = symbol.DeclaringUnit ?? BindingContext.SymbolUnits.GetValueOrDefault(emitName);
+			BindingContext.CurrentUnit = originalUnit;
+			BindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
 			var isExternalUnit = originalUnit is not null && BindingContext.ExternalPackageUnits.Contains(originalUnit);
 			var isSdkUnit = originalUnit is not null
 				&& BindingContext.FileContexts.TryGetValue(originalUnit, out var originalContext)
@@ -588,10 +594,15 @@ internal sealed class DeclarationEmitter(
 		if (BindingContext.ResolveType(extension.ExtendedTypeName) is ProtocolTypeSymbol)
 			return;
 
-		foreach (var method in extension.Methods
-			.Concat(extension.Destructors.Select(static d => d.ToFunctionDeclaration()))
-			.Concat(extension.Operators.Select(static o => o.ToFunctionDeclaration()))
-			.Where(m => m.GenericParameters.Count == 0 || m.GenericParameters.All(p => BindingContext.ResolveType(p) is not null)))
+		foreach (var method in extension.Methods)
+		{
+			var symbol = BindingContext.FindDeclaredExtensionSymbol(method);
+			if (symbol is not null)
+				DeclareFunction(method, symbol.Name, isExternalDeclaration, forceExternalDefinition);
+		}
+
+		foreach (var method in extension.Destructors.Select(static d => d.ToFunctionDeclaration())
+			.Concat(extension.Operators.Select(static o => o.ToFunctionDeclaration())))
 		{
 			var baseName = BindingContext.GetMangledName($"{extension.ExtendedTypeName}.{method.Name}", currentNamespace);
 			// Instance and associated overload sets are disjoint but may share a source name, so the

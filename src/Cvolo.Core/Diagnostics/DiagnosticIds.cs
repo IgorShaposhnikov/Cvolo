@@ -1470,4 +1470,14 @@ public static class DiagnosticIds
 	/// value truncated toward zero is outside the destination integer range.
 	/// </summary>
 	public const string FloatingToIntegerConstantOutOfRange = "CVL4229";
+
+	/// <summary>
+	/// A callable declaration contains concrete type arguments instead of generic parameter binders.
+	/// </summary>
+	public const string SourceGenericSpecializationNotSupported = "CVL4230";
+
+	/// <summary>
+	/// An imported generic callable needs a body that is not present in the producer's template source.
+	/// </summary>
+	public const string ImportedGenericTemplateBodyUnavailable = "CVL4231";
 }

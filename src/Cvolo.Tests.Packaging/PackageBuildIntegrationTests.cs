@@ -122,8 +122,10 @@ int main() {
 		Assert.Equal(0, process.ExitCode);
 	}
 
-	[Fact]
-	public void Build_AppUsingGenericPackageTemplates_RehydratesSector5WithoutCAbi()
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void Build_AppUsingGenericPackageTemplates_RehydratesSector5WithoutCAbi(bool stripSource)
 	{
 		RequireClang();
 
@@ -146,8 +148,17 @@ public struct Box<T> {
     public T Value;
 }
 
-public T Identity<T>(T value) {
-    return value;
+struct Hidden<T>
+{
+    T Value;
+}
+
+alias Storage<T> = Hidden<T>;
+
+public T Identity<T>(T value)
+{
+    Storage<T> local = Hidden<T> { Value: value };
+    return local.Value;
 }
 """);
 
@@ -158,7 +169,8 @@ public T Identity<T>(T value) {
 		{
 			OutputPath = packagePath,
 			SigningKeyPath = signingKey,
-			Targets = [TargetTriple.HostTriple()]
+			Targets = [TargetTriple.HostTriple()],
+			StripSource = stripSource
 		});
 
 		var cache = new PackageCache(Path.Combine(_root, "generic-cache"));
@@ -180,10 +192,18 @@ public T Identity<T>(T value) {
   </ItemGroup>
 </Project>
 """);
-		File.WriteAllText(Path.Combine(appDirectory, "Main.cvl"), """
+		File.WriteAllText(Path.Combine(appDirectory, "Main.cvl"), stripSource ? """
 using GenericLib;
 
-int main() {
+int main()
+{
+    return Identity<int>(21) - 21;
+}
+""" : """
+using GenericLib;
+
+int main()
+{
     Box<int> box = Box<int> { Value: 21 };
     return Identity<int>(box.Value) - 21;
 }
@@ -201,6 +221,13 @@ int main() {
 		var driverType = typeof(ICompilerDriver).Assembly.GetType("Cvolo.Drivers.CompilerDriver", throwOnError: true)!;
 		var driver = Assert.IsAssignableFrom<ICompilerDriver>(Activator.CreateInstance(driverType, cache));
 		var (exitCode, buildOutput) = CompileWithCapturedOutput(driver, projectPath);
+		if (stripSource)
+		{
+			Assert.NotEqual(0, exitCode);
+			Assert.Contains("CVL4231", buildOutput, StringComparison.Ordinal);
+			return;
+		}
+
 		Assert.True(exitCode == 0, buildOutput);
 
 		var executable = Path.Combine(appDirectory, "bin", "Debug", OperatingSystem.IsWindows() ? "App.exe" : "App");

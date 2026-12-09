@@ -1,0 +1,18 @@
+/// <summary>
+/// Feature: An explicit generic call cannot inherit an ordinary overload's
+/// default or instantiate an inapplicable generic body.
+/// </summary>
+int Read<T>(T value, int offset)
+{
+    return offset;
+}
+
+int Read(int value, int offset = 7)
+{
+    return value + offset;
+}
+
+int main()
+{
+    return Read<int>(10);
+}

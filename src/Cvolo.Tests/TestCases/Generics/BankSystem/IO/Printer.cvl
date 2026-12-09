@@ -7,23 +7,18 @@ extern void printf(string format, ...);
 
 // ============ GENERIC PRINT FUNCTIONS ============
 
-// Generic print helper - compiler will monomorphize
-void PrintValue<T>(T value) {
-    printf("(printing generic value)");
-}
-
-// Specialization for int
-void PrintValue<int>(int value) {
+// Ordinary overload for int
+void PrintValue(int value) {
     printf("%d", value);
 }
 
-// Specialization for double
-void PrintValue<double>(double value) {
+// Ordinary overload for double
+void PrintValue(double value) {
     printf("%.2f", value);
 }
 
-// Specialization for string
-void PrintValue<string>(string value) {
+// Ordinary overload for string
+void PrintValue(string value) {
     printf("%s", value);
 }
 
@@ -32,7 +27,7 @@ void PrintAccountInfo<T>(ref Account<T> account) {
     printf("Owner: %s\n", account.Owner);
     printf("Currency: %s\n", account.Currency);
     printf("Balance: ");
-    PrintValue<T>(account.Balance);
+    PrintValue(account.Balance);
     printf("\n");
     printf("Transactions: %d\n", account.TransactionCount);
     printf("============================\n\n");
@@ -57,7 +52,7 @@ void PrintTransactionHistory<T>(ref Account<T> account) {
             printf("WITHDRAW: ");
         }
         
-        PrintValue<T>(account.History[i].Amount);
+        PrintValue(account.History[i].Amount);
         printf(" %s - %s ", account.History[i].Currency, account.History[i].Description);
         
         if (account.History[i].IsCompleted) {

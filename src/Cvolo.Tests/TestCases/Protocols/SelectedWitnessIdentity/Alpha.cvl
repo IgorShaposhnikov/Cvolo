@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: First independently visible witness for a structural requirement.
+/// </summary>
+namespace Alpha
+{
+    extension Point
+    {
+        int Work()
+        {
+            return 11;
+        }
+    }
+}

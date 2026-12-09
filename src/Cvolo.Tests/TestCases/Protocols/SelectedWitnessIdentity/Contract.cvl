@@ -1,0 +1,18 @@
+/// <summary>
+/// Feature: Protocol dispatch binds declarations in the definition environment,
+/// and structural implementations through the permitted use-site evidence.
+/// </summary>
+struct Point
+{
+    public int X;
+}
+
+protocol IWorker
+{
+    int Work();
+}
+
+int Use(IWorker worker)
+{
+    return worker.Work();
+}

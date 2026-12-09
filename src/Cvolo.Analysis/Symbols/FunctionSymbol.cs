@@ -242,4 +242,9 @@ public sealed record GenericExtensionMethodTemplate(
 	string BaseMangledName)
 {
 	public CompilationUnitSyntax? DeclaringUnit { get; init; }
+
+	/// <summary>
+	/// Already bound owner parameters, independent of the method's own generic parameters.
+	/// </summary>
+	internal BindingContext.GenericSubstitution? OwnerSubstitution { get; init; }
 }

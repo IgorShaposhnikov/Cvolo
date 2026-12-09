@@ -205,7 +205,7 @@ internal sealed class FunctionBodyValidator(
 	public void ValidateExtensionBody(string extendedTypeName, FunctionDeclarationSyntax method, bool forceMutableThis = false)
 	{
 		using var bodyReads = context.SemanticQueries.BeginReadCapture();
-		var extendedType = context.ResolveExtensionBodyOwner(extendedTypeName);
+		var extendedType = context.FindGeneratedExtensionOwner(method) ?? context.ResolveExtensionBodyOwner(extendedTypeName);
 		if (extendedType != null && extendedType.GetType().Name == "ProtocolTypeSymbol")
 		{
 			// PROTOCOL DEFAULT BODIES: validated once at declaration against a
@@ -333,7 +333,9 @@ internal sealed class FunctionBodyValidator(
 		}
 
 		var lookupOverloadedName = context.GetOverloadedMangledName(baseMangledName, lookupParams);
-		var funcSymbol = context.Globals.Lookup(lookupOverloadedName) as FunctionSymbol;
+		var funcSymbol = context.FindGeneratedFunctionSymbol(method)
+			?? context.FindDeclaredExtensionSymbol(method)
+			?? context.Globals.Lookup(lookupOverloadedName) as FunctionSymbol;
 
 		if (funcSymbol is not null)
 		{
@@ -375,9 +377,11 @@ internal sealed class FunctionBodyValidator(
 			}
 		}
 
+		var generated = context.FindGeneratedFunctionSymbol(method);
 		foreach (var param in method.Parameters)
 		{
-			var paramType = context.ResolveType(param.Type);
+			var paramType = generated?.Parameters.FirstOrDefault(parameter => parameter.Name == param.Name)?.Type
+				?? context.ResolveType(param.Type);
 			if (paramType is not null)
 			{
 				localScope.Declare(new VariableSymbol(param.Name, paramType, isMutable: false) { IsInitialized = true, Origin = OriginKind.Parameter });
@@ -437,9 +441,11 @@ internal sealed class FunctionBodyValidator(
 		var errorCountBefore = ErrorCount;
 
 		var localScope = new SymbolTable(context.Globals);
+		var generated = context.FindGeneratedFunctionSymbol(method);
 		foreach (var param in method.Parameters)
 		{
-			var paramType = context.ResolveType(param.Type);
+			var paramType = generated?.Parameters.FirstOrDefault(parameter => parameter.Name == param.Name)?.Type
+				?? context.ResolveType(param.Type);
 			if (paramType is not null)
 				localScope.Declare(new VariableSymbol(param.Name, paramType, isMutable: false) { IsInitialized = true, Origin = OriginKind.Parameter });
 		}
@@ -448,7 +454,7 @@ internal sealed class FunctionBodyValidator(
 		// is an error rather than a lifted local. Record the field names so the expression validator can
 		// report that specific mistake instead of a generic "undefined variable".
 		var previousAssociatedFields = validation.AssociatedInstanceFields;
-		validation.AssociatedInstanceFields = AssociatedFieldNames(context.ResolveType(extendedTypeName));
+		validation.AssociatedInstanceFields = AssociatedFieldNames(context.FindGeneratedExtensionOwner(method) ?? context.ResolveType(extendedTypeName));
 
 		statements.CheckBlock(method.Body, localScope, method);
 

@@ -29,6 +29,10 @@ public sealed partial class BindingContext
 		private readonly Dictionary<string, TypeIdentity> _parameters = new(StringComparer.Ordinal);
 		private readonly Dictionary<TypeIdentity, TypeSymbol> _arguments = [];
 
+		private GenericSubstitution()
+		{
+		}
+
 		internal GenericSubstitution(TypeIdentity owner, IReadOnlyList<string> parameters, IReadOnlyList<TypeSymbol> arguments)
 		{
 			if (parameters.Count != arguments.Count)
@@ -40,6 +44,52 @@ public sealed partial class BindingContext
 				_parameters[parameters[ordinal]] = parameter;
 				_arguments.Add(parameter, arguments[ordinal]);
 			}
+		}
+
+		/// <summary>
+		/// Combines owner and method environments without merging their parameter identities.
+		/// The innermost spelling is only the lexical lookup slot.
+		/// </summary>
+		internal GenericSubstitution WithInner(GenericSubstitution inner)
+		{
+			var result = new GenericSubstitution();
+			foreach (var (name, parameter) in _parameters)
+			{
+				result._parameters.Add(name, parameter);
+			}
+
+			foreach (var (parameter, argument) in _arguments)
+			{
+				result._arguments.Add(parameter, argument);
+			}
+
+			foreach (var (name, parameter) in inner._parameters)
+			{
+				result._parameters[name] = parameter;
+			}
+
+			foreach (var (parameter, argument) in inner._arguments)
+			{
+				result._arguments.Add(parameter, argument);
+			}
+
+			return result;
+		}
+
+		/// <summary>
+		/// Provides spellings for compatibility syntax clones, never for semantic equality.
+		/// </summary>
+		internal Dictionary<string, TypeSymbol> GetLexicalArguments()
+		{
+			return _parameters.ToDictionary(pair => pair.Key, pair => _arguments[pair.Value], StringComparer.Ordinal);
+		}
+
+		/// <summary>
+		/// Looks up an already bound parameter by its original declaration identity.
+		/// </summary>
+		internal bool TryGetArgument(TypeIdentity parameter, out TypeSymbol? argument)
+		{
+			return _arguments.TryGetValue(parameter, out argument);
 		}
 
 		/// <summary>

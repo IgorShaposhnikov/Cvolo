@@ -31,9 +31,7 @@ public static class PackageTemplateSource
 			var sourceBackedMembers = members.Where(member => IsSourceBackedPublicDeclaration(member, contractNames)).ToArray();
 			if (hasSourceBackedDeclarations)
 			{
-				var helpers = members
-					.Where(IsProducerPrivateHelper)
-					.Cast<SyntaxNode>();
+				var helpers = members.Where(IsProducerPrivateHelper);
 				sourceBackedMembers = sourceBackedMembers.Concat(helpers).Distinct().ToArray();
 			}
 			if (sourceBackedMembers.Length == 0)
@@ -135,6 +133,7 @@ public static class PackageTemplateSource
 		FunctionDeclarationSyntax function => function.Visibility == Visibility.Public
 			&& (function.GenericParameters.Count > 0 || function.Parameters.Any(parameter => ReferencesContract(parameter.Type, contractNames))),
 		StructDeclarationSyntax type => type.Visibility == Visibility.Public && type.GenericParameters.Count > 0,
+		UnionDeclarationSyntax type => type.Visibility == Visibility.Public && type.GenericParameters.Count > 0,
 		DelegateDeclarationSyntax type => type.Visibility == Visibility.Public && type.GenericParameters.Count > 0,
 		InterfaceDeclarationSyntax type => type.Visibility == Visibility.Public,
 		ProtocolDeclarationSyntax type => type.Visibility == Visibility.Public,
@@ -143,20 +142,24 @@ public static class PackageTemplateSource
 	};
 
 	/// <summary>
-	/// Private (non-public) declarations a source-backed template body may need to bind and emit:
-	/// helper functions, plus the type/delegate/alias/extension declarations that ABI metadata does
-	/// not represent (metadata only carries public enums, non-generic public delegates, and public
-	/// structs/unions). Structs and unions are deliberately excluded — they are already rehydrated
-	/// from the API metadata, so bundling them here would create duplicate definitions.
+	/// Definition-scope dependencies needed by source-backed templates. API rehydration skips
+	/// generic aggregate declarations when Sector 5 supplies templates, so non-public generic
+	/// aggregates must also retain their source declaration and visibility. Non-generic
+	/// structs/unions remain in API metadata to avoid duplicate definitions. Contracts and
+	/// aliases have no independent ABI declaration and must retain their defining source.
 	/// </summary>
 	internal static bool IsProducerPrivateHelper(SyntaxNode node) => node switch
 	{
 		FunctionDeclarationSyntax function => function.Visibility != Visibility.Public,
+		StructDeclarationSyntax type => type.Visibility != Visibility.Public && type.GenericParameters.Count > 0,
+		UnionDeclarationSyntax type => type.Visibility != Visibility.Public && type.GenericParameters.Count > 0,
+		InterfaceDeclarationSyntax type => type.Visibility != Visibility.Public,
+		ProtocolDeclarationSyntax type => type.Visibility != Visibility.Public,
 		ExtensionDeclarationSyntax extension => extension.Visibility != Visibility.Public,
 		EnumDeclarationSyntax enumeration => enumeration.Visibility != Visibility.Public,
 		DelegateDeclarationSyntax @delegate => @delegate.Visibility != Visibility.Public,
 		DelegateBlockDeclarationSyntax block => block.Delegates.Any(@delegate => @delegate.Visibility != Visibility.Public),
-		TypeAliasDeclarationSyntax alias => alias.Visibility != Visibility.Public,
+		TypeAliasDeclarationSyntax => true,
 		_ => false
 	};
 

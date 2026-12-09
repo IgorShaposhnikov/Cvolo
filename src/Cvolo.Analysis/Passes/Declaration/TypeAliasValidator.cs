@@ -67,8 +67,7 @@ internal sealed class TypeAliasValidator(BindingContext context)
 					continue;
 				}
 
-				// Generic aliases are validated with bare generic parameters substituted to a concrete
-				// placeholder so validation does not instantiate templates with TypeParameterSymbol values.
+				// Generic aliases are validated using dependent arguments, not invented concrete instances.
 				if (context.ResolveAliasForValidation(mangledName, aliasDeclaration) is null
 					&& !context.ReportedAliasCycles.Contains(mangledName))
 				{

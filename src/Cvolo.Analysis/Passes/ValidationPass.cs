@@ -174,7 +174,7 @@ public sealed class ValidationPass(BindingContext context)
 				}
 				else if (member is FunctionDeclarationSyntax func)
 				{
-					var isTemplate = func.GenericParameters.Count > 0 && func.GenericParameters.Any(p => context.ResolveType(p) == null);
+					var isTemplate = func.GenericParameters.Count > 0;
 
 					// Interface-parameterized functions are implicit generic templates: their bodies are
 					// validated at each call site (monomorphized), never here with an abstract interface type.
@@ -192,26 +192,13 @@ public sealed class ValidationPass(BindingContext context)
 						continue;
 
 					if (!isTemplate)
-					{
-						// For explicit template specializations, validate the registered monomorphized version
-						if (func.GenericParameters.Count > 0)
-						{
-							if (context.ExplicitFunctionSpecializationDeclarations.TryGetValue(func, out var instDecl))
-							{
-								FunctionBodies.ValidateFunctionBody(instDecl);
-							}
-						}
-						else
-						{
-							FunctionBodies.ValidateFunctionBody(func);
-						}
-					}
+						FunctionBodies.ValidateFunctionBody(func);
 				}
 				else if (member is ExposeExternBlockSyntax exportBlock)
 				{
 					foreach (var exportFunc in exportBlock.Functions)
 					{
-						var isTemplate = exportFunc.GenericParameters.Count > 0 && exportFunc.GenericParameters.Any(p => context.ResolveType(p) == null);
+						var isTemplate = exportFunc.GenericParameters.Count > 0;
 						var ifaceTemplateName = context.GetMangledName(exportFunc.Name, context.CurrentNamespace);
 						var isInterfaceTemplate = context.InterfaceFunctionTemplates.ContainsKey(ifaceTemplateName);
 						var isProtocolTemplate = context.ProtocolFunctionTemplates.ContainsKey(ifaceTemplateName);
@@ -286,51 +273,62 @@ public sealed class ValidationPass(BindingContext context)
 			}
 		}
 
-		// Validate monomorphized extension methods and constructors
-		var validatedMonomorphized = new HashSet<string>();
-		while (true)
+		// Queue entries own their original demand ancestry and bound callable. The
+		// queue may grow during validation, but an expanding chain cannot reset its budget.
+		for (var index = 0; index < context.MonomorphizedExtensionDecls.Count; index++)
 		{
-			var pending = context.MonomorphizedExtensionDecls.Where(d =>
+			var declaration = context.MonomorphizedExtensionDecls[index];
+			var symbol = context.GetGeneratedFunctionSymbol(declaration);
+			var owner = context.FindGeneratedExtensionOwner(declaration)!;
+			var previousUnit = context.CurrentUnit;
+			var previousNamespace = context.CurrentNamespace;
+			var unit = symbol.DeclaringUnit ?? context.SymbolUnits.GetValueOrDefault(symbol.Name)
+				?? throw new InvalidOperationException($"Generated extension '{symbol.Name}' has no declaring unit.");
+			context.CurrentUnit = unit;
+			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+
+			try
 			{
-				var name = context.MonomorphizedExtensionNames[d];
-				return !validatedMonomorphized.Contains(name);
-			}).ToList();
+				if (!context.TryEnterDeferredExtensionBody(declaration))
+				{
+					context.SetMonomorphizationState(symbol, MonomorphizationState.Rejected);
+					continue;
+				}
 
-			if (pending.Count == 0)
-				break;
+				try
+				{
+					var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+					if (declaration is FunctionDeclarationSyntax method)
+					{
+						if (method.IsAssociated)
+							FunctionBodies.ValidateAssociatedFunctionBody(owner.Name, method);
+						else
+							FunctionBodies.ValidateExtensionBody(owner.Name, method);
+					}
+					else if (declaration is ConstructorDeclarationSyntax constructor)
+					{
+						Constructors.ValidateBody(owner.Name, constructor);
+					}
 
-			foreach (var decl in pending)
+					var state = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore
+						? MonomorphizationState.Rejected
+						: MonomorphizationState.Ready;
+					context.SetMonomorphizationState(symbol, state);
+				}
+				finally
+				{
+					context.ExitDeferredExtensionBody();
+				}
+			}
+			catch (OperationCanceledException)
 			{
-				var emitName = context.MonomorphizedExtensionNames[decl];
-				validatedMonomorphized.Add(emitName);
-
-				if (context.SymbolUnits.TryGetValue(emitName, out var unit))
-				{
-					context.CurrentUnit = unit;
-					context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
-				}
-
-				var extendedTypeName = context.MonomorphizedExtensionExtendedTypes[emitName];
-
-				var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
-				if (decl is FunctionDeclarationSyntax func)
-				{
-					if (func.IsAssociated)
-						FunctionBodies.ValidateAssociatedFunctionBody(extendedTypeName, func);
-					else
-						FunctionBodies.ValidateExtensionBody(extendedTypeName, func);
-				}
-				else if (decl is ConstructorDeclarationSyntax ctor)
-				{
-					Constructors.ValidateBody(extendedTypeName, ctor);
-				}
-
-				// a specialization that produced new errors is Rejected and must not
-				// be emitted; otherwise it is Ready.
-				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
-					? MonomorphizationState.Rejected
-					: MonomorphizationState.Ready;
-				context.SetMonomorphizationState(context.GetGeneratedFunctionSymbol(decl), state);
+				context.SetMonomorphizationState(symbol, MonomorphizationState.Invalidated);
+				throw;
+			}
+			finally
+			{
+				context.CurrentUnit = previousUnit;
+				context.CurrentNamespace = previousNamespace;
 			}
 		}
 

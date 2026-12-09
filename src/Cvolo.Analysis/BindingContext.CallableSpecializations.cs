@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -12,17 +13,12 @@ public sealed partial class BindingContext
 	private readonly Dictionary<FunctionDeclarationSyntax, CompilationUnitSyntax> _functionTemplateUnits = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<TypeIdentity, FunctionSymbol> _functionSpecializations = [];
 	private readonly Dictionary<SyntaxNode, FunctionSymbol> _generatedFunctionSymbols = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionDeclarationSyntax, FunctionSymbol> _declaredExtensionSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionSymbol, MonomorphizationState> _monomorphizationStates = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<string, ExplicitFunctionSpecialization> _explicitFunctionSpecializations = new(StringComparer.Ordinal);
+	private readonly Dictionary<SyntaxNode, TypeSymbol> _generatedExtensionOwners = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<SyntaxNode, DeferredDemand> _deferredExtensionDemands = new(ReferenceEqualityComparer.Instance);
 
-	private sealed record ExplicitFunctionSpecialization(string TemplateName, TypeSymbol[] Arguments, FunctionSymbol Symbol);
-
-	/// <summary>
-	/// Retains the exact generated declaration for validation of an explicit specialization.
-	/// Its source spelling can differ from the canonical linkage spelling (e.g. an alias).
-	/// </summary>
-	internal Dictionary<FunctionDeclarationSyntax, FunctionDeclarationSyntax> ExplicitFunctionSpecializationDeclarations { get; } = new(ReferenceEqualityComparer.Instance);
-
+	private sealed record DeferredDemand(int Depth, string? Root);
 	/// <summary>
 	/// Records the lexical context of the selected declaration, independently of the shared
 	/// name index which may also contain ordinary overloads.
@@ -105,9 +101,24 @@ public sealed partial class BindingContext
 	/// arguments in this universe. Neither its display name nor its signature is its identity.
 	/// Reuse the owner handle already allocated for the declaration's generic parameters.
 	/// </summary>
-	internal TypeIdentity GetFunctionSpecializationKey(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> arguments)
+	internal TypeIdentity GetFunctionSpecializationKey(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> arguments, IReadOnlyList<ProtocolConformanceEvidence>? evidence = null)
 	{
-		return TypeIdentity.Constructed(GetGenericOwner(declaration), arguments);
+		var instance = TypeIdentity.Constructed(GetGenericOwner(declaration), arguments);
+		if (evidence is null || evidence.All(proof => proof.Members.Count == 0))
+			return instance;
+
+		var proofs = new List<TypeIdentity>();
+		foreach (var proof in evidence)
+		{
+			if (proof.IsAmbiguous)
+				throw new InvalidOperationException("Ambiguous evidence cannot identify a specialization.");
+
+			var members = proof.Members.Select(witness => TypeIdentity.WithEvidence(GetGenericOwner(witness.Requirement),
+				[witness.Default is { } fallback ? GetGenericOwner(fallback) : GetProtocolImplementationIdentity(witness.Implementation!)]));
+			proofs.Add(TypeIdentity.WithEvidence(proof.Subject, [proof.Requirement, .. members]));
+		}
+
+		return TypeIdentity.WithEvidence(instance, proofs);
 	}
 
 	/// <summary>
@@ -155,16 +166,31 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Records explicitly declared specializations during declaration collection. The defining
-	/// template may occur later in the same compilation, so its identity is bound separately.
+	/// Retains the concrete source extension declaration's own symbol, independent
+	/// of any other overloads or later generic instances under the same member name.
 	/// </summary>
-	internal void RegisterExplicitFunctionSpecialization(FunctionDeclarationSyntax source, FunctionDeclarationSyntax generated, string templateName, TypeSymbol[] arguments, FunctionSymbol symbol)
+	internal void RegisterDeclaredExtensionSymbol(FunctionDeclarationSyntax declaration, FunctionSymbol symbol)
 	{
-		_explicitFunctionSpecializations[symbol.Name] = new ExplicitFunctionSpecialization(templateName, arguments, symbol);
-		ExplicitFunctionSpecializationDeclarations[source] = generated;
-		MonomorphizedFunctions[symbol.Name] = symbol;
-		RegisterGeneratedFunction(generated, symbol);
-		SymbolUnits[symbol.Name] = symbol.DeclaringUnit!;
+		_declaredExtensionSymbols.Add(declaration, symbol);
+	}
+
+	/// <summary>
+	/// Gets the exact ordinary extension binding for validation and emission.
+	/// Open generic declarations have no concrete binding until materialization.
+	/// </summary>
+	public FunctionSymbol? FindDeclaredExtensionSymbol(FunctionDeclarationSyntax declaration)
+	{
+		return _declaredExtensionSymbols.GetValueOrDefault(declaration);
+	}
+
+	/// <summary>
+	/// Preserves the declaration binding when post-binding lowering rewrites a callable
+	/// body. Both nodes denote the same declaration in this compilation.
+	/// </summary>
+	public void TransferLoweredCallableBinding(FunctionDeclarationSyntax original, FunctionDeclarationSyntax lowered)
+	{
+		if (_declaredExtensionSymbols.TryGetValue(original, out var extension))
+			_declaredExtensionSymbols.Add(lowered, extension);
 	}
 
 	/// <summary>
@@ -189,6 +215,14 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Resolves an exact generated declaration without reconstructing its linkage name.
+	/// </summary>
+	internal FunctionSymbol? FindGeneratedFunctionSymbol(SyntaxNode declaration)
+	{
+		return _generatedFunctionSymbols.GetValueOrDefault(declaration);
+	}
+
+	/// <summary>
 	/// Registers a materialized extension member, constructor or promoted embedded method.
 	/// The exact generated symbol is retained even when multiple declarations share a
 	/// linkage spelling. Existing owner and linkage indexes serve name-based consumers.
@@ -199,6 +233,49 @@ public sealed partial class BindingContext
 		MonomorphizedExtensionDecls.Add(declaration);
 		MonomorphizedExtensionNames[declaration] = symbol.Name;
 		MonomorphizedExtensionExtendedTypes[symbol.Name] = ownerType.Name;
+		_generatedExtensionOwners.Add(declaration, ownerType);
+		_deferredExtensionDemands.Add(declaration, new DeferredDemand(_genericDemandDepth, _genericDemandRoot));
+		SetMonomorphizationState(symbol, MonomorphizationState.Pending);
+	}
+
+	/// <summary>
+	/// Gets the bound owner of a generated extension without reinterpreting its display name.
+	/// </summary>
+	internal TypeSymbol? FindGeneratedExtensionOwner(SyntaxNode declaration)
+	{
+		return _generatedExtensionOwners.GetValueOrDefault(declaration);
+	}
+
+	/// <summary>
+	/// Resumes the demand chain that queued a generated body. Without this ancestry,
+	/// expanding generic extension calls can reset the depth budget on every queue iteration.
+	/// Called only from the outer validation drain, never inside another active demand.
+	/// </summary>
+	internal bool TryEnterDeferredExtensionBody(SyntaxNode declaration)
+	{
+		if (_genericDemandDepth != 0)
+			throw new InvalidOperationException("Cannot drain a deferred extension during an active generic demand.");
+
+		var demand = _deferredExtensionDemands[declaration];
+		_genericDemandDepth = demand.Depth;
+		_genericDemandRoot = demand.Root;
+		_genericDemandRootRejected = demand.Root is not null && _rejectedGenericDemandRoots.Contains(demand.Root);
+
+		if (TryEnterGenericBodyInstantiation(GetGeneratedFunctionSymbol(declaration).Name, declaration.Span))
+			return true;
+
+		ExitDeferredExtensionBody();
+		return false;
+	}
+
+	/// <summary>
+	/// Restores the outer drain environment, including after cancellation or rejection.
+	/// </summary>
+	internal void ExitDeferredExtensionBody()
+	{
+		_genericDemandDepth = 0;
+		_genericDemandRoot = null;
+		_genericDemandRootRejected = false;
 	}
 
 	/// <summary>
@@ -291,21 +368,5 @@ public sealed partial class BindingContext
 	public bool IsMonomorphizationReady(string instName)
 	{
 		return MonomorphizationStates.TryGetValue(instName, out var state) && state == MonomorphizationState.Ready;
-	}
-
-	/// <summary>
-	/// Connects declared specializations to their selected template before any body can demand
-	/// an instance. Existing explicit-specialization selection and linkage rules are retained.
-	/// </summary>
-	internal void BindExplicitFunctionSpecializations()
-	{
-		foreach (var specialization in _explicitFunctionSpecializations.Values)
-		{
-			if (!GenericFunctionTemplates.TryGetValue(specialization.TemplateName, out var template))
-				continue;
-
-			var key = GetFunctionSpecializationKey(template, specialization.Arguments);
-			_functionSpecializations.Add(key, specialization.Symbol);
-		}
 	}
 }

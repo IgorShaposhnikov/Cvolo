@@ -260,6 +260,7 @@ internal sealed class ExpressionValidator(
 						return;
 
 					FunctionSymbol? func = null;
+					GenericFunctionInstantiator.GenericCandidate? inferredCandidate = null;
 					var mismatch = DottedCallMismatch.None;
 					string? mismatchOwnerName = null;
 
@@ -271,15 +272,11 @@ internal sealed class ExpressionValidator(
 
 					if (call.TypeArguments.Count > 0)
 					{
-						// A generic extension member is reached through its owner type. Instantiate it first so a
-						// concrete candidate lands in the owner's overload table, then let the ordinary
-						// receiver-splitting overload path resolve the call against it.
-						var extensionMember = TryInstantiateGenericExtensionMember(call, argTypes, scope);
-						if (extensionMember is not null)
+						// Explicit extension candidates are ranked before committing any specialization.
+						if (TryResolveGenericExtensionMember(call, argTypes, scope, out func))
 						{
-							func = extensionMember == true
-								? ResolveInstantiatedExtensionMember(call, argTypes, scope, out mismatch, out mismatchOwnerName)
-								: null;
+							if (func is null)
+								return;
 						}
 						else
 						{
@@ -298,14 +295,21 @@ internal sealed class ExpressionValidator(
 								else if (context.ProtocolFunctionTemplates.TryGetValue(templateName, out var protocolTemplateDecl))
 									declaringTemplate = protocolTemplateDecl;
 							}
-							if (declaringTemplate is not null
-								&& writtenTypeArgs.Count < declaringTemplate.GenericParameters.Count)
+							var resolvedWrittenTypeArgs = writtenTypeArgs.Select(context.ResolveType).ToList();
+							if (declaringTemplate is not null && resolvedWrittenTypeArgs.Count < declaringTemplate.GenericParameters.Count)
 							{
-								for (var i = writtenTypeArgs.Count; i < declaringTemplate.GenericParameters.Count; i++)
+								var definingUnit = context.RequireFunctionTemplateUnit(declaringTemplate);
+								for (var i = resolvedWrittenTypeArgs.Count; i < declaringTemplate.GenericParameters.Count; i++)
 								{
 									var paramName = declaringTemplate.GenericParameters[i];
 									if (declaringTemplate.GenericParameterDefaults.TryGetValue(paramName, out var defaultTypeName))
-										writtenTypeArgs.Add(defaultTypeName);
+									{
+										var defaultType = context.ResolveDeclaredTypeInUnit(defaultTypeName, definingUnit);
+										if (defaultType is null)
+											return;
+
+										resolvedWrittenTypeArgs.Add(defaultType);
+									}
 									else
 									{
 										context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], call.Span,
@@ -321,7 +325,6 @@ internal sealed class ExpressionValidator(
 							// constructing a synthetic `Result<T,E>` runtime type here would enqueue bodies whose T/E
 							// cease to exist after the template scope is popped. Defer the constructor target until the
 							// enclosing owner is monomorphized with concrete arguments.
-							var resolvedWrittenTypeArgs = writtenTypeArgs.Select(context.ResolveType).ToList();
 							var hasOpenTypeArgument = resolvedWrittenTypeArgs.Any(t => t is not null && ContainsTypeParameter(t));
 							var openOwner = hasOpenTypeArgument ? context.ResolveType(call.FunctionName) : null;
 							var isOpenGenericConstructor = openOwner is not null
@@ -344,7 +347,7 @@ internal sealed class ExpressionValidator(
 							{
 								// Fallback to standard generic function monomorphization. An open T/E/... argument is
 								// deferred for the same reason as an open generic constructor above.
-								var typeArgs = writtenTypeArgs.Select(context.ResolveType).ToList();
+								var typeArgs = resolvedWrittenTypeArgs;
 								if (typeArgs.Any(t => t is not null && ContainsTypeParameter(t)))
 									return;
 
@@ -361,15 +364,26 @@ internal sealed class ExpressionValidator(
 									var concreteTypeArgs = typeArgs.Select(static t => t!).ToList();
 									func = context.InterfaceFunctionTemplates.ContainsKey(templateName)
 										? Generics.InstantiateGenericInterfaceFunction(templateDecl, concreteTypeArgs, argTypes, templateName, call.Span)
-										: Generics.InstantiateGenericFunction(templateDecl, concreteTypeArgs, templateName);
+										: ResolveExplicitGenericCandidate(call, templateDecl, concreteTypeArgs, templateName, argTypes);
+									if (func is null)
+										return;
 								}
 							}
 						}
 					}
 					else
 					{
-						// Use overload resolution logic for standard non-generic functions / constructors
-						func = Calls.ResolveOrdinaryCall(call, argTypes, scope, out mismatch, out mismatchOwnerName, out var ambiguousOverload);
+						// A free generic candidate competes using its concrete defaults and conversion
+						// ranks, without demanding its body until the common resolver selects it.
+						inferredCandidate = TryInferTopLevelGenericFunction(call, argTypes, scope);
+						func = Calls.ResolveOrdinaryCall(call, argTypes, scope, out mismatch, out mismatchOwnerName, out var ambiguousOverload, inferredCandidate?.Symbol);
+						if (func is not null && ReferenceEquals(func, inferredCandidate?.Symbol))
+						{
+							context.Diagnostics.AddDiagnostics(inferredCandidate!.Diagnostics);
+							func = Generics.CommitGenericFunction(inferredCandidate);
+							if (func is null)
+								return;
+						}
 
 						// Two or more distinct applicable candidates were equally best: this is
 						// ambiguity, not a missing overload. Reporting it before the generic/template
@@ -419,15 +433,8 @@ internal sealed class ExpressionValidator(
 						// unresolved and the generic overload message is suppressed.
 						if (func is null)
 						{
-							var extensionMember = TryInstantiateGenericExtensionMember(call, argTypes, scope);
-							if (extensionMember is not null)
-							{
-								func = extensionMember == true
-									? ResolveInstantiatedExtensionMember(call, argTypes, scope, out mismatch, out mismatchOwnerName)
-									: null;
-								if (func is null)
-									return;
-							}
+							if (TryResolveGenericExtensionMember(call, argTypes, scope, out func) && func is null)
+								return;
 						}
 					}
 
@@ -436,8 +443,7 @@ internal sealed class ExpressionValidator(
 					// constraints participate in applicability: a failing bound makes this candidate
 					// non-applicable without poisoning a viable competing overload, and it becomes the
 					// primary diagnostic only when nothing else resolves (§11.1).
-					BindingContext.GenericConstraintEvaluation? inferredConstraintFailure = null;
-					func ??= TryInferTopLevelGenericFunction(call, argTypes, scope, out inferredConstraintFailure);
+					var inferredConstraintFailure = inferredCandidate?.Failure;
 
 					if (func is null)
 					{
@@ -506,6 +512,12 @@ internal sealed class ExpressionValidator(
 								context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan,
 									$"Type '{constraintFailure.TypeName}' does not satisfy required constraint '{constraintFailure.SubstitutedText}' for type parameter '{constraintFailure.ParamName}'.",
 									DiagnosticIds.TypeDoesNotSatisfyConstraintOfGenericParameter);
+							return;
+						}
+
+						if (inferredCandidate is { Diagnostics.Count: > 0 })
+						{
+							context.Diagnostics.AddDiagnostics(inferredCandidate.Diagnostics);
 							return;
 						}
 
@@ -1544,10 +1556,11 @@ internal sealed class ExpressionValidator(
 	/// (invalid arguments, or an open TypeParameterSymbol argument while binding a template). True when
 	/// a concrete candidate was registered and the call should be resolved again.
 	/// </returns>
-	private bool? TryInstantiateGenericExtensionMember(CallExpressionSyntax call, IReadOnlyList<TypeSymbol> argTypes, SymbolTable scope)
+	private bool TryResolveGenericExtensionMember(CallExpressionSyntax call, IReadOnlyList<TypeSymbol> argTypes, SymbolTable scope, out FunctionSymbol? selected)
 	{
+		selected = null;
 		if (!Overloads.TrySplitDottedReceiver(call.FunctionName, scope, out var receiverIsValue, out var receiverType, out var memberName))
-			return null;
+			return false;
 
 		TypeSymbol? ownerType;
 		if (receiverIsValue)
@@ -1557,12 +1570,12 @@ internal sealed class ExpressionValidator(
 				ownerType = receiverPointer.ReferencedType;
 
 			if (ownerType is null)
-				return null;
+				return true;
 		}
 		else if (!context.TrySplitTypeQualifiedName(call.FunctionName, context.CurrentUnit, out var ownerTypeName, out _)
 			|| !context.TryResolveTypeByLookupName(ownerTypeName, context.CurrentUnit, out ownerType))
 		{
-			return null;
+			return false;
 		}
 
 		// A value receiver can only reach a receiver-backed member, and a type receiver only a
@@ -1572,17 +1585,17 @@ internal sealed class ExpressionValidator(
 			.ToList();
 
 		if (templates.Count == 0)
-			return null;
+			return false;
 
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
-		var template = templates.FirstOrDefault(t => t.Method.GenericParameters.Count == call.TypeArguments.Count);
-		if (template is null)
+		var eligible = templates.Where(template => template.Method.GenericParameters.Count == call.TypeArguments.Count).ToList();
+		if (eligible.Count == 0)
 		{
 			var expected = templates.Min(t => t.Method.GenericParameters.Count);
 			var expectedArgs = expected == 1 ? "argument" : "arguments";
 			context.Diagnostics.Report(currentFileContext, call.Span,
 				$"Function '{call.FunctionName}' expects {expected} type {expectedArgs} but received {call.TypeArguments.Count}", DiagnosticIds.FunctionExpectsTypeButReceived);
-			return false;
+			return true;
 		}
 
 		var typeArgs = new List<TypeSymbol>(call.TypeArguments.Count);
@@ -1592,7 +1605,7 @@ internal sealed class ExpressionValidator(
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Unknown type '{writtenTypeArg}' in type argument list of '{call.FunctionName}'", DiagnosticIds.UnknownTypeInTypeArgumentListOf);
-				return false;
+				return true;
 			}
 
 			typeArgs.Add(resolvedTypeArg);
@@ -1606,16 +1619,75 @@ internal sealed class ExpressionValidator(
 		// concrete type arguments; generic-scope validation intentionally suppresses the unresolved
 		// concrete-overload diagnostic for that open call.
 		if (typeArgs.Any(ContainsTypeParameter))
-			return false;
+			return true;
 
-		if (Generics.InstantiateGenericExtensionMethod(template, typeArgs) is null)
+		var candidates = eligible.Select(template => Generics.PrepareGenericExtensionMethod(template, typeArgs)).ToList();
+		var symbols = candidates.Select(candidate => candidate.Symbol).OfType<FunctionSymbol>().ToList();
+		var winner = Overloads.SelectExplicitExtensionCandidate(call, argTypes, scope, ownerType, symbols, out var ambiguous);
+		if (winner is null)
 		{
-			context.Diagnostics.Report(currentFileContext, call.Span,
-				$"Cannot resolve the signature of '{call.FunctionName}' for the given type arguments", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
-			return false;
+			if (ambiguous)
+			{
+				context.Diagnostics.Report(currentFileContext, call.ArgumentListSpan,
+					$"Call to '{call.FunctionName}' is ambiguous between multiple overloads.", DiagnosticIds.AmbiguousFunctionConversion);
+			}
+			else if (symbols.Count == 0 && candidates.FirstOrDefault(candidate => candidate.Diagnostics.Count > 0) is { } failed)
+			{
+				context.Diagnostics.AddDiagnostics(failed.Diagnostics);
+			}
+			else
+			{
+				context.Diagnostics.Report(currentFileContext, call.Span,
+					$"Cannot resolve the signature of '{call.FunctionName}' for the given type arguments", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+			}
+
+			return true;
 		}
 
+		var chosen = candidates.Single(candidate => ReferenceEquals(candidate.Symbol, winner));
+		context.Diagnostics.AddDiagnostics(chosen.Diagnostics);
+		selected = Generics.CommitGenericExtensionMethod(chosen);
 		return true;
+	}
+
+	/// <summary>
+	/// Ranks an explicitly selected generic declaration against the written call shape.
+	/// A failed candidate cannot demand its body or fall back to an ordinary declaration.
+	/// </summary>
+	private FunctionSymbol? ResolveExplicitGenericCandidate(CallExpressionSyntax call, FunctionDeclarationSyntax declaration,
+		IReadOnlyList<TypeSymbol> typeArguments, string templateName, IReadOnlyList<TypeSymbol> argumentTypes)
+	{
+		var candidate = Generics.PrepareGenericFunction(declaration, typeArguments, templateName);
+		if (candidate.Failure is { } failure)
+		{
+			context.ReportConstraintFailure(failure, candidate.Unit, declaration.Span);
+			return null;
+		}
+
+		context.Diagnostics.AddDiagnostics(candidate.Diagnostics);
+		if (candidate.Symbol is not { } symbol)
+			return null;
+
+		var writtenCount = call.WrittenArgumentCount;
+		if (!symbol.IsApplicableWithDeclaredArgumentCount(writtenCount))
+		{
+			var required = symbol.RequiredParameterCount;
+			var total = symbol.TotalDeclaredParameterCount;
+			var expectation = required == total ? $"expects {total}" : $"expects between {required} and {total}";
+			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], call.ArgumentListSpan,
+				$"Function '{call.FunctionName}' {expectation} arguments but received {writtenCount}", DiagnosticIds.FunctionExpectsArgumentsButReceived);
+			return null;
+		}
+
+		if (Overloads.SelectBestCandidate([symbol], argumentTypes, writtenCount, call, out _) is null)
+		{
+			var signature = string.Join(", ", argumentTypes.Take(writtenCount).Select(type => type.Name));
+			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], call.ArgumentListSpan,
+				$"No overload of function '{call.FunctionName}' matches argument types ({signature})", DiagnosticIds.NoOverloadOfFunctionMatchesArgumentTypes);
+			return null;
+		}
+
+		return Generics.CommitGenericFunction(candidate);
 	}
 
 	/// <summary>
@@ -1628,17 +1700,17 @@ internal sealed class ExpressionValidator(
 	/// pointer argument, conflicting or unfillable positions — falls through to ordinary
 	/// no-overload reporting.
 	/// </summary>
-	private FunctionSymbol? TryInferTopLevelGenericFunction(
+	private GenericFunctionInstantiator.GenericCandidate? TryInferTopLevelGenericFunction(
 		CallExpressionSyntax call,
 		IReadOnlyList<TypeSymbol> argTypes,
-		SymbolTable scope,
-		out BindingContext.GenericConstraintEvaluation? constraintFailure)
+		SymbolTable scope)
 	{
-		constraintFailure = null;
-
 		var templateName = Generics.ResolveFunctionTemplateName(call.FunctionName, scope);
-		if (templateName is null || !context.GenericFunctionTemplates.TryGetValue(templateName, out var templateDecl))
+		if (templateName is null || !context.GenericFunctionTemplates.TryGetValue(templateName, out var templateDecl)
+			|| context.InterfaceFunctionTemplates.ContainsKey(templateName))
+		{
 			return null;
+		}
 
 		var requiredCount = 0;
 		foreach (var parameter in templateDecl.Parameters)
@@ -1670,10 +1742,9 @@ internal sealed class ExpressionValidator(
 			var paramIndex = genericParams.IndexOf(typeText);
 			if (paramIndex < 0)
 			{
-				// Composed parameter types (`List<T>`, `T[]`, ...) are not decomposed by inference;
-				// the call falls through to the ordinary finding unless every position is inferable
-				// from a direct generic parameter (the INC's §10/§11 examples).
-				return null;
+				// A non-inferential slot participates in effective-signature conversion ranking.
+				// This does not infer a type parameter from an omitted value default.
+				continue;
 			}
 
 			if (inferred[paramIndex] is { } existing && !existing.Equals(effectiveArg))
@@ -1683,47 +1754,24 @@ internal sealed class ExpressionValidator(
 
 		for (var i = 0; i < inferred.Length; i++)
 		{
+			if (inferred[i] is not null)
+				continue;
+
+			if (!templateDecl.GenericParameterDefaults.TryGetValue(genericParams[i], out var defaultTypeName))
+				return null;
+
+			var definingUnit = context.RequireFunctionTemplateUnit(templateDecl);
+			inferred[i] = context.ResolveDeclaredTypeInUnit(defaultTypeName, definingUnit);
 			if (inferred[i] is null)
 				return null;
 		}
 
-		var typeArgs = inferred.Select(static t => t!).ToList();
-		var substitutionMap = new Dictionary<string, TypeSymbol>();
-		for (var i = 0; i < genericParams.Count; i++)
-			substitutionMap[genericParams[i]] = typeArgs[i];
+		var typeArgs = inferred.Select(static type => type!).ToList();
+		if (typeArgs.Any(ContainsTypeParameter))
+			return null;
 
-		foreach (var (paramName, requiredContracts) in templateDecl.GenericParameterConstraints)
-		{
-			var paramIndex = genericParams.IndexOf(paramName);
-			if (paramIndex < 0)
-				continue;
-
-			foreach (var contractText in requiredContracts)
-			{
-				var result = context.EvaluateConstraint(paramName, contractText, typeArgs[paramIndex], substitutionMap);
-				if (!result.Passed)
-				{
-					constraintFailure = result;
-					return null;
-				}
-			}
-		}
-
-		return Generics.InstantiateGenericFunction(templateDecl, typeArgs, templateName);
+		return Generics.PrepareGenericFunction(templateDecl, typeArgs, templateName);
 	}
-
-	/// <summary>
-	/// Resolves a call whose generic extension member was just instantiated, reusing the ordinary
-	/// overload path so receiver form, receiver conversion, and the wrong-receiver-form diagnostics
-	/// behave exactly as they do for a non-generic member.
-	/// </summary>
-	private FunctionSymbol? ResolveInstantiatedExtensionMember(
-		CallExpressionSyntax call,
-		IReadOnlyList<TypeSymbol> argTypes,
-		SymbolTable scope,
-		out DottedCallMismatch mismatch,
-		out string? mismatchOwnerName)
-		=> Calls.ResolveOrdinaryCall(call, argTypes, scope, out mismatch, out mismatchOwnerName);
 
 	/// <summary>
 	/// Validates member access and returns the resolved semantic member type when available.

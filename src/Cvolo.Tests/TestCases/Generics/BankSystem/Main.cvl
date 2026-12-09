@@ -39,28 +39,28 @@ int Main() {
     printf("--- PROCESSING TRANSACTIONS ---\n");
     
     // Deposit to savings
-    Deposit<double>(ref savingsAccount, 500.00, "Salary deposit");
+    Deposit<double>(refvar savingsAccount, 500.00, "Salary deposit");
     
     // Withdraw from savings
-    Withdraw<double>(ref savingsAccount, 200.00, "ATM withdrawal");
+    Withdraw<double>(refvar savingsAccount, 200.00, "ATM withdrawal");
     
     // Transfer between accounts
     printf("\n--- TRANSFER FUNDS ---\n");
     TransferFunds<double>(
-        ref savingsAccount,
-        ref checkingAccount,
+        refvar savingsAccount,
+        refvar checkingAccount,
         300.00,
         "Transfer to checking"
     );
     
     // Invalid transaction (insufficient funds)
     printf("\n--- TESTING ERROR HANDLING ---\n");
-    Withdraw<double>(ref checkingAccount, 1000.00, "Attempt to overdraw");
+    Withdraw<double>(refvar checkingAccount, 1000.00, "Attempt to overdraw");
     
     // Cryptocurrency transaction
     printf("\n--- CRYPTO TRANSACTION ---\n");
-    Withdraw<int>(ref cryptoAccount, 250, "BTC purchase");
-    Deposit<int>(ref cryptoAccount, 100, "Mining reward");
+    Withdraw<int>(refvar cryptoAccount, 250, "BTC purchase");
+    Deposit<int>(refvar cryptoAccount, 100, "Mining reward");
 
     // 4. Display updated accounts
     printf("\n");
@@ -80,7 +80,7 @@ int Main() {
     var a = 42;
     var b = 84;
     printf("Before Swap: a=%d, b=%d\n", a, b);
-    Swap<int>(ref a, ref b);
+    Swap<int>(refvar a, refvar b);
     printf("After Swap:  a=%d, b=%d\n", a, b);
 
     var maxVal = Max<int>(100, 200);
@@ -88,7 +88,7 @@ int Main() {
     
     var maxDouble = Max<double>(15.5, 10.2);
     printf("Max of 15.5 and 10.2: ");
-    PrintValue<double>(maxDouble);
+    PrintValue(maxDouble);
     printf("\n");
 
     // 6. Demonstrate bulk transfer
@@ -100,14 +100,14 @@ int Main() {
     var Account<double> tempAccount = CreateAccount<double>(0.00, "USD", "Temp User");
     
     BulkTransfer<double>(
-        ref savingsAccount,
-        ref tempAccount,
+        refvar savingsAccount,
+        refvar tempAccount,
         amounts,
         descriptions
     );
     
     printf("\nTemporary account balance: ");
-    PrintValue<double>(tempAccount.Balance);
+    PrintValue(tempAccount.Balance);
     printf("\n");
 
     // 7. Demonstrate Pair generic with different types
