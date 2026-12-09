@@ -1,7 +1,7 @@
 # 🦅 Cvolo Programming Language
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
+[![.NET 11](https://img.shields.io/badge/.NET-11.0-512BD4?logo=dotnet)](https://dotnet.microsoft.com/)
 [![ANTLR](https://img.shields.io/badge/Parser-ANTLR_4-red?logo=antlr)](https://www.antlr.org/)
 [![LLVM](https://img.shields.io/badge/Backend-LLVM-6A1B9A?logo=llvm)](https://llvm.org/)
 
@@ -140,7 +140,7 @@ The Cvolo compiler is structured as a pipeline, leveraging established tools for
 > 🚧 **WIP Notice:** The compiler is in its early experimental phase. Direct compilation of complex programs is under active development.
 
 ### Prerequisites
-* [.NET 10 SDK](https://dotnet.microsoft.com/download)
+* [.NET 11 SDK](https://dotnet.microsoft.com/download)
 * LLVM (installed on your system and accessible in PATH)
 
 ### Building the Compiler

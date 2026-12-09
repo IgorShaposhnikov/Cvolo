@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
       - name: Ensure clang toolkit for source tests
         shell: pwsh
         run: |
@@ -69,7 +69,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 11.0.x
 
       # These are publish-time NativeAOT build prerequisites and the runtime clang/LLVM
       # toolchain used by the release smoke compilation. clang is an external prerequisite
@@ -110,7 +110,7 @@ jobs:
         run: |
           dotnet publish src/Cvolo/Cvolo.csproj `
             -c Release `
-            -f net10.0 `
+            -f net11.0 `
             -r '${{ matrix.rid }}' `
             --self-contained true `
             --nologo `
@@ -128,7 +128,7 @@ jobs:
             -Rid '${{ matrix.rid }}' `
             -SourceRevision '${{ github.sha }}' `
             -CompilerCompatibilityLine '${{ needs.validate.outputs.compatibilityLine }}' `
-            -TargetFramework 'net10.0'
+            -TargetFramework 'net11.0'
 
       - name: Extract exact final archive into clean smoke directory
         shell: pwsh
@@ -197,7 +197,7 @@ jobs:
             if ($manifest.schemaVersion -ne 1) { throw "Unexpected manifest schema for $rid" }
             if ($manifest.compilerVersion -cne $version) { throw "Manifest compilerVersion mismatch for $rid" }
             if ($manifest.sourceRevision -cne $revision) { throw "Manifest sourceRevision mismatch for $rid" }
-            if ($manifest.targetFramework -cne 'net10.0') { throw "Manifest targetFramework mismatch for $rid" }
+            if ($manifest.targetFramework -cne 'net11.0') { throw "Manifest targetFramework mismatch for $rid" }
             if ($manifest.rid -cne $rid) { throw "Manifest RID mismatch for $rid" }
             if ($manifest.publishMode -cne 'native-aot-single-file') { throw "Manifest publishMode mismatch for $rid" }
             if ($manifest.compilerCompatibilityLine -cne '${{ needs.validate.outputs.compatibilityLine }}') { throw "Manifest compilerCompatibilityLine mismatch for $rid" }
