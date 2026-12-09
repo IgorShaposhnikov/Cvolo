@@ -1,5 +1,8 @@
 using System.Numerics;
 using Cvolo.Analysis;
+using Cvolo.Analysis.Constants;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Core.AST.Base;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
@@ -233,6 +236,98 @@ public sealed class NumericConversionTests : CompilerTestBase
 
 		var (runCode, _) = ExecuteBinary(caseName, Category);
 		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Invalid arithmetic propagates through enclosing operations without
+	/// becoming an unsupported expression or a fabricated zero.
+	/// </summary>
+	[Theory]
+	[InlineData("/", DiagnosticIds.DivisionByZeroConstant)]
+	[InlineData("%", DiagnosticIds.DivisionByZeroConstant)]
+	public void InvalidConstantRetainsDiagnostic(string op, string diagnostic)
+	{
+		var one = new IntegerLiteralExpressionSyntax(default, 1);
+		var zero = new IntegerLiteralExpressionSyntax(default, 0);
+		var inner = new BinaryExpressionSyntax(default, one, op, zero);
+		var outer = new BinaryExpressionSyntax(default, inner, "+", one);
+
+		var result = ConstantExpressionEvaluator.Evaluate(outer, null, IntegerConstantPolicy.NumericProbe);
+		var invalid = Assert.IsType<ConstantInvalid>(result.Value);
+		Assert.Equal(diagnostic, invalid.DiagnosticId);
+	}
+
+	/// <summary>
+	/// Truncation uses the destination's actual range; finite values outside
+	/// that range and IEEE exceptional values are invalid, not saturated.
+	/// </summary>
+	[Theory]
+	[InlineData(127.9, "sbyte", 127L)]
+	[InlineData(-128.9, "sbyte", -128L)]
+	[InlineData(-0.9, "byte", 0L)]
+	[InlineData(255.9, "byte", 255L)]
+	[InlineData(128.0, "sbyte", null)]
+	[InlineData(-129.0, "sbyte", null)]
+	[InlineData(256.0, "byte", null)]
+	[InlineData(-1.0, "byte", null)]
+	[InlineData(double.PositiveInfinity, "int", null)]
+	[InlineData(double.NaN, "int", null)]
+	[InlineData(9223372036854775808.0, "long", null)]
+	public void FloatingToIntegerConstantChecksTruncatedRange(double value, string target, long? expected)
+	{
+		var context = new BindingContext();
+		var literal = new DoubleLiteralExpressionSyntax(default, value);
+		var cast = new UnaryExpressionSyntax(default, $"({target})", literal);
+
+		var result = ConstantExpressionEvaluator.Evaluate(cast, context, IntegerConstantPolicy.NumericProbe);
+		if (expected is null)
+		{
+			Assert.IsType<ConstantInvalid>(result.Value);
+			return;
+		}
+
+		var integer = Assert.IsType<IntegerConstant>(result.Value);
+		Assert.Equal(new BigInteger(expected.Value), integer.Value);
+		Assert.Equal(context.ResolveType(target), integer.Type);
+	}
+
+	/// <summary>
+	/// A native constant with no selected target is dependent, while an
+	/// oversized expression consumes only its own request's budget.
+	/// </summary>
+	[Fact]
+	public void ConstantResultsDistinguishDependentAndResourceLimit()
+	{
+		var native = new IntegerLiteralExpressionSyntax(default, 1, "nint");
+		var dependent = ConstantExpressionEvaluator.Evaluate(native, null, IntegerConstantPolicy.NumericProbe);
+		Assert.IsType<ConstantDependent>(dependent.Value);
+
+		ExpressionSyntax deep = new IntegerLiteralExpressionSyntax(default, 1);
+		for (var i = 0; i < 512; i++)
+		{
+			deep = new UnaryExpressionSyntax(default, "+", deep);
+		}
+
+		var exhausted = ConstantExpressionEvaluator.Evaluate(deep, null, IntegerConstantPolicy.NumericProbe);
+		Assert.IsType<ConstantResourceLimit>(exhausted.Value);
+
+		var retry = ConstantExpressionEvaluator.Evaluate(new IntegerLiteralExpressionSyntax(default, 1), null, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(retry.Value).Value);
+	}
+
+	/// <summary>
+	/// Cancellation is external to the semantic union and must not be
+	/// translated into an invalid constant.
+	/// </summary>
+	[Fact]
+	public void ConstantCancellationRemainsExternal()
+	{
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+		var expression = new IntegerLiteralExpressionSyntax(default, 1);
+
+		Assert.Throws<OperationCanceledException>(() =>
+			ConstantExpressionEvaluator.Evaluate(expression, null, IntegerConstantPolicy.NumericProbe, cancellation.Token));
 	}
 
 }

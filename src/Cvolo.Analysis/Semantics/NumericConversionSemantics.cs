@@ -49,22 +49,15 @@ public static class NumericConversionSemantics
 
 	public static bool TryEvaluateIntegerConstant(ExpressionSyntax expression, BindingContext? context, out BigInteger value, out TypeSymbol? typedSource)
 	{
-		// Existing layout operators admit exact floating conversions even though
-		// their storage value has the native unsigned type.
-		if (context is not null && (expression is SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax)
-			&& ConstantExpressionEvaluator.TryEvaluateLayout(expression, context, out var layoutValue))
+		if (ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.NumericProbe) is IntegerConstant integer)
 		{
-			value = layoutValue;
-			typedSource = null;
+			value = integer.Value;
+			// Preserve the existing direct-layout implicit conversion exception.
+			typedSource = IsDirectLayout(expression) ? null : integer.Type;
 			return true;
 		}
 
-		if (ConstantExpressionEvaluator.TryEvaluateTypedInteger(expression, context, out value, out var type, IntegerConstantPolicy.NumericProbe))
-		{
-			typedSource = type;
-			return true;
-		}
-
+		value = BigInteger.Zero;
 		typedSource = null;
 		return false;
 	}
@@ -77,16 +70,16 @@ public static class NumericConversionSemantics
 			return false;
 		}
 
-		if (TryEvaluateIntegerConstant(expression, context, out var integer, out var typedSource)
-			&& (typedSource is null || (!typedSource.Equals(TypeSymbol.NInt) && !typedSource.Equals(TypeSymbol.NUInt)))
-			&& IsExactlyRepresentable(integer, target))
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.NumericProbe);
+		if (result is IntegerConstant integer
+			&& (IsDirectLayout(expression) || (!integer.Type.Equals(TypeSymbol.NInt) && !integer.Type.Equals(TypeSymbol.NUInt)))
+			&& IsExactlyRepresentable(integer.Value, target))
 		{
-			value = FloatingConstant.FromInteger(integer, target).Value;
+			value = FloatingConstant.FromInteger(integer.Value, target).Value;
 			return true;
 		}
 
-		if (ConstantExpressionEvaluator.TryEvaluateFloating(expression, context, out var floating)
-			&& IsImplicitConversionAllowed(target, floating.Type))
+		if (result is FloatingConstant floating && IsImplicitConversionAllowed(target, floating.Type))
 		{
 			value = FloatingConstant.FromDouble(floating.Value, target).Value;
 			return true;
@@ -94,6 +87,14 @@ public static class NumericConversionSemantics
 
 		value = 0;
 		return false;
+	}
+
+	/// <summary>
+	/// Direct layout operators retain their established exact-conversion policy.
+	/// </summary>
+	private static bool IsDirectLayout(ExpressionSyntax expression)
+	{
+		return expression is SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax;
 	}
 
 	private static bool IsIntegerDomainExactlyRepresentable(TypeSymbol source, TypeSymbol target)
