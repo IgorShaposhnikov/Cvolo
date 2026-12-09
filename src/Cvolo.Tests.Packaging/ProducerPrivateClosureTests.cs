@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using System.Text.Json;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Packages;
 using Cvolo.Packaging;
@@ -122,6 +123,57 @@ global int Counter = 0;
 		Assert.Contains(
 			allUnits.SelectMany(unit => unit.NamespaceDeclaration!.Members),
 			member => member is GlobalVariableDeclarationSyntax { Name: "Counter" });
+	}
+
+	/// <summary>
+	/// Every generic aggregate omitted from API rehydration must be recovered from
+	/// Sector 5 with its producer visibility, including private helper templates.
+	/// </summary>
+	[Fact]
+	public void TemplateSourceRetainsGenericUnionAndPrivateGenericDependencies()
+	{
+		using var archive = BuildArchive("""
+namespace Lib;
+
+public union Choice<T>
+{
+    T Item;
+    void Empty;
+}
+
+struct Hidden<T>
+{
+    T Value;
+}
+
+union HiddenChoice<T>
+{
+    T Item;
+    void Empty;
+}
+
+protocol HiddenContract
+{
+    int Read();
+}
+
+alias HiddenAlias<T> = Hidden<T>;
+
+struct Ordinary
+{
+    int Value;
+}
+""");
+
+		var unit = Assert.Single(PackageTemplateSource.Read(archive, "Lib", "1.0.0"));
+		var members = unit.NamespaceDeclaration!.Members;
+
+		Assert.Contains(members, member => member is UnionDeclarationSyntax { Name: "Choice", Visibility: Visibility.Public });
+		Assert.Contains(members, member => member is StructDeclarationSyntax { Name: "Hidden" } type && type.Visibility != Visibility.Public);
+		Assert.Contains(members, member => member is UnionDeclarationSyntax { Name: "HiddenChoice" } type && type.Visibility != Visibility.Public);
+		Assert.Contains(members, member => member is ProtocolDeclarationSyntax { Name: "HiddenContract" });
+		Assert.Contains(members, member => member is TypeAliasDeclarationSyntax { Name: "HiddenAlias" });
+		Assert.DoesNotContain(members, member => member is StructDeclarationSyntax { Name: "Ordinary" });
 	}
 
 	private CvlArchive BuildArchive(string librarySource)

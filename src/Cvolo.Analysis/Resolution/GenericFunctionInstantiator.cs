@@ -124,6 +124,17 @@ internal sealed class GenericFunctionInstantiator(
 		if (candidate.Cached)
 			return instSymbol;
 
+		// A compiled concrete declaration can be imported without source. A new
+		// generic instance cannot: there is no checked body to demand from API metadata.
+		if (!candidate.Declaration.HasBody && context.ExternalPackageUnits.Contains(candidate.Unit))
+		{
+			var reportUnit = context.CurrentUnit ?? candidate.Unit;
+			context.Diagnostics.Report(context.FileContexts[reportUnit], candidate.Declaration.NameSpan,
+				$"Imported generic function '{candidate.Declaration.Name}' has no source template body. Rebuild the package with its generic template source.",
+				DiagnosticIds.ImportedGenericTemplateBodyUnavailable);
+			return null;
+		}
+
 		var key = candidate.Key;
 		var templateDecl = candidate.Declaration;
 		var templateUnit = candidate.Unit;

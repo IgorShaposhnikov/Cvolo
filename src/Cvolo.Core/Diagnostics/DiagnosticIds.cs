@@ -1475,4 +1475,9 @@ public static class DiagnosticIds
 	/// A callable declaration contains concrete type arguments instead of generic parameter binders.
 	/// </summary>
 	public const string SourceGenericSpecializationNotSupported = "CVL4230";
+
+	/// <summary>
+	/// An imported generic callable needs a body that is not present in the producer's template source.
+	/// </summary>
+	public const string ImportedGenericTemplateBodyUnavailable = "CVL4231";
 }
