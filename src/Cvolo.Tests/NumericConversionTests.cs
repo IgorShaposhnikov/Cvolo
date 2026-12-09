@@ -199,6 +199,39 @@ public sealed class NumericConversionTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The operation execution boundary consumes selected types and target
+	/// facts directly, without a binding context or source name resolution.
+	/// </summary>
+	[Fact]
+	public void SelectedConstantOperationsExecuteWithoutBindingContext()
+	{
+		var target = TargetContext.Create("i686-pc-linux-gnu", 4);
+		var input = new IntegerConstant(TypeSymbol.ULong, new BigInteger(4294967295UL), 64);
+		var cast = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.ConvertInteger, TypeSymbol.ULong, TypeSymbol.NInt);
+		var native = Assert.IsType<IntegerConstant>(ConstantOperationEvaluator.EvaluateUnary(cast, input, target).Value);
+		Assert.Equal(TypeSymbol.NInt, native.Type);
+		Assert.Equal(32, native.Width);
+		Assert.Equal(new BigInteger(-1), native.Value);
+		Assert.IsType<ConstantDependent>(ConstantOperationEvaluator.EvaluateUnary(cast, input, null).Value);
+		Assert.IsType<ConstantUnsupported>(ConstantOperationEvaluator.EvaluateUnary(cast, new BooleanConstant(true), target).Value);
+
+		var negate = new BoundConstantUnaryOperation(ConstantUnaryOperationKind.Negate, TypeSymbol.NInt, TypeSymbol.NInt);
+		var positive = Assert.IsType<IntegerConstant>(ConstantOperationEvaluator.EvaluateUnary(negate, native, target).Value);
+		Assert.Equal(BigInteger.One, positive.Value);
+
+		var left = new IntegerLiteralExpressionSyntax(default, 2147483647);
+		var right = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, left, "+", right);
+		var binding = BinaryExpressionBinder.BindScalarBuiltin(sum, TypeSymbol.Int)!;
+		var maximum = new IntegerConstant(TypeSymbol.Int, new BigInteger(int.MaxValue), 32);
+		var one = new IntegerConstant(TypeSymbol.Int, BigInteger.One, 32);
+		var wrapped = Assert.IsType<IntegerConstant>(ConstantOperationEvaluator.EvaluateBinary(binding, maximum, one, target).Value);
+		Assert.Equal(TypeSymbol.Int, wrapped.Type);
+		Assert.Equal(new BigInteger(int.MinValue), wrapped.Value);
+		Assert.IsType<ConstantUnsupported>(ConstantOperationEvaluator.EvaluateBinary(binding, new BooleanConstant(true), one, target).Value);
+	}
+
+	/// <summary>
 	/// Ordinary consumers agree on the independently expected wrapped value.
 	/// Checked extents deliberately retain their wider signed arithmetic.
 	/// </summary>
