@@ -58,9 +58,9 @@ internal sealed class StaticInitializerPlanner(BindingContext context)
 	}
 
 	/// <summary>
-	/// Builds a previously authorized default recipe. Tagged options require
-	/// their active empty variant, even inside nested arrays and structs.
-	/// Raw zero storage is used only when no such discriminator is needed.
+	/// Builds the initial storage recipe after the consumer's formation
+	/// policy is validated. An implicit storage reservation is not a
+	/// semantic default(T). Tagged options still require their empty tag.
 	/// </summary>
 	private StaticInitializerPlan BuildDefault(TypeSymbol type)
 	{
@@ -85,7 +85,7 @@ internal sealed class StaticInitializerPlanner(BindingContext context)
 
 	/// <summary>
 	/// Captures every physical input field, including omitted fields whose
-	/// existing global formation policy supplies a validated default. No field lookup in
+	/// existing global formation policy supplies initial storage. No field lookup in
 	/// the source initializer is needed by code generation.
 	/// </summary>
 	private StaticInitializerPlan? BuildAggregate(StructTypeSymbol structure, StructInitializationExpressionSyntax initializer)

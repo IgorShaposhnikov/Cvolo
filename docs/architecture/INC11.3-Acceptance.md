@@ -56,3 +56,7 @@ foreach ($project in $projects) {
 ```
 
 The checkpoint must not be used to close G-CONST or declare all C1–C7 passed. Final evidence must include the exact accepted SHA and the disposition of remaining findings. No additional CTFE, reflection, const generic syntax or full HIR/MIR implementation is authorized by this report.
+
+## Regression correction: implicit global storage
+
+The local compiler suite reported two failures in the existing UnboundFactory fixture after the static-default change: CVL4196 on `global var Node g;`. This declaration reserves storage for later unbound initialization; it is not an explicit semantic default(T). The correction preserves that distinction, keeps the safe-delegate non-null invariant for active aggregate slots, and retains explicit field/defaultability checks. The original UnboundFactory source and both assertions are unchanged. Added negative tests distinguish explicit reference-bearing default from implicit storage and ensure a reference field does not hide a later safe-delegate field. Fresh execution is required.

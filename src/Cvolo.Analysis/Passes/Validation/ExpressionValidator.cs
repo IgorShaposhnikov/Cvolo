@@ -2110,15 +2110,15 @@ internal sealed class ExpressionValidator(
 	}
 
 	/// <summary>
-	/// Checks implicit aggregate defaults and field-slot defaults before any
-	/// static storage plan is published. Uses the same formation authority
-	/// as executable defaults, including imported certificates.
+	/// Distinguishes implicit global storage from explicit field defaults.
+	/// Only explicit defaults require semantic defaultability; reserved
+	/// storage preserves the legacy unbound formation contract.
 	/// </summary>
 	internal void ValidateGlobalDefaultSlots(TypeSymbol target, ExpressionSyntax? initializer, TextSpan origin)
 	{
-		if (initializer is null && target is StructTypeSymbol or ArrayTypeSymbol)
+		if (initializer is null)
 		{
-			ValidateDefaultPlan(new DefaultExpressionSyntax(origin, null), target, GeneralFormationContext.Instance, context.Defaultability);
+			ValidateImplicitGlobalStorage(target, origin);
 			return;
 		}
 
@@ -2130,10 +2130,7 @@ internal sealed class ExpressionValidator(
 			var member = aggregate.Initializers.FirstOrDefault(candidate => candidate.MemberName == field.Name);
 			if (member is null)
 			{
-				// The global grammar has historically admitted omitted fields.
-				// Their implicit default still needs a valid formation recipe.
-				var formation = new EmbeddedFormationContext($"{structure.Name}.{field.Name}");
-				ValidateDefaultPlan(new DefaultExpressionSyntax(aggregate.Span, null), field.Type, formation, context.Defaultability);
+				ValidateImplicitGlobalStorage(field.Type, aggregate.Span);
 			}
 			else if (member.Expression is DefaultExpressionSyntax fieldDefault)
 			{
@@ -2144,6 +2141,20 @@ internal sealed class ExpressionValidator(
 				ValidateGlobalDefaultSlots(field.Type, member.Expression, member.Expression.Span);
 			}
 		}
+	}
+
+	/// <summary>
+	/// Enforces the safe-delegate invariant without requiring default(T)
+	/// eligibility for storage that has no explicit initializer.
+	/// </summary>
+	private void ValidateImplicitGlobalStorage(TypeSymbol type, TextSpan origin)
+	{
+		if (context.Defaultability.GetImplicitGlobalStorageFailure(type) is not { } reason)
+			return;
+
+		context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], origin,
+			$"Type '{type.Name}' cannot be implicitly initialized in global storage: {reason}",
+			DiagnosticIds.DefaultNotAllowedForType);
 	}
 
 	/// <summary>

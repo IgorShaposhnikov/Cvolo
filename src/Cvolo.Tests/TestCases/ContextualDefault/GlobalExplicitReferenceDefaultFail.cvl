@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: Explicit default of a reference-bearing struct remains invalid,
+/// unlike the legacy implicit global storage reservation (CVL4196).
+/// </summary>
+
+struct Node
+{
+    refvar Node Next;
+    int Value;
+}
+
+global var Node Root = default(Node);
+
+int main()
+{
+    return 0;
+}

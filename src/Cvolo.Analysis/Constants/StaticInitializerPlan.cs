@@ -10,8 +10,9 @@ namespace Cvolo.Analysis.Constants;
 public union StaticInitializerPlan(StaticZeroInitializer, StaticIntegerInitializer, StaticFloatingInitializer, StaticAggregateInitializer, StaticFunctionInitializer, StaticArrayInitializer, StaticTaggedInitializer);
 
 /// <summary>
-/// A zero-initialization explicitly authorized by declaration/default formation.
-/// It is not an error recovery value.
+/// Zero storage authorized by declaration/default formation, including
+/// implicit global storage reserved for later unbound initialization.
+/// It is not a semantic defaultability proof or an error recovery value.
 /// </summary>
 public sealed record StaticZeroInitializer;
 

@@ -64,6 +64,8 @@ public sealed class ContextualDefaultTests : CompilerTestBase
 	[InlineData("GlobalDelegateFieldDefaultFail", "CVL4196")]
 	[InlineData("GlobalDelegateFieldOmittedFail", "CVL4196")]
 	[InlineData("GlobalDelegateArrayDefaultFail", "CVL4196")]
+	[InlineData("GlobalExplicitReferenceDefaultFail", "CVL4196")]
+	[InlineData("GlobalReferenceAndDelegateStorageFail", "CVL4196")]
 	[InlineData("DefaultNoneToRawPtrFail", "CVL4188")]
 	public void Semantic_Rejections(string caseName, string expectedError)
 	{

@@ -46,6 +46,60 @@ public sealed class DefaultabilityAnalyzer
 	}
 
 	/// <summary>
+	/// Checks the non-null delegate invariant for implicit global storage.
+	/// Reserving storage is not default(T): legacy reference-bearing storage
+	/// may be formed later by unbound code. Only an active safe delegate
+	/// slot is forbidden from acquiring the implicit zero representation.
+	/// </summary>
+	internal string? GetImplicitGlobalStorageFailure(TypeSymbol type)
+	{
+		return FindImplicitDelegate(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+	}
+
+	/// <summary>
+	/// Follows by-value storage, not reference targets or inactive union
+	/// variants. Canonical Option formation selects None.
+	/// </summary>
+	private static string? FindImplicitDelegate(TypeSymbol type, HashSet<TypeSymbol> visited)
+	{
+		if (!visited.Add(type))
+			return null;
+
+		switch (type)
+		{
+			case DelegateTypeSymbol { IsNative: false }:
+				return "delegates are non-null values";
+
+			case StructTypeSymbol structure:
+				foreach (var field in structure.StorageFields)
+				{
+					if (FindImplicitDelegate(field.Type, visited) is { } reason)
+						return $"field '{field.Name}': {reason}";
+				}
+
+				break;
+
+			case ArrayTypeSymbol { Size: > 0 } array:
+				if (FindImplicitDelegate(array.ElementType, visited) is { } elementReason)
+					return $"element type '{array.ElementType.Name}': {elementReason}";
+
+				break;
+
+			case UnionTypeSymbol { IsCanonicalOption: false, IsUnsafe: false } union:
+				// The legacy zero representation selects the first variant.
+				if (union.Fields.FirstOrDefault() is { IsVoidVariant: false } first
+					&& FindImplicitDelegate(first.Type, visited) is { } variantReason)
+				{
+					return $"variant '{first.Name}': {variantReason}";
+				}
+
+				break;
+		}
+
+		return null;
+	}
+
+	/// <summary>
 	/// Captures exactly the facts used by the existing default rules. Imported struct
 	/// authorization is evaluated against the current binding context, never a cached callback.
 	/// </summary>
