@@ -17,10 +17,10 @@ public sealed class ConsumerTests
 			using var fixture = TempProject.Create(("Main.cvl", "int main() { return 0; }"));
 			using var consumer = CreateConsumerProject(fixture);
 
-			var build = RunDotnet($"build \"{consumer.Dir}\" --nologo -v q --framework net10.0");
+			var build = RunDotnet($"build \"{consumer.Dir}\" --nologo -v q --framework net11.0");
 			Assert.Equal(0, build.ExitCode);
 
-			var consumerBin = Path.Combine(consumer.Dir, "bin", "Debug", "net10.0");
+			var consumerBin = Path.Combine(consumer.Dir, "bin", "Debug", "net11.0");
 			var run = RunDotnet($"exec \"{Path.Combine(consumerBin, "Consumer.dll")}\" \"{fixture.ProjectFilePath}\"");
 			Assert.Equal(0, run.ExitCode);
 			Assert.Equal("0", run.Output.Trim());
@@ -35,10 +35,10 @@ public sealed class ConsumerTests
 			using var fixture = TempProject.Create(("Main.cvl", "int main( {"));
 			using var consumer = CreateConsumerProject(fixture);
 
-			var build = RunDotnet($"build \"{consumer.Dir}\" --nologo -v q --framework net10.0");
+			var build = RunDotnet($"build \"{consumer.Dir}\" --nologo -v q --framework net11.0");
 			Assert.Equal(0, build.ExitCode);
 
-			var consumerBin = Path.Combine(consumer.Dir, "bin", "Debug", "net10.0");
+			var consumerBin = Path.Combine(consumer.Dir, "bin", "Debug", "net11.0");
 			var run = RunDotnet($"exec \"{Path.Combine(consumerBin, "Consumer.dll")}\" \"{fixture.ProjectFilePath}\"");
 			Assert.Equal(0, run.ExitCode);
 			var errors = int.Parse(run.Output.Trim());
@@ -54,10 +54,10 @@ public sealed class ConsumerTests
 			using var fixture = TempProject.Create(("Main.cvl", "int main() { return 0; }"));
 			using var consumer = CreateConsumerProject(fixture);
 
-			var build = RunDotnet($"build \"{consumer.Dir}\" --nologo -v q --framework net10.0");
+			var build = RunDotnet($"build \"{consumer.Dir}\" --nologo -v q --framework net11.0");
 			Assert.Equal(0, build.ExitCode);
 
-			var consumerBin = Path.Combine(consumer.Dir, "bin", "Debug", "net10.0");
+			var consumerBin = Path.Combine(consumer.Dir, "bin", "Debug", "net11.0");
 			var consumerAssembly = Path.Combine(consumerBin, "Consumer.dll");
 			using var stream = File.OpenRead(consumerAssembly);
 			using var peReader = new PEReader(stream);
@@ -89,7 +89,7 @@ public sealed class ConsumerTests
 			<Project Sdk="Microsoft.NET.Sdk">
 				<PropertyGroup>
 					<OutputType>Exe</OutputType>
-					<TargetFramework>net10.0</TargetFramework>
+					<TargetFramework>net11.0</TargetFramework>
 					<Nullable>enable</Nullable>
 					<ImplicitUsings>enable</ImplicitUsings>
 					<EnableDefaultCompileItems>false</EnableDefaultCompileItems>

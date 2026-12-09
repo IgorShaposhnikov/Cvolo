@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- **.NET 10 SDK** — required to build and run the compiler
+- **.NET 11 SDK** — required to build and run the compiler
 - **LLVM / Clang** — required for native `.exe`/`.dll` output. Install from [llvm.org](https://github.com/llvm/llvm-project/releases) and ensure `clang` is on your PATH.
 
 ## Building the Compiler
