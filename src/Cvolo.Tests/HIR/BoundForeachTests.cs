@@ -1,0 +1,100 @@
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Statements;
+using Cvolo.Tests.Core;
+
+namespace Cvolo.Tests.HIR;
+
+public sealed class BoundForeachTests : CompilerTestBase
+{
+	/// <summary>
+	/// Fixed-array loops retain the original storage, detached item locals
+	/// and exact lexical control targets, including an outer continue.
+	/// </summary>
+	[Fact]
+	public void FixedArrayForeachRetainsItemAndControlIdentities()
+	{
+		var (_, context) = AnalyzeProject("ForEach/BoundForeachBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "SumBoundForeach");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var loops = body.Operations.OfType<HirForeach>().ToArray();
+		Assert.Equal(2, loops.Length);
+		var inner = loops[0];
+		var outer = loops[1];
+		Assert.Equal(ForEachVariableKind.Val, inner.Selection.BindingKind);
+		Assert.Equal(ForEachVariableKind.Var, outer.Selection.BindingKind);
+		Assert.Equal(3, outer.Selection.Extent);
+		Assert.Equal(TypeSymbol.Int.Identity, outer.Selection.Element);
+		Assert.True(body.Locals[outer.Item.Ordinal].IsMutable);
+		Assert.False(body.Locals[inner.Item.Ordinal].IsMutable);
+		Assert.NotEqual(inner.Item, outer.Item);
+		var outerPlace = Assert.IsType<HirLocalPlace>(body.GetOperation(outer.Collection));
+		var innerPlace = Assert.IsType<HirLocalPlace>(body.GetOperation(inner.Collection));
+		Assert.Equal(outerPlace.Local, innerPlace.Local);
+		Assert.Contains(body.Operations.OfType<HirJump>(), jump => jump.IsContinue && jump.Target == outer.Body.Id);
+		Assert.Contains(body.Operations.OfType<HirJump>(), jump => !jump.IsContinue && jump.Target == inner.Body.Id);
+
+		var wrongExtent = outer with { Selection = outer.Selection with { Extent = 4 } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(outer.Id.Ordinal, wrongExtent) }));
+		var wrongItem = outer with { Item = inner.Item };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(outer.Id.Ordinal, wrongItem) }));
+	}
+
+	/// <summary>
+	/// The structural plan captures the selected methods and the distinction
+	/// between a readonly reference, a detached copy and a mutable reference.
+	/// </summary>
+	[Theory]
+	[InlineData("UserDefinedBasic", ForEachVariableKind.Val, false, false)]
+	[InlineData("ValRefCurrent", ForEachVariableKind.Val, true, true)]
+	[InlineData("VarRefCurrent", ForEachVariableKind.Var, true, false)]
+	[InlineData("RefVarEnumerator", ForEachVariableKind.RefVar, true, true)]
+	public void StructuralForeachRetainsSelectedMembers(string name, ForEachVariableKind kind, bool returnsReference, bool referenceBinding)
+	{
+		var (_, context) = AnalyzeProject($"ForEach/{name}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var plan = Assert.Single(context.ResolvedForeachPlans.Values, candidate => Path.GetFileName(candidate.Origin.FilePath) == $"{name}.cvl");
+		var selection = Assert.IsType<HirEnumeratorSelection>(plan.Enumerator);
+		Assert.Equal(kind, plan.BindingKind);
+		Assert.Equal(returnsReference, plan.CurrentReturnsReference);
+		Assert.Equal(referenceBinding, plan.IsReferenceBinding);
+		Assert.Equal(TypeSymbol.Int.Identity, plan.Element);
+		Assert.Null(plan.Extent);
+		Assert.Equal(TypeSymbol.Bool.Identity, selection.MoveNext.ReturnType);
+		Assert.Equal(!referenceBinding, plan.Binding.Equals(plan.Element));
+		foreach (var signature in new[] { selection.GetEnumerator, selection.MoveNext, selection.Current })
+		{
+			var method = Assert.Single(context.DeclaredFunctionSymbols.Values.Distinct(), candidate => context.GetSelectedCallableIdentity(candidate).Equals(signature.Callable));
+			Assert.Equal(method.ReturnType.Identity, signature.ReturnType);
+			Assert.Equal(method.Parameters.Select(parameter => parameter.Type.Identity), signature.Parameters.Select(parameter => parameter.Type));
+		}
+	}
+
+	[Fact]
+	public void SliceForeachDoesNotInventFixedExtent()
+	{
+		var (_, context) = AnalyzeProject("ForEach/SliceParam.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var plan = Assert.Single(context.ResolvedForeachPlans.Values, candidate => Path.GetFileName(candidate.Origin.FilePath) == "SliceParam.cvl");
+		Assert.Null(plan.Extent);
+		Assert.Null(plan.Enumerator);
+		Assert.Equal(TypeSymbol.Int.Identity, plan.Element);
+		Assert.False(plan.IsReferenceBinding);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FixedArrayForeachPreservesNativeExecution(string optimization)
+	{
+		const string file = "ForEach/BoundForeachBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundForeachBody", "ForEach");
+		Assert.Equal(0, runCode);
+	}
+}

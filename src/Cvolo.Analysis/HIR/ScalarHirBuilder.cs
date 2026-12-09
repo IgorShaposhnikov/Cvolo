@@ -3,6 +3,7 @@ using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -67,7 +68,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool IsStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || _shapes.ContainsKey(type.Identity) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+		return IsScalar(type) || _shapes.ContainsKey(type.Identity) || CaptureFixedArray(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+	}
+
+	/// <summary>
+	/// Freezes a scalar fixed array from its already bound declaration type,
+	/// including when the enclosing body is outside the finite replay domain.
+	/// </summary>
+	private bool CaptureFixedArray(TypeSymbol type)
+	{
+		if (type is not ArrayTypeSymbol { Size: > 0 } array || !IsScalar(array.ElementType))
+			return false;
+
+		_shapes.TryAdd(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
+		return true;
 	}
 
 	/// <summary>
@@ -336,6 +350,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				var value = declaration.Initializer switch
 				{
 					BorrowExpressionSyntax borrow => BindBorrow(borrow, symbol.Type.Identity),
+					ArrayInitializationExpressionSyntax array when _shapes.GetValueOrDefault(symbol.Type.Identity) is HirArrayShape shape
+						=> BindArrayInitializer(array, shape),
 					{ } initializer => BindValue(initializer),
 					_ => null
 				};
@@ -393,6 +409,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case ForStatementSyntax { Body: BlockStatementSyntax loopBlock } loop:
 				return BindFor(loop, loopBlock);
+
+			case ForEachStatementSyntax loop:
+				return BindForeach(loop);
 
 			case BreakStatementSyntax jump:
 				return BindJump(jump, jump.TargetLabel, false);
@@ -567,6 +586,57 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place)).Id;
+	}
+
+	/// <summary>
+	/// Lifts the fixed-array value-binding subset of the selected iteration.
+	/// Reference bindings, slices and structural iterators need additional
+	/// lifetime and receiver operations before complete HIR publication.
+	/// </summary>
+	private HirOperationId? BindForeach(ForEachStatementSyntax syntax)
+	{
+		if (!context.ResolvedForeachPlans.TryGetValue(syntax, out var plan) || plan.Origin != Origin(syntax)
+			|| plan.Enumerator is not null || plan.IsReferenceBinding || plan.CurrentReturnsReference
+			|| plan.BindingKind is not (ForEachVariableKind.Val or ForEachVariableKind.Var)
+			|| !plan.Binding.Equals(plan.Element) || BindPlace(syntax.Collection) is not HirLocalPlace collection
+			|| !collection.Type.Equals(plan.Collection) || _shapes.GetValueOrDefault(collection.Type) is not HirArrayShape array
+			|| array.Extent != plan.Extent || !array.Element.Equals(plan.Element))
+			return null;
+
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		try
+		{
+			if (!AddLocal(syntax.ItemName, plan.Binding, syntax, false, plan.BindingKind == ForEachVariableKind.Var, out var item)
+				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
+				return null;
+
+			return Add(new HirForeach(NextId(), Origin(syntax), plan, collection.Id, item.Id, body)).Id;
+		}
+		finally
+		{
+			_scopes.Pop();
+		}
+	}
+
+	/// <summary>
+	/// Uses the bound array type of a declaration, never a guessed element
+	/// type or an invented default for missing initializer operands.
+	/// </summary>
+	private HirArrayValue? BindArrayInitializer(ArrayInitializationExpressionSyntax syntax, HirArrayShape shape)
+	{
+		if (syntax.Elements.Count != shape.Extent)
+			return null;
+
+		var elements = ImmutableArray.CreateBuilder<HirOperationId>();
+		foreach (var expression in syntax.Elements)
+		{
+			if (BindValue(expression) is not { } value || !value.Type.Equals(shape.Element))
+				return null;
+
+			elements.Add(value.Id);
+		}
+
+		return Add(new HirArrayValue(NextId(), Origin(syntax), shape.Type, elements.ToImmutable()));
 	}
 
 	/// <summary>

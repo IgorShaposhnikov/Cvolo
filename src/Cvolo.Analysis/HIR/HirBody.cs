@@ -235,6 +235,14 @@ internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationI
 	HirRegion Body, HirOperationId Increment) : HirOperation(Id, Origin);
 
 /// <summary>
+/// Iterates a fixed array place without copying the collection. Each
+/// iteration introduces a fresh detached item; continue advances the
+/// index and break exits the region. The selected extent is not an operand.
+/// </summary>
+internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirForeachPlan Selection,
+	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin);
+
+/// <summary>
 /// A control exit names the enclosing region identity, never a source label.
 /// Continue targets a loop body; the loop operation determines whether
 /// its increment must execute before reevaluating the condition.

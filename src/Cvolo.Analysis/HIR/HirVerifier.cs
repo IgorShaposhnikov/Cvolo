@@ -1,6 +1,7 @@
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -498,6 +499,23 @@ internal static class HirVerifier
 
 					break;
 
+				case HirForeach loop:
+				{
+					var selection = loop.Selection;
+					if (selection.Origin != loop.Origin || selection.Enumerator is not null || selection.IsReferenceBinding
+						|| selection.CurrentReturnsReference || selection.BindingKind is not (ForEachVariableKind.Val or ForEachVariableKind.Var)
+						|| Use(loop.Collection) is not HirLocalPlace collection || !collection.Type.Equals(selection.Collection)
+						|| body.StorageShapes.GetValueOrDefault(collection.Type) is not HirArrayShape array
+						|| array.Extent != selection.Extent || !array.Element.Equals(selection.Element)
+						|| !selection.Binding.Equals(selection.Element) || Local(loop.Item) is not { IsParameter: false } item
+						|| !item.Type.Equals(selection.Binding) || item.Origin != loop.Origin
+						|| item.IsMutable != (selection.BindingKind == ForEachVariableKind.Var)
+						|| !CheckRegion(loop.Body, index) || loop.Body.Statements.Any(statement => statement.Ordinal <= loop.Collection.Ordinal))
+						return false;
+
+					break;
+				}
+
 				case HirJump jump when ReferenceEquals(jump.Target.Revision, body.Revision) && jump.Target.Ordinal >= 0:
 					break;
 
@@ -829,6 +847,16 @@ internal static class HirVerifier
 			return valid;
 		}
 
+		bool VisitForeach(HirForeach loop)
+		{
+			if (!Visit(loop.Collection) || !declared.Add(loop.Item) || !visible.Add(loop.Item))
+				return false;
+
+			var valid = VisitRegion(loop.Body, true);
+			visible.Remove(loop.Item);
+			return valid;
+		}
+
 		bool VisitTry(HirTry attempt)
 		{
 			if (!VisitRegion(attempt.Body, isTryBody: true))
@@ -884,6 +912,7 @@ internal static class HirVerifier
 				HirIf branch => Visit(branch.Condition) && VisitRegion(branch.Then) && (branch.Else is null || VisitRegion(branch.Else)),
 				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),
 				HirFor loop => VisitFor(loop),
+				HirForeach loop => VisitForeach(loop),
 				HirJump jump => targets.TryGetValue(jump.Target, out var isLoop) && (!jump.IsContinue || isLoop),
 				_ => true
 			};
