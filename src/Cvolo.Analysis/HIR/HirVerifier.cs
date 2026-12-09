@@ -122,6 +122,23 @@ internal static class HirVerifier
 
 					break;
 
+				case HirOptionValue optionValue:
+					if (body.StorageShapes.GetValueOrDefault(optionValue.Type) is not HirOptionShape optionShape)
+						return false;
+
+					if (optionValue.VariantOrdinal == optionShape.NoneOrdinal)
+					{
+						if (optionValue.Payload is not null)
+							return false;
+					}
+					else if (optionValue.VariantOrdinal != optionShape.SomeOrdinal || optionValue.Payload is not { } payloadId
+						|| Operand(payloadId) is not { } payload || !payload.Type.Equals(optionShape.Payload))
+					{
+						return false;
+					}
+
+					break;
+
 				case HirCoalesce coalesce:
 					if (Operand(coalesce.Left) is not { } optional || Operand(coalesce.Right) is not { } fallback
 						|| coalesce.Left.Ordinal >= coalesce.Right.Ordinal || !IsValidCoalesce(body, coalesce, optional, fallback))
@@ -622,6 +639,7 @@ internal static class HirVerifier
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
 				HirConditional conditional => Visit(conditional.Condition) && Visit(conditional.Then) && Visit(conditional.Else),
 				HirCoalesce coalesce => Visit(coalesce.Left) && Visit(coalesce.Right),
+				HirOptionValue { Payload: { } payload } => Visit(payload),
 				HirCall call => call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirDeclaration { Initializer: { } initializer } => Visit(initializer),

@@ -93,6 +93,13 @@ internal sealed record HirConditional(HirOperationId Id, HirOrigin Origin, TypeI
 internal sealed record HirCoalesce(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Left, HirOperationId Right, CoalesceResultMode Mode, CoalesceRightConversion RightConversion) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// Constructs the selected logical Option variant. None has no executable
+/// payload; Some evaluates its operand exactly once.
+/// </summary>
+internal sealed record HirOptionValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
+
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
 	ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type)
 {

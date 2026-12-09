@@ -3732,6 +3732,8 @@ internal sealed class ExpressionValidator(
 		}
 
 		var init = initializers[0];
+		context.ResolvedOptionInitializers.Remove(init);
+		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
 		var field = unionType.FindField(init.MemberName);
 		if (field is null)
 		{
@@ -3792,7 +3794,18 @@ internal sealed class ExpressionValidator(
 			}
 		}
 
-		return context.HasInvalidAggregateMembers(unionType.Name, isUnion: true) ? null : unionType;
+		if (context.HasInvalidAggregateMembers(unionType.Name, isUnion: true))
+			return null;
+
+		if (unionType.IsCanonicalOption && !unionType.Identity.IsDependent
+			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && initType is not null && field.Type.Equals(initType))
+		{
+			var ordinal = Array.IndexOf(unionType.Fields.ToArray(), field);
+			if (ordinal >= 0)
+				context.ResolvedOptionInitializers[init] = (unionType, ordinal);
+		}
+
+		return unionType;
 	}
 
 	/// <summary>

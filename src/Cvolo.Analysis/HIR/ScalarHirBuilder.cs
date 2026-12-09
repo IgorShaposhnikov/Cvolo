@@ -541,8 +541,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case IdentifierExpressionSyntax identifier when FindLocal(identifier.Name) is { } local:
 				return Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));
 
+			case MemberAccessExpressionSyntax member when context.ResolvedTargetTypedOptionNone.TryGetValue(member, out var target):
+				if (target is null || !CaptureOption(target) || _shapes[target.Identity] is not HirOptionShape none)
+					return null;
+
+				return Add(new HirOptionValue(NextId(), Origin(member), target.Identity, none.NoneOrdinal, null));
+
 			case MemberAccessExpressionSyntax or IndexExpressionSyntax:
 				return BindPlace(expression) is { } place ? Add(new HirLoad(NextId(), Origin(expression), place.Type, place.Id)) : null;
+
+			case StructInitializationExpressionSyntax initializer when initializer.Initializers.Count == 1
+				&& context.ResolvedOptionInitializers.ContainsKey(initializer.Initializers[0]):
+				return BindOptionInitializer(initializer, initializer.Initializers[0]);
+
+			case ParenthesizedStructInitializerExpressionSyntax initializer when initializer.Initializers.Count == 1:
+				return BindOptionInitializer(initializer, initializer.Initializers[0]);
 
 			case StructInitializationExpressionSyntax or ArrayInitializationExpressionSyntax or ArrayReplicationExpressionSyntax:
 				return BindAggregate(expression);
@@ -573,6 +586,26 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Consumes the exact variant selected by union validation. No field
+	/// lookup, contextual lifting or implicit payload conversion is repeated.
+	/// </summary>
+	private HirOptionValue? BindOptionInitializer(ExpressionSyntax syntax, MemberInitializerSyntax initializer)
+	{
+		if (!context.ResolvedOptionInitializers.TryGetValue(initializer, out var selected)
+			|| !CaptureOption(selected.Type) || _shapes[selected.Type.Identity] is not HirOptionShape shape)
+			return null;
+
+		if (selected.Ordinal == shape.NoneOrdinal && initializer.Expression is VoidLiteralExpressionSyntax)
+			return Add(new HirOptionValue(NextId(), Origin(syntax), shape.Type, selected.Ordinal, null));
+
+		if (selected.Ordinal != shape.SomeOrdinal || BindValue(initializer.Expression) is not { } payload
+			|| !payload.Type.Equals(shape.Payload))
+			return null;
+
+		return Add(new HirOptionValue(NextId(), Origin(syntax), shape.Type, selected.Ordinal, payload.Id));
 	}
 
 	/// <summary>

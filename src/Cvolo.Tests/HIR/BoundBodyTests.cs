@@ -439,6 +439,21 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(3, caller.Operations.OfType<HirCall>().Count());
 		Assert.Single(caller.Operations.OfType<HirCoalesce>());
 
+		var main = GetBody("main");
+		var variants = main.Operations.OfType<HirOptionValue>().ToArray();
+		Assert.Equal(2, variants.Length);
+		Assert.Equal(shape.SomeOrdinal, variants[0].VariantOrdinal);
+		Assert.Equal(5UL, Assert.IsType<HirInteger>(main.GetOperation(variants[0].Payload!.Value)).Value);
+		Assert.Equal(shape.NoneOrdinal, variants[1].VariantOrdinal);
+		Assert.Null(variants[1].Payload);
+		var invalidVariant = variants[0] with { VariantOrdinal = shape.NoneOrdinal };
+		Assert.False(HirVerifier.IsValid(main with { Operations = main.Operations.SetItem(invalidVariant.Id.Ordinal, invalidVariant) }));
+
+		var none = GetBody("NoneBound");
+		var absent = Assert.Single(none.Operations.OfType<HirOptionValue>());
+		Assert.Equal(shape.NoneOrdinal, absent.VariantOrdinal);
+		Assert.Null(absent.Payload);
+
 		HirBody GetBody(string name)
 		{
 			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);

@@ -30,6 +30,12 @@ int CombineBound(Option<int> left, Option<int> right)
     return ExtractBound(wrapped, 0) + (selected ?? 0);
 }
 
+Option<int> NoneBound()
+{
+    Option<int> absent = Option.None;
+    return absent;
+}
+
 int main()
 {
     Option<int> present = Option<int> { Some: 5 };
