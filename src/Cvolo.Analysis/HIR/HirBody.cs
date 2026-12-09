@@ -198,6 +198,30 @@ internal sealed record HirArrayValue(HirOperationId Id, HirOrigin Origin, TypeId
 internal sealed record HirArrayReplication(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Element, int Extent) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// A direct Result step consumes the already selected invocation once.
+/// Raw destinations receive the whole value; checked destinations receive
+/// Ok only. Err transfers control to the enclosing try dispatch before
+/// evaluating the destination place or introducing the success local.
+/// </summary>
+internal sealed record HirTryStep(HirOperationId Id, HirOrigin Origin, HirResultStep Selection,
+	HirOperationId Call, HirLocalId? Local, HirOperationId? Place) : HirOperation(Id, Origin);
+
+/// <summary>
+/// A selected error pattern and its lexical handler. A binding, if present,
+/// is initialized from the matched Err payload on handler entry.
+/// </summary>
+internal sealed record HirCatchRegion(HirCatchPattern Pattern, HirLocalId? Binding, HirRegion Body);
+
+/// <summary>
+/// Structured Result dispatch, not exception unwinding. The body stops on
+/// the first checked Err; catches run in source order and an unmatched value
+/// exits the try. Finally is a cleanup region on every exit, to be elaborated
+/// by MIR using the same cleanup machinery as defer.
+/// </summary>
+internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Body,
+	ImmutableArray<HirCatchRegion> Catches, HirRegion? Finally, ImmutableArray<TypeIdentity> ErrorAlternatives) : HirOperation(Id, Origin);
+
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget) : HirOperation(Id, Origin);
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin);

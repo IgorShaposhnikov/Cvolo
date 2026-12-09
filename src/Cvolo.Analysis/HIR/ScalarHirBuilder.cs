@@ -225,7 +225,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool AddLocal(string name, TypeSymbol type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local)
 	{
-		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type.Identity, Origin(syntax), isParameter, isMutable);
+		return AddLocal(name, type.Identity, syntax, isParameter, isMutable, out local);
+	}
+
+	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local)
+	{
+		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), isParameter, isMutable);
 		if (!_scopes.Peek().TryAdd(name, local))
 			return false;
 
@@ -349,6 +354,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return Add(new HirDeclaration(NextId(), Origin(statement), local.Id, value?.Id)).Id;
 			}
 
+			case TryStatementSyntax attempt:
+				return BindTry(attempt);
+
 			case BlockStatementSyntax block:
 			{
 				var region = BindRegion(block, NewRegion());
@@ -426,6 +434,139 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Attaches the selected Result plan to ordinary lexical regions. No
+	/// synthetic default slots, exception mechanism or new cleanup rules
+	/// are introduced. Prebinding cleanup snapshots require typed actions
+	/// before this adapter can admit them.
+	/// </summary>
+	private HirOperationId? BindTry(TryStatementSyntax syntax)
+	{
+		if (context.GetTryPlan(syntax) is not { } plan || plan.Origin != Origin(syntax)
+			|| plan.Catches.Length != syntax.CatchClauses.Count || plan.HasFinally != (syntax.FinallyBody is not null)
+			|| plan.Steps.Any(step => !step.ErrorCleanup.IsEmpty || step.StatementOrdinal < 0 || step.StatementOrdinal >= syntax.Body.Statements.Count)
+			|| plan.Steps.Select(step => step.StatementOrdinal).Distinct().Count() != plan.Steps.Length)
+			return null;
+
+		var steps = plan.Steps.ToDictionary(step => step.StatementOrdinal);
+		var bodyId = NewRegion();
+		var statements = ImmutableArray.CreateBuilder<HirOperationId>();
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		try
+		{
+			for (var index = 0; index < syntax.Body.Statements.Count; index++)
+			{
+				var statement = syntax.Body.Statements[index];
+				var operation = steps.TryGetValue(index, out var step) ? BindTryStep(statement, step) : BindStatement(statement);
+				if (operation is null)
+					return null;
+
+				statements.Add(operation.Value);
+			}
+		}
+		finally
+		{
+			_scopes.Pop();
+		}
+
+		var body = new HirRegion(bodyId, Origin(syntax.Body), statements.ToImmutable());
+		var catches = ImmutableArray.CreateBuilder<HirCatchRegion>();
+		for (var index = 0; index < syntax.CatchClauses.Count; index++)
+		{
+			var clause = syntax.CatchClauses[index];
+			var pattern = plan.Catches[index];
+			if (pattern.Origin != Origin(clause) || pattern.Binding != clause.BindingName
+				|| pattern.Error is { } error && !plan.ErrorAlternatives.Contains(error))
+				return null;
+
+			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+			try
+			{
+				HirLocalId? binding = null;
+				if (pattern.Binding is { } name)
+				{
+					if (pattern.Error is not { } bindingType || !AddLocal(name, bindingType, clause, false, false, out var local))
+						return null;
+
+					binding = local.Id;
+				}
+
+				if (BindRegion(clause.Body, NewRegion(), nested: false) is not { } handler)
+					return null;
+
+				catches.Add(new HirCatchRegion(pattern, binding, handler));
+			}
+			finally
+			{
+				_scopes.Pop();
+			}
+		}
+
+		var cleanup = syntax.FinallyBody is { } finallyBody ? BindRegion(finallyBody, NewRegion()) : null;
+		if (syntax.FinallyBody is not null && cleanup is null)
+			return null;
+
+		return Add(new HirTry(NextId(), Origin(syntax), body, catches.ToImmutable(), cleanup, plan.ErrorAlternatives)).Id;
+	}
+
+	/// <summary>
+	/// The direct statement seam determines storage, but the existing plan
+	/// determines whether that storage receives the raw Result or Ok.
+	/// </summary>
+	private HirOperationId? BindTryStep(SyntaxNode statement, HirResultStep step)
+	{
+		var syntax = statement switch
+		{
+			VariableDeclarationSyntax { Initializer: CallExpressionSyntax initializer } => initializer,
+			ExpressionStatementSyntax { Expression: CallExpressionSyntax invocation } => invocation,
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CallExpressionSyntax invocation } } => invocation,
+			_ => null
+		};
+		if (syntax is null || BindCall(syntax) is not { } call || !ReferenceEquals(call.Selection, step.Selection)
+			|| call.Origin != step.Origin || _shapes.GetValueOrDefault(call.Type) is not HirResultShape shape || shape != step.Shape)
+			return null;
+
+		var consumed = step.Disposition == HirResultDisposition.Raw ? shape.Type : shape.Ok.Payload;
+		HirLocalId? destination = null;
+		HirOperationId? place = null;
+		switch (statement)
+		{
+			case VariableDeclarationSyntax declaration when step.Disposition != HirResultDisposition.CheckedDiscard:
+				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || symbol.IsHeapAllocated || symbol.IsRawPointer
+					|| !symbol.Type.Identity.Equals(consumed) || !IsStorage(symbol.Type)
+					|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var local))
+					return null;
+
+				destination = local.Id;
+				break;
+
+			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: "_" } } }:
+			case ExpressionStatementSyntax { Expression: CallExpressionSyntax }:
+				if (step.Disposition != HirResultDisposition.CheckedDiscard)
+					return null;
+
+				break;
+
+			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment } when step.Disposition != HirResultDisposition.CheckedDiscard:
+				if (!context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
+					|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
+					|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
+					|| BindPlace(assignment.Left) is not { IsWritable: true } target || !target.Type.Equals(consumed))
+					return null;
+
+				place = target.Id;
+				break;
+
+			default:
+				return null;
+		}
+
+		if (step.Disposition != HirResultDisposition.CheckedDiscard && !consumed.Equals(step.Destination))
+			return null;
+
+		return Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place)).Id;
 	}
 
 	/// <summary>

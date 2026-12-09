@@ -369,6 +369,105 @@ internal static class HirVerifier
 					break;
 				}
 
+				case HirTryStep step:
+				{
+					if (Operand(step.Call) is not HirCall resultCall || !ReferenceEquals(resultCall.Selection, step.Selection.Selection)
+						|| resultCall.Origin != step.Selection.Origin || !step.Selection.ErrorCleanup.IsEmpty
+						|| body.StorageShapes.GetValueOrDefault(resultCall.Type) is not HirResultShape resultShape || resultShape != step.Selection.Shape)
+						return false;
+
+					var consumed = step.Selection.Disposition == HirResultDisposition.Raw ? resultShape.Type : resultShape.Ok.Payload;
+					if (step.Selection.Disposition == HirResultDisposition.CheckedDiscard)
+					{
+						if (step.Local is not null || step.Place is not null || step.Selection.Destination is not null)
+							return false;
+					}
+					else
+					{
+						if (step.Selection.Disposition is not (HirResultDisposition.Raw or HirResultDisposition.CheckedValue)
+							|| consumed.Equals(TypeSymbol.Void.Identity) || !consumed.Equals(step.Selection.Destination)
+							|| (step.Local is null) == (step.Place is null))
+							return false;
+
+						if (step.Local is { } destinationId && (Local(destinationId) is not { IsParameter: false } success || !success.Type.Equals(consumed)))
+							return false;
+
+						if (step.Place is { } destinationPlace && (Use(destinationPlace) is not HirPlace { IsWritable: true } target
+							|| !target.Type.Equals(consumed) || destinationPlace.Ordinal <= step.Call.Ordinal))
+							return false;
+					}
+
+					break;
+				}
+
+				case HirTry attempt:
+				{
+					if (!CheckRegion(attempt.Body, index))
+						return false;
+
+					var errors = new List<TypeIdentity>();
+					for (var ordinal = 0; ordinal < attempt.Body.Statements.Length; ordinal++)
+					{
+						if (body.GetOperation(attempt.Body.Statements[ordinal]) is not HirTryStep step)
+							continue;
+
+						if (step.Selection.StatementOrdinal != ordinal)
+							return false;
+
+						if (step.Selection.Disposition != HirResultDisposition.Raw && !errors.Contains(step.Selection.Shape.Err.Payload))
+							errors.Add(step.Selection.Shape.Err.Payload);
+					}
+
+					if (!errors.SequenceEqual(attempt.ErrorAlternatives))
+						return false;
+
+					var covered = new HashSet<TypeIdentity>();
+					var whole = new HashSet<TypeIdentity>();
+					var variants = new HashSet<(TypeIdentity, int)>();
+					var bare = false;
+					foreach (var handler in attempt.Catches)
+					{
+						var pattern = handler.Pattern;
+						if (bare || !CheckRegion(handler.Body, index) || pattern.Origin.FilePath != attempt.Origin.FilePath
+							|| pattern.Origin.DefaultParameter is not null || (pattern.Binding is null) != (handler.Binding is null))
+							return false;
+
+						if (pattern.Error is not { } error)
+						{
+							if (pattern.VariantOrdinal is not null || handler.Binding is not null)
+								return false;
+
+							bare = true;
+							continue;
+						}
+
+						if (!errors.Contains(error) || whole.Contains(error))
+							return false;
+
+						covered.Add(error);
+						if (pattern.VariantOrdinal is { } variant)
+						{
+							if (handler.Binding is not null || body.StorageShapes.GetValueOrDefault(error) is not HirEnumShape enumeration
+								|| variant < 0 || variant >= enumeration.Values.Length || !variants.Add((error, variant)))
+								return false;
+						}
+						else
+						{
+							whole.Add(error);
+						}
+
+						if (handler.Binding is { } binding && (Local(binding) is not { IsParameter: false, IsMutable: false } localBinding
+							|| !localBinding.Type.Equals(error) || localBinding.Origin != pattern.Origin))
+							return false;
+					}
+
+					if (!bare && errors.Any(error => !covered.Contains(error))
+						|| attempt.Finally is { } cleanup && !CheckRegion(cleanup, index))
+						return false;
+
+					break;
+				}
+
 				case HirBlock block:
 					if (!CheckRegion(block.Body, index))
 						return false;
@@ -681,7 +780,7 @@ internal static class HirVerifier
 		var targets = new Dictionary<HirRegionId, bool>();
 		return VisitRegion(body.Root) && declared.Count == body.Locals.Length;
 
-		bool VisitRegion(HirRegion region, bool? isLoopTarget = null)
+		bool VisitRegion(HirRegion region, bool? isLoopTarget = null, bool isTryBody = false)
 		{
 			var introduced = new List<HirLocalId>();
 			if (isLoopTarget is { } loop)
@@ -689,15 +788,22 @@ internal static class HirVerifier
 
 			foreach (var id in region.Statements)
 			{
-				if (!Visit(id))
+				var operation = body.GetOperation(id);
+				if (operation is HirTryStep && !isTryBody || !Visit(id))
 					return false;
 
-				if (body.GetOperation(id) is HirDeclaration declaration)
+				var local = operation switch
 				{
-					if (!declared.Add(declaration.Local) || !visible.Add(declaration.Local))
+					HirDeclaration declaration => declaration.Local,
+					HirTryStep step => step.Local,
+					_ => null
+				};
+				if (local is { } introducedLocal)
+				{
+					if (!declared.Add(introducedLocal) || !visible.Add(introducedLocal))
 						return false;
 
-					introduced.Add(declaration.Local);
+					introduced.Add(introducedLocal);
 				}
 			}
 
@@ -721,6 +827,26 @@ internal static class HirVerifier
 			var valid = Visit(loop.Condition) && VisitRegion(loop.Body, true) && Visit(loop.Increment);
 			visible.Remove(declaration.Local);
 			return valid;
+		}
+
+		bool VisitTry(HirTry attempt)
+		{
+			if (!VisitRegion(attempt.Body, isTryBody: true))
+				return false;
+
+			foreach (var handler in attempt.Catches)
+			{
+				if (handler.Binding is { } binding && (!declared.Add(binding) || !visible.Add(binding)))
+					return false;
+
+				if (!VisitRegion(handler.Body))
+					return false;
+
+				if (handler.Binding is { } introduced)
+					visible.Remove(introduced);
+			}
+
+			return attempt.Finally is null || VisitRegion(attempt.Finally);
 		}
 
 		bool Visit(HirOperationId id)
@@ -749,6 +875,8 @@ internal static class HirVerifier
 				HirCatchValue catcher => Visit(catcher.Operand) && Visit(catcher.Fallback),
 				HirCall call => call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
+				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
+				HirTry attempt => VisitTry(attempt),
 				HirDeclaration { Initializer: { } initializer } => Visit(initializer),
 				HirReturn { Value: { } value } => Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
