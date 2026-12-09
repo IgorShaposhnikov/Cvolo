@@ -2691,52 +2691,88 @@ public sealed partial class BindingContext
 	{
 		if (iface.OpenApplication is null && InterfaceEffectiveMembers.TryGetValue(iface.Identity, out var cached))
 			return cached;
-		if (!_interfaceMemberCycles.Add(iface.Identity))
-			return [];
 
-		var decl = GetInterfaceDeclaration(iface);
-		if (decl is null)
-		{
-			_interfaceMemberCycles.Remove(iface.Identity);
-			return [];
-		}
-
-		var substitution = GetInterfaceSubstitution(iface);
-		var boundArguments = BindInterfaceArguments(iface, decl);
-		var unit = SymbolUnits.TryGetValue(iface.TemplateName, out var declaredUnit) ? declaredUnit : CurrentUnit;
-		var result = new List<InterfaceMethodDeclarationSyntax>();
-
-		foreach (var baseName in decl.Bases)
-		{
-			if (ResolveDeclaredTypeInUnit(baseName, unit, boundArguments) is InterfaceTypeSymbol baseIface)
-			{
-				result.AddRange(GetEffectiveInterfaceMembers(baseIface));
-			}
-			else if (ResolveDeclaredTypeInUnit(baseName, unit, boundArguments) is ProtocolTypeSymbol baseProtocol)
-			{
-				foreach (var member in baseProtocol.Members)
-					result.Add(new InterfaceMethodDeclarationSyntax(member.Span, member.ReturnType, member.Name, member.Parameters));
-			}
-		}
-
-		// A child declaration overrides an inherited requirement with an identical signature.
-		var own = decl.Members.Select(m => new InterfaceMethodDeclarationSyntax(
-			m.Span,
-			SubstituteTypeString(m.ReturnType, substitution),
-			m.Name,
-			m.Parameters.Select(p => new ParameterSyntax(p.Span, SubstituteTypeString(p.Type, substitution), p.Name)).ToList())).ToList();
-		result.RemoveAll(m => own.Any(o => o.Name == m.Name
-			&& NormalizeGenericName(o.ReturnType) == NormalizeGenericName(m.ReturnType)
-			&& NormalizeGenericName(string.Join(",", o.Parameters.Select(p => p.Type))) == NormalizeGenericName(string.Join(",", m.Parameters.Select(p => p.Type)))));
-		result.AddRange(own);
-
-		_interfaceMemberCycles.Remove(iface.Identity);
+		var result = BindEffectiveInterfaceMembers(iface, iface).Select(member => member.Syntax).ToArray();
 		if (iface.OpenApplication is null)
 		{
 			InterfaceEffectiveMembers[iface.Identity] = result;
 		}
 
 		return result;
+	}
+
+	private sealed record BoundInterfaceMember(InterfaceMethodDeclarationSyntax Syntax, TypeSymbol? ReturnType, IReadOnlyList<TypeSymbol?> Parameters)
+	{
+		/// <summary>
+		/// Missing types cannot prove conformance, even if the source spellings agree.
+		/// </summary>
+		public bool Matches(BoundInterfaceMember other)
+		{
+			return Syntax.Name == other.Syntax.Name
+				&& ReturnType is not null && other.ReturnType is not null && ReturnType.Identity.Equals(other.ReturnType.Identity)
+				&& Parameters.Count == other.Parameters.Count
+				&& Parameters.Zip(other.Parameters).All(pair => pair.First is not null && pair.Second is not null && pair.First.Identity.Equals(pair.Second.Identity));
+		}
+	}
+
+	/// <summary>
+	/// Binds each requirement in its declaring unit before combining inherited
+	/// signatures. The rendered syntax is a presentation projection of these types.
+	/// </summary>
+	private BoundInterfaceMember BindInterfaceMember(InterfaceMethodDeclarationSyntax member, CompilationUnitSyntax? unit, GenericSubstitution? substitution)
+	{
+		var returnType = ResolveDeclaredTypeInUnit(member.ReturnType, unit, substitution);
+		var parameters = member.Parameters.Select(parameter => ResolveDeclaredTypeInUnit(parameter.Type, unit, substitution)).ToArray();
+		var syntax = new InterfaceMethodDeclarationSyntax(member.Span, returnType?.Name ?? member.ReturnType, member.Name,
+			member.Parameters.Select((parameter, index) => new ParameterSyntax(parameter.Span, parameters[index]?.Name ?? parameter.Type, parameter.Name)).ToList());
+		return new BoundInterfaceMember(syntax, returnType, parameters);
+	}
+
+	/// <summary>
+	/// Uses the same effective-member traversal for conformance and presentation.
+	/// Protocol base requirements retain the concrete conformer for Self binding.
+	/// </summary>
+	private IReadOnlyList<BoundInterfaceMember> BindEffectiveInterfaceMembers(InterfaceTypeSymbol iface, TypeSymbol subject)
+	{
+		if (!_interfaceMemberCycles.Add(iface.Identity))
+			return [];
+
+		try
+		{
+			var declaration = GetInterfaceDeclaration(iface);
+			if (declaration is null)
+				return [];
+
+			var substitution = BindInterfaceArguments(iface, declaration);
+			var unit = SymbolUnits.TryGetValue(iface.TemplateName, out var declaredUnit) ? declaredUnit : CurrentUnit;
+			var result = new List<BoundInterfaceMember>();
+			foreach (var baseName in declaration.Bases)
+			{
+				var baseType = ResolveDeclaredTypeInUnit(baseName, unit, substitution);
+				if (baseType is InterfaceTypeSymbol baseIface)
+				{
+					result.AddRange(BindEffectiveInterfaceMembers(baseIface, subject));
+				}
+				else if (baseType is ProtocolTypeSymbol baseProtocol)
+				{
+					foreach (var member in baseProtocol.Members)
+					{
+						var bound = BindProtocolRequirement(baseProtocol, member, subject, out var protocolUnit);
+						var syntax = new InterfaceMethodDeclarationSyntax(member.Span, member.ReturnType, member.Name, member.Parameters);
+						result.Add(BindInterfaceMember(syntax, protocolUnit, bound));
+					}
+				}
+			}
+
+			var own = declaration.Members.Select(member => BindInterfaceMember(member, unit, substitution)).ToArray();
+			result.RemoveAll(inherited => own.Any(member => member.Matches(inherited)));
+			result.AddRange(own);
+			return result;
+		}
+		finally
+		{
+			_interfaceMemberCycles.Remove(iface.Identity);
+		}
 	}
 
 	/// <summary>Canonical required signatures used for conformance member checking.</summary>
@@ -2797,20 +2833,19 @@ public sealed partial class BindingContext
 		if (_publishedInterfaceConformanceKeys.Contains(key) || _pendingInterfaceConformanceKeys.Contains(key))
 			return;
 
-		var provided = extDecl.Methods
-			.Where(m => !m.IsAssociated)
-			.Select(m => (
-				m.Name,
-				NormalizeGenericName(SubstituteTypeString(m.ReturnType, ownerSubstitution)),
-				NormalizeGenericName(string.Join(",", m.Parameters.Select(p => SubstituteTypeString(p.Type, ownerSubstitution))))))
-			.ToHashSet();
+		var substitution = CreateGenericSubstitution(extDecl, ownerSubstitution.Keys.ToArray(), ownerSubstitution.Values.ToArray());
+		var provided = extDecl.Methods.Where(method => !method.IsAssociated && method.GenericParameters.Count == 0)
+			.Select(method => BindInterfaceMember(new InterfaceMethodDeclarationSyntax(method.Span, method.ReturnType, method.Name, method.Parameters), unit, substitution)).ToArray();
 
-		var missing = GetRequiredInterfaceSignatures(iface).FirstOrDefault(r => !provided.Contains(r));
-		if (missing.Name is not null)
+		var missing = BindEffectiveInterfaceMembers(iface, owner).FirstOrDefault(requirement => !provided.Any(requirement.Matches));
+		if (missing is not null)
 		{
+			var member = missing.Syntax;
+			var returnType = NormalizeGenericName(member.ReturnType);
+			var parameters = NormalizeGenericName(string.Join(",", member.Parameters.Select(parameter => parameter.Type)));
 			var fileContext = unit is not null && FileContexts.TryGetValue(unit, out var fc) ? fc : FileContexts[CurrentUnit!];
 			Diagnostics.Report(fileContext, extDecl.Span,
-				$"Type '{owner.Name}' does not implement member '{missing.ReturnType} {missing.Name}({missing.Params})' required by interface '{iface.Name}'.",
+				$"Type '{owner.Name}' does not implement member '{returnType} {member.Name}({parameters})' required by interface '{iface.Name}'.",
 				DiagnosticIds.ConformanceMissingMember);
 			return;
 		}

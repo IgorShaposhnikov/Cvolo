@@ -1,0 +1,11 @@
+/// <summary>
+/// Feature: Interface requirements bind aliases in their own declaration unit.
+/// </summary>
+namespace Contracts;
+
+alias Payload = int;
+
+interface IReader
+{
+    Payload Read();
+}

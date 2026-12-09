@@ -185,6 +185,34 @@ public sealed class InterfacesTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Equal alias referents conform, while equal source spelling in different
+	/// declaration environments does not establish nominal evidence.
+	/// </summary>
+	[Theory]
+	[InlineData("MemberAliasIdentity", true)]
+	[InlineData("MemberAliasMismatchFail", false)]
+	public void InterfaceMembersCompareDeclarationBoundTypes(string caseName, bool valid)
+	{
+		var folder = $"Interfaces/{caseName}";
+		var (_, context) = AnalyzeProject(folder);
+		var owner = context.StructTypes["Implementation.Reader"];
+		var contract = context.InterfaceTypes["Contracts.IReader"];
+		Assert.Equal(valid, context.HasInterfaceConformance(owner, contract));
+
+		if (!valid)
+		{
+			Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.ConformanceMissingMember);
+			return;
+		}
+
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var (exitCode, stdout, stderr) = RunCompiler(folder);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
+		var (runCode, _) = ExecuteBinary(caseName, folder);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
 	/// Real published nominal evidence is queried by exact type identities, not names.
 	/// Unregistered declarations with the same spelling cannot acquire that evidence.
 	/// </summary>

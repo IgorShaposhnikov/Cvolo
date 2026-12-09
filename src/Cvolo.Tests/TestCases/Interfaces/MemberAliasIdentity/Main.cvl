@@ -1,0 +1,16 @@
+/// <summary>
+/// Feature: Nominal dispatch consumes the accepted concrete member.
+/// </summary>
+using Contracts;
+using Implementation;
+
+int Read(IReader reader)
+{
+    return reader.Read();
+}
+
+int main()
+{
+    Reader reader;
+    return Read(reader) - 42;
+}

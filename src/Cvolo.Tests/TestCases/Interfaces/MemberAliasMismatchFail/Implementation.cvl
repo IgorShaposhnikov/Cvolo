@@ -1,0 +1,20 @@
+/// <summary>
+/// Feature: A conflicting alias cannot satisfy a nominal interface member (CVL conformance missing member).
+/// </summary>
+using Contracts;
+
+namespace Implementation;
+
+alias Payload = long;
+
+struct Reader
+{
+}
+
+extension Reader : IReader
+{
+    Payload Read()
+    {
+        return 42;
+    }
+}
