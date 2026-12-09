@@ -33,7 +33,7 @@ internal sealed class GenericSyntaxSpecializer(IReadOnlyDictionary<string, TypeS
 			return text;
 		}
 
-		var pattern = string.Join("|", arguments.Keys.Select(key => $@"\b{Regex.Escape(key)}\b"));
+		var pattern = string.Join("|", arguments.Keys.Select(key => $@"(?<![\w.]){Regex.Escape(key)}(?![\w.])"));
 		return Regex.Replace(text, pattern, match => arguments[match.Value].Name);
 	}
 
@@ -51,6 +51,48 @@ internal sealed class GenericSyntaxSpecializer(IReadOnlyDictionary<string, TypeS
 	{
 		switch (node)
 		{
+			// Even leaf expressions can acquire contextual type, constant or place facts.
+			// Different concrete bodies cannot share the same mutable semantic key.
+			case IdentifierExpressionSyntax identifier:
+				return new IdentifierExpressionSyntax(identifier.Span, identifier.Name);
+
+			case IntegerLiteralExpressionSyntax integer:
+				return new IntegerLiteralExpressionSyntax(integer.Span, integer.Value, integer.LiteralType);
+
+			case DoubleLiteralExpressionSyntax floating:
+				return new DoubleLiteralExpressionSyntax(floating.Span, floating.Value, floating.IsFloat);
+
+			case StringLiteralExpressionSyntax text:
+				return new StringLiteralExpressionSyntax(text.Span, text.Value);
+
+			case CharacterLiteralExpressionSyntax character:
+				return new CharacterLiteralExpressionSyntax(character.Span, character.Value);
+
+			case BooleanLiteralExpressionSyntax boolean:
+				return new BooleanLiteralExpressionSyntax(boolean.Span, boolean.Value);
+
+			case NullLiteralExpressionSyntax nil:
+				return new NullLiteralExpressionSyntax(nil.Span);
+
+			case VoidLiteralExpressionSyntax empty:
+				return new VoidLiteralExpressionSyntax(empty.Span);
+
+			case TypeofExpressionSyntax type:
+				return new TypeofExpressionSyntax(type.Span, Render(type.TypeName));
+
+			case NameofExpressionSyntax name:
+				return new NameofExpressionSyntax(name.Span, RewriteExpression(name.Argument));
+
+			case ArrayReplicationExpressionSyntax replication:
+				return new ArrayReplicationExpressionSyntax(replication.Span, RewriteExpression(replication.Value), RewriteExpression(replication.Count));
+
+			case HeapArrayAllocationExpressionSyntax heapArray:
+				return new HeapArrayAllocationExpressionSyntax(heapArray.Span, Render(heapArray.ElementTypeName), RewriteExpression(heapArray.CountExpression));
+
+			case ParenthesizedStructInitializerExpressionSyntax contextual:
+				return new ParenthesizedStructInitializerExpressionSyntax(contextual.Span,
+					contextual.Initializers.Select(member => new MemberInitializerSyntax(member.Span, member.MemberName, RewriteExpression(member.Expression))).ToList());
+
 			case VariableDeclarationSyntax variable:
 				return new VariableDeclarationSyntax(variable.Span, variable.IsMutable, variable.Type is null ? null : Render(variable.Type), variable.Name,
 					variable.Initializer is null ? null : RewriteExpression(variable.Initializer), variable.IsExplicitVal);

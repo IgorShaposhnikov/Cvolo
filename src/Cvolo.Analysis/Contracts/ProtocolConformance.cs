@@ -326,17 +326,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// </summary>
 	private int GetConcreteGenericArity(TypeSymbol baseType)
 	{
-		var name = baseType.Name;
-		var openBracket = name.LastIndexOf('<');
-		if (openBracket <= 0)
-			return 0;
-
-		var baseName = name[..openBracket];
-		if (context.GenericStructTemplates.TryGetValue(baseName, out var structTemplate))
-			return structTemplate.GenericParameters.Count;
-		if (context.GenericUnionTemplates.TryGetValue(baseName, out var unionTemplate))
-			return unionTemplate.GenericParameters.Count;
-		return 0;
+		return baseType is StructTypeSymbol or UnionTypeSymbol ? baseType.Identity.ConstructedArity : 0;
 	}
 
 	/// <summary>
@@ -350,14 +340,15 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 
 	private sealed record TypeComparison(TypeIdentity? Required, TypeIdentity Actual, bool AllowUnresolved);
 
-	private sealed record MemberMatchKey(CanonicalMatchKey? Canonical, bool MatchesSelf, EvidenceList<TypeComparison> Comparisons);
+	private sealed record MemberMatchKey(CanonicalMatchKey? Canonical, bool MatchesSelf, EvidenceList<TypeComparison> Comparisons, bool HasBoundRequirement = false);
 
 	private static readonly QueryDefinition<MemberMatchKey, bool> MemberMatch = new("conformance.protocol.member", (query, key) =>
 	{
 		if (key.Canonical is null)
 			return false;
 
-		if (query.Require(CanonicalMemberMatch, key.Canonical) || key.MatchesSelf)
+		var canonicalMatch = query.Require(CanonicalMemberMatch, key.Canonical);
+		if (!key.HasBoundRequirement && (canonicalMatch || key.MatchesSelf))
 			return true;
 
 		return key.Comparisons.Items.All(comparison =>
@@ -376,6 +367,28 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 
 		var concreteToken = BuildConcreteCanonicalToken(candidate, member.Name);
 		var canonical = new CanonicalMatchKey(new CanonicalSignatureSet(protocol.CanonicalMembers), concreteToken);
+		var substitution = context.BindProtocolRequirement(protocol, member, baseType, out var unit);
+		if (substitution is not null)
+		{
+			var boundComparisons = new List<TypeComparison>();
+			for (var index = 0; index < member.Parameters.Count; index++)
+			{
+				var required = context.ResolveDeclaredTypeInUnit(member.Parameters[index].Type, unit, substitution);
+				var actual = candidate.Parameters[index + 1].Type;
+				boundComparisons.Add(new TypeComparison(required?.Identity, actual.Identity, false));
+				if (required is null || !required.Identity.Equals(actual.Identity))
+					return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>(boundComparisons), HasBoundRequirement: true);
+			}
+
+			var requiredReturn = context.ResolveDeclaredTypeInUnit(member.ReturnType, unit, substitution);
+			boundComparisons.Add(new TypeComparison(requiredReturn?.Identity, candidate.ReturnType.Identity, false));
+			return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>(boundComparisons), HasBoundRequirement: true);
+		}
+
+		// Unapplied generic protocol definitions retain their existing topology checks.
+		// Closed applications must never fall back to matching a different requirement.
+		if (protocol.BoundTypeArguments is not null)
+			return new MemberMatchKey(null, false, new EvidenceList<TypeComparison>([]));
 		if (context.SemanticQueries.Get(CanonicalMemberMatch, canonical))
 			return new MemberMatchKey(canonical, false, new EvidenceList<TypeComparison>([]));
 

@@ -117,6 +117,7 @@ public sealed class ProtocolsTests : CompilerTestBase
 	[Theory]
 	[InlineData("GenericDispatch", "stored=13\nfinal=13\npoint=ok")]
 	[InlineData("GenericReorderedBase", "42")]
+	[InlineData("NestedArgumentWidthLock", "42")]
 	[InlineData("GenericProtocolRequiresSpecializedInterface", "42")]
 	public void Protocols_GenericDispatch(string caseName, string expected)
 	{

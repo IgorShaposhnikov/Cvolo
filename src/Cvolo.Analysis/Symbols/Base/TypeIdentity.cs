@@ -50,6 +50,12 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal bool IsDependent { get; }
 
+	/// <summary>
+	/// The width of an applied declaration is encoded in its ordered argument identities.
+	/// Nested arguments contribute one slot each, regardless of their display spelling.
+	/// </summary>
+	internal int ConstructedArity => _kind == Kind.Constructed ? _components.Length - 1 : 0;
+
 	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components, PackageDeclarationKey? declarationKey = null, TypeUniverse? universe = null)
 	{
 		_kind = kind;

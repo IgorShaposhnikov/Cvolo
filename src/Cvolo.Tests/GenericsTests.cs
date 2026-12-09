@@ -265,4 +265,20 @@ public sealed class GenericsTests : CompilerTestBase
 		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Write<", StringComparison.Ordinal));
 	}
 
+	/// <summary>
+	/// The materialized bodies of two closed specializations must not share identifier
+	/// nodes, which are keys for specialization-local semantic facts.
+	/// </summary>
+	[Fact]
+	public void GenericBodyIdentifiersAreInstanceLocal()
+	{
+		var (_, context) = AnalyzeProject("Generics/InstanceLocalIdentifiers.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var bodies = context.MonomorphizedFunctionDecls.Where(declaration => declaration.Name.StartsWith("Identity<", StringComparison.Ordinal)).ToArray();
+		Assert.Equal(2, bodies.Length);
+		var first = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(Assert.Single(bodies[0].Body.Statements));
+		var second = Assert.IsType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>(Assert.Single(bodies[1].Body.Statements));
+		Assert.NotSame(first.Expression, second.Expression);
+	}
+
 }

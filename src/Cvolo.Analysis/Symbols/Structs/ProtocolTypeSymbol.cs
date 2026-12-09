@@ -53,6 +53,12 @@ public sealed class ProtocolTypeSymbol(
 	public IReadOnlyList<string>? GenericTypeArguments { get; } = genericTypeArguments;
 
 	/// <summary>
+	/// Retains the actual bound arguments of a closed application for requirement binding.
+	/// Display names are not re-resolved in the conformer's namespace.
+	/// </summary>
+	internal IReadOnlyList<TypeSymbol>? BoundTypeArguments { get; init; }
+
+	/// <summary>
 	/// The optional `for ...` requires-clause contract a conforming type must
 	/// itself satisfy, mapped from the protocol header (null when absent).
 	/// </summary>
