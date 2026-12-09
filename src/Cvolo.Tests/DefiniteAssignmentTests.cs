@@ -15,6 +15,8 @@ public sealed class DefiniteAssignmentTests : CompilerTestBase
 	[InlineData("PartialStructInitializationReject")]
 	[InlineData("RefvarDoesNotInitializeReject")]
 	[InlineData("LazyAndConditionReject")]
+	[InlineData("LabeledBlockMissingAssignmentReject")]
+	[InlineData("LabeledBreakAcrossLoopReject")]
 	public void ReadsWithoutDefiniteInitialization_AreRejected(string caseName)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";
@@ -30,6 +32,7 @@ public sealed class DefiniteAssignmentTests : CompilerTestBase
 	[InlineData("LazyAndBothBranches", "7\n3")]
 	[InlineData("TernaryAllPaths", "11\n22")]
 	[InlineData("StructFieldsAssigned", "33")]
+	[InlineData("LabeledBlockAssigned", "7")]
 	public void DefinitelyInitialized_CompilesAndRuns(string caseName, string expectedStdout)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";
@@ -48,6 +51,7 @@ public sealed class DefiniteAssignmentTests : CompilerTestBase
 	[InlineData("LazyAndBothBranches")]
 	[InlineData("TernaryAllPaths")]
 	[InlineData("StructFieldsAssigned")]
+	[InlineData("LabeledBlockAssigned")]
 	public void DefiniteAssignment_DoesNotChangeBetweenOptimizationLevels(string caseName)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";

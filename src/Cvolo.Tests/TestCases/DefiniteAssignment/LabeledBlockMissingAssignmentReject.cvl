@@ -1,0 +1,24 @@
+/// <summary>
+/// Feature: Definite assignment includes a named block's early exit.
+/// The break can bypass initialization; the read must fail with CVL4139.
+/// </summary>
+int Read(bool stop)
+{
+    var int value;
+    exit:
+    {
+        if (stop)
+        {
+            break exit;
+        }
+
+        value = 7;
+    }
+
+    return value;
+}
+
+int main()
+{
+    return Read(true);
+}
