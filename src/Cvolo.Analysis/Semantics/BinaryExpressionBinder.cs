@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -82,7 +83,7 @@ internal static class BinaryExpressionBinder
 		if (TryBindBoolean(binary, leftType, rightType, left, right) is { } boolean)
 			return boolean;
 
-		if (TryBindNumeric(binary, leftType, rightType, left, right) is { } numeric)
+		if (TryBindNumeric(binary, leftType, rightType, left, right, context.Target) is { } numeric)
 			return numeric;
 
 		var errorOwner = context.DeclaresOperatorOverload(binary.Operator, leftType, unary: false)
@@ -294,7 +295,8 @@ internal static class BinaryExpressionBinder
 		TypeSymbol leftSource,
 		TypeSymbol rightSource,
 		TypeSymbol left,
-		TypeSymbol right)
+		TypeSymbol right,
+		TargetContext? target = null)
 	{
 		var leftInteger = TypeSymbol.IsIntegerType(left);
 		var rightInteger = TypeSymbol.IsIntegerType(right);
@@ -324,8 +326,10 @@ internal static class BinaryExpressionBinder
 		}
 		else
 		{
-			var leftWidth = TypeSymbol.IntegerBitWidth(left);
-			var rightWidth = TypeSymbol.IntegerBitWidth(right);
+			// Concrete binding uses the actual target width, while the
+			// context-free probe cannot materialize native constant values.
+			var leftWidth = target?.GetIntegerBitWidth(left) ?? TypeSymbol.IntegerBitWidth(left);
+			var rightWidth = target?.GetIntegerBitWidth(right) ?? TypeSymbol.IntegerBitWidth(right);
 			operationType = rightWidth > leftWidth ? right : left;
 		}
 
@@ -335,7 +339,7 @@ internal static class BinaryExpressionBinder
 			: shift ? binary.Operator switch
 			{
 				"<<" => BuiltinBinaryOperatorKind.ShiftLeft,
-				">>" => BuiltinBinaryOperatorKind.ShiftRightArithmetic,
+				">>" when TypeSymbol.IsSignedIntegerType(left) => BuiltinBinaryOperatorKind.ShiftRightArithmetic,
 				_ => BuiltinBinaryOperatorKind.ShiftRightLogical,
 			}
 			: leftFloat || rightFloat ? BuiltinBinaryOperatorKind.FloatingArithmetic : BuiltinBinaryOperatorKind.IntegerArithmetic;

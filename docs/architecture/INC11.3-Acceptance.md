@@ -60,3 +60,7 @@ The checkpoint must not be used to close G-CONST or declare all C1–C7 passed. 
 ## Regression correction: implicit global storage
 
 The local compiler suite reported two failures in the existing UnboundFactory fixture after the static-default change: CVL4196 on `global var Node g;`. This declaration reserves storage for later unbound initialization; it is not an explicit semantic default(T). The correction preserves that distinction, keeps the safe-delegate non-null invariant for active aggregate slots, and retains explicit field/defaultability checks. The original UnboundFactory source and both assertions are unchanged. Added negative tests distinguish explicit reference-bearing default from implicit storage and ensure a reference field does not hide a later safe-delegate field. Fresh execution is required.
+
+## P01 correction: target promotion and shift signedness
+
+The ordinary binder previously compared native widths using the fixed primitive table (64 bits) even when the target used 32-bit native integers. Concrete binding now uses TargetContext.GetIntegerBitWidth and preserves existing wider-type selection and left-operand ties. An ordinary right shift of an unsigned left operand now selects the logical builtin; signed left operands select arithmetic shift, while >>> remains explicitly logical. Both changes flow through the existing selected-operation kernel and LLVM lowering. Existing tests are unchanged; managed 32/64 mixed promotion and independent constant/runtime right-shift regressions are added. Full execution remains pending.
