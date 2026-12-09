@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: An unsigned magnitude outside the signed extent domain cannot
+/// become a valid positive length by wrapping (CVL4023).
+/// </summary>
+
+int main()
+{
+    var byte[18446744073709551615UL + 2] values = {};
+    return 0;
+}

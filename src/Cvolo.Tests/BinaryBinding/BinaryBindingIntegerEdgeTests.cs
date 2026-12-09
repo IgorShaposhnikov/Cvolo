@@ -51,6 +51,9 @@ public sealed class BinaryBindingIntegerEdgeTests : BinaryBindingTestBase
         yield return new object[] { "ConstantShiftInvalidFail", "CVL4212" };
         yield return new object[] { "ConstantByteShiftInvalidFail", "CVL4212" };
         yield return new object[] { "ConstantNegativeShiftFail", "CVL4212" };
+        yield return new object[] { "ConstantWrappedDivisorFail", "CVL4210" };
+        yield return new object[] { "ConstantWrappedNegativeShiftFail", "CVL4212" };
+        yield return new object[] { "ConstantIntMinRemainderFail", "CVL4211" };
     }
 
     [Theory]
@@ -94,6 +97,23 @@ public sealed class BinaryBindingIntegerEdgeTests : BinaryBindingTestBase
 
         Assert.True(exitCode != 0, $"{fileName} should be rejected at compile time.");
         Assert.Contains(expectedCode, stderr);
+    }
+
+    /// <summary>
+    /// The count wraps at int width before the shift guard sees it.
+    /// </summary>
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O3")]
+    public void WrappedConstantShiftCount_IsAccepted(string optimization)
+    {
+        const string caseName = "ConstantWrappedShiftCount";
+        var fileName = Fixture(Group, caseName);
+        var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+        AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+        var (runCode, _) = ExecuteBinary(caseName, $"{Root}/{Group}");
+        Assert.Equal(0, runCode);
     }
 
     [Fact]

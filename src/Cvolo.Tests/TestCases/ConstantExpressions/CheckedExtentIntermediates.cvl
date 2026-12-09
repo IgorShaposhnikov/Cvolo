@@ -1,0 +1,16 @@
+/// <summary>
+/// Feature: Extents retain checked signed 64-bit intermediate arithmetic.
+/// Ordinary int wrapping is not the policy used for physical sizes.
+/// </summary>
+using System;
+
+int main()
+{
+    var byte[2147483647 + 1 - 2147483647] a = {};
+    var byte[9223372036854775807L - 9223372036854775806L] b = {};
+    var byte[(-9223372036854775807L - 1) + 9223372036854775807L + 2] c = {};
+    Console.WriteLine($"a={sizeof<byte[2147483647 + 1 - 2147483647]>()}");
+    Console.WriteLine($"b={sizeof<byte[9223372036854775807L - 9223372036854775806L]>()}");
+    Console.WriteLine($"c={sizeof<byte[(-9223372036854775807L - 1) + 9223372036854775807L + 2]>()}");
+    return 0;
+}

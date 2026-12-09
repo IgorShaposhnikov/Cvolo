@@ -1,0 +1,8 @@
+/// <summary>
+/// Feature: A count that wraps to zero at int width is a valid shift count.
+/// </summary>
+
+int main()
+{
+    return (1 << (2147483647 + 1 + 2147483647 + 1)) == 1 ? 0 : 1;
+}

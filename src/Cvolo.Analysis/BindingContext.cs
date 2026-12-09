@@ -1761,10 +1761,13 @@ public sealed partial class BindingContext
 	/// </summary>
 	private long? TryEvaluateArrayExtent(string typeName, string sizeText)
 	{
-		if (FindArrayExtentExpression(typeName) is { } extent
-			&& Constants.ConstantExpressionEvaluator.TryEvaluateInteger(extent, this, out var evaluated))
+		if (FindArrayExtentExpression(typeName) is { } extent)
 		{
-			return evaluated;
+			// The parsed expression is authoritative. An invalid source extent
+			// must not be retried as an unrelated serialized integer.
+			return Constants.ConstantExpressionEvaluator.TryEvaluateInteger(extent, this, out var evaluated)
+				? evaluated
+				: null;
 		}
 
 		if (long.TryParse(sizeText.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var literal))

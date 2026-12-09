@@ -113,6 +113,15 @@ internal static class BinaryExpressionBinder
 			?? TryBindNumeric(binary, type, type, type, type);
 	}
 
+	/// <summary>
+	/// Selects a fixed primitive operation for a context-free constant probe.
+	/// No declaration lookup or target-dependent value is invented.
+	/// </summary>
+	internal static ResolvedBinaryExpression? BindNumericBuiltin(BinaryExpressionSyntax binary, TypeSymbol left, TypeSymbol right)
+	{
+		return TryBindNumeric(binary, left, right, left, right);
+	}
+
 	private static ResolvedBinaryExpression BindAssignment(BinaryExpressionSyntax binary, TypeSymbol? leftType, TypeSymbol? rightType)
 	{
 		// Discard assignment intentionally has no semantic left type. Every other assignment
