@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Numerics;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
@@ -28,6 +29,12 @@ internal static class DefaultArgumentBinder
 		if (IsRestrictedParameter(parameter.Type, targetType, context))
 		{
 			Report(context, span, $"Parameter '{parameter.Name}' has a restricted kind and cannot declare a default value.", DiagnosticIds.DefaultParameterKindNotSupported);
+			return null;
+		}
+
+		if (parameter.ImportedDefault is { } imported && !ValidateImportedDefault(imported, targetType, context))
+		{
+			Report(context, span, $"Imported default for parameter '{parameter.Name}' does not match its declared type or target range.", DiagnosticIds.DefaultParameterConversionInvalid);
 			return null;
 		}
 
@@ -65,6 +72,30 @@ internal static class DefaultArgumentBinder
 
 			seenDefault = true;
 		}
+	}
+
+	/// <summary>
+	/// Validates producer facts in the resolved declaration environment before
+	/// the synthetic literal or cast can narrow an invalid native payload.
+	/// Nominal types must resolve to the same declaration, not merely storage.
+	/// </summary>
+	private static bool ValidateImportedDefault(ImportedDefaultContract imported, TypeSymbol target, BindingContext context)
+	{
+		var producerType = TypeSymbol.FromName(imported.TypeName) ?? context.ResolveType(imported.TypeName);
+		if (producerType is null || !producerType.Equals(target))
+			return false;
+
+		if (imported.NativeIntegerValue is not { } text)
+			return true;
+
+		if (!target.Equals(TypeSymbol.NInt) && !target.Equals(TypeSymbol.NUInt))
+			return false;
+
+		if (!BigInteger.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
+			return false;
+
+		var width = context.Target.GetIntegerBitWidth(target);
+		return IntegerConstantOperations.Normalize(value, width, TypeSymbol.IsSignedIntegerType(target)) == value;
 	}
 
 	private static bool IsRestrictedParameter(string spelledType, TypeSymbol targetType, BindingContext context)

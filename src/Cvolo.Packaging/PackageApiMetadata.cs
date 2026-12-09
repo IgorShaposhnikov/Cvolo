@@ -654,7 +654,13 @@ public sealed class PackageApiMetadata
 						span,
 						parameter.Type,
 						parameter.Name,
-						defaultValue: parameter.Default?.ToBoundArgument()?.CreateExpression(span)))
+						defaultValue: parameter.Default?.ToBoundArgument()?.CreateExpression(span))
+					{
+						ImportedDefault = parameter.Default is { } defaultValue
+							? new ImportedDefaultContract(defaultValue.TypeName,
+								defaultValue.Kind == nameof(BoundDefaultArgumentKind.Integer) && defaultValue.TypeName is ("nint" or "nuint") ? defaultValue.Value : null)
+							: null
+					})
 					.ToArray(),
 					null!,
 					modifier: function.Modifier,

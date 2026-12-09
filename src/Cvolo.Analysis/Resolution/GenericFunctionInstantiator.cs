@@ -819,7 +819,10 @@ internal sealed class GenericFunctionInstantiator(
 			parameterType.Name,
 			parameter.Name,
 			parameter.Attributes,
-			defaultExpression);
+			defaultExpression)
+		{
+			ImportedDefault = parameter.ImportedDefault
+		};
 		var previousUnit = context.CurrentUnit;
 		var previousNamespace = context.CurrentNamespace;
 		try

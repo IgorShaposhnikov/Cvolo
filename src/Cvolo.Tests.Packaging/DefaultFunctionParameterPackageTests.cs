@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Packages;
@@ -191,6 +193,53 @@ int main()
 	{
 		var serialized = new PackageApiParameterDefault(kind, type, value) { FloatingBits = bits };
 		Assert.Null(serialized.ToBoundArgument());
+	}
+
+	/// <summary>
+	/// The imported payload is checked against the actual destination and
+	/// target before the reconstructed literal/cast can perform narrowing.
+	/// </summary>
+	[Theory]
+	[InlineData("int", "long", "5", 8, false)]
+	[InlineData("byte", "int", "256", 8, false)]
+	[InlineData("nuint", "nuint", "4294967296", 4, false)]
+	[InlineData("nuint", "nuint", "4294967296", 8, true)]
+	[InlineData("nint", "nint", "-2147483649", 4, false)]
+	[InlineData("nint", "nint", "-2147483648", 4, true)]
+	public void ImportedDefaultChecksDestinationAndNativeWidth(string parameterType, string payloadType, string value, int pointerBytes, bool valid)
+	{
+		var metadata = new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "DefaultApi",
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Read",
+							ReturnType = parameterType,
+							Parameters = [new PackageApiParameter(parameterType, "value", new PackageApiParameterDefault("Integer", payloadType, value))]
+						}
+					]
+				}
+			]
+		};
+
+		var unit = Assert.Single(metadata.CreateCompilationUnits("DefaultApi", "1.0.0"));
+		var binder = new Binder();
+		var triple = pointerBytes == 4 ? "i686-pc-linux-gnu" : "x86_64-pc-linux-gnu";
+		binder.Context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+		binder.Context.FileContexts[unit] = unit.Context;
+		binder.Context.ExternalPackageUnits.Add(unit);
+		binder.Bind([unit]);
+
+		if (valid)
+			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		else
+			Assert.Contains(binder.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == "CVL4227");
 	}
 
 	private static (int ExitCode, string Output) CompileWithCapturedOutput(ICompilerDriver driver, string projectPath)
