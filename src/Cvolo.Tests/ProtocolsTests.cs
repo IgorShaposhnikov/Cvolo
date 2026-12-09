@@ -117,6 +117,7 @@ public sealed class ProtocolsTests : CompilerTestBase
 	[Theory]
 	[InlineData("GenericDispatch", "stored=13\nfinal=13\npoint=ok")]
 	[InlineData("GenericReorderedBase", "42")]
+	[InlineData("NestedArgumentWidthLock", "42")]
 	[InlineData("GenericProtocolRequiresSpecializedInterface", "42")]
 	public void Protocols_GenericDispatch(string caseName, string expected)
 	{
@@ -180,7 +181,7 @@ public sealed class ProtocolsTests : CompilerTestBase
 	/// <summary>
 	/// The production structural matcher observes current protocol signatures and
 	/// visible extension methods. Removing a required method must reject conformance
-	/// even after successful canonical signature queries.
+	/// even after successful semantic member queries.
 	/// </summary>
 	[Fact]
 	public void StructuralConformanceTracksRemovedRequiredMember()
@@ -190,12 +191,24 @@ public sealed class ProtocolsTests : CompilerTestBase
 		var protocol = context.ProtocolTypes["IWidget"];
 		var contracts = new Cvolo.Analysis.Contracts.ContractService(context);
 		Assert.True(contracts.ConformsToProtocol(owner, protocol));
-		var before = context.SemanticQueries.GetFamilyStatistics("conformance.protocol.canonical");
+		var before = context.SemanticQueries.GetFamilyStatistics("conformance.protocol.member");
 		Assert.True(contracts.ConformsToProtocol(owner, protocol));
-		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol.canonical").Hits > before.Hits);
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol.member").Hits > before.Hits);
 
 		var key = Assert.Single(context.OverloadedFunctions.Keys.Where(key => key == "Point.Contains"));
 		var original = context.OverloadedFunctions[key];
+		var selected = Assert.Single(original);
+		var incompatible = new Cvolo.Analysis.Symbols.FunctionSymbol(selected.Name, Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, selected.Parameters)
+		{
+			DeclaringUnit = selected.DeclaringUnit,
+			CallableKind = selected.CallableKind,
+			Visibility = selected.Visibility
+		};
+		var beforeMismatch = context.SemanticQueries.GetFamilyStatistics("conformance.protocol.member");
+		context.OverloadedFunctions[key] = [incompatible];
+		Assert.False(contracts.ConformsToProtocol(owner, protocol));
+		Assert.True(context.SemanticQueries.GetFamilyStatistics("conformance.protocol.member").Computations > beforeMismatch.Computations);
+
 		var beforeRemoval = context.SemanticQueries.GetFamilyStatistics("conformance.protocol");
 		context.OverloadedFunctions.Remove(key);
 		Assert.False(contracts.ConformsToProtocol(owner, protocol));
@@ -290,6 +303,18 @@ public sealed class ProtocolsTests : CompilerTestBase
 		var generic = context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("ForwardGeneric<Point>", StringComparison.Ordinal)).ToArray();
 		Assert.Equal(2, forwarded.Length);
 		Assert.Equal(2, generic.Length);
+
+		// Each forwarding stage keeps its own concrete evidence on the immutable copy.
+		foreach (var localName in new[] { "localDispatch", "localForward", "localWorker" })
+		{
+			var locals = context.VariableSymbols.Values.Where(symbol => symbol.Name == localName && symbol.ProtocolProofs.Count != 0).ToArray();
+			Assert.Equal(2, locals.Length);
+			var witnesses = locals.Select(symbol => Assert.Single(symbol.ProtocolWitnesses).Implementation.Name)
+				.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+			Assert.All(locals, symbol => Assert.Single(symbol.ProtocolProofs));
+			Assert.StartsWith("Alpha.", witnesses[0]);
+			Assert.StartsWith("Beta.", witnesses[1]);
+		}
 
 		var targets = context.MonomorphizedFunctionDecls.Where(declaration => generic.Contains(context.GetGeneratedFunctionSymbol(declaration)))
 			.Select(declaration => Assert.Single(context.ResolvedCalls.Where(call => declaration.Body.Statements

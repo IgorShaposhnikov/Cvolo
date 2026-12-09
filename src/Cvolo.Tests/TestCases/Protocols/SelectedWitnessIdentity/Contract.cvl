@@ -15,15 +15,18 @@ protocol IWorker
 int ForwardGeneric<T>(T worker)
     where T : IWorker
 {
-    return worker.Work();
+    val localWorker = worker;
+    return localWorker.Work();
 }
 
 int Forward(IWorker worker)
 {
-    return ForwardGeneric(worker);
+    val localForward = worker;
+    return ForwardGeneric(localForward);
 }
 
 int Use(IWorker worker)
 {
-    return Forward(worker);
+    val localDispatch = worker;
+    return Forward(localDispatch);
 }

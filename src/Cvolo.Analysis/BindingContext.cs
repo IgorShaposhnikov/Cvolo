@@ -3348,9 +3348,95 @@ public sealed partial class BindingContext
 		var argNames = typeArgs.Select(t => t.Name).ToList();
 
 		var (members, canonicalMembers) = GetEffectiveProtocolShape(templateMangledName, argNames, templateDecl);
-		var instantiated = new ProtocolTypeSymbol(instName, members, templateDecl.GenericParameters, templateDecl.Constraint, canonicalMembers, argNames, identity);
+		var instantiated = new ProtocolTypeSymbol(instName, members, templateDecl.GenericParameters, templateDecl.Constraint, canonicalMembers, argNames, identity)
+		{
+			BoundTypeArguments = Array.AsReadOnly(typeArgs.ToArray())
+		};
 		_constructedTypes.Add(identity, instantiated);
 		return instantiated;
+	}
+
+	/// <summary>
+	/// Binds one closed protocol requirement in its original owner environment.
+	/// Base applications rebind ordered arguments at every inheritance edge; Self
+	/// denotes the concrete conformer rather than a name in the consumer's scope.
+	/// </summary>
+	internal GenericSubstitution? BindProtocolRequirement(ProtocolTypeSymbol protocol, ProtocolMethodDeclarationSyntax member,
+		TypeSymbol subject, out CompilationUnitSyntax? unit)
+	{
+		var owner = protocol.TemplateName;
+		if (ProtocolEffectiveMembers.TryGetValue(owner, out var effective))
+		{
+			var entry = effective.FirstOrDefault(candidate => ReferenceEquals(candidate.Member, member));
+			if (entry != default)
+				owner = entry.OwnerProtocol;
+		}
+
+		unit = SymbolUnits.GetValueOrDefault(owner);
+		if (!ProtocolTemplates.TryGetValue(owner, out var declaration))
+			return null;
+
+		var arguments = protocol.BoundTypeArguments ?? protocol.OpenApplication?.Arguments;
+		if (arguments is null && protocol.GenericParameters.Count > 0)
+			return null;
+
+		var ownerArguments = ResolveProtocolOwnerArguments(protocol.TemplateName, owner, arguments ?? [], new HashSet<string>(StringComparer.Ordinal));
+		if (ownerArguments is null || ownerArguments.Count != declaration.GenericParameters.Count)
+			return null;
+
+		return CreateGenericSubstitution(declaration, [.. declaration.GenericParameters, "Self"], [.. ownerArguments, subject]);
+	}
+
+	/// <summary>
+	/// Follows the declared base edges without re-resolving an argument's display name.
+	/// A path that cannot supply the requested owner is not a valid requirement binding.
+	/// </summary>
+	private IReadOnlyList<TypeSymbol>? ResolveProtocolOwnerArguments(string child, string owner,
+		IReadOnlyList<TypeSymbol> arguments, HashSet<string> visiting)
+	{
+		if (child == owner)
+			return arguments;
+
+		if (!visiting.Add(child))
+			return null;
+
+		try
+		{
+			if (!ProtocolTemplates.TryGetValue(child, out var declaration)
+				|| declaration.GenericParameters.Count != arguments.Count
+				|| !ProtocolBaseEdges.TryGetValue(child, out var edges))
+			{
+				return null;
+			}
+
+			var substitution = CreateGenericSubstitution(declaration, declaration.GenericParameters, arguments);
+			var unit = SymbolUnits.GetValueOrDefault(child);
+			foreach (var (baseProtocol, writtenArguments) in edges)
+			{
+				var bound = new List<TypeSymbol>();
+				foreach (var written in writtenArguments)
+				{
+					var argument = ResolveDeclaredTypeInUnit(written, unit, substitution);
+					if (argument is null)
+						break;
+
+					bound.Add(argument);
+				}
+
+				if (bound.Count != writtenArguments.Count)
+					continue;
+
+				var result = ResolveProtocolOwnerArguments(baseProtocol, owner, bound, visiting);
+				if (result is not null)
+					return result;
+			}
+
+			return null;
+		}
+		finally
+		{
+			visiting.Remove(child);
+		}
 	}
 
 	/// <summary>

@@ -1,0 +1,40 @@
+/// <summary>
+/// Feature: A constructed generic argument contributes one width-lock slot even
+/// when the concrete argument itself is a generic application.
+/// </summary>
+using System;
+
+struct Box<T>
+{
+    T Value;
+}
+
+protocol IReader<T>
+{
+    int Read();
+}
+
+struct Reader<T>
+{
+    int Value;
+}
+
+extension Reader<T>
+{
+    int Read()
+    {
+        return this.Value;
+    }
+}
+
+int Use(IReader<Box<int>> reader)
+{
+    return reader.Read();
+}
+
+int main()
+{
+    var reader = Reader<Box<int>> { Value: 42 };
+    Console.WriteLine(Use(reader));
+    return 0;
+}

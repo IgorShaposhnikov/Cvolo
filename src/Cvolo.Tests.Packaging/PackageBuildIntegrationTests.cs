@@ -518,7 +518,7 @@ int main() {
 	}
 
 	/// <summary>
-	/// Verifies that a closed generic interface reference survives a real package round trip.
+	/// Verifies that closed generic interface and protocol references survive a real package round trip.
 	/// </summary>
 	[Fact]
 	public void Build_AppUsingGenericInterfacePackage_RehydratesClosedContract()
@@ -562,6 +562,17 @@ public int ReadInt(ISource<int> source)
 {
     return source.Get();
 }
+
+public protocol IReader<T> for ISource<T>
+{
+    int Get();
+}
+
+public int ReadProtocol(IReader<int> source)
+{
+    val local = source;
+    return local.Get();
+}
 """);
 
 		var signingKey = Path.Combine(_root, "generic-contracts.key");
@@ -586,6 +597,8 @@ public int ReadInt(ISource<int> source)
 			Assert.Contains(members, member => member is InterfaceDeclarationSyntax { Name: "ISource" });
 			Assert.Contains(members, member => member is ExtensionDeclarationSyntax { ExtendedTypeName: "Source" });
 			Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "ReadInt" });
+			Assert.Contains(members, member => member is ProtocolDeclarationSyntax { Name: "IReader" });
+			Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "ReadProtocol" });
 		}
 
 		var cache = new PackageCache(Path.Combine(_root, "generic-contracts-cache"));
@@ -616,7 +629,12 @@ int main()
     {
         N = 42
     };
-    return ReadInt(source) - 42;
+    if (ReadInt(source) != 42)
+    {
+        return 1;
+    }
+
+    return ReadProtocol(source) - 42;
 }
 """);
 

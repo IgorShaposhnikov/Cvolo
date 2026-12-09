@@ -792,17 +792,29 @@ internal sealed class StatementValidator(
 			context.Diagnostics.Report(currentFileContext, varDecl.Span, "Array size exceeds stack allocation safety threshold", DiagnosticIds.ArraySizeExceedsStackAllocationSafetyThreshold);
 		}
 
-		scope.Declare(PublishLocal(context, varDecl, resolvedType));
+		scope.Declare(PublishLocal(context, varDecl, resolvedType, scope));
 	}
 
 	/// <summary>
 	/// Publishes the current local symbol for an already validated declaration.
 	/// Cached binding results use the same publication path as ordinary binding.
+	/// A direct immutable value copy retains its source binding's selected evidence.
+	/// Mutable slots and reference rebinding require separate flow-sensitive tracking.
 	/// </summary>
-	internal static VariableSymbol PublishLocal(BindingContext context, VariableDeclarationSyntax declaration, TypeSymbol type)
+	internal static VariableSymbol PublishLocal(BindingContext context, VariableDeclarationSyntax declaration, TypeSymbol type, SymbolTable? scope = null)
 	{
+		VariableSymbol? evidenceSource = null;
+		if (declaration.IsExplicitVal && !declaration.IsMutable && type is not PointerTypeSymbol
+			&& declaration.Initializer is IdentifierExpressionSyntax identifier
+			&& scope?.Lookup(identifier.Name) is VariableSymbol source && source.Type.Identity.Equals(type.Identity))
+		{
+			evidenceSource = source;
+		}
+
 		var symbol = new VariableSymbol(declaration.Name, type, declaration.IsMutable)
 		{
+			ProtocolWitnesses = evidenceSource?.ProtocolWitnesses ?? [],
+			ProtocolProofs = evidenceSource?.ProtocolProofs ?? [],
 			IsInitialized = declaration.Initializer is not null,
 			IsExplicitVal = declaration.IsExplicitVal,
 			IsHeapAllocated = declaration.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax
