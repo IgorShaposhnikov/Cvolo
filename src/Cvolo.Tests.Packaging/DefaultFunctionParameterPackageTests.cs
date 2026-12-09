@@ -59,6 +59,16 @@ public double Rounded(double value = 16777217.0f)
 {
     return value;
 }
+
+public enum Mode : ulong
+{
+    High = 9223372036854775808UL
+}
+
+public Mode Select(Mode value = Mode.High)
+{
+    return value;
+}
 """);
 
 		var signingKey = Path.Combine(_root, "default-parameters.key");
@@ -93,6 +103,11 @@ public double Rounded(double value = 16777217.0f)
 
 			var rounded = Assert.Single(unit.Functions, candidate => candidate.Name == "Rounded");
 			Assert.Equal("4170000000000000", Assert.Single(rounded.Parameters).Default!.FloatingBits);
+
+			var select = Assert.Single(unit.Functions, candidate => candidate.Name == "Select");
+			var enumDefault = Assert.Single(select.Parameters).Default!;
+			Assert.StartsWith("type-key-v1:", enumDefault.EnumIdentity);
+			Assert.Equal("8000000000000000", enumDefault.EnumBits);
 		}
 
 		var cache = new PackageCache(Path.Combine(_root, "cache"));
@@ -123,7 +138,8 @@ int main()
         && Half() == Half(18446744073709551615UL / 2UL)
         && Wrapped() == (-2147483647L - 1L)
         && Wrapped() == Wrapped(2147483647 + 1)
-        && Rounded() == 16777216.0 && Rounded() == Rounded(16777217.0f) ? 0 : 1;
+        && Rounded() == 16777216.0 && Rounded() == Rounded(16777217.0f)
+        && Select() == Mode.High && Select() == Select(Mode.High) ? 0 : 1;
 }
 """);
 
@@ -240,6 +256,28 @@ int main()
 			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
 		else
 			Assert.Contains(binder.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == "CVL4227");
+	}
+
+	/// <summary>
+	/// An enum's external identity and variant bits survive metadata
+	/// roundtrip and participate in default payload equality.
+	/// </summary>
+	[Fact]
+	public void EnumDefaultMetadataRetainsProducerFacts()
+	{
+		var original = new BoundDefaultArgument(BoundDefaultArgumentKind.EnumValue, "Api.Mode", "High", "Api.Mode")
+		{
+			EnumIdentity = "type-key-v1:producer",
+			EnumBits = "8000000000000000"
+		};
+
+		var serialized = PackageApiParameterDefault.From(original)!;
+		var decoded = JsonSerializer.Deserialize<PackageApiParameterDefault>(JsonSerializer.Serialize(serialized))!;
+		Assert.Equal(original, decoded.ToBoundArgument());
+		Assert.NotEqual(original, (decoded with { EnumIdentity = "type-key-v1:other" }).ToBoundArgument());
+		Assert.NotEqual(original, (decoded with { EnumBits = "0000000000000000" }).ToBoundArgument());
+		Assert.Null((decoded with { EnumBits = "not-bits" }).ToBoundArgument());
+		Assert.Null((decoded with { EnumBits = null }).ToBoundArgument());
 	}
 
 	private static (int ExitCode, string Output) CompileWithCapturedOutput(ICompilerDriver driver, string projectPath)

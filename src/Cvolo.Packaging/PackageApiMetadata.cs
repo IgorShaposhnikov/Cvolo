@@ -659,6 +659,10 @@ public sealed class PackageApiMetadata
 						ImportedDefault = parameter.Default is { } defaultValue
 							? new ImportedDefaultContract(defaultValue.TypeName,
 								defaultValue.Kind == nameof(BoundDefaultArgumentKind.Integer) && defaultValue.TypeName is ("nint" or "nuint") ? defaultValue.Value : null)
+							{
+								EnumIdentity = defaultValue.EnumIdentity,
+								EnumBits = defaultValue.EnumBits
+							}
 							: null
 					})
 					.ToArray(),
@@ -962,6 +966,13 @@ public sealed record PackageApiParameterDefault(
 	/// </summary>
 	public string? FloatingBits { get; init; }
 
+	/// <summary>
+	/// Producer enum identity and exact value of the selected variant.
+	/// These additive facts do not contain process-local type handles.
+	/// </summary>
+	public string? EnumIdentity { get; init; }
+	public string? EnumBits { get; init; }
+
 	public static PackageApiParameterDefault? From(BoundDefaultArgument? argument)
 	{
 		if (argument is null)
@@ -969,7 +980,9 @@ public sealed record PackageApiParameterDefault(
 
 		return new PackageApiParameterDefault(argument.Kind.ToString(), argument.TypeName, argument.Value, argument.EnumTypeName)
 		{
-			FloatingBits = argument.FloatingBits
+			FloatingBits = argument.FloatingBits,
+			EnumIdentity = argument.EnumIdentity,
+			EnumBits = argument.EnumBits
 		};
 	}
 
@@ -978,7 +991,12 @@ public sealed record PackageApiParameterDefault(
 		if (!Enum.TryParse<BoundDefaultArgumentKind>(Kind, ignoreCase: false, out var kind) || !Enum.IsDefined(kind))
 			return null;
 
-		var bound = new BoundDefaultArgument(kind, TypeName, Value, EnumTypeName) { FloatingBits = FloatingBits };
+		var bound = new BoundDefaultArgument(kind, TypeName, Value, EnumTypeName)
+		{
+			FloatingBits = FloatingBits,
+			EnumIdentity = EnumIdentity,
+			EnumBits = EnumBits
+		};
 		return bound.HasValidPayload() ? bound : null;
 	}
 }

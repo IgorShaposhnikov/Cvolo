@@ -47,4 +47,12 @@ public sealed class ParameterSyntax(
 /// The producer's destination type and, for native integers, its exact
 /// mathematical payload before consumer-side target conversion.
 /// </summary>
-public sealed record ImportedDefaultContract(string TypeName, string? NativeIntegerValue);
+public sealed record ImportedDefaultContract(string TypeName, string? NativeIntegerValue)
+{
+	/// <summary>
+	/// Stable identity of the producer's enum and exact variant bits,
+	/// independent of a consumer's declaration tokens.
+	/// </summary>
+	public string? EnumIdentity { get; init; }
+	public string? EnumBits { get; init; }
+}
