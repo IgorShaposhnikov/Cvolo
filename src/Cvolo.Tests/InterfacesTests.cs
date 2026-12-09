@@ -185,6 +185,28 @@ public sealed class InterfacesTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Scalar type arguments cannot capture qualified contract arguments, including
+	/// those nested in another constructed parameter type.
+	/// </summary>
+	[Fact]
+	public void CombinedDispatchBindsWrittenQualifiedSignature()
+	{
+		const string folder = "Interfaces/CombinedQualifiedSignature";
+		var (_, context) = AnalyzeProject(folder);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var instance = Assert.Single(context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Read<", StringComparison.Ordinal)));
+		var expected = context.ResolveType("Pair<Types.T,int>");
+		Assert.NotNull(expected);
+		Assert.Equal(expected.Identity, instance.Parameters[1].Type.Identity);
+
+		var (exitCode, stdout, stderr) = RunCompiler(folder);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
+		var (runCode, _) = ExecuteBinary("CombinedQualifiedSignature", folder);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
 	/// Equal alias referents conform, while equal source spelling in different
 	/// declaration environments does not establish nominal evidence.
 	/// </summary>

@@ -33,7 +33,19 @@ internal sealed class GenericSyntaxSpecializer(IReadOnlyDictionary<string, TypeS
 			return text;
 		}
 
-		var pattern = string.Join("|", arguments.Keys.Select(key => $@"(?<![\w.]){Regex.Escape(key)}(?![\w.])"));
+		return RenderType(text, arguments);
+	}
+
+	/// <summary>
+	/// Renders written type slots simultaneously without capturing a qualified
+	/// name component or a name introduced by an earlier substitution.
+	/// </summary>
+	internal static string RenderType(string text, IReadOnlyDictionary<string, TypeSymbol> arguments)
+	{
+		if (arguments.Count == 0)
+			return text;
+
+		var pattern = string.Join("|", arguments.Keys.OrderByDescending(key => key.Length).Select(key => $@"(?<![\w.]){Regex.Escape(key)}(?![\w.])"));
 		return Regex.Replace(text, pattern, match => arguments[match.Value].Name);
 	}
 

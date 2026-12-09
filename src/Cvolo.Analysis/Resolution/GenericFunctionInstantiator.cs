@@ -571,7 +571,7 @@ internal sealed class GenericFunctionInstantiator(
 		if (substitutionMap.Count == 0)
 			return null;
 
-		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName);
+		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName, ownerBindings);
 	}
 
 	/// <summary>
@@ -591,18 +591,21 @@ internal sealed class GenericFunctionInstantiator(
 		for (var i = 0; i < templateDecl.GenericParameters.Count && i < scalarTypeArguments.Count; i++)
 			substitutionMap[templateDecl.GenericParameters[i]] = scalarTypeArguments[i];
 
+		var scalarSubstitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarTypeArguments);
+		var scalarBindings = scalarSubstitution.GetLexicalArguments();
+		var definingUnit = context.RequireFunctionTemplateUnit(templateDecl);
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 		for (var i = 0; i < templateDecl.Parameters.Count && i < argTypes.Count; i++)
 		{
 			var param = templateDecl.Parameters[i];
-			var annotation = SubstituteTypeName(param.Type, substitutionMap);
+			var annotation = param.Type;
 			var isRefParam = annotation.StartsWith("refvar ", StringComparison.Ordinal)
 				|| annotation.StartsWith("ref ", StringComparison.Ordinal);
 			var interfaceTypeName = isRefParam
 				? (annotation.StartsWith("refvar ", StringComparison.Ordinal) ? annotation[7..] : annotation[4..])
 				: annotation;
 
-			if (ResolveDefinitionType(interfaceTypeName, context.RequireFunctionTemplateUnit(templateDecl)) is not InterfaceTypeSymbol iface)
+			if (ResolveDefinitionType(interfaceTypeName, definingUnit, scalarSubstitution) is not InterfaceTypeSymbol iface)
 				continue;
 
 			var concreteArg = argTypes[i];
@@ -630,45 +633,20 @@ internal sealed class GenericFunctionInstantiator(
 			}
 
 			ownerBindings[canonicalKey] = concrete;
-			substitutionMap[interfaceTypeName] = concrete;
+			substitutionMap[GenericSyntaxSpecializer.RenderType(interfaceTypeName, scalarBindings)] = concrete;
 		}
 
 		// Scalar bounds are validated by the shared dispatch instantiation path. They must be
 		// checked against the declared scalar arguments, never against the interface-to-owner
 		// rewrite in the substitution map.
-		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateMangledName, scalarTypeArguments);
-	}
-
-	/// <summary>
-	/// Shared monomorphization core for interface/protocol-parameterized templates:
-	/// substitutes the concrete conforming type names into the signature and body,
-	/// registers the instance, and validates the body once with the concrete types.
-	/// </summary>
-	private static string SubstituteTypeToken(string text, string key, string value)
-	{
-		// A generic-instantiated key (e.g. "IContainer<int>") can never be matched by a
-		// \b...\b regex pattern (a word boundary cannot be asserted after a non-word '>'),
-		// so generic keys are substituted as exact type tokens instead.
-		if (key.Contains('<'))
-			return text.Replace(key, value);
-
-		return System.Text.RegularExpressions.Regex.Replace(text, $@"\b{System.Text.RegularExpressions.Regex.Escape(key)}\b", value);
-	}
-
-	private static string SubstituteTypeName(string typeName, Dictionary<string, TypeSymbol> substitutionMap)
-	{
-		foreach (var kv in substitutionMap)
-		{
-			typeName = SubstituteTypeToken(typeName, kv.Key, kv.Value.Name);
-		}
-
-		return typeName;
+		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateMangledName, ownerBindings, scalarTypeArguments);
 	}
 
 	/// <summary>
 	/// Registers, substitutes, and validates the shared monomorphized body used by interface and protocol dispatch.
 	/// </summary>
-	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, string templateMangledName, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
+	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, string templateMangledName,
+		IReadOnlyDictionary<TypeIdentity, TypeSymbol> ownerBindings, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
 		IReadOnlyList<ProtocolConformanceEvidence>? evidence = null, IReadOnlyDictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>? parameterWitnesses = null,
 		IReadOnlyDictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>? parameterProofs = null)
 	{
@@ -696,8 +674,8 @@ internal sealed class GenericFunctionInstantiator(
 		// specializations are never promoted to Ready.
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
 
-		var signature = context.QueryCallableSignature(templateDecl.ReturnType, templateDecl.Parameters.Select(parameter => parameter.Type), substitutionMap);
-		var returnType = ResolveRequiredSignatureType(signature.Return, substitutionMap, templateUnit, templateDecl.NameSpan);
+		var scalarSubstitution = scalarTypeArguments is null ? null : context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarTypeArguments);
+		var returnType = ResolveDispatchSignatureType(templateDecl.ReturnType, scalarSubstitution, ownerBindings, templateUnit, templateDecl.NameSpan);
 		if (returnType is null)
 			return null;
 
@@ -707,7 +685,7 @@ internal sealed class GenericFunctionInstantiator(
 		for (var index = 0; index < templateDecl.Parameters.Count; index++)
 		{
 			var param = templateDecl.Parameters[index];
-			var paramType = ResolveRequiredSignatureType(signature.Parameters[index], substitutionMap, templateUnit, param.Span);
+			var paramType = ResolveDispatchSignatureType(param.Type, scalarSubstitution, ownerBindings, templateUnit, param.Span);
 			if (paramType is null)
 				return null;
 
@@ -773,7 +751,6 @@ internal sealed class GenericFunctionInstantiator(
 					var scalarBindings = new Dictionary<string, TypeSymbol>();
 					for (var i = 0; i < templateDecl.GenericParameters.Count && i < scalarTypeArguments.Count; i++)
 						scalarBindings[templateDecl.GenericParameters[i]] = scalarTypeArguments[i];
-					var scalarSubstitution = context.CreateGenericSubstitution(templateDecl, templateDecl.GenericParameters, scalarTypeArguments);
 					context.ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints,
 						scalarTypeArguments, scalarBindings, templateDecl.Span, scalarSubstitution);
 				}
@@ -944,7 +921,7 @@ internal sealed class GenericFunctionInstantiator(
 			parameterWitnesses.Add(parameter, members.AsReadOnly());
 		}
 
-		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName,
+		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName, ownerBindings,
 			evidence: selectedEvidence.Select(entry => entry.Proof).ToArray(), parameterWitnesses: parameterWitnesses,
 			parameterProofs: selectedEvidence.ToDictionary(entry => entry.Parameter, entry => (IReadOnlyList<ProtocolConformanceEvidence>)[entry.Proof]));
 	}
@@ -1017,37 +994,28 @@ internal sealed class GenericFunctionInstantiator(
 	}
 
 	/// <summary>
-	/// Resolves the legacy interface/protocol dispatch signature plan. Ordinary generic
-	/// declarations bind their owner-scoped arguments directly instead.
+	/// Binds the written signature with the declaration's scalar substitution first,
+	/// then projects direct contract parameters to their selected concrete owners.
+	/// Reference qualifiers survive the projection without resolving rendered names.
 	/// </summary>
-	private TypeSymbol? ResolveRequiredSignatureType(BindingContext.SignatureTypePlan plan, IReadOnlyDictionary<string, TypeSymbol> substitutions, CompilationUnitSyntax declaringUnit, TextSpan span)
+	private TypeSymbol? ResolveDispatchSignatureType(string typeName, BindingContext.GenericSubstitution? substitution,
+		IReadOnlyDictionary<TypeIdentity, TypeSymbol> ownerBindings, CompilationUnitSyntax declaringUnit, TextSpan span)
 	{
-		var type = ResolveSignatureType(plan, substitutions, declaringUnit);
+		var type = ResolveDefinitionType(typeName, declaringUnit, substitution);
 		if (type is null)
 		{
 			context.Diagnostics.Report(context.FileContexts[declaringUnit], span,
-				$"Cannot resolve type '{plan.Text}'.", DiagnosticIds.CannotResolveType);
+				$"Cannot resolve type '{typeName}'.", DiagnosticIds.CannotResolveType);
+			return null;
 		}
+
+		if (ownerBindings.TryGetValue(type.Identity, out var owner))
+			return owner;
+
+		if (type is PointerTypeSymbol reference && ownerBindings.TryGetValue(reference.ReferencedType.Identity, out owner))
+			return new PointerTypeSymbol(owner, reference.IsMutable);
 
 		return type;
-	}
-
-	/// <summary>
-	/// Signature type names belong to the declaring unit, just like canonical
-	/// defaults and body binding. Restore the caller even on a failed resolution.
-	/// </summary>
-	private TypeSymbol? ResolveSignatureType(BindingContext.SignatureTypePlan plan, IReadOnlyDictionary<string, TypeSymbol> substitutions, CompilationUnitSyntax declaringUnit)
-	{
-		if (plan.Argument is { } argument)
-			return substitutions[argument];
-
-		if (plan.IsReference)
-		{
-			var referent = ResolveSignatureType(plan.Referent!, substitutions, declaringUnit);
-			return referent is null ? null : new PointerTypeSymbol(referent, plan.IsMutable);
-		}
-
-		return ResolveDefinitionType(plan.Text, declaringUnit);
 	}
 
 	/// <summary>
