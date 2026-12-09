@@ -607,6 +607,27 @@ public sealed class TypeFactsQueryTests
 	}
 
 	/// <summary>
+	/// Direct enum metadata consumers must receive the same resource-limit
+	/// outcome as expression evaluation, with cancellation kept external.
+	/// </summary>
+	[Fact]
+	public void DirectEnumMetadataQueryReportsBudgetAndPreservesCancellation()
+	{
+		var snapshot = new QuerySnapshot(new QueryInputs(), limits: new QueryLimits(MaxWork: 0));
+		var context = new BindingContext(snapshot);
+		var enumeration = new EnumTypeSymbol("BudgetEnum", [new("First", 1)], TypeSymbol.Int);
+
+		var result = ConstantExpressionEvaluator.EvaluateEnumMetadata(enumeration, "Count", context, IntegerConstantPolicy.GlobalInitializer);
+		Assert.IsType<ConstantResourceLimit>(result.Value);
+		Assert.Equal(0L, snapshot.GetFamilyStatistics("constant.enum.metadata").Computations);
+
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+		Assert.Throws<OperationCanceledException>(() => ConstantExpressionEvaluator.EvaluateEnumMetadata(enumeration, "Count", context, IntegerConstantPolicy.GlobalInitializer, cancellation.Token));
+		Assert.Equal(0L, snapshot.GetFamilyStatistics("constant.enum.metadata").Computations);
+	}
+
+	/// <summary>
 	/// The complete signature reuses its physical transport but attaches current
 	/// nominal identities. A changed aggregate invalidates the signature.
 	/// </summary>

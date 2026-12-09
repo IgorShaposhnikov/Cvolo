@@ -70,3 +70,9 @@ The ordinary binder previously compared native widths using the fixed primitive 
 Enum defaults now carry the existing stable TypeIdentity external key when available and the exact 64-bit variant carrier. Import checks the selected destination key and rejects changed variant bits. Legacy metadata without these optional facts remains readable, so the same strong check cannot be claimed for such packages. The source-stripped integration fixture exercises a ulong high-bit variant and explicit/omitted parity.
 
 Constant requests translate query budget exhaustion and semantic query cycles into explicit resource-limit/invalid outcomes; cancellation remains external and is not converted into a semantic result. New real-storage tests exercise a by-value recursive layout repaired in a later revision, a nested query budget limit, and cancellation during child reuse with an unpublished constant root followed by a successful retry. These tests require fresh execution; this does not establish a complete bind-once constant query architecture.
+
+## Final C4/C5 regression checks
+
+The enum metadata reconstruction test now exercises the actual binder with matching package identity, a different package ID, a different package version and changed variant bits. A legacy payload is used as a compatibility control; the external key is obtained from a bound declaration rather than synthesized in the test.
+
+The direct enum metadata entry point (also used by executable metadata consumers) now classifies query work exhaustion without relying on the enclosing syntax evaluator. A zero-work-budget test verifies that no metadata computation is published and that cancellation remains an exception. These new regressions await execution in CI.

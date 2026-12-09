@@ -600,12 +600,23 @@ internal static class ConstantExpressionEvaluator
 	/// </summary>
 	internal static ConstantResult EvaluateEnumMetadata(EnumTypeSymbol enumeration, string member, BindingContext context, IntegerConstantPolicy policy, CancellationToken cancellation = default)
 	{
+		cancellation.ThrowIfCancellationRequested();
+
 		var width = TypeSymbol.IntegerBitWidth(enumeration.StorageType);
 		var signed = TypeSymbol.IsSignedIntegerType(enumeration.StorageType);
 		var values = new EnumValues(enumeration.Variants.Select(variant => IntegerConstantOperations.Normalize(variant.Value, width, signed)));
 		var requireNonnegative = policy is IntegerConstantPolicy.CheckedExtent or IntegerConstantPolicy.DefaultArgument or IntegerConstantPolicy.EdgeOperand;
 		var key = new EnumMetadataKey(member, enumeration.IsFlags, requireNonnegative, values);
-		var result = context.SemanticQueries.Get(EnumMetadata, key, cancellation);
+		BigInteger? result;
+		try
+		{
+			result = context.SemanticQueries.Get(EnumMetadata, key, cancellation);
+		}
+		catch (QueryBudgetExceededException exception)
+		{
+			return new ConstantResourceLimit(exception.Message);
+		}
+
 		if (result is not { } constant)
 			return new ConstantInvalid("Enum metadata is not available under the selected constant policy.");
 
