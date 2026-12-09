@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Constants;
+using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.Symbols;
@@ -12,6 +13,12 @@ public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable)
 	/// local or an unrelated value of the same concrete type does not inherit them.
 	/// </summary>
 	internal IReadOnlyList<(string Member, FunctionSymbol Implementation)> ProtocolWitnesses { get; init; } = [];
+
+	/// <summary>
+	/// The original checked requirements carried by this parameter, retained independently
+	/// of materialized default implementations for nested specialization demands.
+	/// </summary>
+	internal IReadOnlyList<ProtocolConformanceEvidence> ProtocolProofs { get; init; } = [];
 	public bool IsMutable { get; } = isMutable;
 	/// <summary>
 	/// Source-level `val` (distinct from a legacy bare typed declaration).

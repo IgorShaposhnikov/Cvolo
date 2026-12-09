@@ -286,7 +286,12 @@ public sealed class ProtocolsTests : CompilerTestBase
 
 		var instances = context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Use<Point>", StringComparison.Ordinal)).ToArray();
 		Assert.Equal(2, instances.Length);
-		var targets = context.MonomorphizedFunctionDecls.Where(declaration => instances.Contains(context.GetGeneratedFunctionSymbol(declaration)))
+		var forwarded = context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Forward<Point>", StringComparison.Ordinal)).ToArray();
+		var generic = context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("ForwardGeneric<Point>", StringComparison.Ordinal)).ToArray();
+		Assert.Equal(2, forwarded.Length);
+		Assert.Equal(2, generic.Length);
+
+		var targets = context.MonomorphizedFunctionDecls.Where(declaration => generic.Contains(context.GetGeneratedFunctionSymbol(declaration)))
 			.Select(declaration => Assert.Single(context.ResolvedCalls.Where(call => declaration.Body.Statements
 				.OfType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>().Any(statement => ReferenceEquals(statement.Expression, call.Key)))).Value.Name)
 			.OrderBy(name => name, StringComparer.Ordinal).ToArray();

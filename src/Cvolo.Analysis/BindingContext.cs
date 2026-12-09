@@ -4032,7 +4032,8 @@ public sealed partial class BindingContext
 		IReadOnlyList<TypeSymbol> typeArgs,
 		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
 		GenericSubstitution? substitution,
-		CompilationUnitSyntax? definingUnit = null)
+		CompilationUnitSyntax? definingUnit = null,
+		IReadOnlyDictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>? forwardedEvidence = null)
 	{
 		var results = new List<GenericConstraintEvaluation>();
 		for (var index = 0; index < genericParameters.Count && index < typeArgs.Count; index++)
@@ -4043,7 +4044,8 @@ public sealed partial class BindingContext
 
 			foreach (var contract in contracts)
 			{
-				results.Add(EvaluateConstraint(name, contract, typeArgs[index], substitutionMap, substitution, definingUnit));
+				results.Add(EvaluateConstraint(name, contract, typeArgs[index], substitutionMap, substitution, definingUnit,
+					forwardedEvidence?.GetValueOrDefault(name)));
 			}
 		}
 
@@ -4083,7 +4085,8 @@ public sealed partial class BindingContext
 		TypeSymbol concreteType,
 		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
 		GenericSubstitution? substitution = null,
-		CompilationUnitSyntax? definingUnit = null)
+		CompilationUnitSyntax? definingUnit = null,
+		IReadOnlyList<ProtocolConformanceEvidence>? forwardedEvidence = null)
 	{
 		var previousUnit = CurrentUnit;
 		var previousNamespace = CurrentNamespace;
@@ -4095,7 +4098,7 @@ public sealed partial class BindingContext
 				CurrentNamespace = definingUnit.NamespaceDeclaration?.Name;
 			}
 
-			return EvaluateConstraintCore(paramName, contractText, concreteType, substitutionMap, substitution);
+			return EvaluateConstraintCore(paramName, contractText, concreteType, substitutionMap, substitution, forwardedEvidence);
 		}
 		finally
 		{
@@ -4109,7 +4112,7 @@ public sealed partial class BindingContext
 	/// Dependent identities carry obligations rather than concrete proof.
 	/// </summary>
 	private GenericConstraintEvaluation EvaluateConstraintCore(string paramName, string contractText, TypeSymbol concreteType,
-		IReadOnlyDictionary<string, TypeSymbol> substitutionMap, GenericSubstitution? substitution)
+		IReadOnlyDictionary<string, TypeSymbol> substitutionMap, GenericSubstitution? substitution, IReadOnlyList<ProtocolConformanceEvidence>? forwardedEvidence)
 	{
 		var contractType = substitution is null ? ResolveType(QuerySubstitutedSignature(contractText, substitutionMap)) : ResolveType(contractText, substitution);
 		var substitutedText = contractType?.Name ?? QuerySubstitutedSignature(contractText, substitutionMap);
@@ -4130,9 +4133,19 @@ public sealed partial class BindingContext
 			return new GenericConstraintEvaluation(Passed: true, Deferred: true, UnknownContract: false, substitutedText, paramName, concreteType.Name);
 
 		ProtocolConformanceEvidence? evidence = null;
-		var satisfied = contractType is ProtocolTypeSymbol { GenericParameters.Count: > 0 } protocol
-			? Contracts.TryResolveProtocolEvidence(concreteType, protocol, out evidence, enforceWidthLock: false)
-			: SatisfiesConstraintConformance(concreteType, contractType);
+		bool satisfied;
+		if (contractType is ProtocolTypeSymbol protocol && ProtocolConformance.TryFindForwardedEvidence(concreteType, protocol, forwardedEvidence, out evidence))
+		{
+			satisfied = evidence is { IsAmbiguous: false };
+		}
+		else if (contractType is ProtocolTypeSymbol { GenericParameters.Count: > 0 } constructed)
+		{
+			satisfied = Contracts.TryResolveProtocolEvidence(concreteType, constructed, out evidence, enforceWidthLock: false);
+		}
+		else
+		{
+			satisfied = SatisfiesConstraintConformance(concreteType, contractType);
+		}
 
 		return new GenericConstraintEvaluation(Passed: satisfied, Deferred: false, UnknownContract: false, substitutedText, paramName, concreteType.Name)
 		{
