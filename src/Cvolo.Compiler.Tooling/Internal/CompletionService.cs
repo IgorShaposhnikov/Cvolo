@@ -430,7 +430,7 @@ internal static class CompletionService
 			}
 
 			candidates.Add(new Completion.CompletionCandidate(
-				null, candidate.Label, candidate.InsertText, kind,
+				null, candidate.Label, InitializerInsertText(candidate, textContext), kind,
 				candidate.Detail, null, CompletionResolvableFields.None));
 		}
 
@@ -512,7 +512,7 @@ internal static class CompletionService
 					continue;
 
 				candidates.Add(new Completion.CompletionCandidate(
-					null, candidate.Label, candidate.InsertText, kind,
+					null, candidate.Label, InitializerInsertText(candidate, textContext), kind,
 					candidate.Detail, null, CompletionResolvableFields.None,
 					textContext.Prefix + candidate.Label));
 			}
@@ -535,6 +535,18 @@ internal static class CompletionService
 
 		provenance.QueryContext = queryContext.ToString();
 		return new CompletionResult(span, candidates);
+	}
+
+	/// <summary>
+	/// Use the separator required by compact field initializers without changing
+	/// the semantic candidate or the insertion contract of braced initializers.
+	/// </summary>
+	private static string InitializerInsertText(Analysis.Completion.CompletionCandidate candidate, CompletionTextContext context)
+	{
+		if (context.IsCompactInitializerName && candidate.Kind is AnalysisKind.StructField or AnalysisKind.UnionVariant)
+			return candidate.Label + ": ";
+
+		return candidate.InsertText;
 	}
 
 	/// <summary>

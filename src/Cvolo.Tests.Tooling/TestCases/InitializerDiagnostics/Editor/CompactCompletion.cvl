@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: compact initializer field completion uses named fields and the
+/// colon separator without leaking ordinary value candidates.
+/// </summary>
+struct Point
+{
+    int X;
+    int Y;
+}
+
+int Add(int a, int b)
+{
+    return a + b;
+}
+
+int Main()
+{
+    val ambient = 1;
+    // INSERT
+    return ambient;
+}

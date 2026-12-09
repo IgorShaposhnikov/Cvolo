@@ -43,6 +43,11 @@ internal sealed record CompletionTextContext(
 	internal bool IsAggregateInitializerName { get; init; }
 
 	/// <summary>
+	/// The field-name slot uses the compact declaration syntax and requires ':' on insertion.
+	/// </summary>
+	internal bool IsCompactInitializerName { get; init; }
+
+	/// <summary>
 	/// True when the cursor sits inside an open generic type-argument list
 	/// (<c>Option&lt;i|</c>, <c>Option&lt;Option&lt;str|</c>), where only type names are legal.
 	/// Statement keywords such as <c>if</c> must not be offered there.
@@ -91,6 +96,9 @@ internal sealed record CompletionTextContext(
 				AggregateInitializerTypeName = valueType,
 			};
 		}
+		if (DetectCompactInitializerName(tokens, position))
+			return context with { IsAggregateInitializerName = true, IsCompactInitializerName = true };
+
 		if (DetectAggregateInitializerName(tokens, position))
 			context = context with { IsAggregateInitializerName = true };
 		if (DetectDeclarationNameContext(tokens, position))
@@ -454,6 +462,85 @@ internal sealed record CompletionTextContext(
 		return false;
 	}
 
+	/// <summary>
+	/// Recognize a field-name slot in a simple typed local's compact initializer.
+	/// Require a declaration boundary and an enclosing executable block so function
+	/// parameters, ordinary call arguments and nested value expressions stay separate.
+	/// </summary>
+	private static bool DetectCompactInitializerName(IList<IToken> tokens, int position)
+	{
+		var slot = LastSignificantIndexBefore(tokens, position);
+		if (slot < 0)
+			return false;
+
+		if (tokens[slot].Type == CvoloLexer.Identifier)
+			slot = PreviousSignificantIndex(tokens, slot);
+
+		if (slot < 0 || tokens[slot].Type is not (CvoloLexer.LPAREN or CvoloLexer.COMMA))
+			return false;
+
+		var open = slot;
+		if (tokens[slot].Type == CvoloLexer.COMMA)
+		{
+			var depth = 0;
+			for (open = PreviousSignificantIndex(tokens, slot); open >= 0; open = PreviousSignificantIndex(tokens, open))
+			{
+				var kind = tokens[open].Type;
+				if (kind == CvoloLexer.RPAREN)
+					depth++;
+				else if (kind == CvoloLexer.LPAREN)
+				{
+					if (depth == 0)
+						break;
+
+					depth--;
+				}
+				else if (depth == 0 && kind is CvoloLexer.SEMI or CvoloLexer.LBRACE or CvoloLexer.RBRACE
+					or CvoloLexer.LBRACK or CvoloLexer.RBRACK)
+					return false;
+			}
+		}
+
+		if (open < 0)
+			return false;
+
+		var name = PreviousSignificantIndex(tokens, open);
+		if (name < 0 || tokens[name].Type != CvoloLexer.Identifier)
+			return false;
+
+		var type = PreviousSignificantIndex(tokens, name);
+		if (type < 0 || tokens[type].Type != CvoloLexer.Identifier)
+			return false;
+
+		var boundary = PreviousSignificantIndex(tokens, type);
+		if (boundary >= 0 && tokens[boundary].Type is CvoloLexer.VAL or CvoloLexer.VAR)
+			boundary = PreviousSignificantIndex(tokens, boundary);
+
+		if (boundary < 0 || !IsStatementBoundary(tokens[boundary].Type))
+			return false;
+
+		var braceDepth = 0;
+		for (var i = boundary; i >= 0; i = PreviousSignificantIndex(tokens, i))
+		{
+			if (tokens[i].Type == CvoloLexer.RBRACE)
+				braceDepth++;
+			else if (tokens[i].Type == CvoloLexer.LBRACE)
+			{
+				if (braceDepth > 0)
+				{
+					braceDepth--;
+					continue;
+				}
+
+				var before = PreviousSignificantIndex(tokens, i);
+				return before >= 0 && tokens[before].Type is
+					(CvoloLexer.RPAREN or CvoloLexer.ELSE or CvoloLexer.TRY or CvoloLexer.FINALLY);
+			}
+		}
+
+		return false;
+	}
+
 	private static int PreviousSignificantIndex(IList<IToken> tokens, int index)
 	{
 		for (var i = index - 1; i >= 0; i--)
@@ -476,6 +563,19 @@ internal sealed record CompletionTextContext(
 	internal static IEnumerable<string> GetInitializerProbeTexts(SourceText text, int position)
 	{
 		var source = text.ToString();
+		if (DetectCompactInitializerName(Lex(source), position))
+		{
+			// Retain the original cursor offset; the probe is a private snapshot.
+			const string compactInsert = "__cvolo_probe__: 0";
+			yield return source[..position] + compactInsert + source[position..];
+
+			var restOfLine = source[position..].Split('\n', 2)[0];
+			if (!restOfLine.Contains(')'))
+				yield return source[..position] + compactInsert + ");" + source[position..];
+
+			yield break;
+		}
+
 		var insert = "__cvolo_probe__ = 0";
 		yield return source[..position] + insert + source[position..];
 

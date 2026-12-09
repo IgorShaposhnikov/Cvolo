@@ -1,6 +1,7 @@
 using Cvolo.Compiler.Tooling;
 using Cvolo.Compiler.Tooling.Completion;
 using Cvolo.Compiler.Tooling.Internal;
+using Cvolo.Tests.Shared;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -193,5 +194,43 @@ public sealed class InitializerCompletionTests
 		Assert.All(
 			result.Candidates.Where(c => c.Kind == CompletionKind.StructField),
 			c => Assert.Null(c.FilterText));
+	}
+
+	/// <summary>
+	/// Compact field-name completion uses the colon separator and excludes supplied fields.
+	/// The original replacement span remains independent of the private probe.
+	/// </summary>
+	[Theory]
+	[InlineData("Point point(|);", "", false)]
+	[InlineData("Point point(Y|);", "Y", false)]
+	[InlineData("Point point(X: 1, |);", "", true)]
+	[InlineData("Point point(X: Add(1, 2), Y|);", "Y", true)]
+	[InlineData("var Point point(X: 1, |", "", true)]
+	[InlineData("val Point point(X: 1, Y|", "Y", true)]
+	public void CompactInitializer_OffersFieldsWithColon(string declaration, string prefix, bool suppliedX)
+	{
+		var source = TestCases.ReadText("InitializerDiagnostics/Editor/CompactCompletion.cvl");
+		var result = Complete(source.Replace("// INSERT", declaration, StringComparison.Ordinal));
+
+		var field = Assert.Single(result.Candidates, candidate => candidate.Label == "Y" && candidate.Kind == CompletionKind.StructField);
+		Assert.Equal("Y: ", field.PlainInsertText);
+		Assert.Equal(prefix.Length, result.ReplacementRange.Length);
+		Assert.DoesNotContain(result.Candidates, candidate => candidate.Label is "Add" or "ambient");
+		if (suppliedX || prefix.Length > 0)
+			Assert.DoesNotContain(result.Candidates, candidate => candidate.Label == "X");
+		else
+			Assert.Contains(result.Candidates, candidate => candidate.Label == "X" && candidate.PlainInsertText == "X: ");
+	}
+
+	[Theory]
+	[InlineData("int Main(int |) { return 0; }")]
+	[InlineData("int Main() { Add(1, |); return 0; }")]
+	[InlineData("int Main() { Point point(X: |); return 0; }")]
+	[InlineData("int Main() { Point point(X: Add(1, |)); return 0; }")]
+	public void OrdinaryParametersAndValueSlots_AreNotCompactFieldNames(string marked)
+	{
+		var position = marked.IndexOf('|');
+		var context = CompletionTextContext.Analyze(SourceText.From(marked.Remove(position, 1)), position);
+		Assert.False(context.IsCompactInitializerName);
 	}
 }
