@@ -11,7 +11,7 @@ public sealed record RestoreResult(
 /// <summary>
 /// Restores the package graph declared by a project. An existing in-sync lock file is
 /// authoritative; a missing or out-of-sync lock file is resolved again from configured
-/// local feeds and rewritten before packages are installed into the local cache.
+/// local feeds and published only after all locked packages are installed or verified.
 /// </summary>
 public sealed class PackageRestoreService(PackageInstaller installer)
 {
@@ -28,27 +28,30 @@ public sealed class PackageRestoreService(PackageInstaller installer)
 			lockFile = LockFile.Read(lockPath);
 			if (!PackageLockValidator.Validate(manifest, lockFile, out _))
 			{
-				lockFile = ResolveAndWriteLock(manifest, lockPath);
+				lockFile = ResolveLock(manifest);
 				lockFileUpdated = true;
 			}
 		}
 		else
 		{
-			lockFile = ResolveAndWriteLock(manifest, lockPath);
+			lockFile = ResolveLock(manifest);
 			lockFileUpdated = true;
 		}
 
 		var (installed, cached) = InstallLockedPackages(manifest, lockFile);
+		if (lockFileUpdated)
+		{
+			lockFile.Write(lockPath);
+		}
+
 		return new RestoreResult(lockPath, lockFileUpdated, installed, cached);
 	}
 
-	private static LockFile ResolveAndWriteLock(ProjectManifest manifest, string lockPath)
+	private static LockFile ResolveLock(ProjectManifest manifest)
 	{
 		var feeds = LoadConfiguredFeeds(manifest).ToList();
 		var graph = new DependencyResolver().Resolve(manifest, feeds);
-		var lockFile = DependencyResolver.ToLockFile(graph);
-		lockFile.Write(lockPath);
-		return lockFile;
+		return DependencyResolver.ToLockFile(graph);
 	}
 
 	private (int Installed, int Cached) InstallLockedPackages(ProjectManifest manifest, LockFile lockFile)

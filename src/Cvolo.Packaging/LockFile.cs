@@ -23,7 +23,9 @@ public sealed class LockFile
 
 	public static LockFile Read(string path)
 	{
-		var lockFile = JsonSerializer.Deserialize<LockFile>(File.ReadAllText(path), Options)
+		// Readers can retain the old file while a writer atomically replaces its path.
+		using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+		var lockFile = JsonSerializer.Deserialize<LockFile>(stream, Options)
 			?? throw new InvalidDataException("Invalid cvolo.lock.json.");
 		if (lockFile.Version != 1)
 			throw new InvalidDataException($"Unsupported cvolo.lock.json version {lockFile.Version}.");
@@ -57,6 +59,10 @@ public sealed class LockFile
 		};
 	}
 
+	/// <summary>
+	/// Publishes a complete normalized lock using a same-directory replacement.
+	/// Concurrent readers see the preceding or new complete JSON, not a truncated file.
+	/// </summary>
 	public void Write(string path)
 	{
 		var normalized = new LockFile
@@ -73,6 +79,18 @@ public sealed class LockFile
 						p.Value.Dependencies.OrderBy(d => d.Key, StringComparer.OrdinalIgnoreCase).ToDictionary(d => d.Key, d => d.Value, StringComparer.OrdinalIgnoreCase)),
 					StringComparer.OrdinalIgnoreCase)
 		};
-		File.WriteAllText(path, JsonSerializer.Serialize(normalized, Options) + Environment.NewLine);
+		var fullPath = Path.GetFullPath(path);
+		var temporaryPath = fullPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+
+		try
+		{
+			File.WriteAllText(temporaryPath, JsonSerializer.Serialize(normalized, Options) + Environment.NewLine);
+			File.Move(temporaryPath, fullPath, overwrite: true);
+		}
+		finally
+		{
+			if (File.Exists(temporaryPath))
+				File.Delete(temporaryPath);
+		}
 	}
 }

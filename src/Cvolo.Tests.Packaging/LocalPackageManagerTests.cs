@@ -66,6 +66,7 @@ public sealed class LocalPackageManagerTests : IDisposable
 		var second = File.ReadAllText(lockPath);
 
 		Assert.Equal(first, second);
+		Assert.Equal(lockPath, Assert.Single(Directory.GetFiles(_root)));
 		Assert.True(first.IndexOf("file://a", StringComparison.Ordinal) < first.IndexOf("file://z", StringComparison.Ordinal));
 		Assert.True(first.IndexOf("Alpha", StringComparison.Ordinal) < first.IndexOf("Zoo", StringComparison.Ordinal));
 	}
@@ -359,6 +360,56 @@ public sealed class LocalPackageManagerTests : IDisposable
 
 		Assert.Equal(1, exitCode);
 		Assert.Contains(PackageDiagnosticIds.CachedContentMismatch, error.ToString());
+	}
+
+	/// <summary>
+	/// Failed installation cannot publish a newly resolved lock. An existing
+	/// lock remains unchanged; a missing lock stays missing. Exercise both CLI
+	/// update and restore against a republished version with mismatched cache bytes.
+	/// </summary>
+	[Theory]
+	[InlineData(false, false)]
+	[InlineData(false, true)]
+	[InlineData(true, false)]
+	[InlineData(true, true)]
+	public void ResolveAndInstall_FailureDoesNotPublishNewLock(bool restore, bool existingLock)
+	{
+		var feedDir = Dir("failed-publication-feed");
+		var original = CreateArchive(feedDir, "Foo", "1.0.0");
+		var manifest = CreateProject("failed-publication-app", feedDir, [new PackageReference("Foo", "1.0.0")]);
+		var cache = new PackageCache(Path.Combine(_root, "failed-publication-cache"));
+		var installer = new PackageInstaller(cache);
+		installer.InstallFromFile(original);
+		CreateArchive(feedDir, "Foo", "1.0.0");
+
+		var lockPath = LockFile.GetPath(manifest);
+		string? previous = null;
+		if (existingLock)
+		{
+			// An incomplete existing lock forces restore to resolve a new graph.
+			new LockFile().Write(lockPath);
+			previous = File.ReadAllText(lockPath);
+		}
+
+		if (restore)
+		{
+			var error = Assert.Throws<PackageException>(() => new PackageRestoreService(installer).Restore(manifest));
+			Assert.Equal(PackageDiagnosticIds.CachedContentMismatch, error.Code);
+		}
+		else
+		{
+			using var output = new StringWriter();
+			using var error = new StringWriter();
+			var command = new PkgCommand(cache, installer, () => manifest.ProjectDirectory, output, error);
+			Assert.Equal(1, command.Parse("update").Invoke());
+			Assert.Contains(PackageDiagnosticIds.CachedContentMismatch, error.ToString());
+		}
+
+		Assert.Equal(existingLock, File.Exists(lockPath));
+		if (existingLock)
+		{
+			Assert.Equal(previous, File.ReadAllText(lockPath));
+		}
 	}
 
 	[Fact]

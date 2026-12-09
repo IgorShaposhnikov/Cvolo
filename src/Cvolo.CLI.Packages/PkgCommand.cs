@@ -69,7 +69,7 @@ public sealed class PkgCommand : Command
 			var manifest = ProjectManifest.Load(_workingDirectory());
 			ProjectManifestWriter.AddPackageReference(manifest, parseResult.GetValue(id)!, parseResult.GetValue(version) ?? "*");
 			manifest = ProjectManifest.Load(manifest.ProjectPath);
-			ResolveWriteAndInstall(manifest);
+			ResolveInstallAndWriteLock(manifest);
 		}));
 		return command;
 	}
@@ -124,7 +124,7 @@ public sealed class PkgCommand : Command
 			if (!string.IsNullOrWhiteSpace(value) && !manifest.Dependencies.Any(d => string.Equals(d.Id, value, StringComparison.OrdinalIgnoreCase)))
 				throw new PackageException(PackageDiagnosticIds.PackageNotReferenced, $"Project does not reference package '{value}'.");
 
-			ResolveWriteAndInstall(manifest);
+			ResolveInstallAndWriteLock(manifest);
 		}));
 		return command;
 	}
@@ -191,9 +191,9 @@ public sealed class PkgCommand : Command
 		return command;
 	}
 
-	private void ResolveWriteAndInstall(ProjectManifest manifest)
+	private void ResolveInstallAndWriteLock(ProjectManifest manifest)
 	{
-		var graph = ResolveAndWriteLock(manifest);
+		var graph = ResolveGraph(manifest);
 		foreach (var package in graph.Packages.Values.OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase))
 		{
 			if (_installer.IsInstalled(package.Id, package.Version))
@@ -211,14 +211,22 @@ public sealed class PkgCommand : Command
 
 			PrintInstall(_installer.InstallFromFile(package.Path));
 		}
+
+		// A lock change is the editor's signal that the new graph is available.
+		// Do not publish it while installation or verification can still fail.
+		DependencyResolver.ToLockFile(graph).Write(LockFile.GetPath(manifest));
 	}
 
-	private ResolvedGraph ResolveAndWriteLock(ProjectManifest manifest)
+	private void ResolveAndWriteLock(ProjectManifest manifest)
+	{
+		var graph = ResolveGraph(manifest);
+		DependencyResolver.ToLockFile(graph).Write(LockFile.GetPath(manifest));
+	}
+
+	private static ResolvedGraph ResolveGraph(ProjectManifest manifest)
 	{
 		var feeds = LoadFeeds(manifest).ToList();
-		var graph = new DependencyResolver().Resolve(manifest, feeds);
-		DependencyResolver.ToLockFile(graph).Write(LockFile.GetPath(manifest));
-		return graph;
+		return new DependencyResolver().Resolve(manifest, feeds);
 	}
 
 	private void InstallFromLock(ProjectManifest manifest)
