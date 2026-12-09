@@ -77,6 +77,22 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	}
 
 	/// <summary>
+	/// Checks the selected slice element without consulting mutable symbols.
+	/// </summary>
+	internal bool MatchesSlice(TypeIdentity element)
+	{
+		return _kind == Kind.Slice && _components[0].Equals(element);
+	}
+
+	/// <summary>
+	/// Checks the raw-pointer pointee independently of safe reference capability.
+	/// </summary>
+	internal bool MatchesRawPointer(TypeIdentity element)
+	{
+		return _kind == Kind.RawPointer && _components[0].Equals(element);
+	}
+
+	/// <summary>
 	/// Validates the referent and access capability of a safe reference key.
 	/// </summary>
 	internal bool MatchesReference(TypeIdentity referent, bool isMutable)

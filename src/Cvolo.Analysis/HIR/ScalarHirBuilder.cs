@@ -160,7 +160,34 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private bool IsParameterStorage(TypeSymbol type)
 	{
 		return IsScalar(type) || CaptureReference(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
-			|| CaptureDelegate(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
+			|| CaptureDelegate(type) || CaptureSlice(type) || CaptureRawPointer(type)
+			|| type is StructTypeSymbol && CaptureOptionPayload(type);
+	}
+
+	/// <summary>
+	/// Captures non-owning slice transport with a concrete scalar element.
+	/// Heap allocation and returned slice lifetime are not admitted here.
+	/// </summary>
+	private bool CaptureSlice(TypeSymbol type)
+	{
+		if (type is not SliceTypeSymbol slice || !IsScalar(slice.ElementType))
+			return false;
+
+		_shapes.TryAdd(type.Identity, new HirSliceShape(type.Identity, slice.ElementType.Identity));
+		return true;
+	}
+
+	/// <summary>
+	/// Captures raw-pointer transport separately from safe reference storage.
+	/// Initially only concrete scalar pointees are admitted.
+	/// </summary>
+	private bool CaptureRawPointer(TypeSymbol type)
+	{
+		if (type is not RawPointerTypeSymbol pointer || !IsScalar(pointer.ElementType))
+			return false;
+
+		_shapes.TryAdd(type.Identity, new HirRawPointerShape(type.Identity, pointer.ElementType.Identity));
+		return true;
 	}
 
 	/// <summary>
@@ -637,7 +664,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case VariableDeclarationSyntax declaration:
 			{
 				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || !IsStorage(symbol.Type)
-					|| symbol.IsHeapAllocated || symbol.IsRawPointer)
+					|| symbol.IsHeapAllocated || symbol.IsRawPointer || symbol.Type is SliceTypeSymbol or RawPointerTypeSymbol)
 					return null;
 
 				var value = declaration.Initializer switch
@@ -937,9 +964,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Lifts the fixed-array value-binding subset of the selected iteration.
-	/// Reference bindings, slices and structural iterators need additional
-	/// lifetime and receiver operations before complete HIR publication.
+	/// Lifts the array and slice detached-value subset of selected iteration.
+	/// Reference bindings and structural iterators still require explicit
+	/// lifetime and receiver operations.
 	/// </summary>
 	private HirOperationId? BindForeach(ForEachStatementSyntax syntax)
 	{
@@ -947,8 +974,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| plan.Enumerator is not null || plan.IsReferenceBinding || plan.CurrentReturnsReference
 			|| plan.BindingKind is not (ForEachVariableKind.Val or ForEachVariableKind.Var)
 			|| !plan.Binding.Equals(plan.Element) || BindPlace(syntax.Collection) is not HirLocalPlace collection
-			|| !collection.Type.Equals(plan.Collection) || _shapes.GetValueOrDefault(collection.Type) is not HirArrayShape array
-			|| array.Extent != plan.Extent || !array.Element.Equals(plan.Element))
+			|| !collection.Type.Equals(plan.Collection))
+			return null;
+
+		var matches = _shapes.GetValueOrDefault(collection.Type) switch
+		{
+			HirArrayShape array => array.Extent == plan.Extent && array.Element.Equals(plan.Element),
+			HirSliceShape slice => plan.Extent is null && slice.Element.Equals(plan.Element),
+			_ => false
+		};
+		if (!matches)
 			return null;
 
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
@@ -1020,7 +1055,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
 			|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
 			|| selected.LeftType is not { } leftType
-			|| _shapes.GetValueOrDefault(leftType.Identity) is HirReferenceShape
+			|| _shapes.GetValueOrDefault(leftType.Identity) is HirReferenceShape or HirSliceShape or HirRawPointerShape
 			|| BindValue(assignment.Right) is not { } value || !value.Type.Equals(leftType.Identity)
 			|| BindPlace(assignment.Left) is not { IsWritable: true } place || !place.Type.Equals(value.Type))
 			return null;
@@ -1111,6 +1146,26 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				? ProjectReceiverField(Origin(member), receiver, selected) : null;
 		}
 
+		if (expression is IndexExpressionSyntax sliceIndex && context.ResolvedSlicePlaces.TryGetValue(sliceIndex, out var selectedSlice))
+		{
+			if (BindValue(sliceIndex.Left) is not { } slice || !slice.Type.Equals(selectedSlice.Slice)
+				|| _shapes.GetValueOrDefault(slice.Type) is not HirSliceShape sliceShape || !sliceShape.Element.Equals(selectedSlice.Element)
+				|| BindValue(sliceIndex.Index) is not { } subscript || !subscript.Type.Equals(selectedSlice.Index))
+				return null;
+
+			return Add(new HirSliceIndexPlace(NextId(), Origin(sliceIndex), sliceShape.Element, slice.Id, subscript.Id, selectedSlice.Index));
+		}
+
+		if (expression is IndexExpressionSyntax rawIndex && context.ResolvedRawPointerPlaces.TryGetValue(rawIndex, out var selectedRaw))
+		{
+			if (BindValue(rawIndex.Left) is not { } pointer || !pointer.Type.Equals(selectedRaw.Pointer)
+				|| _shapes.GetValueOrDefault(pointer.Type) is not HirRawPointerShape rawShape || !rawShape.Element.Equals(selectedRaw.Element)
+				|| BindValue(rawIndex.Index) is not { } subscript || !subscript.Type.Equals(selectedRaw.Index))
+				return null;
+
+			return Add(new HirRawIndexPlace(NextId(), Origin(rawIndex), rawShape.Element, pointer.Id, subscript.Id, selectedRaw.Index));
+		}
+
 		if (expression is IndexExpressionSyntax index && BindPlace(index.Left) is { } array
 			&& _shapes.GetValueOrDefault(array.Type) is HirArrayShape shape)
 		{
@@ -1133,7 +1188,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirGlobalPlace? BindGlobalPlace(ExpressionSyntax expression, VariableSymbol symbol)
 	{
-		if (symbol.IsForeign || symbol.Type is PointerTypeSymbol || !IsStorage(symbol.Type)
+		if (symbol.IsForeign || symbol.Type is PointerTypeSymbol or SliceTypeSymbol or RawPointerTypeSymbol || !IsStorage(symbol.Type)
 			|| context.GetHirGlobalStorage(symbol) is not { } global)
 			return null;
 
@@ -1316,6 +1371,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				return Add(new HirOptionValue(NextId(), Origin(member), target.Identity, none.NoneOrdinal, null));
+
+			case MemberAccessExpressionSyntax member when context.ResolvedSliceLengths.TryGetValue(member, out var sliceType):
+				if (BindValue(member.Expression) is not { } slice || !slice.Type.Equals(sliceType)
+					|| _shapes.GetValueOrDefault(sliceType) is not HirSliceShape)
+					return null;
+
+				return Add(new HirSliceLength(NextId(), Origin(member), TypeSymbol.Int.Identity, slice.Id));
 
 			case MemberAccessExpressionSyntax or IndexExpressionSyntax:
 				return BindPlace(expression) is { } place ? Add(new HirLoad(NextId(), Origin(expression), place.Type, place.Id)) : null;
@@ -1810,6 +1872,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirValue? BindSelectedCallOperand(ExpressionSyntax expression, TypeIdentity source, TypeIdentity target,
 		CallArgumentConversionKind kind, TypeSymbol parameter)
 	{
+		if (kind == CallArgumentConversionKind.ArrayToSlice)
+		{
+			if (parameter is not SliceTypeSymbol || !CaptureSlice(parameter) || !parameter.Identity.Equals(target)
+				|| BindPlace(expression) is not { } array || !array.Type.Equals(source)
+				|| _shapes.GetValueOrDefault(array.Type) is not HirArrayShape arrayShape
+				|| _shapes.GetValueOrDefault(target) is not HirSliceShape sliceShape || !arrayShape.Element.Equals(sliceShape.Element))
+				return null;
+
+			return Add(new HirSliceFromArray(NextId(), Origin(expression), target, array.Id, arrayShape.Extent));
+		}
+
 		if (kind == CallArgumentConversionKind.Borrow)
 		{
 			if (parameter is not PointerTypeSymbol reference || !CaptureReference(reference)

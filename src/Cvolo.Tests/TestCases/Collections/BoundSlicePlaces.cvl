@@ -1,0 +1,45 @@
+/// <summary>
+/// Feature: Slice views retain backing storage, dynamic bounds and iteration.
+/// Raw-pointer places retain their original index width and unsafe capability.
+/// </summary>
+using System;
+
+int SumSlice(int[] values, long index)
+{
+    var total = values.Length + values[index];
+    foreach (val item in values)
+    {
+        total = total + item;
+    }
+
+    return total;
+}
+
+int RunSlice()
+{
+    int[3] values = [1, 2, 3];
+    return SumSlice(values, 1L);
+}
+
+[UnsafeBody]
+int ReadRaw(int* pointer, long index)
+{
+    pointer[index] = 9;
+    return pointer[index];
+}
+
+int main()
+{
+    if (RunSlice() != 11)
+        return 1;
+
+    var int[3] values = [1, 2, 3];
+    unsafe
+    {
+        int* pointer = (int*)&values;
+        if (ReadRaw(pointer, 1L) != 9)
+            return 2;
+    }
+
+    return values[1] == 9 ? 0 : 3;
+}

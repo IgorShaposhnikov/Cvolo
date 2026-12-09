@@ -200,10 +200,25 @@ internal sealed class ExpressionValidator(
 				Check(index.Index, scope);
 				CheckRawPointerIndex(index, scope);
 				context.ResolvedArrayPlaces.Remove(index);
-				if (GetType(index.Left, scope) is ArrayTypeSymbol { Size: > 0 } array
-					&& GetType(index.Index, scope) == TypeSymbol.Int)
+				context.ResolvedSlicePlaces.Remove(index);
+				context.ResolvedRawPointerPlaces.Remove(index);
+				var indexedType = GetType(index.Left, scope);
+				var subscriptType = GetType(index.Index, scope);
+				if (indexedType is ArrayTypeSymbol { Size: > 0 } array && subscriptType == TypeSymbol.Int)
 				{
 					context.ResolvedArrayPlaces[index] = (array.Identity, array.ElementType.Identity, array.Size);
+				}
+				else if (subscriptType is not null && TypeSymbol.IsIntegerType(subscriptType))
+				{
+					if (indexedType is SliceTypeSymbol slice)
+					{
+						context.ResolvedSlicePlaces[index] = (slice.Identity, slice.ElementType.Identity, subscriptType.Identity);
+					}
+					else if (indexedType is RawPointerTypeSymbol pointer && _validation.UnsafeDepth > 0
+						&& RawPointerPointeeIsIndexable(pointer.ElementType))
+					{
+						context.ResolvedRawPointerPlaces[index] = (pointer.Identity, pointer.ElementType.Identity, subscriptType.Identity);
+					}
 				}
 
 				break;
@@ -1849,6 +1864,7 @@ internal sealed class ExpressionValidator(
 		context.ResolvedReceiverFields.Remove(expr);
 		context.ResolvedFieldPlaces.Remove(expr);
 		context.ResolvedGlobalPlaces.Remove(expr);
+		context.ResolvedSliceLengths.Remove(expr);
 
 		// Context-typed `Option.None`. The bare `Option` template has no payload type of its own, so
 		// the surrounding target type is the only thing that can supply `T`. Like the enum path below,
@@ -1899,6 +1915,9 @@ internal sealed class ExpressionValidator(
 		var leftType = GetType(expr.Expression, scope);
 		if (leftType is null)
 			return null;
+
+		if (leftType is SliceTypeSymbol slice && expr.MemberName == "Length")
+			context.ResolvedSliceLengths[expr] = slice.Identity;
 
 		if (leftType is PointerTypeSymbol pointerType)
 		{

@@ -241,6 +241,33 @@ internal sealed record HirFieldPlace(HirOperationId Id, HirOrigin Origin, TypeId
 internal sealed record HirIndexPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
 	HirOperationId Receiver, HirOperationId Index, int Extent) : HirPlace(Id, Origin, Type, IsWritable);
 
+/// <summary>
+/// Creates a view of existing fixed-array storage, not an array copy.
+/// The lifetime and access obligations remain downstream proof inputs.
+/// </summary>
+internal sealed record HirSliceFromArray(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Array, int Extent) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Reads the dynamic extent from the selected slice value.
+/// </summary>
+internal sealed record HirSliceLength(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Slice) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Evaluates the slice and original-width index once. The dynamic extent
+/// requires a bounds check before addressing the element.
+/// </summary>
+internal sealed record HirSliceIndexPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Slice, HirOperationId Index, TypeIdentity IndexType) : HirPlace(Id, Origin, Type, true);
+
+/// <summary>
+/// Unchecked raw-pointer indexing requires an enclosing unsafe capability.
+/// No implicit index narrowing, null check or bounds check is introduced.
+/// </summary>
+internal sealed record HirRawIndexPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Pointer, HirOperationId Index, TypeIdentity IndexType) : HirPlace(Id, Origin, Type, true);
+
 internal sealed record HirLoad(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type);
 
 /// <summary>
@@ -321,9 +348,9 @@ internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationI
 	HirRegion Body, HirOperationId Increment) : HirOperation(Id, Origin);
 
 /// <summary>
-/// Iterates a fixed array place without copying the collection. Each
-/// iteration introduces a fresh detached item; continue advances the
-/// index and break exits the region. The selected extent is not an operand.
+/// Iterates a fixed array or slice place without copying its elements. Each
+/// iteration introduces a fresh detached item; continue advances the index.
+/// A fixed extent is part of the plan; a slice supplies its dynamic extent.
 /// </summary>
 internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirForeachPlan Selection,
 	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin);

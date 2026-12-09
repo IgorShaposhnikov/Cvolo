@@ -40,6 +40,9 @@ internal static class HirVerifier
 			var parameter = index < body.Signature.Parameters.Length;
 			var captureIndex = index - body.Signature.Parameters.Length;
 			var capture = captureIndex >= 0 && captureIndex < body.CaptureSlots.Length;
+			if (!parameter && body.StorageShapes.GetValueOrDefault(local.Type) is HirSliceShape or HirRawPointerShape)
+				return false;
+
 			if (local.IsParameter != (parameter || capture) || (parameter && (!local.Type.Equals(body.Signature.Parameters[index].Type)
 				|| local.IsMutable || !IsValidParameter(body, body.Signature.Parameters[index]))))
 				return false;
@@ -79,7 +82,8 @@ internal static class HirVerifier
 
 		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
 			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
-			|| pair.Value.IsForeign || !IsStorage(body, pair.Value.Type) || body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape))
+			|| pair.Value.IsForeign || !IsStorage(body, pair.Value.Type)
+			|| body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape or HirSliceShape or HirRawPointerShape))
 			return false;
 
 		var uses = new int[body.Operations.Length];
@@ -484,6 +488,39 @@ internal static class HirVerifier
 
 					break;
 
+				case HirSliceFromArray view:
+					if (Use(view.Array) is not HirPlace backing || body.StorageShapes.GetValueOrDefault(backing.Type) is not HirArrayShape backingShape
+						|| body.StorageShapes.GetValueOrDefault(view.Type) is not HirSliceShape viewShape
+						|| view.Extent != backingShape.Extent || !viewShape.Element.Equals(backingShape.Element) || view.Origin != backing.Origin)
+						return false;
+
+					break;
+
+				case HirSliceLength length:
+					if (Operand(length.Slice) is not { } lengthSource || body.StorageShapes.GetValueOrDefault(lengthSource.Type) is not HirSliceShape
+						|| !length.Type.Equals(TypeSymbol.Int.Identity))
+						return false;
+
+					break;
+
+				case HirSliceIndexPlace sliceIndex:
+					if (Operand(sliceIndex.Slice) is not { } sliceSource || body.StorageShapes.GetValueOrDefault(sliceSource.Type) is not HirSliceShape sliceShape
+						|| !sliceIndex.Type.Equals(sliceShape.Element) || !sliceIndex.IsWritable
+						|| Operand(sliceIndex.Index) is not { } sliceSubscript || !sliceSubscript.Type.Equals(sliceIndex.IndexType)
+						|| !ScalarPrimitiveFacts.IsInteger(sliceIndex.IndexType) || sliceIndex.Slice.Ordinal >= sliceIndex.Index.Ordinal)
+						return false;
+
+					break;
+
+				case HirRawIndexPlace rawIndex:
+					if (Operand(rawIndex.Pointer) is not { } rawSource || body.StorageShapes.GetValueOrDefault(rawSource.Type) is not HirRawPointerShape rawShape
+						|| !rawIndex.Type.Equals(rawShape.Element) || !rawIndex.IsWritable
+						|| Operand(rawIndex.Index) is not { } rawSubscript || !rawSubscript.Type.Equals(rawIndex.IndexType)
+						|| !ScalarPrimitiveFacts.IsInteger(rawIndex.IndexType) || rawIndex.Pointer.Ordinal >= rawIndex.Index.Ordinal)
+						return false;
+
+					break;
+
 				case HirLoad load:
 					if (Use(load.Place) is not HirPlace sourcePlace || !sourcePlace.Type.Equals(load.Type))
 						return false;
@@ -568,7 +605,7 @@ internal static class HirVerifier
 				{
 					if (Use(assignment.Place) is not HirPlace { IsWritable: true } destination || Operand(assignment.Value) is not { } assigned
 						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal
-						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape)
+						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape or HirSliceShape or HirRawPointerShape)
 						return false;
 
 					break;
@@ -709,8 +746,7 @@ internal static class HirVerifier
 					if (selection.Origin != loop.Origin || selection.Enumerator is not null || selection.IsReferenceBinding
 						|| selection.CurrentReturnsReference || selection.BindingKind is not (ForEachVariableKind.Val or ForEachVariableKind.Var)
 						|| Use(loop.Collection) is not HirLocalPlace collection || !collection.Type.Equals(selection.Collection)
-						|| body.StorageShapes.GetValueOrDefault(collection.Type) is not HirArrayShape array
-						|| array.Extent != selection.Extent || !array.Element.Equals(selection.Element)
+						|| !MatchesForeachCollection(body, collection.Type, selection)
 						|| !selection.Binding.Equals(selection.Element) || Local(loop.Item) is not { IsParameter: false } item
 						|| !item.Type.Equals(selection.Binding) || item.Origin != loop.Origin
 						|| item.IsMutable != (selection.BindingKind == ForEachVariableKind.Var)
@@ -844,6 +880,8 @@ internal static class HirVerifier
 					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
 					&& body.StorageShapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
+				HirSliceShape slice => type.MatchesSlice(slice.Element) && IsScalar(slice.Element),
+				HirRawPointerShape pointer => type.MatchesRawPointer(pointer.Element) && IsScalar(pointer.Element),
 				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload)
 					&& body.StorageShapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
@@ -912,6 +950,20 @@ internal static class HirVerifier
 		};
 	}
 
+	/// <summary>
+	/// Fixed arrays and dynamic slices have distinct extent contracts.
+	/// Neither can substitute for a structural enumerator selection.
+	/// </summary>
+	private static bool MatchesForeachCollection(HirBody body, TypeIdentity collection, HirForeachPlan selection)
+	{
+		return body.StorageShapes.GetValueOrDefault(collection) switch
+		{
+			HirArrayShape array => array.Extent == selection.Extent && array.Element.Equals(selection.Element),
+			HirSliceShape slice => selection.Extent is null && slice.Element.Equals(selection.Element),
+			_ => false
+		};
+	}
+
 	private static bool IsStorage(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || body.StorageShapes.ContainsKey(type);
@@ -919,15 +971,18 @@ internal static class HirVerifier
 
 	/// <summary>
 	/// A reference passing mode must agree with its nominal access capability.
-	/// This does not establish loan validity or authorize raw-pointer transport.
+	/// This establishes transport shape, not loan validity or unsafe access.
 	/// </summary>
 	private static bool IsValidParameter(HirBody body, HirParameter parameter)
 	{
 		if (IsScalar(parameter.Type))
 			return parameter.PassingMode == HirPassingMode.Value;
 
-		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape or HirDelegateShape or HirStructShape { Destructor: null })
+		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape or HirDelegateShape or HirSliceShape or HirStructShape { Destructor: null })
 			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
+
+		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirRawPointerShape)
+			return parameter.PassingMode == HirPassingMode.RawPointer && parameter.Default is null;
 
 		return body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
 			&& parameter.Default is null
@@ -1090,7 +1145,9 @@ internal static class HirVerifier
 		return selected.Kind switch
 		{
 			CallArgumentConversionKind.Identity => argument.Type.Equals(selected.Source)
-				&& argument is not (HirIntegerConversion or HirFloatingConversion or HirReferenceQualification),
+				&& argument is not (HirIntegerConversion or HirFloatingConversion or HirReferenceQualification or HirSliceFromArray),
+			CallArgumentConversionKind.ArrayToSlice => argument is HirSliceFromArray view
+				&& body.GetOperation(view.Array) is HirPlace array && array.Type.Equals(selected.Source),
 			CallArgumentConversionKind.ReferenceQualification => argument is HirReferenceQualification qualification
 				&& qualification.SourceType.Equals(selected.Source),
 			CallArgumentConversionKind.Borrow => argument is HirBorrow borrow
@@ -1294,6 +1351,10 @@ internal static class HirVerifier
 				HirLocalPlace place => visible.Contains(place.Local),
 				HirFieldPlace field => Visit(field.Receiver),
 				HirIndexPlace index => Visit(index.Receiver) && Visit(index.Index),
+				HirSliceFromArray view => Visit(view.Array),
+				HirSliceLength length => Visit(length.Slice),
+				HirSliceIndexPlace sliceIndex => Visit(sliceIndex.Slice) && Visit(sliceIndex.Index),
+				HirRawIndexPlace rawIndex => unsafeDepth > 0 && Visit(rawIndex.Pointer) && Visit(rawIndex.Index),
 				HirLoad load => Visit(load.Place),
 				HirBorrow borrow => Visit(borrow.Place),
 				HirReferenceQualification qualification => Visit(qualification.Operand),

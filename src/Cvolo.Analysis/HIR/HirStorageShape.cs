@@ -19,6 +19,17 @@ internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStora
 	internal TypeIdentity? Destructor { get; init; }
 }
 internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
+
+/// <summary>
+/// A slice carries a dynamic extent; its backing storage and lifetime
+/// are distinct from the slice descriptor itself.
+/// </summary>
+internal sealed record HirSliceShape(TypeIdentity Type, TypeIdentity Element) : HirStorageShape(Type);
+
+/// <summary>
+/// Raw-pointer transport never implies a safe loan or a bounds guarantee.
+/// </summary>
+internal sealed record HirRawPointerShape(TypeIdentity Type, TypeIdentity Element) : HirStorageShape(Type);
 /// <summary>
 /// A canonical tagged Option with a finite, non-owning value payload. Ordinals identify
 /// logical variants, never their physical discriminator encoding.

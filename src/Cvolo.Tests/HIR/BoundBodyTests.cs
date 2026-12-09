@@ -1496,4 +1496,99 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+
+	/// <summary>
+	/// Slice views retain their backing place, dynamic extent, original
+	/// index width and selected detached foreach binding.
+	/// </summary>
+	[Fact]
+	public void SliceBodyRetainsViewBoundsAndIteration()
+	{
+		var (_, context) = AnalyzeProject("Collections/BoundSlicePlaces.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "SumSlice");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var slice = Assert.IsType<HirSliceShape>(body.StorageShapes[body.Signature.Parameters[0].Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, slice.Element);
+		var length = Assert.Single(body.Operations.OfType<HirSliceLength>());
+		Assert.Equal(TypeSymbol.Int.Identity, length.Type);
+		var index = Assert.Single(body.Operations.OfType<HirSliceIndexPlace>());
+		Assert.Equal(TypeSymbol.Long.Identity, index.IndexType);
+		Assert.Equal(TypeSymbol.Int.Identity, index.Type);
+		var loop = Assert.Single(body.Operations.OfType<HirForeach>());
+		Assert.Null(loop.Selection.Extent);
+		Assert.Equal(slice.Type, loop.Selection.Collection);
+
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(index.Id.Ordinal, index with { IndexType = TypeSymbol.Int.Identity })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(loop.Id.Ordinal, loop with { Selection = loop.Selection with { Extent = 3 } })
+		}));
+
+		var caller = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "RunSlice");
+		var callerBody = Assert.IsType<HirBody>(context.GetHirBody(caller));
+		var view = Assert.Single(callerBody.Operations.OfType<HirSliceFromArray>());
+		Assert.Equal(3, view.Extent);
+		Assert.IsType<HirLocalPlace>(callerBody.GetOperation(view.Array));
+		var invocation = Assert.Single(callerBody.Operations.OfType<HirCall>());
+		Assert.Equal(CallArgumentConversionKind.ArrayToSlice, invocation.Selection.Arguments[0].Conversion!.Kind);
+		Assert.Equal(view.Id, invocation.Arguments[0]);
+		Assert.False(HirVerifier.IsValid(callerBody with
+		{
+			Operations = callerBody.Operations.SetItem(view.Id.Ordinal, view with { Extent = 4 })
+		}));
+	}
+
+	/// <summary>
+	/// Raw indexing preserves the actual integer width and requires unsafe
+	/// capability for both reading and writing, without a slice bounds plan.
+	/// </summary>
+	[Fact]
+	public void RawIndexBodyRetainsUncheckedPlaceAndUnsafeCapability()
+	{
+		var (_, context) = AnalyzeProject("Collections/BoundSlicePlaces.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadRaw");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(body.AllowsUnsafe);
+		Assert.True(HirVerifier.IsValid(body));
+
+		var pointer = Assert.IsType<HirRawPointerShape>(body.StorageShapes[body.Signature.Parameters[0].Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, pointer.Element);
+		Assert.Equal(HirPassingMode.RawPointer, body.Signature.Parameters[0].PassingMode);
+		var projections = body.Operations.OfType<HirRawIndexPlace>().ToArray();
+		Assert.Equal(2, projections.Length);
+		Assert.All(projections, projection =>
+		{
+			Assert.True(projection.IsWritable);
+			Assert.Equal(TypeSymbol.Long.Identity, projection.IndexType);
+			Assert.Equal(pointer.Element, projection.Type);
+		});
+		Assert.Single(body.Operations.OfType<HirAssignment>());
+		Assert.Single(body.Operations.OfType<HirLoad>());
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		var index = projections[0];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(index.Id.Ordinal, index with { IndexType = TypeSymbol.Int.Identity })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SliceAndRawIndexBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Collections/BoundSlicePlaces.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundSlicePlaces", "Collections");
+		Assert.Equal(0, runCode);
+	}
+
 }
