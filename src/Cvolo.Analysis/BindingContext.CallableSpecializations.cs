@@ -13,6 +13,7 @@ public sealed partial class BindingContext
 	private readonly Dictionary<FunctionDeclarationSyntax, CompilationUnitSyntax> _functionTemplateUnits = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<TypeIdentity, FunctionSymbol> _functionSpecializations = [];
 	private readonly Dictionary<SyntaxNode, FunctionSymbol> _generatedFunctionSymbols = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionDeclarationSyntax, FunctionSymbol> _declaredExtensionSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionSymbol, MonomorphizationState> _monomorphizationStates = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, TypeSymbol> _generatedExtensionOwners = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, DeferredDemand> _deferredExtensionDemands = new(ReferenceEqualityComparer.Instance);
@@ -162,6 +163,24 @@ public sealed partial class BindingContext
 	{
 		_functionSpecializations.Add(key, symbol);
 		MonomorphizedFunctions.Add(symbol.Name, symbol);
+	}
+
+	/// <summary>
+	/// Retains the concrete source extension declaration's own symbol, independent
+	/// of any other overloads or later generic instances under the same member name.
+	/// </summary>
+	internal void RegisterDeclaredExtensionSymbol(FunctionDeclarationSyntax declaration, FunctionSymbol symbol)
+	{
+		_declaredExtensionSymbols.Add(declaration, symbol);
+	}
+
+	/// <summary>
+	/// Gets the exact ordinary extension binding for validation and emission.
+	/// Open generic declarations have no concrete binding until materialization.
+	/// </summary>
+	public FunctionSymbol? FindDeclaredExtensionSymbol(FunctionDeclarationSyntax declaration)
+	{
+		return _declaredExtensionSymbols.GetValueOrDefault(declaration);
 	}
 
 	/// <summary>

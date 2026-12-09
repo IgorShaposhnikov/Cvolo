@@ -594,10 +594,15 @@ internal sealed class DeclarationEmitter(
 		if (BindingContext.ResolveType(extension.ExtendedTypeName) is ProtocolTypeSymbol)
 			return;
 
-		foreach (var method in extension.Methods
-			.Concat(extension.Destructors.Select(static d => d.ToFunctionDeclaration()))
-			.Concat(extension.Operators.Select(static o => o.ToFunctionDeclaration()))
-			.Where(m => m.GenericParameters.Count == 0))
+		foreach (var method in extension.Methods)
+		{
+			var symbol = BindingContext.FindDeclaredExtensionSymbol(method);
+			if (symbol is not null)
+				DeclareFunction(method, symbol.Name, isExternalDeclaration, forceExternalDefinition);
+		}
+
+		foreach (var method in extension.Destructors.Select(static d => d.ToFunctionDeclaration())
+			.Concat(extension.Operators.Select(static o => o.ToFunctionDeclaration())))
 		{
 			var baseName = BindingContext.GetMangledName($"{extension.ExtendedTypeName}.{method.Name}", currentNamespace);
 			// Instance and associated overload sets are disjoint but may share a source name, so the

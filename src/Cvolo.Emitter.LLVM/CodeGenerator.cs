@@ -264,10 +264,19 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 					if (bindingContext.ResolveType(extDecl.ExtendedTypeName) is ProtocolTypeSymbol)
 						continue;
 
-					foreach (var method in extDecl.Methods
-						.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration()))
-						.Concat(extDecl.Operators.Select(static o => o.ToFunctionDeclaration()))
-						.Where(m => m.GenericParameters.Count == 0))
+					// Ordinary method bodies belong to their bound declarations, not every
+					// concrete candidate currently present in the member's overload bucket.
+					foreach (var method in extDecl.Methods)
+					{
+						var symbol = bindingContext.FindDeclaredExtensionSymbol(method);
+						if (symbol is not null && emittedFunctionNames.Add(symbol.Name))
+						{
+							_functions.EmitBody(method, symbol.Name);
+						}
+					}
+
+					foreach (var method in extDecl.Destructors.Select(static d => d.ToFunctionDeclaration())
+						.Concat(extDecl.Operators.Select(static o => o.ToFunctionDeclaration())))
 					{
 						// Instance and associated overload sets are disjoint, but they can share a source
 						// name, so the candidate table is chosen by the declared callable form. Consulting

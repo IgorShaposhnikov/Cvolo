@@ -268,6 +268,8 @@ internal sealed class ExtensionRegistrar(
 			}
 
 			context.Globals.Declare(newSymbol);
+			if (extDecl.Methods.Contains(method))
+				context.RegisterDeclaredExtensionSymbol(method, newSymbol);
 
 			var overloadTable = isAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
 			if (!overloadTable.TryGetValue(baseMangledName, out var candidates))
