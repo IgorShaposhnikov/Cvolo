@@ -154,11 +154,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Safe reference parameters require a checked finite referent shape.
 	/// Finite tagged Options use their selected nominal value type.
-	/// Other aggregate ABI transport remains outside this slice.
+	/// Finite non-owning structs are transported by value; resource
+	/// aggregates still require ownership and cleanup contracts.
 	/// </summary>
 	private bool IsParameterStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || CaptureReference(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type) || CaptureDelegate(type);
+		return IsScalar(type) || CaptureReference(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
+			|| CaptureDelegate(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
 
 	/// <summary>
@@ -376,7 +378,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool IsReturnStorage(TypeSymbol type)
 	{
-		return type == TypeSymbol.Void || IsScalar(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+		return type == TypeSymbol.Void || IsScalar(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
+			|| type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
 
 	/// <summary>
@@ -494,12 +497,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (_shapes.TryGetValue(type.Identity, out var existing))
 			return existing is HirEnumShape;
 
-		if (type is not EnumTypeSymbol { IsFlags: false } enumeration || !type.Identity.IsNominalDeclaration
-			|| (enumeration.StorageType != TypeSymbol.Int && enumeration.StorageType != TypeSymbol.Long))
+		if (type is not EnumTypeSymbol enumeration || !type.Identity.IsNominalDeclaration)
 			return false;
 
-		_shapes.Add(type.Identity, new HirEnumShape(type.Identity, enumeration.StorageType.Identity,
-			[.. enumeration.Variants.Select(variant => variant.Value)]));
+		var storage = enumeration.StorageType.Identity;
+		if (enumeration.IsFlags
+			? storage.Primitive is not (PrimitiveKind.Byte or PrimitiveKind.UShort or PrimitiveKind.UInt or PrimitiveKind.ULong)
+			: enumeration.StorageType != TypeSymbol.Int && enumeration.StorageType != TypeSymbol.Long)
+			return false;
+
+		_shapes.Add(type.Identity, new HirEnumShape(type.Identity, storage,
+			[.. enumeration.Variants.Select(variant => variant.Value)]) { IsFlags = enumeration.IsFlags });
 		return true;
 	}
 
@@ -1544,15 +1552,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirValue? BindBinary(BinaryExpressionSyntax binary)
 	{
-		if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var selected) || !selected.IsSuccess
-			|| selected.IsUserDefined
-			|| selected.BuiltinOperatorKind is not (BuiltinBinaryOperatorKind.IntegerArithmetic or BuiltinBinaryOperatorKind.IntegerBitwise
+		if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var selected) || !selected.IsSuccess)
+			return null;
+
+		if (selected.IsUserDefined)
+			return BindUserBinary(binary, selected);
+
+		if (selected.BuiltinOperatorKind is not (BuiltinBinaryOperatorKind.IntegerArithmetic or BuiltinBinaryOperatorKind.IntegerBitwise
 				or BuiltinBinaryOperatorKind.IntegerComparison or BuiltinBinaryOperatorKind.FloatingArithmetic or BuiltinBinaryOperatorKind.FloatingComparison
 				or BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical
-				or BuiltinBinaryOperatorKind.BooleanComparison or BuiltinBinaryOperatorKind.BooleanLogicalAnd or BuiltinBinaryOperatorKind.BooleanLogicalOr)
+				or BuiltinBinaryOperatorKind.BooleanComparison or BuiltinBinaryOperatorKind.BooleanLogicalAnd or BuiltinBinaryOperatorKind.BooleanLogicalOr
+				or BuiltinBinaryOperatorKind.EnumComparison or BuiltinBinaryOperatorKind.FlagsBitwise)
 			|| selected.LeftConversion is not { } leftConversion || selected.RightConversion is not { } rightConversion
-			|| selected.ResultType is not { } result || !IsScalar(result)
-			|| selected.OperationType is not { } operation || !IsScalar(operation)
+			|| selected.ResultType is not { } result || !(IsScalar(result) || CaptureEnum(result))
+			|| selected.OperationType is not { } operation || !(IsScalar(operation) || CaptureEnum(operation))
 			|| BindBinaryOperand(binary.Left, leftConversion) is not { } left
 			|| BindBinaryOperand(binary.Right, rightConversion) is not { } right)
 			return null;
@@ -1561,6 +1574,29 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			selected.IntegerEdgeCheckShiftCountDomain, selected.GetIntegerEdgeValueBitWidth(context.Target));
 		return Add(new HirBinary(NextId(), Origin(binary), result.Identity, operation.Identity,
 			selected.Operator, selected.BuiltinOperatorKind, left.Id, right.Id, checks, selected.UseUnsignedIntegerSemantics));
+	}
+
+	/// <summary>
+	/// Consumes the binder-selected associated operator without performing
+	/// another overload lookup. Only finite by-value arguments and results
+	/// are admitted until resource and unsafe effects have their own plans.
+	/// </summary>
+	private HirUserBinary? BindUserBinary(BinaryExpressionSyntax binary, ResolvedBinaryExpression selected)
+	{
+		if (selected.OperatorOverload is not { CallableKind: CallableKind.Associated } target
+			|| target.DeclaredParameterStart != 0 || target.Parameters.Count != 2 || target.IsVariadic
+			|| target.IsExtern || target.IsNativeAbi || target.IsExported || target.IsUnsafeBody
+			|| target.SafetyTier != SafetyTier.Safe || target.RequiresNoAliasPrecondition || target.IntrinsicName is not null
+			|| target.Parameters.Any(parameter => parameter.HasDefault || BindingContext.PassingMode(parameter.Type) != HirPassingMode.Value
+				|| !IsParameterStorage(parameter.Type))
+			|| selected.ResultType is not { } result || !result.Equals(target.ReturnType) || !IsReturnStorage(result)
+			|| result.Equals(TypeSymbol.Void)
+			|| selected.LeftConversion is not { } leftConversion || selected.RightConversion is not { } rightConversion
+			|| BindBinaryOperand(binary.Left, leftConversion) is not { } left || !left.Type.Equals(target.Parameters[0].Type.Identity)
+			|| BindBinaryOperand(binary.Right, rightConversion) is not { } right || !right.Type.Equals(target.Parameters[1].Type.Identity))
+			return null;
+
+		return Add(new HirUserBinary(NextId(), Origin(binary), result.Identity, selected.Operator, Signature(target), left.Id, right.Id));
 	}
 
 	/// <summary>

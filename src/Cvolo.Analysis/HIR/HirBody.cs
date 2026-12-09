@@ -100,6 +100,13 @@ internal sealed record HirBinary(HirOperationId Id, HirOrigin Origin, TypeIdenti
 	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics = false) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// A receiverless user operator retains its selected callable and concrete
+/// signature. Its operands already include the selected conversions.
+/// </summary>
+internal sealed record HirUserBinary(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	string Operator, HirSignature Signature, HirOperationId Left, HirOperationId Right) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// Only the selected branch is evaluated after the condition. Operand
 /// storage order does not imply eager evaluation of either branch.
 /// </summary>

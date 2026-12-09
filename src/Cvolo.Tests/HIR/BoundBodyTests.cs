@@ -1425,4 +1425,75 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundGlobalPlaces", "Objects");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// A user operator preserves the exact associated declaration, ordered
+	/// arguments and selected numeric promotion without a second lookup.
+	/// </summary>
+	[Fact]
+	public void UserBinaryBodyRetainsSelectedCallableAndConversion()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Operators/BoundOperatorBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var addition = Assert.Single(body.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "+");
+		var multiplication = Assert.Single(body.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "*");
+		var selected = Assert.Single(context.ResolvedBinaryExpressions.Values, operation => operation.IsUserDefined && operation.Operator == "*");
+		Assert.Equal(context.GetSelectedCallableIdentity(selected.OperatorOverload!), multiplication.Signature.Callable);
+		Assert.NotEqual(addition.Signature.Callable, multiplication.Signature.Callable);
+		Assert.Equal(addition.Type, multiplication.Type);
+		Assert.Equal(TypeSymbol.Float.Identity, multiplication.Signature.Parameters[1].Type);
+		var conversion = Assert.IsType<HirFloatingConversion>(body.GetOperation(multiplication.Right));
+		Assert.Equal(BinaryNumericConversionKind.IntegerToFloating, conversion.Kind);
+		Assert.Equal(TypeSymbol.Int.Identity, conversion.SourceType);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(multiplication.Id.Ordinal, multiplication with { Right = multiplication.Left })
+		}));
+	}
+
+	/// <summary>
+	/// Enum operations retain the nominal declaration and the capability
+	/// that authorizes flags bitwise operations, not just the storage width.
+	/// </summary>
+	[Fact]
+	public void EnumBodyRetainsNominalOperationsAndFlagsCapability()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Operators/BoundOperatorBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "CheckEnums");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var flags = Assert.Single(body.Operations.OfType<HirBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.FlagsBitwise);
+		var shape = Assert.IsType<HirEnumShape>(body.StorageShapes[flags.OperationType]);
+		Assert.True(shape.IsFlags);
+		Assert.Equal(TypeSymbol.Byte.Identity, shape.Storage);
+		Assert.Equal(shape.Type, flags.Type);
+		Assert.Equal(2, body.Operations.OfType<HirBinary>().Count(operation => operation.Builtin == BuiltinBinaryOperatorKind.EnumComparison));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(flags.Id.Ordinal, flags with { Operator = "+" })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			StorageShapes = body.StorageShapes.SetItem(shape.Type, shape with { IsFlags = false })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OperatorBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "BinaryBinding/Operators/BoundOperatorBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundOperatorBody", "BinaryBinding/Operators");
+		Assert.Equal(0, runCode);
+	}
+
 }

@@ -29,7 +29,14 @@ internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, i
 /// Enum constants retain the selected declaration ordinal and the exact
 /// numeric representation, without resolving a variant name again.
 /// </summary>
-internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, ImmutableArray<long> Values) : HirStorageShape(Type);
+internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, ImmutableArray<long> Values) : HirStorageShape(Type)
+{
+	/// <summary>
+	/// Distinguishes the declaration that permits synthesized bitwise operations
+	/// from ordinary enums with the same underlying integer representation.
+	/// </summary>
+	internal bool IsFlags { get; init; }
+}
 
 /// <summary>
 /// Nominal safe delegate signature, without hidden thunk parameters.

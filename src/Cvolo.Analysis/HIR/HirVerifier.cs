@@ -5,6 +5,7 @@ using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -179,11 +180,25 @@ internal static class HirVerifier
 					var left = Operand(binary.Left);
 					var right = Operand(binary.Right);
 					if (left is null || right is null || !left.Type.Equals(binary.OperationType) || !right.Type.Equals(binary.OperationType)
-						|| binary.Left.Ordinal >= binary.Right.Ordinal || !IsValidScalarBinary(body, binary, left, right))
+						|| binary.Left.Ordinal >= binary.Right.Ordinal || !IsValidBuiltinBinary(body, binary, left, right))
 						return false;
 
 					break;
 				}
+
+				case HirUserBinary user:
+					if (!OperatorTokens.IsOverloadable(user.Operator, unary: false)
+						|| user.Signature.Callable.IsDependent || !ReferenceEquals(user.Signature.Callable.Universe, body.Signature.Callable.Universe)
+						|| user.Signature.Parameters.Length != 2 || !user.Type.Equals(user.Signature.ReturnType)
+						|| user.Type.Equals(TypeSymbol.Void.Identity) || !IsReturnStorage(body, user.Type)
+						|| user.Signature.Parameters.Any(parameter => parameter.Default is not null || parameter.PassingMode != HirPassingMode.Value
+							|| !IsValidParameter(body, parameter))
+						|| Operand(user.Left) is not { } leftOperand || !leftOperand.Type.Equals(user.Signature.Parameters[0].Type)
+						|| Operand(user.Right) is not { } rightOperand || !rightOperand.Type.Equals(user.Signature.Parameters[1].Type)
+						|| user.Left.Ordinal >= user.Right.Ordinal)
+						return false;
+
+					break;
 
 				case HirConditional conditional:
 					if (Operand(conditional.Condition) is not { } testValue || !testValue.Type.Equals(TypeSymbol.Bool.Identity)
@@ -832,8 +847,7 @@ internal static class HirVerifier
 				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload)
 					&& body.StorageShapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
-				HirEnumShape enumeration => type.IsNominalDeclaration && IsSignedInteger(enumeration.Storage)
-					&& (enumeration.Storage.Equals(TypeSymbol.Long.Identity) || enumeration.Values.All(value => value is >= int.MinValue and <= int.MaxValue)),
+				HirEnumShape enumeration => type.IsNominalDeclaration && IsValidEnumStorage(enumeration),
 				HirResultShape result => (type.IsNominalDeclaration || type.ConstructedArity > 0)
 					&& result.Ok.Ordinal is 0 or 1 && result.Err.Ordinal == 1 - result.Ok.Ordinal
 					&& body.StorageShapes.GetValueOrDefault(result.Ok.Payload) is not HirReferenceShape
@@ -878,6 +892,26 @@ internal static class HirVerifier
 		};
 	}
 
+	/// <summary>
+	/// Validates the admitted signed ordinary enums and unsigned flags
+	/// storage without treating either as a primitive integer value.
+	/// </summary>
+	private static bool IsValidEnumStorage(HirEnumShape enumeration)
+	{
+		if (!enumeration.IsFlags)
+			return IsSignedInteger(enumeration.Storage)
+				&& (enumeration.Storage.Equals(TypeSymbol.Long.Identity) || enumeration.Values.All(value => value is >= int.MinValue and <= int.MaxValue));
+
+		return enumeration.Storage.Primitive switch
+		{
+			PrimitiveKind.Byte => enumeration.Values.All(value => value is >= 0 and <= byte.MaxValue),
+			PrimitiveKind.UShort => enumeration.Values.All(value => value is >= 0 and <= ushort.MaxValue),
+			PrimitiveKind.UInt => enumeration.Values.All(value => value is >= 0 and <= uint.MaxValue),
+			PrimitiveKind.ULong => enumeration.Values.All(value => value >= 0),
+			_ => false
+		};
+	}
+
 	private static bool IsStorage(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || body.StorageShapes.ContainsKey(type);
@@ -892,7 +926,7 @@ internal static class HirVerifier
 		if (IsScalar(parameter.Type))
 			return parameter.PassingMode == HirPassingMode.Value;
 
-		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape or HirDelegateShape)
+		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape or HirDelegateShape or HirStructShape { Destructor: null })
 			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
 
 		return body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
@@ -933,7 +967,7 @@ internal static class HirVerifier
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity)
-			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape or HirResultShape or HirEnumShape;
+			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape or HirResultShape or HirEnumShape or HirStructShape { Destructor: null };
 	}
 
 	/// <summary>
@@ -1091,8 +1125,19 @@ internal static class HirVerifier
 		};
 	}
 
-	private static bool IsValidScalarBinary(HirBody body, HirBinary binary, HirValue left, HirValue right)
+	private static bool IsValidBuiltinBinary(HirBody body, HirBinary binary, HirValue left, HirValue right)
 	{
+		if (binary.Builtin is BuiltinBinaryOperatorKind.EnumComparison or BuiltinBinaryOperatorKind.FlagsBitwise)
+		{
+			if (body.StorageShapes.GetValueOrDefault(binary.OperationType) is not HirEnumShape enumeration
+				|| binary.UseUnsignedIntegerSemantics || binary.EdgeChecks != default)
+				return false;
+
+			return binary.Builtin == BuiltinBinaryOperatorKind.EnumComparison
+				? binary.Type.Equals(TypeSymbol.Bool.Identity) && binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">="
+				: enumeration.IsFlags && binary.Type.Equals(binary.OperationType) && binary.Operator is "&" or "|" or "^";
+		}
+
 		var integer = ScalarPrimitiveFacts.IsInteger(binary.OperationType);
 		var floating = ScalarPrimitiveFacts.IsFloating(binary.OperationType);
 		var leftType = left is HirIntegerConversion leftConversion ? leftConversion.SourceType : left.Type;
@@ -1261,6 +1306,7 @@ internal static class HirVerifier
 				HirIntegerConversion conversion => Visit(conversion.Operand),
 				HirFloatingConversion conversion => Visit(conversion.Operand),
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
+				HirUserBinary user => Visit(user.Left) && Visit(user.Right),
 				HirConditional conditional => Visit(conditional.Condition) && Visit(conditional.Then) && Visit(conditional.Else),
 				HirCoalesce coalesce => Visit(coalesce.Left) && Visit(coalesce.Right),
 				HirOptionalChain chain => Visit(chain.Receiver) && chain.Arguments.All(Visit),
