@@ -191,7 +191,8 @@ internal static class ToolingCaptureService
 			packageSources,
 			capture.BaseSourceFiles,
 			preparsed,
-			workspace.Observer);
+			workspace.Observer,
+			previous: priorProject?.InitialSnapshot);
 
 		var project = new CvoloProject(workspace, projectId, capture.ProjectPath, snapshot);
 

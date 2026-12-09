@@ -155,7 +155,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 				}
 
 				var localRoot = defaultTy;
-				var certifiedPlan = new DefaultabilityAnalyzer().GetDefaultPlan(defaultTy, GeneralFormationContext.Instance, SafetyTier.Safe,
+				var certifiedPlan = context.Defaultability.GetDefaultPlan(defaultTy, GeneralFormationContext.Instance, SafetyTier.Safe,
 					type => !ReferenceEquals(type, localRoot) && ImportedDefaultCertificateResolver.IsImported(context, type));
 				if (!certifiedPlan.IsEligible)
 				{
@@ -165,7 +165,7 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 			}
 			else
 			{
-				var plan = new DefaultabilityAnalyzer().GetDefaultPlan(
+				var plan = context.Defaultability.GetDefaultPlan(
 					defaultTy, GeneralFormationContext.Instance, SafetyTier.Safe,
 					type => ImportedDefaultCertificateResolver.IsImported(context, type));
 				if (!plan.IsEligible)

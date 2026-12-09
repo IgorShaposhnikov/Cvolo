@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Cvolo.Analysis.Passes;
+using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
@@ -8,7 +9,17 @@ namespace Cvolo.Analysis;
 
 public sealed class Binder
 {
-	private readonly BindingContext _context = new();
+	private readonly BindingContext _context;
+
+	public Binder()
+		: this(new QuerySnapshot(new QueryInputs()))
+	{
+	}
+
+	internal Binder(QuerySnapshot queries)
+	{
+		_context = new BindingContext(queries);
+	}
 
 	public BindingContext Context => _context;
 

@@ -34,7 +34,10 @@ internal static class ExternalPackageToolingFixture
 		var roundTripped = JsonSerializer.Deserialize<PackageApiMetadata>(metadata.Serialize())
 			?? throw new InvalidOperationException("Package API metadata did not deserialize.");
 		var externalUnits = roundTripped.CreateCompilationUnits(packageId, version)
-			.Select(unit => new ExternalSemanticUnit(unit, ExternalSemanticUnitKind.ExternalPackageApi, packageId, version))
+			.Select((unit, index) => new ExternalSemanticUnit(unit, ExternalSemanticUnitKind.ExternalPackageApi, packageId, version)
+			{
+				SyntaxFactory = () => roundTripped.CreateCompilationUnits(packageId, version)[index]
+			})
 			.ToArray();
 		var snapshot = ProjectSnapshot.CreateOwned(
 			projectId,

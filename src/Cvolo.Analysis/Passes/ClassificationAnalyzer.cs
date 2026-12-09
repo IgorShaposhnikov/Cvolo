@@ -1,3 +1,5 @@
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -44,24 +46,44 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	/// </summary>
 	public CopyKind Classify(TypeSymbol type, out long? physicalSize)
 	{
-		physicalSize = null;
-		var permission = QueryCopyPermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		var shape = CapturePermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance));
+		var permission = context.SemanticQueries.Get(CopyQuery, shape);
+		var storage = permission == CopyPermission.Copyable && type is (StructTypeSymbol or UnionTypeSymbol)
+			? context.LayoutService.CaptureStorageQuery(type)
+			: null;
+
+		var result = context.SemanticQueries.Get(ClassificationQuery, new ClassificationKey(shape, storage));
+		physicalSize = result.PhysicalSize;
+		return result.Kind;
+	}
+
+	private static readonly QueryDefinition<ClassificationKey, ClassificationFact> ClassificationQuery = new("copy.classification", EvaluateClassification, revisionIndependent: true);
+
+	private sealed record ClassificationKey(PermissionShape Permission, TypeLayoutService.StorageQueryKey? Storage);
+	private readonly record struct ClassificationFact(CopyKind Kind, long? PhysicalSize);
+
+	/// <summary>
+	/// Copy permission is independent of storage. Only copyable aggregate classifications
+	/// require concrete physical layout; resource and dependent types do not demand it.
+	/// </summary>
+	private static ClassificationFact EvaluateClassification(QueryContext query, ClassificationKey key)
+	{
+		var permission = query.Require(CopyQuery, key.Permission);
 		if (permission == CopyPermission.ResourceMove)
-			return CopyKind.ResourceMove;
+			return new ClassificationFact(CopyKind.ResourceMove, null);
 
 		if (permission == CopyPermission.Unavailable)
-			return CopyKind.Unavailable;
+			return new ClassificationFact(CopyKind.Unavailable, null);
 
-		// Existing non-aggregate families (including safe/native delegate handles) retain
-		// their fixed classification; the size threshold applies only to structs and unions.
-		if (type is not (StructTypeSymbol or UnionTypeSymbol))
-			return CopyKind.TrivialCopy;
+		if (key.Storage is null)
+			return new ClassificationFact(CopyKind.TrivialCopy, null);
 
-		if (!context.LayoutService.TryGetLayout(type, out var layout))
-			return CopyKind.Unavailable;
+		var layout = query.Require(TypeLayoutService.ConcreteStorage, key.Storage);
+		if (layout is null)
+			return new ClassificationFact(CopyKind.Unavailable, null);
 
-		physicalSize = layout.Size;
-		return layout.Size <= LargeCopyThreshold ? CopyKind.TrivialCopy : CopyKind.LargeCopy;
+		var size = layout.Value.Size;
+		return new ClassificationFact(size <= LargeCopyThreshold ? CopyKind.TrivialCopy : CopyKind.LargeCopy, size);
 	}
 
 	public CopyKind ClassifyStruct(StructTypeSymbol structType)
@@ -79,73 +101,47 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 	/// </summary>
 	public bool IsResourceMove(TypeSymbol type)
 	{
-		return QueryCopyPermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance)) == CopyPermission.ResourceMove;
+		return context.SemanticQueries.Get(CopyQuery, CapturePermission(type, new HashSet<TypeSymbol>(ReferenceEqualityComparer.Instance))) == CopyPermission.ResourceMove;
 	}
 
+	private static readonly QueryDefinition<PermissionShape, CopyPermission> CopyQuery = new("copy.permission", EvaluatePermission, revisionIndependent: true);
+
 	/// <summary>
-	/// Traverses only the by-value edges covered by the existing copy policy. A reference member
-	/// and a declared destructor keep their existing move-only classification regardless of size.
-	/// The active set detects recursion within the current declaration graph, not semantic equality.
+	/// Captures ownership facts without reading physical layout. Destructor presence is
+	/// checked at the binding boundary, including the absence of a registered destructor.
 	/// </summary>
-	private CopyPermission QueryCopyPermission(TypeSymbol type, HashSet<TypeSymbol> active)
+	private PermissionShape CapturePermission(TypeSymbol type, HashSet<TypeSymbol> active)
 	{
 		if (type.Identity.IsDependent || type.OpenApplication is not null || type.Equals(TypeSymbol.Null))
-			return CopyPermission.Unavailable;
+			return new LeafPermission(CopyPermission.Unavailable);
 
 		if (type.GetType() == typeof(TypeSymbol) && type.Identity.Primitive == PrimitiveKind.None)
-			return CopyPermission.Unavailable;
+			return new LeafPermission(CopyPermission.Unavailable);
 
 		if (type is not (StructTypeSymbol or UnionTypeSymbol))
-			return CopyPermission.Copyable;
+			return new LeafPermission(CopyPermission.Copyable);
 
 		if (!active.Add(type))
-			return CopyPermission.Unavailable;
+			return new LeafPermission(CopyPermission.Unavailable);
 
 		try
 		{
-			var permission = CopyPermission.Copyable;
-			if (type is StructTypeSymbol structType)
+			if (type is StructTypeSymbol structure)
 			{
-				if (context.Destructors.ContainsKey(structType.Identity))
-					return CopyPermission.ResourceMove;
+				if (context.Destructors.ContainsKey(structure.Identity))
+					return new LeafPermission(CopyPermission.ResourceMove);
 
-				if (!structType.IsLayoutComplete)
-					return CopyPermission.Unavailable;
+				if (!structure.IsLayoutComplete)
+					return new LeafPermission(CopyPermission.Unavailable);
 
-				foreach (var field in structType.Fields)
-				{
-					var fieldPermission = QueryFieldPermission(field.Type, active);
-					if (fieldPermission == CopyPermission.ResourceMove)
-						return CopyPermission.ResourceMove;
-
-					if (fieldPermission == CopyPermission.Unavailable)
-					{
-						permission = CopyPermission.Unavailable;
-					}
-				}
-			}
-			else if (type is UnionTypeSymbol unionType)
-			{
-				if (!unionType.IsLayoutComplete)
-					return CopyPermission.Unavailable;
-
-				foreach (var field in unionType.Fields)
-				{
-					if (field.IsVoidVariant)
-						continue;
-
-					var fieldPermission = QueryFieldPermission(field.Type, active);
-					if (fieldPermission == CopyPermission.ResourceMove)
-						return CopyPermission.ResourceMove;
-
-					if (fieldPermission == CopyPermission.Unavailable)
-					{
-						permission = CopyPermission.Unavailable;
-					}
-				}
+				return CaptureFields(structure.Fields.Select(field => field.Type), active);
 			}
 
-			return permission;
+			var union = (UnionTypeSymbol)type;
+			if (!union.IsLayoutComplete)
+				return new LeafPermission(CopyPermission.Unavailable);
+
+			return CaptureFields(union.Fields.Where(field => !field.IsVoidVariant).Select(field => field.Type), active);
 		}
 		finally
 		{
@@ -153,13 +149,42 @@ public sealed class ClassificationAnalyzer(BindingContext context)
 		}
 	}
 
-	private CopyPermission QueryFieldPermission(TypeSymbol type, HashSet<TypeSymbol> active)
+	private PermissionShape CaptureFields(IEnumerable<TypeSymbol> fields, HashSet<TypeSymbol> active)
 	{
-		if (type is PointerTypeSymbol)
-			return CopyPermission.ResourceMove;
+		PermissionShape result = new LeafPermission(CopyPermission.Copyable);
+		foreach (var field in fields.Reverse())
+		{
+			var child = field is PointerTypeSymbol
+				? new LeafPermission(CopyPermission.ResourceMove)
+				: CapturePermission(field, active);
+			result = new FieldPermission(child, result);
+		}
 
-		return QueryCopyPermission(type, active);
+		return result;
 	}
+
+	private static CopyPermission EvaluatePermission(QueryContext query, PermissionShape shape)
+	{
+		var permission = CopyPermission.Copyable;
+		while (shape is FieldPermission field)
+		{
+			var child = query.Require(CopyQuery, field.Child);
+			if (child == CopyPermission.ResourceMove)
+				return child;
+
+			if (child == CopyPermission.Unavailable)
+				permission = child;
+
+			shape = field.Next;
+		}
+
+		var leaf = ((LeafPermission)shape).Value;
+		return leaf == CopyPermission.Copyable ? permission : leaf;
+	}
+
+	private abstract record PermissionShape;
+	private sealed record LeafPermission(CopyPermission Value) : PermissionShape;
+	private sealed record FieldPermission(PermissionShape Child, PermissionShape Next) : PermissionShape;
 
 	/// <summary>
 	/// Preserves the existing language-level union value-passing limit. This historical

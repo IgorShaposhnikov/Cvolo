@@ -258,4 +258,62 @@ public sealed class TypeLayoutViewTests
 			Assert.Equal(new[] { "Kind", "Length" }, bySubject.Members.Select(member => member.Name));
 		}
 	}
+
+	/// <summary>
+	/// Actual workspace revisions retain unaffected physical queries while a body edit is
+	/// rebound. A storage change must produce the same layout as an independent cold workspace.
+	/// </summary>
+	[Fact]
+	public void BodyEditReusesPhysicalLayoutAndFieldEditRecomputes()
+	{
+		const string source = """
+			public struct QueryHeader
+			{
+				public int Length;
+			}
+
+			int main()
+			{
+				return 0;
+			}
+			""";
+
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var old = x.Snapshot;
+			var document = x.Document.Id;
+			var position = At(source, "QueryHeader");
+			var original = old.GetTypeLayoutAtPosition(document, position);
+			Assert.NotNull(original);
+			Assert.Equal(4L, original.Size);
+
+			var bodyEdit = source.Replace("return 0;", "return 1;", StringComparison.Ordinal);
+			var edited = old.WithDocument(document, SourceText.From(bodyEdit));
+			var unchanged = edited.GetTypeLayoutAtPosition(document, position);
+			Assert.NotNull(unchanged);
+			Assert.Equal(original.Size, unchanged.Size);
+			Assert.Equal(original.Alignment, unchanged.Alignment);
+			Assert.True(edited.SemanticQueries.Statistics.Reuses > 0);
+
+			var fieldEdit = bodyEdit.Replace("int Length;", "long Length;", StringComparison.Ordinal);
+			var changed = edited.WithDocument(document, SourceText.From(fieldEdit));
+			var actual = changed.GetTypeLayoutAtPosition(document, position);
+			Assert.NotNull(actual);
+			Assert.Equal(8L, actual.Size);
+			Assert.True(changed.SemanticQueries.Statistics.Computations > 0);
+			Assert.Equal(4L, old.GetTypeLayoutAtPosition(document, position)!.Size);
+
+			var cold = Open(("Main.cvl", fieldEdit));
+			using (cold.Fixture)
+			{
+				var expected = cold.Snapshot.GetTypeLayoutAtPosition(cold.Document.Id, position);
+				Assert.NotNull(expected);
+				Assert.Equal(expected.Size, actual.Size);
+				Assert.Equal(expected.Alignment, actual.Alignment);
+				Assert.Equal(expected.Members.Select(member => (member.Name, member.Offset, member.Size)),
+					actual.Members.Select(member => (member.Name, member.Offset, member.Size)));
+			}
+		}
+	}
 }

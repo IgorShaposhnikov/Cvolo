@@ -144,4 +144,61 @@ public sealed class SnapshotTests
 		Assert.False(typeof(IDisposable).IsAssignableFrom(documentType));
 		Assert.False(typeof(IAsyncDisposable).IsAssignableFrom(documentType));
 	}
+
+	/// <summary>
+	/// Unchanged source documents must not share live syntax nodes between binding generations.
+	/// </summary>
+	[Fact]
+	public async Task UnchangedDocumentsHaveIndependentBoundSyntax()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", OriginalText), ("Lib.cvl", "int Helper() { return 42; }\n"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var original = project.InitialSnapshot;
+		var main = project.GetDocumentId("Main.cvl");
+		var library = project.GetDocumentId("Lib.cvl");
+		var edited = original.WithDocument(main, SourceText.From(EditedText));
+
+		var results = await Task.WhenAll(Task.Run(original.GetAnalysis), Task.Run(edited.GetAnalysis));
+		Assert.NotNull(results[0].BinderContext);
+		Assert.NotNull(results[1].BinderContext);
+		Assert.NotNull(results[0].UnitsByDocument[library]);
+		Assert.NotSame(results[0].UnitsByDocument[library], results[1].UnitsByDocument[library]);
+		Assert.NotSame(results[0].BinderContext, results[1].BinderContext);
+	}
+
+	/// <summary>
+	/// Synthetic package API declarations retain their metadata representation across edits
+	/// without sharing mutable syntax with the previous snapshot.
+	/// </summary>
+	[Fact]
+	public void PackageApiSyntaxIsRecreatedAcrossEdits()
+	{
+		var (original, document) = ExternalPackageToolingFixture.Create(OriginalText, ExternalPackageToolingFixture.NativeSurface());
+		var edited = original.WithDocument(document.Id, SourceText.From(EditedText));
+		var oldUnit = Assert.Single(original.ExternalUnits);
+		var newUnit = Assert.Single(edited.ExternalUnits);
+		Assert.NotSame(oldUnit.Unit, newUnit.Unit);
+		Assert.NotSame(oldUnit.Unit.Context, newUnit.Unit.Context);
+		Assert.Equal(oldUnit.Unit.Context.FilePath, newUnit.Unit.Context.FilePath);
+		Assert.Equal(oldUnit.Kind, newUnit.Kind);
+		Assert.Equal(oldUnit.Unit.NamespaceDeclaration!.Members.Count, newUnit.Unit.NamespaceDeclaration!.Members.Count);
+	}
+
+	/// <summary>
+	/// A syntax-only consumer cannot observe mutations made by the semantic binder.
+	/// </summary>
+	[Fact]
+	public void SyntaxOnlyAndBoundTreesAreIndependent()
+	{
+		using var fixture = TempProject.Create(("Main.cvl", OriginalText));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var snapshot = project.InitialSnapshot;
+		var document = project.GetDocumentId("Main.cvl");
+
+		Assert.True(snapshot.TryGetParsedUnit(document, out var syntax));
+		Assert.NotNull(syntax);
+		var analysis = snapshot.GetAnalysis();
+		Assert.NotNull(analysis.UnitsByDocument[document]);
+		Assert.NotSame(syntax, analysis.UnitsByDocument[document]);
+	}
 }

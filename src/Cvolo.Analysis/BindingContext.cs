@@ -4,6 +4,7 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
@@ -23,6 +24,23 @@ namespace Cvolo.Analysis;
 
 public sealed partial class BindingContext
 {
+	private readonly QuerySnapshot _queries;
+
+	internal QuerySnapshot SemanticQueries => _queries;
+
+	private DefaultabilityAnalyzer? _defaultability;
+	internal DefaultabilityAnalyzer Defaultability => _defaultability ??= new DefaultabilityAnalyzer(_queries);
+
+	public BindingContext()
+		: this(new QuerySnapshot(new QueryInputs()))
+	{
+	}
+
+	internal BindingContext(QuerySnapshot queries)
+	{
+		_queries = queries;
+	}
+
 	private readonly Dictionary<CompilationContext, IReadOnlyDictionary<string, string>> _importedAbiContracts = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
@@ -383,7 +401,7 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// The layout authority for this snapshot's immutable target, including imported plans.
 	/// </summary>
-	public TypeLayoutService LayoutService => _layoutService ??= new TypeLayoutService(Target);
+	public TypeLayoutService LayoutService => _layoutService ??= new TypeLayoutService(Target, _queries);
 
 	private AbiPlanService? _abiPlans;
 

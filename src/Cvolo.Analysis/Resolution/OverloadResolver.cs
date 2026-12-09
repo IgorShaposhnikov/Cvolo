@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -326,6 +327,22 @@ internal sealed class OverloadResolver(BindingContext context)
 			applicable.Add((candidate, ranks, omittedDefaults));
 		}
 
+		if (applicable.Select(entry => entry.Candidate).Distinct(ReferenceEqualityComparer.Instance).Count() != applicable.Count)
+			return SelectRepeatedCandidates(applicable, includeVectorDominance, out ambiguous);
+
+		var facts = new CandidateFacts(includeVectorDominance, applicable.Select(entry =>
+			new RankedCandidate(entry.Ranks.ToArray(), entry.OmittedDefaults)));
+		var decision = context.SemanticQueries.Get(SelectionQuery, facts);
+		ambiguous = decision.Ambiguous;
+		return decision.Index is { } index ? applicable[index].Candidate : null;
+	}
+
+	/// <summary>
+	/// Retains the existing behavior for repeated physical symbols in caller-provided lists.
+	/// Ordinary discovered overload sets are already unique.
+	/// </summary>
+	private static FunctionSymbol? SelectRepeatedCandidates(List<(FunctionSymbol Candidate, List<int> Ranks, int OmittedDefaults)> applicable, bool includeVectorDominance, out bool ambiguous)
+	{
 		if (applicable.Count == 0)
 		{
 			ambiguous = false;
@@ -438,6 +455,142 @@ internal sealed class OverloadResolver(BindingContext context)
 		return ambiguous ? null : bestMatch;
 	}
 
+	private static readonly QueryDefinition<CandidateFacts, SelectionDecision> SelectionQuery = new("overload.selection", SelectRankedCandidate, revisionIndependent: true);
+
+	/// <summary>
+	/// Selects a candidate using immutable ranking evidence. The index is relative to the
+	/// current applicable candidate list; no function symbol crosses a revision boundary.
+	/// An empty set is a valid negative result, not a missing cache entry.
+	/// </summary>
+	private static SelectionDecision SelectRankedCandidate(QueryContext query, CandidateFacts facts)
+	{
+		var candidates = facts.Candidates;
+		if (candidates.Count == 0)
+			return new SelectionDecision(null, false);
+
+		if (facts.VectorDominance)
+		{
+			var undominated = new List<int>();
+			for (var index = 0; index < candidates.Count; index++)
+			{
+				query.CheckCancellation();
+				var dominated = false;
+				for (var other = 0; other < candidates.Count; other++)
+				{
+					if (index == other)
+						continue;
+
+					var better = false;
+					var worse = false;
+					for (var rank = 0; rank < candidates[index].Ranks.Count; rank++)
+					{
+						better |= candidates[other].Ranks[rank] > candidates[index].Ranks[rank];
+						worse |= candidates[other].Ranks[rank] < candidates[index].Ranks[rank];
+					}
+
+					if (better && !worse)
+					{
+						dominated = true;
+						break;
+					}
+				}
+
+				if (!dominated)
+					undominated.Add(index);
+			}
+
+			if (undominated.Count == 1)
+				return new SelectionDecision(undominated[0], false);
+
+			var first = candidates[undominated[0]].Ranks;
+			if (undominated.All(index => candidates[index].Ranks.SequenceEqual(first)))
+			{
+				var fewest = undominated.Min(index => candidates[index].OmittedDefaults);
+				var best = undominated.Where(index => candidates[index].OmittedDefaults == fewest).ToArray();
+				if (best.Length == 1)
+					return new SelectionDecision(best[0], false);
+			}
+
+			return new SelectionDecision(null, true);
+		}
+
+		int? bestIndex = null;
+		var bestScore = -1;
+		var bestDefaults = int.MaxValue;
+		var ambiguous = false;
+		for (var index = 0; index < candidates.Count; index++)
+		{
+			query.CheckCancellation();
+			var candidate = candidates[index];
+			var score = candidate.Ranks.Sum();
+			if (score > bestScore || (score == bestScore && candidate.OmittedDefaults < bestDefaults))
+			{
+				bestIndex = index;
+				bestScore = score;
+				bestDefaults = candidate.OmittedDefaults;
+				ambiguous = false;
+			}
+			else if (score == bestScore && candidate.OmittedDefaults == bestDefaults)
+			{
+				bestIndex = null;
+				ambiguous = true;
+			}
+		}
+
+		return new SelectionDecision(ambiguous ? null : bestIndex, ambiguous);
+	}
+
+	private readonly record struct SelectionDecision(int? Index, bool Ambiguous);
+	private sealed record RankedCandidate(IReadOnlyList<int> Ranks, int OmittedDefaults);
+
+	/// <summary>
+	/// Ordered applicability evidence includes every applicable candidate, not just the
+	/// previous winner. Equality compares the complete rank vectors and default counts.
+	/// </summary>
+	private sealed class CandidateFacts(bool vectorDominance, IEnumerable<RankedCandidate> candidates) : IEquatable<CandidateFacts>
+	{
+		public bool VectorDominance { get; } = vectorDominance;
+		public IReadOnlyList<RankedCandidate> Candidates { get; } = Array.AsReadOnly(candidates.ToArray());
+
+		public bool Equals(CandidateFacts? other)
+		{
+			if (other is null || VectorDominance != other.VectorDominance || Candidates.Count != other.Candidates.Count)
+				return false;
+
+			for (var index = 0; index < Candidates.Count; index++)
+			{
+				var left = Candidates[index];
+				var right = other.Candidates[index];
+				if (left.OmittedDefaults != right.OmittedDefaults || !left.Ranks.SequenceEqual(right.Ranks))
+					return false;
+			}
+
+			return true;
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is CandidateFacts other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			hash.Add(VectorDominance);
+			foreach (var candidate in Candidates)
+			{
+				hash.Add(candidate.OmittedDefaults);
+				hash.Add(candidate.Ranks.Count);
+				foreach (var rank in candidate.Ranks)
+				{
+					hash.Add(rank);
+				}
+			}
+
+			return hash.ToHashCode();
+		}
+	}
+
 	/// <summary>
 	/// Resolves the longest prefix of a dotted call path that denotes either a value (instance
 	/// dispatch) or a type (associated dispatch). Values win, matching the language rule that
@@ -504,33 +657,144 @@ internal sealed class OverloadResolver(BindingContext context)
 	/// </summary>
 	public void GatherCandidates(string name, List<FunctionSymbol> targetList)
 	{
-		GatherCandidatesForSpelling(name, targetList);
+		var names = new List<string>();
+		GatherLookupNames(name, names);
 
-		// 'using Alias = Namespace.Path;' rewrites the namespace prefix of a qualified call path, so
-		// the canonical spelling is searched as well. The alias never imports unqualified members, so
-		// only the dotted spelling gains candidates.
 		var canonicalName = context.ExpandNamespaceAlias(context.CurrentUnit, name);
 		if (!string.Equals(canonicalName, name, StringComparison.Ordinal))
-			GatherCandidatesForSpelling(canonicalName, targetList);
+			GatherLookupNames(canonicalName, names);
+
+		var buckets = new List<LookupBucket>();
+		var symbols = new List<FunctionSymbol>();
+		var identities = new Dictionary<FunctionSymbol, int>(ReferenceEqualityComparer.Instance);
+		foreach (var lookupName in names)
+		{
+			var indices = new List<int>();
+			if (context.OverloadedFunctions.TryGetValue(lookupName, out var matches))
+			{
+				foreach (var match in matches)
+				{
+					if (!identities.TryGetValue(match, out var index))
+					{
+						index = symbols.Count;
+						identities.Add(match, index);
+						symbols.Add(match);
+					}
+
+					indices.Add(index);
+				}
+			}
+
+			// Empty buckets are evidence too: later declarations under this spelling
+			// must not inherit the previous negative lookup result.
+			buckets.Add(new LookupBucket(lookupName, indices));
+		}
+
+		// The stable lookup identity is the ordered list of searched spellings.
+		// Bucket contents are revisioned inputs, not part of the logical query key.
+		var shape = new LookupShape(buckets.Select(bucket => bucket.Name));
+		var input = new QueryInput<LookupContents>(shape.InputName);
+		context.SemanticQueries.SetBindingInput(input, new LookupContents(buckets));
+		var selected = context.SemanticQueries.Get(LookupQuery, shape);
+		foreach (var index in selected)
+			AddRangeUnique(targetList, [symbols[index]]);
 	}
 
-	private void GatherCandidatesForSpelling(string name, List<FunctionSymbol> targetList)
+	private void GatherLookupNames(string name, List<string> names)
 	{
-		if (context.OverloadedFunctions.TryGetValue(name, out var directMatches))
-			AddRangeUnique(targetList, directMatches);
-
-		var localMangled = context.GetMangledName(name, context.CurrentNamespace);
-		if (context.OverloadedFunctions.TryGetValue(localMangled, out var localMatches))
-			AddRangeUnique(targetList, localMatches);
+		names.Add(name);
+		names.Add(context.GetMangledName(name, context.CurrentNamespace));
 
 		if (context.CurrentUnit is null)
 			return;
 
 		foreach (var importedNamespace in context.GetActiveUsings(context.CurrentUnit))
+			names.Add(context.GetMangledName(name, importedNamespace));
+	}
+
+	private static readonly QueryDefinition<LookupBucket, IReadOnlyList<int>> BucketQuery = new("lookup.overload.bucket", (_, bucket) => bucket.Indices, revisionIndependent: true);
+	private static readonly QueryDefinition<LookupShape, IReadOnlyList<int>> LookupQuery = new("lookup.overload.visible", EvaluateLookup, revisionIndependent: true);
+
+	/// <summary>
+	/// Combines the searched buckets in discovery order, including empty buckets.
+	/// The cached result contains only indices into the current capture, never symbols.
+	/// </summary>
+	private static IReadOnlyList<int> EvaluateLookup(QueryContext query, LookupShape shape)
+	{
+		var seen = new HashSet<int>();
+		var result = new List<int>();
+		var contents = query.Read(new QueryInput<LookupContents>(shape.InputName));
+		foreach (var bucket in contents.Buckets)
 		{
-			var candidateMangled = context.GetMangledName(name, importedNamespace);
-			if (context.OverloadedFunctions.TryGetValue(candidateMangled, out var matches))
-				AddRangeUnique(targetList, matches);
+			foreach (var index in query.Require(BucketQuery, bucket))
+			{
+				if (seen.Add(index))
+					result.Add(index);
+			}
+		}
+
+		return result.AsReadOnly();
+	}
+
+	private sealed class LookupBucket(string name, IEnumerable<int> indices) : IEquatable<LookupBucket>
+	{
+		public string Name { get; } = name;
+		public IReadOnlyList<int> Indices { get; } = Array.AsReadOnly(indices.ToArray());
+
+		public bool Equals(LookupBucket? other)
+		{
+			return other is not null && Name == other.Name && Indices.SequenceEqual(other.Indices);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is LookupBucket other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			hash.Add(Name, StringComparer.Ordinal);
+			foreach (var index in Indices)
+				hash.Add(index);
+
+			return hash.ToHashCode();
+		}
+	}
+
+	private sealed class LookupContents(IEnumerable<LookupBucket> buckets) : IEquatable<LookupContents>
+	{
+		public IReadOnlyList<LookupBucket> Buckets { get; } = Array.AsReadOnly(buckets.ToArray());
+
+		public bool Equals(LookupContents? other)
+		{
+			return other is not null && Buckets.SequenceEqual(other.Buckets);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return obj is LookupContents other && Equals(other);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var bucket in Buckets)
+				hash.Add(bucket);
+
+			return hash.ToHashCode();
+		}
+	}
+
+	/// <summary>
+	/// Length-prefixed spellings preserve exact ordered lookup identity without hash collisions.
+	/// The input is scoped to this query family and records empty as well as populated buckets.
+	/// </summary>
+	private sealed record LookupShape(string InputName)
+	{
+		public LookupShape(IEnumerable<string> names)
+			: this("lookup.overload:" + string.Concat(names.Select(name => name.Length.ToString(System.Globalization.CultureInfo.InvariantCulture) + ":" + name)))
+		{
 		}
 	}
 
