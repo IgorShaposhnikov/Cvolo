@@ -33,6 +33,21 @@ internal static class IntegerConstantOperations
 	}
 
 	/// <summary>
+	/// Checks a declaration-domain integer before forming its storage bits.
+	/// Unlike ordinary arithmetic, enum discriminants cannot wrap into range.
+	/// </summary>
+	internal static ConstantResult FormEnumInteger(BigInteger value, TypeSymbol storage)
+	{
+		var width = TypeSymbol.IntegerBitWidth(storage);
+		var signed = TypeSymbol.IsSignedIntegerType(storage);
+		var limit = BigInteger.One << (signed ? width - 1 : width);
+		if (value < (signed ? -limit : BigInteger.Zero) || value >= limit)
+			return new ConstantInvalid($"Enum value '{value}' is outside the range of '{storage.Name}'.", DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+
+		return new IntegerConstant(storage, value, width);
+	}
+
+	/// <summary>
 	/// A context-free probe may evaluate fixed-width primitives, but must not
 	/// substitute a host width for an unresolved native type.
 	/// </summary>

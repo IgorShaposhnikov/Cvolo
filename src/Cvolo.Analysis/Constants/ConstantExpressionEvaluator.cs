@@ -124,11 +124,11 @@ internal static class ConstantExpressionEvaluator
 	/// <summary>
 	/// Evaluates only the established enum declaration grammar. Earlier
 	/// variants are supplied by the declaring enum, not lexical name lookup.
-	/// The existing 64-bit storage pattern is retained for enum formation.
+	/// Every discriminant is checked in the selected enum storage domain.
 	/// </summary>
-	internal static ConstantResult EvaluateEnumInitializer(ExpressionSyntax expression, Func<string, long?> variantLookup)
+	internal static ConstantResult EvaluateEnumInitializer(ExpressionSyntax expression, TypeSymbol storage, Func<string, BigInteger?> variantLookup)
 	{
-		return EvaluateCore(expression, null, IntegerConstantPolicy.EnumInitializer, new EvaluationBudget(default, variantLookup), 0);
+		return EvaluateCore(expression, null, IntegerConstantPolicy.EnumInitializer, new EvaluationBudget(default, variantLookup, storage), 0);
 	}
 
 	/// <summary>
@@ -149,7 +149,7 @@ internal static class ConstantExpressionEvaluator
 					return IntegerConstantOperations.FormExtent(literal.Value);
 
 				if (enumInitializer)
-					return FormInteger(literal.Value, TypeSymbol.Long, context);
+					return IntegerConstantOperations.FormEnumInteger(literal.Value, budget.EnumStorage!);
 
 				var type = literal.LiteralType switch
 				{
@@ -195,11 +195,19 @@ internal static class ConstantExpressionEvaluator
 				if (enumInitializer && unary.Operator != "-")
 					return new ConstantUnsupported("Only unary minus is admitted in enum initializers.");
 
+				// Check a negative literal as a mathematical value before forming
+				// its storage, including the signed minimum's unsigned magnitude.
+				if (enumInitializer && unary is { Operator: "-", Operand: IntegerLiteralExpressionSyntax enumMagnitude })
+					return IntegerConstantOperations.FormEnumInteger(-new BigInteger(enumMagnitude.Value), budget.EnumStorage!);
+
 				// The signed minimum has a magnitude beyond long.MaxValue.
 				if (extent && unary is { Operator: "-", Operand: IntegerLiteralExpressionSyntax magnitude })
 					return IntegerConstantOperations.FormExtent(-new BigInteger(magnitude.Value));
 
 				var operand = EvaluateCore(unary.Operand, context, policy, budget, depth + 1);
+				if (enumInitializer && operand is IntegerConstant enumOperand)
+					return IntegerConstantOperations.FormEnumInteger(-enumOperand.Value, budget.EnumStorage!);
+
 				return EvaluateUnary(unary, operand, context, policy);
 
 			case BinaryExpressionSyntax binary:
@@ -218,7 +226,7 @@ internal static class ConstantExpressionEvaluator
 
 			case IdentifierExpressionSyntax identifier:
 				if (enumInitializer && budget.VariantLookup?.Invoke(identifier.Name) is { } variant)
-					return FormInteger(variant, TypeSymbol.Long, context);
+					return IntegerConstantOperations.FormEnumInteger(variant, budget.EnumStorage!);
 
 				return new ConstantNotConstant("Identifier is not a permitted static value.");
 
@@ -412,14 +420,15 @@ internal static class ConstantExpressionEvaluator
 	/// Request-local bounds prevent deep syntax and excessive work from
 	/// overflowing the host stack. Cancellation never becomes a result case.
 	/// </summary>
-	private sealed class EvaluationBudget(CancellationToken cancellation, Func<string, long?>? variantLookup = null)
+	private sealed class EvaluationBudget(CancellationToken cancellation, Func<string, BigInteger?>? variantLookup = null, TypeSymbol? enumStorage = null)
 	{
 		private const int MaxDepth = 256;
 		private const int MaxNodes = 16384;
 		private int _remaining = MaxNodes;
 
 		internal CancellationToken Cancellation { get; } = cancellation;
-		internal Func<string, long?>? VariantLookup { get; } = variantLookup;
+		internal Func<string, BigInteger?>? VariantLookup { get; } = variantLookup;
+		internal TypeSymbol? EnumStorage { get; } = enumStorage;
 
 		internal bool TryEnter(int depth)
 		{

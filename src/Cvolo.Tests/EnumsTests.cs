@@ -1,3 +1,4 @@
+using System.Numerics;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Expressions;
@@ -284,19 +285,53 @@ public sealed class EnumsTests : CompilerTestBase
 		var previous = new IdentifierExpressionSyntax(default, "Read");
 		var mask = new IntegerLiteralExpressionSyntax(default, 4);
 		var combined = new BinaryExpressionSyntax(default, previous, "|", mask);
-		long? Lookup(string name)
+		BigInteger? Lookup(string name)
 		{
 			return name == "Read" ? 2L : null;
 		}
 
-		var result = ConstantExpressionEvaluator.EvaluateEnumInitializer(combined, Lookup);
+		var result = ConstantExpressionEvaluator.EvaluateEnumInitializer(combined, TypeSymbol.Byte, Lookup);
 		Assert.Equal(6L, (long)Assert.IsType<IntegerConstant>(result.Value).Value);
 
 		var arithmetic = new BinaryExpressionSyntax(default, previous, "+", mask);
-		Assert.IsType<ConstantUnsupported>(ConstantExpressionEvaluator.EvaluateEnumInitializer(arithmetic, Lookup).Value);
+		Assert.IsType<ConstantUnsupported>(ConstantExpressionEvaluator.EvaluateEnumInitializer(arithmetic, TypeSymbol.Byte, Lookup).Value);
 
 		var forward = new IdentifierExpressionSyntax(default, "Later");
-		Assert.IsType<ConstantNotConstant>(ConstantExpressionEvaluator.EvaluateEnumInitializer(forward, Lookup).Value);
+		Assert.IsType<ConstantNotConstant>(ConstantExpressionEvaluator.EvaluateEnumInitializer(forward, TypeSymbol.Byte, Lookup).Value);
+	}
+
+	/// <summary>
+	/// Explicit values, auto increments and automatic flag shifts cannot
+	/// silently wrap into the enum's declared storage range.
+	/// </summary>
+	[Theory]
+	[InlineData("EnumStorageExplicitOverflow")]
+	[InlineData("EnumStorageAutoOverflow")]
+	[InlineData("EnumStorageFlagsOverflow")]
+	[InlineData("EnumStorageNegativeUnsigned")]
+	public void EnumStorageRangeFailures(string caseName)
+	{
+		var (exitCode, _, stderr) = RunCompiler($"{Category}/{caseName}.cvl");
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL4143", stderr);
+	}
+
+	/// <summary>
+	/// The signed minimum and the unsigned high bit are valid discriminants.
+	/// The latter remains valid when referenced by a composite flag.
+	/// </summary>
+	[Fact]
+	public void EnumStorageBoundaryValues()
+	{
+		var (_, context) = AnalyzeProject($"{Category}/EnumStorageBoundaries.cvl");
+		Assert.False(context.Diagnostics.HasErrors);
+
+		var signed = Assert.IsType<EnumTypeSymbol>(context.ResolveType("SignedBoundary"));
+		Assert.Equal(long.MinValue, signed.FindVariant("Minimum")!.Value);
+
+		var flags = Assert.IsType<EnumTypeSymbol>(context.ResolveType("WideFlags"));
+		Assert.Equal(1UL << 63, unchecked((ulong)flags.FindVariant("High")!.Value));
+		Assert.Equal(ulong.MaxValue, unchecked((ulong)flags.FindVariant("All")!.Value));
 	}
 
 }
