@@ -363,9 +363,9 @@ internal sealed class FunctionEmitter(
 	/// </summary>
 	private void EmitDelegatingConstructorCall(string mangledName)
 	{
-		if (!constructorInitializers.TryGetValue(mangledName, out var chainedConstructor)
+		if (!constructorInitializers.ContainsKey(mangledName)
 			|| !Function.Locals.TryGetValue("this", out var thisStorage)
-			|| !BindingContext.ConstructorDelegationTargets.TryGetValue(mangledName, out var chainTarget))
+			|| BindingContext.GetConstructorDelegationCall(mangledName) is not { } chainCall)
 		{
 			return;
 		}
@@ -375,13 +375,6 @@ internal sealed class FunctionEmitter(
 			thisStorage,
 			"chained_this");
 
-		var chainCall = new CallExpressionSyntax(
-			chainedConstructor.ConstructorInitializerSpan ?? chainedConstructor.Span,
-			chainedConstructor.StructName,
-			[],
-			chainedConstructor.ConstructorArguments!);
-
-		BindingContext.ResolvedCalls[chainCall] = chainTarget;
 		emitCall(chainCall, thisPointer);
 	}
 }

@@ -646,9 +646,10 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			? captured
 			: BodyFlowQueries.GetCallPlan(Context, call);
 
-		for (var i = 0; i < call.Arguments.Count; i++)
+		var arguments = context?.GetEffectiveCallArguments(call) ?? call.Arguments;
+		for (var i = 0; i < arguments.Count; i++)
 		{
-			var argument = call.Arguments[i];
+			var argument = arguments[i];
 			var mutableReference = plan.IsMutableReference(i);
 
 			if (mutableReference)

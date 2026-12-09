@@ -294,10 +294,11 @@ internal sealed class CallEmitter(
 		}
 
 		var actualParamOffset = paramOffset + (isExtensionCall ? 1 : 0);
+		var effectiveArguments = BindingContext.GetEffectiveCallArguments(call);
 
-		for (var i = 0; i < call.Arguments.Count; i++)
+		for (var i = 0; i < effectiveArguments.Count; i++)
 		{
-			var argExpr = call.Arguments[i];
+			var argExpr = effectiveArguments[i];
 			LLVMValueRef val;
 			var valTy = expressionTypes.Resolve(argExpr);
 			var paramTy = GetParamType(emitName, i + actualParamOffset);

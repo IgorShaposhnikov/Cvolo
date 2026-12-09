@@ -21,7 +21,6 @@ namespace Cvolo.Analysis.Passes.Validation;
 /// </remarks>
 internal sealed class ConstructorValidator(
 	BindingContext context,
-	ValidationContext validation,
 	OverloadResolver overloads,
 	Action<string, FunctionDeclarationSyntax, bool> validateExtensionBody,
 	Action<ExpressionSyntax, SymbolTable> validateExpression,
@@ -126,7 +125,9 @@ internal sealed class ConstructorValidator(
 		// 2. Overload resolution: pick the sibling constructor (same type, by
 		//    construction) whose signature best matches the initializer arguments.
 		var writtenArgTypes = argTypes.Take(ctor.WrittenConstructorArgumentCount).ToList();
-		var target = ResolveInitializerTarget(extendedType, writtenArgTypes, out var ambiguous);
+		var initializerSpan = ctor.ConstructorInitializerSpan ?? ctor.NameSpan;
+		var call = new CallExpressionSyntax(initializerSpan, ctor.StructName, [], ctor.ConstructorArguments!, initializerSpan, ctor.WrittenConstructorArgumentCount);
+		var target = ResolveInitializerTarget(extendedType, writtenArgTypes, call, out var ambiguous);
 		if (ambiguous)
 		{
 			context.Diagnostics.Report(
@@ -144,20 +145,14 @@ internal sealed class ConstructorValidator(
 
 		if (target is not null)
 		{
-			context.ConstructorDelegationTargets[callerName] = target;
-
-			if (ctor.ConstructorArguments!.Count <= ctor.WrittenConstructorArgumentCount)
+			var defaults = CallDefaultQueries.Get(context.SemanticQueries, target, call.WrittenArgumentCount);
+			var expressions = defaults.Select(argument => argument.CreateExpression(initializerSpan)).ToArray();
+			foreach (var expression in expressions)
 			{
-				var defaultSpan = ctor.ConstructorInitializerSpan ?? ctor.NameSpan;
-				var omittedDefaults = target.OmittedDefaults(writtenArgTypes.Count)
-					.Select(defaultArgument => defaultArgument.CreateExpression(defaultSpan))
-					.ToList();
-				foreach (var defaultArgument in omittedDefaults)
-				{
-					validateExpression(defaultArgument, scope);
-				}
-				ctor.AppendConstructorDefaultArguments(omittedDefaults);
+				validateExpression(expression, scope);
 			}
+
+			context.PublishConstructorDelegation(callerName, ctor, call, target, defaults, expressions);
 
 			// 4. Accessibility: the target must be visible from the delegating constructor.
 			if (target.Visibility == Visibility.Private
@@ -173,7 +168,7 @@ internal sealed class ConstructorValidator(
 
 			// 5. Cycle detection: follow the delegation chain; if it loops back onto
 			//    this constructor's chain, report cyclic delegation.
-			if (HasDelegationCycle(extendedType, target, callerName))
+			if (HasDelegationCycle(callerName))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(
@@ -214,94 +209,27 @@ internal sealed class ConstructorValidator(
 	}
 
 	/// <summary>
-	/// Follows sibling-constructor delegation until the chain terminates or repeats a constructor
-	/// symbol already present on the caller's chain.
+	/// Follows only already selected delegation edges. A forward edge will be
+	/// checked when its constructor publishes its own selection; the last edge
+	/// of any cycle necessarily closes that cycle without a speculative type probe.
 	/// </summary>
-	private bool HasDelegationCycle(StructTypeSymbol extendedType, FunctionSymbol target, string callerChainKey)
+	private bool HasDelegationCycle(string callerName)
 	{
-		var visiting = new HashSet<string> { callerChainKey };
-		var current = target;
-		var steps = 0;
-
-		while (current is not null && steps < 1024)
+		var visiting = new HashSet<string>(StringComparer.Ordinal);
+		var current = callerName;
+		while (context.GetConstructorDelegationCall(current) is { } call)
 		{
-			if (!visiting.Add(current.Name))
+			if (!visiting.Add(current))
 				return true;
 
-			var targetDecl = FindConstructorDeclaration(current);
-			if (targetDecl is null || !targetDecl.HasConstructorInitializer)
-				return false;
-
-			var nextArgs = new List<TypeSymbol>();
-			foreach (var arg in targetDecl.ConstructorArguments!.Take(targetDecl.WrittenConstructorArgumentCount))
-			{
-				nextArgs.Add(getExpressionType(arg, new SymbolTable(context.Globals)) ?? TypeSymbol.Int);
-			}
-
-			current = ResolveInitializerTarget(extendedType, nextArgs, out _);
-			steps++;
+			current = context.ResolvedCalls[call].Name;
 		}
 
 		return false;
 	}
 
-	/// <summary>
-	/// Maps a registered constructor symbol back to its source or monomorphized constructor
-	/// declaration so delegation-cycle analysis can inspect the next initializer.
-	/// </summary>
-	private ConstructorDeclarationSyntax? FindConstructorDeclaration(FunctionSymbol symbol)
-	{
-		var paramSig = symbol.Parameters.Skip(1).Select(p => p.Type.Name).ToList();
-		var extendedTypeName = symbol.Parameters[0].Type.Name;
-
-		foreach (var unit in validation.Units)
-		{
-			var members = unit.NamespaceDeclaration != null ? unit.NamespaceDeclaration.Members : unit.Members;
-			foreach (var decl in members)
-			{
-				if (decl is not ExtensionDeclarationSyntax ext || ext.ExtendedTypeName != extendedTypeName)
-					continue;
-
-				foreach (var ctor in ext.Constructors)
-				{
-					if (SignaturesMatch(ctor, paramSig))
-						return ctor;
-				}
-			}
-		}
-
-		foreach (var mono in context.MonomorphizedExtensionDecls)
-		{
-			if (mono is not ConstructorDeclarationSyntax monoCtor || monoCtor.StructName != extendedTypeName)
-				continue;
-
-			if (monoCtor.Parameters.Count == paramSig.Count)
-				return monoCtor;
-		}
-
-		return null;
-	}
-
-	/// <summary>
-	/// Returns whether a source constructor's resolved parameter names match a registered constructor
-	/// symbol signature exactly.
-	/// </summary>
-	private bool SignaturesMatch(ConstructorDeclarationSyntax ctor, List<string> paramSig)
-	{
-		if (ctor.Parameters.Count != paramSig.Count)
-			return false;
-
-		for (var i = 0; i < paramSig.Count; i++)
-		{
-			if (context.ResolveType(ctor.Parameters[i].Type)?.Name != paramSig[i])
-				return false;
-		}
-
-		return true;
-	}
-
 	/// <summary>Uses the ordinary callable ranking contract for sibling constructors.</summary>
-	private FunctionSymbol? ResolveInitializerTarget(StructTypeSymbol extendedType, IReadOnlyList<TypeSymbol> argTypes, out bool ambiguous)
+	private FunctionSymbol? ResolveInitializerTarget(StructTypeSymbol extendedType, IReadOnlyList<TypeSymbol> argTypes, CallExpressionSyntax call, out bool ambiguous)
 	{
 		ambiguous = false;
 		if (!context.Constructors.TryGetValue(extendedType.Name, out var registeredCtors))
@@ -311,7 +239,7 @@ internal sealed class ConstructorValidator(
 
 		var adjustedArguments = new List<TypeSymbol> { new PointerTypeSymbol(extendedType, isMutable: true) };
 		adjustedArguments.AddRange(argTypes);
-		return overloads.SelectBestCandidate(registeredCtors, adjustedArguments, adjustedArguments.Count, null, out ambiguous);
+		return overloads.SelectBestCandidate(registeredCtors, adjustedArguments, adjustedArguments.Count, call, out ambiguous);
 	}
 
 	/// <summary>

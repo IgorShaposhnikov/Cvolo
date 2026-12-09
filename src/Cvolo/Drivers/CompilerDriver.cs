@@ -302,7 +302,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// populated; enumerator-based foreach is left for the emitter to expand.
 		var foreachLoweringRewriter = new ForeachLoweringRewriter(binary =>
 			binder.Context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			binder.Context.TransferLoweredCallableBinding);
+			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding);
 		{
 			var expandedAsts = new List<CompilationUnitSyntax>();
 			foreach (var ast in asts)
@@ -330,7 +330,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		{
 			foreach (var ast in asts)
 			{
-				Console.WriteLine(CvoloSourcePrinter.Print(ast));
+				Console.WriteLine(CvoloSourcePrinter.PrintLowered(ast, binder.Context.GetEffectiveCallArguments, binder.Context.GetEffectiveConstructorArguments));
 			}
 
 			return 0; // Terminate successfully before codegen or linking (post-binding dump)

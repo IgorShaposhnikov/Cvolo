@@ -85,20 +85,20 @@ internal static class BodyFlowQueries
 		if (context.ResolvedCalls.TryGetValue(call, out var callable))
 		{
 			var parameters = callable.IsAssociated ? callable.Parameters : callable.DeclaredParameters;
-			return CreateCallKey(callable.Name, call, parameters, isDelegate: false);
+			return CreateCallKey(context, callable.Name, call, parameters, isDelegate: false);
 		}
 
 		if (context.ResolvedDelegateCalls.TryGetValue(call, out var delegateType))
-			return CreateCallKey(delegateType.Name, call, delegateType.Parameters, isDelegate: true);
+			return CreateCallKey(context, delegateType.Name, call, delegateType.Parameters, isDelegate: true);
 
-		return CreateCallKey(null, call, [], isDelegate: false);
+		return CreateCallKey(context, null, call, [], isDelegate: false);
 	}
 
-	private static CallKey CreateCallKey(string? target, CallExpressionSyntax call, IReadOnlyList<ParameterSymbol> parameters, bool isDelegate)
+	private static CallKey CreateCallKey(BindingContext context, string? target, CallExpressionSyntax call, IReadOnlyList<ParameterSymbol> parameters, bool isDelegate)
 	{
 		var effects = parameters.Select(parameter => new ParameterEffect(
 			parameter.Type is PointerTypeSymbol { IsMutable: true }, parameter.DefaultArgument));
-		return new CallKey(target, call.WrittenArgumentCount, call.Arguments.Count, effects, isDelegate);
+		return new CallKey(target, call.WrittenArgumentCount, context.GetEffectiveCallArguments(call).Count, effects, isDelegate);
 	}
 
 	private static CallFlowPlan EvaluateCall(QueryContext query, CallKey key)

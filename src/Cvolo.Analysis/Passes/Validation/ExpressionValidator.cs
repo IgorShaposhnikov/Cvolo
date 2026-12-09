@@ -531,26 +531,18 @@ internal sealed class ExpressionValidator(
 						return;
 					}
 
-					// Materialize canonical defaults only after overload selection. The selected
-					// callable remains the single source of truth; every downstream consumer reads the
-					// full argument list, while WrittenArgumentCount preserves source intent for
-					// tooling and later revalidation.
+					// Bind omitted values from the selected declaration, without modifying the
+					// source occurrence. The generated expressions are a compatibility view for
+					// existing validation and emission, not additional written operands.
 					var omittedDefaults = CallDefaultQueries.Get(context.SemanticQueries, func, call.WrittenArgumentCount);
-					if (omittedDefaults.Count > 0 && call.Arguments.Count <= call.WrittenArgumentCount)
+					var insertedArguments = omittedDefaults.Select(argument => argument.CreateExpression(call.ArgumentListSpan)).ToArray();
+					foreach (var insertedArgument in insertedArguments)
 					{
-						var insertedArguments = omittedDefaults
-							.Select(defaultArgument => defaultArgument.CreateExpression(call.ArgumentListSpan))
-							.ToArray();
-						foreach (var insertedArgument in insertedArguments)
-						{
-							Check(insertedArgument, scope);
-						}
-
-						call.AppendDefaultArguments(insertedArguments);
+						Check(insertedArgument, scope);
 					}
 
-					// Record the resolved overload for CodeGenerator consumption
-					context.ResolvedCalls[call] = func;
+					context.PublishSelectedCall(call, func, omittedDefaults, insertedArguments);
+					var effectiveArguments = context.GetEffectiveCallArguments(call);
 
 					// Target-type any deferred lambda/group arguments against the callee's
 					// parameter declarations (§4.2 contextual lambda typing, §22 group conversion).
@@ -612,7 +604,7 @@ internal sealed class ExpressionValidator(
 							isNativeAbiCall ? DiagnosticIds.NativeAbiFunctionCallRequiresUnsafe : DiagnosticIds.CallUnsafeFromSafe);
 					}
 
-					var argCount = call.Arguments.Count;
+					var argCount = effectiveArguments.Count;
 					var paramCount = func.Parameters.Count;
 					var isVariadic = func.IsVariadic;
 
@@ -648,12 +640,12 @@ internal sealed class ExpressionValidator(
 
 					if (!isVariadic)
 					{
-						for (var i = 0; i < call.Arguments.Count; i++)
+						for (var i = 0; i < effectiveArguments.Count; i++)
 						{
 							var paramIndex = isExtensionCall ? i + 1 : i;
 							if (paramIndex >= func.Parameters.Count)
 								break;
-							CheckLargeUnionByValueArgument(call.Arguments[i], func.Parameters[paramIndex].Type, scope);
+							CheckLargeUnionByValueArgument(effectiveArguments[i], func.Parameters[paramIndex].Type, scope);
 						}
 					}
 

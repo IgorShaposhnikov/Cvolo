@@ -34,7 +34,11 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var binary = Assert.Single(body.Operations.OfType<HirBinary>());
 		Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, binary.Builtin);
 		Assert.Equal(body.Locals[1].Id, Assert.IsType<HirLocalReference>(body.GetOperation(binary.Left)).Local);
-		Assert.Contains(context.ResolvedCalls.Keys, syntax => ReferenceEquals(context.GetHirCall(syntax), call));
+		var syntax = Assert.Single(context.ResolvedCalls.Keys, syntax => ReferenceEquals(context.GetHirCall(syntax), call));
+		Assert.Single(syntax.Arguments);
+		Assert.Single(syntax.GetChildren());
+		Assert.Equal(2, context.GetEffectiveCallArguments(syntax).Count);
+		Assert.Equal(omitted.Value, Assert.Single(context.GetSelectedCallDefaults(syntax)));
 	}
 
 	[Fact]

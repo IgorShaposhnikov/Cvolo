@@ -172,7 +172,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
 			|| selected.IntrinsicName is not null || selected.Parameters.Any(parameter => !IsScalar(parameter.Type))
 			|| (!IsScalar(selected.ReturnType) && selected.ReturnType != TypeSymbol.Void)
-			|| call.Arguments.Count != selected.Parameters.Count)
+			|| context.GetEffectiveCallArguments(call).Count != selected.Parameters.Count)
+			return null;
+
+		var defaults = context.GetSelectedCallDefaults(call);
+		if (call.WrittenArgumentCount + defaults.Count != selected.Parameters.Count)
 			return null;
 
 		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
@@ -186,7 +190,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 			}
 			else
 			{
-				if (parameter.DefaultArgument is not { } omitted)
+				var omitted = defaults[index - call.WrittenArgumentCount];
+				if (omitted != parameter.DefaultArgument)
 					return null;
 
 				var origin = new HirOrigin(filePath, call.ArgumentListSpan, index);
