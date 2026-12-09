@@ -29,7 +29,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable)
 	{
 		if (declaration.Body is null || declaration.GenericParameters.Count != 0 || callable.DeclaredParameterStart != 0 || callable.Parameters.Count != declaration.Parameters.Count
-			|| callable.Parameters.Any(parameter => !IsScalar(parameter.Type))
+			|| callable.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
 			|| (!IsScalar(callable.ReturnType) && callable.ReturnType != TypeSymbol.Void))
 			return null;
 
@@ -63,6 +63,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private bool IsStorage(TypeSymbol type)
 	{
 		return IsScalar(type) || aggregates?.Shapes.ContainsKey(type.Identity) == true;
+	}
+
+	/// <summary>
+	/// Safe reference parameters require a checked finite referent shape.
+	/// Raw pointers and aggregate ABI transport remain outside this slice.
+	/// </summary>
+	private bool IsParameterStorage(TypeSymbol type)
+	{
+		return IsScalar(type) || aggregates?.Shapes.GetValueOrDefault(type.Identity) is HirReferenceShape;
 	}
 
 	private HirOrigin Origin(SyntaxNode syntax)
@@ -173,7 +182,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirSignature Signature(FunctionSymbol callable)
 	{
 		return new HirSignature(context.GetSelectedCallableIdentity(callable), callable.Name, callable.ReturnType.Identity,
-			[.. callable.Parameters.Select(parameter => new HirParameter(parameter.Type.Identity, parameter.DefaultArgument))]);
+			[.. callable.Parameters.Select(parameter => new HirParameter(parameter.Type.Identity, parameter.DefaultArgument, BindingContext.PassingMode(parameter.Type)))]);
 	}
 
 	private HirOperationId? BindStatement(SyntaxNode statement)
@@ -409,8 +418,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Only explicit local borrow initializers in the checked finite plan
-	/// enter this path. A reference rebind or implicit borrow is not a copy.
+	/// Explicit borrows in checked local initializers and call arguments
+	/// form a reference to a place, not a copy of its contents.
 	/// </summary>
 	private HirBorrow? BindBorrow(BorrowExpressionSyntax borrow, TypeIdentity type)
 	{
@@ -601,7 +610,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!context.ResolvedCalls.TryGetValue(call, out var selected) || selected.CallableKind != CallableKind.Free
 			|| selected.DeclaredParameterStart != 0 || selected.IsVariadic || selected.IsExtern
 			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
-			|| selected.IntrinsicName is not null || selected.Parameters.Any(parameter => !IsScalar(parameter.Type))
+			|| selected.IntrinsicName is not null || selected.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
 			|| (!IsScalar(selected.ReturnType) && selected.ReturnType != TypeSymbol.Void)
 			|| context.GetEffectiveCallArguments(call).Count != selected.Parameters.Count)
 			return null;
@@ -623,8 +632,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			{
 				var conversion = selection.Arguments[index].Conversion;
 				if (conversion is not { Source: { } source, Target: { } target }
-					|| conversion.Kind is not (CallArgumentConversionKind.Identity or CallArgumentConversionKind.IntegerWidth)
-					|| BindValue(call.Arguments[index]) is not { } written)
+					|| conversion.Kind is not (CallArgumentConversionKind.Identity or CallArgumentConversionKind.IntegerWidth))
+					return null;
+
+				var expression = call.Arguments[index];
+				var written = expression is BorrowExpressionSyntax borrow ? BindBorrow(borrow, source) : BindValue(expression);
+				if (written is null)
 					return null;
 
 				argument = ConvertValue(written, source, target, conversion.Kind == CallArgumentConversionKind.IntegerWidth);

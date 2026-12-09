@@ -24,7 +24,8 @@ internal static class HirVerifier
 				return false;
 
 			var parameter = index < body.Signature.Parameters.Length;
-			if (local.IsParameter != parameter || (parameter && !local.Type.Equals(body.Signature.Parameters[index].Type)))
+			if (local.IsParameter != parameter || (parameter && (!local.Type.Equals(body.Signature.Parameters[index].Type)
+				|| local.IsMutable || !IsValidParameter(body, body.Signature.Parameters[index]))))
 				return false;
 		}
 
@@ -133,7 +134,7 @@ internal static class HirVerifier
 					{
 						var argument = Operand(call.Arguments[argumentIndex]);
 						var parameter = call.Signature.Parameters[argumentIndex];
-						if (argument is null || !argument.Type.Equals(parameter.Type)
+						if (argument is null || !argument.Type.Equals(parameter.Type) || !IsValidParameter(body, parameter)
 							|| argument.Origin != call.Selection.Arguments[argumentIndex].Origin)
 							return false;
 
@@ -414,6 +415,20 @@ internal static class HirVerifier
 	private static bool IsStorage(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || body.StorageShapes.ContainsKey(type);
+	}
+
+	/// <summary>
+	/// A reference passing mode must agree with its nominal access capability.
+	/// This does not establish loan validity or authorize raw-pointer transport.
+	/// </summary>
+	private static bool IsValidParameter(HirBody body, HirParameter parameter)
+	{
+		if (IsScalar(parameter.Type))
+			return parameter.PassingMode == HirPassingMode.Value;
+
+		return body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+			&& parameter.Default is null
+			&& parameter.PassingMode == (reference.IsMutable ? HirPassingMode.MutableReference : HirPassingMode.ReadOnlyReference);
 	}
 
 	private static bool IsSignedInteger(TypeIdentity type)

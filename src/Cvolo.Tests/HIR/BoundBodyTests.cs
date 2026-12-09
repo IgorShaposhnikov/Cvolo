@@ -248,6 +248,51 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(scalarPlace.IsWritable);
 	}
 
+	[Fact]
+	public void ReferenceCallsRetainParameterCapabilitiesAndExplicitBorrowOperands()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BorrowBoundBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var updateDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "UpdatePair");
+		var update = Assert.IsType<HirBody>(context.GetHirBody(updateDeclaration));
+		Assert.True(HirVerifier.IsValid(update));
+		var parameter = Assert.Single(update.Signature.Parameters);
+		Assert.Equal(HirPassingMode.MutableReference, parameter.PassingMode);
+		Assert.False(update.Locals[0].IsMutable);
+		Assert.All(update.Operations.OfType<HirDereferencePlace>(), place => Assert.True(place.IsWritable));
+
+		var invalidParameter = parameter with { PassingMode = HirPassingMode.ReadOnlyReference };
+		Assert.False(HirVerifier.IsValid(update with { Signature = update.Signature with { Parameters = [invalidParameter] } }));
+
+		var readDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "ReadPair");
+		var read = Assert.IsType<HirBody>(context.GetHirBody(readDeclaration));
+		Assert.True(HirVerifier.IsValid(read));
+		Assert.Equal(HirPassingMode.ReadOnlyReference, Assert.Single(read.Signature.Parameters).PassingMode);
+		Assert.False(Assert.Single(read.Operations.OfType<HirDereferencePlace>()).IsWritable);
+
+		var callerDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "CalculateReferenceCalls");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(callerDeclaration));
+		Assert.True(HirVerifier.IsValid(caller));
+		var calls = caller.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(3, calls.Length);
+		Assert.Equal(update.Signature.Callable, calls[0].Signature.Callable);
+		Assert.True(Assert.IsType<HirBorrow>(caller.GetOperation(Assert.Single(calls[0].Arguments))).IsMutable);
+		Assert.Equal(read.Signature.Callable, calls[1].Signature.Callable);
+		Assert.False(Assert.IsType<HirBorrow>(caller.GetOperation(Assert.Single(calls[1].Arguments))).IsMutable);
+		Assert.IsType<HirLocalReference>(caller.GetOperation(Assert.Single(calls[2].Arguments)));
+
+		var invalidCall = calls[0] with
+		{
+			Selection = calls[0].Selection with
+			{
+				Signature = calls[0].Signature with { Parameters = [invalidParameter] },
+				Arguments = [calls[0].Selection.Arguments[0] with { PassingMode = HirPassingMode.ReadOnlyReference }]
+			}
+		};
+		Assert.False(HirVerifier.IsValid(caller with { Operations = caller.Operations.SetItem(invalidCall.Id.Ordinal, invalidCall) }));
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]

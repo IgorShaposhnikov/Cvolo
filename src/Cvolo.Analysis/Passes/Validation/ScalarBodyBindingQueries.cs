@@ -101,7 +101,7 @@ internal static class ScalarBodyBindingQueries
 			}
 
 			mode = BodyBindingMode.ReplayedPlan;
-			PublishAggregateInputs(context, function, reused, calls);
+			PublishAggregateInputs(context, function, input, reused, calls);
 			return true;
 		}
 
@@ -133,7 +133,7 @@ internal static class ScalarBodyBindingQueries
 		if (published.Status == QueryResultStatus.Success && published.Value is { } completed)
 		{
 			mode = BodyBindingMode.PublishedPlan;
-			PublishAggregateInputs(context, function, completed, calls);
+			PublishAggregateInputs(context, function, input, completed, calls);
 		}
 
 		return true;
@@ -311,17 +311,32 @@ internal static class ScalarBodyBindingQueries
 	/// universe only after ordinary publication or successful replay. The
 	/// reusable query itself never contains syntax or current type identities.
 	/// </summary>
-	private static void PublishAggregateInputs(BindingContext context, FunctionDeclarationSyntax function, BindingPlan plan, CallCapture calls)
+	private static void PublishAggregateInputs(BindingContext context, FunctionDeclarationSyntax function, BodyInput input, BindingPlan plan, CallCapture calls)
 	{
 		if (!calls.AggregatesComplete)
 			return;
 
 		var shapes = ImmutableDictionary.CreateBuilder<TypeIdentity, HirStorageShape>();
 		var expressions = ImmutableDictionary.CreateBuilder<ExpressionSyntax, HirAggregateFact>(ReferenceEqualityComparer.Instance);
+		foreach (var parameter in input.Parameters.Items)
+		{
+			if (!CaptureShape(parameter.Type))
+				return;
+		}
+
 		foreach (var local in plan.Locals.Items)
 		{
 			if (!CaptureShape(local.Type))
 				return;
+		}
+
+		foreach (var call in plan.Calls.Items)
+		{
+			foreach (var argument in call.ArgumentTypes.Items)
+			{
+				if (!CaptureShape(argument))
+					return;
+			}
 		}
 
 		foreach (var (syntax, fact) in calls.Aggregates)
@@ -434,7 +449,7 @@ internal static class ScalarBodyBindingQueries
 		foreach (var parameter in function.Parameters)
 		{
 			if (scope.Lookup(parameter.Name) is not VariableSymbol { Origin: OriginKind.Parameter } symbol
-				|| !ReferenceEquals(context.ResolveType(parameter.Type), symbol.Type)
+				|| !symbol.Type.Equals(context.ResolveType(parameter.Type))
 				|| symbol.ProtocolProofs.Count != 0 || symbol.ProtocolWitnesses.Count != 0)
 				return null;
 
@@ -768,7 +783,7 @@ internal static class ScalarBodyBindingQueries
 		}
 		else if (fact is MemberFact member)
 		{
-			var owner = ProbeType(member.Receiver, calls.Names);
+			var owner = MemberOwner(ProbeType(member.Receiver, calls.Names));
 			if (owner?.Structure is not { } structure)
 			{
 				calls.AggregatesComplete = false;

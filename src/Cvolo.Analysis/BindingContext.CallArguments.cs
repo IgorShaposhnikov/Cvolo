@@ -147,7 +147,7 @@ public sealed partial class BindingContext
 		return conversion.Kind;
 	}
 
-	private static HirPassingMode PassingMode(TypeSymbol type)
+	internal static HirPassingMode PassingMode(TypeSymbol type)
 	{
 		return type switch
 		{
