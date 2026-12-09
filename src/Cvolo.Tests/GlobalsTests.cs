@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -96,4 +97,44 @@ public sealed class GlobalsTests : CompilerTestBase
 		Assert.Contains("Alpha.Value", ambiguousCandidates);
 		Assert.Contains("Beta.Value", ambiguousCandidates);
 	}
+	/// <summary>
+	/// The static plan is already formed in analysis, before LLVM can
+	/// consume any initializer. Arithmetic and destination conversion
+	/// have independent expected bit patterns.
+	/// </summary>
+	[Fact]
+	public void GlobalInitializerPlanContainsDestinationBits()
+	{
+		var (_, context) = AnalyzeProject("Globals/Folding/TypedStaticPlan.cvl");
+		Assert.False(context.Diagnostics.HasErrors);
+
+		var widened = context.GlobalsByQualifiedName["Widened"];
+		Assert.Equal(unchecked((ulong)-2147483648L), Assert.IsType<StaticIntegerInitializer>(widened.StaticInitializer!.Value.Value).Bits);
+
+		var quotient = context.GlobalsByQualifiedName["Quotient"];
+		Assert.Equal(9223372036854775807UL, Assert.IsType<StaticIntegerInitializer>(quotient.StaticInitializer!.Value.Value).Bits);
+
+		var pair = context.GlobalsByQualifiedName["PairValue"];
+		var aggregate = Assert.IsType<StaticAggregateInitializer>(pair.StaticInitializer!.Value.Value);
+		Assert.Equal(0UL, Assert.IsType<StaticIntegerInitializer>(aggregate.Fields["Rounded"].Value).Bits);
+		Assert.Equal(127UL, Assert.IsType<StaticIntegerInitializer>(aggregate.Fields["Narrowed"].Value).Bits);
+	}
+
+	/// <summary>
+	/// Checks the encoded scalar and aggregate results independently at
+	/// both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TypedStaticInitializerPlanExecutes(string optimization)
+	{
+		const string fileName = "Globals/Folding/TypedStaticPlan.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary("TypedStaticPlan", "Globals/Folding");
+		Assert.Equal(0, runCode);
+	}
+
 }

@@ -471,9 +471,11 @@ public sealed class PackageApiMetadata
 				var parameterTypes = function.Parameters.Select(parameter => parameter.Type).ToArray();
 				for (var index = 0; index < function.Parameters.Count; index++)
 				{
-					var bound = function.Parameters[index].Default?.ToBoundArgument();
-					if (bound is null)
+					var serialized = function.Parameters[index].Default;
+					if (serialized is null)
 						continue;
+
+					var bound = serialized.ToBoundArgument() ?? throw InvalidApiMetadata($"Invalid default payload for '{function.Name}' parameter {index}.");
 
 					result[DefaultArgumentKey(unit.Namespace, function.Name, parameterTypes, index)] = bound;
 				}
@@ -537,6 +539,7 @@ public sealed class PackageApiMetadata
 				throw InvalidApiMetadata("The API metadata envelope contains invalid declaration or layout collections.");
 			}
 
+			api.ValidateCallableDefaults();
 			return api;
 		}
 		catch (JsonException exception)
@@ -556,8 +559,39 @@ public sealed class PackageApiMetadata
 			detail);
 	}
 
+	/// <summary>
+	/// Rejects malformed defaults before any synthetic declaration can lose an
+	/// optional parameter or acquire a value with an incompatible representation.
+	/// </summary>
+	private void ValidateCallableDefaults()
+	{
+		foreach (var unit in Units)
+		{
+			foreach (var function in unit.Functions)
+			{
+				var seenDefault = false;
+				for (var index = 0; index < function.Parameters.Count; index++)
+				{
+					var parameter = function.Parameters[index];
+					if (parameter.Default is { } value)
+					{
+						if (value.ToBoundArgument() is null)
+							throw InvalidApiMetadata($"Invalid default payload for '{function.Name}' parameter {index}.");
+
+						seenDefault = true;
+					}
+					else if (seenDefault)
+					{
+						throw InvalidApiMetadata($"Nontrailing default on '{function.Name}'.");
+					}
+				}
+			}
+		}
+	}
+
 	public IReadOnlyList<CompilationUnitSyntax> CreateCompilationUnits(string packageId, string version, bool skipGenericTemplates = false)
 	{
+		ValidateCallableDefaults();
 		var result = new List<CompilationUnitSyntax>(Units.Count);
 		for (var i = 0; i < Units.Count; i++)
 		{
@@ -620,7 +654,13 @@ public sealed class PackageApiMetadata
 						span,
 						parameter.Type,
 						parameter.Name,
-						defaultValue: parameter.Default?.ToBoundArgument()?.CreateExpression(span)))
+						defaultValue: parameter.Default?.ToBoundArgument()?.CreateExpression(span))
+					{
+						ImportedDefault = parameter.Default is { } defaultValue
+							? new ImportedDefaultContract(defaultValue.TypeName,
+								defaultValue.Kind == nameof(BoundDefaultArgumentKind.Integer) && defaultValue.TypeName is ("nint" or "nuint") ? defaultValue.Value : null)
+							: null
+					})
 					.ToArray(),
 					null!,
 					modifier: function.Modifier,
@@ -916,16 +956,29 @@ public sealed record PackageApiParameterDefault(
 	string Value,
 	string? EnumTypeName = null)
 {
+	/// <summary>
+	/// Optional exact floating payload for current producers. The text field
+	/// remains compatible with the existing versioned API envelope.
+	/// </summary>
+	public string? FloatingBits { get; init; }
+
 	public static PackageApiParameterDefault? From(BoundDefaultArgument? argument)
-		=> argument is null
-			? null
-			: new PackageApiParameterDefault(argument.Kind.ToString(), argument.TypeName, argument.Value, argument.EnumTypeName);
+	{
+		if (argument is null)
+			return null;
+
+		return new PackageApiParameterDefault(argument.Kind.ToString(), argument.TypeName, argument.Value, argument.EnumTypeName)
+		{
+			FloatingBits = argument.FloatingBits
+		};
+	}
 
 	public BoundDefaultArgument? ToBoundArgument()
 	{
 		if (!Enum.TryParse<BoundDefaultArgumentKind>(Kind, ignoreCase: false, out var kind) || !Enum.IsDefined(kind))
 			return null;
 
-		return new BoundDefaultArgument(kind, TypeName, Value, EnumTypeName);
+		var bound = new BoundDefaultArgument(kind, TypeName, Value, EnumTypeName) { FloatingBits = FloatingBits };
+		return bound.HasValidPayload() ? bound : null;
 	}
 }

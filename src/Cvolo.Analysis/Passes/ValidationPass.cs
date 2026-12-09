@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Resolution;
@@ -143,10 +144,20 @@ public sealed class ValidationPass(BindingContext context)
 				// operations still belong to the same semantic authority. DeclarationPass only performs
 				// syntax-level constant-shape checks; bind binary nodes here, after the complete declaration
 				// universe (including cross-file operators) is stable.
-				if (member is GlobalVariableDeclarationSyntax { IsForeign: false, Initializer: not null } global
-					&& context.GlobalVariables.Any(entry => ReferenceEquals(entry.Node, global)))
+				if (member is GlobalVariableDeclarationSyntax { IsForeign: false } global)
 				{
-					BindGlobalInitializerBinaries(global.Initializer);
+					var symbol = context.GlobalVariables.FirstOrDefault(entry => ReferenceEquals(entry.Node, global)).Symbol;
+					if (symbol is null)
+						continue;
+
+					if (global.Initializer is not null)
+						BindGlobalInitializerBinaries(global.Initializer);
+
+					// Function-group relocations are a distinct formation path,
+					// not numeric constants. Preserve the legacy path until a
+					// relocation plan is implemented.
+					if (symbol.Type is not DelegateTypeSymbol || global.Initializer is not IdentifierExpressionSyntax)
+						symbol.StaticInitializer = new StaticInitializerPlanner(context).Build(symbol.Type, global.Initializer);
 				}
 				else if (member is FunctionDeclarationSyntax func)
 				{
@@ -330,7 +341,7 @@ public sealed class ValidationPass(BindingContext context)
 				case BinaryExpressionSyntax binary:
 					Expressions.Check(binary, globalScope);
 					break;
-				case UnaryExpressionSyntax { Operator: "-" or "+" } unary:
+				case UnaryExpressionSyntax unary:
 					Bind(unary.Operand);
 					break;
 				case StructInitializationExpressionSyntax structInitializer:

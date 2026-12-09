@@ -100,4 +100,34 @@ internal readonly struct FloatingConstant
 
 		return FromDouble(doubleResult, type);
 	}
+
+	/// <summary>
+	/// Uses the ordered IEEE predicates selected by ordinary runtime lowering.
+	/// All comparisons, including inequality, are false for a NaN operand.
+	/// </summary>
+	internal static BooleanConstant EvaluateComparison(ResolvedBinaryExpression binding, FloatingConstant left, FloatingConstant right)
+	{
+		if (!binding.IsSuccess || binding.IsUserDefined || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.FloatingComparison
+			|| binding.OperationType is not { } type || !left.Type.Equals(type) || !right.Type.Equals(type))
+		{
+			throw new InvalidOperationException("Floating comparison requires the selected operation and converted operands.");
+		}
+
+		var l = left.Value;
+		var r = right.Value;
+		if (double.IsNaN(l) || double.IsNaN(r))
+			return new BooleanConstant(false);
+
+		return new BooleanConstant(binding.Operator switch
+		{
+			"==" => l == r,
+			"!=" => l != r,
+			"<" => l < r,
+			"<=" => l <= r,
+			">" => l > r,
+			">=" => l >= r,
+			_ => throw new InvalidOperationException("Unsupported floating comparison.")
+		});
+	}
+
 }

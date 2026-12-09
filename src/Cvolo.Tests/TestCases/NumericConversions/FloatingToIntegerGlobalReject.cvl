@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: A non-finite floating value cannot initialize an integer through a cast (CVL4229).
+/// </summary>
+
+public global int Invalid = (int)(1.0 / 0.0);
+
+int main()
+{
+    return 0;
+}

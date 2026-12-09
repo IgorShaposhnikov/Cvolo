@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Numerics;
 using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
@@ -30,23 +32,24 @@ internal static class DefaultArgumentBinder
 			return null;
 		}
 
-		if (TryBindEnumVariant(expression, targetType, context, out var enumDefault))
-			return enumDefault;
+		if (parameter.ImportedDefault is { } imported && !ValidateImportedDefault(imported, targetType, context))
+		{
+			Report(context, span, $"Imported default for parameter '{parameter.Name}' does not match its declared type or target range.", DiagnosticIds.DefaultParameterConversionInvalid);
+			return null;
+		}
+
+		if (expression is DefaultExpressionSyntax defaultExpression && targetType is not EnumTypeSymbol)
+			return BindDefaultExpression(defaultExpression, targetType, parameter.Name, context);
+
+		var result = ConstantExpressionEvaluator.EvaluateDefaultArgument(expression, targetType, context);
+		if (BindValue(result, targetType, context) is { } bound)
+			return bound;
 
 		if (targetType is EnumTypeSymbol)
 		{
 			Report(context, span, $"Default value for enum parameter '{parameter.Name}' must be a valid enum constant.", DiagnosticIds.DefaultParameterConversionInvalid);
 			return null;
 		}
-
-		if (expression is DefaultExpressionSyntax defaultExpression)
-			return BindDefaultExpression(defaultExpression, targetType, parameter.Name, context);
-
-		if (TryBindLiteral(expression, targetType, context, out var literalDefault))
-			return literalDefault;
-
-		if (TryEvaluateIntegerDefault(expression, targetType, context, out var integerDefault))
-			return integerDefault;
 
 		Report(context, span, $"Default value for parameter '{parameter.Name}' must be a declaration-scope compile-time constant.", DiagnosticIds.DefaultParameterNotCompileTimeConstant);
 		return null;
@@ -71,6 +74,30 @@ internal static class DefaultArgumentBinder
 		}
 	}
 
+	/// <summary>
+	/// Validates producer facts in the resolved declaration environment before
+	/// the synthetic literal or cast can narrow an invalid native payload.
+	/// Nominal types must resolve to the same declaration, not merely storage.
+	/// </summary>
+	private static bool ValidateImportedDefault(ImportedDefaultContract imported, TypeSymbol target, BindingContext context)
+	{
+		var producerType = TypeSymbol.FromName(imported.TypeName) ?? context.ResolveType(imported.TypeName);
+		if (producerType is null || !producerType.Equals(target))
+			return false;
+
+		if (imported.NativeIntegerValue is not { } text)
+			return true;
+
+		if (!target.Equals(TypeSymbol.NInt) && !target.Equals(TypeSymbol.NUInt))
+			return false;
+
+		if (!BigInteger.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var value))
+			return false;
+
+		var width = context.Target.GetIntegerBitWidth(target);
+		return IntegerConstantOperations.Normalize(value, width, TypeSymbol.IsSignedIntegerType(target)) == value;
+	}
+
 	private static bool IsRestrictedParameter(string spelledType, TypeSymbol targetType, BindingContext context)
 	{
 		if (spelledType.StartsWith("ref ", StringComparison.Ordinal) || spelledType.StartsWith("refvar ", StringComparison.Ordinal))
@@ -78,40 +105,6 @@ internal static class DefaultArgumentBinder
 		if (targetType is PointerTypeSymbol or RawPointerTypeSymbol)
 			return true;
 		return new ClassificationAnalyzer(context).Classify(targetType) == CopyKind.ResourceMove;
-	}
-
-	private static bool TryBindEnumVariant(
-		ExpressionSyntax expression,
-		TypeSymbol targetType,
-		BindingContext context,
-		out BoundDefaultArgument? bound)
-	{
-		bound = null;
-		if (targetType is not EnumTypeSymbol enumType
-			|| !TryGetDottedName(expression, out var dottedName))
-		{
-			return false;
-		}
-
-		var dot = dottedName.LastIndexOf('.');
-		if (dot <= 0 || dot == dottedName.Length - 1)
-			return false;
-
-		var enumName = dottedName[..dot];
-		var variantName = dottedName[(dot + 1)..];
-		if (context.ResolveType(enumName) is not EnumTypeSymbol resolvedEnum
-			|| !resolvedEnum.Equals(enumType)
-			|| enumType.FindVariant(variantName) is null)
-		{
-			return false;
-		}
-
-		bound = new BoundDefaultArgument(
-			BoundDefaultArgumentKind.EnumValue,
-			enumType.Name,
-			variantName,
-			enumType.Name);
-		return true;
 	}
 
 	private static BoundDefaultArgument? BindDefaultExpression(
@@ -130,7 +123,7 @@ internal static class DefaultArgumentBinder
 			}
 		}
 
-		var plan = new DefaultabilityAnalyzer().GetDefaultPlan(
+		var plan = context.Defaultability.GetDefaultPlan(
 			targetType,
 			GeneralFormationContext.Instance,
 			SafetyTier.Safe,
@@ -145,100 +138,60 @@ internal static class DefaultArgumentBinder
 		return new BoundDefaultArgument(BoundDefaultArgumentKind.DefaultValue, targetType.Name, expression.TypeName ?? "default");
 	}
 
-	private static bool TryBindLiteral(
-		ExpressionSyntax expression,
-		TypeSymbol targetType,
-		BindingContext context,
-		out BoundDefaultArgument? bound)
+	/// <summary>
+	/// Applies the destination conversion to an already evaluated value.
+	/// No expression is reinterpreted for serialization or exactness proof.
+	/// </summary>
+	private static BoundDefaultArgument? BindValue(ConstantResult result, TypeSymbol target, BindingContext context)
 	{
-		bound = null;
-		switch (expression)
+		switch (result)
 		{
-			case BooleanLiteralExpressionSyntax boolean when targetType.Equals(TypeSymbol.Bool):
-				bound = new BoundDefaultArgument(BoundDefaultArgumentKind.Boolean, targetType.Name, boolean.Value ? "true" : "false");
-				return true;
+			case EnumConstant variant when target.Identity.Equals(variant.Type):
+				return new BoundDefaultArgument(BoundDefaultArgumentKind.EnumValue, variant.TypeName, variant.Variant, variant.TypeName);
 
-			case CharacterLiteralExpressionSyntax character when targetType.Equals(TypeSymbol.Char):
-				bound = new BoundDefaultArgument(BoundDefaultArgumentKind.Character, targetType.Name, character.Value.ToString());
-				return true;
+			case BooleanConstant boolean when target.Equals(TypeSymbol.Bool):
+				return new BoundDefaultArgument(BoundDefaultArgumentKind.Boolean, target.Name, boolean.Value ? "true" : "false");
 
-			case StringLiteralExpressionSyntax text when targetType.Equals(TypeSymbol.String):
-				bound = new BoundDefaultArgument(BoundDefaultArgumentKind.String, targetType.Name, text.Value);
-				return true;
+			case CharacterConstant character when target.Equals(TypeSymbol.Char):
+				return new BoundDefaultArgument(BoundDefaultArgumentKind.Character, target.Name, character.Value.ToString());
 
-			case DoubleLiteralExpressionSyntax number when IsFloatingTarget(targetType, number, context):
-				bound = new BoundDefaultArgument(
-					BoundDefaultArgumentKind.Floating,
-					targetType.Name,
-					(number.IsFloat ? (double)(float)number.Value : number.Value).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
-				return true;
+			case StringConstant text when target.Equals(TypeSymbol.String):
+				return new BoundDefaultArgument(BoundDefaultArgumentKind.String, target.Name, text.Value);
+
+			case FloatingConstant floating when TypeSymbol.IsFloatingPointType(target)
+				&& NumericConversionSemantics.IsImplicitConversionAllowed(target, floating.Type):
+				return BindFloating(FloatingConstant.FromDouble(floating.Value, target));
+
+			case IntegerConstant integer when TypeSymbol.IsFloatingPointType(target):
+				if (integer.Type.Equals(TypeSymbol.NInt) || integer.Type.Equals(TypeSymbol.NUInt)
+					|| !NumericConversionSemantics.IsExactlyRepresentable(integer.Value, target))
+				{
+					return null;
+				}
+
+				return BindFloating(FloatingConstant.FromInteger(integer.Value, target));
+
+			case IntegerConstant integer when TypeSymbol.IsIntegerType(target)
+				&& NumericConversionSemantics.IsImplicitConversionAllowed(target, integer.Type):
+				var value = ConstantExpressionEvaluator.Normalize(integer.Value, target, context);
+				return new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, target.Name, value.ToString(CultureInfo.InvariantCulture));
 
 			default:
-				return false;
+				return null;
 		}
 	}
 
-	private static bool IsFloatingTarget(TypeSymbol targetType, DoubleLiteralExpressionSyntax number, BindingContext context)
+	/// <summary>
+	/// Keeps human-readable metadata while preserving the exact destination bits
+	/// as the authoritative floating payload.
+	/// </summary>
+	private static BoundDefaultArgument BindFloating(FloatingConstant floating)
 	{
-		if (!TypeSymbol.IsFloatingPointType(targetType))
-			return false;
-
-		var source = number.IsFloat ? TypeSymbol.Float : TypeSymbol.Double;
-		return NumericConversionSemantics.IsImplicitConversionAllowed(targetType, source, number, context);
-	}
-
-	private static bool TryEvaluateIntegerDefault(
-		ExpressionSyntax expression,
-		TypeSymbol targetType,
-		BindingContext context,
-		out BoundDefaultArgument? bound)
-	{
-		bound = null;
-		if (!TypeSymbol.IsIntegerType(targetType) && !TypeSymbol.IsFloatingPointType(targetType))
-			return false;
-		if (!ConstantExpressionEvaluator.TryEvaluateTypedInteger(expression, context, out var value, out var source))
+		var format = floating.Type.Equals(TypeSymbol.Float) ? "X8" : "X16";
+		return new BoundDefaultArgument(BoundDefaultArgumentKind.Floating, floating.Type.Name, floating.Value.ToString("R", CultureInfo.InvariantCulture))
 		{
-			return false;
-		}
-
-		if (TypeSymbol.IsFloatingPointType(targetType))
-		{
-			if (source.Equals(TypeSymbol.NInt) || source.Equals(TypeSymbol.NUInt)
-				|| !NumericConversionSemantics.IsExactlyRepresentable(value, targetType))
-			{
-				return false;
-			}
-
-			bound = new BoundDefaultArgument(BoundDefaultArgumentKind.Floating, targetType.Name,
-				((double)value).ToString("R", System.Globalization.CultureInfo.InvariantCulture));
-			return true;
-		}
-
-		if (!NumericConversionSemantics.IsImplicitConversionAllowed(targetType, source, expression, context))
-		{
-			return false;
-		}
-
-		value = ConstantExpressionEvaluator.Normalize(value, targetType, context);
-		bound = new BoundDefaultArgument(BoundDefaultArgumentKind.Integer, targetType.Name,
-			value.ToString(System.Globalization.CultureInfo.InvariantCulture));
-		return true;
-	}
-
-	private static bool TryGetDottedName(ExpressionSyntax expression, out string name)
-	{
-		switch (expression)
-		{
-			case IdentifierExpressionSyntax identifier:
-				name = identifier.Name;
-				return true;
-			case MemberAccessExpressionSyntax memberAccess when TryGetDottedName(memberAccess.Expression, out var inner):
-				name = $"{inner}.{memberAccess.MemberName}";
-				return true;
-			default:
-				name = string.Empty;
-				return false;
-		}
+			FloatingBits = floating.Bits.ToString(format, CultureInfo.InvariantCulture)
+		};
 	}
 
 	private static void Report(BindingContext context, TextSpan span, string message, string id)

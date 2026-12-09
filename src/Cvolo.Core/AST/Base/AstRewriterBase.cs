@@ -339,6 +339,9 @@ public abstract class AstRewriterBase
 		var rewrittenDefault = parameter.DefaultValue is { } defaultValue
 			? (ExpressionSyntax)Rewrite(defaultValue)
 			: null;
-		return new ParameterSyntax(parameter.Span, parameter.Type, parameter.Name, parameter.Attributes, rewrittenDefault);
+		return new ParameterSyntax(parameter.Span, parameter.Type, parameter.Name, parameter.Attributes, rewrittenDefault)
+		{
+			ImportedDefault = parameter.ImportedDefault
+		};
 	}
 }

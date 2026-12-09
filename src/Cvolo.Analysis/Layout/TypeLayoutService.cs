@@ -557,6 +557,15 @@ public sealed class TypeLayoutService
 	/// </summary>
 	public long? TryGetFieldOffset(TypeSymbol aggregate, IReadOnlyList<string> memberPath)
 	{
+		return TryGetFieldOffset(aggregate, memberPath, default);
+	}
+
+	/// <summary>
+	/// Resolves the same field offset while honoring the constant request's cancellation.
+	/// </summary>
+	internal long? TryGetFieldOffset(TypeSymbol aggregate, IReadOnlyList<string> memberPath, CancellationToken cancellation)
+	{
+		cancellation.ThrowIfCancellationRequested();
 		if (memberPath.Count == 0)
 			return null;
 
@@ -567,6 +576,7 @@ public sealed class TypeLayoutService
 
 		foreach (var member in memberPath)
 		{
+			cancellation.ThrowIfCancellationRequested();
 			switch (current)
 			{
 				case StructTypeSymbol structure when structure.FindField(member) is { } field:
@@ -585,7 +595,7 @@ public sealed class TypeLayoutService
 				break;
 		}
 
-		return _queries.Get(FieldOffset, new OffsetKey(root, new OffsetPath(steps), valid));
+		return _queries.Get(FieldOffset, new OffsetKey(root, new OffsetPath(steps), valid), cancellation);
 	}
 
 	private readonly record struct OffsetStep(LayoutShape Shape, string Member);
@@ -635,7 +645,10 @@ public sealed class TypeLayoutService
 			if (layout.StructPlan is not { } plan || !plan.TryGetField(step.Member, out var field))
 				return null;
 
-			offset = checked(offset + field.Offset);
+			if (field.Offset < 0 || offset > long.MaxValue - field.Offset)
+				return null;
+
+			offset += field.Offset;
 		}
 
 		return offset;

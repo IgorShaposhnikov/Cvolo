@@ -23,6 +23,12 @@ public sealed class ParameterSyntax(
 	/// </summary>
 	public ExpressionSyntax? DefaultValue { get; } = defaultValue;
 
+	/// <summary>
+	/// Producer facts attached to synthetic package declarations. Source
+	/// defaults do not carry this contract.
+	/// </summary>
+	public ImportedDefaultContract? ImportedDefault { get; init; }
+
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		foreach (var attribute in Attributes)
@@ -36,3 +42,9 @@ public sealed class ParameterSyntax(
 		}
 	}
 }
+
+/// <summary>
+/// The producer's destination type and, for native integers, its exact
+/// mathematical payload before consumer-side target conversion.
+/// </summary>
+public sealed record ImportedDefaultContract(string TypeName, string? NativeIntegerValue);

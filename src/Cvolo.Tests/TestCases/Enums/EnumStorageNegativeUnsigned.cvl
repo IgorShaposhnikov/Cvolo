@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: Enum storage overflow or an invalid unsigned value is rejected (CVL4143).
+/// </summary>
+
+enum Invalid : uint
+{
+    Negative = -1
+}
+
+int main()
+{
+    return 0;
+}

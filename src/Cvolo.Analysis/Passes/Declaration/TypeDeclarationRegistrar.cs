@@ -1,3 +1,5 @@
+using System.Numerics;
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -1138,12 +1140,13 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		var storageType = TypeSymbol.FromName(storageName)!;
 		var variants = new List<EnumVariantSymbol>();
 		var variantNames = new HashSet<string>();
-		var nextAuto = 0L;
+		var nextAuto = BigInteger.Zero;
+		var declaredValues = new Dictionary<string, BigInteger>(StringComparer.Ordinal);
 
 		// [Flags] bookkeeping (§3.A): every produced/consumed value must be unique, and
 		// auto-generated unvalued variants advance relative to the highest atomic bit.
-		var usedFlagValues = isFlags ? new HashSet<long>() : null;
-		long? highestAtomicFlag = null;
+		var usedFlagValues = isFlags ? new HashSet<BigInteger>() : null;
+		BigInteger? highestAtomicFlag = null;
 
 		foreach (var variant in enumDecl.Variants)
 		{
@@ -1154,7 +1157,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				continue;
 			}
 
-			long value;
+			BigInteger value;
 			if (variant.Value is null)
 			{
 				if (!isFlags)
@@ -1166,35 +1169,34 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 					// (§3.A.3) First unvalued flag: a leading None/Zero names the empty
 					// mask (0); anything else starts the sequence at the first bit (1).
 					value = IsZeroFlagName(variant.Name) ? 0 : 1;
-					if (value != 0)
-					{
-						highestAtomicFlag = value;
-					}
+
 				}
 				else
 				{
 					// (§3.A.4) Relative auto-advance: next bit above the highest atomic flag.
 					value = highestAtomicFlag.Value << 1;
-					highestAtomicFlag = value;
 				}
 			}
 			else
 			{
-				var resolved = EvaluateEnumConstant(variant.Value,
-					name => variants.FirstOrDefault(v => v.Name == name)?.Value);
-				if (resolved is null)
+				var resolved = ConstantExpressionEvaluator.EvaluateEnumInitializer(variant.Value, storageType,
+					name => declaredValues.TryGetValue(name, out var previous) ? previous : null);
+				if (resolved is not IntegerConstant integer)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
 					context.Diagnostics.Report(currentFileContext, variant.Value.Span,
-						$"Variant '{variant.Name}' in enum '{enumDecl.Name}' must be assigned a compile-time constant integer value.", DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+						$"Variant '{variant.Name}' in enum '{enumDecl.Name}' must be assigned a compile-time constant integer value. {(resolved is ConstantInvalid invalid ? invalid.Reason : string.Empty)}", DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
 					continue;
 				}
 
-				value = resolved.Value;
-				if (isFlags && value > 0 && IsPowerOfTwo(value) && (highestAtomicFlag is null || value > highestAtomicFlag.Value))
-				{
-					highestAtomicFlag = value;
-				}
+				value = integer.Value;
+			}
+
+			if (IntegerConstantOperations.FormEnumInteger(value, storageType) is ConstantInvalid rangeFailure)
+			{
+				var currentFileContext = context.FileContexts[context.CurrentUnit!];
+				context.Diagnostics.Report(currentFileContext, variant.Span, rangeFailure.Reason, DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+				continue;
 			}
 
 			if (isFlags)
@@ -1219,7 +1221,14 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 				}
 			}
 
-			variants.Add(new EnumVariantSymbol(variant.Name, value));
+			if (isFlags && IsPowerOfTwo(value) && (highestAtomicFlag is null || value > highestAtomicFlag.Value))
+				highestAtomicFlag = value;
+
+			declaredValues.Add(variant.Name, value);
+			// EnumVariantSymbol retains its existing 64-bit storage carrier.
+			// Only the ulong high half needs a bit-preserving signed projection.
+			var stored = value > long.MaxValue ? unchecked((long)(ulong)value) : (long)value;
+			variants.Add(new EnumVariantSymbol(variant.Name, stored));
 			nextAuto = value + 1;
 		}
 
@@ -1249,39 +1258,8 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// <summary>
 	/// Returns whether a positive integral flag value contains exactly one set bit.
 	/// </summary>
-	private static bool IsPowerOfTwo(long value) => value > 0 && (value & (value - 1)) == 0;
-
-
-	/// <summary>
-	/// Evaluates the compile-time integer expression forms permitted in enum variant initializers.
-	/// </summary>
-	private static long? EvaluateEnumConstant(ExpressionSyntax expr, Func<string, long?>? variantLookup = null)
+	private static bool IsPowerOfTwo(BigInteger value)
 	{
-		switch (expr)
-		{
-			case IntegerLiteralExpressionSyntax intLit:
-				return (long)intLit.Value;
-			case UnaryExpressionSyntax { Operator: "-" } unary:
-				var operand = EvaluateEnumConstant(unary.Operand, variantLookup);
-				return operand is null ? null : -operand.Value;
-			case IdentifierExpressionSyntax id when variantLookup is not null:
-				return variantLookup(id.Name);
-			case BinaryExpressionSyntax bin when bin.Operator is "|" or "&" or "^":
-				var left = EvaluateEnumConstant(bin.Left, variantLookup);
-				var right = EvaluateEnumConstant(bin.Right, variantLookup);
-				if (left is null || right is null)
-				{
-					return null;
-				}
-
-				return bin.Operator switch
-				{
-					"|" => left.Value | right.Value,
-					"&" => left.Value & right.Value,
-					_ => left.Value ^ right.Value,
-				};
-			default:
-				return null;
-		}
+		return value > 0 && (value & (value - 1)) == 0;
 	}
 }

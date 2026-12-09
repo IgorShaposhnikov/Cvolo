@@ -367,6 +367,69 @@ public sealed class TypeFactsQueryTests
 	}
 
 	/// <summary>
+	/// A real zero offset is a value. Invalid offsets and open layout
+	/// obligations must not be cached as that value across revisions.
+	/// </summary>
+	[Fact]
+	public void LayoutConstantDistinguishesZeroInvalidAndDependent()
+	{
+		var first = new BindingContext();
+		var type = new StructTypeSymbol("QueryOffset", [new StructFieldSymbol("A", TypeSymbol.Int)]);
+		first.StructTypes[type.Name] = type;
+		var zero = new OffsetofExpressionSyntax(default, type.Name, [new OffsetofMemberSyntax("A", default)]);
+		var missing = new OffsetofExpressionSyntax(default, type.Name, [new OffsetofMemberSyntax("B", default)]);
+
+		var value = ConstantExpressionEvaluator.Evaluate(zero, first, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(0L, (long)Assert.IsType<IntegerConstant>(value.Value).Value);
+		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(missing, first, IntegerConstantPolicy.NumericProbe).Value);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		next.StructTypes[type.Name] = new StructTypeSymbol(type.Name, [new StructFieldSymbol("B", TypeSymbol.Long)]);
+		var restored = ConstantExpressionEvaluator.Evaluate(missing, next, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(0L, (long)Assert.IsType<IntegerConstant>(restored.Value).Value);
+		Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.Evaluate(zero, next, IntegerConstantPolicy.NumericProbe).Value);
+
+		next.PushGenericScope("function", "LayoutOf", ["T"]);
+		try
+		{
+			var open = new SizeofExpressionSyntax(default, "T");
+			var dependent = ConstantExpressionEvaluator.EvaluateDefaultArgument(open, TypeSymbol.NUInt, next);
+			Assert.Equal(next.ResolveType("T")!.Identity, Assert.IsType<ConstantDependent>(dependent.Value).Type);
+		}
+		finally
+		{
+			next.PopGenericScope();
+		}
+
+		var concrete = ConstantExpressionEvaluator.EvaluateDefaultArgument(new SizeofExpressionSyntax(default, "long"), TypeSymbol.NUInt, next);
+		Assert.Equal(8L, (long)Assert.IsType<IntegerConstant>(concrete.Value).Value);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// A new target revision cannot reuse the old native layout constant.
+	/// </summary>
+	[Fact]
+	public void NativeLayoutConstantTracksTargetChanges()
+	{
+		var first = new BindingContext();
+		first.ConfigureTarget(TargetContext.Create("i686-pc-linux-gnu", 4));
+		var expression = new SizeofExpressionSyntax(default, "nint");
+		var firstResult = ConstantExpressionEvaluator.Evaluate(expression, first, IntegerConstantPolicy.NumericProbe);
+		var firstValue = Assert.IsType<IntegerConstant>(firstResult.Value);
+		Assert.Equal(4L, (long)firstValue.Value);
+		Assert.Equal(32, firstValue.Width);
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		next.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		var nextResult = ConstantExpressionEvaluator.Evaluate(expression, next, IntegerConstantPolicy.NumericProbe);
+		var nextValue = Assert.IsType<IntegerConstant>(nextResult.Value);
+		Assert.Equal(8L, (long)nextValue.Value);
+		Assert.Equal(64, nextValue.Width);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
 	/// ABI transport is recomputed when either storage shape or integer-class evidence
 	/// changes, while unchanged revisions reuse physical transport without old symbols.
 	/// </summary>

@@ -1,4 +1,9 @@
 using System.Diagnostics;
+using System.Text.Json;
+using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Packages;
 using Cvolo.Drivers;
 using Cvolo.Packaging;
@@ -39,6 +44,21 @@ public int Add(int first, int second = 5)
 {
     return first + second;
 }
+
+public ulong Half(ulong value = 18446744073709551615UL / 2UL)
+{
+    return value;
+}
+
+public long Wrapped(long value = 2147483647 + 1)
+{
+    return value;
+}
+
+public double Rounded(double value = 16777217.0f)
+{
+    return value;
+}
 """);
 
 		var signingKey = Path.Combine(_root, "default-parameters.key");
@@ -64,6 +84,15 @@ public int Add(int first, int second = 5)
 			Assert.Equal("Integer", serializedDefault.Kind);
 			Assert.Equal("int", serializedDefault.TypeName);
 			Assert.Equal("5", serializedDefault.Value);
+
+			var half = Assert.Single(unit.Functions, candidate => candidate.Name == "Half");
+			Assert.Equal("9223372036854775807", Assert.Single(half.Parameters).Default!.Value);
+
+			var wrapped = Assert.Single(unit.Functions, candidate => candidate.Name == "Wrapped");
+			Assert.Equal("-2147483648", Assert.Single(wrapped.Parameters).Default!.Value);
+
+			var rounded = Assert.Single(unit.Functions, candidate => candidate.Name == "Rounded");
+			Assert.Equal("4170000000000000", Assert.Single(rounded.Parameters).Default!.FloatingBits);
 		}
 
 		var cache = new PackageCache(Path.Combine(_root, "cache"));
@@ -90,7 +119,11 @@ using DefaultApi;
 
 int main()
 {
-    return Add(1) == 6 ? 0 : 1;
+    return Add(1) == 6 && Half() == 9223372036854775807UL
+        && Half() == Half(18446744073709551615UL / 2UL)
+        && Wrapped() == (-2147483647L - 1L)
+        && Wrapped() == Wrapped(2147483647 + 1)
+        && Rounded() == 16777216.0 && Rounded() == Rounded(16777217.0f) ? 0 : 1;
 }
 """);
 
@@ -120,6 +153,93 @@ int main()
 		Assert.NotNull(process);
 		Assert.True(process!.WaitForExit(10_000), $"Compiled app '{executable}' did not exit within 10 seconds.");
 		Assert.Equal(0, process.ExitCode);
+	}
+
+	/// <summary>
+	/// Bit patterns survive metadata serialization and synthetic argument
+	/// formation, including signed zero at either source precision.
+	/// </summary>
+	[Theory]
+	[InlineData("float", "-0", "80000000", long.MinValue)]
+	[InlineData("double", "-0", "8000000000000000", long.MinValue)]
+	[InlineData("double", "16777216", "4170000000000000", 0x4170000000000000L)]
+	public void FloatingDefaultMetadataPreservesBits(string type, string text, string bits, long expected)
+	{
+		var original = new BoundDefaultArgument(BoundDefaultArgumentKind.Floating, type, text) { FloatingBits = bits };
+		var metadata = PackageApiParameterDefault.From(original);
+		var decoded = JsonSerializer.Deserialize<PackageApiParameterDefault>(JsonSerializer.Serialize(metadata));
+		var bound = Assert.IsType<BoundDefaultArgument>(decoded!.ToBoundArgument());
+		Assert.Equal(original, bound);
+
+		var expression = Assert.IsType<DoubleLiteralExpressionSyntax>(bound.CreateExpression(default));
+		Assert.Equal(expected, BitConverter.DoubleToInt64Bits(expression.Value));
+	}
+
+	/// <summary>
+	/// Corrupt payloads cannot become default values or silently disappear
+	/// when reconstructing the callable.
+	/// </summary>
+	[Theory]
+	[InlineData("Integer", "byte", "256", null)]
+	[InlineData("Integer", "ulong", "-1", null)]
+	[InlineData("Integer", "int", "invalid", null)]
+	[InlineData("Boolean", "bool", "1", null)]
+	[InlineData("Character", "char", "ab", null)]
+	[InlineData("Floating", "float", "1", "3F80000000000000")]
+	[InlineData("Floating", "float", "1", "00000000")]
+	[InlineData("Floating", "double", "-0", "0000000000000000")]
+	[InlineData("Unknown", "int", "0", null)]
+	public void InvalidDefaultMetadataIsRejected(string kind, string type, string value, string? bits)
+	{
+		var serialized = new PackageApiParameterDefault(kind, type, value) { FloatingBits = bits };
+		Assert.Null(serialized.ToBoundArgument());
+	}
+
+	/// <summary>
+	/// The imported payload is checked against the actual destination and
+	/// target before the reconstructed literal/cast can perform narrowing.
+	/// </summary>
+	[Theory]
+	[InlineData("int", "long", "5", 8, false)]
+	[InlineData("byte", "int", "256", 8, false)]
+	[InlineData("nuint", "nuint", "4294967296", 4, false)]
+	[InlineData("nuint", "nuint", "4294967296", 8, true)]
+	[InlineData("nint", "nint", "-2147483649", 4, false)]
+	[InlineData("nint", "nint", "-2147483648", 4, true)]
+	public void ImportedDefaultChecksDestinationAndNativeWidth(string parameterType, string payloadType, string value, int pointerBytes, bool valid)
+	{
+		var metadata = new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "DefaultApi",
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Read",
+							ReturnType = parameterType,
+							Parameters = [new PackageApiParameter(parameterType, "value", new PackageApiParameterDefault("Integer", payloadType, value))]
+						}
+					]
+				}
+			]
+		};
+
+		var unit = Assert.Single(metadata.CreateCompilationUnits("DefaultApi", "1.0.0"));
+		var binder = new Binder();
+		var triple = pointerBytes == 4 ? "i686-pc-linux-gnu" : "x86_64-pc-linux-gnu";
+		binder.Context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+		binder.Context.FileContexts[unit] = unit.Context;
+		binder.Context.ExternalPackageUnits.Add(unit);
+		binder.Bind([unit]);
+
+		if (valid)
+			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		else
+			Assert.Contains(binder.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == "CVL4227");
 	}
 
 	private static (int ExitCode, string Output) CompileWithCapturedOutput(ICompilerDriver driver, string projectPath)

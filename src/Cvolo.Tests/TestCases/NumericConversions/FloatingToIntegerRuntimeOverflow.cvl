@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A dynamic out-of-range signed floating conversion traps before LLVM integer conversion.
+/// </summary>
+
+int Convert(double value)
+{
+    return (int)value;
+}
+
+int main()
+{
+    val int result = Convert(2147483648.0);
+    return 0;
+}

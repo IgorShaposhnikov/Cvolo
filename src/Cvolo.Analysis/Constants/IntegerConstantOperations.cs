@@ -2,14 +2,9 @@ using System.Numerics;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis.Constants;
-
-/// <summary>
-/// Result of a selected integer operation. Invalid edges carry their specific
-/// failure; unsupported operations never publish a numeric value.
-/// </summary>
-internal readonly record struct IntegerConstantOperationResult(BigInteger? Value, IntegerEdgeConstantFailure Failure);
 
 /// <summary>
 /// Primitive fixed-width integer semantics shared by static consumers.
@@ -35,6 +30,21 @@ internal static class IntegerConstantOperations
 			bits -= modulus;
 
 		return bits;
+	}
+
+	/// <summary>
+	/// Checks a declaration-domain integer before forming its storage bits.
+	/// Unlike ordinary arithmetic, enum discriminants cannot wrap into range.
+	/// </summary>
+	internal static ConstantResult FormEnumInteger(BigInteger value, TypeSymbol storage)
+	{
+		var width = TypeSymbol.IntegerBitWidth(storage);
+		var signed = TypeSymbol.IsSignedIntegerType(storage);
+		var limit = BigInteger.One << (signed ? width - 1 : width);
+		if (value < (signed ? -limit : BigInteger.Zero) || value >= limit)
+			return new ConstantInvalid($"Enum value '{value}' is outside the range of '{storage.Name}'.", DiagnosticIds.VariantInEnumMustBeAssignedACompileTimeConstantIntegerValue);
+
+		return new IntegerConstant(storage, value, width);
 	}
 
 	/// <summary>
@@ -84,29 +94,29 @@ internal static class IntegerConstantOperations
 	/// both operands before interpreting division or remainder and the result
 	/// at its bound width before any destination conversion.
 	/// </summary>
-	internal static IntegerConstantOperationResult EvaluateArithmetic(ResolvedBinaryExpression binding, BigInteger left, BigInteger right, TargetContext? target)
+	internal static ConstantResult EvaluateArithmetic(ResolvedBinaryExpression binding, BigInteger left, BigInteger right, TargetContext? target)
 	{
 		if (!binding.IsSuccess || binding.IsUserDefined
 			|| binding.BuiltinOperatorKind is not (BuiltinBinaryOperatorKind.IntegerArithmetic or BuiltinBinaryOperatorKind.IntegerBitwise
 				or BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical)
-			|| binding.OperationType is not { } type || !TypeSymbol.IsNumericIntegerType(type))
+			|| binding.OperationType is not { } type || !TypeSymbol.IsIntegerType(type))
 		{
-			return new(null, IntegerEdgeConstantFailure.None);
+			return new ConstantUnsupported("Operation is not selected builtin integer arithmetic.");
 		}
 
 		var width = GetWidth(type, target);
 		if (width == 0)
-			return new(null, IntegerEdgeConstantFailure.None);
+			return new ConstantDependent("Integer operation requires the target width.", type.Identity);
 
 		if (binding.IntegerEdgeCheckShiftCountDomain && binding.LeftConversion is { } conversion
 			&& GetWidth(conversion.ValueType, target) == 0)
 		{
-			return new(null, IntegerEdgeConstantFailure.None);
+			return new ConstantDependent("Shift requires the target width.", conversion.ValueType.Identity);
 		}
 
 		var failure = ClassifyEdge(binding, left, right, target);
 		if (failure != IntegerEdgeConstantFailure.None)
-			return new(null, failure);
+			return InvalidEdge(failure);
 
 		var signed = !binding.UseUnsignedIntegerSemantics && TypeSymbol.IsSignedIntegerType(type);
 		left = Normalize(left, width, signed);
@@ -140,10 +150,41 @@ internal static class IntegerConstantOperations
 				result = Normalize(left, width, arithmetic) >> (int)right;
 				break;
 			default:
-				return new(null, IntegerEdgeConstantFailure.None);
+				return new ConstantUnsupported("Integer operator is not supported.");
 		}
 
-		return new(Normalize(result, width, TypeSymbol.IsSignedIntegerType(type)), IntegerEdgeConstantFailure.None);
+		return new IntegerConstant(type, Normalize(result, width, TypeSymbol.IsSignedIntegerType(type)), width);
+	}
+
+	/// <summary>
+	/// Compares already normalized operands after their selected width
+	/// conversion. Widening uses source signedness; the common predicate
+	/// interprets the resulting bits as signed or unsigned.
+	/// </summary>
+	internal static ConstantResult EvaluateComparison(ResolvedBinaryExpression binding, BigInteger left, BigInteger right, TargetContext? target)
+	{
+		if (!binding.IsSuccess || binding.IsUserDefined || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.IntegerComparison
+			|| binding.OperationType is not { } type || !TypeSymbol.IsIntegerType(type))
+		{
+			return new ConstantUnsupported("Operation is not a selected integer comparison.");
+		}
+
+		var width = GetWidth(type, target);
+		if (width == 0)
+			return new ConstantDependent("Integer comparison requires the target width.", type.Identity);
+
+		var signed = !binding.IsUnsignedIntegerComparison;
+		var comparison = Normalize(left, width, signed).CompareTo(Normalize(right, width, signed));
+		return new BooleanConstant(binding.Operator switch
+		{
+			"==" => comparison == 0,
+			"!=" => comparison != 0,
+			"<" => comparison < 0,
+			"<=" => comparison <= 0,
+			">" => comparison > 0,
+			">=" => comparison >= 0,
+			_ => throw new InvalidOperationException("Unsupported integer comparison.")
+		});
 	}
 
 	/// <summary>
@@ -151,37 +192,44 @@ internal static class IntegerConstantOperations
 	/// not ordinary fixed-width expression promotions. Check every result
 	/// before it can become a valid physical size.
 	/// </summary>
-	internal static bool TryEvaluateCheckedExtent(string op, long left, long right, out long value)
+	internal static ConstantResult EvaluateCheckedExtent(string op, long left, long right)
 	{
 		if (op is not ("+" or "-" or "*" or "/" or "%"))
+			return new ConstantUnsupported("Operation is not admitted by checked extent arithmetic.");
+
+		if (op is "/" or "%")
 		{
-			value = 0;
-			return false;
+			var failure = ClassifyDivision(left, right, true, 64);
+			if (failure != IntegerEdgeConstantFailure.None)
+				return InvalidEdge(failure);
 		}
 
-		if ((op is "/" or "%") && ClassifyDivision(left, right, true, 64) != IntegerEdgeConstantFailure.None)
-		{
-			value = 0;
-			return false;
-		}
-
-		var exact = EvaluateMathematicalArithmetic(op, left, right);
-		return TryGetExtent(exact, out value);
+		return FormExtent(EvaluateMathematicalArithmetic(op, left, right));
 	}
 
 	/// <summary>
 	/// Reject overflow rather than truncate an extent intermediate.
 	/// </summary>
-	internal static bool TryGetExtent(BigInteger value, out long extent)
+	internal static ConstantResult FormExtent(BigInteger value)
 	{
 		if (value < long.MinValue || value > long.MaxValue)
-		{
-			extent = 0;
-			return false;
-		}
+			return new ConstantInvalid("Checked extent arithmetic overflow.");
 
-		extent = (long)value;
-		return true;
+		return new IntegerConstant(TypeSymbol.Long, value, 64);
+	}
+
+	/// <summary>
+	/// Retains the existing diagnostic identity of an invalid primitive edge.
+	/// </summary>
+	private static ConstantInvalid InvalidEdge(IntegerEdgeConstantFailure failure)
+	{
+		return failure switch
+		{
+			IntegerEdgeConstantFailure.DivisionByZero => new("Integer division or remainder by zero.", DiagnosticIds.DivisionByZeroConstant),
+			IntegerEdgeConstantFailure.SignedMinDivMinusOne => new("Signed minimum divided by minus one.", DiagnosticIds.SignedMinDivisionOverflow),
+			IntegerEdgeConstantFailure.InvalidShiftCount => new("Integer shift count is outside its domain.", DiagnosticIds.InvalidShiftCountConstant),
+			_ => throw new InvalidOperationException("Expected an invalid integer edge.")
+		};
 	}
 
 	/// <summary>

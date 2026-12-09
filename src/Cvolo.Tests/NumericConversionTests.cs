@@ -1,5 +1,8 @@
 using System.Numerics;
 using Cvolo.Analysis;
+using Cvolo.Analysis.Constants;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Core.AST.Base;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
@@ -227,6 +230,239 @@ public sealed class NumericConversionTests : CompilerTestBase
 	public void FloatingGlobalsUseSourcePrecision(string optimization)
 	{
 		const string caseName = "FloatingSourcePrecisionGlobal";
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Invalid arithmetic propagates through enclosing operations without
+	/// becoming an unsupported expression or a fabricated zero.
+	/// </summary>
+	[Theory]
+	[InlineData("/", DiagnosticIds.DivisionByZeroConstant)]
+	[InlineData("%", DiagnosticIds.DivisionByZeroConstant)]
+	public void InvalidConstantRetainsDiagnostic(string op, string diagnostic)
+	{
+		var one = new IntegerLiteralExpressionSyntax(default, 1);
+		var zero = new IntegerLiteralExpressionSyntax(default, 0);
+		var inner = new BinaryExpressionSyntax(default, one, op, zero);
+		var outer = new BinaryExpressionSyntax(default, inner, "+", one);
+
+		var result = ConstantExpressionEvaluator.Evaluate(outer, null, IntegerConstantPolicy.NumericProbe);
+		var invalid = Assert.IsType<ConstantInvalid>(result.Value);
+		Assert.Equal(diagnostic, invalid.DiagnosticId);
+	}
+
+	/// <summary>
+	/// Truncation uses the destination's actual range; finite values outside
+	/// that range and IEEE exceptional values are invalid, not saturated.
+	/// </summary>
+	[Theory]
+	[InlineData(127.9, "sbyte", 127L)]
+	[InlineData(-128.9, "sbyte", -128L)]
+	[InlineData(-0.9, "byte", 0L)]
+	[InlineData(255.9, "byte", 255L)]
+	[InlineData(128.0, "sbyte", null)]
+	[InlineData(-129.0, "sbyte", null)]
+	[InlineData(256.0, "byte", null)]
+	[InlineData(-1.0, "byte", null)]
+	[InlineData(double.PositiveInfinity, "int", null)]
+	[InlineData(double.NaN, "int", null)]
+	[InlineData(9223372036854775808.0, "long", null)]
+	public void FloatingToIntegerConstantChecksTruncatedRange(double value, string target, long? expected)
+	{
+		var context = new BindingContext();
+		var literal = new DoubleLiteralExpressionSyntax(default, value);
+		var cast = new UnaryExpressionSyntax(default, $"({target})", literal);
+
+		var result = ConstantExpressionEvaluator.Evaluate(cast, context, IntegerConstantPolicy.NumericProbe);
+		if (expected is null)
+		{
+			var invalid = Assert.IsType<ConstantInvalid>(result.Value);
+			Assert.Equal(DiagnosticIds.FloatingToIntegerConstantOutOfRange, invalid.DiagnosticId);
+			return;
+		}
+
+		var integer = Assert.IsType<IntegerConstant>(result.Value);
+		Assert.Equal(new BigInteger(expected.Value), integer.Value);
+		Assert.Equal(context.ResolveType(target), integer.Type);
+	}
+
+	/// <summary>
+	/// A native constant with no selected target is dependent, while an
+	/// oversized expression consumes only its own request's budget.
+	/// </summary>
+	[Fact]
+	public void ConstantResultsDistinguishDependentAndResourceLimit()
+	{
+		var native = new IntegerLiteralExpressionSyntax(default, 1, "nint");
+		var dependent = ConstantExpressionEvaluator.Evaluate(native, null, IntegerConstantPolicy.NumericProbe);
+		Assert.IsType<ConstantDependent>(dependent.Value);
+
+		ExpressionSyntax deep = new IntegerLiteralExpressionSyntax(default, 1);
+		for (var i = 0; i < 512; i++)
+		{
+			deep = new UnaryExpressionSyntax(default, "+", deep);
+		}
+
+		var exhausted = ConstantExpressionEvaluator.Evaluate(deep, null, IntegerConstantPolicy.NumericProbe);
+		Assert.IsType<ConstantResourceLimit>(exhausted.Value);
+
+		var retry = ConstantExpressionEvaluator.Evaluate(new IntegerLiteralExpressionSyntax(default, 1), null, IntegerConstantPolicy.NumericProbe);
+		Assert.Equal(BigInteger.One, Assert.IsType<IntegerConstant>(retry.Value).Value);
+	}
+
+	/// <summary>
+	/// Cancellation is external to the semantic union and must not be
+	/// translated into an invalid constant.
+	/// </summary>
+	[Fact]
+	public void ConstantCancellationRemainsExternal()
+	{
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+		var expression = new IntegerLiteralExpressionSyntax(default, 1);
+
+		Assert.Throws<OperationCanceledException>(() =>
+			ConstantExpressionEvaluator.Evaluate(expression, null, IntegerConstantPolicy.NumericProbe, cancellation.Token));
+	}
+
+	/// <summary>
+	/// The dynamic guard boundaries must reflect the representable source
+	/// values, including fractional inputs immediately below the signed minimum.
+	/// </summary>
+	[Theory]
+	[InlineData(true, 8, true, -129d, false, 128d)]
+	[InlineData(true, 32, true, -2147483648d, true, 2147483648d)]
+	[InlineData(false, 32, true, -2147483649d, false, 2147483648d)]
+	[InlineData(false, 64, true, -9223372036854775808d, true, 9223372036854775808d)]
+	[InlineData(true, 32, false, -1d, false, 4294967296d)]
+	[InlineData(false, 64, false, -1d, false, 18446744073709551616d)]
+	public void FloatingIntegerGuardUsesSourcePrecision(bool single, int width, bool signed, double lower, bool inclusive, double upper)
+	{
+		var range = NumericConversionSemantics.GetFloatingIntegerRange(single ? TypeSymbol.Float : TypeSymbol.Double, width, signed);
+		Assert.Equal((lower, inclusive, upper), range);
+	}
+
+	/// <summary>
+	/// Required constant failures are diagnosed before emission; the global
+	/// zero-divisor diagnostic keeps its existing identity.
+	/// </summary>
+	[Theory]
+	[InlineData("FloatingToIntegerConstantReject", "CVL4229")]
+	[InlineData("FloatingToIntegerGlobalReject", "CVL4229")]
+	[InlineData("IntegerWrappedGlobalDivisorReject", "CVL2404")]
+	[InlineData("IntegerGlobalMinRemainderReject", "CVL4211")]
+	public void InvalidRequiredNumericConstantsAreRejected(string caseName, string diagnostic)
+	{
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, _, stderr) = RunCompiler(fileName);
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains(diagnostic, stderr);
+	}
+
+	/// <summary>
+	/// Checks actual runtime outcomes against an independent expected exit
+	/// status, not only parity between optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("FloatingToIntegerRuntimeValid", "-O0", false)]
+	[InlineData("FloatingToIntegerRuntimeValid", "-O3", false)]
+	[InlineData("FloatingToIntegerRuntimeOverflow", "-O0", true)]
+	[InlineData("FloatingToIntegerRuntimeOverflow", "-O3", true)]
+	[InlineData("FloatingToIntegerRuntimeNaN", "-O0", true)]
+	[InlineData("FloatingToIntegerRuntimeNaN", "-O3", true)]
+	[InlineData("FloatingToIntegerRuntimeUnsignedReject", "-O0", true)]
+	[InlineData("FloatingToIntegerRuntimeUnsignedReject", "-O3", true)]
+	[InlineData("FloatingToIntegerGlobalValid", "-O0", false)]
+	[InlineData("FloatingToIntegerGlobalValid", "-O3", false)]
+	public void FloatingToIntegerConversionRuntime(string caseName, string optimization, bool traps)
+	{
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		if (traps)
+			Assert.NotEqual(0, runCode);
+		else
+			Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Dynamic floating conversion emits an ordered range check and the
+	/// canonical trap before its potentially invalid LLVM instruction.
+	/// </summary>
+	[Fact]
+	public void FloatingToIntegerRuntimeGuardIsEmitted()
+	{
+		var fileName = $"{Category}/FloatingToIntegerRuntimeOverflow.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		Assert.Contains("fcmp ogt", stdout);
+		Assert.Contains("fcmp olt", stdout);
+		Assert.Contains("llvm.trap", stdout);
+		Assert.Contains("fptosi", stdout);
+	}
+
+	/// <summary>
+	/// Ordered comparisons consume rounded source operands; mixed integer
+	/// comparisons interpret the converted bit pattern with the bound predicate.
+	/// </summary>
+	[Fact]
+	public void TypedComparisonsUseBoundValues()
+	{
+		var context = new BindingContext();
+		var single = new DoubleLiteralExpressionSyntax(default, 16777217, isFloat: true);
+		var rounded = new DoubleLiteralExpressionSyntax(default, 16777216);
+		var equal = new BinaryExpressionSyntax(default, single, "==", rounded);
+		Assert.True(NumericConversionSemantics.TryGetBooleanConstant(equal, context, out var floatEqual));
+		Assert.True(floatEqual);
+
+		var nan = new DoubleLiteralExpressionSyntax(default, double.NaN);
+		var unequal = new BinaryExpressionSyntax(default, nan, "!=", rounded);
+		Assert.True(NumericConversionSemantics.TryGetBooleanConstant(unequal, context, out var nanUnequal));
+		Assert.False(nanUnequal);
+
+		var maximum = new IntegerLiteralExpressionSyntax(default, ulong.MaxValue, "ulong");
+		var one = new IntegerLiteralExpressionSyntax(default, 1, "ulong");
+		var greater = new BinaryExpressionSyntax(default, maximum, ">", one);
+		Assert.True(NumericConversionSemantics.TryGetBooleanConstant(greater, context, out var unsignedGreater));
+		Assert.True(unsignedGreater);
+	}
+
+	/// <summary>
+	/// Independent expected global comparison results at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TypedGlobalComparisons(string optimization)
+	{
+		const string caseName = "TypedGlobalComparisons";
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Explicit floating arguments must widen from their rounded source value,
+	/// exactly like declaration-bound defaults, before LLVM call formation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FloatingCallArgumentsMatchCanonicalDefaults(string optimization)
+	{
+		const string caseName = "FloatingCallArguments";
 		var fileName = $"{Category}/{caseName}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);

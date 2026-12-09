@@ -692,7 +692,27 @@ internal sealed class ExpressionEmitter(
 		}
 	}
 
-	/// <summary>Branches to the canonical trap on <paramref name="condition"/>, otherwise continues.</summary>
+	/// <summary>
+	/// Proves the truncated result representable before emitting fptosi/fptoui.
+	/// Ordered comparisons reject NaN and both infinities, so the conversion
+	/// instruction is reached only for values within its defined domain.
+	/// </summary>
+	private void EmitFloatingIntegerRangeGuard(LLVMValueRef operand, TypeSymbol source, TypeSymbol target)
+	{
+		var width = BindingContext.Target.GetIntegerBitWidth(target);
+		var range = NumericConversionSemantics.GetFloatingIntegerRange(source, width, TypeSymbol.IsSignedIntegerType(target));
+		var lower = LLVMValueRef.CreateConstReal(operand.TypeOf, range.Lower);
+		var upper = LLVMValueRef.CreateConstReal(operand.TypeOf, range.UpperExclusive);
+		var lowerPredicate = range.LowerInclusive ? LLVMRealPredicate.LLVMRealOGE : LLVMRealPredicate.LLVMRealOGT;
+		var aboveLower = Builder.BuildFCmp(lowerPredicate, operand, lower, "edge_fpint_lower");
+		var belowUpper = Builder.BuildFCmp(LLVMRealPredicate.LLVMRealOLT, operand, upper, "edge_fpint_upper");
+		var valid = Builder.BuildAnd(aboveLower, belowUpper, "edge_fpint_valid");
+		GuardTrap(Builder.BuildNot(valid, "edge_fpint_invalid"), "fpint_range");
+	}
+
+	/// <summary>
+	/// Branches to the canonical trap on <paramref name="condition"/>, otherwise continues.
+	/// </summary>
 	private void GuardTrap(LLVMValueRef condition, string label)
 	{
 		var currentBlock = Builder.InsertBlock.Parent;
@@ -1648,6 +1668,7 @@ internal sealed class ExpressionEmitter(
 			// 3. Float / Double -> Integer
 			if (TypeSymbol.IsFloatingPointType(effectiveOperand) && targetIsInt)
 			{
+				EmitFloatingIntegerRangeGuard(operand, effectiveOperand, effectiveTarget);
 				return TypeSymbol.IsSignedIntegerType(effectiveTarget)
 					? Builder.BuildFPToSI(operand, targetType, "cast_fptosi")
 					: Builder.BuildFPToUI(operand, targetType, "cast_fptoui");
