@@ -56,7 +56,7 @@ public sealed class ModularTests : CompilerTestBase
 		var (asts, context) = AnalyzeProject("Generics/BankSystem");
 
 		Assert.NotNull(asts);
-		Assert.False(context.Diagnostics.HasErrors, "BankSystem should have no analysis errors.");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 
 		// 2. Full Compilation Check
 		// This verifies function deduplication, register numbering, and LLVM type safety (icmp vs fcmp).

@@ -253,4 +253,16 @@ public sealed class GenericsTests : CompilerTestBase
 		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Read<", StringComparison.Ordinal));
 	}
 
+	/// <summary>
+	/// Explicit generic arguments must not bypass the ordinary reference-capability
+	/// compatibility check. A readonly reference cannot satisfy a refvar parameter.
+	/// </summary>
+	[Fact]
+	public void ExplicitGenericCallRejectsReadonlyReference()
+	{
+		var (_, context) = AnalyzeProject("Generics/ReadonlyReferenceGenericCallFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.NoOverloadOfFunctionMatchesArgumentTypes);
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Write<", StringComparison.Ordinal));
+	}
+
 }

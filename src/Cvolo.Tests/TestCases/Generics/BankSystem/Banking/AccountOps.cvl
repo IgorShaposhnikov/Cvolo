@@ -10,7 +10,7 @@ void Deposit<T>(refvar Account<T> account, T amount, string description) {
         PrintError("Deposit amount must be positive!");
         return;
     }
-    AddTransaction<T>(ref account, amount, description, true);
+    AddTransaction<T>(account, amount, description, true);
     PrintSuccess("Deposit completed!");
 }
 
@@ -19,7 +19,7 @@ void Withdraw<T>(refvar Account<T> account, T amount, string description) {
         PrintError("Withdrawal amount must be positive!");
         return;
     }
-    AddTransaction<T>(ref account, amount, description, false);
+    AddTransaction<T>(account, amount, description, false);
 }
 
 T GetBalance<T>(ref Account<T> account) {

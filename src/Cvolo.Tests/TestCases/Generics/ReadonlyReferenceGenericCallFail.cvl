@@ -1,0 +1,18 @@
+/// <summary>
+/// Feature: Explicit generic calls preserve the ordinary ref/refvar capability boundary.
+/// </summary>
+/// <remarks>
+/// Expected diagnostic: CVL4084. A readonly borrow must not acquire writable
+/// capability merely because explicit type arguments selected a generic declaration.
+/// </remarks>
+void Write<T>(refvar T target, T value)
+{
+    target = value;
+}
+
+int main()
+{
+    val value = 1;
+    Write<int>(ref value, 2);
+    return value;
+}

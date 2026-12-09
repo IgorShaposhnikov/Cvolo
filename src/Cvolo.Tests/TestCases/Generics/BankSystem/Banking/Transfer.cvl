@@ -26,10 +26,10 @@ void TransferFunds<T>(
     }
 
     // Perform withdrawal from source
-    AddTransaction<T>(ref fromAccount, amount, description, false);
+    AddTransaction<T>(fromAccount, amount, description, false);
     
     // Perform deposit to destination
-    AddTransaction<T>(ref toAccount, amount, description, true);
+    AddTransaction<T>(toAccount, amount, description, true);
     
     PrintSuccess("Transfer completed successfully!");
 }
@@ -43,7 +43,7 @@ void BulkTransfer<T>(
     var i = 0;
     while (i < amounts.Length && i < descriptions.Length) {
         printf("\nTransfer %d of %d:\n", i + 1, amounts.Length);
-        TransferFunds<T>(ref fromAccount, ref toAccount, amounts[i], descriptions[i]);
+        TransferFunds<T>(fromAccount, toAccount, amounts[i], descriptions[i]);
         i = i + 1;
     }
 }
