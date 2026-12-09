@@ -584,8 +584,10 @@ internal sealed class GenericFunctionInstantiator(
 		IReadOnlyList<TypeSymbol> scalarTypeArguments,
 		IReadOnlyList<TypeSymbol> argTypes,
 		string templateMangledName,
-		TextSpan callSpan)
+		CallExpressionSyntax call,
+		SymbolTable scope)
 	{
+		var callSpan = call.Span;
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
 		var ownerBindings = new Dictionary<TypeIdentity, TypeSymbol>();
 		for (var i = 0; i < templateDecl.GenericParameters.Count && i < scalarTypeArguments.Count; i++)
@@ -636,10 +638,25 @@ internal sealed class GenericFunctionInstantiator(
 			substitutionMap[GenericSyntaxSpecializer.RenderType(interfaceTypeName, scalarBindings)] = concrete;
 		}
 
-		// Scalar bounds are validated by the shared dispatch instantiation path. They must be
-		// checked against the declared scalar arguments, never against the interface-to-owner
-		// rewrite in the substitution map.
-		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateMangledName, ownerBindings, scalarTypeArguments);
+		// Resolve obligations before publishing the selected signature or demanding a body.
+		// Only the scalar substitution is valid for these declaration-bound requirements.
+		var forwarded = CollectForwardedGenericEvidence(templateDecl, call, scope);
+		var constraints = context.ProbeGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints,
+			scalarTypeArguments, scalarBindings, scalarSubstitution, definingUnit, forwarded);
+		var failures = constraints.Where(result => !result.Passed).ToArray();
+		if (failures.Length > 0)
+		{
+			foreach (var failure in failures)
+			{
+				context.ReportConstraintFailure(failure, definingUnit, templateDecl.Span);
+			}
+
+			return null;
+		}
+
+		var evidence = constraints.Select(result => result.ProtocolEvidence).OfType<ProtocolConformanceEvidence>().ToArray();
+		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateMangledName, ownerBindings, scalarTypeArguments,
+			evidence: evidence, scalarConstraints: constraints);
 	}
 
 	/// <summary>
@@ -648,7 +665,8 @@ internal sealed class GenericFunctionInstantiator(
 	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, string templateMangledName,
 		IReadOnlyDictionary<TypeIdentity, TypeSymbol> ownerBindings, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
 		IReadOnlyList<ProtocolConformanceEvidence>? evidence = null, IReadOnlyDictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>? parameterWitnesses = null,
-		IReadOnlyDictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>? parameterProofs = null)
+		IReadOnlyDictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>? parameterProofs = null,
+		IReadOnlyList<BindingContext.GenericConstraintEvaluation>? scalarConstraints = null)
 	{
 		// Substitution maps are built in different orders by the pure-interface and
 		// combined scalar/interface paths. Key the specialization by ordered scalar
@@ -701,6 +719,9 @@ internal sealed class GenericFunctionInstantiator(
 		};
 
 		instSymbol.DeclaringUnit = templateUnit;
+		if (scalarConstraints is not null && !TryBindParameterEvidence(templateDecl, instSymbol, scalarSubstitution!.GetLexicalArguments(), scalarConstraints, templateUnit))
+			return null;
+
 		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
@@ -722,8 +743,8 @@ internal sealed class GenericFunctionInstantiator(
 
 		try
 		{
-			// Constraint validation and the dispatch body can both demand further
-			// specializations. Use one balanced budget frame for the whole transaction.
+			// The selected signature is ready. Bound further body demands with one
+			// balanced budget frame.
 			if (!context.TryEnterGenericBodyInstantiation(instName, templateDecl.Span))
 			{
 				context.SetMonomorphizationState(instSymbol, MonomorphizationState.Rejected);
@@ -739,20 +760,9 @@ internal sealed class GenericFunctionInstantiator(
 					{
 						IsInitialized = true,
 						Origin = OriginKind.Parameter,
-						ProtocolWitnesses = parameterWitnesses?.GetValueOrDefault(p.Name) ?? [],
-						ProtocolProofs = parameterProofs?.GetValueOrDefault(p.Name) ?? []
+						ProtocolWitnesses = parameterWitnesses?.GetValueOrDefault(p.Name) ?? p.ProtocolWitnesses,
+						ProtocolProofs = parameterProofs?.GetValueOrDefault(p.Name) ?? p.ProtocolProofs
 					});
-				}
-
-				// Bounds use only declared scalar bindings, never the interface-to-owner rewrite.
-				// Otherwise a bound such as IValue<T> could be rewritten to the concrete owner.
-				if (scalarTypeArguments is not null)
-				{
-					var scalarBindings = new Dictionary<string, TypeSymbol>();
-					for (var i = 0; i < templateDecl.GenericParameters.Count && i < scalarTypeArguments.Count; i++)
-						scalarBindings[templateDecl.GenericParameters[i]] = scalarTypeArguments[i];
-					context.ValidateGenericConstraints(templateDecl.GenericParameters, templateDecl.GenericParameterConstraints,
-						scalarTypeArguments, scalarBindings, templateDecl.Span, scalarSubstitution);
 				}
 
 				validateBlock(instBody, localScope, instDecl);

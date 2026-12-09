@@ -363,7 +363,7 @@ internal sealed class ExpressionValidator(
 								{
 									var concreteTypeArgs = typeArgs.Select(static t => t!).ToList();
 									func = context.InterfaceFunctionTemplates.ContainsKey(templateName)
-										? Generics.InstantiateGenericInterfaceFunction(templateDecl, concreteTypeArgs, argTypes, templateName, call.Span)
+										? Generics.InstantiateGenericInterfaceFunction(templateDecl, concreteTypeArgs, argTypes, templateName, call, scope)
 										: ResolveExplicitGenericCandidate(call, templateDecl, concreteTypeArgs, templateName, argTypes, scope);
 									if (func is null)
 										return;

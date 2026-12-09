@@ -185,6 +185,19 @@ public sealed class InterfacesTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An unsatisfied scalar constraint in mixed interface dispatch rejects the
+	/// signature without publishing a specialization or demanding its body.
+	/// </summary>
+	[Fact]
+	public void FailedMixedDispatchConstraintDoesNotDemandBody()
+	{
+		var (_, context) = AnalyzeProject("Interfaces/GenericInterfaceDispatchConstraintFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.TypeDoesNotSatisfyConstraintOfGenericParameter);
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Read<", StringComparison.Ordinal));
+		Assert.DoesNotContain(context.MonomorphizedFunctionDecls, declaration => declaration.Name.StartsWith("Read<", StringComparison.Ordinal));
+	}
+
+	/// <summary>
 	/// Scalar type arguments cannot capture qualified contract arguments, including
 	/// those nested in another constructed parameter type.
 	/// </summary>
