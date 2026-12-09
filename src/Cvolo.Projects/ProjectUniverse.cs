@@ -84,13 +84,22 @@ public sealed record ProjectUniverseRequest(
 	IReadOnlyList<string>? LibraryPaths = null,
 	bool RestorePackages = false,
 	bool IgnoreAncestorProject = false,
-	IReadOnlyDictionary<string, string>? SourceOverrides = null);
+	IReadOnlyDictionary<string, string>? SourceOverrides = null)
+{
+	/// <summary>
+	/// Opts into editor-only loading of the verified subset of a valid locked
+	/// package graph. Restore, project discovery and lock validation remain strict.
+	/// The resulting universe must not be used for emitting executable artifacts.
+	/// </summary>
+	public bool AllowPartialPackageAnalysis { get; init; }
+}
 
 /// <summary>
-/// The complete semantic input universe of one project: the project configuration, its
+/// The semantic input universe of one project: the project configuration, its
 /// source files (project + standard library + merged ProjectReference sources) and the
 /// external package/artifact units, each classified exactly as binding expects. This is the
-/// single authoritative answer to "what belongs to this project's compilation".
+/// single authoritative answer to "what belongs to this project's compilation" in strict mode.
+/// An explicitly requested partial universe also carries the omitted package failures.
 /// </summary>
 public sealed class ProjectUniverse
 {
@@ -103,14 +112,22 @@ public sealed class ProjectUniverse
 
 	public IReadOnlyList<ExternalSemanticUnit> ExternalUnits { get; }
 
+	/// <summary>
+	/// Failures and blocked dependents omitted from an editor-only universe.
+	/// Empty for a complete package graph or ordinary strict loading.
+	/// </summary>
+	public IReadOnlyList<PackageAnalysisFailure> PackageFailures { get; }
+
 	internal ProjectUniverse(
 		CompilationProject project,
 		IReadOnlyList<ResolvedPackageArtifacts> packageArtifacts,
-		IReadOnlyList<ExternalSemanticUnit> externalUnits)
+		IReadOnlyList<ExternalSemanticUnit> externalUnits,
+		IReadOnlyList<PackageAnalysisFailure>? packageFailures = null)
 	{
 		Project = project;
 		PackageArtifacts = packageArtifacts;
 		ExternalUnits = externalUnits;
+		PackageFailures = packageFailures ?? [];
 	}
 }
 
@@ -123,6 +140,11 @@ public static class ProjectUniverseLoader
 	public static ProjectUniverse Load(ProjectUniverseRequest request)
 	{
 		ArgumentNullException.ThrowIfNull(request);
+		if (request.AllowPartialPackageAnalysis && (request.UseProjectReferencePackages || request.LibraryPaths is { Count: > 0 }))
+		{
+			throw new ArgumentException("Partial package analysis requires a locked package graph without additional artifact inputs.", nameof(request));
+		}
+
 		(ProjectManifest Manifest, LockFile LockFile)? packageState = null;
 
 		PackageCache? packageCache = request.PackageCache;
@@ -149,6 +171,7 @@ public static class ProjectUniverseLoader
 			freestanding: request.Freestanding);
 
 		var artifacts = new List<ResolvedPackageArtifacts>();
+		IReadOnlyList<PackageAnalysisFailure> packageFailures = [];
 
 		if (request.LoadPackages && !request.IgnoreAncestorProject)
 		{
@@ -156,7 +179,17 @@ public static class ProjectUniverseLoader
 			{
 				var cache = packageCache ??= new PackageCache();
 				var installer = new PackageInstaller(cache);
-				artifacts.AddRange(new PackageDependencyLoader(cache, installer).Load(state.Manifest, state.LockFile));
+				var loader = new PackageDependencyLoader(cache, installer);
+				if (request.AllowPartialPackageAnalysis)
+				{
+					var analysis = loader.LoadForAnalysis(state.Manifest, state.LockFile);
+					artifacts.AddRange(analysis.Artifacts);
+					packageFailures = analysis.Failures;
+				}
+				else
+				{
+					artifacts.AddRange(loader.Load(state.Manifest, state.LockFile));
+				}
 			}
 
 			if (request.UseProjectReferencePackages && project.ProjectReferences.Count > 0)
@@ -225,7 +258,7 @@ public static class ProjectUniverseLoader
 				externalUnits.Add(new ExternalSemanticUnit(templateUnit, ExternalSemanticUnitKind.PackageTemplate, artifact.PackageId, artifact.Version, ArtifactFingerprint: artifact.ArtifactFingerprint));
 		}
 
-		return new ProjectUniverse(project, artifacts, externalUnits);
+		return new ProjectUniverse(project, artifacts, externalUnits, packageFailures);
 	}
 
 	private static IReadOnlyList<ResolvedPackageArtifacts> LoadExplicitLibraries(IReadOnlyList<string> libraryPaths)

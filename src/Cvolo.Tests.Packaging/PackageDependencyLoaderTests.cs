@@ -253,7 +253,8 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		var alpha = CreateArchive("Alpha", "1.0.0", [0x41], dependencies: [new PackageReference("Middle", "1.0.0")]);
 		var middle = CreateArchive("Middle", "1.0.0", [0x42], dependencies: [new PackageReference("Obsolete", "1.0.0")]);
 		var obsolete = CreateArchive("Obsolete", "1.0.0", [0x43], apiFormat: "cvolo.package-api.v5");
-		var good = CreateArchive("Good", "1.0.0", [0x44]);
+		var good = CreateArchive("Good", "1.0.0", [0x44], bitcodeBytes: [],
+			sourceBuffer: TestCases.ReadText("PackageDependencyLoader/SourceFallback/Implementation.cvl"));
 
 		foreach (var archive in new[] { alpha, middle, obsolete, good })
 		{
@@ -290,6 +291,20 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		Assert.Null(failures["Alpha"].Code);
 		Assert.Contains("Middle@1.0.0", failures["Alpha"].Message);
 		Assert.Throws<PackageException>(() => loader.Load(project, locked));
+
+		var mainPath = Path.Combine(project.ProjectDirectory, "Main.cvl");
+		TestCases.CopyFile("PackageDependencyLoader/PartialAnalysis/Main.cvl", mainPath);
+		var request = new ProjectUniverseRequest(project.ProjectDirectory, PackageCache: cache, RestorePackages: false);
+		Assert.Throws<PackageException>(() => ProjectUniverseLoader.Load(request));
+
+		var universe = ProjectUniverseLoader.Load(request with { AllowPartialPackageAnalysis = true });
+
+		Assert.Contains(mainPath, universe.SourceFiles);
+		Assert.Equal("Good", Assert.Single(universe.PackageArtifacts).PackageId);
+		var external = Assert.Single(universe.ExternalUnits);
+		Assert.Equal("Good", external.PackageId);
+		Assert.Equal(ExternalSemanticUnitKind.PackageTemplate, external.Kind);
+		Assert.Equal(analysis.Failures.ToArray(), universe.PackageFailures.ToArray());
 	}
 
 	[Fact]

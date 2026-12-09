@@ -1,0 +1,8 @@
+/// <summary>
+/// Feature: a project with unavailable package dependencies retains its own
+/// source files and verified independent package implementation units.
+/// </summary>
+int Main()
+{
+    return 0;
+}
