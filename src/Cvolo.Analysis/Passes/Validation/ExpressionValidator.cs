@@ -363,7 +363,7 @@ internal sealed class ExpressionValidator(
 								{
 									var concreteTypeArgs = typeArgs.Select(static t => t!).ToList();
 									func = context.InterfaceFunctionTemplates.ContainsKey(templateName)
-										? Generics.InstantiateGenericInterfaceFunction(templateDecl, concreteTypeArgs, argTypes, templateName, call.Span)
+										? Generics.InstantiateGenericInterfaceFunction(templateDecl, concreteTypeArgs, argTypes, templateName, call, scope)
 										: ResolveExplicitGenericCandidate(call, templateDecl, concreteTypeArgs, templateName, argTypes, scope);
 									if (func is null)
 										return;
@@ -1621,7 +1621,7 @@ internal sealed class ExpressionValidator(
 		if (typeArgs.Any(ContainsTypeParameter))
 			return true;
 
-		var candidates = eligible.Select(template => Generics.PrepareGenericExtensionMethod(template, typeArgs)).ToList();
+		var candidates = eligible.Select(template => Generics.PrepareGenericExtensionMethod(template, typeArgs, call, scope)).ToList();
 		var symbols = candidates.Select(candidate => candidate.Symbol).OfType<FunctionSymbol>().ToList();
 		var winner = Overloads.SelectExplicitExtensionCandidate(call, argTypes, scope, ownerType, symbols, out var ambiguous);
 		if (winner is null)

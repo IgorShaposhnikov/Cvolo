@@ -1,0 +1,9 @@
+/// <summary>
+/// Feature: A qualified nominal type is independent of a scalar generic slot.
+/// </summary>
+namespace Types;
+
+struct T
+{
+    public int Value;
+}

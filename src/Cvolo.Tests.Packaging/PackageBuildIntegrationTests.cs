@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Cvolo.CLI.Packages;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.Packages;
 using Cvolo.Drivers;
@@ -644,6 +645,240 @@ int main()
 			Packages = new Dictionary<string, LockedPackage>(StringComparer.OrdinalIgnoreCase)
 			{
 				["GenericContracts"] = new("1.0.0", LocalFeed.ComputeHash(packagePath), new Dictionary<string, string>())
+			}
+		}.Write(Path.Combine(appDirectory, "cvolo.lock.json"));
+
+		var driverType = typeof(ICompilerDriver).Assembly.GetType("Cvolo.Drivers.CompilerDriver", throwOnError: true)!;
+		var driver = Assert.IsAssignableFrom<ICompilerDriver>(Activator.CreateInstance(driverType, cache));
+		var (exitCode, buildOutput) = CompileWithCapturedOutput(driver, projectPath);
+		Assert.True(exitCode == 0, buildOutput);
+
+		var executable = Path.Combine(appDirectory, "bin", "Debug", OperatingSystem.IsWindows() ? "App.exe" : "App");
+		Assert.True(File.Exists(executable));
+		using var process = Process.Start(new ProcessStartInfo
+		{
+			FileName = executable,
+			UseShellExecute = false,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true
+		});
+		Assert.NotNull(process);
+		Assert.True(process!.WaitForExit(10_000), $"Compiled app '{executable}' did not exit within 10 seconds.");
+		Assert.Equal(0, process.ExitCode);
+	}
+
+	/// <summary>
+	/// A source-backed package retains its private definition environment while
+	/// the permitted use-site evidence selects distinct concrete implementations.
+	/// Equivalent evidence from another import environment executes the same result.
+	/// </summary>
+	[Fact]
+	public void Build_AppUsingPackagedProtocol_PreservesSelectedWitnesses()
+	{
+		RequireClang();
+
+		var libraryDirectory = Path.Combine(_root, "libevidence");
+		Directory.CreateDirectory(libraryDirectory);
+		File.WriteAllText(Path.Combine(libraryDirectory, "EvidenceLib.cvlproj"), """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>EvidenceLib</AssemblyName>
+    <PackageId>EvidenceLib</PackageId>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>
+""");
+		File.WriteAllText(Path.Combine(libraryDirectory, "Contract.cvl"), """
+/// <summary>
+/// Feature: Imported structural evidence crosses producer-private generic calls.
+/// </summary>
+namespace EvidenceLib;
+
+public protocol IWorker
+{
+    int Work();
+}
+
+int Offset()
+{
+    return 100;
+}
+
+int ForwardGeneric<T>(T worker)
+    where T : IWorker
+{
+    val local = worker;
+    return local.Work() + Offset();
+}
+
+int Forward(IWorker worker)
+{
+    val local = worker;
+    return ForwardGeneric(local);
+}
+
+public int Use(IWorker worker)
+{
+    val local = worker;
+    return Forward(local);
+}
+""");
+
+		var signingKey = Path.Combine(_root, "evidence.key");
+		File.WriteAllBytes(signingKey, Enumerable.Range(32, 32).Select(i => (byte)i).ToArray());
+		var packagePath = Path.Combine(_root, "EvidenceLib.1.0.0.cvlib");
+		PackPipeline.Execute(libraryDirectory, new PackOptions
+		{
+			OutputPath = packagePath,
+			SigningKeyPath = signingKey,
+			Targets = [TargetTriple.HostTriple()]
+		});
+
+		using (var archive = CvlArchiveReader.Read(packagePath))
+		{
+			var template = Assert.Single(PackageTemplateSource.Read(archive, "EvidenceLib", "1.0.0"));
+			var members = template.NamespaceDeclaration!.Members;
+			Assert.Contains(members, member => member is ProtocolDeclarationSyntax { Name: "IWorker" });
+			Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "Use" });
+			Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "Forward" } function && function.Visibility != Visibility.Public);
+			Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "ForwardGeneric" } function && function.Visibility != Visibility.Public);
+			Assert.Contains(members, member => member is FunctionDeclarationSyntax { Name: "Offset" } function && function.Visibility != Visibility.Public);
+		}
+
+		var cache = new PackageCache(Path.Combine(_root, "evidence-cache"));
+		new PackageInstaller(cache).InstallFromFile(packagePath);
+
+		var appDirectory = Path.Combine(_root, "evidence-app");
+		Directory.CreateDirectory(appDirectory);
+		var projectPath = Path.Combine(appDirectory, "App.cvlproj");
+		File.WriteAllText(projectPath, """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>App</AssemblyName>
+    <PackageId>App</PackageId>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="EvidenceLib" Version="1.0.0" />
+  </ItemGroup>
+</Project>
+""");
+		File.WriteAllText(Path.Combine(appDirectory, "Main.cvl"), """
+/// <summary>
+/// Feature: Distinct witnesses survive a package round trip and execute independently.
+/// </summary>
+struct Point
+{
+    public int X;
+}
+
+int main()
+{
+    val first = CallerA.Run();
+    val second = CallerB.Run();
+    val third = CallerAgain.Run();
+    return first == 111 && second == 122 && third == 111 ? 0 : 1;
+}
+""");
+		File.WriteAllText(Path.Combine(appDirectory, "Alpha.cvl"), """
+/// <summary>
+/// Feature: Alpha supplies the first use-site implementation.
+/// </summary>
+namespace Alpha;
+
+extension Point
+{
+    int Work()
+    {
+        return 11;
+    }
+}
+
+int Offset()
+{
+    return 900;
+}
+""");
+		File.WriteAllText(Path.Combine(appDirectory, "Beta.cvl"), """
+/// <summary>
+/// Feature: Beta supplies a different implementation of the same requirement.
+/// </summary>
+namespace Beta;
+
+extension Point
+{
+    int Work()
+    {
+        return 22;
+    }
+}
+""");
+		File.WriteAllText(Path.Combine(appDirectory, "Irrelevant.cvl"), """
+/// <summary>
+/// Feature: An unrelated import cannot change the producer's private helper.
+/// </summary>
+namespace Irrelevant;
+
+int Offset()
+{
+    return 800;
+}
+""");
+		File.WriteAllText(Path.Combine(appDirectory, "CallerA.cvl"), """
+/// <summary>
+/// Feature: The first consumer selects Alpha's witness.
+/// </summary>
+using EvidenceLib;
+using Alpha;
+
+namespace CallerA;
+
+int Run()
+{
+    Point point(X: 1);
+    return Use(point);
+}
+""");
+		File.WriteAllText(Path.Combine(appDirectory, "CallerB.cvl"), """
+/// <summary>
+/// Feature: The second consumer selects Beta's witness.
+/// </summary>
+using EvidenceLib;
+using Beta;
+
+namespace CallerB;
+
+int Run()
+{
+    Point point(X: 1);
+    return Use(point);
+}
+""");
+		File.WriteAllText(Path.Combine(appDirectory, "CallerAgain.cvl"), """
+/// <summary>
+/// Feature: Additional unrelated imports preserve equivalent evidence.
+/// </summary>
+using EvidenceLib;
+using Alpha;
+using Irrelevant;
+
+namespace CallerAgain;
+
+int Run()
+{
+    Point point(X: 1);
+    return Use(point);
+}
+""");
+
+		new LockFile
+		{
+			Sources = [],
+			Packages = new Dictionary<string, LockedPackage>(StringComparer.OrdinalIgnoreCase)
+			{
+				["EvidenceLib"] = new("1.0.0", LocalFeed.ComputeHash(packagePath), new Dictionary<string, string>())
 			}
 		}.Write(Path.Combine(appDirectory, "cvolo.lock.json"));
 

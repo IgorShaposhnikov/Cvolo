@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: Nominal argument types retain their qualified identity.
+/// </summary>
+namespace Types;
+
+struct T
+{
+    int Value;
+}
+
+struct Other
+{
+    int Value;
+}

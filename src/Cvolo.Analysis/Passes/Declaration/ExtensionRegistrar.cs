@@ -510,16 +510,9 @@ internal sealed class ExtensionRegistrar(
 	/// </summary>
 	private void RegisterConformance(ExtensionDeclarationSyntax extDecl, TypeSymbol extendedType)
 	{
-		// Resolve the interface within the extension's declaration context.
-		var prevUnit = context.CurrentUnit;
-		var prevNs = context.CurrentNamespace;
-		context.CurrentUnit = context.SymbolUnits.TryGetValue(extendedType.Name, out var extUnit) ? extUnit : context.CurrentUnit;
-		context.CurrentNamespace = context.CurrentUnit?.NamespaceDeclaration?.Name;
+		// The extension, not the receiver's type declaration, owns these names.
 		var extensionUnit = context.CurrentUnit;
-
 		var interfaceType = context.ResolveType(extDecl.ConformsTo!);
-		context.CurrentUnit = prevUnit;
-		context.CurrentNamespace = prevNs;
 
 		if (interfaceType is not InterfaceTypeSymbol interfaceSymbol)
 		{

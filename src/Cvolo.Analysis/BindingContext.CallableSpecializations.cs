@@ -4,6 +4,7 @@ using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis;
@@ -301,6 +302,59 @@ public sealed partial class BindingContext
 	{
 		_monomorphizationStates[symbol] = state;
 		SemanticQueries.SetBindingInput(SpecializationStateInput(new SpecializationStateKey(_specializationQueryScope, symbol)), state);
+	}
+
+	/// <summary>
+	/// Closes the direct-call dependency set after deferred bodies have been bound.
+	/// A provisional signature can be used by a recursive caller, but rejection of
+	/// its body must also reject the callers that require it. Finite cycles without
+	/// a rejected member remain ready. Only exact bound call targets form edges.
+	/// </summary>
+	internal void RejectSpecializationsWithFailedDependencies()
+	{
+		var callers = new Dictionary<FunctionSymbol, HashSet<FunctionSymbol>>(ReferenceEqualityComparer.Instance);
+		foreach (var (declaration, caller) in _generatedFunctionSymbols)
+		{
+			var nodes = new Stack<SyntaxNode>();
+			nodes.Push(declaration);
+			while (nodes.TryPop(out var node))
+			{
+				if (node is CallExpressionSyntax call && ResolvedCalls.TryGetValue(call, out var target)
+					&& _monomorphizationStates.ContainsKey(target))
+				{
+					if (!callers.TryGetValue(target, out var dependents))
+					{
+						dependents = new HashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+						callers.Add(target, dependents);
+					}
+
+					dependents.Add(caller);
+				}
+
+				foreach (var child in node.GetChildren())
+				{
+					nodes.Push(child);
+				}
+			}
+		}
+
+		var failed = new Queue<FunctionSymbol>(_monomorphizationStates
+			.Where(entry => entry.Value == MonomorphizationState.Rejected)
+			.Select(entry => entry.Key));
+		while (failed.TryDequeue(out var target))
+		{
+			if (!callers.TryGetValue(target, out var dependents))
+				continue;
+
+			foreach (var caller in dependents)
+			{
+				if (GetMonomorphizationState(caller) != MonomorphizationState.Ready)
+					continue;
+
+				SetMonomorphizationState(caller, MonomorphizationState.Rejected);
+				failed.Enqueue(caller);
+			}
+		}
 	}
 
 	private readonly object _specializationQueryScope = new();

@@ -47,21 +47,20 @@ internal sealed class ProtocolDefaultMaterializer(BindingContext context)
 
 	private FunctionSymbol? MaterializeDefault(TypeSymbol baseType, FunctionDeclarationSyntax declaration, string owner)
 	{
+		// Consume the exact signature selected during conformance. Only the implicit
+		// receiver changes; the declaration's explicit parameters are not re-resolved.
+		var original = context.FindDeclaredExtensionSymbol(declaration);
+		if (original is null || original.Parameters.Count != declaration.Parameters.Count + 1)
+			return null;
+
 		var baseMangledName = $"{baseType.Name}.{declaration.Name}";
 		var parameters = new List<ParameterSymbol> { new("this", new PointerTypeSymbol(baseType, isMutable: false)) };
-
-		foreach (var parameter in declaration.Parameters)
+		foreach (var parameter in original.Parameters.Skip(1))
 		{
-			var parameterType = context.ResolveType(parameter.Type);
-			if (parameterType is null)
-				return null;
-
-			parameters.Add(new ParameterSymbol(parameter.Name, parameterType));
+			parameters.Add(new ParameterSymbol(parameter.Name, parameter.Type));
 		}
 
-		var returnType = context.ResolveType(declaration.ReturnType);
-		if (returnType is null)
-			return null;
+		var returnType = original.ReturnType;
 
 		var overloadedName = context.GetOverloadedMangledName(baseMangledName, parameters.Select(parameter => parameter.Type).ToList());
 		// Preserve the protocol owner in the linkage. Different contracts can provide

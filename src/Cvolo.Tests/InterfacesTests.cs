@@ -162,6 +162,92 @@ public sealed class InterfacesTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Qualified names in base and requires clauses cannot be captured by an
+	/// identically spelled generic parameter.
+	/// </summary>
+	[Fact]
+	public void ClosedInterfaceEdgesPreserveQualifiedTypeIdentity()
+	{
+		const string folder = "Interfaces/QualifiedContractArguments";
+		var (_, context) = AnalyzeProject(folder);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var owner = context.StructTypes["Reader"];
+		var required = Assert.IsType<Cvolo.Analysis.Symbols.Structs.InterfaceTypeSymbol>(context.ResolveType("IBase<Types.T>"));
+		var unrelated = Assert.IsType<Cvolo.Analysis.Symbols.Structs.InterfaceTypeSymbol>(context.ResolveType("IBase<Types.Other>"));
+		Assert.True(context.HasInterfaceConformance(owner, required));
+		Assert.False(context.HasInterfaceConformance(owner, unrelated));
+
+		var (exitCode, stdout, stderr) = RunCompiler(folder);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
+		var (runCode, _) = ExecuteBinary("QualifiedContractArguments", folder);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// An unsatisfied scalar constraint in mixed interface dispatch rejects the
+	/// signature without publishing a specialization or demanding its body.
+	/// </summary>
+	[Fact]
+	public void FailedMixedDispatchConstraintDoesNotDemandBody()
+	{
+		var (_, context) = AnalyzeProject("Interfaces/GenericInterfaceDispatchConstraintFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.TypeDoesNotSatisfyConstraintOfGenericParameter);
+		Assert.DoesNotContain(context.MonomorphizedFunctions.Keys, name => name.StartsWith("Read<", StringComparison.Ordinal));
+		Assert.DoesNotContain(context.MonomorphizedFunctionDecls, declaration => declaration.Name.StartsWith("Read<", StringComparison.Ordinal));
+	}
+
+	/// <summary>
+	/// Scalar type arguments cannot capture qualified contract arguments, including
+	/// those nested in another constructed parameter type.
+	/// </summary>
+	[Fact]
+	public void CombinedDispatchBindsWrittenQualifiedSignature()
+	{
+		const string folder = "Interfaces/CombinedQualifiedSignature";
+		var (_, context) = AnalyzeProject(folder);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var instance = Assert.Single(context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Read<", StringComparison.Ordinal)));
+		var expected = context.ResolveType("Pair<Types.T,int>");
+		Assert.NotNull(expected);
+		Assert.Equal(expected.Identity, instance.Parameters[1].Type.Identity);
+
+		var (exitCode, stdout, stderr) = RunCompiler(folder);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
+		var (runCode, _) = ExecuteBinary("CombinedQualifiedSignature", folder);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Equal alias referents conform, while equal source spelling in different
+	/// declaration environments does not establish nominal evidence.
+	/// </summary>
+	[Theory]
+	[InlineData("MemberAliasIdentity", true)]
+	[InlineData("MemberAliasMismatchFail", false)]
+	public void InterfaceMembersCompareDeclarationBoundTypes(string caseName, bool valid)
+	{
+		var folder = $"Interfaces/{caseName}";
+		var (_, context) = AnalyzeProject(folder);
+		var owner = context.StructTypes["Implementation.Reader"];
+		var contract = context.InterfaceTypes["Contracts.IReader"];
+		Assert.Equal(valid, context.HasInterfaceConformance(owner, contract));
+
+		if (!valid)
+		{
+			Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == DiagnosticIds.ConformanceMissingMember);
+			return;
+		}
+
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var (exitCode, stdout, stderr) = RunCompiler(folder);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
+		var (runCode, _) = ExecuteBinary(caseName, folder);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
 	/// Real published nominal evidence is queried by exact type identities, not names.
 	/// Unregistered declarations with the same spelling cannot acquire that evidence.
 	/// </summary>

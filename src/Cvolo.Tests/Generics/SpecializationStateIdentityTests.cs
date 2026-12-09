@@ -87,9 +87,43 @@ public sealed class SpecializationStateIdentityTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("Generics/Templates/ExpandingDeferredMethodDemandFail.cvl");
 		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == Cvolo.Core.Diagnostics.DiagnosticIds.GenericSpecializationBudgetExceeded);
-		Assert.Contains(context.MonomorphizationStates, entry => entry.Key.StartsWith("Box.Expand<", StringComparison.Ordinal) && entry.Value == MonomorphizationState.Rejected);
+		var expanding = context.MonomorphizationStates.Where(entry => entry.Key.StartsWith("Box.Expand<", StringComparison.Ordinal)).ToArray();
+		Assert.NotEmpty(expanding);
+		Assert.All(expanding, entry => Assert.Equal(MonomorphizationState.Rejected, entry.Value));
+		Assert.Equal(MonomorphizationState.Rejected, context.MonomorphizationStates["InvokeExpand<int>"]);
 		Assert.Equal(MonomorphizationState.Ready, context.MonomorphizationStates["Identity<int>"]);
 		Assert.DoesNotContain(context.MonomorphizationStates.Values, state => state == MonomorphizationState.Pending);
+	}
+
+	/// <summary>
+	/// Finite mutual recursion between deferred method bodies needs one instance
+	/// per concrete signature and does not inherit rejection from unrelated demands.
+	/// </summary>
+	[Fact]
+	public void FiniteDeferredRecursionRetainsReadyInstances()
+	{
+		const string file = "Generics/Templates/FiniteDeferredRecursion.cvl";
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		foreach (var name in new[] { "Box.Even<int>", "Box.Odd<int>" })
+		{
+			var symbol = context.MonomorphizedFunctions[name];
+			Assert.Equal(MonomorphizationState.Ready, context.GetMonomorphizationState(symbol));
+			Assert.Single(context.MonomorphizedExtensionDecls.Where(declaration => ReferenceEquals(context.GetGeneratedFunctionSymbol(declaration), symbol)));
+		}
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FiniteDeferredRecursionExecutes(string optimization)
+	{
+		const string file = "Generics/Templates/FiniteDeferredRecursion.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("FiniteDeferredRecursion", "Generics/Templates");
+		Assert.Equal(0, runCode);
 	}
 
 }

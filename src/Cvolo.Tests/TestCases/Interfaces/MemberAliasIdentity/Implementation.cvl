@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: Equivalent alias referents satisfy a nominal interface member.
+/// </summary>
+using Contracts;
+
+namespace Implementation;
+
+alias ReadPayload = int;
+
+struct Reader
+{
+    public int Value;
+}
+
+extension Reader : IReader
+{
+    ReadPayload Read()
+    {
+        return Value;
+    }
+}

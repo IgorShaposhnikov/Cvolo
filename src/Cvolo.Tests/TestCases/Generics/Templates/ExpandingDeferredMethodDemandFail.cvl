@@ -28,8 +28,13 @@ int Identity<T>(T value)
     return value;
 }
 
+int InvokeExpand<T>()
+{
+    return Box.Expand<T>();
+}
+
 int main()
 {
-    val expanded = Box.Expand<int>();
+    val expanded = InvokeExpand<int>();
     return Identity<int>(7);
 }
