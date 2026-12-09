@@ -499,7 +499,20 @@ internal static class ConstantExpressionEvaluator
 			return new ConstantUnsupported("Expression is not a layout operator.");
 
 		var type = context.ResolveType(typeName);
-		if (type is null || type.Equals(TypeSymbol.Void))
+		if (type is null)
+			return new ConstantInvalid("Layout operand does not name a valid storage type.");
+
+		return EvaluateLayout(expression, context, type, cancellation);
+	}
+
+	/// <summary>
+	/// Consumes the declaration type already selected by ordinary validation.
+	/// Both required constants and executable layout operators use this path.
+	/// </summary>
+	internal static ConstantResult EvaluateLayout(ExpressionSyntax expression, BindingContext context, TypeSymbol type, CancellationToken cancellation = default)
+	{
+		cancellation.ThrowIfCancellationRequested();
+		if (type.Equals(TypeSymbol.Void) || type is ProtocolTypeSymbol or InterfaceTypeSymbol)
 			return new ConstantInvalid("Layout operand does not name a valid storage type.");
 
 		if (Passes.Validation.ExpressionValidator.ContainsTypeParameter(type))

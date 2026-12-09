@@ -71,4 +71,20 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Dependent layout defaults are evaluated after substitution in the
+	/// declaring signature, not once using an open type or caller scope.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GenericLayoutDefaultsUseConcreteSubstitution(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/GenericLayoutDefaults.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("GenericLayoutDefaults", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+	}
+
 }

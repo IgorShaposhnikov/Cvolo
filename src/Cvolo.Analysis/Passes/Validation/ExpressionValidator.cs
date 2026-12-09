@@ -990,26 +990,19 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
-		if (ContainsTypeParameter(type))
+		var result = ConstantExpressionEvaluator.EvaluateLayout(node, context, type);
+		if (result is ConstantDependent)
 			return;
 
-		if (type is ProtocolTypeSymbol or InterfaceTypeSymbol)
+		if (result is IntegerConstant integer)
 		{
-			context.Diagnostics.Report(currentFileContext, node.Span,
-				$"Type '{typeName}' has no concrete runtime layout and cannot be used with {queryName}.",
-				DiagnosticIds.LayoutQueryIncompleteType);
+			context.ResolvedLayoutConstants[node] = (long)integer.Value;
 			return;
 		}
 
-		if (!context.LayoutService.TryGetLayout(type, out var layout))
-		{
-			context.Diagnostics.Report(currentFileContext, node.Span,
-				$"Type '{typeName}' has no concrete runtime layout and cannot be used with {queryName}.",
-				DiagnosticIds.LayoutQueryIncompleteType);
-			return;
-		}
-
-		context.ResolvedLayoutConstants[node] = wantAlignment ? layout.Alignment : layout.Size;
+		context.Diagnostics.Report(currentFileContext, node.Span,
+			$"Type '{typeName}' has no concrete runtime layout and cannot be used with {queryName}.",
+			DiagnosticIds.LayoutQueryIncompleteType);
 	}
 
 	private void ValidateOffsetof(OffsetofExpressionSyntax node)
@@ -1029,10 +1022,18 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
-		if (ContainsTypeParameter(type))
+		var result = ConstantExpressionEvaluator.EvaluateLayout(node, context, type);
+		if (result is ConstantDependent)
 			return;
 
-		long offset = 0;
+		if (result is IntegerConstant integer)
+		{
+			context.ResolvedLayoutConstants[node] = (long)integer.Value;
+			return;
+		}
+
+		// Only the diagnostic path inspects individual member segments. The
+		// value comes exclusively from the complete checked offset query.
 		var current = type;
 
 		foreach (var member in node.Members)
@@ -1054,11 +1055,12 @@ internal sealed class ExpressionValidator(
 				return;
 			}
 
-			offset += step.Value;
 			current = next;
 		}
 
-		context.ResolvedLayoutConstants[node] = offset;
+		context.Diagnostics.Report(currentFileContext, node.Span,
+			$"Type '{node.TypeName}' has no concrete runtime layout for the selected offsetof path.",
+			DiagnosticIds.LayoutQueryIncompleteType);
 	}
 
 	private static TypeSymbol? ResolveStoredMemberType(TypeSymbol type, string name) => type switch

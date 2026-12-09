@@ -645,7 +645,10 @@ public sealed class TypeLayoutService
 			if (layout.StructPlan is not { } plan || !plan.TryGetField(step.Member, out var field))
 				return null;
 
-			offset = checked(offset + field.Offset);
+			if (field.Offset < 0 || offset > long.MaxValue - field.Offset)
+				return null;
+
+			offset += field.Offset;
 		}
 
 		return offset;
