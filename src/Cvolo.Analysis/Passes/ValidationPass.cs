@@ -273,47 +273,62 @@ public sealed class ValidationPass(BindingContext context)
 			}
 		}
 
-		// Validate monomorphized extension methods and constructors
-		var validatedMonomorphized = new HashSet<SyntaxNode>(ReferenceEqualityComparer.Instance);
-		while (true)
+		// Queue entries own their original demand ancestry and bound callable. The
+		// queue may grow during validation, but an expanding chain cannot reset its budget.
+		for (var index = 0; index < context.MonomorphizedExtensionDecls.Count; index++)
 		{
-			var pending = context.MonomorphizedExtensionDecls.Where(declaration => !validatedMonomorphized.Contains(declaration)).ToList();
+			var declaration = context.MonomorphizedExtensionDecls[index];
+			var symbol = context.GetGeneratedFunctionSymbol(declaration);
+			var owner = context.FindGeneratedExtensionOwner(declaration)!;
+			var previousUnit = context.CurrentUnit;
+			var previousNamespace = context.CurrentNamespace;
+			var unit = symbol.DeclaringUnit ?? context.SymbolUnits.GetValueOrDefault(symbol.Name)
+				?? throw new InvalidOperationException($"Generated extension '{symbol.Name}' has no declaring unit.");
+			context.CurrentUnit = unit;
+			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
 
-			if (pending.Count == 0)
-				break;
-
-			foreach (var decl in pending)
+			try
 			{
-				var emitName = context.MonomorphizedExtensionNames[decl];
-				validatedMonomorphized.Add(decl);
-
-				if (context.SymbolUnits.TryGetValue(emitName, out var unit))
+				if (!context.TryEnterDeferredExtensionBody(declaration))
 				{
-					context.CurrentUnit = unit;
-					context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+					context.SetMonomorphizationState(symbol, MonomorphizationState.Rejected);
+					continue;
 				}
 
-				var extendedTypeName = context.MonomorphizedExtensionExtendedTypes[emitName];
-
-				var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
-				if (decl is FunctionDeclarationSyntax func)
+				try
 				{
-					if (func.IsAssociated)
-						FunctionBodies.ValidateAssociatedFunctionBody(extendedTypeName, func);
-					else
-						FunctionBodies.ValidateExtensionBody(extendedTypeName, func);
-				}
-				else if (decl is ConstructorDeclarationSyntax ctor)
-				{
-					Constructors.ValidateBody(extendedTypeName, ctor);
-				}
+					var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+					if (declaration is FunctionDeclarationSyntax method)
+					{
+						if (method.IsAssociated)
+							FunctionBodies.ValidateAssociatedFunctionBody(owner.Name, method);
+						else
+							FunctionBodies.ValidateExtensionBody(owner.Name, method);
+					}
+					else if (declaration is ConstructorDeclarationSyntax constructor)
+					{
+						Constructors.ValidateBody(owner.Name, constructor);
+					}
 
-				// a specialization that produced new errors is Rejected and must not
-				// be emitted; otherwise it is Ready.
-				var state = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error) > errorsBefore
-					? MonomorphizationState.Rejected
-					: MonomorphizationState.Ready;
-				context.SetMonomorphizationState(context.GetGeneratedFunctionSymbol(decl), state);
+					var state = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore
+						? MonomorphizationState.Rejected
+						: MonomorphizationState.Ready;
+					context.SetMonomorphizationState(symbol, state);
+				}
+				finally
+				{
+					context.ExitDeferredExtensionBody();
+				}
+			}
+			catch (OperationCanceledException)
+			{
+				context.SetMonomorphizationState(symbol, MonomorphizationState.Invalidated);
+				throw;
+			}
+			finally
+			{
+				context.CurrentUnit = previousUnit;
+				context.CurrentNamespace = previousNamespace;
 			}
 		}
 

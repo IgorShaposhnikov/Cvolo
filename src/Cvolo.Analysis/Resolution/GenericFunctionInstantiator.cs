@@ -228,6 +228,11 @@ internal sealed class GenericFunctionInstantiator(
 				context.ExitGenericBodyInstantiation();
 			}
 		}
+		catch (OperationCanceledException)
+		{
+			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Invalidated);
+			throw;
+		}
 		finally
 		{
 			if (context.GetMonomorphizationState(instSymbol) == MonomorphizationState.Pending)
@@ -700,6 +705,11 @@ internal sealed class GenericFunctionInstantiator(
 			{
 				context.ExitGenericBodyInstantiation();
 			}
+		}
+		catch (OperationCanceledException)
+		{
+			context.SetMonomorphizationState(instSymbol, MonomorphizationState.Invalidated);
+			throw;
 		}
 		finally
 		{

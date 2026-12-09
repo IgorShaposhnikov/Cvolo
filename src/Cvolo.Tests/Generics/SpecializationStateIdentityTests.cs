@@ -78,4 +78,18 @@ public sealed class SpecializationStateIdentityTests : CompilerTestBase
 		Assert.True(context.SemanticQueries.GetFamilyStatistics("specialization.state").Computations > before.Computations);
 		Assert.Equal(finalState == MonomorphizationState.Ready, context.IsMonomorphizationReady(symbol.Name));
 	}
+	/// <summary>
+	/// Deferred method bodies must preserve the originating demand chain, including
+	/// recursive calls that each produce a new concrete generic argument.
+	/// </summary>
+	[Fact]
+	public void ExpandingDeferredMethodDemandIsBounded()
+	{
+		var (_, context) = AnalyzeProject("Generics/Templates/ExpandingDeferredMethodDemandFail.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == Cvolo.Core.Diagnostics.DiagnosticIds.GenericSpecializationBudgetExceeded);
+		Assert.Contains(context.MonomorphizationStates, entry => entry.Key.StartsWith("Box.Expand<", StringComparison.Ordinal) && entry.Value == MonomorphizationState.Rejected);
+		Assert.Equal(MonomorphizationState.Ready, context.MonomorphizationStates["Identity<int>"]);
+		Assert.DoesNotContain(context.MonomorphizationStates.Values, state => state == MonomorphizationState.Pending);
+	}
+
 }

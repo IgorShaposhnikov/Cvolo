@@ -14,6 +14,10 @@ public sealed partial class BindingContext
 	private readonly Dictionary<TypeIdentity, FunctionSymbol> _functionSpecializations = [];
 	private readonly Dictionary<SyntaxNode, FunctionSymbol> _generatedFunctionSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionSymbol, MonomorphizationState> _monomorphizationStates = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<SyntaxNode, TypeSymbol> _generatedExtensionOwners = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<SyntaxNode, DeferredDemand> _deferredExtensionDemands = new(ReferenceEqualityComparer.Instance);
+
+	private sealed record DeferredDemand(int Depth, string? Root);
 	/// <summary>
 	/// Records the lexical context of the selected declaration, independently of the shared
 	/// name index which may also contain ordinary overloads.
@@ -200,6 +204,49 @@ public sealed partial class BindingContext
 		MonomorphizedExtensionDecls.Add(declaration);
 		MonomorphizedExtensionNames[declaration] = symbol.Name;
 		MonomorphizedExtensionExtendedTypes[symbol.Name] = ownerType.Name;
+		_generatedExtensionOwners.Add(declaration, ownerType);
+		_deferredExtensionDemands.Add(declaration, new DeferredDemand(_genericDemandDepth, _genericDemandRoot));
+		SetMonomorphizationState(symbol, MonomorphizationState.Pending);
+	}
+
+	/// <summary>
+	/// Gets the bound owner of a generated extension without reinterpreting its display name.
+	/// </summary>
+	internal TypeSymbol? FindGeneratedExtensionOwner(SyntaxNode declaration)
+	{
+		return _generatedExtensionOwners.GetValueOrDefault(declaration);
+	}
+
+	/// <summary>
+	/// Resumes the demand chain that queued a generated body. Without this ancestry,
+	/// expanding generic extension calls can reset the depth budget on every queue iteration.
+	/// Called only from the outer validation drain, never inside another active demand.
+	/// </summary>
+	internal bool TryEnterDeferredExtensionBody(SyntaxNode declaration)
+	{
+		if (_genericDemandDepth != 0)
+			throw new InvalidOperationException("Cannot drain a deferred extension during an active generic demand.");
+
+		var demand = _deferredExtensionDemands[declaration];
+		_genericDemandDepth = demand.Depth;
+		_genericDemandRoot = demand.Root;
+		_genericDemandRootRejected = demand.Root is not null && _rejectedGenericDemandRoots.Contains(demand.Root);
+
+		if (TryEnterGenericBodyInstantiation(GetGeneratedFunctionSymbol(declaration).Name, declaration.Span))
+			return true;
+
+		ExitDeferredExtensionBody();
+		return false;
+	}
+
+	/// <summary>
+	/// Restores the outer drain environment, including after cancellation or rejection.
+	/// </summary>
+	internal void ExitDeferredExtensionBody()
+	{
+		_genericDemandDepth = 0;
+		_genericDemandRoot = null;
+		_genericDemandRootRejected = false;
 	}
 
 	/// <summary>

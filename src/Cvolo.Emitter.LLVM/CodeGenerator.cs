@@ -338,8 +338,13 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		// Emit monomorphized extension methods and constructors
 		foreach (var decl in bindingContext.MonomorphizedExtensionDecls)
 		{
-			var emitName = bindingContext.MonomorphizedExtensionNames[decl];
-			var originalUnit = (bindingContext.SymbolUnits.TryGetValue(emitName, out var u) ? u : null) ?? units[0];
+			var symbol = bindingContext.GetGeneratedFunctionSymbol(decl);
+			if (bindingContext.GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
+				continue;
+
+			var emitName = symbol.Name;
+			var originalUnit = symbol.DeclaringUnit ?? bindingContext.SymbolUnits.GetValueOrDefault(emitName)
+				?? throw new InvalidOperationException($"Generated extension '{emitName}' has no declaring unit.");
 			if (bindingContext.ExternalPackageUnits.Contains(originalUnit))
 				continue;
 

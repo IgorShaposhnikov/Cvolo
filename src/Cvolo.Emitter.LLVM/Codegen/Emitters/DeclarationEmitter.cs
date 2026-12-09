@@ -319,8 +319,14 @@ internal sealed class DeclarationEmitter(
 
 		foreach (var decl in BindingContext.MonomorphizedExtensionDecls)
 		{
-			var emitName = BindingContext.MonomorphizedExtensionNames[decl];
-			var originalUnit = BindingContext.SymbolUnits.TryGetValue(emitName, out var declarationUnit) ? declarationUnit : null;
+			var symbol = BindingContext.GetGeneratedFunctionSymbol(decl);
+			if (BindingContext.GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
+				continue;
+
+			var emitName = symbol.Name;
+			var originalUnit = symbol.DeclaringUnit ?? BindingContext.SymbolUnits.GetValueOrDefault(emitName);
+			BindingContext.CurrentUnit = originalUnit;
+			BindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
 			var isExternalUnit = originalUnit is not null && BindingContext.ExternalPackageUnits.Contains(originalUnit);
 			var isSdkUnit = originalUnit is not null
 				&& BindingContext.FileContexts.TryGetValue(originalUnit, out var originalContext)
