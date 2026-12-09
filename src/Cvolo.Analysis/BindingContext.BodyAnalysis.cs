@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Cvolo.Analysis.HIR;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Declarations;
 
@@ -50,6 +52,8 @@ internal sealed record SourceBodyIdentity(string FilePath, string CallableName)
 public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<CallExpressionSyntax, HirCall> _hirCalls = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyFlowAnalysisResult> _bodyFlowResults = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
@@ -85,6 +89,39 @@ public sealed partial class BindingContext
 	internal void RecordBodyBinding(FunctionDeclarationSyntax declaration, BodyBindingMode mode, bool hasNewErrors, IReadOnlyList<QueryDependency> reads)
 	{
 		_bodyBindingObservations[declaration] = new BodyBindingObservation(mode, hasNewErrors, reads);
+		if (_hirBodies.Remove(declaration, out var previous))
+		{
+			foreach (var call in previous.Calls.Keys)
+			{
+				_hirCalls.Remove(call);
+			}
+		}
+
+		// The finite scalar binding query has already checked that all replayed
+		// facts match the current declaration. Only publish a complete HIR slice.
+		if (hasNewErrors || mode == BodyBindingMode.Ordinary || CurrentUnit is null
+			|| !DeclaredFunctionSymbols.TryGetValue(declaration, out var callable))
+			return;
+
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
+		if (builder.Build(declaration, callable) is not { } publication)
+			return;
+
+		_hirBodies.Add(declaration, publication);
+		foreach (var (syntax, id) in publication.Calls)
+		{
+			_hirCalls[syntax] = (HirCall)publication.Body.GetOperation(id);
+		}
+	}
+
+	internal HirBody? GetHirBody(FunctionDeclarationSyntax declaration)
+	{
+		return _hirBodies.GetValueOrDefault(declaration)?.Body;
+	}
+
+	internal HirCall? GetHirCall(CallExpressionSyntax call)
+	{
+		return _hirCalls.GetValueOrDefault(call);
 	}
 
 	internal BodyBindingObservation? GetBodyBindingObservation(FunctionDeclarationSyntax declaration)

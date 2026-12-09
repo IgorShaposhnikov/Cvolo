@@ -115,7 +115,7 @@ public sealed partial class BindingContext
 				throw new InvalidOperationException("Ambiguous evidence cannot identify a specialization.");
 
 			var members = proof.Members.Select(witness => TypeIdentity.WithEvidence(GetGenericOwner(witness.Requirement),
-				[witness.Default is { } fallback ? GetGenericOwner(fallback) : GetProtocolImplementationIdentity(witness.Implementation!)]));
+				[witness.Default is { } fallback ? GetGenericOwner(fallback) : GetSelectedCallableIdentity(witness.Implementation!)]));
 			proofs.Add(TypeIdentity.WithEvidence(proof.Subject, [proof.Requirement, .. members]));
 		}
 

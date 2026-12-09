@@ -1,0 +1,19 @@
+/// <summary>
+/// Feature: Scalar bound HIR retains the selected callable, omitted default,
+/// local identity and exact binary operation in a single body revision.
+/// </summary>
+int Read(int value, int mode = 5)
+{
+    return value + mode;
+}
+
+int Calculate(int value)
+{
+    int result = Read(value);
+    return result + 2;
+}
+
+int Main()
+{
+    return Calculate(10) - 17;
+}

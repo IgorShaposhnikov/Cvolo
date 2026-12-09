@@ -10,7 +10,7 @@ namespace Cvolo.Analysis;
 
 public sealed partial class BindingContext
 {
-	private readonly Dictionary<FunctionSymbol, TypeIdentity> _protocolImplementationIdentities = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionSymbol, TypeIdentity> _selectedCallableIdentities = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, (string Owner, CompilationUnitSyntax Unit)> _protocolDefaultOrigins = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<(TypeIdentity Subject, FunctionDeclarationSyntax Declaration), FunctionSymbol> _protocolDefaultImplementations = [];
 	private readonly HashSet<FunctionSymbol> _materializedProtocolImplementations = new(ReferenceEqualityComparer.Instance);
@@ -19,12 +19,12 @@ public sealed partial class BindingContext
 	/// Retains the exact selected callable, even when two symbols share a display signature.
 	/// These tokens never cross the compilation universe boundary.
 	/// </summary>
-	private TypeIdentity GetProtocolImplementationIdentity(FunctionSymbol implementation)
+	internal TypeIdentity GetSelectedCallableIdentity(FunctionSymbol implementation)
 	{
-		if (!_protocolImplementationIdentities.TryGetValue(implementation, out var identity))
+		if (!_selectedCallableIdentities.TryGetValue(implementation, out var identity))
 		{
 			identity = _typeUniverse.AllocateDeclaration();
-			_protocolImplementationIdentities.Add(implementation, identity);
+			_selectedCallableIdentities.Add(implementation, identity);
 		}
 
 		return identity;

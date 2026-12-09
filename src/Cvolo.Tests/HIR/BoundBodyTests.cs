@@ -1,0 +1,67 @@
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Tests.Core;
+
+namespace Cvolo.Tests.HIR;
+
+public sealed class BoundBodyTests : CompilerTestBase
+{
+	private const string File = "DefaultFunctionParameters/ScalarBoundBody.cvl";
+
+	[Fact]
+	public void ScalarBodyPublishesSelectedOperationsAndDefaultOrigins()
+	{
+		var (_, context) = AnalyzeProject(File);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var target = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Read").Value;
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		Assert.Equal(context.GetSelectedCallableIdentity(target), call.Signature.Callable);
+		Assert.Equal(1, call.WrittenArgumentCount);
+		Assert.Equal(2, call.Arguments.Length);
+		var omitted = Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1]));
+		Assert.Equal("5", omitted.Value.Value);
+		Assert.Equal(1, omitted.Origin.DefaultParameter);
+		Assert.Equal(TypeSymbol.Int.Identity, call.Type);
+		Assert.Equal(2, body.Locals.Length);
+		Assert.True(body.Locals[0].IsParameter);
+		Assert.False(body.Locals[1].IsParameter);
+
+		var binary = Assert.Single(body.Operations.OfType<HirBinary>());
+		Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, binary.Builtin);
+		Assert.Equal(body.Locals[1].Id, Assert.IsType<HirLocalReference>(body.GetOperation(binary.Left)).Local);
+		Assert.Contains(context.ResolvedCalls.Keys, syntax => ReferenceEquals(context.GetHirCall(syntax), call));
+	}
+
+	[Fact]
+	public void VerifierRejectsForeignOperandAndIncorrectDefaultOrigin()
+	{
+		var (_, context) = AnalyzeProject(File);
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		var foreign = new HirOperationId(new HirBodyRevision(), call.Arguments[0].Ordinal);
+		var wrongCall = call with { Arguments = call.Arguments.SetItem(0, foreign) };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, wrongCall) }));
+
+		var omitted = Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1]));
+		var wrongDefault = omitted with { Origin = omitted.Origin with { DefaultParameter = null } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(omitted.Id.Ordinal, wrongDefault) }));
+		Assert.True(HirVerifier.IsValid(body));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarBodyPreservesNativeExecution(string optimization)
+	{
+		var (exitCode, stdout, stderr) = RunCompiler(File, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, File);
+		var (runCode, _) = ExecuteBinary("ScalarBoundBody", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+	}
+}
