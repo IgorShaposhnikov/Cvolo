@@ -1,4 +1,5 @@
 using Cvolo.Compiler.Tooling;
+using Cvolo.Tests.Shared;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -113,5 +114,72 @@ public sealed class InitializerDiagnosticsRegressionTests
 	{
 		var diagnostics = Analyze("int main() { return 0; }\n");
 		Assert.DoesNotContain(diagnostics, d => d.Id is "CVL4173" or "CVL4174");
+	}
+
+	/// <summary>
+	/// An unfinished compact initializer must not erase unrelated locals or
+	/// change the reference counts of independent function calls.
+	/// </summary>
+	[Theory]
+	[InlineData("Point broken(")]
+	[InlineData("Point broken(X:")]
+	[InlineData("Point broken(X: 1,")]
+	[InlineData("Point broken(X: Add(1, 2), Y:")]
+	[InlineData("var Point broken(X: 1")]
+	[InlineData("val Point broken(X: 1")]
+	public void UnclosedCompactInitializer_PreservesIndependentStatements(string fragment)
+	{
+		var source = TestCases.ReadText("InitializerDiagnostics/Editor/CompactRecovery.cvl");
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var id = project.GetDocumentId("Main.cvl");
+		var initial = project.InitialSnapshot;
+		var baseline = initial.GetDocument(id);
+		Assert.Empty(baseline.GetDiagnostics());
+
+		var baselineLenses = baseline.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References).ToArray();
+		Assert.Equal(2, Assert.Single(baselineLenses, lens => baseline.Text.GetText(lens.Range) == "Add").ReferenceCount!.Count);
+		var offset = source.IndexOf("    val total", StringComparison.Ordinal);
+		var edited = initial.WithDocument(id, SourceText.From(source.Insert(offset, "    " + fragment + "\n")));
+		var document = edited.GetDocument(id);
+		var error = Assert.Single(document.GetDiagnostics());
+		Assert.Equal("CVL4174", error.Id);
+		Assert.Equal("Expected ')' to close compact initializer.", error.Message);
+		Assert.Equal(offset + 4 + fragment.Length, error.Location.Span.Start);
+		Assert.Equal(0, error.Location.Span.Length);
+
+		var lenses = document.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References);
+		Assert.Equal(baselineLenses.Select(lens => (baseline.Text.GetText(lens.Range), lens.Title)),
+			lenses.Select(lens => (document.Text.GetText(lens.Range), lens.Title)));
+
+		foreach (var name in new[] { "sum", "total" })
+		{
+			var locals = document.GetSemanticTokens().Where(token => document.Text.GetText(token.Span) == name).ToArray();
+			Assert.Equal(2, locals.Length);
+			Assert.All(locals, token => Assert.Equal(ToolingSymbolKind.Local, token.Kind));
+		}
+
+		var restored = edited.WithDocument(id, SourceText.From(source)).GetDocument(id);
+		Assert.Empty(restored.GetDiagnostics());
+		Assert.Equal(baselineLenses.Select(lens => lens.Title),
+			restored.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References).Select(lens => lens.Title));
+	}
+
+	[Theory]
+	[InlineData("Point point(X: 1, Y: 2);")]
+	[InlineData("Point point(\n        X: 1,\n        Y: 2);")]
+	[InlineData("var Point point(X: 1,\n        Y: 2);")]
+	[InlineData("val Point point(X: Add(1, 2), Y: 2);")]
+	public void CompleteCompactInitializer_RemainsValid(string declaration)
+	{
+		var source = TestCases.ReadText("InitializerDiagnostics/Editor/CompactRecovery.cvl");
+		var offset = source.IndexOf("    val total", StringComparison.Ordinal);
+		source = source.Insert(offset, "    " + declaration + "\n");
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		Assert.Empty(document.GetDiagnostics());
+		Assert.Contains(document.GetSemanticTokens(), token =>
+			document.Text.GetText(token.Span) == "point" && token.Kind == ToolingSymbolKind.Local);
 	}
 }

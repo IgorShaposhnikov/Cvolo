@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: editor recovery of compact initializers preserves unrelated
+/// statements, local classifications, and reference counts.
+/// </summary>
+struct Point
+{
+    int X;
+    int Y;
+}
+
+int Add(int a, int b)
+{
+    return a + b;
+}
+
+int Main()
+{
+    val sum = Add(10, 20);
+    val total = Add(sum, 1);
+    return total;
+}

@@ -504,6 +504,24 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 				recoveredTokenIndices.Add(i);
 			}
 
+			// Compact initializers are declaration-shaped, not ordinary calls.
+			// Recover an unclosed initializer only before an independent statement.
+			if (atBoundary && braceDepth > 0 && !atFileMember && !insideExtension && !insideFields)
+			{
+				var compactEnd = FindIncompleteCompactInitializerEnd(visible, i);
+				if (compactEnd >= 0)
+				{
+					var end = visible[compactEnd].StopIndex + 1;
+					var span = new TextSpan(current.StartIndex, end - current.StartIndex);
+					recovery.Add(new StandaloneRecoveryToken(span,
+						"Expected ')' to close compact initializer.", DiagnosticIds.ExpectedToken,
+						new TextSpan(end, 0)));
+					recoveredTokenIndices.Add(compactEnd);
+					i = compactEnd;
+					continue;
+				}
+			}
+
 			// Recover incomplete expression-style statements before an unmistakable
 			// control-flow keyword on a later line. Mask the *whole* unfinished
 			// statement (including the opening parenthesis or '='), otherwise
@@ -1113,6 +1131,46 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 				return true;
 		}
 		return false;
+	}
+
+	/// <summary>
+	/// Find an unclosed compact initializer of a simple explicitly typed local.
+	/// The next statement must begin with a keyword on a later physical line.
+	/// Stop at braces, semicolons and balanced parentheses to leave valid
+	/// multiline initializers and nested statement bodies untouched.
+	/// </summary>
+	private static int FindIncompleteCompactInitializerEnd(IToken[] tokens, int start)
+	{
+		var typeIndex = start;
+		if (tokens[start].Type is CvoloLexer.VAL or CvoloLexer.VAR)
+			typeIndex++;
+
+		var openIndex = typeIndex + 2;
+		if (openIndex >= tokens.Length
+			|| !(tokens[typeIndex].Type == CvoloLexer.Identifier || IsPrimitiveDeclarationType(tokens[typeIndex].Type))
+			|| tokens[typeIndex + 1].Type != CvoloLexer.Identifier
+			|| tokens[openIndex].Type != CvoloLexer.LPAREN
+			|| tokens[openIndex].Line != tokens[start].Line)
+			return -1;
+
+		var depth = 1;
+		for (var i = openIndex + 1; i < tokens.Length; i++)
+		{
+			var token = tokens[i];
+			if (token.Line > tokens[openIndex].Line)
+				return IsStatementStarterKeyword(token.Type) ? i - 1 : -1;
+
+			if (token.Type is CvoloLexer.LBRACE or CvoloLexer.RBRACE or CvoloLexer.SEMI
+				|| IsStatementStarterKeyword(token.Type))
+				return -1;
+
+			if (token.Type == CvoloLexer.LPAREN)
+				depth++;
+			else if (token.Type == CvoloLexer.RPAREN && --depth == 0)
+				return -1;
+		}
+
+		return -1;
 	}
 
 	private static bool IsDeclarationTypeHead(int type) =>
