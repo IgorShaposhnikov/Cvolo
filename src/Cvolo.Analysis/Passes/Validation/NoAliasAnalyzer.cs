@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -71,10 +72,14 @@ internal sealed class NoAliasAnalyzer
 	/// </summary>
 	public void Complete(BindingContext context)
 	{
-		var effects = new Dictionary<FunctionSymbol, HashSet<int>>(ReferenceEqualityComparer.Instance);
+		var effects = new Dictionary<FunctionSymbol, IReadOnlyList<int>>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, function) in context.DeclaredFunctionSymbols)
 		{
-			if (!TryGetWrittenParameters(context, declaration, function, out var written))
+			if (!CanProveDefinition(context, declaration, function))
+				continue;
+
+			var written = GetDefinitionProof(context, declaration, function);
+			if (written is null)
 				continue;
 
 			effects.Add(function, written);
@@ -100,45 +105,127 @@ internal sealed class NoAliasAnalyzer
 	}
 
 	/// <summary>
-	/// Proves all observable memory effects of this restricted body are unconditional writes
-	/// through its original integer reference parameters, with no rebind, reads or escape.
+	/// Only a locally bound, nongeneric free function with the supported
+	/// signature can supply this definition proof. External and richer
+	/// callable contracts retain their existing explicit-assertion policy.
 	/// </summary>
-	private static bool TryGetWrittenParameters(BindingContext context, FunctionDeclarationSyntax declaration, FunctionSymbol function, out HashSet<int> written)
+	private static bool CanProveDefinition(BindingContext context, FunctionDeclarationSyntax declaration, FunctionSymbol function)
 	{
-		written = [];
-		if (!declaration.HasBody || function.IsExtern || function.IsNativeAbi || function.IsExported || function.IsVariadic
-			|| function.CallableKind != CallableKind.Free || function.DeclaredParameterStart != 0
-			|| declaration.GenericParameters.Count != 0 || !ReferenceEquals(function.ReturnType, TypeSymbol.Void)
-			|| function.DeclaringUnit is null || context.ExternalPackageUnits.Contains(function.DeclaringUnit))
-			return false;
+		return declaration.HasBody && !function.IsExtern && !function.IsNativeAbi && !function.IsExported && !function.IsVariadic
+			&& function.CallableKind == CallableKind.Free && function.DeclaredParameterStart == 0
+			&& declaration.GenericParameters.Count == 0 && ReferenceEquals(function.ReturnType, TypeSymbol.Void)
+			&& function.DeclaringUnit is not null && !context.ExternalPackageUnits.Contains(function.DeclaringUnit)
+			&& function.Parameters.Count > 0 && function.Parameters.All(IsIntegerReference);
+	}
 
+	/// <summary>
+	/// Captures the actual resolved assignment facts from this universe.
+	/// The query owns the proof; it never retains a mutable declaration,
+	/// symbol, validator or compilation context from another revision.
+	/// </summary>
+	private static IReadOnlyList<int>? GetDefinitionProof(BindingContext context, FunctionDeclarationSyntax declaration, FunctionSymbol function)
+	{
+		var stores = CaptureStores(context, declaration, function);
+		var unit = function.DeclaringUnit!;
+		var source = context.FileContexts[unit];
+		var span = declaration.Span;
+		if (!ReferenceEquals(context.Globals.Lookup(function.Name), function)
+			|| span.Start < 0 || span.Length <= 0 || span.End > source.Source.Length)
+			return EvaluateStores(stores);
+
+		var identity = new SourceBodyIdentity(source.FilePath, function.Name);
+		var input = new DefinitionInput(source.Source.Substring(span.Start, span.Length), stores);
+		context.SemanticQueries.SetBindingInput(DefinitionInputKey(identity), input);
+		return context.SemanticQueries.Get(DefinitionProof, identity);
+	}
+
+	private sealed record DefinitionInput(string Source, StoreSequence? Stores);
+
+	private static QueryInput<DefinitionInput> DefinitionInputKey(SourceBodyIdentity identity)
+	{
+		return new QueryInput<DefinitionInput>("effect.noalias.definition-input", identity);
+	}
+
+	/// <summary>
+	/// The bounded proof is over exact source and canonical store facts,
+	/// plus the selected target and registered producer contracts. Unknown
+	/// stores (including all calls) publish no inferred guarantee.
+	/// </summary>
+	private static readonly QueryDefinition<SourceBodyIdentity, IReadOnlyList<int>?> DefinitionProof = new("effect.noalias.definition", (query, identity) =>
+	{
+		BodyEnvironmentInputs.Require(query);
+		var input = query.Read(DefinitionInputKey(identity));
+		var written = EvaluateStores(input.Stores);
+		if (written is null)
+			query.SetStatus(QueryResultStatus.Unsupported);
+
+		return written;
+	}, revisionIndependent: true);
+
+	private static IReadOnlyList<int>? EvaluateStores(StoreSequence? stores)
+	{
+		return stores is null || stores.Items.Count == 0
+			? null : Array.AsReadOnly(stores.Items.Distinct().Order().ToArray());
+	}
+
+	/// <summary>
+	/// Captures only unconditional builtin integer stores through original
+	/// reference parameters. A read, call, rebind, escape or other control
+	/// flow makes the entire finite proof unavailable, not an empty effect.
+	/// </summary>
+	private static StoreSequence? CaptureStores(BindingContext context, FunctionDeclarationSyntax declaration, FunctionSymbol function)
+	{
 		var parameters = new Dictionary<string, int>(StringComparer.Ordinal);
 		for (var index = 0; index < function.Parameters.Count; index++)
 		{
-			if (!IsIntegerReference(function.Parameters[index]))
-				return false;
-
 			if (!parameters.TryAdd(function.Parameters[index].Name, index))
-				return false;
+				return null;
 		}
 
+		var stores = new List<int>();
 		foreach (var statement in declaration.Body.Statements)
 		{
 			if (statement is not ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax identifier, Right: IntegerLiteralExpressionSyntax literal } assignment })
-				return false;
+				return null;
 
 			if (literal.Value > int.MaxValue || !parameters.TryGetValue(identifier.Name, out var index))
-				return false;
+				return null;
 
 			if (!context.ResolvedBinaryExpressions.TryGetValue(assignment, out var binding)
 				|| !binding.IsSuccess || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
 				|| context.ResolvedReferenceRebinds.Contains(assignment))
-				return false;
+				return null;
 
-			written.Add(index);
+			stores.Add(index);
 		}
 
-		return written.Count > 0;
+		return new StoreSequence(stores);
+	}
+
+	private sealed class StoreSequence(IEnumerable<int> stores) : IEquatable<StoreSequence>
+	{
+		public IReadOnlyList<int> Items { get; } = Array.AsReadOnly(stores.ToArray());
+
+		public bool Equals(StoreSequence? other)
+		{
+			return other is not null && Items.SequenceEqual(other.Items);
+		}
+
+		public override bool Equals(object? obj)
+		{
+			return Equals(obj as StoreSequence);
+		}
+
+		public override int GetHashCode()
+		{
+			var hash = new HashCode();
+			foreach (var index in Items)
+			{
+				hash.Add(index);
+			}
+
+			return hash.ToHashCode();
+		}
 	}
 
 	private static bool IsIntegerReference(ParameterSymbol parameter)

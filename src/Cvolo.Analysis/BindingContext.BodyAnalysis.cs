@@ -12,6 +12,23 @@ namespace Cvolo.Analysis;
 internal sealed record BodyFlowAnalysisResult(IReadOnlyList<QueryDiagnostic> Diagnostics, IReadOnlyList<QueryDependency> Reads);
 
 /// <summary>
+/// Distinguishes ordinary validation from completed finite-plan publication
+/// and replay. Neither plan state implies a complete reusable HIR body.
+/// </summary>
+internal enum BodyBindingMode
+{
+	Ordinary,
+	PublishedPlan,
+	ReplayedPlan
+}
+
+/// <summary>
+/// Completed callable validation observation, owned by this binding universe.
+/// It is not itself a cross-revision query value or proof of a valid body.
+/// </summary>
+internal sealed record BodyBindingObservation(BodyBindingMode Mode, bool HasNewErrors, IReadOnlyList<QueryDependency> Reads);
+
+/// <summary>
 /// Stable source callable slot shared by body binding and flow. Only the
 /// registered overload is eligible; recovery declarations and generated
 /// specializations cannot claim its identity.
@@ -32,7 +49,7 @@ internal sealed record SourceBodyIdentity(string FilePath, string CallableName)
 
 public sealed partial class BindingContext
 {
-	private readonly Dictionary<FunctionDeclarationSyntax, IReadOnlyList<QueryDependency>> _bodyBindingReads = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyFlowAnalysisResult> _bodyFlowResults = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
@@ -65,14 +82,19 @@ public sealed partial class BindingContext
 	/// resolution, body and exit checks, with the exact current declaration.
 	/// An abandoned validation never publishes a partial observation scope.
 	/// </summary>
-	internal void RecordBodyBindingReads(FunctionDeclarationSyntax declaration, IReadOnlyList<QueryDependency> reads)
+	internal void RecordBodyBinding(FunctionDeclarationSyntax declaration, BodyBindingMode mode, bool hasNewErrors, IReadOnlyList<QueryDependency> reads)
 	{
-		_bodyBindingReads[declaration] = reads;
+		_bodyBindingObservations[declaration] = new BodyBindingObservation(mode, hasNewErrors, reads);
+	}
+
+	internal BodyBindingObservation? GetBodyBindingObservation(FunctionDeclarationSyntax declaration)
+	{
+		return _bodyBindingObservations.GetValueOrDefault(declaration);
 	}
 
 	internal IReadOnlyList<QueryDependency> GetBodyBindingReads(FunctionDeclarationSyntax declaration)
 	{
-		return _bodyBindingReads.GetValueOrDefault(declaration) ?? Array.Empty<QueryDependency>();
+		return GetBodyBindingObservation(declaration)?.Reads ?? Array.Empty<QueryDependency>();
 	}
 
 	internal void RecordBodyFlowAnalysis(FunctionDeclarationSyntax declaration, BodyFlowAnalysisResult result)

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.Completion;
 
 namespace Cvolo.Compiler.Tooling.Internal;
@@ -25,7 +26,7 @@ internal static class CompletionKeywordProvider
 		}
 	}
 
-	private static readonly string[] TypeKeywords =
+	private static readonly ImmutableArray<string> TypeKeywords =
 	[
 		"int", "uint", "long", "ulong", "short", "ushort",
 		"byte", "sbyte", "nint", "nuint", "float", "double",
@@ -36,20 +37,20 @@ internal static class CompletionKeywordProvider
 	/// Type names that can begin a value/argument type. <c>void</c> is excluded because it never
 	/// names a value, so it must not be offered as a variable or generic-argument type.
 	/// </summary>
-	private static readonly string[] ValueTypeKeywords =
+	private static readonly ImmutableArray<string> ValueTypeKeywords =
 	[
 		"int", "uint", "long", "ulong", "short", "ushort",
 		"byte", "sbyte", "nint", "nuint", "float", "double",
 		"bool", "string", "char", "ref", "refvar"
 	];
 
-	private static readonly string[] ExpressionKeywords =
+	private static readonly ImmutableArray<string> ExpressionKeywords =
 	[
 		"asm", "nameof", "typeof", "sizeof", "alignof", "offsetof", "heap", "true", "false",
 		"null", "void", "default", "ref", "refvar", "panic"
 	];
 
-	private static readonly string[] DeclarationKeywords =
+	private static readonly ImmutableArray<string> DeclarationKeywords =
 	[
 		"alias", "global", "val", "var", "private", "internal", "public",
 		"extern", "expose", "struct", "union", "enum", "extension",
@@ -57,7 +58,7 @@ internal static class CompletionKeywordProvider
 		.. TypeKeywords
 	];
 
-	private static readonly string[] StatementKeywords =
+	private static readonly ImmutableArray<string> StatementKeywords =
 	[
 		"return", "val", "var", "ref", "refvar", "if", "while",
 		"for", "foreach", "switch", "defer", "try", "break",
