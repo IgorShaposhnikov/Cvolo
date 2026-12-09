@@ -101,6 +101,39 @@ public sealed class SnapshotTests
 	}
 
 	/// <summary>
+	/// Only call-resolution findings are provisional when package declarations
+	/// are unavailable. Independent immutability and parser errors remain errors.
+	/// </summary>
+	[Fact]
+	public void PartialSnapshot_MarksCallResolutionButNotIndependentErrors()
+	{
+		const string source = "int Main() { val count = 1; count = 2; MissingCall(); return count; }";
+		using var fixture = TempProject.Create(("Main.cvl", source), ("Broken.cvl", "int Broken( {"));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var complete = project.InitialSnapshot;
+		var failure = new ToolingPackageFailure("Obsolete", "1.0.0", "CVLP3024", "Incompatible package.", null);
+		var documents = complete.Documents.ToDictionary(
+			pair => pair.Key,
+			pair => new DocumentSnapshot(pair.Key, pair.Value.FilePath, pair.Value.Text, null));
+		var partial = ProjectSnapshot.CreateOwned(project.Id, documents, baseSourceFiles: complete.BaseSourceFiles, packageFailures: [failure]);
+		var main = project.GetDocumentId("Main.cvl");
+		var broken = project.GetDocumentId("Broken.cvl");
+
+		foreach (var snapshot in new[] { complete, partial })
+		{
+			var diagnostics = snapshot.GetDocument(main).GetDiagnostics();
+			var call = Assert.Single(diagnostics.Where(d => d.Id == "CVL1078" || d.Id == "CVL4084"));
+			Assert.Equal(snapshot.IsPartial, call.IsProvisional);
+			Assert.Equal(DiagnosticSeverity.Error, call.Severity);
+			var assignment = Assert.Single(diagnostics.Where(d => d.Id == "CVL4011"));
+			Assert.False(assignment.IsProvisional);
+			Assert.Equal(DiagnosticSeverity.Error, assignment.Severity);
+			Assert.NotEmpty(snapshot.GetDocument(broken).GetDiagnostics());
+			Assert.All(snapshot.GetDocument(broken).GetDiagnostics(), d => Assert.False(d.IsProvisional));
+		}
+	}
+
+	/// <summary>
 	/// Opting into editor loading does not mark a complete project as degraded.
 	/// </summary>
 	[Fact]

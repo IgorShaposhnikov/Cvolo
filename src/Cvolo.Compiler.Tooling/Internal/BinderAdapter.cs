@@ -254,6 +254,18 @@ internal static class BinderAdapter
 		if (binderContext is not null && binderDiagnostics is not null)
 		{
 			var semantic = DiagnosticAdapter.ConvertDiagnostics(binderDiagnostics, docByFilePath);
+			if (snapshot.IsPartial)
+			{
+				// Missing package declarations can change the candidate set for a call.
+				// Preserve the finding and its original severity; the editor may present
+				// its uncertainty without treating the incomplete universe as valid.
+				semantic = semantic.Select(diagnostic =>
+					diagnostic.Severity == DiagnosticSeverity.Error
+					&& diagnostic.Id is DiagnosticIds.UnresolvedFunctionCall or DiagnosticIds.NoOverloadOfFunctionMatchesArgumentTypes
+						? diagnostic with { IsProvisional = true }
+						: diagnostic).ToArray();
+			}
+
 			// A syntax error in one editor document must never mute legitimate
 			// semantic errors in every other open document of the project.
 			// Only semantic errors *inside the damaged document* need recovery
