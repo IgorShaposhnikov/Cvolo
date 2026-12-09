@@ -359,6 +359,7 @@ int main()
 		binder.Context.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
 		binder.Context.FileContexts[unit] = unit.Context;
 		binder.Context.ExternalPackageUnits.Add(unit);
+		binder.Context.RegisterPackageUnit(unit.Context, packageId, version, artifactFingerprint: null);
 		binder.Bind([unit]);
 		return binder;
 	}
