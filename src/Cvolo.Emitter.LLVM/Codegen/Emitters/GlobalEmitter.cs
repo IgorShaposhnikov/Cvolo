@@ -3,7 +3,7 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
-using Cvolo.Core.AST.Expressions;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
@@ -40,7 +40,7 @@ internal sealed class GlobalEmitter
 	/// </summary>
 	public void EmitGlobals()
 	{
-		foreach (var (globalNode, globalSymbol) in BindingContext.GlobalVariables)
+		foreach (var (_, globalSymbol) in BindingContext.GlobalVariables)
 		{
 			var qualifiedName = globalSymbol.QualifiedGlobalName;
 			if (_codegen.GlobalVariables.ContainsKey(qualifiedName))
@@ -79,11 +79,7 @@ internal sealed class GlobalEmitter
 					global.Linkage = isSdkGlobal || (_definedGlobalNames is not null && globalSymbol.Visibility == Visibility.Public)
 						? LLVMLinkage.LLVMExternalLinkage
 						: LLVMLinkage.LLVMInternalLinkage;
-					// Legacy callable relocation is not a numeric formation plan.
-					// This is the only retained compatibility path.
-					if (globalSymbol.Type is DelegateTypeSymbol && globalNode.Initializer is IdentifierExpressionSyntax)
-						global.Initializer = LLVMValueRef.CreateConstNull(llvmType);
-					else if (globalSymbol.StaticInitializer is { } plan)
+					if (globalSymbol.StaticInitializer is { } plan)
 						global.Initializer = EncodeInitializer(globalSymbol.Type, plan, llvmType);
 					else
 						throw new InvalidOperationException($"Global '{qualifiedName}' reached emission without a static initializer plan.");
@@ -116,7 +112,9 @@ internal sealed class GlobalEmitter
 			StaticFloatingInitializer floating => LLVMValueRef.CreateConstReal(llvmType, floating.Value),
 			StaticAggregateInitializer aggregate when type is StructTypeSymbol structure && structure.Identity.Equals(aggregate.Type)
 				=> EncodeAggregate(structure, aggregate),
-			StaticAggregateInitializer or null => throw new InvalidOperationException("Static initializer plan does not match the selected storage.")
+			StaticFunctionInitializer relocation when type is DelegateTypeSymbol delegateType && delegateType.Identity.Equals(relocation.DelegateType)
+				=> EncodeFunctionRelocation(delegateType, relocation),
+			StaticAggregateInitializer or StaticFunctionInitializer or null => throw new InvalidOperationException("Static initializer plan does not match the selected storage.")
 		};
 	}
 
@@ -136,4 +134,47 @@ internal sealed class GlobalEmitter
 
 		return LLVMValueRef.CreateConstNamedStruct(_codegen.LlvmStructTypes[structure.Identity], [.. fields]);
 	}
+
+	/// <summary>
+	/// Creates an internal, context-free adapter to the already declared
+	/// callable and encodes its address in the two-word delegate constant.
+	/// A separate builder avoids changing the enclosing emission state.
+	/// </summary>
+	private LLVMValueRef EncodeFunctionRelocation(DelegateTypeSymbol type, StaticFunctionInitializer relocation)
+	{
+		if (type.IsNative || !_codegen.Globals.TryGetValue(relocation.FunctionName, out var target)
+			|| !_codegen.FunctionTypes.TryGetValue(relocation.FunctionName, out var targetType))
+		{
+			throw new InvalidOperationException($"Static delegate target '{relocation.FunctionName}' has no compatible declaration.");
+		}
+
+		var thunkType = InternalAbiLowering.Build(_codegen, type.ReturnType, type.Parameters.Select(parameter => parameter.Type).ToArray(), isThunk: true);
+		var thunkName = $"$static.group.{relocation.FunctionName}";
+		var thunk = _codegen.Module.GetNamedFunction(thunkName);
+		if (thunk.Handle == IntPtr.Zero)
+		{
+			thunk = _codegen.Module.AddFunction(thunkName, thunkType);
+			thunk.Linkage = LLVMLinkage.LLVMInternalLinkage;
+			var builder = _codegen.LLVMContext.CreateBuilder();
+			try
+			{
+				builder.PositionAtEnd(thunk.AppendBasicBlock("entry"));
+				var arguments = Enumerable.Range(1, type.Parameters.Count).Select(index => thunk.GetParam((uint)index)).ToArray();
+				var isVoid = type.ReturnType.Equals(TypeSymbol.Void);
+				var result = builder.BuildCall2(targetType, target, arguments, isVoid ? "" : "static_group_call");
+				if (isVoid)
+					builder.BuildRetVoid();
+				else
+					builder.BuildRet(result);
+			}
+			finally
+			{
+				builder.Dispose();
+			}
+		}
+
+		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+		return LLVMValueRef.CreateConstStruct([thunk, LLVMValueRef.CreateConstPointerNull(pointerType)], false);
+	}
+
 }

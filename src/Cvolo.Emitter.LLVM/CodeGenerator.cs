@@ -182,9 +182,9 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		// dedicated emitters. Function definitions are still orchestrated below.
 		_declarations.DeclareRuntimeSupport();
 		_declarations.DeclareAggregateTypes();
-		_globalEmitter.EmitGlobals();
 		_declarations.DeclareSourceSignatures(units);
 		_declarations.DeclareGenericSpecializations(units);
+		_globalEmitter.EmitGlobals();
 
 		// Pass E: Generate bodies of Regular and Monomorphized functions
 		var emittedFunctionNames = new HashSet<string>();

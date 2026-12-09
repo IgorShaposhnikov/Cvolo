@@ -7,7 +7,7 @@ namespace Cvolo.Analysis.Constants;
 /// Immutable, declaration-bound static storage formation. The backend
 /// encodes these values and never interprets numeric initializer syntax.
 /// </summary>
-public union StaticInitializerPlan(StaticZeroInitializer, StaticIntegerInitializer, StaticFloatingInitializer, StaticAggregateInitializer);
+public union StaticInitializerPlan(StaticZeroInitializer, StaticIntegerInitializer, StaticFloatingInitializer, StaticAggregateInitializer, StaticFunctionInitializer);
 
 /// <summary>
 /// A zero-initialization explicitly authorized by declaration/default formation.
@@ -35,3 +35,9 @@ public sealed record StaticFloatingInitializer(ulong Bits, bool IsSingle)
 /// layout order. The emitter must match the selected aggregate identity.
 /// </summary>
 public sealed record StaticAggregateInitializer(TypeIdentity Type, ImmutableDictionary<string, StaticInitializerPlan> Fields);
+
+/// <summary>
+/// A noncapturing safe delegate relocation. The selected callable name
+/// identifies the already bound overload; no source lookup remains.
+/// </summary>
+public sealed record StaticFunctionInitializer(TypeIdentity DelegateType, string FunctionName);
