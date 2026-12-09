@@ -56,7 +56,8 @@ internal sealed class GenericFunctionInstantiator(
 		IReadOnlyList<Diagnostic> Diagnostics,
 		bool Cached);
 
-	internal GenericCandidate PrepareGenericFunction(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> typeArgs, string templateName)
+	internal GenericCandidate PrepareGenericFunction(FunctionDeclarationSyntax declaration, IReadOnlyList<TypeSymbol> typeArgs, string templateName,
+		CallExpressionSyntax call, SymbolTable scope)
 	{
 		var unit = context.RequireFunctionTemplateUnit(declaration);
 		var substitution = context.CreateGenericSubstitution(declaration, declaration.GenericParameters, typeArgs);
@@ -64,7 +65,8 @@ internal sealed class GenericFunctionInstantiator(
 		var initialKey = context.GetFunctionSpecializationKey(declaration, typeArgs);
 		var baseName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateName, typeArgs.Select(type => type.Name)).CanonicalKey);
 		var diagnosticStart = context.Diagnostics.Diagnostics.Count;
-		var constraints = context.ProbeGenericConstraints(declaration.GenericParameters, declaration.GenericParameterConstraints, typeArgs, arguments, substitution, unit);
+		var forwarded = CollectForwardedGenericEvidence(declaration, call, scope);
+		var constraints = context.ProbeGenericConstraints(declaration.GenericParameters, declaration.GenericParameterConstraints, typeArgs, arguments, substitution, unit, forwarded);
 		var failure = constraints.Where(result => !result.Passed).Select(result => (BindingContext.GenericConstraintEvaluation?)result).FirstOrDefault();
 		var evidence = constraints.Select(result => result.ProtocolEvidence).OfType<ProtocolConformanceEvidence>().ToArray();
 		var key = failure is null ? context.GetFunctionSpecializationKey(declaration, typeArgs, evidence) : initialKey;
@@ -114,6 +116,59 @@ internal sealed class GenericFunctionInstantiator(
 	}
 
 	/// <summary>
+	/// Forwards proofs only from the written argument bound to a direct generic parameter
+	/// slot. The callee filters them again by the exact required contract identity.
+	/// </summary>
+	private IReadOnlyDictionary<string, IReadOnlyList<ProtocolConformanceEvidence>> CollectForwardedGenericEvidence(
+		FunctionDeclarationSyntax declaration, CallExpressionSyntax call, SymbolTable scope)
+	{
+		var result = new Dictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>(StringComparer.Ordinal);
+		var count = Math.Min(call.WrittenArgumentCount, declaration.Parameters.Count);
+		for (var i = 0; i < count; i++)
+		{
+			var parameter = GetDirectParameterName(declaration.Parameters[i].Type);
+			if (!declaration.GenericParameters.Contains(parameter))
+				continue;
+
+			var evidence = GetArgumentProofs(call.Arguments[i], scope);
+			if (evidence.Count == 0)
+				continue;
+
+			result[parameter] = result.TryGetValue(parameter, out var previous)
+				? [.. previous, .. evidence]
+				: evidence;
+		}
+
+		return result;
+	}
+
+	private static string GetDirectParameterName(string type)
+	{
+		if (type.StartsWith("refvar ", StringComparison.Ordinal))
+			return type[7..];
+
+		if (type.StartsWith("ref ", StringComparison.Ordinal))
+			return type[4..];
+
+		return type;
+	}
+
+	/// <summary>
+	/// An identifier or its explicit borrow denotes the same evidence-carrying parameter.
+	/// Other expression forms must establish their own proof; equal concrete type alone
+	/// does not authorize forwarding another parameter's witnesses.
+	/// </summary>
+	private static IReadOnlyList<ProtocolConformanceEvidence> GetArgumentProofs(ExpressionSyntax expression, SymbolTable scope)
+	{
+		if (expression is BorrowExpressionSyntax borrow)
+			expression = borrow.Expression;
+
+		return expression is IdentifierExpressionSyntax identifier && scope.Lookup(identifier.Name) is VariableSymbol variable
+			? variable.ProtocolProofs
+			: [];
+	}
+
+	/// <summary>
 	/// Commits precisely the signature that participated in ranking, then demands its body.
 	/// </summary>
 	internal FunctionSymbol? CommitGenericFunction(GenericCandidate candidate)
@@ -146,23 +201,20 @@ internal sealed class GenericFunctionInstantiator(
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
 		// A default's selected concrete implementation is materialized only at commitment.
 		var parameterWitnesses = new Dictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>();
+		var parameterProofs = new Dictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>();
 		foreach (var parameter in templateDecl.Parameters)
 		{
-			var parameterType = parameter.Type;
-			if (parameterType.StartsWith("refvar ", StringComparison.Ordinal))
-				parameterType = parameterType[7..];
-			else if (parameterType.StartsWith("ref ", StringComparison.Ordinal))
-				parameterType = parameterType[4..];
+			var parameterType = GetDirectParameterName(parameter.Type);
 
 			if (!substitutionMap.TryGetValue(parameterType, out var subject))
 				continue;
 
 			var members = new List<(string Member, FunctionSymbol Implementation)>();
-			foreach (var constraint in candidate.Constraints.Where(result => result.ParamName == parameterType))
+			var proofs = candidate.Constraints.Where(result => result.ParamName == parameterType)
+				.Select(result => result.ProtocolEvidence).OfType<ProtocolConformanceEvidence>().ToArray();
+			parameterProofs.Add(parameter.Name, Array.AsReadOnly(proofs));
+			foreach (var proof in proofs)
 			{
-				if (constraint.ProtocolEvidence is not { } proof)
-					continue;
-
 				foreach (var witness in proof.Members)
 				{
 					var implementation = protocolDefaults.MaterializeWitness(subject, witness);
@@ -221,7 +273,8 @@ internal sealed class GenericFunctionInstantiator(
 					{
 						IsInitialized = true,
 						Origin = OriginKind.Parameter,
-						ProtocolWitnesses = parameterWitnesses.GetValueOrDefault(p.Name) ?? []
+						ProtocolWitnesses = parameterWitnesses.GetValueOrDefault(p.Name) ?? [],
+						ProtocolProofs = parameterProofs.GetValueOrDefault(p.Name) ?? []
 					});
 				}
 
@@ -598,7 +651,8 @@ internal sealed class GenericFunctionInstantiator(
 	/// Registers, substitutes, and validates the shared monomorphized body used by interface and protocol dispatch.
 	/// </summary>
 	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, string templateMangledName, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
-		IReadOnlyList<ProtocolConformanceEvidence>? evidence = null, IReadOnlyDictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>? parameterWitnesses = null)
+		IReadOnlyList<ProtocolConformanceEvidence>? evidence = null, IReadOnlyDictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>? parameterWitnesses = null,
+		IReadOnlyDictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>? parameterProofs = null)
 	{
 		// Substitution maps are built in different orders by the pure-interface and
 		// combined scalar/interface paths. Key the specialization by ordered scalar
@@ -689,7 +743,8 @@ internal sealed class GenericFunctionInstantiator(
 					{
 						IsInitialized = true,
 						Origin = OriginKind.Parameter,
-						ProtocolWitnesses = parameterWitnesses?.GetValueOrDefault(p.Name) ?? []
+						ProtocolWitnesses = parameterWitnesses?.GetValueOrDefault(p.Name) ?? [],
+						ProtocolProofs = parameterProofs?.GetValueOrDefault(p.Name) ?? []
 					});
 				}
 
@@ -807,7 +862,8 @@ internal sealed class GenericFunctionInstantiator(
 				return null;
 			}
 
-			var hasUniqueEvidence = protocols.TryResolveEvidence(concrete, proto, enforceWidthLock: true, out var proof);
+			var forwarded = GetArgumentProofs(call.Arguments[i], scope);
+			var hasUniqueEvidence = protocols.TryResolveDispatchEvidence(concrete, proto, forwarded, out var proof);
 			if (proof is null)
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
@@ -871,7 +927,8 @@ internal sealed class GenericFunctionInstantiator(
 		}
 
 		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName,
-			evidence: selectedEvidence.Select(entry => entry.Proof).ToArray(), parameterWitnesses: parameterWitnesses);
+			evidence: selectedEvidence.Select(entry => entry.Proof).ToArray(), parameterWitnesses: parameterWitnesses,
+			parameterProofs: selectedEvidence.ToDictionary(entry => entry.Parameter, entry => (IReadOnlyList<ProtocolConformanceEvidence>)[entry.Proof]));
 	}
 
 	/// <summary>

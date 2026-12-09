@@ -12,7 +12,18 @@ protocol IWorker
     int Work();
 }
 
-int Use(IWorker worker)
+int ForwardGeneric<T>(T worker)
+    where T : IWorker
 {
     return worker.Work();
+}
+
+int Forward(IWorker worker)
+{
+    return ForwardGeneric(worker);
+}
+
+int Use(IWorker worker)
+{
+    return Forward(worker);
 }

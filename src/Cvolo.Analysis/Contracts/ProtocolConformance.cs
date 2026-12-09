@@ -40,6 +40,58 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		return Evaluate(type, protocol, enforceWidthLock, out evidence) && evidence is { IsAmbiguous: false };
 	}
 
+	/// <summary>
+	/// Finds only evidence for the exact required contract and concrete subject.
+	/// Conflicting forwarded witnesses cannot be resolved by choosing the first.
+	/// </summary>
+	internal static bool TryFindForwardedEvidence(TypeSymbol subject, ProtocolTypeSymbol protocol,
+		IReadOnlyList<ProtocolConformanceEvidence>? forwarded, out ProtocolConformanceEvidence? evidence)
+	{
+		evidence = null;
+		if (subject is PointerTypeSymbol pointer)
+			subject = pointer.ReferencedType;
+
+		if (forwarded is null)
+			return false;
+
+		foreach (var proof in forwarded)
+		{
+			if (!proof.Subject.Equals(subject.Identity) || !proof.Requirement.Equals(protocol.Identity))
+				continue;
+
+			if (evidence is null)
+			{
+				evidence = proof;
+			}
+			else if (proof.IsAmbiguous || !evidence.Members.SequenceEqual(proof.Members))
+			{
+				evidence = evidence with { IsAmbiguous = true };
+			}
+		}
+
+		return evidence is not null;
+	}
+
+	/// <summary>
+	/// Consumes the selected proof carried by a forwarded parameter when present.
+	/// Dispatch still enforces its own width lock; unrelated values never acquire evidence.
+	/// </summary>
+	internal bool TryResolveDispatchEvidence(TypeSymbol type, ProtocolTypeSymbol protocol,
+		IReadOnlyList<ProtocolConformanceEvidence> forwarded, out ProtocolConformanceEvidence? evidence)
+	{
+		var subject = type is PointerTypeSymbol pointer ? pointer.ReferencedType : type;
+		if (protocol.GenericParameters.Count > 0 && GetConcreteGenericArity(subject) != protocol.GenericParameters.Count)
+		{
+			evidence = null;
+			return false;
+		}
+
+		if (TryFindForwardedEvidence(subject, protocol, forwarded, out evidence))
+			return evidence is { IsAmbiguous: false };
+
+		return TryResolveEvidence(subject, protocol, enforceWidthLock: true, out evidence);
+	}
+
 	private bool Evaluate(TypeSymbol type, ProtocolTypeSymbol protocol, bool enforceWidthLock, out ProtocolConformanceEvidence? evidence)
 	{
 		evidence = null;

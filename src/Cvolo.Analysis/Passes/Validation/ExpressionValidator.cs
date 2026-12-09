@@ -364,7 +364,7 @@ internal sealed class ExpressionValidator(
 									var concreteTypeArgs = typeArgs.Select(static t => t!).ToList();
 									func = context.InterfaceFunctionTemplates.ContainsKey(templateName)
 										? Generics.InstantiateGenericInterfaceFunction(templateDecl, concreteTypeArgs, argTypes, templateName, call.Span)
-										: ResolveExplicitGenericCandidate(call, templateDecl, concreteTypeArgs, templateName, argTypes);
+										: ResolveExplicitGenericCandidate(call, templateDecl, concreteTypeArgs, templateName, argTypes, scope);
 									if (func is null)
 										return;
 								}
@@ -1655,9 +1655,9 @@ internal sealed class ExpressionValidator(
 	/// A failed candidate cannot demand its body or fall back to an ordinary declaration.
 	/// </summary>
 	private FunctionSymbol? ResolveExplicitGenericCandidate(CallExpressionSyntax call, FunctionDeclarationSyntax declaration,
-		IReadOnlyList<TypeSymbol> typeArguments, string templateName, IReadOnlyList<TypeSymbol> argumentTypes)
+		IReadOnlyList<TypeSymbol> typeArguments, string templateName, IReadOnlyList<TypeSymbol> argumentTypes, SymbolTable scope)
 	{
-		var candidate = Generics.PrepareGenericFunction(declaration, typeArguments, templateName);
+		var candidate = Generics.PrepareGenericFunction(declaration, typeArguments, templateName, call, scope);
 		if (candidate.Failure is { } failure)
 		{
 			context.ReportConstraintFailure(failure, candidate.Unit, declaration.Span);
@@ -1770,7 +1770,7 @@ internal sealed class ExpressionValidator(
 		if (typeArgs.Any(ContainsTypeParameter))
 			return null;
 
-		return Generics.PrepareGenericFunction(templateDecl, typeArgs, templateName);
+		return Generics.PrepareGenericFunction(templateDecl, typeArgs, templateName, call, scope);
 	}
 
 	/// <summary>
