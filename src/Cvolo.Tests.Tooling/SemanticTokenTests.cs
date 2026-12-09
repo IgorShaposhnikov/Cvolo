@@ -87,10 +87,14 @@ public sealed class SemanticTokenTests
 		Assert.DoesNotContain(tokens, token => document.Text.GetText(token.Span).Contains('.'));
 	}
 
-	[Fact]
-	public void LocalDeclarationAndUse_AreClassified()
+	[Theory]
+	[InlineData("val count", false)]
+	[InlineData("int count", false)]
+	[InlineData("var count", true)]
+	[InlineData("var int count", true)]
+	public void LocalDeclarationAndUse_AreClassified(string declaration, bool mutable)
 	{
-		const string s = "int main() {\n    val int count = 1;\n    return count;\n}\n";
+		var s = $"int main() {{\n    {declaration} = 1;\n    return count;\n}}\n";
 		var x = Open(s);
 		using (x.Fixture)
 		{
@@ -98,8 +102,8 @@ public sealed class SemanticTokenTests
 
 			Assert.Equal(2, tokens.Count);
 			Assert.All(tokens, t => Assert.Equal(ToolingSymbolKind.Local, t.Kind));
-			Assert.Contains(tokens, t => t.Modifiers.HasFlag(SemanticTokenModifiers.Declaration));
-			Assert.Contains(tokens, t => t.Modifiers.HasFlag(SemanticTokenModifiers.Readonly));
+			Assert.Single(tokens.Where(t => t.Modifiers.HasFlag(SemanticTokenModifiers.Declaration)));
+			Assert.All(tokens, t => Assert.Equal(!mutable, t.Modifiers.HasFlag(SemanticTokenModifiers.Readonly)));
 		}
 	}
 
@@ -202,10 +206,12 @@ public sealed class SemanticTokenTests
 		Assert.Equal("point", document.Text.GetText(use.Span));
 		Assert.Equal(ToolingSymbolKind.Local, use.Kind);
 		Assert.False(use.Modifiers.HasFlag(SemanticTokenModifiers.Declaration));
+		Assert.Equal(!mutable, use.Modifiers.HasFlag(SemanticTokenModifiers.Readonly));
 
 		var type = Assert.Single(tokens.Where(token => token.Span.Start == typeStart));
 		Assert.Equal(typeName, document.Text.GetText(type.Span));
 		Assert.Equal(ToolingSymbolKind.Struct, type.Kind);
+		Assert.False(type.Modifiers.HasFlag(SemanticTokenModifiers.Readonly));
 	}
 
 	[Fact]

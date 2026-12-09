@@ -546,15 +546,17 @@ internal static class SemanticTokenService
 
 		switch (node)
 		{
-			case VariableDeclarationSyntax variable when !variable.IsMutable:
-				modifiers |= SemanticTokenModifiers.Readonly;
-				break;
 			case GlobalVariableDeclarationSyntax global:
 				modifiers |= SemanticTokenModifiers.Static;
 				if (!global.IsMutable)
 					modifiers |= SemanticTokenModifiers.Readonly;
 				break;
 		}
+
+		// Local mutability belongs to the resolved declaration, not the occurrence
+		// syntax. Apply it to local uses as well as the declaration, never its type.
+		if (resolved is { Kind: ResolvedSymbolKind.Local, Declaration: VariableDeclarationSyntax local } && !local.IsMutable)
+			modifiers |= SemanticTokenModifiers.Readonly;
 
 		// A constant is a compiler-proven immutable top-level global. Deriving this from the
 		// resolved declaration (not the spelling, casing or an immutable local `val`) keeps the
