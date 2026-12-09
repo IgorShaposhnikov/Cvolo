@@ -1348,8 +1348,9 @@ public sealed partial class BindingContext
 
 			try
 			{
-				if (substitution is not null && aliasTypeArgs is { Count: > 0 }
-					&& aliasTypeArgs.Count == aliasHit.Value.Decl.GenericParameters.Count)
+				var declaration = aliasHit.Value.Decl;
+				var aliasUnit = SymbolUnits.GetValueOrDefault(aliasHit.Value.Key);
+				if (aliasTypeArgs is { Count: > 0 } && aliasTypeArgs.Count == declaration.GenericParameters.Count)
 				{
 					var aliasArguments = new List<TypeSymbol>();
 					foreach (var writtenArgument in aliasTypeArgs)
@@ -1361,16 +1362,15 @@ public sealed partial class BindingContext
 						aliasArguments.Add(aliasArgument);
 					}
 
-					var aliasSubstitution = CreateGenericSubstitution(aliasHit.Value.Decl, aliasHit.Value.Decl.GenericParameters, aliasArguments);
-					return ResolveType(aliasHit.Value.Decl.Type, aliasSubstitution);
+					var aliasSubstitution = CreateGenericSubstitution(declaration, declaration.GenericParameters, aliasArguments);
+					return ResolveDeclaredTypeInUnit(declaration.Type, aliasUnit, aliasSubstitution);
 				}
 
 				var aliasTarget = ExpandAliasTarget(aliasHit.Value, aliasTypeArgs);
 				if (aliasTarget is null)
 					return null;
 
-				var aliasResolved = ResolveType(aliasTarget, null);
-				return aliasResolved;
+				return ResolveDeclaredTypeInUnit(aliasTarget, aliasUnit);
 			}
 			finally
 			{
@@ -1495,7 +1495,7 @@ public sealed partial class BindingContext
 						var paramName = templateDecl.GenericParameters[i];
 						if (templateDecl.GenericParameterDefaults.TryGetValue(paramName, out var defaultTypeName))
 						{
-							var defaultType = ResolveType(defaultTypeName, null);
+							var defaultType = ResolveDeclaredTypeInUnit(defaultTypeName, SymbolUnits.GetValueOrDefault(baseStruct.Name));
 							if (defaultType is null)
 								return null;
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
@@ -1545,7 +1545,7 @@ public sealed partial class BindingContext
 						var paramName = unionTemplateDecl.GenericParameters[i];
 						if (unionTemplateDecl.GenericParameterDefaults.TryGetValue(paramName, out var defaultTypeName))
 						{
-							var defaultType = ResolveType(defaultTypeName, null);
+							var defaultType = ResolveDeclaredTypeInUnit(defaultTypeName, SymbolUnits.GetValueOrDefault(baseUnion.Name));
 							if (defaultType is null)
 								return null;
 							if (defaultType is StructTypeSymbol or UnionTypeSymbol
@@ -2687,7 +2687,7 @@ public sealed partial class BindingContext
 		return result;
 	}
 
-	private TypeSymbol? ResolveDeclaredTypeInUnit(string typeName, CompilationUnitSyntax? unit)
+	internal TypeSymbol? ResolveDeclaredTypeInUnit(string typeName, CompilationUnitSyntax? unit, GenericSubstitution? substitution = null)
 	{
 		var previousUnit = CurrentUnit;
 		var previousNamespace = CurrentNamespace;
@@ -2699,7 +2699,7 @@ public sealed partial class BindingContext
 				CurrentNamespace = unit.NamespaceDeclaration?.Name;
 			}
 
-			return ResolveType(typeName);
+			return ResolveType(typeName, substitution);
 		}
 		finally
 		{
@@ -2939,6 +2939,30 @@ public sealed partial class BindingContext
 		return string.IsNullOrEmpty(signature) ? $"{baseName}_void" : $"{baseName}_{signature}";
 	}
 
+	/// <summary>
+	/// Binds a materialized extension default in the member's own declaration environment.
+	/// </summary>
+	private BoundDefaultArgument? BindGenericExtensionDefault(ParameterSyntax parameter, TypeSymbol parameterType, CompilationUnitSyntax? unit)
+	{
+		var previousUnit = CurrentUnit;
+		var previousNamespace = CurrentNamespace;
+		try
+		{
+			if (unit is not null)
+			{
+				CurrentUnit = unit;
+				CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			}
+
+			return DefaultArgumentBinder.Bind(parameter, parameterType, this);
+		}
+		finally
+		{
+			CurrentUnit = previousUnit;
+			CurrentNamespace = previousNamespace;
+		}
+	}
+
 	private static string NormalizeTypeNameForMangling(string name)
 	{
 		return name.Replace("<", "_")
@@ -2959,223 +2983,40 @@ public sealed partial class BindingContext
 			return;
 
 		IReadOnlyList<string> genericParams;
+		SyntaxNode ownerDeclaration;
 		if (GenericStructTemplates.TryGetValue(templateMangledName, out var structTemplate))
 		{
 			genericParams = structTemplate.GenericParameters;
+			ownerDeclaration = structTemplate;
 		}
 		else if (GenericUnionTemplates.TryGetValue(templateMangledName, out var unionTemplate))
 		{
 			genericParams = unionTemplate.GenericParameters;
+			ownerDeclaration = unionTemplate;
 		}
 		else
 		{
 			return;
 		}
 
-		var substitutionMap = new Dictionary<string, TypeSymbol>();
+		var ownerSubstitution = CreateGenericSubstitution(ownerDeclaration, genericParams, typeArgs);
+		var substitutionMap = ownerSubstitution.GetLexicalArguments();
 		CompilationUnitSyntax? extensionResolutionUnit = null;
-		for (var i = 0; i < genericParams.Count; i++)
+		TypeSymbol? ResolveSubstitutedType(string typeName)
 		{
-			substitutionMap[genericParams[i]] = typeArgs[i];
+			return ResolveDeclaredTypeInUnit(typeName, extensionResolutionUnit, ownerSubstitution);
 		}
 
-		TypeSymbol ResolveSubstitutedType(string typeName)
-		{
-			var substitutedTypeName = typeName;
-			foreach (var kv in substitutionMap)
-			{
-				substitutedTypeName = System.Text.RegularExpressions.Regex.Replace(substitutedTypeName, $@"\b{kv.Key}\b", kv.Value.Name);
-			}
-
-			if (substitutedTypeName.StartsWith("refvar ") || substitutedTypeName.StartsWith("ref "))
-			{
-				var isMutable = substitutedTypeName.StartsWith("refvar ");
-				var innerName = isMutable ? substitutedTypeName[7..] : substitutedTypeName[4..];
-				var innerType = ResolveSubstitutedType(innerName);
-				return new PointerTypeSymbol(innerType, isMutable);
-			}
-
-			var previousUnit = CurrentUnit;
-			var previousNamespace = CurrentNamespace;
-			try
-			{
-				if (extensionResolutionUnit is not null)
-				{
-					CurrentUnit = extensionResolutionUnit;
-					CurrentNamespace = extensionResolutionUnit.NamespaceDeclaration?.Name;
-				}
-
-				return ResolveType(substitutedTypeName)!;
-			}
-			finally
-			{
-				CurrentUnit = previousUnit;
-				CurrentNamespace = previousNamespace;
-			}
-		}
+		var syntax = new GenericSyntaxSpecializer(substitutionMap);
 
 		BlockStatementSyntax SubstituteBlockGenerics(BlockStatementSyntax block)
 		{
-			var statements = new List<SyntaxNode>();
-			foreach (var stmt in block.Statements)
-				statements.Add(SubstituteStatementGenerics(stmt));
-			return new BlockStatementSyntax(block.Span, statements);
+			return syntax.RewriteBlock(block);
 		}
 
-		SyntaxNode SubstituteStatementGenerics(SyntaxNode stmt)
+		ExpressionSyntax SubstituteExpressionGenerics(ExpressionSyntax expression)
 		{
-			switch (stmt)
-			{
-				case VariableDeclarationSyntax v:
-					var newType = v.Type;
-					if (newType != null)
-					{
-						foreach (var kv in substitutionMap)
-						{
-							newType = System.Text.RegularExpressions.Regex.Replace(newType, $@"\b{kv.Key}\b", kv.Value.Name);
-						}
-					}
-
-					return new VariableDeclarationSyntax(v.Span, v.IsMutable, newType, v.Name, v.Initializer != null ? SubstituteExpressionGenerics(v.Initializer) : null);
-
-				case BlockStatementSyntax b:
-					return SubstituteBlockGenerics(b);
-
-				case IfStatementSyntax i:
-					return new IfStatementSyntax(i.Span, SubstituteExpressionGenerics(i.Condition), SubstituteStatementGenerics(i.ThenStatement), i.ElseClause != null ? new ElseClauseSyntax(i.ElseClause.Span, SubstituteBlockGenerics(i.ElseClause.Body)) : null);
-
-				case WhileStatementSyntax w:
-					return new WhileStatementSyntax(w.Span, SubstituteExpressionGenerics(w.Condition), SubstituteStatementGenerics(w.Body));
-
-				case ForStatementSyntax f:
-					return new ForStatementSyntax(f.Span, SubstituteStatementGenerics(f.Initializer) as VariableDeclarationSyntax ?? f.Initializer, SubstituteExpressionGenerics(f.Condition), SubstituteExpressionGenerics(f.Increment), SubstituteStatementGenerics(f.Body));
-
-				case ForEachStatementSyntax forEach:
-					return new ForEachStatementSyntax(forEach.Span, forEach.BindingKind, forEach.ExplicitItemType, forEach.ItemName, SubstituteExpressionGenerics(forEach.Collection), (BlockStatementSyntax)SubstituteStatementGenerics(forEach.Body), forEach.Label);
-
-				case ReturnStatementSyntax r:
-					return new ReturnStatementSyntax(r.Span, r.Expression != null ? SubstituteExpressionGenerics(r.Expression) : null);
-
-				case ExpressionStatementSyntax e:
-					return new ExpressionStatementSyntax(e.Span, SubstituteExpressionGenerics(e.Expression));
-
-				case SwitchStatementSyntax s:
-					return new SwitchStatementSyntax(s.Span, SubstituteExpressionGenerics(s.Expression),
-						s.Cases.Select(c => new SwitchCaseSyntax(c.Span, c.VariantName, c.VariableName, c.IsDefault,
-							c.Body.Select(SubstituteStatementGenerics).ToList())).ToList());
-
-				case SwitchCaseSyntax c:
-					return new SwitchCaseSyntax(c.Span, c.VariantName, c.VariableName, c.IsDefault,
-						c.Body.Select(SubstituteStatementGenerics).ToList());
-
-				case LabeledBlockStatementSyntax lb:
-					return new LabeledBlockStatementSyntax(lb.Span, lb.Label, SubstituteBlockGenerics(lb.Body));
-
-				default:
-
-					return stmt;
-			}
-		}
-
-		ExpressionSyntax SubstituteExpressionGenerics(ExpressionSyntax expr)
-		{
-			switch (expr)
-			{
-				case BinaryExpressionSyntax bin:
-					return new BinaryExpressionSyntax(bin.Span, SubstituteExpressionGenerics(bin.Left), bin.Operator, SubstituteExpressionGenerics(bin.Right));
-
-				case UnaryExpressionSyntax unary:
-					var newOp = unary.Operator;
-					if (newOp.StartsWith('(') && newOp.EndsWith(')'))
-					{
-						foreach (var kv in substitutionMap)
-						{
-							newOp = System.Text.RegularExpressions.Regex.Replace(newOp, $@"\b{kv.Key}\b", kv.Value.Name);
-						}
-					}
-
-					return new UnaryExpressionSyntax(unary.Span, newOp, SubstituteExpressionGenerics(unary.Operand));
-
-				case IsPatternExpressionSyntax isPat:
-					return new IsPatternExpressionSyntax(isPat.Span, SubstituteExpressionGenerics(isPat.Operand), isPat.VariantName, isPat.BoundName);
-
-				case CallExpressionSyntax call:
-					var newTypeArgs = call.TypeArguments.Select(t =>
-					{
-						var substituted = t;
-						foreach (var kv in substitutionMap)
-						{
-							substituted = System.Text.RegularExpressions.Regex.Replace(substituted, $@"\b{kv.Key}\b", kv.Value.Name);
-						}
-
-						return substituted;
-					}).ToList();
-					var newArgs = call.Arguments.Select(a => SubstituteExpressionGenerics(a)).ToList();
-					return new CallExpressionSyntax(
-						call.Span,
-						call.FunctionName,
-						newTypeArgs,
-						newArgs,
-						call.ArgumentListSpan,
-						call.WrittenArgumentCount);
-
-				case StructInitializationExpressionSyntax structInit:
-					var newTypeName = structInit.StructTypeName;
-					foreach (var kv in substitutionMap)
-					{
-						newTypeName = System.Text.RegularExpressions.Regex.Replace(newTypeName, $@"\b{kv.Key}\b", kv.Value.Name);
-					}
-
-					var newInits = structInit.Initializers.Select(i => new MemberInitializerSyntax(i.Span, i.MemberName, SubstituteExpressionGenerics(i.Expression))).ToList();
-					return new StructInitializationExpressionSyntax(structInit.Span, newTypeName, newInits);
-
-				case MemberAccessExpressionSyntax m:
-					return new MemberAccessExpressionSyntax(m.Span, SubstituteExpressionGenerics(m.Expression), m.MemberName);
-
-				case IndexExpressionSyntax idx:
-					return new IndexExpressionSyntax(idx.Span, SubstituteExpressionGenerics(idx.Left), SubstituteExpressionGenerics(idx.Index));
-
-				case BorrowExpressionSyntax b:
-					return new BorrowExpressionSyntax(b.Span, SubstituteExpressionGenerics(b.Expression), b.IsMutable);
-
-				case HeapAllocationExpressionSyntax h:
-					return new HeapAllocationExpressionSyntax(h.Span, SubstituteExpressionGenerics(h.Expression));
-
-				case ArrayInitializationExpressionSyntax arr:
-					return new ArrayInitializationExpressionSyntax(arr.Span, arr.Elements.Select(e => SubstituteExpressionGenerics(e)).ToList());
-
-				case TernaryExpressionSyntax t:
-					return new TernaryExpressionSyntax(t.Span, SubstituteExpressionGenerics(t.Condition), SubstituteExpressionGenerics(t.ThenExpression), SubstituteExpressionGenerics(t.ElseExpression));
-				case CoalesceExpressionSyntax c:
-					return new CoalesceExpressionSyntax(c.Span, SubstituteExpressionGenerics(c.Left), SubstituteExpressionGenerics(c.Right));
-
-				case OptionalChainExpressionSyntax oc:
-					return new OptionalChainExpressionSyntax(oc.Span, SubstituteExpressionGenerics(oc.Receiver), oc.MemberName, oc.Arguments?.Select(SubstituteExpressionGenerics).ToList());
-
-				case DefaultExpressionSyntax def:
-					if (def.TypeName is null)
-						return def;
-
-					var newDefaultType = def.TypeName;
-					foreach (var kv in substitutionMap)
-					{
-						newDefaultType = System.Text.RegularExpressions.Regex.Replace(newDefaultType, $@"\b{kv.Key}\b", kv.Value.Name);
-					}
-
-					return new DefaultExpressionSyntax(def.Span, newDefaultType);
-
-				case SizeofExpressionSyntax sof:
-					return new SizeofExpressionSyntax(sof.Span, SubstituteTypeString(sof.TypeName, substitutionMap));
-
-				case AlignofExpressionSyntax aof:
-					return new AlignofExpressionSyntax(aof.Span, SubstituteTypeString(aof.TypeName, substitutionMap));
-
-				case OffsetofExpressionSyntax oof:
-					return new OffsetofExpressionSyntax(oof.Span, SubstituteTypeString(oof.TypeName, substitutionMap), oof.Members);
-
-				default:
-					return expr;
-			}
+			return syntax.RewriteExpression(expression);
 		}
 
 		foreach (var extDecl in templates)
@@ -3192,7 +3033,7 @@ public sealed partial class BindingContext
 			// concrete type arguments satisfy its declared constraints. Skip the block entirely
 			// so inapplicable members never enter the concrete overload table; the block remains
 			// intact for instantiations that do satisfy it.
-			if (!ExtensionConstraintsSatisfied(extDecl, genericParams, typeArgs, substitutionMap, originalUnit))
+			if (!ExtensionConstraintsSatisfied(extDecl, genericParams, typeArgs, ownerSubstitution, originalUnit))
 				continue;
 
 			// A generic owner conforms only for the closed interface produced by substituting
@@ -3207,17 +3048,30 @@ public sealed partial class BindingContext
 			// Monomorphize Methods & Destructors
 			foreach (var method in extDecl.Methods.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration())))
 			{
-				var substitutedReturnTypeName = method.ReturnType;
-				foreach (var kv in substitutionMap)
+				var baseMangledName = $"{instantiatedType.Name}.{method.Name}";
+				if (method.GenericParameters.Count > 0)
 				{
-					substitutedReturnTypeName = System.Text.RegularExpressions.Regex.Replace(substitutedReturnTypeName, $@"\b{kv.Key}\b", kv.Value.Name);
+					var templateKey = (instantiatedType.Identity, baseMangledName);
+					if (!GenericExtensionMethodTemplates.TryGetValue(templateKey, out var methodTemplates))
+					{
+						methodTemplates = [];
+						GenericExtensionMethodTemplates.Add(templateKey, methodTemplates);
+					}
+
+					if (originalUnit is not null && !_functionTemplateUnits.ContainsKey(method))
+						RegisterFunctionTemplateUnit(method, originalUnit);
+
+					methodTemplates.Add(new GenericExtensionMethodTemplate(method, instantiatedType, baseMangledName)
+					{
+						DeclaringUnit = originalUnit,
+						OwnerSubstitution = ownerSubstitution
+					});
+					continue;
 				}
 
-				var returnType = ResolveSubstitutedType(substitutedReturnTypeName);
+				var returnType = ResolveSubstitutedType(method.ReturnType);
 				if (returnType is null)
 					continue;
-
-				var baseMangledName = $"{instantiatedType.Name}.{method.Name}";
 
 				// Associated functions never receive a synthetic `this` receiver.
 				var isAssociated = method.IsAssociated;
@@ -3233,6 +3087,14 @@ public sealed partial class BindingContext
 				foreach (var param in method.Parameters)
 				{
 					var paramType = ResolveSubstitutedType(param.Type);
+					if (paramType is null)
+					{
+						if (originalUnit is not null)
+							Diagnostics.Report(FileContexts[originalUnit], param.Span, $"Cannot resolve type '{param.Type}'.", DiagnosticIds.CannotResolveType);
+
+						break;
+					}
+
 					var defaultExpression = param.DefaultValue is null
 						? null
 						: SubstituteExpressionGenerics(param.DefaultValue);
@@ -3242,10 +3104,13 @@ public sealed partial class BindingContext
 						param.Name,
 						param.Attributes,
 						defaultExpression);
-					var boundDefault = DefaultArgumentBinder.Bind(substitutedParam, paramType, this);
+					var boundDefault = BindGenericExtensionDefault(substitutedParam, paramType, extensionResolutionUnit);
 					parameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
 					instParams.Add(substitutedParam);
 				}
+
+				if (instParams.Count != method.Parameters.Count)
+					continue;
 
 				var overloadedName = GetOverloadedMangledName(baseMangledName, parameters.Select(p => p.Type).ToList());
 
@@ -3322,6 +3187,14 @@ public sealed partial class BindingContext
 				foreach (var param in ctorDecl.Parameters)
 				{
 					var paramType = ResolveSubstitutedType(param.Type);
+					if (paramType is null)
+					{
+						if (originalUnit is not null)
+							Diagnostics.Report(FileContexts[originalUnit], param.Span, $"Cannot resolve type '{param.Type}'.", DiagnosticIds.CannotResolveType);
+
+						break;
+					}
+
 					var defaultExpression = param.DefaultValue is null
 						? null
 						: SubstituteExpressionGenerics(param.DefaultValue);
@@ -3331,10 +3204,13 @@ public sealed partial class BindingContext
 						param.Name,
 						param.Attributes,
 						defaultExpression);
-					var boundDefault = DefaultArgumentBinder.Bind(substitutedParam, paramType, this);
+					var boundDefault = BindGenericExtensionDefault(substitutedParam, paramType, extensionResolutionUnit);
 					ctorParameters.Add(new ParameterSymbol(param.Name, paramType, boundDefault));
 					instParams.Add(substitutedParam);
 				}
+
+				if (instParams.Count != ctorDecl.Parameters.Count)
+					continue;
 
 				var ctorOverloadedName = GetOverloadedMangledName(baseMangledName, ctorParameters.Select(p => p.Type).ToList());
 				var ctorSymbol = new FunctionSymbol(ctorOverloadedName, instantiatedType, ctorParameters)
@@ -4072,7 +3948,7 @@ public sealed partial class BindingContext
 			return false;
 		}
 
-		return string.Equals(receiver.ReferencedType.Name, baseType.Name, StringComparison.Ordinal);
+		return receiver.ReferencedType.Identity.Equals(baseType.Identity);
 	}
 
 	private static string GetUnqualifiedTypeName(string name)
@@ -4280,7 +4156,7 @@ public sealed partial class BindingContext
 		ExtensionDeclarationSyntax extDecl,
 		IReadOnlyList<string> genericParams,
 		IReadOnlyList<TypeSymbol> typeArgs,
-		IReadOnlyDictionary<string, TypeSymbol> substitutionMap,
+		GenericSubstitution substitution,
 		CompilationUnitSyntax? extensionUnit)
 	{
 		if (extDecl.GenericParameterConstraints.Count == 0)
@@ -4304,7 +4180,7 @@ public sealed partial class BindingContext
 
 				foreach (var contractText in contractNames)
 				{
-					var contractType = ResolveType(QuerySubstitutedSignature(contractText, substitutionMap));
+					var contractType = ResolveType(contractText, substitution);
 					if (contractType is null)
 						return false;
 

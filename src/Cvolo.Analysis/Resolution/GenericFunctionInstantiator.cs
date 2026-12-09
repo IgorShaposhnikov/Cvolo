@@ -79,7 +79,7 @@ internal sealed class GenericFunctionInstantiator(
 			if (paramType is null)
 				return null;
 
-			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit);
+			var substituted = SubstituteParameter(param, paramType, substitutionMap, templateUnit, legacyDispatch: false);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
 		}
@@ -94,7 +94,7 @@ internal sealed class GenericFunctionInstantiator(
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
 		context.SetMonomorphizationState(instSymbol, MonomorphizationState.Pending);
 
-		var instBody = SubstituteBlockGenerics(templateDecl.Body, substitutionMap);
+		var instBody = new GenericSyntaxSpecializer(substitutionMap).RewriteBlock(templateDecl.Body);
 		var instDecl = new FunctionDeclarationSyntax(templateDecl.Span, returnType.Name, instName, [], instParameters, instBody, modifier: templateDecl.Modifier, visibility: templateDecl.Visibility, bindingKind: templateDecl.BindingKind);
 
 		context.RegisterGeneratedFunction(instDecl, instSymbol);
@@ -196,11 +196,9 @@ internal sealed class GenericFunctionInstantiator(
 		var isAssociated = method.IsAssociated;
 		var overloadTable = isAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
 
-		var substitutionMap = new Dictionary<string, TypeSymbol>();
-		for (var i = 0; i < method.GenericParameters.Count; i++)
-			substitutionMap[method.GenericParameters[i]] = typeArgs[i];
-
-		var substitution = context.CreateGenericSubstitution(method, method.GenericParameters, typeArgs);
+		var methodSubstitution = context.CreateGenericSubstitution(method, method.GenericParameters, typeArgs);
+		var substitution = template.OwnerSubstitution?.WithInner(methodSubstitution) ?? methodSubstitution;
+		var substitutionMap = substitution.GetLexicalArguments();
 		var returnType = ResolveRequiredSignatureType(method.ReturnType, substitution, declaringUnit, method.NameSpan);
 		if (returnType is null)
 			return null;
@@ -220,7 +218,7 @@ internal sealed class GenericFunctionInstantiator(
 			if (paramType is null)
 				return null;
 
-			var substituted = SubstituteParameter(param, paramType, substitutionMap, declaringUnit);
+			var substituted = SubstituteParameter(param, paramType, substitutionMap, declaringUnit, legacyDispatch: false);
 			parameters.Add(substituted.Symbol);
 			instParameters.Add(substituted.Syntax);
 		}
@@ -260,7 +258,7 @@ internal sealed class GenericFunctionInstantiator(
 		// The body and node are registered as a monomorphized extension member so that validation,
 		// prototype declaration, and body emission all pick the candidate up through the existing
 		// generic-owner path (which already distinguishes associated from receiver-backed members).
-		var instBody = SubstituteBlockGenerics(method.Body, substitutionMap);
+		var instBody = new GenericSyntaxSpecializer(substitutionMap).RewriteBlock(method.Body);
 		var instDecl = new FunctionDeclarationSyntax(
 			method.Span,
 			returnType.Name,
@@ -730,75 +728,7 @@ internal sealed class GenericFunctionInstantiator(
 	/// </summary>
 	private BlockStatementSyntax SubstituteBlockGenerics(BlockStatementSyntax block, Dictionary<string, TypeSymbol> substitutionMap)
 	{
-		var statements = new List<SyntaxNode>();
-		foreach (var stmt in block.Statements)
-			statements.Add(SubstituteStatementGenerics(stmt, substitutionMap));
-		return new BlockStatementSyntax(block.Span, statements);
-	}
-
-	/// <summary>
-	/// Clones one statement with generic or contract type-token substitutions applied recursively.
-	/// </summary>
-	private SyntaxNode SubstituteStatementGenerics(SyntaxNode stmt, Dictionary<string, TypeSymbol> substitutionMap)
-	{
-		switch (stmt)
-		{
-			case VariableDeclarationSyntax v:
-				var newType = v.Type;
-				if (newType != null)
-				{
-					foreach (var kv in substitutionMap)
-					{
-						newType = SubstituteTypeToken(newType, kv.Key, kv.Value.Name);
-					}
-				}
-
-				return new VariableDeclarationSyntax(v.Span, v.IsMutable, newType, v.Name, v.Initializer != null ? SubstituteExpressionGenerics(v.Initializer, substitutionMap) : null);
-
-			case BlockStatementSyntax b:
-				return SubstituteBlockGenerics(b, substitutionMap);
-
-			case IfStatementSyntax i:
-				return new IfStatementSyntax(i.Span, SubstituteExpressionGenerics(i.Condition, substitutionMap), SubstituteStatementGenerics(i.ThenStatement, substitutionMap), i.ElseClause != null ? new ElseClauseSyntax(i.ElseClause.Span, SubstituteBlockGenerics(i.ElseClause.Body, substitutionMap)) : null);
-
-			case WhileStatementSyntax w:
-				return new WhileStatementSyntax(w.Span, SubstituteExpressionGenerics(w.Condition, substitutionMap), SubstituteStatementGenerics(w.Body, substitutionMap), w.Label);
-
-			case ForStatementSyntax f:
-				return new ForStatementSyntax(f.Span, SubstituteStatementGenerics(f.Initializer, substitutionMap) as VariableDeclarationSyntax ?? f.Initializer, SubstituteExpressionGenerics(f.Condition, substitutionMap), SubstituteExpressionGenerics(f.Increment, substitutionMap), SubstituteStatementGenerics(f.Body, substitutionMap), f.Label);
-
-			case ForEachStatementSyntax forEach:
-				{
-					var newExplicitType = forEach.ExplicitItemType;
-					if (newExplicitType != null)
-					{
-						foreach (var kv in substitutionMap)
-							newExplicitType = SubstituteTypeToken(newExplicitType, kv.Key, kv.Value.Name);
-					}
-					return new ForEachStatementSyntax(forEach.Span, forEach.BindingKind, newExplicitType, forEach.ItemName, SubstituteExpressionGenerics(forEach.Collection, substitutionMap), SubstituteStatementGenerics(forEach.Body, substitutionMap) as BlockStatementSyntax ?? forEach.Body, forEach.Label);
-				}
-
-			case ReturnStatementSyntax r:
-				return new ReturnStatementSyntax(r.Span, r.Expression != null ? SubstituteExpressionGenerics(r.Expression, substitutionMap) : null);
-
-			case ExpressionStatementSyntax e:
-				return new ExpressionStatementSyntax(e.Span, SubstituteExpressionGenerics(e.Expression, substitutionMap));
-
-			case SwitchStatementSyntax s:
-				return new SwitchStatementSyntax(s.Span, SubstituteExpressionGenerics(s.Expression, substitutionMap),
-					s.Cases.Select(c => new SwitchCaseSyntax(c.Span, c.VariantName, c.VariableName, c.IsDefault,
-						c.Body.Select(st => SubstituteStatementGenerics(st, substitutionMap)).ToList())).ToList());
-
-			case SwitchCaseSyntax c:
-				return new SwitchCaseSyntax(c.Span, c.VariantName, c.VariableName, c.IsDefault,
-					c.Body.Select(st => SubstituteStatementGenerics(st, substitutionMap)).ToList());
-
-			case LabeledBlockStatementSyntax lb:
-				return new LabeledBlockStatementSyntax(lb.Span, lb.Label, SubstituteBlockGenerics(lb.Body, substitutionMap));
-
-			default:
-				return stmt;
-		}
+		return new GenericSyntaxSpecializer(substitutionMap, legacyDispatch: true).RewriteBlock(block);
 	}
 
 	/// <summary>
@@ -809,11 +739,12 @@ internal sealed class GenericFunctionInstantiator(
 		ParameterSyntax parameter,
 		TypeSymbol parameterType,
 		Dictionary<string, TypeSymbol> substitutionMap,
-		CompilationUnitSyntax? declaringUnit)
+		CompilationUnitSyntax? declaringUnit,
+		bool legacyDispatch = true)
 	{
 		var defaultExpression = parameter.DefaultValue is null
 			? null
-			: SubstituteExpressionGenerics(parameter.DefaultValue, substitutionMap);
+			: new GenericSyntaxSpecializer(substitutionMap, legacyDispatch).RewriteExpression(parameter.DefaultValue);
 		var syntax = new ParameterSyntax(
 			parameter.Span,
 			parameterType.Name,
@@ -911,110 +842,6 @@ internal sealed class GenericFunctionInstantiator(
 		{
 			context.CurrentUnit = previousUnit;
 			context.CurrentNamespace = previousNamespace;
-		}
-	}
-
-	/// <summary>
-	/// Clones one expression with generic or contract type-token substitutions applied recursively.
-	/// </summary>
-	private ExpressionSyntax SubstituteExpressionGenerics(ExpressionSyntax expr, Dictionary<string, TypeSymbol> substitutionMap)
-	{
-		switch (expr)
-		{
-			case BinaryExpressionSyntax bin:
-				return new BinaryExpressionSyntax(bin.Span, SubstituteExpressionGenerics(bin.Left, substitutionMap), bin.Operator, SubstituteExpressionGenerics(bin.Right, substitutionMap));
-
-			case UnaryExpressionSyntax unary:
-				var newOp = unary.Operator;
-				if (newOp.StartsWith("(") && newOp.EndsWith(")"))
-				{
-					foreach (var kv in substitutionMap)
-					{
-						newOp = SubstituteTypeToken(newOp, kv.Key, kv.Value.Name);
-					}
-				}
-
-				return new UnaryExpressionSyntax(unary.Span, newOp, SubstituteExpressionGenerics(unary.Operand, substitutionMap));
-
-			case IsPatternExpressionSyntax isPat:
-				return new IsPatternExpressionSyntax(isPat.Span, SubstituteExpressionGenerics(isPat.Operand, substitutionMap), isPat.VariantName, isPat.BoundName);
-
-			case CallExpressionSyntax call:
-				var newTypeArgs = call.TypeArguments.Select(t =>
-				{
-					var substituted = t;
-					foreach (var kv in substitutionMap)
-					{
-						substituted = SubstituteTypeToken(substituted, kv.Key, kv.Value.Name);
-					}
-
-					return substituted;
-				}).ToList();
-				var newArgs = call.Arguments.Select(a => SubstituteExpressionGenerics(a, substitutionMap)).ToList();
-				return new CallExpressionSyntax(
-					call.Span,
-					call.FunctionName,
-					newTypeArgs,
-					newArgs,
-					call.ArgumentListSpan,
-					call.WrittenArgumentCount);
-
-			case StructInitializationExpressionSyntax structInit:
-				var newTypeName = structInit.StructTypeName;
-				foreach (var kv in substitutionMap)
-				{
-					newTypeName = SubstituteTypeToken(newTypeName, kv.Key, kv.Value.Name);
-				}
-
-				var newInits = structInit.Initializers.Select(i => new MemberInitializerSyntax(i.Span, i.MemberName, SubstituteExpressionGenerics(i.Expression, substitutionMap))).ToList();
-				return new StructInitializationExpressionSyntax(structInit.Span, newTypeName, newInits);
-
-			case MemberAccessExpressionSyntax m:
-				return new MemberAccessExpressionSyntax(m.Span, SubstituteExpressionGenerics(m.Expression, substitutionMap), m.MemberName);
-
-			case IndexExpressionSyntax idx:
-				return new IndexExpressionSyntax(idx.Span, SubstituteExpressionGenerics(idx.Left, substitutionMap), SubstituteExpressionGenerics(idx.Index, substitutionMap));
-
-			case BorrowExpressionSyntax b:
-				return new BorrowExpressionSyntax(b.Span, SubstituteExpressionGenerics(b.Expression, substitutionMap), b.IsMutable);
-
-			case HeapAllocationExpressionSyntax h:
-				return new HeapAllocationExpressionSyntax(h.Span, SubstituteExpressionGenerics(h.Expression, substitutionMap));
-
-			case ArrayInitializationExpressionSyntax arr:
-				return new ArrayInitializationExpressionSyntax(arr.Span, arr.Elements.Select(e => SubstituteExpressionGenerics(e, substitutionMap)).ToList());
-
-			case TernaryExpressionSyntax t:
-				return new TernaryExpressionSyntax(t.Span, SubstituteExpressionGenerics(t.Condition, substitutionMap), SubstituteExpressionGenerics(t.ThenExpression, substitutionMap), SubstituteExpressionGenerics(t.ElseExpression, substitutionMap));
-			case CoalesceExpressionSyntax c:
-				return new CoalesceExpressionSyntax(c.Span, SubstituteExpressionGenerics(c.Left, substitutionMap), SubstituteExpressionGenerics(c.Right, substitutionMap));
-
-			case OptionalChainExpressionSyntax oc:
-				return new OptionalChainExpressionSyntax(oc.Span, SubstituteExpressionGenerics(oc.Receiver, substitutionMap), oc.MemberName, oc.Arguments?.Select(a => SubstituteExpressionGenerics(a, substitutionMap)).ToList());
-
-			case DefaultExpressionSyntax def:
-				if (def.TypeName is null)
-					return def;
-
-				var newDefaultType = def.TypeName;
-				foreach (var kv in substitutionMap)
-				{
-					newDefaultType = SubstituteTypeToken(newDefaultType, kv.Key, kv.Value.Name);
-				}
-
-				return new DefaultExpressionSyntax(def.Span, newDefaultType);
-
-			case SizeofExpressionSyntax sof:
-				return new SizeofExpressionSyntax(sof.Span, SubstituteTypeName(sof.TypeName, substitutionMap));
-
-			case AlignofExpressionSyntax aof:
-				return new AlignofExpressionSyntax(aof.Span, SubstituteTypeName(aof.TypeName, substitutionMap));
-
-			case OffsetofExpressionSyntax oof:
-				return new OffsetofExpressionSyntax(oof.Span, SubstituteTypeName(oof.TypeName, substitutionMap), oof.Members);
-
-			default:
-				return expr;
 		}
 	}
 

@@ -287,14 +287,10 @@ public sealed class ValidationPass(BindingContext context)
 		}
 
 		// Validate monomorphized extension methods and constructors
-		var validatedMonomorphized = new HashSet<string>();
+		var validatedMonomorphized = new HashSet<SyntaxNode>(ReferenceEqualityComparer.Instance);
 		while (true)
 		{
-			var pending = context.MonomorphizedExtensionDecls.Where(d =>
-			{
-				var name = context.MonomorphizedExtensionNames[d];
-				return !validatedMonomorphized.Contains(name);
-			}).ToList();
+			var pending = context.MonomorphizedExtensionDecls.Where(declaration => !validatedMonomorphized.Contains(declaration)).ToList();
 
 			if (pending.Count == 0)
 				break;
@@ -302,7 +298,7 @@ public sealed class ValidationPass(BindingContext context)
 			foreach (var decl in pending)
 			{
 				var emitName = context.MonomorphizedExtensionNames[decl];
-				validatedMonomorphized.Add(emitName);
+				validatedMonomorphized.Add(decl);
 
 				if (context.SymbolUnits.TryGetValue(emitName, out var unit))
 				{

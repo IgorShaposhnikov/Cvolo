@@ -351,4 +351,35 @@ public sealed class OpenGenericTypeResolutionTests
 		Assert.Empty(context.MonomorphizedExtensionDecls);
 	}
 
+	/// <summary>
+	/// The method's lexical T may shadow an owner T, but their bound parameter
+	/// identities retain independent arguments.
+	/// </summary>
+	[Fact]
+	public void StructuredSubstitution_ComposesDistinctOwnerAndMethodParameters()
+	{
+		var context = new BindingContext();
+		var span = new TextSpan(0, 0);
+		var owner = new StructDeclarationSyntax(span, "Box", ["T"], []);
+		var method = new FunctionDeclarationSyntax(span, "T", "Read", ["T"], [], null!);
+		context.PushGenericScope("struct", "Box", owner.GenericParameters, owner);
+		var ownerParameter = context.ResolveType("T")!.Identity;
+		context.PopGenericScope();
+		context.PushGenericScope("method", "Read", method.GenericParameters, method);
+		var methodParameter = context.ResolveType("T")!.Identity;
+		context.PopGenericScope();
+
+		var ownerSubstitution = context.CreateGenericSubstitution(owner, owner.GenericParameters, [TypeSymbol.Int]);
+		var methodSubstitution = context.CreateGenericSubstitution(method, method.GenericParameters, [TypeSymbol.Long]);
+		var combined = ownerSubstitution.WithInner(methodSubstitution);
+
+		Assert.NotEqual(ownerParameter, methodParameter);
+		Assert.True(combined.TryGetArgument(ownerParameter, out var ownerArgument));
+		Assert.True(combined.TryGetArgument(methodParameter, out var methodArgument));
+		Assert.Same(TypeSymbol.Int, ownerArgument);
+		Assert.Same(TypeSymbol.Long, methodArgument);
+		Assert.Same(TypeSymbol.Long, context.ResolveType("T", combined));
+		Assert.Same(TypeSymbol.Int, context.ResolveType("T", ownerSubstitution));
+	}
+
 }

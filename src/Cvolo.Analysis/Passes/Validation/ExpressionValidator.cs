@@ -298,14 +298,21 @@ internal sealed class ExpressionValidator(
 								else if (context.ProtocolFunctionTemplates.TryGetValue(templateName, out var protocolTemplateDecl))
 									declaringTemplate = protocolTemplateDecl;
 							}
-							if (declaringTemplate is not null
-								&& writtenTypeArgs.Count < declaringTemplate.GenericParameters.Count)
+							var resolvedWrittenTypeArgs = writtenTypeArgs.Select(context.ResolveType).ToList();
+							if (declaringTemplate is not null && resolvedWrittenTypeArgs.Count < declaringTemplate.GenericParameters.Count)
 							{
-								for (var i = writtenTypeArgs.Count; i < declaringTemplate.GenericParameters.Count; i++)
+								var definingUnit = context.RequireFunctionTemplateUnit(declaringTemplate);
+								for (var i = resolvedWrittenTypeArgs.Count; i < declaringTemplate.GenericParameters.Count; i++)
 								{
 									var paramName = declaringTemplate.GenericParameters[i];
 									if (declaringTemplate.GenericParameterDefaults.TryGetValue(paramName, out var defaultTypeName))
-										writtenTypeArgs.Add(defaultTypeName);
+									{
+										var defaultType = context.ResolveDeclaredTypeInUnit(defaultTypeName, definingUnit);
+										if (defaultType is null)
+											return;
+
+										resolvedWrittenTypeArgs.Add(defaultType);
+									}
 									else
 									{
 										context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], call.Span,
@@ -321,7 +328,6 @@ internal sealed class ExpressionValidator(
 							// constructing a synthetic `Result<T,E>` runtime type here would enqueue bodies whose T/E
 							// cease to exist after the template scope is popped. Defer the constructor target until the
 							// enclosing owner is monomorphized with concrete arguments.
-							var resolvedWrittenTypeArgs = writtenTypeArgs.Select(context.ResolveType).ToList();
 							var hasOpenTypeArgument = resolvedWrittenTypeArgs.Any(t => t is not null && ContainsTypeParameter(t));
 							var openOwner = hasOpenTypeArgument ? context.ResolveType(call.FunctionName) : null;
 							var isOpenGenericConstructor = openOwner is not null
@@ -344,7 +350,7 @@ internal sealed class ExpressionValidator(
 							{
 								// Fallback to standard generic function monomorphization. An open T/E/... argument is
 								// deferred for the same reason as an open generic constructor above.
-								var typeArgs = writtenTypeArgs.Select(context.ResolveType).ToList();
+								var typeArgs = resolvedWrittenTypeArgs;
 								if (typeArgs.Any(t => t is not null && ContainsTypeParameter(t)))
 									return;
 
@@ -1683,6 +1689,14 @@ internal sealed class ExpressionValidator(
 
 		for (var i = 0; i < inferred.Length; i++)
 		{
+			if (inferred[i] is not null)
+				continue;
+
+			if (!templateDecl.GenericParameterDefaults.TryGetValue(genericParams[i], out var defaultTypeName))
+				return null;
+
+			var definingUnit = context.RequireFunctionTemplateUnit(templateDecl);
+			inferred[i] = context.ResolveDeclaredTypeInUnit(defaultTypeName, definingUnit);
 			if (inferred[i] is null)
 				return null;
 		}

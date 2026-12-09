@@ -178,7 +178,7 @@ internal sealed class ExtensionRegistrar(
 			// return types may name those parameters, and no concrete mangled signature exists until a call
 			// site supplies type arguments. Park it as a template on the owner; the call site instantiates it
 			// into the correct overload table (associated or instance) with the arguments already substituted.
-			if (method.GenericParameters.Count > 0 && method.GenericParameters.Any(p => context.ResolveType(p) is null))
+			if (method.GenericParameters.Count > 0)
 			{
 				var templateKey = (extendedType.Identity, baseMangledName);
 				if (!context.GenericExtensionMethodTemplates.TryGetValue(templateKey, out var methodTemplates))

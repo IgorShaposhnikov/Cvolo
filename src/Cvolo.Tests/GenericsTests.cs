@@ -69,6 +69,7 @@ public sealed class GenericsTests : CompilerTestBase
 	[InlineData("FunctionGenericDefaultCall", "42\n42")]
 	[InlineData("NestedGenericSpecialization", "42")]
 	[InlineData("GenericSubstitutionIdentity", "42")]
+	[InlineData("GenericOwnerMethodSubstitution", "42:42")]
 	public void Specialization_ExactOutput(string caseName, string expected)
 	{
 		foreach (var optimization in new[] { "-O0", "-O3" })
@@ -103,6 +104,20 @@ public sealed class GenericsTests : CompilerTestBase
 
 	/// <summary>
 	/// Explicit and defaulted trailing generic arguments must share one canonical key.
+	/// </summary>
+	[Fact]
+	public void FunctionGenericDefaults_UseDefiningNamespace()
+	{
+		var (_, context) = AnalyzeProject("Generics/DefinitionDefaults");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Producer.Read<", StringComparison.Ordinal)));
+		Assert.Equal("Producer.Read<int,Producer.Choice>", function.Name);
+		var aggregate = Assert.IsType<StructTypeSymbol>(context.ResolveType("Producer.Box<int>"));
+		Assert.Same(context.StructTypes["Producer.Choice"], aggregate.FindField("Other")!.Type);
+	}
+
+	/// <summary>
+	/// Explicit and defaulted trailing generic arguments share the same specialization.
 	/// </summary>
 	[Fact]
 	public void FunctionGenericDefaults_ProduceOneCanonicalSpecialization()
