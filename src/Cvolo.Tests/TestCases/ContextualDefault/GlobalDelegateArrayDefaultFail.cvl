@@ -1,0 +1,12 @@
+/// <summary>
+/// Feature: Implicit default of an array cannot form null safe delegates (CVL4196).
+/// </summary>
+
+delegate int Transform(int value);
+
+global Transform[2] Slots;
+
+int main()
+{
+    return 0;
+}

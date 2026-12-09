@@ -49,6 +49,7 @@ public sealed class NumericConversionTests : CompilerTestBase
 	[InlineData("SignedMinimaPositiveBare", "CVL1902")]
 	[InlineData("SignedMinimaNegatedPlus", "CVL1902")]
 	[InlineData("CastNativeIntegerGlobalReject", "CVL4020")]
+	[InlineData("NativeArithmeticGlobalReject", "CVL4020")]
 	[InlineData("OverflowWrapInexactFloatReject", "CVL4020")]
 	public void InvalidIntegerFloatConversions_AreRejected(string caseName, string expectedDiagnostic)
 	{
@@ -469,6 +470,52 @@ public sealed class NumericConversionTests : CompilerTestBase
 
 		var (runCode, _) = ExecuteBinary(caseName, Category);
 		Assert.Equal(0, runCode);
+	}
+
+
+	/// <summary>
+	/// Mixed native and fixed-width operations choose their common type using
+	/// the compilation target. The existing left-operand tie rule is retained.
+	/// </summary>
+	[Theory]
+	[InlineData("i686-pc-linux-gnu", 4, "long")]
+	[InlineData("x86_64-pc-linux-gnu", 8, "nint")]
+	public void MixedNativePromotionUsesTargetWidth(string triple, int pointerBytes, string expectedType)
+	{
+		var context = new BindingContext();
+		context.ConfigureTarget(TargetContext.Create(triple, pointerBytes));
+
+		var magnitude = new IntegerLiteralExpressionSyntax(default, 2147483647UL);
+		var native = new UnaryExpressionSyntax(default, "(nint)", magnitude);
+		var one = new IntegerLiteralExpressionSyntax(default, 1UL, "long");
+		var expression = new BinaryExpressionSyntax(default, native, "+", one);
+
+		var binding = BinaryExpressionBinder.Bind(context, expression, TypeSymbol.NInt, TypeSymbol.Long);
+		Assert.True(binding.IsSuccess);
+		Assert.Equal(expectedType, binding.OperationType!.Name);
+		Assert.True(NumericConversionSemantics.TryEvaluateIntegerConstant(expression, context, out var value, out var type));
+		Assert.Equal(expectedType, type!.Name);
+		Assert.Equal(new BigInteger(2147483648L), value);
+	}
+
+	/// <summary>
+	/// Right shifts use the signedness of the shifted operand, not the
+	/// signedness of the count. Explicit logical shift remains logical.
+	/// </summary>
+	[Theory]
+	[InlineData("uint", 2147483648UL, ">>", 1073741824L)]
+	[InlineData("int", 2147483648UL, ">>", -1073741824L)]
+	[InlineData("int", 2147483648UL, ">>>", 1073741824L)]
+	public void ConstantRightShiftUsesOperandSignedness(string typeName, ulong magnitude, string operation, long expected)
+	{
+		var context = new BindingContext();
+		var literal = new IntegerLiteralExpressionSyntax(default, magnitude, "uint");
+		var left = new UnaryExpressionSyntax(default, $"({typeName})", literal);
+		var count = new IntegerLiteralExpressionSyntax(default, 1UL);
+		var expression = new BinaryExpressionSyntax(default, left, operation, count);
+
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.EdgeOperand);
+		Assert.Equal(new BigInteger(expected), Assert.IsType<IntegerConstant>(result.Value).Value);
 	}
 
 }

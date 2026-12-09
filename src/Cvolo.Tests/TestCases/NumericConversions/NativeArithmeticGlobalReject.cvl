@@ -1,0 +1,11 @@
+/// <summary>
+/// Feature: A native integer arithmetic result retains its bound type and
+/// cannot implicitly initialize floating storage (CVL4020).
+/// </summary>
+
+public global double Invalid = (nint)40 + (nint)2;
+
+int main()
+{
+    return 0;
+}

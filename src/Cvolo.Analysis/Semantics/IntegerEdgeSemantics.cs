@@ -33,17 +33,17 @@ public static class IntegerEdgeSemantics
 		if (!resolved.IsSuccess || resolved.IsUserDefined || !resolved.HasIntegerEdgeGuards)
 			return IntegerEdgeConstantFailure.None;
 
-		if (!ConstantExpressionEvaluator.TryEvaluateTypedInteger(resolved.Syntax.Right, context, out var right, out _, IntegerConstantPolicy.EdgeOperand))
+		if (ConstantExpressionEvaluator.Evaluate(resolved.Syntax.Right, context, IntegerConstantPolicy.EdgeOperand) is not IntegerConstant right)
 			return IntegerEdgeConstantFailure.None;
 
 		BigInteger? left = null;
 		if (resolved.IntegerEdgeCheckSignedMinMinusOne
-			&& ConstantExpressionEvaluator.TryEvaluateTypedInteger(resolved.Syntax.Left, context, out var dividend, out _, IntegerConstantPolicy.EdgeOperand))
+			&& ConstantExpressionEvaluator.Evaluate(resolved.Syntax.Left, context, IntegerConstantPolicy.EdgeOperand) is IntegerConstant dividend)
 		{
-			left = dividend;
+			left = dividend.Value;
 		}
 
-		return IntegerConstantOperations.ClassifyEdge(resolved, left, right, context?.Target);
+		return IntegerConstantOperations.ClassifyEdge(resolved, left, right.Value, context?.Target);
 	}
 
 	/// <summary>
@@ -53,9 +53,9 @@ public static class IntegerEdgeSemantics
 	/// </summary>
 	public static bool TryEvaluateIntegerConstant(ExpressionSyntax expression, out long value)
 	{
-		if (ConstantExpressionEvaluator.TryEvaluateTypedInteger(expression, null, out var integer, out _, IntegerConstantPolicy.EdgeOperand))
+		if (ConstantExpressionEvaluator.Evaluate(expression, null, IntegerConstantPolicy.EdgeOperand) is IntegerConstant integer)
 		{
-			value = (long)IntegerConstantOperations.Normalize(integer, 64, true);
+			value = (long)IntegerConstantOperations.Normalize(integer.Value, 64, true);
 			return true;
 		}
 

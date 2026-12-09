@@ -2110,6 +2110,54 @@ internal sealed class ExpressionValidator(
 	}
 
 	/// <summary>
+	/// Distinguishes implicit global storage from explicit field defaults.
+	/// Only explicit defaults require semantic defaultability; reserved
+	/// storage preserves the legacy unbound formation contract.
+	/// </summary>
+	internal void ValidateGlobalDefaultSlots(TypeSymbol target, ExpressionSyntax? initializer, TextSpan origin)
+	{
+		if (initializer is null)
+		{
+			ValidateImplicitGlobalStorage(target, origin);
+			return;
+		}
+
+		if (initializer is not StructInitializationExpressionSyntax aggregate || target is not StructTypeSymbol structure)
+			return;
+
+		foreach (var field in structure.Fields)
+		{
+			var member = aggregate.Initializers.FirstOrDefault(candidate => candidate.MemberName == field.Name);
+			if (member is null)
+			{
+				ValidateImplicitGlobalStorage(field.Type, aggregate.Span);
+			}
+			else if (member.Expression is DefaultExpressionSyntax fieldDefault)
+			{
+				BindFieldSlotDefault(fieldDefault, field.Type, structure.Name, field.Name, new SymbolTable());
+			}
+			else
+			{
+				ValidateGlobalDefaultSlots(field.Type, member.Expression, member.Expression.Span);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Enforces the safe-delegate invariant without requiring default(T)
+	/// eligibility for storage that has no explicit initializer.
+	/// </summary>
+	private void ValidateImplicitGlobalStorage(TypeSymbol type, TextSpan origin)
+	{
+		if (context.Defaultability.GetImplicitGlobalStorageFailure(type) is not { } reason)
+			return;
+
+		context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], origin,
+			$"Type '{type.Name}' cannot be implicitly initialized in global storage: {reason}",
+			DiagnosticIds.DefaultNotAllowedForType);
+	}
+
+	/// <summary>
 	/// Resolves an enum type name used as a scoped-variant-access receiver
 	/// (e.g. the 'Status' in 'Status.Active', possibly namespaced). Returns null
 	/// when the receiver is a value expression rather than an enum type name.

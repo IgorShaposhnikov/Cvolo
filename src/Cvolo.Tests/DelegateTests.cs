@@ -75,4 +75,37 @@ public sealed class DelegateTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
 	}
+
+	/// <summary>
+	/// Global function-group initializers retain the selected overload and
+	/// are encoded as a nonnull static thunk, at either optimization level.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void StaticDelegateRelocationInvokesSelectedFunction(string optimization)
+	{
+		const string caseName = "StaticDelegateRelocation";
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Invalid static groups fail during semantic binding, never with a null
+	/// initializer or a missing LLVM function declaration.
+	/// </summary>
+	[Theory]
+	[InlineData("StaticDelegateUnknownGroup")]
+	[InlineData("StaticDelegateUnsafeGroup")]
+	public void InvalidStaticDelegateRelocationIsRejected(string caseName)
+	{
+		var (exitCode, _, stderr) = RunCompiler($"{Category}/{caseName}.cvl");
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL1302", stderr);
+	}
+
 }

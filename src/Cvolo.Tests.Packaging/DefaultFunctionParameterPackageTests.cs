@@ -59,6 +59,16 @@ public double Rounded(double value = 16777217.0f)
 {
     return value;
 }
+
+public enum Mode : ulong
+{
+    High = 9223372036854775808UL
+}
+
+public Mode Select(Mode value = Mode.High)
+{
+    return value;
+}
 """);
 
 		var signingKey = Path.Combine(_root, "default-parameters.key");
@@ -93,6 +103,11 @@ public double Rounded(double value = 16777217.0f)
 
 			var rounded = Assert.Single(unit.Functions, candidate => candidate.Name == "Rounded");
 			Assert.Equal("4170000000000000", Assert.Single(rounded.Parameters).Default!.FloatingBits);
+
+			var select = Assert.Single(unit.Functions, candidate => candidate.Name == "Select");
+			var enumDefault = Assert.Single(select.Parameters).Default!;
+			Assert.StartsWith("type-key-v1:", enumDefault.EnumIdentity);
+			Assert.Equal("8000000000000000", enumDefault.EnumBits);
 		}
 
 		var cache = new PackageCache(Path.Combine(_root, "cache"));
@@ -123,7 +138,8 @@ int main()
         && Half() == Half(18446744073709551615UL / 2UL)
         && Wrapped() == (-2147483647L - 1L)
         && Wrapped() == Wrapped(2147483647 + 1)
-        && Rounded() == 16777216.0 && Rounded() == Rounded(16777217.0f) ? 0 : 1;
+        && Rounded() == 16777216.0 && Rounded() == Rounded(16777217.0f)
+        && Select() == Mode.High && Select() == Select(Mode.High) ? 0 : 1;
 }
 """);
 
@@ -240,6 +256,112 @@ int main()
 			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
 		else
 			Assert.Contains(binder.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == "CVL4227");
+	}
+
+	/// <summary>
+	/// An enum's external identity and variant bits survive metadata
+	/// roundtrip and participate in default payload equality.
+	/// </summary>
+	[Fact]
+	public void EnumDefaultMetadataRetainsProducerFacts()
+	{
+		var original = new BoundDefaultArgument(BoundDefaultArgumentKind.EnumValue, "Api.Mode", "High", "Api.Mode")
+		{
+			EnumIdentity = "type-key-v1:producer",
+			EnumBits = "8000000000000000"
+		};
+
+		var serialized = PackageApiParameterDefault.From(original)!;
+		var decoded = JsonSerializer.Deserialize<PackageApiParameterDefault>(JsonSerializer.Serialize(serialized))!;
+		Assert.Equal(original, decoded.ToBoundArgument());
+		Assert.NotEqual(original, (decoded with { EnumIdentity = "type-key-v1:other" }).ToBoundArgument());
+		Assert.NotEqual(original, (decoded with { EnumBits = "0000000000000000" }).ToBoundArgument());
+		Assert.Null((decoded with { EnumBits = "not-bits" }).ToBoundArgument());
+		Assert.Null((decoded with { EnumBits = null }).ToBoundArgument());
+	}
+
+	/// <summary>
+	/// Imported enum defaults must match the producer declaration and variant,
+	/// even when the consumer presents the same namespace and type name.
+	/// Legacy payloads without an external key remain readable.
+	/// </summary>
+	[Theory]
+	[InlineData("DefaultApi", "1.0.0", 1, true)]
+	[InlineData("OtherApi", "1.0.0", 1, false)]
+	[InlineData("DefaultApi", "2.0.0", 1, false)]
+	[InlineData("DefaultApi", "1.0.0", 2, false)]
+	public void ImportedEnumDefaultChecksProducerIdentityAndVariant(string packageId, string version, int variantValue, bool valid)
+	{
+		var legacy = new PackageApiParameterDefault("EnumValue", "DefaultApi.Mode", "High", "DefaultApi.Mode");
+		var producer = BindEnumDefault("DefaultApi", "1.0.0", 1, legacy);
+		Assert.False(producer.Diagnostics.HasErrors, string.Join(Environment.NewLine, producer.Diagnostics.Diagnostics));
+
+		var enumType = producer.Context.EnumTypes["DefaultApi.Mode"];
+		Assert.True(enumType.Identity.TryGetExternalKey(out var identity));
+
+		var payload = legacy with { EnumIdentity = identity, EnumBits = "0000000000000001" };
+		var consumer = BindEnumDefault(packageId, version, variantValue, payload);
+
+		if (valid)
+		{
+			Assert.False(consumer.Diagnostics.HasErrors, string.Join(Environment.NewLine, consumer.Diagnostics.Diagnostics));
+		}
+		else
+		{
+			Assert.Contains(consumer.Diagnostics.Diagnostics, diagnostic => diagnostic.Id == "CVL4227");
+		}
+	}
+
+	/// <summary>
+	/// Rehydrates a fresh external declaration and its default through the
+	/// same metadata and binding boundary used by installed packages.
+	/// </summary>
+	private static Binder BindEnumDefault(string packageId, string version, int variantValue, PackageApiParameterDefault payload)
+	{
+		var metadata = new PackageApiMetadata
+		{
+			Units =
+			[
+				new PackageApiUnit
+				{
+					Namespace = "DefaultApi",
+					Enums =
+					[
+						new PackageApiEnum
+						{
+							Name = "Mode",
+							StorageType = "ulong",
+							Variants =
+							[
+								new PackageApiEnumVariant
+								{
+									Name = "High",
+									Value = new PackageApiEnumExpression { Kind = "integer", IntegerValue = (ulong)variantValue, IntegerType = "ulong" }
+								}
+							]
+						}
+					],
+					Functions =
+					[
+						new PackageApiFunction
+						{
+							Name = "Select",
+							ReturnType = "DefaultApi.Mode",
+							Parameters = [new PackageApiParameter("DefaultApi.Mode", "value", payload)]
+						}
+					]
+				}
+			]
+		};
+
+		var unit = Assert.Single(metadata.CreateCompilationUnits(packageId, version));
+		var binder = new Binder();
+		binder.Context.ConfigureTarget(TargetContext.Create("x86_64-pc-linux-gnu", 8));
+		binder.Context.FileContexts[unit] = unit.Context;
+		binder.Context.ExternalPackageUnits.Add(unit);
+		binder.Context.RegisterPackageUnit(unit.Context, packageId, version, artifactFingerprint: null);
+		binder.Bind([unit]);
+		return binder;
 	}
 
 	private static (int ExitCode, string Output) CompileWithCapturedOutput(ICompilerDriver driver, string projectPath)

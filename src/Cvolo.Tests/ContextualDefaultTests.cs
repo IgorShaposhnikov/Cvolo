@@ -18,6 +18,7 @@ public sealed class ContextualDefaultTests : CompilerTestBase
 	[InlineData("GlobalDefaultStruct", "0 0")]
 	[InlineData("BareFieldDefaults", "0")]
 	[InlineData("GlobalBareFieldDefaults", "0")]
+	[InlineData("GlobalTaggedDefaults", "NNN 0")]
 	[InlineData("DefaultArrayOfTaggedOption", "NNN 0")]
 	[InlineData("DefaultNestedStructOption", "none 0")]
 	[InlineData("DefaultEmptyArrayInit", "NN")]
@@ -60,6 +61,11 @@ public sealed class ContextualDefaultTests : CompilerTestBase
 	[InlineData("DefaultArgumentStringFail", "CVL4196")]
 	[InlineData("DefaultOptionalVoidFail", "CVL4019")]
 	[InlineData("DefaultMissingFieldFail", "CVL4081")]
+	[InlineData("GlobalDelegateFieldDefaultFail", "CVL4196")]
+	[InlineData("GlobalDelegateFieldOmittedFail", "CVL4196")]
+	[InlineData("GlobalDelegateArrayDefaultFail", "CVL4196")]
+	[InlineData("GlobalExplicitReferenceDefaultFail", "CVL4196")]
+	[InlineData("GlobalReferenceAndDelegateStorageFail", "CVL4196")]
 	[InlineData("DefaultNoneToRawPtrFail", "CVL4188")]
 	public void Semantic_Rejections(string caseName, string expectedError)
 	{

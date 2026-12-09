@@ -43,7 +43,16 @@ internal static class DefaultArgumentBinder
 
 		var result = ConstantExpressionEvaluator.EvaluateDefaultArgument(expression, targetType, context);
 		if (BindValue(result, targetType, context) is { } bound)
+		{
+			if (parameter.ImportedDefault is { EnumBits: { } expectedBits }
+				&& !string.Equals(bound.EnumBits, expectedBits, StringComparison.OrdinalIgnoreCase))
+			{
+				Report(context, span, $"Imported enum default for parameter '{parameter.Name}' has a stale variant value.", DiagnosticIds.DefaultParameterConversionInvalid);
+				return null;
+			}
+
 			return bound;
+		}
 
 		if (targetType is EnumTypeSymbol)
 		{
@@ -84,6 +93,12 @@ internal static class DefaultArgumentBinder
 		var producerType = TypeSymbol.FromName(imported.TypeName) ?? context.ResolveType(imported.TypeName);
 		if (producerType is null || !producerType.Equals(target))
 			return false;
+
+		if (imported.EnumIdentity is { } expectedIdentity
+			&& (target is not EnumTypeSymbol || !target.Identity.TryGetExternalKey(out var actualIdentity) || actualIdentity != expectedIdentity))
+		{
+			return false;
+		}
 
 		if (imported.NativeIntegerValue is not { } text)
 			return true;
@@ -147,7 +162,11 @@ internal static class DefaultArgumentBinder
 		switch (result)
 		{
 			case EnumConstant variant when target.Identity.Equals(variant.Type):
-				return new BoundDefaultArgument(BoundDefaultArgumentKind.EnumValue, variant.TypeName, variant.Variant, variant.TypeName);
+				return new BoundDefaultArgument(BoundDefaultArgumentKind.EnumValue, variant.TypeName, variant.Variant, variant.TypeName)
+				{
+					EnumIdentity = variant.Type.TryGetExternalKey(out var identity) ? identity : null,
+					EnumBits = unchecked((ulong)variant.Value).ToString("X16", CultureInfo.InvariantCulture)
+				};
 
 			case BooleanConstant boolean when target.Equals(TypeSymbol.Bool):
 				return new BoundDefaultArgument(BoundDefaultArgumentKind.Boolean, target.Name, boolean.Value ? "true" : "false");

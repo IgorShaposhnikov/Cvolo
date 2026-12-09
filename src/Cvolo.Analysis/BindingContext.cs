@@ -428,6 +428,19 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Encodes the existing int-valued enum metadata surface through the
+	/// shared semantic query, never by recalculating variant facts in LLVM.
+	/// </summary>
+	public int RequireEnumMetadata(EnumTypeSymbol enumeration, string member)
+	{
+		var result = Constants.ConstantExpressionEvaluator.EvaluateEnumMetadata(enumeration, member, this, Constants.IntegerConstantPolicy.GlobalInitializer);
+		if (result is Constants.IntegerConstant integer)
+			return (int)integer.Value;
+
+		throw new InvalidOperationException("No concrete enum metadata constant is available for emission.");
+	}
+
+	/// <summary>
 	/// Lambda expressions bound against an expected delegate type (§4/§5).
 	/// Keyed by the lambda AST node so the safety pass and code generator can find them.
 	/// </summary>

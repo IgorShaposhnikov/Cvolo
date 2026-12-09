@@ -1,0 +1,19 @@
+/// <summary>
+/// Feature: Omitted global fields require a valid default recipe; a safe delegate
+/// cannot be initialized to zero (CVL4196).
+/// </summary>
+
+delegate int Transform(int value);
+
+struct Slot
+{
+    Transform Handler;
+    int Id;
+}
+
+global Slot Value = Slot { Id = 1 };
+
+int main()
+{
+    return 0;
+}

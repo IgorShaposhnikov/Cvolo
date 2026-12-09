@@ -271,20 +271,20 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		_ => null
 	};
 
+	/// <summary>
+	/// Uses the selected operation result rather than approximating every
+	/// integer binary initializer as int. Native and unsigned result types
+	/// retain their actual conversion restrictions.
+	/// </summary>
 	private TypeSymbol? GetBinaryConstantType(BinaryExpressionSyntax binary)
 	{
-		var left = GetConstantInitializerType(binary.Left);
-		var right = GetConstantInitializerType(binary.Right);
-		if (left is null || right is null)
-			return null;
-
-		if (binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">=")
-			return TypeSymbol.Bool;
-
-		if (TypeSymbol.IsFloatingPointType(left) || TypeSymbol.IsFloatingPointType(right))
-			return left.Equals(TypeSymbol.Double) || right.Equals(TypeSymbol.Double) ? TypeSymbol.Double : TypeSymbol.Float;
-
-		return TypeSymbol.Int;
+		return ConstantExpressionEvaluator.Evaluate(binary, context, IntegerConstantPolicy.GlobalInitializer) switch
+		{
+			IntegerConstant integer => integer.Type,
+			FloatingConstant floating => floating.Type,
+			BooleanConstant => TypeSymbol.Bool,
+			_ => null
+		};
 	}
 
 	/// <summary>

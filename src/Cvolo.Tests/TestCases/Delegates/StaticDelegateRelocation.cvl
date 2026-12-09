@@ -1,0 +1,23 @@
+/// <summary>
+/// Feature: Static safe delegates refer to the selected noncapturing overload.
+/// </summary>
+
+delegate int Transform(int value);
+
+global Transform First = Add;
+global Transform Second = Add;
+
+int Add(int value)
+{
+    return value + 1;
+}
+
+long Add(long value)
+{
+    return value + 2L;
+}
+
+int main()
+{
+    return First(40) == 41 && Second(41) == 42 ? 0 : 1;
+}

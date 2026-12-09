@@ -1,0 +1,17 @@
+/// <summary>
+/// Feature: A static safe delegate cannot erase an unsafe callable contract (CVL1302).
+/// </summary>
+
+delegate int Transform(int value);
+
+global Transform Slot = Dangerous;
+
+unsafe int Dangerous(int value)
+{
+    return value;
+}
+
+int main()
+{
+    return 0;
+}

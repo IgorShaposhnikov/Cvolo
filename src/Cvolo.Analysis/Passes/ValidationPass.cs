@@ -150,14 +150,27 @@ public sealed class ValidationPass(BindingContext context)
 					if (symbol is null)
 						continue;
 
+					// Imported globals are external declarations; their storage
+					// formation was performed by the producer.
+					if (context.ExternalPackageUnits.Contains(unit))
+						continue;
+
+					var diagnosticStart = context.Diagnostics.Diagnostics.Count;
 					if (global.Initializer is not null)
 						BindGlobalInitializerBinaries(global.Initializer);
 
-					// Function-group relocations are a distinct formation path,
-					// not numeric constants. Preserve the legacy path until a
-					// relocation plan is implemented.
-					if (symbol.Type is not DelegateTypeSymbol || global.Initializer is not IdentifierExpressionSyntax)
+					Expressions.ValidateGlobalDefaultSlots(symbol.Type, global.Initializer, global.Span);
+					if (context.Diagnostics.Diagnostics.Skip(diagnosticStart).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+						continue;
+
+					if (symbol.Type is DelegateTypeSymbol delegateType && global.Initializer is IdentifierExpressionSyntax group)
+					{
+						BindStaticFunctionInitializer(symbol, delegateType, group);
+					}
+					else
+					{
 						symbol.StaticInitializer = new StaticInitializerPlanner(context).Build(symbol.Type, global.Initializer);
+					}
 				}
 				else if (member is FunctionDeclarationSyntax func)
 				{
@@ -322,6 +335,34 @@ public sealed class ValidationPass(BindingContext context)
 		}
 
 		_validation.NoAlias.Complete(context);
+	}
+
+	/// <summary>
+	/// Resolves a global function group with the ordinary delegate conversion
+	/// rules. Only context-free internal functions can form safe static thunks.
+	/// Native addresses require the existing explicit unsafe executable path.
+	/// </summary>
+	private void BindStaticFunctionInitializer(Symbols.VariableSymbol symbol, DelegateTypeSymbol delegateType, IdentifierExpressionSyntax group)
+	{
+		var fileContext = context.FileContexts[context.CurrentUnit!];
+		if (delegateType.IsNative)
+		{
+			context.Diagnostics.Report(fileContext, group.Span, "A native delegate global requires executable explicit function-address initialization.", DiagnosticIds.InvalidFunctionConversion);
+			return;
+		}
+
+		CheckFunctionGroupConversion(group, delegateType, new SymbolTable());
+		if (!context.ResolvedFunctionConversions.TryGetValue(group, out var selected))
+			return;
+
+		if (selected.IsNativeAbi || selected.IsExtern || selected.IntrinsicName is not null
+			|| selected.SafetyTier != SafetyTier.Safe || selected.Parameters.Any(parameter => parameter.Name == "this"))
+		{
+			context.Diagnostics.Report(fileContext, group.Span, "A static safe delegate must refer to a context-free safe internal function.", DiagnosticIds.InvalidFunctionConversion);
+			return;
+		}
+
+		symbol.StaticInitializer = new StaticFunctionInitializer(delegateType.Identity, selected.Name);
 	}
 
 	/// <summary>

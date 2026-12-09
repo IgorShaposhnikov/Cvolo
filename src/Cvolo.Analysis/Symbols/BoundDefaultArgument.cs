@@ -35,6 +35,13 @@ public sealed record BoundDefaultArgument(
 	/// </summary>
 	public string? FloatingBits { get; init; }
 
+	/// <summary>
+	/// Stable producer type identity and exact variant storage bits.
+	/// Detached and legacy defaults may lack the external key.
+	/// </summary>
+	public string? EnumIdentity { get; init; }
+	public string? EnumBits { get; init; }
+
 	public ExpressionSyntax CreateExpression(TextSpan span)
 		=> Kind switch
 		{
@@ -74,7 +81,7 @@ public sealed record BoundDefaultArgument(
 		if (string.IsNullOrWhiteSpace(TypeName) || Value is null || (Kind != BoundDefaultArgumentKind.Floating && FloatingBits is not null))
 			return false;
 
-		if (Kind != BoundDefaultArgumentKind.EnumValue && EnumTypeName is not null)
+		if (Kind != BoundDefaultArgumentKind.EnumValue && (EnumTypeName is not null || EnumIdentity is not null || EnumBits is not null))
 			return false;
 
 		return Kind switch
@@ -85,7 +92,9 @@ public sealed record BoundDefaultArgument(
 			BoundDefaultArgumentKind.Floating => TryGetFloatingValue(out _),
 			BoundDefaultArgumentKind.String => TypeName == "string",
 			BoundDefaultArgumentKind.DefaultValue => !string.IsNullOrWhiteSpace(Value),
-			BoundDefaultArgumentKind.EnumValue => EnumTypeName == TypeName && !string.IsNullOrWhiteSpace(Value),
+			BoundDefaultArgumentKind.EnumValue => EnumTypeName == TypeName && !string.IsNullOrWhiteSpace(Value)
+				&& (EnumIdentity is null || (EnumIdentity.StartsWith("type-key-v1:", StringComparison.Ordinal) && EnumBits is not null))
+				&& (EnumBits is null || (EnumBits.Length == 16 && ulong.TryParse(EnumBits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out _))),
 			_ => false
 		};
 	}

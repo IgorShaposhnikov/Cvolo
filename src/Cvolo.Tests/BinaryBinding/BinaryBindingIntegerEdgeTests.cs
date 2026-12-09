@@ -233,4 +233,23 @@ public sealed class BinaryBindingIntegerEdgeTests : BinaryBindingTestBase
             candidate => candidate.IsUserDefined);
         Assert.False(binding.HasIntegerEdgeGuards);
     }
+
+    /// <summary>
+    /// Right shift sign extension follows the shifted operand. Independent
+    /// expected values must hold for both constant and executable forms.
+    /// </summary>
+    [Theory]
+    [InlineData("-O0")]
+    [InlineData("-O3")]
+    public void RightShiftUsesOperandSignedness(string optimization)
+    {
+        const string caseName = "RightShiftSignedness";
+        var fileName = Fixture(Group, caseName);
+        var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+        AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+        var (runCode, _) = ExecuteBinary(caseName, $"{Root}/{Group}");
+        Assert.Equal(0, runCode);
+    }
+
 }
