@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Symbols.Base;
-using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Analysis.HIR;
 
