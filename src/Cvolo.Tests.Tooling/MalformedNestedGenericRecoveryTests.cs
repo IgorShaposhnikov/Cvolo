@@ -65,4 +65,56 @@ public sealed class MalformedNestedGenericRecoveryTests
         var opening = source.LastIndexOf(fixtureName == "Again" ? "Pair<<" : "Pair< <", StringComparison.Ordinal);
         Assert.Equal(opening + (fixtureName == "Again" ? 5 : 6), root.Location.Span.Start);
     }
+
+    /// <summary>
+    /// A malformed local generic must not erase the enclosing function or
+    /// the references and local classifications in independent statements.
+    /// </summary>
+    [Theory]
+    [InlineData("Box<int", "CVL4174")]
+    [InlineData("Box<int,", "CVL4174")]
+    [InlineData("Box<int, int", "CVL4174")]
+    [InlineData("Box<,int>", "CVL4174")]
+    [InlineData("val Box<> broken;", "CVL4173")]
+    [InlineData("val Box<int,> broken;", "CVL4174")]
+    [InlineData("var Box<,int> broken;", "CVL4174")]
+    [InlineData("val broken = Add<>(1, 2);", "CVL4173")]
+    public void MalformedLocalGeneric_PreservesIndependentStatements(string fragment, string diagnosticId)
+    {
+        var source = Source("LocalRecovery");
+        using var fixture = TempProject.Create(("Main.cvl", source));
+        var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+        var id = project.GetDocumentId("Main.cvl");
+        var initial = project.InitialSnapshot;
+        var baseline = initial.GetDocument(id);
+        Assert.Empty(baseline.GetDiagnostics());
+
+        var baselineLenses = baseline.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References).ToArray();
+        Assert.Equal(2, baselineLenses.Length);
+        Assert.Equal(2, Assert.Single(baselineLenses, lens => baseline.Text.GetText(lens.Range) == "Add").ReferenceCount!.Count);
+
+        var offset = source.IndexOf("    val total", StringComparison.Ordinal);
+        var edited = initial.WithDocument(id, SourceText.From(source.Insert(offset, "    " + fragment + "\n")));
+        var document = edited.GetDocument(id);
+        var diagnostic = Assert.Single(document.GetDiagnostics());
+        Assert.Equal(diagnosticId, diagnostic.Id);
+        Assert.InRange(diagnostic.Location.Span.Start, offset + 4, offset + 4 + fragment.Length);
+        Assert.InRange(diagnostic.Location.Span.End, offset + 4, offset + 4 + fragment.Length);
+
+        var lenses = document.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References);
+        Assert.Equal(baselineLenses.Select(lens => (baseline.Text.GetText(lens.Range), lens.Title)),
+            lenses.Select(lens => (document.Text.GetText(lens.Range), lens.Title)));
+
+        foreach (var name in new[] { "sum", "total" })
+        {
+            var locals = document.GetSemanticTokens().Where(token => document.Text.GetText(token.Span) == name).ToArray();
+            Assert.Equal(2, locals.Length);
+            Assert.All(locals, token => Assert.Equal(ToolingSymbolKind.Local, token.Kind));
+        }
+
+        var restored = edited.WithDocument(id, SourceText.From(source)).GetDocument(id);
+        Assert.Empty(restored.GetDiagnostics());
+        Assert.Equal(baselineLenses.Select(lens => lens.Title),
+            restored.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References).Select(lens => lens.Title));
+    }
 }

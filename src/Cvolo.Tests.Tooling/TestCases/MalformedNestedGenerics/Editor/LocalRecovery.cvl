@@ -1,0 +1,15 @@
+/// <summary>
+/// Feature: editor recovery preserves independent local declarations and calls
+/// before and after a malformed generic inserted into a function body.
+/// </summary>
+int Add(int a, int b)
+{
+    return a + b;
+}
+
+int Main()
+{
+    val sum = Add(10, 20);
+    val total = Add(sum, 1);
+    return total;
+}

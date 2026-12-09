@@ -73,11 +73,6 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 		// shift expression. Detect malformed generic slots without changing lexer
 		// tokenization or the meaning of expression shift operators.
 		var invalidGeneric = FindMalformedGeneric(tokenStream.GetTokens());
-		if (invalidGeneric is { } badGeneric)
-		{
-			_malformedGenericSourceOffset = badGeneric.Span.Start;
-			_diagnostics.Report(context, badGeneric.Span, badGeneric.Message, badGeneric.Id);
-		}
 
 		// Destructor parameter lists are illegal in Cvolo. Diagnose the contents
 		// once and mask only the nonempty list for the recovery parse, preserving
@@ -90,7 +85,23 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 		// declarations and expressions can legally continue across physical lines.
 		// Diagnostics stay attached to the original offending word; ANTLR receives
 		// a same-length view with that word blanked, preserving all later offsets.
-		var standalone = FindStandaloneRecoveryTokens(tokenStream.GetTokens());
+		var standalone = FindStandaloneRecoveryTokens(tokenStream.GetTokens(), invalidGeneric);
+		// A malformed generic already removed by local recovery must not cause
+		// the enclosing top-level declaration to be masked or discarded.
+		if (invalidGeneric is { } badGeneric)
+		{
+			if (standalone.Any(item => !item.PreserveSource && item.RecoveryReplacement is null
+				&& item.Span.Start <= badGeneric.RecoveryStart && badGeneric.RecoveryStart < item.Span.End))
+			{
+				invalidGeneric = null;
+			}
+			else
+			{
+				_malformedGenericSourceOffset = badGeneric.Span.Start;
+				_diagnostics.Report(context, badGeneric.Span, badGeneric.Message, badGeneric.Id);
+			}
+		}
+
 		foreach (var stray in standalone)
 			_diagnostics.Report(context, stray.DiagnosticSpan ?? stray.Span, stray.Message, stray.DiagnosticId);
 
@@ -254,7 +265,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 	/// physical line break and a statement/declaration boundary: newline itself
 	/// does not terminate statements in Cvolo.
 	/// </summary>
-	private IReadOnlyList<StandaloneRecoveryToken> FindStandaloneRecoveryTokens(IList<IToken> tokens)
+	private IReadOnlyList<StandaloneRecoveryToken> FindStandaloneRecoveryTokens(IList<IToken> tokens, MalformedGeneric? invalidGeneric)
 	{
 		var visible = tokens.Where(t => t.Channel == Lexer.DefaultTokenChannel && t.Type != TokenConstants.EOF).ToArray();
 		var recovery = new List<StandaloneRecoveryToken>();
@@ -537,6 +548,38 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 				}
 			}
 
+			// A malformed generic in an explicitly marked local declaration can
+			// be skipped without discarding the enclosing function. Only accept
+			// a same-line semicolon and never scan through a brace or a new statement.
+			if (atBoundary && braceDepth > 0 && !atFileMember && !insideExtension && !insideFields
+				&& current.Type is CvoloLexer.VAL or CvoloLexer.VAR
+				&& invalidGeneric is { } localGeneric && localGeneric.RecoveryStart > current.StartIndex)
+			{
+				var recoveredLocal = false;
+				for (var j = i + 1; j < visible.Length && visible[j].Line == current.Line; j++)
+				{
+					var token = visible[j];
+					if (token.Type == CvoloLexer.SEMI)
+					{
+						if (localGeneric.RecoveryStart < token.StartIndex && localGeneric.Span.End <= token.StartIndex)
+						{
+							var span = new TextSpan(current.StartIndex, token.StopIndex + 1 - current.StartIndex);
+							recovery.Add(new StandaloneRecoveryToken(span, localGeneric.Message, localGeneric.Id, localGeneric.Span));
+							recoveredTokenIndices.Add(j);
+							recoveredLocal = true;
+							i = j;
+						}
+						break;
+					}
+
+					if (token.Type is CvoloLexer.LBRACE or CvoloLexer.RBRACE || IsStatementStarterKeyword(token.Type))
+						break;
+				}
+
+				if (recoveredLocal)
+					continue;
+			}
+
 			// Recover unfinished declaration-shaped input before a new control/declaration
 			// statement, regardless of whether its type is primitive, user-defined,
 			// optional, pointer, array, generic or reference. We inspect the tokens on
@@ -548,6 +591,7 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			{
 				var endToken = i;
 				var arrayDepth = 0;
+				var genericDepth = 0;
 				while (endToken + 1 < visible.Length && visible[endToken + 1].Line == current.Line)
 				{
 					var tokenType = visible[endToken + 1].Type;
@@ -567,6 +611,10 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 						arrayDepth++;
 					else if (tokenType == CvoloLexer.RBRACK && arrayDepth > 0)
 						arrayDepth--;
+					else if (arrayDepth == 0 && tokenType == CvoloLexer.LT)
+						genericDepth++;
+					else if (arrayDepth == 0 && tokenType == CvoloLexer.GT && genericDepth > 0)
+						genericDepth--;
 
 					endToken++;
 				}
@@ -585,32 +633,47 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 					// underline the actual missing part, not the next statement.
 					// The diagnostic must not depend on whether the next keyword is
 					// 'if', 'while', 'return', etc.
-					var missingInitializer = arrayDepth == 0 && last.Type == CvoloLexer.ASSIGN;
-					var hasVariableName = arrayDepth == 0 && last.Type == CvoloLexer.Identifier
+					var completeType = arrayDepth == 0 && genericDepth == 0;
+					var missingInitializer = completeType && last.Type == CvoloLexer.ASSIGN;
+					var hasVariableName = completeType && last.Type == CvoloLexer.Identifier
 						&& endToken > i
 						&& (current.Type is not (CvoloLexer.REF or CvoloLexer.REFVAR)
 							|| endToken > i + 1);
 					var duplicateName = hasVariableName
 						&& WasDeclaredEarlierInSameBrace(visible, i, last.Text!);
-					var message = arrayDepth > 0
-						? "Expected ']' to complete the array extent."
-						: endToken == i && current.Type is CvoloLexer.VAR or CvoloLexer.VAL
-							? $"Expected a variable name after '{current.Text}'."
-							: missingInitializer
-						? "Expected an initializer expression after '='."
-						: duplicateName
-							? $"Variable '{last.Text}' is already declared in this scope."
-						: hasVariableName
-							? "Expected ';' after variable declaration."
-							: "Expected a variable name after the type.";
+					string message;
+					if (arrayDepth > 0)
+						message = "Expected ']' to complete the array extent.";
+					else if (genericDepth > 0)
+						message = "Expected '>' to close the generic type argument list.";
+					else if (endToken == i && current.Type is CvoloLexer.VAR or CvoloLexer.VAL)
+						message = $"Expected a variable name after '{current.Text}'.";
+					else if (missingInitializer)
+						message = "Expected an initializer expression after '='.";
+					else if (duplicateName)
+						message = $"Variable '{last.Text}' is already declared in this scope.";
+					else if (hasVariableName)
+						message = "Expected ';' after variable declaration.";
+					else
+						message = "Expected a variable name after the type.";
+
+					var span = new TextSpan(current.StartIndex, end - current.StartIndex);
 					var errorSpan = missingInitializer || hasVariableName
 						? new TextSpan(last.StartIndex, end - last.StartIndex)
-						: new TextSpan(current.StartIndex, end - current.StartIndex);
-					recovery.Add(new StandaloneRecoveryToken(
-						new TextSpan(current.StartIndex, end - current.StartIndex),
-						message, duplicateName && !missingInitializer
-							? DiagnosticIds.VariableIsAlreadyDeclaredInThisScope
-							: DiagnosticIds.ExpectedToken, errorSpan));
+						: span;
+					var diagnosticId = duplicateName && !missingInitializer
+						? DiagnosticIds.VariableIsAlreadyDeclaredInThisScope
+						: DiagnosticIds.ExpectedToken;
+					// Preserve an exact malformed slot diagnostic if it belongs to
+					// this line, not a guessed location in a later statement.
+					if (invalidGeneric is { } generic && generic.RecoveryStart >= span.Start
+						&& generic.RecoveryStart < span.End && generic.Span.Start >= span.Start && generic.Span.End <= span.End)
+					{
+						message = generic.Message;
+						diagnosticId = generic.Id;
+						errorSpan = generic.Span;
+					}
+					recovery.Add(new StandaloneRecoveryToken(span, message, diagnosticId, errorSpan));
 					recoveredTokenIndices.Add(i);
 					recoveredTokenIndices.Add(endToken);
 					recoveredIncompleteType = true;
