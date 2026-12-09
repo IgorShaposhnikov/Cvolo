@@ -675,4 +675,51 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundAssociatedCalls", "Objects");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// A direct local receiver is an addressable place evaluated before the
+	/// declared operands. Omitted arguments retain receiver-adjusted ordinals.
+	/// </summary>
+	[Fact]
+	public void InstanceCallsRetainLocalReceiverAndDefaultOrigin()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundInstanceCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		foreach (var call in calls)
+		{
+			Assert.Equal(CallableKind.InstanceExtension, call.Selection.Kind);
+			var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+			Assert.Equal(HirPassingMode.ReadOnlyReference, receiver.PassingMode);
+			var place = Assert.IsType<HirLocalPlace>(body.GetOperation(call.ReceiverPlace!.Value));
+			Assert.Equal(place.Type, receiver.Source.Type);
+			Assert.True(place.Id.Ordinal < Assert.Single(call.Arguments).Ordinal);
+		}
+
+		var first = calls[0];
+		var omitted = Assert.IsType<HirDefault>(body.GetOperation(Assert.Single(first.Arguments)));
+		Assert.Equal(1, omitted.Origin.DefaultParameter);
+		var invalid = first with { ReceiverPlace = null };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(first.Id.Ordinal, invalid) }));
+		var receiverPlace = Assert.IsType<HirLocalPlace>(body.GetOperation(first.ReceiverPlace!.Value));
+		var forged = receiverPlace with { IsWritable = !receiverPlace.IsWritable };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(forged.Id.Ordinal, forged) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InstanceCallsPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundInstanceCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundInstanceCalls", "Objects");
+		Assert.Equal(0, runCode);
+	}
 }

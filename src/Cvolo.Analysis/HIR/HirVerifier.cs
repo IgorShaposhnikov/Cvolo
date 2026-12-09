@@ -233,13 +233,27 @@ internal static class HirVerifier
 
 				case HirCall call:
 				{
-					if (!call.Selection.IsValid() || call.Selection.ReceiverParameterCount != 0 || call.Selection.IsDelegate
-						|| call.Selection.Kind is not (CallableKind.Free or CallableKind.Associated)
+					if (!call.Selection.IsValid() || call.Selection.IsDelegate
+						|| call.Selection.Kind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
+						|| call.Selection.ReceiverParameterCount != (call.Selection.Kind == CallableKind.InstanceExtension ? 1 : 0)
+						|| (call.ReceiverPlace is not null) != (call.Selection.ReceiverParameterCount == 1)
 						|| call.Selection.IsVariadic || call.Signature.Callable.IsDependent || !call.Type.Equals(call.Signature.ReturnType)
 						|| !IsReturnStorage(body, call.Type)
 						|| call.Arguments.Length != call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
 						return false;
+
+					if (call.ReceiverPlace is { } receiverId)
+					{
+						if (Use(receiverId) is not HirLocalPlace receiverPlace || call.Selection.Receiver is not { } receiver
+							|| receiver.Source.Kind != HirReceiverKind.ExplicitValue || !receiverPlace.Type.Equals(receiver.Source.Type)
+							|| receiver.Source.IsMutable != receiverPlace.IsWritable || receiver.Origin != call.Origin || receiverPlace.Origin != receiver.Origin
+							|| receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+							|| !receiver.ParameterType.MatchesReference(receiverPlace.Type, receiver.PassingMode == HirPassingMode.MutableReference)
+							|| receiver.PassingMode == HirPassingMode.MutableReference && !receiverPlace.IsWritable
+							|| call.Arguments.Any(argument => argument.Ordinal <= receiverId.Ordinal))
+							return false;
+					}
 
 					for (var argumentIndex = 0; argumentIndex < call.Arguments.Length; argumentIndex++)
 					{
@@ -259,7 +273,7 @@ internal static class HirVerifier
 								return false;
 						}
 						else if (argument is not HirDefault omitted || omitted.Value != parameter.Default
-							|| omitted.Origin.DefaultParameter != argumentIndex || selected?.Kind != CallArgumentConversionKind.DefaultMaterialization)
+							|| omitted.Origin.DefaultParameter != argumentIndex + call.Selection.ReceiverParameterCount || selected?.Kind != CallArgumentConversionKind.DefaultMaterialization)
 						{
 							return false;
 						}
@@ -935,7 +949,7 @@ internal static class HirVerifier
 				HirOptionValue { Payload: { } payload } => Visit(payload),
 				HirResultValue { Payload: { } payload } => Visit(payload),
 				HirCatchValue catcher => Visit(catcher.Operand) && Visit(catcher.Fallback),
-				HirCall call => call.Arguments.All(Visit),
+				HirCall call => (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
 				HirTry attempt => VisitTry(attempt),

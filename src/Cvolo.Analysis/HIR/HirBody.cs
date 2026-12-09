@@ -133,8 +133,12 @@ internal sealed record HirResultValue(HirOperationId Id, HirOrigin Origin, TypeI
 internal sealed record HirCatchValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Operand, HirOperationId Fallback) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// A selected call evaluates its receiver place before the written arguments.
+/// The receiver is separate from declared argument ordinals and default origins.
+/// </summary>
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
-	ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type)
+	ImmutableArray<HirOperationId> Arguments, HirOperationId? ReceiverPlace = null) : HirValue(Id, Origin, Type)
 {
 	internal HirSignature Signature => Selection.Signature;
 	internal int WrittenArgumentCount => Selection.WrittenArgumentCount;

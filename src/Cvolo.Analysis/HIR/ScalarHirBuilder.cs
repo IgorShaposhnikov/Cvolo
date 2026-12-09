@@ -1163,30 +1163,57 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| type.Equals(TypeSymbol.Long.Identity) || type.Equals(TypeSymbol.Bool.Identity);
 	}
 
+	/// <summary>
+	/// Captures an explicit receiver backed by a lexical local. The selected
+	/// reference parameter determines the access mode; the local is not copied.
+	/// Projected, temporary and reference-valued receivers remain unsupported.
+	/// </summary>
+	private HirLocalPlace? BindCallReceiver(CallExpressionSyntax call, FunctionSymbol target, HirCallSelection selection)
+	{
+		if (selection.Receiver is not { Source: { Kind: HirReceiverKind.ExplicitValue, StoragePath: { } path } } receiver
+			|| target.Parameters[0].Type is not PointerTypeSymbol parameter
+			|| !parameter.Identity.Equals(receiver.ParameterType) || receiver.PassingMode != BindingContext.PassingMode(parameter)
+			|| FindLocal(path) is not { } local || !local.Type.Equals(receiver.Source.Type)
+			|| !local.Type.Equals(parameter.ReferencedType.Identity) || receiver.Source.IsMutable != local.IsMutable
+			|| parameter.IsMutable && !local.IsMutable)
+			return null;
+
+		return Add(new HirLocalPlace(NextId(), Origin(call), local.Type, local.Id, local.IsMutable));
+	}
+
 	private HirCall? BindCall(CallExpressionSyntax call)
 	{
 		if (!context.ResolvedCalls.TryGetValue(call, out var selected)
-			|| selected.CallableKind is not (CallableKind.Free or CallableKind.Associated)
-			|| selected.DeclaredParameterStart != 0 || selected.IsVariadic || selected.IsExtern
+			|| selected.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
+			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension ? 1 : 0) || selected.IsVariadic || selected.IsExtern
 			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
-			|| selected.IntrinsicName is not null || selected.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
+			|| selected.IntrinsicName is not null || selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
 			|| !IsReturnStorage(selected.ReturnType)
-			|| context.GetEffectiveCallArguments(call).Count != selected.Parameters.Count)
+			|| context.GetEffectiveCallArguments(call).Count != selected.TotalDeclaredParameterCount)
 			return null;
 
 		var selection = context.GetCallSelection(call);
 		if (selection is null || selection.Kind != selected.CallableKind
-			|| selection.Arguments.Length != selected.Parameters.Count || selection.ReceiverParameterCount != 0)
+			|| selection.Arguments.Length != selected.TotalDeclaredParameterCount || selection.ReceiverParameterCount != selected.DeclaredParameterStart)
 			return null;
 
 		var defaults = context.GetSelectedCallDefaults(call);
-		if (call.WrittenArgumentCount + defaults.Count != selected.Parameters.Count)
+		if (call.WrittenArgumentCount + defaults.Count != selected.TotalDeclaredParameterCount)
 			return null;
 
-		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
-		for (var index = 0; index < selected.Parameters.Count; index++)
+		HirOperationId? receiverPlace = null;
+		if (selected.IsInstanceExtension)
 		{
-			var parameter = selected.Parameters[index];
+			if (BindCallReceiver(call, selected, selection) is not { } receiver)
+				return null;
+
+			receiverPlace = receiver.Id;
+		}
+
+		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
+		for (var index = 0; index < selected.TotalDeclaredParameterCount; index++)
+		{
+			var parameter = selected.Parameters[index + selected.DeclaredParameterStart];
 			HirValue? argument;
 			if (index < call.WrittenArgumentCount)
 			{
@@ -1208,7 +1235,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (omitted != parameter.DefaultArgument)
 					return null;
 
-				var origin = new HirOrigin(filePath, call.ArgumentListSpan, index);
+				var origin = new HirOrigin(filePath, call.ArgumentListSpan, index + selected.DeclaredParameterStart);
 				argument = Add(new HirDefault(NextId(), origin, parameter.Type.Identity, omitted));
 			}
 
@@ -1219,7 +1246,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			arguments.Add(argument.Id);
 		}
 
-		var operation = Add(new HirCall(NextId(), Origin(call), selected.ReturnType.Identity, selection, arguments.ToImmutable()));
+		var operation = Add(new HirCall(NextId(), Origin(call), selected.ReturnType.Identity, selection, arguments.ToImmutable(), receiverPlace));
 		if (!_calls.TryAdd(call, operation.Id))
 			return null;
 
