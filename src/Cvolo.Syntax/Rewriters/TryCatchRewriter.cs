@@ -121,7 +121,8 @@ public sealed class TryCatchRewriter(
 		var nodes = Descendants(function.Body).ToArray();
 		var attempts = nodes.OfType<TryStatementSyntax>().ToArray();
 		if (attempts.Length == 0 || nodes.Any(node => node is CatchExpressionSyntax or LambdaExpressionSyntax
-			|| node is DeferStatementSyntax { TargetLabel: not null }))
+			|| node is DeferStatementSyntax { TargetLabel: not null }
+			|| node is DeferStatementSyntax deferred && Descendants(deferred).OfType<TryStatementSyntax>().Any()))
 			return false;
 
 		// The legacy ownership traversal does not yet model switch or unsafe

@@ -32,10 +32,15 @@ Result<int, Failure> Read(int value, int extra = 5)
     return Result<int, Failure> { Ok: value + extra };
 }
 
+void Record(int digit)
+{
+    trace = trace * 10 + digit;
+}
+
 int Compute(int input)
 {
     var int result = 0;
-    defer { trace = trace * 10 + 4; }
+    defer Record(4);
 
     try
     {
