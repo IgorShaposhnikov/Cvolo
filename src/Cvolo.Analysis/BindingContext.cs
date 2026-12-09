@@ -2396,6 +2396,7 @@ public sealed partial class BindingContext
 		{
 			Visibility = effectiveVisibility,
 			IsStrictMutability = isStrictMut,
+			IsDeclaredError = StructTypes[templateMangledName].IsDeclaredError,
 			IsSequentialLayout = isSequential
 		};
 		instantiatedType.MarkLayoutIncomplete();
@@ -3361,6 +3362,7 @@ public sealed partial class BindingContext
 			// (a substituted Failure<int> is still an [Error] union; Option<int> is still the
 			// canonical Option). Name/shape alone never grants these.
 			IsErrorUnion = templateSymbol?.IsErrorUnion ?? false,
+			IsDeclaredResult = templateSymbol?.IsDeclaredResult ?? false,
 			IsCanonicalOption = templateSymbol?.IsCanonicalOption ?? false,
 			IsMustUse = templateSymbol?.IsMustUse ?? false,
 			MustUseMessage = templateSymbol?.MustUseMessage

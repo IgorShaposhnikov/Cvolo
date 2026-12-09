@@ -56,7 +56,13 @@ public sealed class UnionTypeSymbol(string name, IReadOnlyList<UnionFieldSymbol>
 	/// Payload variants are still recursively defaultability-checked. Non-Option, non-Error unions
 	/// are rejected by the defaultability rules.
 	/// </summary>
-	public bool IsErrorUnion { get; set; }
+	public bool IsErrorUnion { get => IsDeclaredError; set => IsDeclaredError = value; }
+
+	/// <summary>
+	/// The declaration carries Result authorization. Consumers must additionally
+	/// inspect its resolved Ok and Err variants; matching names alone are not enough.
+	/// </summary>
+	internal bool IsDeclaredResult { get; init; }
 
 	/// <summary>
 	/// Set only by the compiler when the Base library's own <c>Option</c> declaration is

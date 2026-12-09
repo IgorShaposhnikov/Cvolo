@@ -85,6 +85,23 @@ internal sealed class ExpressionValidator(
 	/// </param>
 	public void Check(ExpressionSyntax expr, SymbolTable scope, TypeSymbol? expectedType = null)
 	{
+		CheckCore(expr, scope, expectedType, null);
+	}
+
+	private sealed record PreboundAssignmentRight(TypeSymbol? Type);
+
+	/// <summary>
+	/// Reuses the normal assignment checks after a try seam has selected its
+	/// invocation and classified its consumed value. The original invocation
+	/// retains its actual Result type; it must not be checked or selected again.
+	/// </summary>
+	internal void CheckPreboundAssignment(BinaryExpressionSyntax assignment, SymbolTable scope, TypeSymbol? rightType)
+	{
+		CheckCore(assignment, scope, null, new PreboundAssignmentRight(rightType));
+	}
+
+	private void CheckCore(ExpressionSyntax expr, SymbolTable scope, TypeSymbol? expectedType, PreboundAssignmentRight? preboundRight)
+	{
 		switch (expr)
 		{
 			case IdentifierExpressionSyntax id:
@@ -653,6 +670,17 @@ internal sealed class ExpressionValidator(
 				}
 			case BinaryExpressionSyntax bin:
 				{
+					TypeSymbol? RightType()
+					{
+						return preboundRight is null ? GetType(bin.Right, scope) : preboundRight.Type;
+					}
+
+					void CheckRight()
+					{
+						if (preboundRight is null)
+							Check(bin.Right, scope);
+					}
+
 					if (bin.Operator == "=")
 					{
 						// Conditional writeback (`user?.name = ...`) is deferred. The desugared compound
@@ -664,7 +692,7 @@ internal sealed class ExpressionValidator(
 							context.Diagnostics.Report(currentFileContext, writebackTarget.Span,
 								"An optional-chained member is not an assignment target; conditional writeback is not supported.",
 								DiagnosticIds.OptionalChainIsNotAssignable);
-							Check(bin.Right, scope);
+							CheckRight();
 							Check(bin.Left, scope);
 							break;
 						}
@@ -672,8 +700,8 @@ internal sealed class ExpressionValidator(
 						// Handle discard assignment: _ = Func();
 						if (bin.Left is IdentifierExpressionSyntax discardId && discardId.Name == "_")
 						{
-							Check(bin.Right, scope);
-							_ = GetOrBindBinaryExpression(bin, scope, final: true);
+							CheckRight();
+							_ = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
 							break;
 						}
 
@@ -693,19 +721,19 @@ internal sealed class ExpressionValidator(
 							if (isTargetTypedDelegateValue)
 							{
 								CheckDelegateValue(bin.Right, assigneeDelegate, scope);
-								_ = GetOrBindBinaryExpression(bin, scope, final: true);
+								_ = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
 								break;
 							}
 						}
 
 						// 1. Evaluate the right-hand side first (reads and moves happen here)
-						Check(bin.Right, scope);
+						CheckRight();
 
 						// Plain delegate-value assignment still has nominal/category compatibility rules
 						// even when no contextual conversion is involved. Native delegates are nominal,
 						// and safe/native representations never convert implicitly.
 						if (GetType(bin.Left, scope) is DelegateTypeSymbol assignmentDelegate
-							&& GetType(bin.Right, scope) is DelegateTypeSymbol assignedDelegate)
+							&& RightType() is DelegateTypeSymbol assignedDelegate)
 						{
 							var currentFileContext = context.FileContexts[context.CurrentUnit!];
 							if (assignmentDelegate.IsNative != assignedDelegate.IsNative)
@@ -736,7 +764,7 @@ internal sealed class ExpressionValidator(
 								// A writable `var ref T` or `global ref T` may rebind even
 								// though it cannot mutate the referenced T.
 								var rebindsReference = varSymbol.Type is PointerTypeSymbol &&
-									(GetType(bin.Right, scope) is PointerTypeSymbol ||
+									(RightType() is PointerTypeSymbol ||
 									 bin.Right is BorrowExpressionSyntax);
 								// A local `refvar T` binding remains writable even when the
 								// source declaration did not use the separate `var` keyword.
@@ -760,7 +788,7 @@ internal sealed class ExpressionValidator(
 									}
 								}
 
-								CheckEnumIntMismatch(varSymbol.Type, GetType(bin.Right, scope), bin.Span);
+								CheckEnumIntMismatch(varSymbol.Type, RightType(), bin.Span);
 							}
 							else
 							{
@@ -800,12 +828,12 @@ internal sealed class ExpressionValidator(
 					else
 					{
 						Check(bin.Left, scope);
-						Check(bin.Right, scope);
+						CheckRight();
 
 						// Binary operator semantics are selected exactly once after both operands have
 						// themselves been validated. The final descriptor is then reused by overload
 						// resolution, tooling, and code generation.
-						_ = GetOrBindBinaryExpression(bin, scope, final: true);
+						_ = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
 
 						// Statically-known invalid integer edges (zero divisor, signed MIN / -1,
 						// out-of-domain shift count) are rejected before code generation by the shared
@@ -816,7 +844,7 @@ internal sealed class ExpressionValidator(
 					// Assignment is compiler-owned rather than overloadable, but it is still a
 					// BinaryExpressionSyntax and therefore receives a canonical descriptor too.
 					if (bin.Operator == "=")
-						_ = GetOrBindBinaryExpression(bin, scope, final: true);
+						_ = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
 
 					break;
 				}
@@ -3005,13 +3033,13 @@ internal sealed class ExpressionValidator(
 	/// exactly once after declaration registration is complete. Error bindings are cached as final
 	/// results as well, so repeated type queries cannot repeat overload search or diagnostics.
 	/// </summary>
-	private ResolvedBinaryExpression GetOrBindBinaryExpression(BinaryExpressionSyntax binary, SymbolTable scope, bool final = false)
+	private ResolvedBinaryExpression GetOrBindBinaryExpression(BinaryExpressionSyntax binary, SymbolTable scope, bool final = false, PreboundAssignmentRight? preboundRight = null)
 	{
 		if (context.ResolvedBinaryExpressions.TryGetValue(binary, out var existing))
 			return existing;
 
 		var leftType = GetType(binary.Left, scope);
-		var rightType = GetType(binary.Right, scope);
+		var rightType = preboundRight is null ? GetType(binary.Right, scope) : preboundRight.Type;
 		var resolved = BinaryExpressionBinder.Bind(context, binary, leftType, rightType);
 
 		// A type probe can happen before a child call/lambda has itself been bound. Such an

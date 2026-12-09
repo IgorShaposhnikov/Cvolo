@@ -365,6 +365,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		{
 			RequiresProducerLayout = !isGenericTemplate && context.RequiresProducerLayout(unit),
 			IsCanonicalFormatter = !isGenericTemplate && mangledName == "Formatter" && IsBaseSdkDeclaration(unit),
+			IsDeclaredError = HasErrorAttribute(structDecl.Attributes),
 			IsStrictMutability = appliedAttrs.Contains("StrictMutability"),
 			IsSequentialLayout = appliedAttrs.Contains("SequentialLayout"),
 			Visibility = structDecl.Visibility,
@@ -518,6 +519,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			MustUseMessage = mustUseMsg,
 			IsUnsafe = unionDecl.IsUnsafe,
 			IsErrorUnion = HasErrorAttribute(unionDecl.Attributes),
+			IsDeclaredResult = FindResultAttribute(unionDecl.Attributes) is not null,
 			IsCanonicalOption = IsCanonicalOptionDeclaration(unit, unionDecl)
 		};
 
@@ -1237,6 +1239,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 		var enumSymbol = new EnumTypeSymbol(mangledName, variants, storageType, context.RegisterNominalIdentity(enumDecl, NominalDeclarationKind.Enum, mangledName))
 		{
 			HasExplicitStorageType = enumDecl.StorageType is not null,
+			IsDeclaredError = HasErrorAttribute(enumDecl.Attributes),
 			IsFlags = isFlags,
 			IsNonExhaustive = isNonExhaustive,
 			Visibility = enumDecl.Visibility,

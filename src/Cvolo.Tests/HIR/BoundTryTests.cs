@@ -1,0 +1,85 @@
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Statements;
+using Cvolo.Tests.Core;
+
+namespace Cvolo.Tests.HIR;
+
+public sealed class BoundTryTests : CompilerTestBase
+{
+	/// <summary>
+	/// Binding the original source preserves the complete invocation type,
+	/// but success locals and assignments consume the selected Ok payload.
+	/// Raw-only Err types are absent from the catch coverage obligation.
+	/// </summary>
+	[Fact]
+	public void TryPlanUsesSelectedOverloadAndOnlyCheckedErrorAlternatives()
+	{
+		var (_, context) = AnalyzeProject("TryCatch/BoundResultSelection.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var syntax = Assert.Single(main.Body!.Statements.OfType<TryStatementSyntax>());
+		var plan = Assert.IsType<HirTryPlan>(context.GetTryPlan(syntax));
+
+		var selected = Assert.Single(context.DeclaredFunctionSymbols.Values, function =>
+			function.Parameters.Count == 2 && function.Parameters[0].Type.Equals(TypeSymbol.Int)
+			&& function.Parameters[1].DefaultArgument?.Value == "5" && function.Name.StartsWith("Read", StringComparison.Ordinal));
+		var error = context.EnumTypes["SelectedError"];
+		var rawError = context.EnumTypes["RawError"];
+		Assert.Equal(error.Identity, Assert.Single(plan.ErrorAlternatives));
+		Assert.True(plan.HasFinally);
+		Assert.Equal(error.Identity, Assert.Single(plan.Catches).Error);
+		Assert.Equal(0, plan.Catches[0].VariantOrdinal);
+		Assert.Equal(5, plan.Steps.Length);
+
+		Assert.Equal(new[]
+		{
+			HirResultDisposition.Raw,
+			HirResultDisposition.CheckedValue,
+			HirResultDisposition.CheckedValue,
+			HirResultDisposition.Raw,
+			HirResultDisposition.CheckedDiscard
+		}, plan.Steps.Select(step => step.Disposition));
+		Assert.Equal(Enumerable.Range(0, 5), plan.Steps.Select(step => step.StatementOrdinal));
+
+		foreach (var step in plan.Steps.Where(step => step.Disposition == HirResultDisposition.Raw))
+		{
+			Assert.Equal(rawError.Identity, step.Shape.Err.Payload);
+			Assert.Equal(step.Shape.Type, step.Destination);
+			Assert.Equal(step.Signature.ReturnType, step.Shape.Type);
+		}
+
+		foreach (var step in plan.Steps.Skip(1).Take(2))
+		{
+			Assert.Equal(context.GetSelectedCallableIdentity(selected), step.Signature.Callable);
+			Assert.Equal(TypeSymbol.Int.Identity, step.Shape.Ok.Payload);
+			Assert.Equal(TypeSymbol.Int.Identity, step.Destination);
+			Assert.Equal("5", Assert.Single(step.Defaults).Value);
+			Assert.Equal(1, step.WrittenArgumentCount);
+			Assert.Equal(selected.ReturnType.Identity, step.Shape.Type);
+		}
+
+		var inferred = Assert.Single(context.VariableSymbols, pair => pair.Key.Name == "inferred");
+		Assert.Equal(TypeSymbol.Int.Identity, inferred.Value.Type.Identity);
+		var next = plan.Steps[4];
+		Assert.Equal(TypeSymbol.Bool.Identity, next.Shape.Ok.Payload);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.Single(next.Signature.Parameters).Type);
+		Assert.Null(next.Destination);
+	}
+
+	/// <summary>
+	/// Existing type coverage and ambiguity diagnostics reject semantic plans
+	/// rather than publishing a guessed error type.
+	/// </summary>
+	[Theory]
+	[InlineData("UncoveredErrorType", "CVL1057")]
+	[InlineData("BoundResultAmbiguityFail", "CVL1303")]
+	public void InvalidTryDoesNotPublishPlan(string name, string diagnostic)
+	{
+		var (_, context) = AnalyzeProject($"TryCatch/{name}.cvl");
+		Assert.Contains(context.Diagnostics.Diagnostics, finding => finding.Id == diagnostic);
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var syntax = Assert.Single(main.Body!.Statements.OfType<TryStatementSyntax>());
+		Assert.Null(context.GetTryPlan(syntax));
+	}
+}

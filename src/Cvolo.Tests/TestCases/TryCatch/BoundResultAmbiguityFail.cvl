@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: An ambiguous invocation in try cannot publish a fabricated Result
+/// alternative. Both candidates have identical conversion and omission ranks.
+/// </summary>
+/// <remarks>
+/// Compiler Target: ordinary overload resolution and checked Result binding.
+/// </remarks>
+[Error]
+enum Failure : int
+{
+    Invalid = 1
+}
+
+Result<int, Failure> Read(int value, int mode = 5)
+{
+    return Result<int, Failure> { Ok: value };
+}
+
+Result<bool, Failure> Read(int value, bool mode = false)
+{
+    return Result<bool, Failure> { Ok: mode };
+}
+
+int main()
+{
+    try
+    {
+        Read(1);
+    }
+    catch (Failure)
+    {
+    }
+
+    return 0;
+}

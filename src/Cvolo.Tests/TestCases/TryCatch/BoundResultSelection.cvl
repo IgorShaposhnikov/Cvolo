@@ -1,0 +1,67 @@
+/// <summary>
+/// Feature: Source try binding uses the selected overload, declaration defaults,
+/// nominal Result identity, and actual success type for later steps.
+/// </summary>
+[Error]
+enum SelectedError : int
+{
+    Failed = 1,
+    Other = 2
+}
+
+[Error]
+enum RawError : int
+{
+    Failed = 3
+}
+
+[Error]
+enum WrongError : int
+{
+    Failed = 4
+}
+
+alias Whole = Result<int, RawError>;
+
+Result<long, WrongError> Read(long value)
+{
+    return Result<long, WrongError> { Err: WrongError.Failed };
+}
+
+Result<int, SelectedError> Read(int value, int mode = 5)
+{
+    return Result<int, SelectedError> { Ok: value + mode };
+}
+
+Result<int, RawError> Raw()
+{
+    return Result<int, RawError> { Err: RawError.Failed };
+}
+
+Result<bool, SelectedError> Next(int value)
+{
+    return Result<bool, SelectedError> { Ok: value > 0 };
+}
+
+int main()
+{
+    var int assigned = 0;
+    try
+    {
+        var Whole raw = Raw();
+        val inferred = Read(1);
+        assigned = Read(inferred);
+        raw = Raw();
+        Next(inferred);
+    }
+    catch (SelectedError.Failed)
+    {
+        assigned = 1;
+    }
+    finally
+    {
+        assigned = assigned + 1;
+    }
+
+    return assigned;
+}

@@ -71,6 +71,7 @@ public sealed class ValidationPass(BindingContext context)
 		Overloads,
 		Calls,
 		CheckExpression,
+		Expressions.CheckPreboundAssignment,
 		GetExpressionType,
 		CheckTargetTypedLambda,
 		CheckFunctionGroupConversion,

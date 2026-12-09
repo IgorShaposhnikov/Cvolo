@@ -28,6 +28,7 @@ internal sealed class StatementValidator(
 	OverloadResolver overloads,
 	CallResolver calls,
 	Action<ExpressionSyntax, SymbolTable, TypeSymbol?> validateExpression,
+	Action<BinaryExpressionSyntax, SymbolTable, TypeSymbol?> validatePreboundAssignment,
 	Func<ExpressionSyntax, SymbolTable, TypeSymbol?, TypeSymbol?> getExpressionType,
 	Action<LambdaExpressionSyntax, DelegateTypeSymbol, SymbolTable> validateTargetTypedLambda,
 	Action<ExpressionSyntax, DelegateTypeSymbol, SymbolTable> validateFunctionGroupConversion,
@@ -101,6 +102,11 @@ internal sealed class StatementValidator(
 	/// </summary>
 	public void CheckBlock(BlockStatementSyntax? block, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
 	{
+		CheckBlock(block, scope, currentFunc, null);
+	}
+
+	private void CheckBlock(BlockStatementSyntax? block, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding)
+	{
 		if (block is null)
 			return;
 
@@ -114,7 +120,8 @@ internal sealed class StatementValidator(
 		{
 			foreach (var stmt in block.Statements)
 			{
-				CheckStatement(stmt, scope, currentFunc);
+				tryBinding?.BeginStatement();
+				CheckStatement(stmt, scope, currentFunc, tryBinding);
 			}
 
 			if (reads is not null)
@@ -132,19 +139,37 @@ internal sealed class StatementValidator(
 	/// <summary>
 	/// Dispatches validation for one statement without starting a second AST traversal.
 	/// </summary>
-	private void CheckStatement(SyntaxNode stmt, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
+	private void CheckStatement(SyntaxNode stmt, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding = null)
 	{
 		switch (stmt)
 		{
 			case ReturnStatementSyntax ret:
 				CheckReturnStatement(ret, scope, currentFunc);
 				break;
+			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when tryBinding is not null:
+				{
+					CheckExpression(call, scope);
+					tryBinding.Project(call, GetExpressionType(call, scope), null, discard: true, out var checkedCall);
+					if (!checkedCall)
+						CheckMustUseDiscard(call, scope);
+
+					break;
+				}
+			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CallExpressionSyntax call } assignment } when tryBinding is not null:
+				{
+					CheckExpression(call, scope);
+					var discard = assignment.Left is IdentifierExpressionSyntax { Name: "_" };
+					var destination = discard ? null : GetExpressionType(assignment.Left, scope);
+					var projected = tryBinding.Project(call, GetExpressionType(call, scope), destination, discard, out _);
+					validatePreboundAssignment(assignment, scope, projected);
+					break;
+				}
 			case ExpressionStatementSyntax exprStmt:
 				CheckExpression(exprStmt.Expression, scope);
 				CheckMustUseDiscard(exprStmt.Expression, scope);
 				break;
 			case VariableDeclarationSyntax varDecl:
-				CheckVariableDeclaration(varDecl, scope, currentFunc);
+				CheckVariableDeclaration(varDecl, scope, currentFunc, tryBinding);
 				break;
 			case BlockStatementSyntax block:
 				CheckBlock(block, new SymbolTable(scope), currentFunc);
@@ -209,14 +234,14 @@ internal sealed class StatementValidator(
 				break;
 			case TryStatementSyntax tryStmt:
 				{
-					// The compiler driver lowers try/catch/finally before binding, so this case is
-					// only reached by the language-server tooling, which binds the original AST.
-					CheckBlock(tryStmt.Body, new SymbolTable(scope), currentFunc);
+					context.PublishTryPlan(tryStmt, null);
+					var binding = new ResultTryBinder(context, tryStmt);
+					CheckBlock(tryStmt.Body, new SymbolTable(scope), currentFunc, binding);
 					foreach (var clause in tryStmt.CatchClauses)
 					{
 						var clauseScope = new SymbolTable(scope);
-						if (clause.BindingName is not null && clause.ErrorTypeName is not null &&
-							context.ResolveType(clause.ErrorTypeName) is { } bindingType)
+						var bindingType = binding.BindCatch(clause);
+						if (clause.BindingName is not null && bindingType is not null)
 						{
 							clauseScope.Declare(new VariableSymbol(clause.BindingName, bindingType, isMutable: false)
 							{
@@ -230,6 +255,8 @@ internal sealed class StatementValidator(
 
 					if (tryStmt.FinallyBody is not null)
 						CheckBlock(tryStmt.FinallyBody, new SymbolTable(scope), currentFunc);
+
+					binding.Complete();
 					break;
 				}
 			case BreakStatementSyntax brk:
@@ -581,7 +608,7 @@ internal sealed class StatementValidator(
 	/// <summary>
 	/// Validates a local declaration and records its semantic variable symbol.
 	/// </summary>
-	private void CheckVariableDeclaration(VariableDeclarationSyntax varDecl, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
+	private void CheckVariableDeclaration(VariableDeclarationSyntax varDecl, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding = null)
 	{
 		var existing = scope.Lookup(varDecl.Name);
 		if (existing is not null)
@@ -631,7 +658,19 @@ internal sealed class StatementValidator(
 		// delegate type a lambda has no standalone type and is rejected.
 		var declaredDelegateType = declaredType as DelegateTypeSymbol;
 
-		if (declaredDelegateType is not null)
+		var isTryCall = tryBinding is not null && varDecl.Initializer is CallExpressionSyntax;
+		TypeSymbol? projectedInitializerType = null;
+		if (isTryCall)
+		{
+			var call = (CallExpressionSyntax)varDecl.Initializer!;
+			CheckExpression(call, scope);
+			projectedInitializerType = tryBinding!.Project(call, GetExpressionType(call, scope), declaredType, discard: false, out _);
+			if (projectedInitializerType is null)
+				return;
+
+			resolvedType = projectedInitializerType;
+		}
+		else if (declaredDelegateType is not null)
 		{
 			if (varDecl.Initializer is null)
 			{
@@ -695,7 +734,8 @@ internal sealed class StatementValidator(
 				context.Diagnostics.Report(currentFileContext, varDecl.Span, $"Cannot resolve type '{varDecl.Type}'.", DiagnosticIds.CannotResolveType);
 			}
 
-			var initializerType = declaredDelegateType is null && varDecl.Initializer != null ? GetExpressionType(varDecl.Initializer, scope, declaredType) : null;
+			var initializerType = isTryCall ? projectedInitializerType
+				: declaredDelegateType is null && varDecl.Initializer != null ? GetExpressionType(varDecl.Initializer, scope, declaredType) : null;
 
 			// Implicit Dereference: If target is value but initializer is a pointer, unwrap it
 			if (initializerType is PointerTypeSymbol ptr && resolvedType is not PointerTypeSymbol)
