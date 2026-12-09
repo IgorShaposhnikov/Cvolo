@@ -9,8 +9,14 @@ public sealed class ConsumerTests
 {
 	private static string ArtifactDir => ArtifactPaths.ArtifactDir;
 
-	[Fact]
-	public void StandaloneConsumer_BuildsAndRuns_AgainstArtifactOnly()
+	/// <summary>
+	/// Both strict and editor project loading are usable by a consumer that
+	/// references only the packaged public Tooling assembly.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void StandaloneConsumer_BuildsAndRuns_AgainstArtifactOnly(bool partialAnalysis)
 	{
 		Timed.Out(() =>
 		{
@@ -21,7 +27,8 @@ public sealed class ConsumerTests
 			Assert.Equal(0, build.ExitCode);
 
 			var consumerBin = Path.Combine(consumer.Dir, "bin", "Debug", "net11.0");
-			var run = RunDotnet($"exec \"{Path.Combine(consumerBin, "Consumer.dll")}\" \"{fixture.ProjectFilePath}\"");
+			var analysisOption = partialAnalysis ? " --partial-analysis" : string.Empty;
+			var run = RunDotnet($"exec \"{Path.Combine(consumerBin, "Consumer.dll")}\" \"{fixture.ProjectFilePath}\"{analysisOption}");
 			Assert.Equal(0, run.ExitCode);
 			Assert.Equal("0", run.Output.Trim());
 		}, seconds: 180);
@@ -113,8 +120,12 @@ public sealed class ConsumerTests
 
 			var projectPath = args[0];
 			var workspace = CvoloWorkspace.Create();
-			var project = workspace.OpenProject(projectPath);
+			var project = args.Contains("--partial-analysis")
+				? workspace.OpenProjectForAnalysis(projectPath)
+				: workspace.OpenProject(projectPath);
 			var snapshot = project.InitialSnapshot;
+			if (snapshot.IsPartial || snapshot.PackageFailures.Count != 0)
+				throw new InvalidOperationException("A complete fixture must not report package failures.");
 			var diagnostics = snapshot.Documents.Values
 				.SelectMany(d => d.GetDiagnostics())
 				.Where(d => d.Severity == DiagnosticSeverity.Error)

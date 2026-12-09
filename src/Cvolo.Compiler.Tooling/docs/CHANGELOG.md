@@ -3,6 +3,23 @@
 This file records changes to the public tooling surface and its observable semantics. It ships
 inside the Tooling artifact bundle under `docs/`.
 
+## 0.0.21.3
+
+Adds explicit partial package analysis for editors while preserving strict project loading.
+
+- `CvoloWorkspace.OpenProjectForAnalysis(string)` opts into analysis of the available
+  project and verified package sources when locked package dependencies cannot be loaded.
+- `ProjectSnapshot.IsPartial` and `ProjectSnapshot.PackageFailures` expose incomplete
+  semantic coverage and package-specific failures. Snapshot edits preserve these facts.
+- Local navigation and references remain available in partial snapshots; rename is
+  rejected because the complete reference set cannot be established.
+- Incompatible package API metadata is reported with package identity. Unavailable
+  packages and their blocked dependants do not contribute unverified symbols.
+- Package locks are published only after successful installation, with complete
+  same-directory file replacement rather than in-place truncation.
+- The managed Tooling bundle targets .NET 11. The compiler compatibility line
+  remains 0.0.21; incompatible package metadata still requires a package rebuild.
+
 ## 0.0.5.8
 
 Adds loose-workspace editor snapshots and explicit `.cvlib` semantic references.
