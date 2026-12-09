@@ -88,12 +88,52 @@ public sealed partial class BindingContext
 		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)
 			return;
 
+		RegisterHirPublication(declaration, publication);
+	}
+
+	/// <summary>
+	/// Generated lambda bodies have independent operation revisions but share
+	/// the enclosing publication's lifetime and selected-call inspection index.
+	/// </summary>
+	private void RegisterHirPublication(SyntaxNode declaration, ScalarHirBuilder.Publication publication)
+	{
 		_hirBodies.Add(declaration, publication);
 		foreach (var (syntax, id) in publication.Calls)
 		{
 			_hirCalls[syntax] = (HirCall)publication.Body.GetOperation(id);
 		}
+
+		foreach (var (lambda, nested) in publication.NestedBodies)
+		{
+			RegisterHirPublication(lambda, nested);
+		}
 	}
+
+	private void RemoveHirPublication(SyntaxNode declaration)
+	{
+		if (!_hirBodies.Remove(declaration, out var previous))
+			return;
+
+		foreach (var call in previous.Calls.Keys)
+		{
+			_hirCalls.Remove(call);
+		}
+
+		foreach (var lambda in previous.NestedBodies.Keys)
+		{
+			RemoveHirPublication(lambda);
+		}
+	}
+
+	/// <summary>
+	/// Uses the current semantic universe's declaration identity for a lambda,
+	/// independent of its target delegate type or display name.
+	/// </summary>
+	internal TypeIdentity GetLambdaIdentity(LambdaExpressionSyntax lambda)
+	{
+		return GetGenericOwner(lambda);
+	}
+
 	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<ForEachStatementSyntax, HirForeachPlan> ResolvedForeachPlans { get; } = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<CallExpressionSyntax, HirCall> _hirCalls = new(ReferenceEqualityComparer.Instance);
@@ -132,13 +172,7 @@ public sealed partial class BindingContext
 	internal void RecordBodyBinding(FunctionDeclarationSyntax declaration, BodyBindingMode mode, bool hasNewErrors, IReadOnlyList<QueryDependency> reads)
 	{
 		_bodyBindingObservations[declaration] = new BodyBindingObservation(mode, hasNewErrors, reads);
-		if (_hirBodies.Remove(declaration, out var previous))
-		{
-			foreach (var call in previous.Calls.Keys)
-			{
-				_hirCalls.Remove(call);
-			}
-		}
+		RemoveHirPublication(declaration);
 
 		HirAggregateInputs.Remove(declaration, out var aggregateInputs);
 
@@ -212,11 +246,7 @@ public sealed partial class BindingContext
 			publication = publication with { Body = body };
 		}
 
-		_hirBodies.Add(declaration, publication);
-		foreach (var (syntax, id) in publication.Calls)
-		{
-			_hirCalls[syntax] = (HirCall)publication.Body.GetOperation(id);
-		}
+		RegisterHirPublication(declaration, publication);
 	}
 
 	/// <summary>
@@ -243,11 +273,7 @@ public sealed partial class BindingContext
 			if (builder.Build(declaration.ToFunctionDeclaration(), symbol, isConstructor: true, delegation: delegation) is not { } publication)
 				continue;
 
-			_hirBodies.Add(declaration, publication);
-			foreach (var (syntax, id) in publication.Calls)
-			{
-				_hirCalls[syntax] = (HirCall)publication.Body.GetOperation(id);
-			}
+			RegisterHirPublication(declaration, publication);
 		}
 	}
 

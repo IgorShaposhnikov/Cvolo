@@ -39,6 +39,30 @@ internal sealed class ExpressionValidator(
 	Func<SyntaxNode, bool> endsWithReturn)
 {
 	private readonly ValidationContext _validation = validation;
+	private readonly Stack<LambdaCaptureFrame> _lambdaCaptures = new();
+
+	private sealed class LambdaCaptureFrame(SymbolTable outer)
+	{
+		internal SymbolTable Outer { get; } = outer;
+		internal Dictionary<string, LambdaCaptureSource> Captures { get; } = new(StringComparer.Ordinal);
+	}
+
+	/// <summary>
+	/// A capture is a reference to the actual selected outer binding, not
+	/// merely a matching spelling. Lambda parameters and shadowed locals
+	/// therefore cannot accidentally claim an outer environment field.
+	/// </summary>
+	private void RecordLambdaCapture(IdentifierExpressionSyntax syntax, VariableSymbol? variable)
+	{
+		if (variable is null || variable.IsGlobal)
+			return;
+
+		foreach (var frame in _lambdaCaptures)
+		{
+			if (ReferenceEquals(frame.Outer.Lookup(syntax.Name), variable))
+				frame.Captures.TryAdd(syntax.Name, new LambdaCaptureSource(syntax, variable.Type));
+		}
+	}
 	private DefaultabilityAnalyzer Defaultability => context.Defaultability;
 	private FormattingResolver? _formattingInstance;
 	private FormattingResolver Formatting
@@ -108,6 +132,7 @@ internal sealed class ExpressionValidator(
 				{
 					var symbol = scope.Lookup(id.Name);
 					CaptureReceiverField(id, symbol as VariableSymbol);
+					RecordLambdaCapture(id, symbol as VariableSymbol);
 					if (symbol is null)
 					{
 						var resolvedGlobal = context.ResolveGlobalReference(id.Name, out var ambiguousCandidates);
@@ -3283,7 +3308,7 @@ internal sealed class ExpressionValidator(
 			});
 		}
 
-		context.ResolvedLambdas[lam] = new LambdaBindingInfo
+		var binding = new LambdaBindingInfo
 		{
 			Delegate = delegateType,
 			CaptureMode = lam.CaptureMode,
@@ -3291,6 +3316,9 @@ internal sealed class ExpressionValidator(
 			ReturnType = delegateType.ReturnType,
 			BodyIsValueExpression = lam.BodyKind == LambdaBodyKind.Expression,
 		};
+		context.ResolvedLambdas[lam] = binding;
+		var captures = new LambdaCaptureFrame(scope);
+		_lambdaCaptures.Push(captures);
 
 		// Unsafe usage inside a lambda body belongs to that nested callable, never to the
 		// syntactically enclosing function (§ nested callable ownership).
@@ -3338,6 +3366,8 @@ internal sealed class ExpressionValidator(
 		finally
 		{
 			_validation.CurrentCallableBody = prevCallableBody;
+			_lambdaCaptures.Pop();
+			binding.CaptureSources = Array.AsReadOnly(captures.Captures.Values.ToArray());
 		}
 	}
 

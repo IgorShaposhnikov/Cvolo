@@ -4,6 +4,8 @@ using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Core.AST.Base;
+using Cvolo.Analysis.ABI;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -160,6 +162,23 @@ internal sealed record HirBoundMethodDelegate(HirOperationId Id, HirOrigin Origi
 	HirSignature Target, HirOperationId ReceiverBorrow) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// A native function pointer has no captured context or safe thunk.
+/// Its transport identity was selected for the concrete target.
+/// </summary>
+internal sealed record HirNativeFunctionAddress(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirSignature Target, AbiSignatureIdentity Abi) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// The environment is separate from the delegate's source parameters.
+/// Each operand initializes one typed environment binding in the generated
+/// body. Ref captures carry a read-only borrow, not a copied value.
+/// </summary>
+internal sealed record HirLambda(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirBody Implementation, ImmutableArray<HirOperationId> Captures) : HirValue(Id, Origin, Type);
+
+internal sealed record HirCaptureSlot(HirLocalId Local, TypeIdentity Type, LambdaCaptureMode Mode);
+
+/// <summary>
 /// An addressable local is distinct from reading its value. The assignment
 /// consumes the place without implicitly loading its previous contents.
 /// </summary>
@@ -250,7 +269,7 @@ internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Bod
 	ImmutableArray<HirCatchRegion> Catches, HirRegion? Finally, ImmutableArray<TypeIdentity> ErrorAlternatives) : HirOperation(Id, Origin);
 
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
-internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget) : HirOperation(Id, Origin);
+internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin);
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin);
 internal sealed record HirWhile(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Body) : HirOperation(Id, Origin);
 
@@ -318,6 +337,19 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// It is reference storage, not a copied owner value.
 	/// </summary>
 	internal HirLocalId? Receiver { get; init; }
+
+	/// <summary>
+	/// Generated closure bodies have environment bindings after their source
+	/// parameters, but these are not additional source ABI arguments.
+	/// </summary>
+	internal HirOrigin? LambdaOrigin { get; init; }
+	internal ImmutableArray<HirCaptureSlot> CaptureSlots { get; init; } = [];
+
+	/// <summary>
+	/// Body-wide permission comes from the checked callable modifier or
+	/// attribute. Lexical unsafe regions are represented separately.
+	/// </summary>
+	internal bool AllowsUnsafe { get; init; }
 
 	/// <summary>
 	/// Constructor bodies write caller-owned storage and return void.

@@ -41,6 +41,16 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 		_hashCode = hash.ToHashCode();
 	}
 
+	/// <summary>
+	/// Checks the source signature of a frozen native delegate transport
+	/// without reconstructing a target or consulting mutable symbols.
+	/// </summary>
+	internal bool MatchesNativeSourceSignature(TypeIdentity returnType, IEnumerable<TypeIdentity> parameters)
+	{
+		return _kind == AbiSignatureKind.Native && _callingConvention == "C" && !_isVariadic
+			&& _returnType.Equals(returnType) && _parameters.SequenceEqual(parameters);
+	}
+
 	public bool Equals(AbiSignatureIdentity? other)
 	{
 		if (ReferenceEquals(this, other))
