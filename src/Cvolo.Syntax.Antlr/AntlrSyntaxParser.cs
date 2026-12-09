@@ -543,10 +543,26 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 				&& IsDeclarationTypeHead(current.Type))
 			{
 				var endToken = i;
-				while (endToken + 1 < visible.Length
-					&& visible[endToken + 1].Line == current.Line
-					&& IsDeclarationFragmentToken(visible[endToken + 1].Type))
+				while (endToken + 1 < visible.Length && visible[endToken + 1].Line == current.Line)
+				{
+					// A fixed array extent belongs to the type head. Consume a complete
+					// literal extent together, including repeated dimensions, rather
+					// than stopping before its integer and losing the next statement.
+					if (visible[endToken + 1].Type == CvoloLexer.LBRACK
+						&& endToken + 3 < visible.Length
+						&& visible[endToken + 2].Type == CvoloLexer.IntegerLiteral
+						&& visible[endToken + 3].Type == CvoloLexer.RBRACK
+						&& visible[endToken + 3].Line == current.Line)
+					{
+						endToken += 3;
+						continue;
+					}
+
+					if (!IsDeclarationFragmentToken(visible[endToken + 1].Type))
+						break;
+
 					endToken++;
+				}
 				if (endToken + 1 < visible.Length
 					&& visible[endToken + 1].Line > visible[endToken].Line
 					&& IsStatementStarterKeyword(visible[endToken + 1].Type)

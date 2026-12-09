@@ -83,6 +83,63 @@ public sealed class CodeLensServiceTests
 		}
 	}
 
+	[Theory]
+	[InlineData("int[2]")]
+	[InlineData("int[2][3]")]
+	[InlineData("int[2][3][4]")]
+	public void IncompleteFixedArrayHead_PreservesFollowingStatementsAndReferenceLenses(string head)
+	{
+		const string source = "int Add(int a, int b) { return a + b; }\n"
+			+ "int Main() {\n    val sum = Add(10, 20);\n    val total = Add(sum, 1);\n    return total;\n}\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var baselineLenses = x.Document.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References).ToArray();
+			Assert.Equal(2, baselineLenses.Length);
+			Assert.Equal(2, ReferenceLensFor(baselineLenses, x.Document, "Add")!.ReferenceCount!.Count);
+			Assert.Empty(x.Document.GetDiagnostics());
+
+			var offset = source.IndexOf("    val sum", StringComparison.Ordinal);
+			var editedSource = source.Insert(offset, "    " + head + "\n\n");
+			var editedSnapshot = x.Snapshot.WithDocument(x.Document.Id, SourceText.From(editedSource));
+			var edited = editedSnapshot.GetDocument(x.Document.Id);
+
+			var error = Assert.Single(edited.GetDiagnostics());
+			Assert.Equal("CVL4174", error.Id);
+			Assert.Equal(head, edited.Text.GetText(error.Location.Span));
+
+			var lenses = edited.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References).ToArray();
+			Assert.Equal(baselineLenses.Select(lens => (x.Document.Text.GetText(lens.Range), lens.Title)),
+				lenses.Select(lens => (edited.Text.GetText(lens.Range), lens.Title)));
+
+			var tokens = edited.GetSemanticTokens();
+			foreach (var name in new[] { "sum", "total" })
+			{
+				var locals = tokens.Where(token => edited.Text.GetText(token.Span) == name).ToArray();
+				Assert.Equal(2, locals.Length);
+				Assert.All(locals, token => Assert.Equal(ToolingSymbolKind.Local, token.Kind));
+			}
+
+			var restored = editedSnapshot.WithDocument(edited.Id, SourceText.From(source)).GetDocument(edited.Id);
+			Assert.Empty(restored.GetDiagnostics());
+			Assert.Equal(baselineLenses.Select(lens => lens.Title),
+				restored.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References).Select(lens => lens.Title));
+		}
+	}
+
+	[Fact]
+	public void CompleteFixedArrayType_CanPrecedeLocalNameOnNextLine()
+	{
+		const string source = "int Main() {\n    int[2]\n    values = { 1, 2 };\n    return values[0];\n}\n";
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			Assert.Empty(x.Document.GetDiagnostics());
+			Assert.Contains(x.Document.GetSemanticTokens(), token =>
+				token.Kind == ToolingSymbolKind.Local && x.Document.Text.GetText(token.Span) == "values");
+		}
+	}
+
 	[Fact]
 	public void MemberLenses_AreOffByDefaultAndAppearWhenEnabled()
 	{
