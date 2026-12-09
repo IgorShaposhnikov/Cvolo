@@ -53,7 +53,9 @@ public sealed class TryCatchRewriter(
 	private readonly DeclarationIndex? _declarationIndex = declarationIndex;
 	private readonly HashSet<TryStatementSyntax> _deferredTries = new(ReferenceEqualityComparer.Instance);
 	private SelectedTryLowering? _selected;
-	private readonly List<IsPatternExpressionSyntax> _selectedGuards = [];
+	private readonly Dictionary<IsPatternExpressionSyntax, string> _selectedGuards = new(ReferenceEqualityComparer.Instance);
+	private readonly List<SelectedTryHandler> _selectedHandlers = [];
+	private SelectedTryExecution? _execution;
 
 	private int _tempCounter;
 
@@ -69,7 +71,7 @@ public sealed class TryCatchRewriter(
 			foreach (var function in (unit.NamespaceDeclaration?.Members ?? unit.Members).OfType<FunctionDeclarationSyntax>())
 			{
 				if (CanDeferToBinding(function))
-					_deferredTries.UnionWith(function.Body.Statements.OfType<TryStatementSyntax>());
+					_deferredTries.UnionWith(Descendants(function.Body).OfType<TryStatementSyntax>());
 			}
 		}
 
@@ -94,10 +96,9 @@ public sealed class TryCatchRewriter(
 	}
 
 	/// <summary>
-	/// The initial executable migration admits concrete free bodies with flat
-	/// try/catch statements and no deferred cleanup. Other bodies still use
-	/// the existing prebinding rewrite until their cleanup contracts migrate.
-	/// Admission is structural, never a guess about an overload's return type.
+	/// Admit concrete free bodies whose selected try projection does not need
+	/// to splice deferred actions across source control transfers. Nested sites
+	/// and fallthrough finally blocks share the same selected execution plan.
 	/// </summary>
 	private static bool CanDeferToBinding(FunctionDeclarationSyntax function)
 	{
@@ -106,27 +107,36 @@ public sealed class TryCatchRewriter(
 			|| function.Parameters.Any(parameter => !IsClosedScalar(parameter.Type)))
 			return false;
 
-		var direct = function.Body.Statements.OfType<TryStatementSyntax>().ToArray();
-		if (direct.Length == 0)
+		var nodes = Descendants(function.Body).ToArray();
+		var attempts = nodes.OfType<TryStatementSyntax>().ToArray();
+		if (attempts.Length == 0 || nodes.Any(node => node is DeferStatementSyntax or CatchExpressionSyntax or LambdaExpressionSyntax))
 			return false;
 
-		var admitted = new HashSet<TryStatementSyntax>(direct, ReferenceEqualityComparer.Instance);
-		if (direct.Any(attempt => attempt.FinallyBody is not null || attempt.CatchClauses.Count == 0
-			|| !IsFlat(attempt.Body) || attempt.CatchClauses.Any(clause => !IsFlat(clause.Body))))
+		// The legacy ownership traversal does not yet model switch or unsafe
+		// bodies. Do not enlarge its unsupported execution surface here.
+		if (nodes.Any(node => node is SwitchStatementSyntax or UnsafeBlockStatementSyntax
+			&& Descendants(node).OfType<TryStatementSyntax>().Any()))
 			return false;
 
-		return !Descendants(function.Body).Any(node => node is DeferStatementSyntax or CatchExpressionSyntax or LambdaExpressionSyntax
-			|| node is TryStatementSyntax attempt && !admitted.Contains(attempt));
+		foreach (var attempt in attempts)
+		{
+			if (attempt.CatchClauses.Count == 0)
+				return false;
+
+			var bodyNodes = Descendants(attempt).ToArray();
+			if (bodyNodes.Any(node => node is BreakStatementSyntax or ContinueStatementSyntax))
+				return false;
+
+			if (attempt.FinallyBody is not null && bodyNodes.Any(node => node is ReturnStatementSyntax))
+				return false;
+		}
+
+		return true;
 	}
 
 	private static bool IsClosedScalar(string type)
 	{
 		return type is "void" or "bool" or "byte" or "sbyte" or "short" or "ushort" or "int" or "uint" or "long" or "ulong" or "float" or "double" or "char";
-	}
-
-	private static bool IsFlat(BlockStatementSyntax body)
-	{
-		return body.Statements.All(statement => statement is VariableDeclarationSyntax or ExpressionStatementSyntax);
 	}
 
 	private static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
@@ -146,15 +156,17 @@ public sealed class TryCatchRewriter(
 	/// </summary>
 	public SelectedTryExecution LowerSelectedTry(TryStatementSyntax statement, SelectedTryLowering selected)
 	{
-		if (_selected is not null || statement.FinallyBody is not null)
-			throw new InvalidOperationException("Selected try lowering requires a fresh cleanup-free site.");
+		if (_selected is not null)
+			throw new InvalidOperationException("Selected try lowering requires a fresh site.");
 
 		_selected = selected;
 		_selectedGuards.Clear();
+		_selectedHandlers.Clear();
+		_execution = null;
 		try
 		{
-			var body = (BlockStatementSyntax)LowerTryStatement(statement);
-			return new SelectedTryExecution(body, _selectedGuards.ToArray());
+			LowerTryStatement(statement);
+			return _execution ?? throw new InvalidOperationException("Selected try did not produce an execution view.");
 		}
 		finally
 		{
@@ -224,7 +236,7 @@ public sealed class TryCatchRewriter(
 
 		var patterns = _selected is null ? AnalyzePatterns(tryStmt, span)
 			: _selected.Catches.Select(pattern => new ClausePattern(pattern.Clause, pattern.ErrorKey, pattern.Variant,
-				pattern.Clause.BindingName, pattern.Clause.IsBare, true)).ToList();
+				pattern.Clause.BindingName, pattern.Clause.IsBare, true, pattern.CoversError)).ToList();
 		if (patterns.Count == 0)
 		{
 			// No usable clause; report. A `finally` (grammar currently allows it without a
@@ -299,6 +311,20 @@ public sealed class TryCatchRewriter(
 		dispatchStatements.AddRange(scalarDecls);
 		dispatchStatements.Add(labeledBlock);
 		dispatchStatements.Add(cascade);
+
+		if (_selected is not null)
+		{
+			// Admission excludes escaping source exits. The internal error
+			// break reaches dispatch, then this single lexical cleanup site.
+			if (tryStmt.FinallyBody is { } cleanup)
+				dispatchStatements.Add(cleanup);
+
+			var executionBody = new BlockStatementSyntax(span, dispatchStatements);
+			_execution = new SelectedTryExecution(executionBody,
+				new Dictionary<IsPatternExpressionSyntax, string>(_selectedGuards, ReferenceEqualityComparer.Instance),
+				scalarDecls.ToArray(), labeledBlock.Body, _selectedHandlers.ToArray(), tryStmt.FinallyBody);
+			return executionBody;
+		}
 
 		// Lower a finally block as a compiler-internal defer anchored to an outer scope that
 		// encloses the whole dispatch site (spec §4.1). Error `break __try_N;` exits only the
@@ -654,7 +680,7 @@ public sealed class TryCatchRewriter(
 
 		var guard = new IsPatternExpressionSyntax(span, Identifier(resName), "Err", null);
 		if (_selected is not null)
-			_selectedGuards.Add(guard);
+			_selectedGuards.Add(guard, errType);
 
 		var statements = new List<SyntaxNode>
 		{
@@ -720,11 +746,17 @@ public sealed class TryCatchRewriter(
 			}
 
 			var body = BuildClauseBody(pattern, slotNames);
+			if (_selected is not null)
+				_selectedHandlers.Insert(0, new SelectedTryHandler(pattern.ErrorType, pattern.CoversError, cond, body));
+
 			chain = new IfStatementSyntax(pattern.Clause.Span, cond, body,
 				chain is null
 					? (bareBody is null ? null : new ElseClauseSyntax(pattern.Clause.Span, bareBody))
 					: new ElseClauseSyntax(pattern.Clause.Span, new BlockStatementSyntax(pattern.Clause.Span, [chain])));
 		}
+
+		if (_selected is not null && bareBody is not null)
+			_selectedHandlers.Add(new SelectedTryHandler(null, true, null, bareBody));
 
 		if (chain is null)
 			chain = bareBody ?? new BlockStatementSyntax(span, []);
@@ -925,5 +957,5 @@ public sealed class TryCatchRewriter(
 		string? Variant,
 		string? Binding,
 		bool IsBare,
-		bool Reachable);
+		bool Reachable, bool CoversError = false);
 }

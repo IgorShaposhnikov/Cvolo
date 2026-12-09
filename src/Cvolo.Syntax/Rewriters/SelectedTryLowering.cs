@@ -1,3 +1,4 @@
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 
@@ -10,7 +11,7 @@ namespace Cvolo.Syntax.Rewriters;
 /// </summary>
 public sealed record SelectedTryStep(string OkType, string ErrorKey, bool IsRaw);
 
-public sealed record SelectedTryCatch(CatchClauseSyntax Clause, string? ErrorKey, string? Variant);
+public sealed record SelectedTryCatch(CatchClauseSyntax Clause, string? ErrorKey, string? Variant, bool CoversError = false);
 
 public sealed record SelectedTryLowering(int SourceStart, IReadOnlyDictionary<CallExpressionSyntax, SelectedTryStep> Steps,
 	IReadOnlyList<SelectedTryCatch> Catches, IReadOnlyDictionary<string, string> ErrorTypes);
@@ -19,4 +20,12 @@ public sealed record SelectedTryLowering(int SourceStart, IReadOnlyDictionary<Ca
 /// Private execution view and the exact generated guards whose binary Result
 /// shape allows the flow solver to refine the complementary variant.
 /// </summary>
-public sealed record SelectedTryExecution(BlockStatementSyntax Body, IReadOnlyList<IsPatternExpressionSyntax> ResultGuards);
+public sealed record SelectedTryExecution(BlockStatementSyntax Body, IReadOnlyDictionary<IsPatternExpressionSyntax, string> ResultGuards,
+	IReadOnlyList<SyntaxNode> Entry, BlockStatementSyntax Steps, IReadOnlyList<SelectedTryHandler> Handlers, BlockStatementSyntax? FinallyBody);
+
+/// <summary>
+/// Exact generated handler entry and its remaining error-domain coverage.
+/// Flow consumes this mapping rather than guessing correlations between
+/// the compatibility fail flag, error tag and payload slots.
+/// </summary>
+public sealed record SelectedTryHandler(string? ErrorKey, bool CoversError, ExpressionSyntax? Condition, BlockStatementSyntax Body);

@@ -153,6 +153,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				AnalyzeBlock(b, new SymbolTable(scope));
 				break;
 
+			case TryStatementSyntax attempt when context.GetExecutableTry(attempt) is { } lowered:
+				AnalyzeBlock(lowered, new SymbolTable(scope));
+				break;
+
 			case LabeledBlockStatementSyntax lb:
 				AnalyzeBlock(lb.Body, new SymbolTable(scope));
 				break;

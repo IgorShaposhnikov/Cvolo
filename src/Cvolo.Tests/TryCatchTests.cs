@@ -87,4 +87,33 @@ public sealed class TryCatchTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Nested selected sites and lexical finally observe the actual successful,
+	/// handled and unmatched continuations without speculative calls.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NestedSelectedResultRunsFinallyInOrder(string optimization)
+	{
+		const string file = "TryCatch/BoundResultNestedFinally.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundResultNestedFinally", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// A nonmatching error value exits try without assigning success locals.
+	/// The existence of a type-matching catch does not prove assignment.
+	/// </summary>
+	[Fact]
+	public void UnmatchedSelectedResultDoesNotProveAssignment()
+	{
+		const string file = "TryCatch/BoundResultUnmatchedAssignmentFail.cvl";
+		var (exitCode, _, stderr) = RunCompiler(file);
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL4139", stderr);
+	}
+
 }

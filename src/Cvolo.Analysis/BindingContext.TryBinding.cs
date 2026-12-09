@@ -28,7 +28,7 @@ public sealed partial class BindingContext
 		{
 			_boundTryPlans.Remove(statement);
 			if (_executableTries.Remove(statement, out var previous))
-				_executableResultGuards.ExceptWith(previous.ResultGuards);
+				_executableResultGuards.ExceptWith(previous.ResultGuards.Keys);
 		}
 		else
 		{
@@ -44,7 +44,12 @@ public sealed partial class BindingContext
 	internal void PublishExecutableTry(TryStatementSyntax statement, SelectedTryExecution lowered)
 	{
 		_executableTries[statement] = lowered;
-		_executableResultGuards.UnionWith(lowered.ResultGuards);
+		_executableResultGuards.UnionWith(lowered.ResultGuards.Keys);
+	}
+
+	internal SelectedTryExecution? GetExecutableTryPlan(TryStatementSyntax statement)
+	{
+		return _executableTries.GetValueOrDefault(statement);
 	}
 
 	internal bool IsExecutableResultGuard(IsPatternExpressionSyntax guard)

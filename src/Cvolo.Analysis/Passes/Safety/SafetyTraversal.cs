@@ -109,6 +109,10 @@ internal sealed class SafetyTraversal(
 				CheckBlockSafety(b, new SymbolTable(scope), func);
 				break;
 
+			case TryStatementSyntax attempt when context.GetExecutableTry(attempt) is { } lowered:
+				CheckBlockSafety(lowered, new SymbolTable(scope), func);
+				break;
+
 			case LabeledBlockStatementSyntax lb:
 				CheckBlockSafety(lb.Body, new SymbolTable(scope), func);
 				break;

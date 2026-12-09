@@ -4,6 +4,7 @@ using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Statements;
 
 namespace Cvolo.Analysis.Passes;
 
@@ -48,6 +49,12 @@ internal static class BodyFlowQueries
 		{
 			if (!visited.Add(node))
 				continue;
+
+			if (node is TryStatementSyntax attempt && context.GetExecutableTry(attempt) is { } lowered)
+			{
+				pending.Push(lowered);
+				continue;
+			}
 
 			if (node is CallExpressionSyntax call)
 				calls.Add(call);

@@ -176,7 +176,16 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 
 		_covered.Add(type.Identity);
 		_patterns.Add(new HirCatchPattern(Origin(clause), type.Identity, variantOrdinal, clause.BindingName));
-		_loweringCatches.Add(new SelectedTryCatch(clause, ErrorKey(type), variantName));
+		// Use the same closed-enum exhaustiveness rule as the existing switch
+		// flow solver. Non-exhaustive and flags enums retain the unmatched edge.
+		var coversError = variantOrdinal is null;
+		if (!coversError && type is EnumTypeSymbol { IsNonExhaustive: false, IsFlags: false } closed)
+		{
+			var coveredVariants = closed.Variants.Where((_, index) => _variants.Contains((type.Identity, index))).Select(variant => variant.Name);
+			coversError = BodyFlowTypeQueries.IsExhaustive(context.SemanticQueries, closed, coveredVariants);
+		}
+
+		_loweringCatches.Add(new SelectedTryCatch(clause, ErrorKey(type), variantName, coversError));
 		return type;
 	}
 

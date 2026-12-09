@@ -266,7 +266,7 @@ internal sealed class StatementValidator(
 						CheckBlock(tryStmt.FinallyBody, new SymbolTable(scope), currentFunc);
 
 					var selected = binding.Complete();
-					if (context.EnableBoundTryExecution && selected is not null && tryStmt.FinallyBody is null)
+					if (context.EnableBoundTryExecution && selected is not null)
 						BindTryExecution(tryStmt, selected, scope, currentFunc);
 
 					break;
@@ -629,8 +629,21 @@ internal sealed class StatementValidator(
 		var oldStatements = _validation.ReusedTryStatements;
 		var oldCalls = _validation.ReusedTryCalls;
 		_validation.ReusedTryStatements = new HashSet<SyntaxNode>(statement.Body.Statements.Concat(
-			statement.CatchClauses.SelectMany(clause => clause.Body.Statements)), ReferenceEqualityComparer.Instance);
-		_validation.ReusedTryCalls = new HashSet<CallExpressionSyntax>(selected.Steps.Keys, ReferenceEqualityComparer.Instance);
+			statement.CatchClauses.SelectMany(clause => clause.Body.Statements)).Concat(
+			statement.FinallyBody?.Statements ?? []), ReferenceEqualityComparer.Instance);
+		var reusedCalls = new HashSet<CallExpressionSyntax>(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(statement);
+		while (pending.TryPop(out var node))
+		{
+			if (node is CallExpressionSyntax call)
+				reusedCalls.Add(call);
+
+			foreach (var child in node.GetChildren())
+				pending.Push(child);
+		}
+
+		_validation.ReusedTryCalls = reusedCalls;
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 		try
 		{
