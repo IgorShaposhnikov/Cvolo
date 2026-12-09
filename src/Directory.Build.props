@@ -1,6 +1,9 @@
 <Project>
   <PropertyGroup>
-    <TargetFramework>net11.0</TargetFramework>
+    <!-- Allow a pinned Tooling compatibility build to select the framework for
+         the entire project graph without changing the compiler's default. -->
+    <CvoloTargetFramework Condition="'$(CvoloTargetFramework)' == ''">net11.0</CvoloTargetFramework>
+    <TargetFramework>$(CvoloTargetFramework)</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Version>0.0.21-alpha</Version>
