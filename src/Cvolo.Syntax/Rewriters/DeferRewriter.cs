@@ -204,10 +204,11 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 
 		BlockStatementSyntax body;
 		List<CatchClauseSyntax> catches;
+		var errorExitCleanups = new Dictionary<int, BlockStatementSyntax>();
 		_registryStack.Add(registry);
 		try
 		{
-			body = RewriteBlock(attempt.Body, preserveTryStepBoundaries: true);
+			body = RewriteBlock(attempt.Body, preserveTryStepBoundaries: true, errorExitCleanups: errorExitCleanups);
 			catches = attempt.CatchClauses.Select(clause => new CatchClauseSyntax(clause.Span,
 				clause.ErrorTypeName, clause.VariantName, clause.BindingName, clause.IsBare, RewriteBlock(clause.Body))).ToList();
 		}
@@ -217,7 +218,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		}
 
 		var finallyBody = attempt.FinallyBody is { } original ? RewriteBlock(original) : null;
-		return new TryStatementSyntax(attempt.Span, body, catches, finallyBody);
+		return new TryStatementSyntax(attempt.Span, body, catches, finallyBody, errorExitCleanups);
 	}
 
 	/// <summary>
@@ -251,7 +252,8 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		return RewriteBlock(new BlockStatementSyntax(body.Span, [body]), label, isLoopBody);
 	}
 
-	private BlockStatementSyntax RewriteBlock(BlockStatementSyntax block, string? label = null, bool isLoopBody = false, bool preserveTryStepBoundaries = false)
+	private BlockStatementSyntax RewriteBlock(BlockStatementSyntax block, string? label = null, bool isLoopBody = false, bool preserveTryStepBoundaries = false,
+		Dictionary<int, BlockStatementSyntax>? errorExitCleanups = null)
 	{
 		var registry = new ScopeRegistry
 		{
@@ -296,6 +298,17 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 						result.AddRange(spliced);
 
 					continue;
+				}
+
+				// A checked Err exits this success region, not its enclosing
+				// callable, catch dispatch or finally scope. Capture only actions
+				// registered here before this possible step. The binder later
+				// decides whether the call is checked, raw, or not a Result.
+				if (errorExitCleanups is not null && registry.Defers.Count > 0
+					&& TryCatchRewriter.TryGetStepCall(rawStmt, out _))
+				{
+					var actions = registry.Defers.AsEnumerable().Reverse().Select(CloneNode).ToArray();
+					errorExitCleanups.Add(result.Count, new BlockStatementSyntax(rawStmt.Span, actions));
 				}
 
 				var stmt = Rewrite(rawStmt);

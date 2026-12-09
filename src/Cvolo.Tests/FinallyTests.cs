@@ -58,4 +58,34 @@ public sealed class FinallyTests : CompilerTestBase
 		Assert.Contains("Option<Failure>", stdout, StringComparison.Ordinal);
 	}
 
+	/// <summary>
+	/// Checked failure runs exactly the actions registered before that step,
+	/// in reverse order and before catch/finally. Raw storage is not an exit.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SelectedResultErrorRunsRegisteredDefers(string optimization)
+	{
+		const string file = "Finally/BoundResultErrorDefers.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundResultErrorDefers", "Finally");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// This regression must exercise the selected path rather than the
+	/// prebinding declaration-index prediction.
+	/// </summary>
+	[Fact]
+	public void ResultErrorDefersUseSelectedExecution()
+	{
+		const string file = "Finally/BoundResultErrorDefers.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, "--emit-lowered");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		Assert.Contains("__try_res_bound_", stdout, StringComparison.Ordinal);
+		Assert.Contains("Option<Failure>", stdout, StringComparison.Ordinal);
+	}
+
 }

@@ -145,11 +145,9 @@ public sealed class TryCatchRewriter(
 				return false;
 
 			var bodyNodes = Descendants(attempt).ToArray();
-			// An Err edge is introduced after the ordinary defer pass. A defer
-			// registered inside a checked region still needs the bound-edge
-			// migration; an enclosing defer is unaffected by that edge.
-			if (bodyNodes.Any(node => node is DeferStatementSyntax
-				|| node is BreakStatementSyntax { TargetLabel: not null }
+			// Labeled exits still use the legacy flow solver. Ordinary
+			// defers are captured by the shared registry at each potential step.
+			if (bodyNodes.Any(node => node is BreakStatementSyntax { TargetLabel: not null }
 				|| node is ContinueStatementSyntax { Label: not null }))
 				return false;
 
@@ -575,7 +573,7 @@ public sealed class TryCatchRewriter(
 	/// <summary>
 	/// Returns true when <paramref name="stmt"/> is shaped like a Result-producing step.
 	/// </summary>
-	private bool TryGetStepCall(SyntaxNode stmt, out CallExpressionSyntax? stepCall)
+	internal static bool TryGetStepCall(SyntaxNode stmt, out CallExpressionSyntax? stepCall)
 	{
 		stepCall = null;
 		switch (stmt)
@@ -734,8 +732,13 @@ public sealed class TryCatchRewriter(
 				: new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, MemberField(slotName, "Some", operand.Span), "=", MemberField(resName, "Err", operand.Span))),
 			AssignStatement(span, tagName, new IntegerLiteralExpressionSyntax(span, (ulong)tagIndex, "int")),
 			AssignStatement(span, failName, new BooleanLiteralExpressionSyntax(span, true)),
-			new BreakStatementSyntax(span, tryLabel),
 		};
+
+		if (_selected is not null && operand is CallExpressionSyntax call
+			&& _selected.Steps.TryGetValue(call, out var step) && step.ErrorCleanup is { } cleanup)
+			errorStatements.Add(cleanup);
+
+		errorStatements.Add(new BreakStatementSyntax(span, tryLabel));
 
 		ElseClauseSyntax? elseClause = null;
 		if (dst is not null)

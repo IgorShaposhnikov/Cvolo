@@ -10,7 +10,7 @@ namespace Cvolo.Syntax.Rewriters;
 /// retains source occurrences and canonical type spellings only to construct
 /// the private legacy execution view; it never performs overload selection.
 /// </summary>
-public sealed record SelectedTryStep(string OkType, string ErrorKey, bool IsRaw);
+public sealed record SelectedTryStep(string OkType, string ErrorKey, bool IsRaw, BlockStatementSyntax? ErrorCleanup = null);
 
 public sealed record SelectedTryCatch(CatchClauseSyntax Clause, string? ErrorKey, string? Variant, bool CoversError = false);
 

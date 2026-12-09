@@ -92,9 +92,10 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			}
 		}
 
+		var cleanup = raw ? null : statement.ErrorExitCleanups.GetValueOrDefault(_statementOrdinal);
 		_steps.Add(new HirResultStep(_statementOrdinal, Origin(call), selection, shape, disposition,
-			(destination ?? (discard ? null : ok.Type))?.Identity));
-		_loweringSteps.Add(call, new SelectedTryStep(ok.Type.Name, ErrorKey(err.Type), raw));
+			(destination ?? (discard ? null : ok.Type))?.Identity, cleanup is null ? [] : [.. cleanup.Statements.Select(Origin)]));
+		_loweringSteps.Add(call, new SelectedTryStep(ok.Type.Name, ErrorKey(err.Type), raw, cleanup));
 		return raw ? result : ok.Type;
 	}
 

@@ -62,7 +62,7 @@ internal enum HirResultDisposition
 /// receives the Ok payload. Ownership and lowering remain separate obligations.
 /// </summary>
 internal sealed record HirResultStep(int StatementOrdinal, HirOrigin Origin, HirCallSelection Selection, HirResultShape Shape,
-	HirResultDisposition Disposition, TypeIdentity? Destination)
+	HirResultDisposition Disposition, TypeIdentity? Destination, ImmutableArray<HirOrigin> ErrorCleanup)
 {
 	internal HirSignature Signature => Selection.Signature;
 	internal bool IsDelegate => Selection.IsDelegate;

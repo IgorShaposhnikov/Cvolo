@@ -705,6 +705,8 @@ internal sealed class StatementValidator(
 
 		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) == errorsBefore)
 			context.PublishExecutableTry(statement, lowered);
+		else
+			context.PublishTryPlan(statement, null);
 	}
 
 	/// <summary>

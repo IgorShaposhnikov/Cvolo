@@ -47,7 +47,8 @@ internal static class BodyFlowQueries
 		pending.Push(body);
 		while (pending.TryPop(out var node))
 		{
-			if (!visited.Add(node))
+			// Recovery syntax may expose a missing child. It has no binding.
+			if (node is null || !visited.Add(node))
 				continue;
 
 			if (context.GetExecutableCatchStatements(node) is { } operations)

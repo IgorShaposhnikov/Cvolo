@@ -95,9 +95,9 @@ public sealed partial class BindingContext
 	/// Supplies the selected operations in the original statement's scope.
 	/// Declarations are spliced, not nested into a new lexical block.
 	/// </summary>
-	public IReadOnlyList<SyntaxNode>? GetExecutableCatchStatements(SyntaxNode statement)
+	public IReadOnlyList<SyntaxNode>? GetExecutableCatchStatements(SyntaxNode? statement)
 	{
-		return _executableCatchSeams.GetValueOrDefault(statement)?.Statements;
+		return statement is null ? null : _executableCatchSeams.GetValueOrDefault(statement)?.Statements;
 	}
 
 	/// <summary>
@@ -107,7 +107,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal BlockStatementSyntax GetExecutableBody(BlockStatementSyntax body)
 	{
-		if (!body.Statements.Any(statement => _executableCatchSeams.ContainsKey(statement)
+		if (!body.Statements.Any(statement => GetExecutableCatchStatements(statement) is not null
 			|| statement is TryStatementSyntax attempt && _executableTries.ContainsKey(attempt)))
 			return body;
 
