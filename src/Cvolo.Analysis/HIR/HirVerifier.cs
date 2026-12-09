@@ -253,6 +253,8 @@ internal static class HirVerifier
 					{
 						if (Use(receiverId) is not HirPlace receiverPlace || call.Selection.Receiver is not { } receiver
 							|| !MatchesReceiverSource(body, receiverPlace, receiver.Source)
+							|| receiver.Source.UsesConstraintWitness && (receiver.Source.ConstraintWitnesses.IsEmpty
+								|| receiver.Source.ConstraintWitnesses.Any(witness => !witness.Subject.Equals(receiverPlace.Type)))
 							|| receiver.Origin != call.Origin || receiverPlace.Origin != receiver.Origin
 							|| receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
 							|| !receiver.ParameterType.MatchesReference(receiverPlace.Type, receiver.PassingMode == HirPassingMode.MutableReference)

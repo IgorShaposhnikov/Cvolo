@@ -965,4 +965,54 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundGenericBodies", "Generics");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// The constrained body retains the exact selected requirement and
+	/// callable, including the default declaration when dispatch uses one.
+	/// </summary>
+	[Theory]
+	[InlineData("Read", false)]
+	[InlineData("Fallback", true)]
+	public void GenericReceiverCallsRetainConstraintWitness(string memberName, bool usesDefault)
+	{
+		var (_, context) = AnalyzeProject("Generics/BoundConstraintWitness.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.MonomorphizedFunctionDecls, function =>
+			context.GetGeneratedFunctionSymbol(function).Parameters.Any(parameter => parameter.ProtocolProofs.Count != 0));
+		var symbol = context.GetGeneratedFunctionSymbol(declaration);
+		var parameter = Assert.Single(symbol.Parameters);
+		var proof = Assert.Single(parameter.ProtocolProofs);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		var selected = Assert.Single(parameter.ProtocolWitnesses, witness => witness.Member == memberName);
+		var call = Assert.Single(calls, candidate => candidate.Signature.Callable.Equals(context.GetSelectedCallableIdentity(selected.Implementation)));
+		var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+		Assert.True(receiver.Source.UsesConstraintWitness);
+		var evidence = Assert.Single(receiver.Source.ConstraintWitnesses);
+		Assert.Equal(proof.Subject, evidence.Subject);
+		Assert.Equal(proof.Requirement, evidence.Protocol);
+		Assert.Equal(call.Signature.Callable, evidence.Implementation);
+		Assert.Equal(usesDefault, evidence.DefaultDeclaration is not null);
+
+		var missing = call with { Selection = call.Selection with { Receiver = receiver with { Source = receiver.Source with { ConstraintWitnesses = [] } } } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, missing) }));
+		var wrong = call with { Selection = call.Selection with { Receiver = receiver with { Source = receiver.Source with
+			{ ConstraintWitnesses = [evidence with { Implementation = body.Signature.Callable }] } } } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, wrong) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConstraintWitnessPreservesNativeExecution(string optimization)
+	{
+		const string file = "Generics/BoundConstraintWitness.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundConstraintWitness", "Generics");
+		Assert.Equal(0, runCode);
+	}
 }

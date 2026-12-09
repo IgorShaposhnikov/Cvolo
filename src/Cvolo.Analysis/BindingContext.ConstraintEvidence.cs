@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
+using Cvolo.Analysis.HIR;
 using System.Text;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Symbols;
@@ -28,6 +30,37 @@ public sealed partial class BindingContext
 		}
 
 		return identity;
+	}
+
+	/// <summary>
+	/// Freezes the requirements whose already selected materialized witness
+	/// was used by receiver overload selection. Default implementations are
+	/// read from the existing materialization registry, never instantiated here.
+	/// </summary>
+	internal ImmutableArray<HirConstraintWitness> CaptureSelectedReceiverEvidence(VariableSymbol receiver, TypeSymbol subject, FunctionSymbol selected)
+	{
+		var result = ImmutableArray.CreateBuilder<HirConstraintWitness>();
+		foreach (var proof in receiver.ProtocolProofs)
+		{
+			if (proof.IsAmbiguous || !proof.Subject.Equals(subject.Identity))
+				continue;
+
+			foreach (var witness in proof.Members)
+			{
+				var implementation = witness.Implementation;
+				if (witness.Default is { } fallback)
+					TryGetProtocolDefaultImplementation(subject, fallback, out implementation);
+
+				if (!ReferenceEquals(implementation, selected))
+					continue;
+
+				result.Add(new HirConstraintWitness(proof.Subject, proof.Requirement,
+					GetGenericOwner(witness.Requirement), GetSelectedCallableIdentity(selected),
+					witness.Default is { } declaration ? GetGenericOwner(declaration) : null));
+			}
+		}
+
+		return result.ToImmutable();
 	}
 
 	/// <summary>

@@ -50,7 +50,22 @@ internal sealed record HirReceiverSource(HirReceiverKind Kind, TypeIdentity? Typ
 	/// an extension scope. The enclosing reference controls actual access.
 	/// </summary>
 	internal (TypeIdentity Owner, TypeIdentity Type, int Ordinal)? ReceiverField { get; init; }
+
+	/// <summary>
+	/// Distinguishes selection through a parameter's materialized witnesses
+	/// from ordinary member discovery. An empty evidence list is incomplete
+	/// and cannot be admitted as a concrete constrained HIR invocation.
+	/// </summary>
+	internal bool UsesConstraintWitness { get; init; }
+	internal ImmutableArray<HirConstraintWitness> ConstraintWitnesses { get; init; } = [];
 }
+
+/// <summary>
+/// Closed semantic identities of the selected structural requirement,
+/// its implementation, and its defining default when applicable.
+/// </summary>
+internal sealed record HirConstraintWitness(TypeIdentity Subject, TypeIdentity Protocol, TypeIdentity Requirement,
+	TypeIdentity Implementation, TypeIdentity? DefaultDeclaration);
 
 /// <summary>
 /// The selected receiver parameter and available source capability. The
@@ -84,7 +99,12 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 				|| (source.Type is null) != (source.IsMutable is null)
 				|| (source.Kind is HirReceiverKind.ExplicitValue or HirReceiverKind.ImplicitThis) != (source.StoragePath is not null)
 				|| (source.Kind is HirReceiverKind.ConstructorDestination or HirReceiverKind.DelegatingDestination) && source.IsMutable != true
-				|| source.ReceiverField is { } field && (source.Kind != HirReceiverKind.ExplicitValue || field.Ordinal < 0 || !field.Type.Equals(source.Type)))
+				|| source.ReceiverField is { } field && (source.Kind != HirReceiverKind.ExplicitValue || field.Ordinal < 0 || !field.Type.Equals(source.Type))
+				|| source.UsesConstraintWitness && source.Kind != HirReceiverKind.ExplicitValue
+				|| !source.UsesConstraintWitness && !source.ConstraintWitnesses.IsEmpty
+				|| source.ConstraintWitnesses.Any(witness => !witness.Implementation.Equals(Signature.Callable)
+					|| witness.Subject.IsDependent || witness.Protocol.IsDependent || witness.Requirement.IsDependent
+					|| witness.DefaultDeclaration is { IsDependent: true }))
 				return false;
 		}
 
