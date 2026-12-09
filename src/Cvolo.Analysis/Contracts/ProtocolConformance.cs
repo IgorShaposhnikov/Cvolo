@@ -67,7 +67,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			var candidates = context.GetExtensionMethodCandidates(baseType, context.CurrentUnit, member.Name, out var lookup);
 			var probes = new List<MemberMatchKey>();
 			var matches = new List<FunctionSymbol>();
-			foreach (var candidate in candidates.Select(entry => entry.Function).Distinct())
+			foreach (var candidate in candidates.Select(entry => entry.Function).Where(candidate => !context.IsMaterializedProtocolImplementation(candidate)).Distinct())
 			{
 				var probe = CaptureMemberMatch(member, candidate, protocol, baseType);
 				probes.Add(probe);
@@ -190,6 +190,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		{
 			var matches = context.GetExtensionMethodCandidates(concrete, context.CurrentUnit, member.Name)
 				.Select(candidate => candidate.Function)
+				.Where(candidate => !context.IsMaterializedProtocolImplementation(candidate))
 				.Where(candidate => MemberMatches(member, candidate, protocol, concrete))
 				.Distinct()
 				.Count();

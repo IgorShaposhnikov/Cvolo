@@ -274,4 +274,42 @@ public sealed class ProtocolsTests : CompilerTestBase
 		Assert.Null(missing);
 	}
 
+	/// <summary>
+	/// Different use-site extensions of the same concrete type produce different effective
+	/// bodies. An irrelevant import does not produce another specialization.
+	/// </summary>
+	[Fact]
+	public void ProtocolDispatchSpecializationIdentityIncludesSelectedWitnesses()
+	{
+		var (_, context) = AnalyzeProject("Protocols/SelectedWitnessIdentity");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var instances = context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("Use<Point>", StringComparison.Ordinal)).ToArray();
+		Assert.Equal(2, instances.Length);
+		var targets = context.MonomorphizedFunctionDecls.Where(declaration => instances.Contains(context.GetGeneratedFunctionSymbol(declaration)))
+			.Select(declaration => Assert.Single(context.ResolvedCalls.Where(call => declaration.Body.Statements
+				.OfType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>().Any(statement => ReferenceEquals(statement.Expression, call.Key)))).Value.Name)
+			.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+		Assert.StartsWith("Alpha.", targets[0]);
+		Assert.StartsWith("Beta.", targets[1]);
+	}
+
+	/// <summary>
+	/// The emitter consumes the witness selected at binding, rather than looking up the
+	/// extension again in the definition or the last consumer's namespace.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ProtocolDispatchExecutesSelectedWitnesses(string optimization)
+	{
+		const string folder = "Protocols/SelectedWitnessIdentity";
+		var (exitCode, stdout, stderr) = RunCompiler(folder, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
+
+		var (runCode, output) = ExecuteBinary("SelectedWitnessIdentity", folder);
+		Assert.Equal(0, runCode);
+		Assert.Equal("11:22:11", output.Trim());
+	}
+
 }

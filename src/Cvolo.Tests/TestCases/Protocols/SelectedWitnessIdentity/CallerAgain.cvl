@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: An irrelevant namespace import must not split equivalent evidence.
+/// </summary>
+using Alpha;
+using Irrelevant;
+
+namespace CallerAgain
+{
+    int Run()
+    {
+        Point point = Point { X: 1 };
+        return Use(point);
+    }
+}

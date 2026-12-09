@@ -122,6 +122,7 @@ internal sealed class ExtensionRegistrar(
 				}
 
 				defaults.Add((method.Name, method));
+				context.RegisterProtocolDefaultOrigin(method, protoExtType.Name, context.CurrentUnit!);
 			}
 		}
 

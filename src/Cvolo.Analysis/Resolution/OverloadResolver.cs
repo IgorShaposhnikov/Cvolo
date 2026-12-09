@@ -143,6 +143,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		TypeSymbol? ownerType = null;
 		string? memberName = null;
 		List<FunctionSymbol>? implicitThisCandidates = null;
+		VariableSymbol? receiverVariable = null;
 
 		if (name.Contains('.') && TrySplitDottedReceiver(name, scope, out var receiver))
 		{
@@ -160,6 +161,7 @@ internal sealed class OverloadResolver(BindingContext context)
 					form = DottedCallForm.ValueReceiver;
 					ownerType = receiverType;
 					memberName = receiver.MemberName;
+					receiverVariable = receiver.Variable;
 					baseName = $"{receiverType.Name}.{receiver.MemberName}";
 					adjustedArgumentTypes.Insert(0, new PointerTypeSymbol(receiverType, isMutable: receiver.IsMutable));
 				}
@@ -238,9 +240,19 @@ internal sealed class OverloadResolver(BindingContext context)
 			}
 			else
 			{
-				candidates.AddRange(context
-					.GetExtensionMethodCandidates(ownerType, context.CurrentUnit, memberName)
-					.Select(candidate => candidate.Function));
+				var selectedWitnesses = receiverVariable?.ProtocolWitnesses
+					.Where(witness => witness.Member == memberName)
+					.Select(witness => witness.Implementation).Distinct().ToList();
+
+				if (selectedWitnesses is { Count: > 0 })
+				{
+					candidates.AddRange(selectedWitnesses);
+				}
+				else
+				{
+					candidates.AddRange(context.GetExtensionMethodCandidates(ownerType, context.CurrentUnit, memberName)
+						.Select(candidate => candidate.Function));
+				}
 
 				if (candidates.Count == 0
 					&& context.GetAssociatedFunctionCandidates(ownerType, context.CurrentUnit, memberName).Count > 0)
@@ -628,7 +640,7 @@ internal sealed class OverloadResolver(BindingContext context)
 			var prefix = dottedName[..dot];
 			if ((scope.Lookup(prefix) ?? context.ResolveGlobalReference(prefix, out _)) is VariableSymbol value)
 			{
-				receiver = new DottedReceiver(true, value.Type, dottedName[(dot + 1)..], value.IsMutable);
+				receiver = new DottedReceiver(true, value.Type, dottedName[(dot + 1)..], value.IsMutable, value);
 				return true;
 			}
 
@@ -639,7 +651,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		if (!context.TrySplitTypeQualifiedName(dottedName, context.CurrentUnit, out _, out var memberName))
 			return false;
 
-		receiver = new DottedReceiver(false, null, memberName, false);
+		receiver = new DottedReceiver(false, null, memberName, false, null);
 		return true;
 	}
 
@@ -670,7 +682,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		return true;
 	}
 
-	private readonly record struct DottedReceiver(bool IsValue, TypeSymbol? ValueType, string MemberName, bool IsMutable);
+	private readonly record struct DottedReceiver(bool IsValue, TypeSymbol? ValueType, string MemberName, bool IsMutable, VariableSymbol? Variable);
 
 	/// <summary>
 	/// Appends all overloads visible for a name through exact, current-namespace, and active-using lookup.

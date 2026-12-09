@@ -353,7 +353,7 @@ internal sealed class GenericFunctionInstantiator(
 				? (param.Type.StartsWith("refvar ", StringComparison.Ordinal) ? param.Type[7..] : param.Type[4..])
 				: param.Type;
 
-			if (context.ResolveType(interfaceTypeName) is not InterfaceTypeSymbol iface)
+			if (ResolveDefinitionType(interfaceTypeName, context.RequireFunctionTemplateUnit(templateDecl)) is not InterfaceTypeSymbol iface)
 				continue;
 
 			// For a ref/refvar interface parameter, the concrete argument arrives as a pointer;
@@ -429,7 +429,7 @@ internal sealed class GenericFunctionInstantiator(
 				? (annotation.StartsWith("refvar ", StringComparison.Ordinal) ? annotation[7..] : annotation[4..])
 				: annotation;
 
-			if (context.ResolveType(interfaceTypeName) is not InterfaceTypeSymbol iface)
+			if (ResolveDefinitionType(interfaceTypeName, context.RequireFunctionTemplateUnit(templateDecl)) is not InterfaceTypeSymbol iface)
 				continue;
 
 			var concreteArg = argTypes[i];
@@ -495,7 +495,8 @@ internal sealed class GenericFunctionInstantiator(
 	/// <summary>
 	/// Registers, substitutes, and validates the shared monomorphized body used by interface and protocol dispatch.
 	/// </summary>
-	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, string templateMangledName, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null)
+	private FunctionSymbol? InstantiateDispatchFunction(FunctionDeclarationSyntax templateDecl, Dictionary<string, TypeSymbol> substitutionMap, string templateMangledName, IReadOnlyList<TypeSymbol>? scalarTypeArguments = null,
+		IReadOnlyList<ProtocolConformanceEvidence>? evidence = null, IReadOnlyDictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>? parameterWitnesses = null)
 	{
 		// Substitution maps are built in different orders by the pure-interface and
 		// combined scalar/interface paths. Key the specialization by ordered scalar
@@ -509,8 +510,9 @@ internal sealed class GenericFunctionInstantiator(
 				.OrderBy(kv => kv.Key, StringComparer.Ordinal)
 				.Select(kv => kv.Value))
 			.ToArray();
-		var key = context.GetFunctionSpecializationKey(templateDecl, orderedIdentityArguments);
-		var instName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateMangledName, orderedIdentityArguments.Select(t => t.Name)).CanonicalKey);
+		var key = context.GetFunctionSpecializationKey(templateDecl, orderedIdentityArguments, evidence);
+		var baseName = context.NormalizeGenericName(MonomorphizationIdentity.For(templateMangledName, orderedIdentityArguments.Select(t => t.Name)).CanonicalKey);
+		var instName = context.GetEvidenceSpecializationName(baseName, evidence);
 		if (context.TryGetFunctionSpecialization(key, instName, templateDecl, out var existing))
 			return existing;
 
@@ -581,7 +583,12 @@ internal sealed class GenericFunctionInstantiator(
 				var localScope = new SymbolTable(context.Globals);
 				foreach (var p in parameters)
 				{
-					localScope.Declare(new VariableSymbol(p.Name, p.Type, p.Type is PointerTypeSymbol { IsMutable: true }) { IsInitialized = true, Origin = OriginKind.Parameter });
+					localScope.Declare(new VariableSymbol(p.Name, p.Type, p.Type is PointerTypeSymbol { IsMutable: true })
+					{
+						IsInitialized = true,
+						Origin = OriginKind.Parameter,
+						ProtocolWitnesses = parameterWitnesses?.GetValueOrDefault(p.Name) ?? []
+					});
 				}
 
 				// Bounds use only declared scalar bindings, never the interface-to-owner rewrite.
@@ -660,7 +667,9 @@ internal sealed class GenericFunctionInstantiator(
 
 		// Conforming concrete types whose protocol defaults must be materialized
 		// before the body is validated (so inherited-member calls resolve).
-		var conformedPairs = new List<(TypeSymbol Concrete, ProtocolTypeSymbol Proto)>();
+		var selectedEvidence = new List<(string Parameter, TypeSymbol Subject, ProtocolConformanceEvidence Proof)>();
+		var definingUnit = context.RequireFunctionTemplateUnit(templateDecl);
+		var ownerBindings = new Dictionary<TypeIdentity, TypeSymbol>();
 
 		// Build the substitution map: each protocol-typed parameter maps to its concrete arg type.
 		var substitutionMap = new Dictionary<string, TypeSymbol>();
@@ -675,7 +684,7 @@ internal sealed class GenericFunctionInstantiator(
 				? (param.Type.StartsWith("refvar ", StringComparison.Ordinal) ? param.Type[7..] : param.Type[4..])
 				: param.Type;
 
-			if (context.ResolveType(protocolTypeName) is not ProtocolTypeSymbol proto)
+			if (ResolveDefinitionType(protocolTypeName, definingUnit) is not ProtocolTypeSymbol proto)
 				continue;
 
 			// For a ref/refvar protocol parameter, the concrete argument arrives as a pointer;
@@ -691,7 +700,8 @@ internal sealed class GenericFunctionInstantiator(
 				return null;
 			}
 
-			if (!protocols.Conforms(concrete, proto))
+			var hasUniqueEvidence = protocols.TryResolveEvidence(concrete, proto, enforceWidthLock: true, out var proof);
+			if (proof is null)
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Type '{concrete.Name}' does not structurally conform to protocol '{proto.Name}' for parameter '{param.Name}'", DiagnosticIds.TypeDoesNotStructurallyConformToProtocolForParameter);
@@ -708,38 +718,53 @@ internal sealed class GenericFunctionInstantiator(
 				return null;
 			}
 
-			conformedPairs.Add((concrete, proto));
-
-			// Ambiguity rule (spec §7.C): a concrete type matching several contracts
-			// (declared in different extension namespaces) for the same member
-			// signature yields more than one distinct implementation -> error.
-			if (protocols.TryFindAmbiguousMember(concrete, proto, out var ambiguousMember))
+			if (!hasUniqueEvidence)
 			{
+				var ambiguousMember = proto.Members.FirstOrDefault(member => !proof.Members.Any(witness => ReferenceEquals(witness.Requirement, member)))?.Name;
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Ambiguous implementation of '{ambiguousMember}' for protocol '{proto.Name}' on type '{concrete.Name}': multiple extension methods match the required signature.", DiagnosticIds.AmbiguousImplementationOfForProtocolOnTypeMultipleExtensionM);
 				return null;
 			}
 
-			if (substitutionMap.TryGetValue(protocolTypeName, out var existing) && !existing.Equals(concrete))
+			if (ownerBindings.TryGetValue(proto.Identity, out var existing) && !existing.Equals(concrete))
 			{
 				context.Diagnostics.Report(currentFileContext, call.Span,
 					$"Protocol parameter '{param.Name}' requires a single concrete type, but both '{existing.Name}' and '{concrete.Name}' were passed", DiagnosticIds.ProtocolParameterRequiresASingleConcreteTypeButBothAndWerePa);
 				return null;
 			}
 
+			ownerBindings[proto.Identity] = concrete;
+			selectedEvidence.Add((param.Name, concrete, proof));
 			substitutionMap[protocolTypeName] = concrete;
 		}
 
 		if (substitutionMap.Count == 0)
 			return null;
 
-		// Inherited default implementations (spec §4): materialize a substituted
-		// copy of each default onto its conforming concrete type so calls inside
-		// the monomorphized body resolve to a real function.
-		foreach (var (conformed, conformedProto) in conformedPairs.Distinct())
-			protocolDefaults.Materialize(conformed, conformedProto);
+		// Materialize only selected defaults. The proof continues to identify the original
+		// default declaration even after the generated callable becomes available.
+		var parameterWitnesses = new Dictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>();
+		foreach (var (parameter, subject, proof) in selectedEvidence)
+		{
+			var members = new List<(string Member, FunctionSymbol Implementation)>();
+			foreach (var witness in proof.Members)
+			{
+				var implementation = protocolDefaults.MaterializeWitness(subject, witness);
+				if (implementation is null)
+				{
+					context.Diagnostics.Report(currentFileContext, call.Span,
+						$"Cannot resolve the selected implementation of '{witness.Requirement.Name}'.", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+					return null;
+				}
 
-		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName);
+				members.Add((witness.Requirement.Name, implementation));
+			}
+
+			parameterWitnesses.Add(parameter, members.AsReadOnly());
+		}
+
+		return InstantiateDispatchFunction(templateDecl, substitutionMap, templateName,
+			evidence: selectedEvidence.Select(entry => entry.Proof).ToArray(), parameterWitnesses: parameterWitnesses);
 	}
 
 	/// <summary>

@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: An unrelated import contributes no structural witness.
+/// </summary>
+namespace Irrelevant
+{
+    struct Other
+    {
+        int X;
+    }
+}
