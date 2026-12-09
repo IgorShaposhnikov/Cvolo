@@ -1204,4 +1204,58 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundDelegateCalls", "Delegates");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// A bound method retains the selected read-only receiver borrow, even
+	/// when the receiver is already reached through a reference parameter.
+	/// </summary>
+	[Theory]
+	[InlineData("FromLocal", false)]
+	[InlineData("FromReference", true)]
+	public void BoundMethodDelegatesRetainReceiverBorrow(string name, bool throughReference)
+	{
+		var (_, context) = AnalyzeProject("Delegates/BoundMethodHir.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var formation = Assert.Single(body.Operations.OfType<HirBoundMethodDelegate>());
+		var selected = Assert.Single(context.ResolvedFunctionConversions.Values.Distinct());
+		Assert.Equal(context.GetSelectedCallableIdentity(selected), formation.Target.Callable);
+		var borrow = Assert.IsType<HirBorrow>(body.GetOperation(formation.ReceiverBorrow));
+		Assert.False(borrow.IsMutable);
+		Assert.Equal(formation.Target.Parameters[0].Type, borrow.Type);
+		Assert.Equal(HirPassingMode.ReadOnlyReference, formation.Target.Parameters[0].PassingMode);
+		if (throughReference)
+		{
+			var referent = Assert.IsType<HirDereferencePlace>(body.GetOperation(borrow.Place));
+			var reference = Assert.IsType<HirLoad>(body.GetOperation(referent.Reference));
+			var slot = Assert.IsType<HirLocalPlace>(body.GetOperation(reference.Place));
+			Assert.Equal(body.Locals[0].Id, slot.Local);
+		}
+		else
+		{
+			Assert.IsType<HirLocalPlace>(body.GetOperation(borrow.Place));
+		}
+
+		var call = Assert.Single(body.Operations.OfType<HirCall>(), candidate => candidate.Selection.IsDelegate);
+		Assert.Equal(formation.Type, call.Signature.Callable);
+		var invalid = formation with { ReceiverBorrow = call.Id };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(formation.Id.Ordinal, invalid) }));
+		var mutable = borrow with { IsMutable = true };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(borrow.Id.Ordinal, mutable) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BoundMethodDelegatesPreserveNativeExecution(string optimization)
+	{
+		const string file = "Delegates/BoundMethodHir.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundMethodHir", "Delegates");
+		Assert.Equal(0, runCode);
+	}
 }

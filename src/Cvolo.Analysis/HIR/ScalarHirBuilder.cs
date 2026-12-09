@@ -186,19 +186,42 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Consumes the checked function-group selection, not an overload lookup.
-	/// Bound methods and lambda captures require separate lifetime contracts.
+	/// A bound method retains its receiver borrow; no thunk or owner copy is
+	/// synthesized here. Lambda formation has a separate capture contract.
 	/// </summary>
-	private HirFunctionDelegate? BindFunctionDelegate(ExpressionSyntax expression, TypeIdentity type)
+	private HirValue? BindFunctionDelegate(ExpressionSyntax expression, TypeIdentity type)
 	{
 		if (_shapes.GetValueOrDefault(type) is not HirDelegateShape shape
 			|| !context.ResolvedFunctionConversions.TryGetValue(expression, out var target)
-			|| target.DeclaredParameterStart != 0 || target.IsVariadic || target.IsExtern
+			|| target.IsVariadic || target.IsExtern
 			|| target.IsNativeAbi || target.IsUnsafeBody || target.RequiresNoAliasPrecondition
 			|| target.IntrinsicName is not null || !target.ReturnType.Identity.Equals(shape.ReturnType)
-			|| !target.Parameters.Select(parameter => parameter.Type.Identity).SequenceEqual(shape.Parameters))
+			|| !target.DeclaredParameters.Select(parameter => parameter.Type.Identity).SequenceEqual(shape.Parameters)
+			|| target.DeclaredParameters.Any(parameter => parameter.HasDefault))
 			return null;
 
-		return Add(new HirFunctionDelegate(NextId(), Origin(expression), type, Signature(target)));
+		if (target.DeclaredParameterStart == 0)
+			return Add(new HirFunctionDelegate(NextId(), Origin(expression), type, Signature(target)));
+
+		if (expression is not MemberAccessExpressionSyntax member || !target.IsInstanceExtension
+			|| target.DeclaredParameterStart != 1 || target.Parameters[0].Type is not PointerTypeSymbol { IsMutable: false } receiver
+			|| !CaptureReference(receiver) || BindPlace(member.Expression) is not { } place)
+			return null;
+
+		if (_shapes.GetValueOrDefault(place.Type) is HirReferenceShape)
+		{
+			var reference = Add(new HirLoad(NextId(), place.Origin, place.Type, place.Id));
+			if (Dereference(reference) is not { } referent)
+				return null;
+
+			place = referent;
+		}
+
+		if (!place.Type.Equals(receiver.ReferencedType.Identity))
+			return null;
+
+		var borrow = Add(new HirBorrow(NextId(), Origin(member.Expression), receiver.Identity, place.Id, false));
+		return Add(new HirBoundMethodDelegate(NextId(), Origin(expression), type, Signature(target), borrow.Id));
 	}
 
 	private bool IsReturnStorage(TypeSymbol type)

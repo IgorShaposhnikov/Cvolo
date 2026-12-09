@@ -152,6 +152,14 @@ internal sealed record HirFunctionDelegate(HirOperationId Id, HirOrigin Origin, 
 	HirSignature Target) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Captures a read-only borrow of the selected instance method's receiver.
+/// The reference must remain valid for the delegate's live range; proving
+/// that obligation belongs to lifetime and escape analysis, not HIR binding.
+/// </summary>
+internal sealed record HirBoundMethodDelegate(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirSignature Target, HirOperationId ReceiverBorrow) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// An addressable local is distinct from reading its value. The assignment
 /// consumes the place without implicitly loading its previous contents.
 /// </summary>

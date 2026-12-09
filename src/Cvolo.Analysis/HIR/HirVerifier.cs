@@ -270,6 +270,17 @@ internal static class HirVerifier
 
 					break;
 
+				case HirBoundMethodDelegate method:
+					if (body.StorageShapes.GetValueOrDefault(method.Type) is not HirDelegateShape methodShape
+						|| method.Target.Callable.IsDependent || method.Target.Parameters.IsEmpty
+						|| Operand(method.ReceiverBorrow) is not HirBorrow { IsMutable: false } receiverBorrow
+						|| method.Target.Parameters[0] is not { PassingMode: HirPassingMode.ReadOnlyReference, Default: null } receiverParameter
+						|| !receiverParameter.Type.Equals(receiverBorrow.Type)
+						|| !MatchesDelegateSignature(methodShape, method.Target with { Parameters = method.Target.Parameters.RemoveAt(0) }))
+						return false;
+
+					break;
+
 				case HirCall call:
 				{
 					var constructs = call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination;
@@ -1088,6 +1099,7 @@ internal static class HirVerifier
 				HirOptionValue { Payload: { } payload } => Visit(payload),
 				HirResultValue { Payload: { } payload } => Visit(payload),
 				HirCatchValue catcher => Visit(catcher.Operand) && Visit(catcher.Fallback),
+				HirBoundMethodDelegate method => Visit(method.ReceiverBorrow),
 				HirCall call => (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
