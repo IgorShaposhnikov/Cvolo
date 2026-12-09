@@ -1,0 +1,58 @@
+# INC 11.3 — implementation and acceptance checkpoint
+
+Authority: INC 11.3 v0.5.0 §§3–8, 11–17; Work Package 11.3; INC 11.8 §25.
+Inspected implementation: `70459a6efbd4765c0b42d2f5d473525c4a2b6c3c` and the global-type/edge-projection retirement change in this commit. Baseline: `5b56c2c6c38f58a7091ed8f2b0130f3ec0d2a82b`.
+This is a checkpoint, not a closure certificate.
+
+## G-CONST consumer inventory
+
+| Consumer and actual entry | Admitted forms / selected type | Arithmetic and conversion policy | Failure / publication |
+|---|---|---|---|
+| BindingContext array extent → ConstantExpressionEvaluator.CheckedExtent | Integer literals, + - ~, + - * / %, layout operators, enum metadata | Checked signed 64-bit intermediates, then existing positive/representable extent and layout bounds | CVL4023; parsed expression authoritative; no serialized-literal retry on failure |
+| DefaultArgumentBinder → EvaluateDefaultArgument | Existing literal categories, restricted integer unary/binary operations and casts, layout/enum metadata, matching enum variant, authorized default formation | Bound width wrapping; actual destination conversion; exact integer-to-float proof, native restrictions; source floating precision | Existing default parameter diagnostic family; only successful bound values serialized |
+| NumericConversionSemantics → NumericProbe | Integer/floating literal and admitted arithmetic/cast probes, layout | Exact bound source value and IEEE precision; full-domain proof for nonconstant integer sources; direct-layout exception retained | Inapplicable conversion, no speculative default publication |
+| IntegerEdgeSemantics → EdgeOperand | Integer primitive arithmetic, bitwise, shifts and casts; permitted layout/metadata | Selected width, zero/minimum/count predicate shared with integer kernel | Existing CVL4210–CVL4212 family; runtime guard when not statically proven |
+| TypeDeclarationRegistrar → EnumInitializer | Integer literal, unary minus, previous variant, bitwise masks; auto numbering/flags | Check declared storage range before bits; preserve unsigned magnitude and prior member environment | CVL4143; reject explicit/automatic overflow |
+| ConstantExpressionEvaluator enum metadata | Min/Max/Count; ordinary int-valued surface vs checked extent/default policy | Mathematical storage interpretation; atomic unsigned high bit counted; checked extent rejects out-of-domain values | Immutable metadata query key; ordinary and checked policies separated |
+| Layout operators → EvaluateLayout → StorageConstant / FieldOffset | Concrete selected type and path or open substitution | Target nuint width; checked offsets; authoritative 11.1 layout | Invalid vs Dependent vs valid zero; CVL layout diagnostic family |
+| GlobalVariableRegistrar / ValidationPass → GlobalInitializer / StaticInitializerPlanner | Existing scalar expressions, comparisons, struct fields, permitted defaults and context-free function group | Selected result types and destination bits; validated defaultability; tagged None and relocation recipes | CVL2404/2405, CVL4020, CVL4229 and existing formation diagnostics; no invalid plan emitted |
+| PackageApiMetadata / BoundDefaultArgument | Canonical integer decimal payload, exact floating bits, literal/default/enum payload | Invariant encoding; native range and resolved destination checked before cast | Invalid payload rejected; producer identity/dependency coverage still needs full audit |
+| Contextual default | Existing DefaultabilityAnalyzer, imported certificate, field-slot formation | No scalar arithmetic or arbitrary runtime execution; approved formation only | Existing default diagnostic family; plain safe delegates not zeroable |
+
+Context differences are intentional: checked size arithmetic is not ordinary wrapping; enum declarations check their storage domain; ordinary defaults do not gain general floating expression grammar, CTFE or user operator execution. Runtime enum metadata preserves its existing int surface. The metadata query key includes its nonnegative policy. The remaining exact signedness/promotion and nominal metadata findings below are not new language policy.
+
+## Retirement inventory
+
+Removed: the old separate extent arithmetic switch; independent enum initializer arithmetic; global long divisor interpreter; GlobalEmitter numeric AST evaluator and comparison interpreter; backend enum metadata arithmetic; global initializer approximate binary result typing; independent numeric constant arithmetic in NumericConversionSemantics; duplicate literal/default evaluation in DefaultArgumentBinder; validation-side independent offset accumulation; zero fallback for missing layout values and function-group relocations.
+
+Retained projections (not additional operation evaluators): BindingContext.RequireLayoutConstant and RequireEnumMetadata, TryEvaluateInteger for the extent resolver, TryEvaluateLayout, NumericConversionSemantics.TryEvaluateIntegerConstant/TryGetFloatingConstant/TryGetBooleanConstant, IntegerEdgeSemantics.TryEvaluateIntegerConstant, and the evaluator's compatibility TryEvaluateTypedInteger/TryEvaluateFloating. IntegerEdgeSemantics now consumes ConstantResult directly. Do not delete public or internal compatibility methods without a complete call-site check. This checkpoint inspected the actual changed compiler paths and targeted consumers, not an exhaustive repository-wide search.
+
+## C1–C7 evidence and limitations
+
+| Criterion | Evidence | Remaining verification |
+|---|---|---|
+| C1 | DefaultConstantArithmeticSemantics, NumericConversionTests.FloatingCallArgumentsMatchCanonicalDefaults, packed producer explicit/omitted parity, TypedStaticPlan | Final cross-context independent matrix on latest SHA |
+| C2 | NativeIntegerConstantCastsFollowBindingTarget, NumericConversionTests floating bit/range and runtime guard tests, BinaryBindingIntegerEdgeTests, overflow extent regressions | Audit mixed-width native promotion and right-shift selection against approved P01; direct binary32 integer rounding oracle on all supported hosts |
+| C3 | EnumsTests storage boundaries, wide flag metadata, existing literal/default tests, GlobalTaggedDefaults and invalid delegate formations | Latest enum/aggregate/relocation tests; nominal imported enum identity and all admitted literal categories |
+| C4 | ConstantResultsDistinguishDependentAndResourceLimit, ConstantCancellationRemainsExternal, TypeFactsQueryTests zero/invalid/open layout and target revision | Full cycle and recursive query cancellation/transaction publication evidence |
+| C5 | DefaultFunctionParameterPackageTests (source-stripped producer, floating bits, malformed payload, native width), GenericLayoutDefaultsUseConcreteSubstitution | Verify stable external nominal identities and private dependency edits, not just name matching |
+| C6 | TypedStaticInitializerPlanExecutes, static function relocation O0/O3, runtime range guards, global default formation | Latest complete CI, managed/tooling parity, exact representation of all admitted formation kinds |
+| C7 | Shared typed primitive operations and explicit policies, retired paths above | Exhaustive current call graph and adapter inventory; bind-once typed operation boundary, query publication and downstream 11.5–11.8 integration obligations |
+
+## Executed evidence
+
+GitHub Actions [#458](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/48255737603) at `cd776496e6b12f2668472bd0e713abe5032cec70`: both jobs completed successfully on .NET 11. The source-stripped package failure in #454–#457 (float passed without widening to double) was fixed at that SHA; assertions were retained. #457 ran 1875 compiler tests and 11 std tests successfully and had 310/311 packaging tests passing. #459 and #460 build and Tooling jobs passed; compiler/package jobs were still running at inspection. No local SDK is available. New static default and retirement changes have not yet completed CI.
+
+Run from repository root with .NET 11 and existing native toolchain requirements:
+
+```powershell
+dotnet restore src/Cvolo.slnx --nologo
+dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
+$projects = @("Cvolo.Tests", "Cvolo.Tests.Std", "Cvolo.Tests.Packaging", "Cvolo.Tests.Packages", "Cvolo.Tests.Tooling", "Cvolo.Tests.Observability", "Cvolo.Tests.Base")
+foreach ($project in $projects) {
+    dotnet test "src/$project/$project.csproj" -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
+    if ($LASTEXITCODE -ne 0) { throw "Failed: $project" }
+}
+```
+
+The checkpoint must not be used to close G-CONST or declare all C1–C7 passed. Final evidence must include the exact accepted SHA and the disposition of remaining findings. No additional CTFE, reflection, const generic syntax or full HIR/MIR implementation is authorized by this report.

@@ -49,6 +49,7 @@ public sealed class NumericConversionTests : CompilerTestBase
 	[InlineData("SignedMinimaPositiveBare", "CVL1902")]
 	[InlineData("SignedMinimaNegatedPlus", "CVL1902")]
 	[InlineData("CastNativeIntegerGlobalReject", "CVL4020")]
+	[InlineData("NativeArithmeticGlobalReject", "CVL4020")]
 	[InlineData("OverflowWrapInexactFloatReject", "CVL4020")]
 	public void InvalidIntegerFloatConversions_AreRejected(string caseName, string expectedDiagnostic)
 	{
