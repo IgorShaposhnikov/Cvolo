@@ -67,6 +67,10 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 		var exception = Assert.Throws<PackageException>(Load);
 		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
 		Assert.Contains("Rebuild the package", exception.Message);
+		Assert.Contains("'Foo@1.0.0'", exception.Message);
+		Assert.Contains("'cvolo.package-api.v5'", exception.Message);
+		Assert.Contains($"expected '{PackageApiMetadata.FormatId}'", exception.Message);
+		Assert.Equal("Unsupported API metadata format 'cvolo.package-api.v5'.", exception.Detail);
 
 		var buildDirectory = Path.Combine(project.ProjectDirectory, ".cvolo", "build");
 		Assert.Empty(Directory.EnumerateFiles(buildDirectory, "*.bc", SearchOption.AllDirectories));
@@ -97,6 +101,10 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 
 		Assert.Equal(PackageDiagnosticIds.LayoutMetadataInvalid, exception.Code);
 		Assert.Contains("Rebuild the package", exception.Message);
+		Assert.Contains("'Foo@1.0.0'", exception.Message);
+		Assert.Contains("'cvolo.package-api.v5'", exception.Message);
+		Assert.Contains($"expected '{PackageApiMetadata.FormatId}'", exception.Message);
+		Assert.Equal("Unsupported API metadata format 'cvolo.package-api.v5'.", exception.Detail);
 		Assert.Empty(Directory.EnumerateFiles(Path.Combine(project.ProjectDirectory, ".cvolo", "build"), "*", SearchOption.AllDirectories));
 	}
 

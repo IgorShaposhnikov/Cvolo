@@ -101,7 +101,7 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			// Validate the API envelope before selecting the implementation path. Thinning a
 			// foreign slice or retaining its sources cannot turn an obsolete package into a
 			// current-format artifact.
-			var apiMetadata = PackageApiMetadata.Read(archive);
+			var apiMetadata = PackageApiMetadata.Read(archive, packageId, locked.Resolved);
 			var triple = TargetTriple.HostTriple();
 			var slice = archive.Manifest.Slices.SingleOrDefault(s => string.Equals(s.Triple, triple, StringComparison.Ordinal));
 

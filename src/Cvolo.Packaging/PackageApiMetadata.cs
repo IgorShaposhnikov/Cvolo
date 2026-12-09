@@ -493,11 +493,28 @@ public sealed class PackageApiMetadata
 	/// </summary>
 	public static PackageApiMetadata Read(Cvolo.Core.Packages.CvlArchive archive)
 	{
+		return ReadCore(archive, null);
+	}
+
+	/// <summary>
+	/// Reads the API envelope with the verified dependency identity so failures
+	/// identify the exact package that must be rebuilt.
+	/// </summary>
+	internal static PackageApiMetadata Read(Cvolo.Core.Packages.CvlArchive archive, string packageId, string version)
+	{
+		return ReadCore(archive, $"{packageId}@{version}");
+	}
+
+	/// <summary>
+	/// Validates the envelope before any declarations are reconstructed.
+	/// </summary>
+	private static PackageApiMetadata ReadCore(Cvolo.Core.Packages.CvlArchive archive, string? packageIdentity)
+	{
 		ArgumentNullException.ThrowIfNull(archive);
 		var metadata = archive.Manifest.LayoutMetadata;
 		if (metadata.IsEmpty)
 		{
-			throw InvalidApiMetadata("The API metadata envelope is missing.");
+			throw InvalidApiMetadata("The API metadata envelope is missing.", packageIdentity);
 		}
 
 		try
@@ -507,7 +524,7 @@ public sealed class PackageApiMetadata
 			var root = document.RootElement;
 			if (root.ValueKind != JsonValueKind.Object)
 			{
-				throw InvalidApiMetadata("The API metadata envelope must be a JSON object.");
+				throw InvalidApiMetadata("The API metadata envelope must be a JSON object.", packageIdentity);
 			}
 
 			var hasFormat = false;
@@ -518,52 +535,53 @@ public sealed class PackageApiMetadata
 
 				if (hasFormat || property.Value.ValueKind != JsonValueKind.String)
 				{
-					throw InvalidApiMetadata("The API metadata envelope has an invalid or duplicate format identifier.");
+					throw InvalidApiMetadata("The API metadata envelope has an invalid or duplicate format identifier.", packageIdentity);
 				}
 
 				hasFormat = true;
 				if (!string.Equals(property.Value.GetString(), FormatId, StringComparison.Ordinal))
 				{
-					throw InvalidApiMetadata($"Unsupported API metadata format '{property.Value.GetString()}'.");
+					throw InvalidApiMetadata($"Unsupported API metadata format '{property.Value.GetString()}'.", packageIdentity);
 				}
 			}
 
 			if (!hasFormat)
 			{
-				throw InvalidApiMetadata("The API metadata format identifier is missing.");
+				throw InvalidApiMetadata("The API metadata format identifier is missing.", packageIdentity);
 			}
 
 			var api = root.Deserialize<PackageApiMetadata>();
 			if (api is null || api.Units is null || api.NativeLibraries is null || api.TargetLayouts is null)
 			{
-				throw InvalidApiMetadata("The API metadata envelope contains invalid declaration or layout collections.");
+				throw InvalidApiMetadata("The API metadata envelope contains invalid declaration or layout collections.", packageIdentity);
 			}
 
-			api.ValidateCallableDefaults();
+			api.ValidateCallableDefaults(packageIdentity);
 			return api;
 		}
 		catch (JsonException exception)
 		{
-			throw InvalidApiMetadata($"Malformed API metadata: {exception.Message}");
+			throw InvalidApiMetadata($"Malformed API metadata: {exception.Message}", packageIdentity);
 		}
 	}
 
 	/// <summary>
 	/// Reports an incompatible semantic envelope without changing the archive container format.
 	/// </summary>
-	private static PackageException InvalidApiMetadata(string detail)
+	private static PackageException InvalidApiMetadata(string detail, string? packageIdentity = null)
 	{
-		return new PackageException(
-			PackageDiagnosticIds.LayoutMetadataInvalid,
-			$"Package API metadata is incompatible. Rebuild the package with the current compiler (expected '{FormatId}').",
-			detail);
+		var message = packageIdentity is null
+			? $"Package API metadata is incompatible. Rebuild the package with the current compiler (expected '{FormatId}')."
+			: $"Package '{packageIdentity}' has incompatible API metadata. {detail} Rebuild the package with the current compiler (expected '{FormatId}').";
+
+		return new PackageException(PackageDiagnosticIds.LayoutMetadataInvalid, message, detail);
 	}
 
 	/// <summary>
 	/// Rejects malformed defaults before any synthetic declaration can lose an
 	/// optional parameter or acquire a value with an incompatible representation.
 	/// </summary>
-	private void ValidateCallableDefaults()
+	private void ValidateCallableDefaults(string? packageIdentity = null)
 	{
 		foreach (var unit in Units)
 		{
@@ -576,13 +594,13 @@ public sealed class PackageApiMetadata
 					if (parameter.Default is { } value)
 					{
 						if (value.ToBoundArgument() is null)
-							throw InvalidApiMetadata($"Invalid default payload for '{function.Name}' parameter {index}.");
+							throw InvalidApiMetadata($"Invalid default payload for '{function.Name}' parameter {index}.", packageIdentity);
 
 						seenDefault = true;
 					}
 					else if (seenDefault)
 					{
-						throw InvalidApiMetadata($"Nontrailing default on '{function.Name}'.");
+						throw InvalidApiMetadata($"Nontrailing default on '{function.Name}'.", packageIdentity);
 					}
 				}
 			}
