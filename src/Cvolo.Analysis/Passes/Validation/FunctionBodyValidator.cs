@@ -380,11 +380,17 @@ internal sealed class FunctionBodyValidator(
 		var generated = context.FindGeneratedFunctionSymbol(method);
 		foreach (var param in method.Parameters)
 		{
-			var paramType = generated?.Parameters.FirstOrDefault(parameter => parameter.Name == param.Name)?.Type
-				?? context.ResolveType(param.Type);
+			var bound = generated?.Parameters.FirstOrDefault(parameter => parameter.Name == param.Name);
+			var paramType = bound?.Type ?? context.ResolveType(param.Type);
 			if (paramType is not null)
 			{
-				localScope.Declare(new VariableSymbol(param.Name, paramType, isMutable: false) { IsInitialized = true, Origin = OriginKind.Parameter });
+				localScope.Declare(new VariableSymbol(param.Name, paramType, isMutable: false)
+				{
+					IsInitialized = true,
+					Origin = OriginKind.Parameter,
+					ProtocolProofs = bound?.ProtocolProofs ?? [],
+					ProtocolWitnesses = bound?.ProtocolWitnesses ?? []
+				});
 			}
 		}
 
@@ -444,10 +450,18 @@ internal sealed class FunctionBodyValidator(
 		var generated = context.FindGeneratedFunctionSymbol(method);
 		foreach (var param in method.Parameters)
 		{
-			var paramType = generated?.Parameters.FirstOrDefault(parameter => parameter.Name == param.Name)?.Type
-				?? context.ResolveType(param.Type);
+			var bound = generated?.Parameters.FirstOrDefault(parameter => parameter.Name == param.Name);
+			var paramType = bound?.Type ?? context.ResolveType(param.Type);
 			if (paramType is not null)
-				localScope.Declare(new VariableSymbol(param.Name, paramType, isMutable: false) { IsInitialized = true, Origin = OriginKind.Parameter });
+			{
+				localScope.Declare(new VariableSymbol(param.Name, paramType, isMutable: false)
+				{
+					IsInitialized = true,
+					Origin = OriginKind.Parameter,
+					ProtocolProofs = bound?.ProtocolProofs ?? [],
+					ProtocolWitnesses = bound?.ProtocolWitnesses ?? []
+				});
+			}
 		}
 
 		// An associated function has no receiver, so naming one of the extended type's instance fields

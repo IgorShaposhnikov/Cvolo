@@ -12,10 +12,39 @@ protocol IWorker
     int Work();
 }
 
+struct EvidenceReader
+{
+    int Value;
+}
+
+extension EvidenceReader
+{
+    int Read<T>(T worker)
+        where T : IWorker
+    {
+        val instanceWorker = worker;
+        return instanceWorker.Work();
+    }
+
+    int .ReadAssociated<T>(T worker)
+        where T : IWorker
+    {
+        val associatedWorker = worker;
+        return associatedWorker.Work();
+    }
+}
+
 int ForwardGeneric<T>(T worker)
     where T : IWorker
 {
     val localWorker = worker;
+    EvidenceReader reader(Value: 0);
+    val expected = localWorker.Work();
+    if (reader.Read<T>(localWorker) != expected || EvidenceReader.ReadAssociated<T>(localWorker) != expected)
+    {
+        return -1;
+    }
+
     return localWorker.Work();
 }
 

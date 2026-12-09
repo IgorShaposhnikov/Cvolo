@@ -318,9 +318,11 @@ public sealed class ProtocolsTests : CompilerTestBase
 		var generic = context.MonomorphizedFunctions.Values.Where(symbol => symbol.Name.StartsWith("ForwardGeneric<Point>", StringComparison.Ordinal)).ToArray();
 		Assert.Equal(2, forwarded.Length);
 		Assert.Equal(2, generic.Length);
+		Assert.Equal(2, context.MonomorphizedFunctions.Keys.Count(name => name.StartsWith("EvidenceReader.Read<Point>", StringComparison.Ordinal)));
+		Assert.Equal(2, context.MonomorphizedFunctions.Keys.Count(name => name.StartsWith("EvidenceReader.ReadAssociated<Point>", StringComparison.Ordinal)));
 
 		// Each forwarding stage keeps its own concrete evidence on the immutable copy.
-		foreach (var localName in new[] { "localDispatch", "localForward", "localWorker" })
+		foreach (var localName in new[] { "localDispatch", "localForward", "localWorker", "instanceWorker", "associatedWorker" })
 		{
 			var locals = context.VariableSymbols.Values.Where(symbol => symbol.Name == localName && symbol.ProtocolProofs.Count != 0).ToArray();
 			Assert.Equal(2, locals.Length);

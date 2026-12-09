@@ -199,38 +199,8 @@ internal sealed class GenericFunctionInstantiator(
 		var returnType = instSymbol.ReturnType;
 		var substitutionMap = candidate.Substitution;
 		var errorsBefore = context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
-		// A default's selected concrete implementation is materialized only at commitment.
-		var parameterWitnesses = new Dictionary<string, IReadOnlyList<(string Member, FunctionSymbol Implementation)>>();
-		var parameterProofs = new Dictionary<string, IReadOnlyList<ProtocolConformanceEvidence>>();
-		foreach (var parameter in templateDecl.Parameters)
-		{
-			var parameterType = GetDirectParameterName(parameter.Type);
-
-			if (!substitutionMap.TryGetValue(parameterType, out var subject))
-				continue;
-
-			var members = new List<(string Member, FunctionSymbol Implementation)>();
-			var proofs = candidate.Constraints.Where(result => result.ParamName == parameterType)
-				.Select(result => result.ProtocolEvidence).OfType<ProtocolConformanceEvidence>().ToArray();
-			parameterProofs.Add(parameter.Name, Array.AsReadOnly(proofs));
-			foreach (var proof in proofs)
-			{
-				foreach (var witness in proof.Members)
-				{
-					var implementation = protocolDefaults.MaterializeWitness(subject, witness);
-					if (implementation is null)
-					{
-						context.Diagnostics.Report(context.FileContexts[templateUnit], parameter.Span,
-							$"Cannot resolve the selected implementation of '{witness.Requirement.Name}'.", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
-						return null;
-					}
-
-					members.Add((witness.Requirement.Name, implementation));
-				}
-			}
-
-			parameterWitnesses.Add(parameter.Name, members.AsReadOnly());
-		}
+		if (!TryBindParameterEvidence(templateDecl, instSymbol, substitutionMap, candidate.Constraints, templateUnit))
+			return null;
 
 		context.RegisterFunctionSpecialization(key, instSymbol);
 		// Provisional registration. Promoted to Ready/Rejected after body validation.
@@ -273,8 +243,8 @@ internal sealed class GenericFunctionInstantiator(
 					{
 						IsInitialized = true,
 						Origin = OriginKind.Parameter,
-						ProtocolWitnesses = parameterWitnesses.GetValueOrDefault(p.Name) ?? [],
-						ProtocolProofs = parameterProofs.GetValueOrDefault(p.Name) ?? []
+						ProtocolWitnesses = p.ProtocolWitnesses,
+						ProtocolProofs = p.ProtocolProofs
 					});
 				}
 
@@ -309,6 +279,49 @@ internal sealed class GenericFunctionInstantiator(
 	}
 
 	/// <summary>
+	/// Attaches the committed evidence to the exact concrete parameter slots.
+	/// Defaults are materialized only for the selected callable, never during ranking.
+	/// </summary>
+	private bool TryBindParameterEvidence(FunctionDeclarationSyntax declaration, FunctionSymbol symbol,
+		IReadOnlyDictionary<string, TypeSymbol> substitution, IReadOnlyList<BindingContext.GenericConstraintEvaluation> constraints, CompilationUnitSyntax unit)
+	{
+		foreach (var parameter in declaration.Parameters)
+		{
+			var parameterType = GetDirectParameterName(parameter.Type);
+			if (!substitution.TryGetValue(parameterType, out var subject))
+				continue;
+
+			var proofs = constraints.Where(result => result.ParamName == parameterType)
+				.Select(result => result.ProtocolEvidence).OfType<ProtocolConformanceEvidence>().ToArray();
+			if (proofs.Length == 0)
+				continue;
+
+			var members = new List<(string Member, FunctionSymbol Implementation)>();
+			foreach (var proof in proofs)
+			{
+				foreach (var witness in proof.Members)
+				{
+					var implementation = protocolDefaults.MaterializeWitness(subject, witness);
+					if (implementation is null)
+					{
+						context.Diagnostics.Report(context.FileContexts[unit], parameter.Span,
+							$"Cannot resolve the selected implementation of '{witness.Requirement.Name}'.", DiagnosticIds.CannotResolveTheSignatureOfForTheGivenTypeArguments);
+						return false;
+					}
+
+					members.Add((witness.Requirement.Name, implementation));
+				}
+			}
+
+			var bound = symbol.Parameters.Single(candidate => candidate.Name == parameter.Name);
+			bound.ProtocolProofs = Array.AsReadOnly(proofs);
+			bound.ProtocolWitnesses = members.AsReadOnly();
+		}
+
+		return true;
+	}
+
+	/// <summary>
 	/// The selected concrete method signature and its exact declaration are retained until
 	/// commitment. A prepared candidate does not register an overload or enqueue a body.
 	/// </summary>
@@ -319,10 +332,11 @@ internal sealed class GenericFunctionInstantiator(
 		FunctionSymbol? Symbol,
 		IReadOnlyList<ParameterSyntax> Parameters,
 		Dictionary<string, TypeSymbol> Substitution,
+		IReadOnlyList<BindingContext.GenericConstraintEvaluation> Constraints,
 		IReadOnlyList<Diagnostic> Diagnostics,
 		bool Cached);
 
-	internal ExtensionCandidate PrepareGenericExtensionMethod(GenericExtensionMethodTemplate template, IReadOnlyList<TypeSymbol> typeArgs)
+	internal ExtensionCandidate PrepareGenericExtensionMethod(GenericExtensionMethodTemplate template, IReadOnlyList<TypeSymbol> typeArgs, CallExpressionSyntax call, SymbolTable scope)
 	{
 		var method = template.Method;
 		var unit = template.DeclaringUnit ?? context.RequireFunctionTemplateUnit(method);
@@ -330,7 +344,8 @@ internal sealed class GenericFunctionInstantiator(
 		var substitution = template.OwnerSubstitution?.WithInner(methodSubstitution) ?? methodSubstitution;
 		var arguments = substitution.GetLexicalArguments();
 		var diagnosticStart = context.Diagnostics.Diagnostics.Count;
-		var constraints = context.ProbeGenericConstraints(method.GenericParameters, method.GenericParameterConstraints, typeArgs, arguments, substitution, unit);
+		var forwarded = CollectForwardedGenericEvidence(method, call, scope);
+		var constraints = context.ProbeGenericConstraints(method.GenericParameters, method.GenericParameterConstraints, typeArgs, arguments, substitution, unit, forwarded);
 		foreach (var failure in constraints.Where(result => !result.Passed))
 		{
 			context.ReportConstraintFailure(failure, unit, method.Span);
@@ -402,7 +417,7 @@ internal sealed class GenericFunctionInstantiator(
 		if (diagnostics.Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
 			symbol = null;
 
-		return new ExtensionCandidate(template, key, unit, symbol, syntax.AsReadOnly(), arguments, diagnostics, cached);
+		return new ExtensionCandidate(template, key, unit, symbol, syntax.AsReadOnly(), arguments, constraints, diagnostics, cached);
 	}
 
 	/// <summary>
@@ -419,6 +434,9 @@ internal sealed class GenericFunctionInstantiator(
 
 		var template = candidate.Template;
 		var method = template.Method;
+		if (!TryBindParameterEvidence(method, symbol, candidate.Substitution, candidate.Constraints, candidate.Unit))
+			return null;
+
 		var overloadTable = method.IsAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
 		context.RegisterFunctionSpecialization(candidate.Key, symbol);
 		context.SetMonomorphizationState(symbol, MonomorphizationState.Pending);
