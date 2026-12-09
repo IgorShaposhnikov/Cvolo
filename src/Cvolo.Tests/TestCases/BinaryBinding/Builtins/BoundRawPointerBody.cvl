@@ -7,7 +7,7 @@ using System;
 [UnsafeBody]
 int Calculate()
 {
-    var int[3] values = [1, 2, 3];
+    var int[3] values = { 1, 2, 3 };
     int* start = (int*)&values;
     int* second = start + 1;
     long offset = (long)1;

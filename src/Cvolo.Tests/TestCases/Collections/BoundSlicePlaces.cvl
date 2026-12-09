@@ -17,8 +17,8 @@ int SumSlice(int[] values, long index)
 
 int RunSlice()
 {
-    int[3] values = [1, 2, 3];
-    return SumSlice(values, 1L);
+    int[3] values = { 1, 2, 3 };
+    return SumSlice(values, (long)1);
 }
 
 [UnsafeBody]
@@ -33,11 +33,11 @@ int main()
     if (RunSlice() != 11)
         return 1;
 
-    var int[3] values = [1, 2, 3];
+    var int[3] values = { 1, 2, 3 };
     unsafe
     {
         int* pointer = (int*)&values;
-        if (ReadRaw(pointer, 1L) != 9)
+        if (ReadRaw(pointer, (long)1) != 9)
             return 2;
     }
 

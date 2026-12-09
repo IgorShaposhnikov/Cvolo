@@ -301,6 +301,17 @@ public sealed partial class BindingContext
 	internal Dictionary<UnaryExpressionSyntax, ResolvedScalarUnary> ResolvedScalarUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Selected unary overload and its argument adjustment, captured before
+	/// builtin unary classification can take place.
+	/// </summary>
+	internal Dictionary<UnaryExpressionSyntax, (FunctionSymbol Target, BinaryOperandConversion Conversion)> ResolvedUserUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Nominal enum conversions and masked complement selected by validation.
+	/// </summary>
+	internal Dictionary<UnaryExpressionSyntax, (EnumUnaryKind Kind, TypeSymbol Source, TypeSymbol Result, EnumTypeSymbol Enum)> ResolvedEnumUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Selected raw data address, dereference and non-owning cast types.
 	/// Destructive handle extraction is not represented by these facts.
 	/// </summary>

@@ -204,6 +204,25 @@ internal static class HirVerifier
 
 					break;
 
+				case HirUserUnary userUnary:
+					if (!OperatorTokens.IsOverloadable(userUnary.Operator, unary: true)
+						|| userUnary.Signature.Callable.IsDependent || !ReferenceEquals(userUnary.Signature.Callable.Universe, body.Signature.Callable.Universe)
+						|| userUnary.Signature.Parameters.Length != 1 || !userUnary.Type.Equals(userUnary.Signature.ReturnType)
+						|| userUnary.Type.Equals(TypeSymbol.Void.Identity) || !IsReturnStorage(body, userUnary.Type)
+						|| userUnary.Signature.Parameters[0] is not { PassingMode: HirPassingMode.Value, Default: null } unaryParameter
+						|| !IsValidParameter(body, unaryParameter)
+						|| Operand(userUnary.Operand) is not { } userOperand || !userOperand.Type.Equals(unaryParameter.Type))
+						return false;
+
+					break;
+
+				case HirEnumUnary enumUnary:
+					if (Operand(enumUnary.Operand) is not { } enumOperand || !enumOperand.Type.Equals(enumUnary.SourceType)
+						|| !IsValidEnumUnary(body, enumUnary))
+						return false;
+
+					break;
+
 				case HirConditional conditional:
 					if (Operand(conditional.Condition) is not { } testValue || !testValue.Type.Equals(TypeSymbol.Bool.Identity)
 						|| Operand(conditional.Then) is not { } thenValue || !thenValue.Type.Equals(conditional.Type)
@@ -637,6 +656,15 @@ internal static class HirVerifier
 
 					break;
 
+				case HirCompoundAssignment compound:
+					if (Use(compound.Place) is not HirPlace { IsWritable: true } compoundPlace
+						|| Operand(compound.Right) is not { } compoundRight || !compoundRight.Type.Equals(compound.OperationType)
+						|| compound.Place.Ordinal >= compound.Right.Ordinal
+						|| !IsValidCompoundAssignment(body, compound, compoundPlace.Type, compoundRight))
+						return false;
+
+					break;
+
 				case HirAssignment assignment:
 				{
 					if (Use(assignment.Place) is not HirPlace { IsWritable: true } destination || Operand(assignment.Value) is not { } assigned
@@ -864,7 +892,7 @@ internal static class HirVerifier
 
 		bool IsLoopIncrement(HirOperation? operation)
 		{
-			return operation is HirAssignment || operation is HirExpressionStatement statement
+			return operation is HirAssignment or HirCompoundAssignment || operation is HirExpressionStatement statement
 				&& body.GetOperation(statement.Value) is HirMutation;
 		}
 
@@ -969,21 +997,52 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// Validates the admitted signed ordinary enums and unsigned flags
-	/// storage without treating either as a primitive integer value.
+	/// Validates the declared storage domain. The ulong high half is stored
+	/// as an exact signed 64-bit bit carrier, not a negative enum constant.
 	/// </summary>
 	private static bool IsValidEnumStorage(HirEnumShape enumeration)
 	{
-		if (!enumeration.IsFlags)
-			return IsSignedInteger(enumeration.Storage)
-				&& (enumeration.Storage.Equals(TypeSymbol.Long.Identity) || enumeration.Values.All(value => value is >= int.MinValue and <= int.MaxValue));
+		if (enumeration.Values.IsEmpty || enumeration.IsFlags && ScalarPrimitiveFacts.IsSignedInteger(enumeration.Storage))
+			return false;
 
 		return enumeration.Storage.Primitive switch
 		{
-			PrimitiveKind.Byte => enumeration.Values.All(value => value is >= 0 and <= byte.MaxValue),
+			PrimitiveKind.SByte => enumeration.Values.All(value => value is >= sbyte.MinValue and <= sbyte.MaxValue),
+			PrimitiveKind.Short => enumeration.Values.All(value => value is >= short.MinValue and <= short.MaxValue),
+			PrimitiveKind.Int => enumeration.Values.All(value => value is >= int.MinValue and <= int.MaxValue),
+			PrimitiveKind.Byte or PrimitiveKind.Char => enumeration.Values.All(value => value is >= 0 and <= byte.MaxValue),
 			PrimitiveKind.UShort => enumeration.Values.All(value => value is >= 0 and <= ushort.MaxValue),
 			PrimitiveKind.UInt => enumeration.Values.All(value => value is >= 0 and <= uint.MaxValue),
-			PrimitiveKind.ULong => enumeration.Values.All(value => value >= 0),
+			PrimitiveKind.Long or PrimitiveKind.ULong => true,
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Validates nominal enum conversions, the canonical checked result and
+	/// the exact declared complement mask without looking up a variant name.
+	/// </summary>
+	private static bool IsValidEnumUnary(HirBody body, HirEnumUnary unary)
+	{
+		if (body.StorageShapes.GetValueOrDefault(unary.Enum) is not HirEnumShape enumeration)
+			return false;
+
+		if (unary.Kind == EnumUnaryKind.FlagsComplement)
+		{
+			return enumeration.IsFlags && unary.Type.Equals(unary.Enum) && unary.SourceType.Equals(unary.Enum)
+				&& unary.Mask == enumeration.Values.Aggregate(0L, (bits, value) => bits | value);
+		}
+
+		if (unary.Mask != 0)
+			return false;
+
+		return unary.Kind switch
+		{
+			EnumUnaryKind.EnumToInteger => unary.SourceType.Equals(unary.Enum) && ScalarPrimitiveFacts.IsInteger(unary.Type),
+			EnumUnaryKind.EnumToEnum => unary.Type.Equals(unary.Enum) && body.StorageShapes.GetValueOrDefault(unary.SourceType) is HirEnumShape,
+			EnumUnaryKind.UncheckedIntegerToEnum => unary.Type.Equals(unary.Enum) && ScalarPrimitiveFacts.IsInteger(unary.SourceType),
+			EnumUnaryKind.CheckedIntegerToEnum => ScalarPrimitiveFacts.IsInteger(unary.SourceType)
+				&& body.StorageShapes.GetValueOrDefault(unary.Type) is HirOptionShape option && option.Payload.Equals(unary.Enum),
 			_ => false
 		};
 	}
@@ -1281,44 +1340,80 @@ internal static class HirVerifier
 				: enumeration.IsFlags && binary.Type.Equals(binary.OperationType) && binary.Operator is "&" or "|" or "^";
 		}
 
-		var integer = ScalarPrimitiveFacts.IsInteger(binary.OperationType);
-		var floating = ScalarPrimitiveFacts.IsFloating(binary.OperationType);
 		var leftType = left is HirIntegerConversion leftConversion ? leftConversion.SourceType : left.Type;
 		var rightType = right is HirIntegerConversion rightConversion ? rightConversion.SourceType : right.Type;
-		var unsigned = integer && (!ScalarPrimitiveFacts.IsSignedInteger(leftType) || !ScalarPrimitiveFacts.IsSignedInteger(rightType));
-		if (binary.UseUnsignedIntegerSemantics != unsigned)
-			return false;
-		var boolean = binary.OperationType.Equals(TypeSymbol.Bool.Identity);
-		var sameResult = binary.Type.Equals(binary.OperationType);
-		var boolResult = binary.Type.Equals(TypeSymbol.Bool.Identity);
+		return IsValidPrimitiveBinary(body, binary.OperationType, binary.Type, binary.Operator, binary.Builtin,
+			binary.EdgeChecks, binary.UseUnsignedIntegerSemantics, leftType, rightType);
+	}
 
-		var valid = binary.Builtin switch
+	/// <summary>
+	/// Validates the read/operate/writeback form using the same primitive edge
+	/// contract as ordinary binary expressions. The left input is the place.
+	/// </summary>
+	private static bool IsValidCompoundAssignment(HirBody body, HirCompoundAssignment compound, TypeIdentity destination, HirValue right)
+	{
+		if (compound.Builtin is not (BuiltinBinaryOperatorKind.IntegerArithmetic or BuiltinBinaryOperatorKind.IntegerBitwise
+			or BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical
+			or BuiltinBinaryOperatorKind.FloatingArithmetic))
+			return false;
+
+		var operation = compound.OperationType;
+		var validConversion = compound.LeftConversion switch
 		{
-			BuiltinBinaryOperatorKind.IntegerArithmetic => integer && sameResult && binary.Operator is "+" or "-" or "*" or "/" or "%",
-			BuiltinBinaryOperatorKind.IntegerBitwise => integer && sameResult && binary.Operator is "&" or "|" or "^",
-			BuiltinBinaryOperatorKind.IntegerComparison => integer && boolResult && binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">=",
-			BuiltinBinaryOperatorKind.ShiftLeft => integer && sameResult && binary.Operator == "<<",
-			BuiltinBinaryOperatorKind.ShiftRightArithmetic => integer && sameResult && binary.Operator == ">>" && ScalarPrimitiveFacts.IsSignedInteger(leftType),
+			BinaryNumericConversionKind.None => destination.Equals(operation),
+			BinaryNumericConversionKind.IntegerWidth => !destination.Equals(operation)
+				&& ScalarPrimitiveFacts.IsInteger(destination) && ScalarPrimitiveFacts.IsInteger(operation),
+			BinaryNumericConversionKind.FloatToDouble => destination.Equals(TypeSymbol.Float.Identity) && operation.Equals(TypeSymbol.Double.Identity),
+			_ => false
+		};
+		if (!validConversion)
+			return false;
+
+		var rightType = right is HirIntegerConversion conversion ? conversion.SourceType : right.Type;
+		return IsValidPrimitiveBinary(body, operation, operation, compound.Operator, compound.Builtin,
+			compound.EdgeChecks, compound.UseUnsignedIntegerSemantics, destination, rightType);
+	}
+
+	private static bool IsValidPrimitiveBinary(HirBody body, TypeIdentity operationType, TypeIdentity resultType, string spelling,
+		BuiltinBinaryOperatorKind builtin, HirIntegerEdgeChecks edgeChecks, bool useUnsignedIntegerSemantics,
+		TypeIdentity leftType, TypeIdentity rightType)
+	{
+		var integer = ScalarPrimitiveFacts.IsInteger(operationType);
+		var floating = ScalarPrimitiveFacts.IsFloating(operationType);
+		var unsigned = integer && (!ScalarPrimitiveFacts.IsSignedInteger(leftType) || !ScalarPrimitiveFacts.IsSignedInteger(rightType));
+		if (useUnsignedIntegerSemantics != unsigned)
+			return false;
+		var boolean = operationType.Equals(TypeSymbol.Bool.Identity);
+		var sameResult = resultType.Equals(operationType);
+		var boolResult = resultType.Equals(TypeSymbol.Bool.Identity);
+
+		var valid = builtin switch
+		{
+			BuiltinBinaryOperatorKind.IntegerArithmetic => integer && sameResult && spelling is "+" or "-" or "*" or "/" or "%",
+			BuiltinBinaryOperatorKind.IntegerBitwise => integer && sameResult && spelling is "&" or "|" or "^",
+			BuiltinBinaryOperatorKind.IntegerComparison => integer && boolResult && spelling is "==" or "!=" or "<" or "<=" or ">" or ">=",
+			BuiltinBinaryOperatorKind.ShiftLeft => integer && sameResult && spelling == "<<",
+			BuiltinBinaryOperatorKind.ShiftRightArithmetic => integer && sameResult && spelling == ">>" && ScalarPrimitiveFacts.IsSignedInteger(leftType),
 			BuiltinBinaryOperatorKind.ShiftRightLogical => integer && sameResult
-				&& (binary.Operator == ">>>" || binary.Operator == ">>" && !ScalarPrimitiveFacts.IsSignedInteger(leftType)),
-			BuiltinBinaryOperatorKind.FloatingArithmetic => floating && sameResult && binary.Operator is "+" or "-" or "*" or "/" or "%",
-			BuiltinBinaryOperatorKind.FloatingComparison => floating && boolResult && binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">=",
-			BuiltinBinaryOperatorKind.BooleanComparison => boolean && boolResult && binary.Operator is "==" or "!=",
-			BuiltinBinaryOperatorKind.BooleanLogicalAnd => boolean && boolResult && binary.Operator == "&&",
-			BuiltinBinaryOperatorKind.BooleanLogicalOr => boolean && boolResult && binary.Operator == "||",
+				&& (spelling == ">>>" || spelling == ">>" && !ScalarPrimitiveFacts.IsSignedInteger(leftType)),
+			BuiltinBinaryOperatorKind.FloatingArithmetic => floating && sameResult && spelling is "+" or "-" or "*" or "/" or "%",
+			BuiltinBinaryOperatorKind.FloatingComparison => floating && boolResult && spelling is "==" or "!=" or "<" or "<=" or ">" or ">=",
+			BuiltinBinaryOperatorKind.BooleanComparison => boolean && boolResult && spelling is "==" or "!=",
+			BuiltinBinaryOperatorKind.BooleanLogicalAnd => boolean && boolResult && spelling == "&&",
+			BuiltinBinaryOperatorKind.BooleanLogicalOr => boolean && boolResult && spelling == "||",
 			_ => false
 		};
 		if (!valid)
 			return false;
 
-		var division = ScalarPrimitiveFacts.IsNumericInteger(binary.OperationType)
-			&& binary.Builtin == BuiltinBinaryOperatorKind.IntegerArithmetic && binary.Operator is "/" or "%";
-		var shift = ScalarPrimitiveFacts.IsNumericInteger(binary.OperationType)
-			&& binary.Builtin is BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical;
-		var signedOverflow = division && !unsigned && ScalarPrimitiveFacts.IsSignedInteger(binary.OperationType);
-		var edgeType = shift ? leftType : binary.OperationType;
+		var division = ScalarPrimitiveFacts.IsNumericInteger(operationType)
+			&& builtin == BuiltinBinaryOperatorKind.IntegerArithmetic && spelling is "/" or "%";
+		var shift = ScalarPrimitiveFacts.IsNumericInteger(operationType)
+			&& builtin is BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical;
+		var signedOverflow = division && !unsigned && ScalarPrimitiveFacts.IsSignedInteger(operationType);
+		var edgeType = shift ? leftType : operationType;
 		var width = division || shift ? ScalarPrimitiveFacts.IntegerWidth(edgeType, body.NativeIntegerBits) : 0;
-		return binary.EdgeChecks == new HirIntegerEdgeChecks(division, signedOverflow, shift, width);
+		return edgeChecks == new HirIntegerEdgeChecks(division, signedOverflow, shift, width);
 	}
 
 	/// <summary>
@@ -1459,6 +1554,9 @@ internal static class HirVerifier
 				HirFloatingConversion conversion => Visit(conversion.Operand),
 				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
 				HirUserBinary user => Visit(user.Left) && Visit(user.Right),
+				HirUserUnary userUnary => Visit(userUnary.Operand),
+				HirEnumUnary enumUnary => (enumUnary.Kind != EnumUnaryKind.UncheckedIntegerToEnum || unsafeDepth > 0)
+					&& (enumUnary.Kind != EnumUnaryKind.CheckedIntegerToEnum || unsafeDepth == 0) && Visit(enumUnary.Operand),
 				HirConditional conditional => Visit(conditional.Condition) && Visit(conditional.Then) && Visit(conditional.Else),
 				HirCoalesce coalesce => Visit(coalesce.Left) && Visit(coalesce.Right),
 				HirOptionalChain chain => Visit(chain.Receiver) && chain.Arguments.All(Visit),
@@ -1471,6 +1569,7 @@ internal static class HirVerifier
 				HirCall call => (!call.Selection.IsNative || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
+				HirCompoundAssignment compound => Visit(compound.Place) && Visit(compound.Right),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
 				HirTry attempt => VisitTry(attempt),
 				HirDeclaration declaration => (body.StorageShapes.GetValueOrDefault(body.Locals[declaration.Local.Ordinal].Type) is not HirRawPointerShape || unsafeDepth > 0)

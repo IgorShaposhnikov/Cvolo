@@ -107,6 +107,20 @@ internal sealed record HirUserBinary(HirOperationId Id, HirOrigin Origin, TypeId
 	string Operator, HirSignature Signature, HirOperationId Left, HirOperationId Right) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Receiverless unary overload with its already adjusted argument.
+/// </summary>
+internal sealed record HirUserUnary(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	string Operator, HirSignature Signature, HirOperationId Operand) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Checked integer casts first normalize to the selected enum storage width,
+/// then test declared variant membership and construct the canonical Option.
+/// Unchecked casts omit that test. Complement uses the declaration mask.
+/// </summary>
+internal sealed record HirEnumUnary(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	EnumUnaryKind Kind, TypeIdentity Enum, TypeIdentity SourceType, HirOperationId Operand, long Mask = 0) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// Only the selected branch is evaluated after the condition. Operand
 /// storage order does not imply eager evaluation of either branch.
 /// </summary>
@@ -376,6 +390,15 @@ internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Bod
 	ImmutableArray<HirCatchRegion> Catches, HirRegion? Finally, ImmutableArray<TypeIdentity> ErrorAlternatives) : HirOperation(Id, Origin);
 
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
+
+/// <summary>
+/// Evaluates the destination and loads its old value once, then evaluates
+/// the right operand, applies the selected primitive operation and writes
+/// back to the same place. Numeric writeback uses the place's storage type.
+/// </summary>
+internal sealed record HirCompoundAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Right,
+	TypeIdentity OperationType, string Operator, BuiltinBinaryOperatorKind Builtin, BinaryNumericConversionKind LeftConversion,
+	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics) : HirOperation(Id, Origin);
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin);
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin);
 internal sealed record HirWhile(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Body) : HirOperation(Id, Origin);

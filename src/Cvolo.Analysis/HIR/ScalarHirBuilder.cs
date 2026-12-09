@@ -452,7 +452,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return true;
 
 		if (_shapes.TryGetValue(type.Identity, out var existing))
-			return existing is HirStructShape { Destructor: null } or HirOptionShape or HirArrayShape;
+			return existing is HirStructShape { Destructor: null } or HirOptionShape or HirArrayShape or HirEnumShape;
+
+		if (type is EnumTypeSymbol)
+			return CaptureEnum(type);
 
 		if (type is ArrayTypeSymbol)
 			return CaptureFixedArray(type);
@@ -530,9 +533,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return false;
 
 		var storage = enumeration.StorageType.Identity;
-		if (enumeration.IsFlags
-			? storage.Primitive is not (PrimitiveKind.Byte or PrimitiveKind.UShort or PrimitiveKind.UInt or PrimitiveKind.ULong)
-			: enumeration.StorageType != TypeSymbol.Int && enumeration.StorageType != TypeSymbol.Long)
+		if (storage.Primitive is not (PrimitiveKind.Byte or PrimitiveKind.SByte or PrimitiveKind.Short or PrimitiveKind.UShort
+			or PrimitiveKind.Int or PrimitiveKind.UInt or PrimitiveKind.Long or PrimitiveKind.ULong or PrimitiveKind.Char)
+			|| enumeration.IsFlags && ScalarPrimitiveFacts.IsSignedInteger(storage))
 			return false;
 
 		_shapes.Add(type.Identity, new HirEnumShape(type.Identity, storage,
@@ -1053,8 +1056,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// Both expression statements and for increments consume the selected
 	/// assignment without introducing a read of the destination local.
 	/// </summary>
-	private HirAssignment? BindAssignment(BinaryExpressionSyntax assignment)
+	private HirOperation? BindAssignment(BinaryExpressionSyntax assignment)
 	{
+		if (assignment.Right is BinaryExpressionSyntax compound && ReferenceEquals(compound.Left, assignment.Left)
+			&& compound.Operator is "+" or "-" or "*" or "/" or "%" or "<<" or ">>" or ">>>" or "&" or "|" or "^")
+		{
+			if (!context.ResolvedBinaryExpressions.TryGetValue(compound, out var operation) || !operation.IsSuccess)
+				return null;
+
+			if (!operation.IsUserDefined)
+				return BindCompoundAssignment(assignment, compound, operation);
+
+			// The legacy user-operator store has no general single-evaluation
+			// contract for projected places. Admit only stable local targets.
+			if (assignment.Left is not IdentifierExpressionSyntax identifier || FindLocal(identifier.Name) is null)
+				return null;
+		}
+
 		if (!context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
 			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
 			|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
@@ -1065,6 +1083,33 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id));
+	}
+
+	/// <summary>
+	/// Preserves the single-evaluation builtin compound store contract.
+	/// The old left value is implicit in the operation, not a second place.
+	/// </summary>
+	private HirCompoundAssignment? BindCompoundAssignment(BinaryExpressionSyntax assignment, BinaryExpressionSyntax compound, ResolvedBinaryExpression selected)
+	{
+		if (!context.ResolvedBinaryExpressions.TryGetValue(assignment, out var store) || !store.IsSuccess
+			|| store.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment || store.LeftType is not { } destination
+			|| selected.BuiltinOperatorKind is not (BuiltinBinaryOperatorKind.IntegerArithmetic or BuiltinBinaryOperatorKind.IntegerBitwise
+				or BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical
+				or BuiltinBinaryOperatorKind.FloatingArithmetic)
+			|| selected.OperationType is not { } operation || selected.ResultType is not { } result || !result.Equals(operation)
+			|| selected.LeftConversion is not { Dereference: false } left || !left.SourceType.Equals(destination)
+			|| !left.ValueType.Equals(destination) || !left.TargetType.Equals(operation)
+			|| selected.RightConversion is not { } right || !right.TargetType.Equals(operation)
+			|| !(ScalarPrimitiveFacts.IsInteger(destination.Identity) && ScalarPrimitiveFacts.IsInteger(operation.Identity)
+				|| ScalarPrimitiveFacts.IsFloating(destination.Identity) && ScalarPrimitiveFacts.IsFloating(operation.Identity))
+			|| BindPlace(assignment.Left) is not { IsWritable: true } place || !place.Type.Equals(destination.Identity)
+			|| BindBinaryOperand(compound.Right, right) is not { } operand || !operand.Type.Equals(operation.Identity))
+			return null;
+
+		var checks = new HirIntegerEdgeChecks(selected.IntegerEdgeCheckDivisorNonZero, selected.IntegerEdgeCheckSignedMinMinusOne,
+			selected.IntegerEdgeCheckShiftCountDomain, selected.GetIntegerEdgeValueBitWidth(context.Target));
+		return Add(new HirCompoundAssignment(NextId(), Origin(assignment), place.Id, operand.Id, operation.Identity,
+			selected.Operator, selected.BuiltinOperatorKind, left.NumericKind, checks, selected.UseUnsignedIntegerSemantics));
 	}
 
 	/// <summary>
@@ -1091,6 +1136,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirValue? BindUnary(UnaryExpressionSyntax unary)
 	{
+		if (context.ResolvedUserUnaryExpressions.TryGetValue(unary, out var user))
+			return BindUserUnary(unary, user.Target, user.Conversion);
+
+		if (context.ResolvedEnumUnaryExpressions.TryGetValue(unary, out var enumeration))
+			return BindEnumUnary(unary, enumeration.Kind, enumeration.Source, enumeration.Result, enumeration.Enum);
+
 		if (context.ResolvedRawUnaryExpressions.TryGetValue(unary, out var raw))
 			return BindRawUnary(unary, raw.Operand, raw.Result);
 
@@ -1112,6 +1163,39 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return Add(new HirUnary(NextId(), Origin(unary), selected.ResultType, selected, operand.Id));
+	}
+
+	/// <summary>
+	/// Uses the same receiverless by-value callable domain as binary overloads.
+	/// </summary>
+	private HirUserUnary? BindUserUnary(UnaryExpressionSyntax unary, FunctionSymbol target, BinaryOperandConversion conversion)
+	{
+		if (target.CallableKind != CallableKind.Associated || target.DeclaredParameterStart != 0 || target.Parameters.Count != 1
+			|| target.IsVariadic || target.IsExtern || target.IsNativeAbi || target.IsExported || target.IsUnsafeBody
+			|| target.SafetyTier != SafetyTier.Safe || target.RequiresNoAliasPrecondition || target.IntrinsicName is not null
+			|| target.Parameters[0].HasDefault || BindingContext.PassingMode(target.Parameters[0].Type) != HirPassingMode.Value
+			|| !IsParameterStorage(target.Parameters[0].Type) || !IsReturnStorage(target.ReturnType)
+			|| target.ReturnType.Equals(TypeSymbol.Void)
+			|| BindBinaryOperand(unary.Operand, conversion) is not { } operand || !operand.Type.Equals(target.Parameters[0].Type.Identity))
+			return null;
+
+		return Add(new HirUserUnary(NextId(), Origin(unary), target.ReturnType.Identity, unary.Operator, Signature(target), operand.Id));
+	}
+
+	/// <summary>
+	/// Freezes the enum declaration and canonical checked-cast result. The
+	/// complement mask is computed from the actual bound variant bit patterns.
+	/// </summary>
+	private HirEnumUnary? BindEnumUnary(UnaryExpressionSyntax unary, EnumUnaryKind kind, TypeSymbol source, TypeSymbol result, EnumTypeSymbol enumeration)
+	{
+		if (!CaptureEnum(enumeration) || !IsStorage(source) || !IsStorage(result)
+			|| BindValue(unary.Operand) is not { } operand || !operand.Type.Equals(source.Identity))
+			return null;
+
+		var mask = kind == EnumUnaryKind.FlagsComplement
+			? enumeration.Variants.Aggregate(0L, (bits, variant) => bits | variant.Value)
+			: 0L;
+		return Add(new HirEnumUnary(NextId(), Origin(unary), result.Identity, kind, enumeration.Identity, source.Identity, operand.Id, mask));
 	}
 
 	/// <summary>

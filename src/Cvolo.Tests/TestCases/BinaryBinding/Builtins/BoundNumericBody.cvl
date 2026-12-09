@@ -16,7 +16,7 @@ int Calculate()
     double total = Add(fraction) + (2 + 0.5);
     int integral = (int)total;
     char letter = 'A';
-    nuint size = sizeof(nint);
+    nuint size = sizeof<nint>();
     if (shift != 4 || quotient != 5u || integral != 5 || letter != 'A' || size == (nuint)0)
     {
         return 1;

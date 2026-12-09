@@ -924,6 +924,8 @@ internal sealed class ExpressionValidator(
 			case UnaryExpressionSyntax unary:
 				context.ResolvedScalarUnaryExpressions.Remove(unary);
 				context.ResolvedRawUnaryExpressions.Remove(unary);
+				context.ResolvedUserUnaryExpressions.Remove(unary);
+				context.ResolvedEnumUnaryExpressions.Remove(unary);
 				// Conditional writeback through an increment/decrement is deferred, exactly as the
 				// assignment form is (see the binary `=` case).
 				if (unary.Operator is "++_postfix" or "--_postfix" or "++_prefix" or "--_prefix"
@@ -959,14 +961,23 @@ internal sealed class ExpressionValidator(
 				// OPERATOR OVERLOAD (§14): a declared unary operator answers before the builtin
 				// cast and [Flags] meanings of '-', '!' and '~'.
 				var unaryOperandType = GetType(unary.Operand, scope);
-				if (context.FindOperatorOverload(unary.Operator, unaryOperandType) is not null)
+				if (context.FindOperatorOverload(unary.Operator, unaryOperandType) is { } overload)
+				{
+					if (unaryOperandType is not null && overload.Parameters.Count == 1
+						&& BinaryExpressionBinder.ClassifyOperatorArgumentConversion(unaryOperandType, overload.Parameters[0].Type) is { } conversion)
+					{
+						context.ResolvedUserUnaryExpressions[unary] = (overload, conversion);
+					}
+
 					break;
+				}
 
 				CheckUnaryCast(unary, scope);
 				CheckUnaryEnumTilde(unary, scope);
 				ReportMissingOperatorOverload(unary.Operator, unaryOperandType, null, unary: true, unary.Span);
 				CaptureScalarUnary(unary, unaryOperandType, scope);
 				CaptureRawUnary(unary, unaryOperandType);
+				CaptureEnumUnary(unary, unaryOperandType);
 				break;
 			case IsPatternExpressionSyntax isPat:
 				CheckIsPatternExpression(isPat, scope);
@@ -4269,7 +4280,51 @@ internal sealed class ExpressionValidator(
 	}
 
 	/// <summary>
-	/// Returns the semantic result type produced by a unary expression.
+	/// Captures the existing enum cast mode, including the canonical Option
+	/// selected in safe code. No variant membership is guessed in HIR.
+	/// </summary>
+	private void CaptureEnumUnary(UnaryExpressionSyntax unary, TypeSymbol? source)
+	{
+		if (source is null)
+			return;
+
+		if (unary.Operator == "~" && source is EnumTypeSymbol { IsFlags: true } flags)
+		{
+			context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.FlagsComplement, source, source, flags);
+			return;
+		}
+
+		if (unary.Operator.Length < 3 || unary.Operator[0] != '(' || unary.Operator[^1] != ')')
+			return;
+
+		var target = context.ResolveType(unary.Operator[1..^1]);
+		if (target is EnumTypeSymbol enumeration)
+		{
+			if (source is EnumTypeSymbol)
+			{
+				context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.EnumToEnum, source, target, enumeration);
+			}
+			else if (TypeSymbol.IsIntegerType(source))
+			{
+				if (_validation.UnsafeDepth > 0)
+				{
+					context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.UncheckedIntegerToEnum, source, target, enumeration);
+				}
+				else if (context.ResolveType($"Option<{enumeration.Name}>") is UnionTypeSymbol { IsCanonicalOption: true } option)
+				{
+					context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.CheckedIntegerToEnum, source, option, enumeration);
+				}
+			}
+
+			return;
+		}
+
+		if (source is EnumTypeSymbol sourceEnum && target is not null && TypeSymbol.IsIntegerType(target))
+			context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.EnumToInteger, source, target, sourceEnum);
+	}
+
+	/// <summary>
+	/// Captures raw data operations without admitting destructive handle casts.
 	/// </summary>
 	private void CaptureRawUnary(UnaryExpressionSyntax unary, TypeSymbol? operand)
 	{

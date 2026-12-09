@@ -1643,4 +1643,87 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+
+	/// <summary>
+	/// Unary overloads, enum conversions and complement preserve the selected
+	/// declaration and the exact storage and checked-cast contracts.
+	/// </summary>
+	[Fact]
+	public void UnaryBodyRetainsOverloadAndEnumModes()
+	{
+		var (_, context) = AnalyzeProject("Enums/BoundUnaryAndCompound.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var user = Assert.Single(Body("Negate").Operations.OfType<HirUserUnary>());
+		var selected = Assert.Single(context.ResolvedUserUnaryExpressions.Values);
+		Assert.Equal(context.GetSelectedCallableIdentity(selected.Target), user.Signature.Callable);
+		Assert.Equal("-", user.Operator);
+
+		var checkedBody = Body("Checked");
+		var checkedCast = Assert.Single(checkedBody.Operations.OfType<HirEnumUnary>());
+		Assert.Equal(EnumUnaryKind.CheckedIntegerToEnum, checkedCast.Kind);
+		var option = Assert.IsType<HirOptionShape>(checkedBody.StorageShapes[checkedCast.Type]);
+		Assert.Equal(checkedCast.Enum, option.Payload);
+		Assert.Equal(TypeSymbol.Byte.Identity, Assert.IsType<HirEnumShape>(checkedBody.StorageShapes[checkedCast.Enum]).Storage);
+
+		var rawBody = Body("Unchecked");
+		var raw = Assert.Single(rawBody.Operations.OfType<HirEnumUnary>());
+		Assert.Equal(EnumUnaryKind.UncheckedIntegerToEnum, raw.Kind);
+		Assert.False(HirVerifier.IsValid(rawBody with { AllowsUnsafe = false }));
+
+		var flagsBody = Body("Invert");
+		var complement = Assert.Single(flagsBody.Operations.OfType<HirEnumUnary>());
+		Assert.Equal(EnumUnaryKind.FlagsComplement, complement.Kind);
+		Assert.Equal(unchecked((long)0x8000000000000001UL), complement.Mask);
+		Assert.False(HirVerifier.IsValid(flagsBody with
+		{
+			Operations = flagsBody.Operations.SetItem(complement.Id.Ordinal, complement with { Mask = 1 })
+		}));
+	}
+
+	/// <summary>
+	/// The compound destination is evaluated once before the right operand,
+	/// and the operation retains the original integer edge obligations.
+	/// </summary>
+	[Fact]
+	public void CompoundBodyRetainsSingleEvaluationAndGuards()
+	{
+		var (_, context) = AnalyzeProject("Enums/BoundUnaryAndCompound.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Compound");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var compound = Assert.Single(body.Operations.OfType<HirCompoundAssignment>());
+		var destination = Assert.IsType<HirIndexPlace>(body.GetOperation(compound.Place));
+		Assert.IsType<HirCall>(body.GetOperation(destination.Index));
+		Assert.Single(body.Operations.OfType<HirCall>());
+		Assert.Equal(BuiltinBinaryOperatorKind.ShiftLeft, compound.Builtin);
+		Assert.Equal(new HirIntegerEdgeChecks(false, false, true, 32), compound.EdgeChecks);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(compound.Id.Ordinal, compound with { EdgeChecks = default })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void UnaryAndCompoundBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Enums/BoundUnaryAndCompound.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundUnaryAndCompound", "Enums");
+		Assert.Equal(0, runCode);
+	}
+
 }

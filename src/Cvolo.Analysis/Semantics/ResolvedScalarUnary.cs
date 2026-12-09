@@ -45,3 +45,16 @@ internal sealed record ResolvedScalarUnary(ScalarUnaryKind Kind, TypeIdentity Op
 		};
 	}
 }
+
+/// <summary>
+/// Enum conversion and complement modes retain nominal identity and the
+/// existing distinction between checked and unchecked integer conversion.
+/// </summary>
+internal enum EnumUnaryKind
+{
+	FlagsComplement,
+	EnumToInteger,
+	EnumToEnum,
+	CheckedIntegerToEnum,
+	UncheckedIntegerToEnum
+}

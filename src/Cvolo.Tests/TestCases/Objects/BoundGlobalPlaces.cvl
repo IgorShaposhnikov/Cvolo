@@ -20,7 +20,7 @@ extension Counter
 int Calculate()
 {
     Counter counter = Counter(5);
-    int[3] values = [1, 2, 3];
+    int[3] values = { 1, 2, 3 };
     Total = counter.Value + values[1] + Total;
     return Total - 9;
 }

@@ -7,7 +7,7 @@ struct Counter
     int Value;
 }
 
-extension Counter
+public extension Counter
 {
     Counter(int value)
     {
