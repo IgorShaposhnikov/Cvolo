@@ -3,7 +3,7 @@
 /// </summary>
 using System;
 
-int Read()
+int ReadAssignedBlockValue()
 {
     var int value;
     exit:
@@ -17,6 +17,6 @@ int Read()
 
 int main()
 {
-    Console.WriteLine(Read());
+    Console.WriteLine(ReadAssignedBlockValue());
     return 0;
 }
