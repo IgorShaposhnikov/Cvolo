@@ -84,7 +84,7 @@ internal static class IntegerConstantOperations
 		if (!binding.IsSuccess || binding.IsUserDefined
 			|| binding.BuiltinOperatorKind is not (BuiltinBinaryOperatorKind.IntegerArithmetic or BuiltinBinaryOperatorKind.IntegerBitwise
 				or BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical)
-			|| binding.OperationType is not { } type || !TypeSymbol.IsNumericIntegerType(type))
+			|| binding.OperationType is not { } type || !TypeSymbol.IsIntegerType(type))
 		{
 			return new ConstantUnsupported("Operation is not selected builtin integer arithmetic.");
 		}
@@ -139,6 +139,37 @@ internal static class IntegerConstantOperations
 		}
 
 		return new IntegerConstant(type, Normalize(result, width, TypeSymbol.IsSignedIntegerType(type)), width);
+	}
+
+	/// <summary>
+	/// Compares already normalized operands after their selected width
+	/// conversion. Widening uses source signedness; the common predicate
+	/// interprets the resulting bits as signed or unsigned.
+	/// </summary>
+	internal static ConstantResult EvaluateComparison(ResolvedBinaryExpression binding, BigInteger left, BigInteger right, TargetContext? target)
+	{
+		if (!binding.IsSuccess || binding.IsUserDefined || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.IntegerComparison
+			|| binding.OperationType is not { } type || !TypeSymbol.IsIntegerType(type))
+		{
+			return new ConstantUnsupported("Operation is not a selected integer comparison.");
+		}
+
+		var width = GetWidth(type, target);
+		if (width == 0)
+			return new ConstantDependent("Integer comparison requires the target width.", type.Identity);
+
+		var signed = !binding.IsUnsignedIntegerComparison;
+		var comparison = Normalize(left, width, signed).CompareTo(Normalize(right, width, signed));
+		return new BooleanConstant(binding.Operator switch
+		{
+			"==" => comparison == 0,
+			"!=" => comparison != 0,
+			"<" => comparison < 0,
+			"<=" => comparison <= 0,
+			">" => comparison > 0,
+			">=" => comparison >= 0,
+			_ => throw new InvalidOperationException("Unsupported integer comparison.")
+		});
 	}
 
 	/// <summary>

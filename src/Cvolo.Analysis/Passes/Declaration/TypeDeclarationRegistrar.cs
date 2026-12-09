@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -1180,9 +1181,9 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 			}
 			else
 			{
-				var resolved = EvaluateEnumConstant(variant.Value,
+				var resolved = ConstantExpressionEvaluator.EvaluateEnumInitializer(variant.Value,
 					name => variants.FirstOrDefault(v => v.Name == name)?.Value);
-				if (resolved is null)
+				if (resolved is not IntegerConstant integer)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
 					context.Diagnostics.Report(currentFileContext, variant.Value.Span,
@@ -1190,7 +1191,7 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 					continue;
 				}
 
-				value = resolved.Value;
+				value = (long)integer.Value;
 				if (isFlags && value > 0 && IsPowerOfTwo(value) && (highestAtomicFlag is null || value > highestAtomicFlag.Value))
 				{
 					highestAtomicFlag = value;
@@ -1250,38 +1251,4 @@ internal sealed class TypeDeclarationRegistrar(BindingContext context)
 	/// Returns whether a positive integral flag value contains exactly one set bit.
 	/// </summary>
 	private static bool IsPowerOfTwo(long value) => value > 0 && (value & (value - 1)) == 0;
-
-
-	/// <summary>
-	/// Evaluates the compile-time integer expression forms permitted in enum variant initializers.
-	/// </summary>
-	private static long? EvaluateEnumConstant(ExpressionSyntax expr, Func<string, long?>? variantLookup = null)
-	{
-		switch (expr)
-		{
-			case IntegerLiteralExpressionSyntax intLit:
-				return (long)intLit.Value;
-			case UnaryExpressionSyntax { Operator: "-" } unary:
-				var operand = EvaluateEnumConstant(unary.Operand, variantLookup);
-				return operand is null ? null : -operand.Value;
-			case IdentifierExpressionSyntax id when variantLookup is not null:
-				return variantLookup(id.Name);
-			case BinaryExpressionSyntax bin when bin.Operator is "|" or "&" or "^":
-				var left = EvaluateEnumConstant(bin.Left, variantLookup);
-				var right = EvaluateEnumConstant(bin.Right, variantLookup);
-				if (left is null || right is null)
-				{
-					return null;
-				}
-
-				return bin.Operator switch
-				{
-					"|" => left.Value | right.Value,
-					"&" => left.Value & right.Value,
-					_ => left.Value ^ right.Value,
-				};
-			default:
-				return null;
-		}
-	}
 }

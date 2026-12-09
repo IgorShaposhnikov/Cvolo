@@ -410,4 +410,47 @@ public sealed class NumericConversionTests : CompilerTestBase
 		Assert.Contains("fptosi", stdout);
 	}
 
+	/// <summary>
+	/// Ordered comparisons consume rounded source operands; mixed integer
+	/// comparisons interpret the converted bit pattern with the bound predicate.
+	/// </summary>
+	[Fact]
+	public void TypedComparisonsUseBoundValues()
+	{
+		var context = new BindingContext();
+		var single = new DoubleLiteralExpressionSyntax(default, 16777217, isFloat: true);
+		var rounded = new DoubleLiteralExpressionSyntax(default, 16777216);
+		var equal = new BinaryExpressionSyntax(default, single, "==", rounded);
+		Assert.True(NumericConversionSemantics.TryGetBooleanConstant(equal, context, out var floatEqual));
+		Assert.True(floatEqual);
+
+		var nan = new DoubleLiteralExpressionSyntax(default, double.NaN);
+		var unequal = new BinaryExpressionSyntax(default, nan, "!=", rounded);
+		Assert.True(NumericConversionSemantics.TryGetBooleanConstant(unequal, context, out var nanUnequal));
+		Assert.False(nanUnequal);
+
+		var maximum = new IntegerLiteralExpressionSyntax(default, ulong.MaxValue, "ulong");
+		var one = new IntegerLiteralExpressionSyntax(default, 1, "ulong");
+		var greater = new BinaryExpressionSyntax(default, maximum, ">", one);
+		Assert.True(NumericConversionSemantics.TryGetBooleanConstant(greater, context, out var unsignedGreater));
+		Assert.True(unsignedGreater);
+	}
+
+	/// <summary>
+	/// Independent expected global comparison results at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TypedGlobalComparisons(string optimization)
+	{
+		const string caseName = "TypedGlobalComparisons";
+		var fileName = $"{Category}/{caseName}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+
+		var (runCode, _) = ExecuteBinary(caseName, Category);
+		Assert.Equal(0, runCode);
+	}
+
 }

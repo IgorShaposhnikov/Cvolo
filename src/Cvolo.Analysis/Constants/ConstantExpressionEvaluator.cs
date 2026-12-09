@@ -19,7 +19,9 @@ internal enum IntegerConstantPolicy
 	DefaultArgument,
 	NumericProbe,
 	EdgeOperand,
-	CheckedExtent
+	CheckedExtent,
+	EnumInitializer,
+	GlobalInitializer
 }
 
 /// <summary>
@@ -88,6 +90,16 @@ internal static class ConstantExpressionEvaluator
 	}
 
 	/// <summary>
+	/// Evaluates only the established enum declaration grammar. Earlier
+	/// variants are supplied by the declaring enum, not lexical name lookup.
+	/// The existing 64-bit storage pattern is retained for enum formation.
+	/// </summary>
+	internal static ConstantResult EvaluateEnumInitializer(ExpressionSyntax expression, Func<string, long?> variantLookup)
+	{
+		return EvaluateCore(expression, null, IntegerConstantPolicy.EnumInitializer, new EvaluationBudget(default, variantLookup), 0);
+	}
+
+	/// <summary>
 	/// Selects and evaluates a single syntax node after charging its request.
 	/// Non-value results propagate unchanged through enclosing operations.
 	/// </summary>
@@ -97,11 +109,15 @@ internal static class ConstantExpressionEvaluator
 			return new ConstantResourceLimit("Constant expression evaluation limit exceeded.");
 
 		var extent = policy == IntegerConstantPolicy.CheckedExtent;
+		var enumInitializer = policy == IntegerConstantPolicy.EnumInitializer;
 		switch (expression)
 		{
 			case IntegerLiteralExpressionSyntax literal:
 				if (extent)
 					return IntegerConstantOperations.FormExtent(literal.Value);
+
+				if (enumInitializer)
+					return FormInteger(literal.Value, TypeSymbol.Long, context);
 
 				var type = literal.LiteralType switch
 				{
@@ -113,10 +129,16 @@ internal static class ConstantExpressionEvaluator
 				return FormInteger(literal.Value, type, context);
 
 			case DoubleLiteralExpressionSyntax literal:
-				if (policy is IntegerConstantPolicy.DefaultArgument or IntegerConstantPolicy.CheckedExtent)
+				if (policy is IntegerConstantPolicy.DefaultArgument or IntegerConstantPolicy.CheckedExtent or IntegerConstantPolicy.EnumInitializer)
 					return new ConstantUnsupported("Floating operands are not admitted by this integer policy.");
 
 				return FloatingConstant.FromDouble(literal.Value, literal.IsFloat ? TypeSymbol.Float : TypeSymbol.Double);
+
+			case BooleanLiteralExpressionSyntax boolean when policy == IntegerConstantPolicy.GlobalInitializer:
+				return new BooleanConstant(boolean.Value);
+
+			case CharacterLiteralExpressionSyntax character when policy == IntegerConstantPolicy.GlobalInitializer:
+				return FormInteger(character.Value, TypeSymbol.Char, context);
 
 			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
 				if (context is null)
@@ -129,7 +151,7 @@ internal static class ConstantExpressionEvaluator
 				return layout;
 
 			case MemberAccessExpressionSyntax member:
-				if (policy != IntegerConstantPolicy.NumericProbe && context is not null
+				if (policy is not (IntegerConstantPolicy.NumericProbe or IntegerConstantPolicy.GlobalInitializer or IntegerConstantPolicy.EnumInitializer) && context is not null
 					&& TryEvaluateEnumMetadata(member, context, budget.Cancellation, out var metadata))
 				{
 					return extent ? IntegerConstantOperations.FormExtent(metadata) : FormInteger(metadata, TypeSymbol.Int, context);
@@ -138,6 +160,9 @@ internal static class ConstantExpressionEvaluator
 				return new ConstantNotConstant("Member is not admitted static enum metadata.");
 
 			case UnaryExpressionSyntax unary:
+				if (enumInitializer && unary.Operator != "-")
+					return new ConstantUnsupported("Only unary minus is admitted in enum initializers.");
+
 				// The signed minimum has a magnitude beyond long.MaxValue.
 				if (extent && unary is { Operator: "-", Operand: IntegerLiteralExpressionSyntax magnitude })
 					return IntegerConstantOperations.FormExtent(-new BigInteger(magnitude.Value));
@@ -150,16 +175,19 @@ internal static class ConstantExpressionEvaluator
 					return new ConstantUnsupported("Binary operation is not admitted by this constant policy.");
 
 				var left = EvaluateCore(binary.Left, context, policy, budget, depth + 1);
-				if (left is not (IntegerConstant or FloatingConstant))
+				if (left is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return left;
 
 				var right = EvaluateCore(binary.Right, context, policy, budget, depth + 1);
-				if (right is not (IntegerConstant or FloatingConstant))
+				if (right is not (IntegerConstant or FloatingConstant or BooleanConstant))
 					return right;
 
 				return EvaluateBinary(binary, left, right, context, policy);
 
-			case IdentifierExpressionSyntax:
+			case IdentifierExpressionSyntax identifier:
+				if (enumInitializer && budget.VariantLookup?.Invoke(identifier.Name) is { } variant)
+					return FormInteger(variant, TypeSymbol.Long, context);
+
 				return new ConstantNotConstant("Identifier is not a permitted static value.");
 
 			default:
@@ -172,8 +200,12 @@ internal static class ConstantExpressionEvaluator
 	/// </summary>
 	private static bool AdmitsBinary(string op, IntegerConstantPolicy policy)
 	{
+		if (policy == IntegerConstantPolicy.EnumInitializer)
+			return op is "|" or "&" or "^";
+
 		return op is "+" or "-" or "*" or "/" or "%"
-			|| (policy == IntegerConstantPolicy.EdgeOperand && op is ("&" or "|" or "^" or "<<" or ">>" or ">>>"));
+			|| (policy == IntegerConstantPolicy.EdgeOperand && op is ("&" or "|" or "^" or "<<" or ">>" or ">>>"))
+			|| (policy == IntegerConstantPolicy.GlobalInitializer && op is ("==" or "!=" or "<" or "<=" or ">" or ">="));
 	}
 
 	/// <summary>
@@ -182,6 +214,9 @@ internal static class ConstantExpressionEvaluator
 	/// </summary>
 	private static ConstantResult EvaluateUnary(UnaryExpressionSyntax unary, ConstantResult operand, BindingContext? context, IntegerConstantPolicy policy)
 	{
+		if (operand is BooleanConstant)
+			return new ConstantUnsupported("Unary numeric operations do not consume a boolean.");
+
 		if (operand is not (IntegerConstant or FloatingConstant))
 			return operand;
 
@@ -194,7 +229,7 @@ internal static class ConstantExpressionEvaluator
 			if (policy == IntegerConstantPolicy.CheckedExtent || context?.ResolveType(castName) is not { } target)
 				return new ConstantUnsupported("Explicit cast is not admitted by this constant policy.");
 
-			if (TypeSymbol.IsNumericIntegerType(target))
+			if (TypeSymbol.IsNumericIntegerType(target) || (policy == IntegerConstantPolicy.GlobalInitializer && target.Equals(TypeSymbol.Char)))
 			{
 				if (operand is IntegerConstant integer)
 					return FormInteger(integer.Value, target, context);
@@ -257,6 +292,24 @@ internal static class ConstantExpressionEvaluator
 		if (binding is not { IsSuccess: true, IsUserDefined: false, OperationType: { } type })
 			return new ConstantUnsupported("No admitted builtin numeric operation was selected.");
 
+		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.BooleanComparison
+			&& left is BooleanConstant leftBoolean && right is BooleanConstant rightBoolean)
+		{
+			return new BooleanConstant(binary.Operator == "==" ? leftBoolean.Value == rightBoolean.Value : leftBoolean.Value != rightBoolean.Value);
+		}
+
+		if (left is BooleanConstant || right is BooleanConstant)
+			return new ConstantUnsupported("Selected operation does not consume boolean operands.");
+
+		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.FloatingComparison)
+			return FloatingConstant.EvaluateComparison(binding, ConvertToFloating(left, type), ConvertToFloating(right, type));
+
+		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.IntegerComparison
+			&& left is IntegerConstant comparisonLeft && right is IntegerConstant comparisonRight)
+		{
+			return IntegerConstantOperations.EvaluateComparison(binding, comparisonLeft.Value, comparisonRight.Value, context?.Target);
+		}
+
 		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.FloatingArithmetic)
 		{
 			if (policy == IntegerConstantPolicy.DefaultArgument)
@@ -280,6 +333,7 @@ internal static class ConstantExpressionEvaluator
 		{
 			IntegerConstant integer => integer.Type,
 			FloatingConstant floating => floating.Type,
+			BooleanConstant => TypeSymbol.Bool,
 			ConstantDependent or ConstantNotConstant or ConstantInvalid or ConstantUnsupported or ConstantResourceLimit or null
 				=> throw new InvalidOperationException("Expected a concrete numeric constant.")
 		};
@@ -294,7 +348,7 @@ internal static class ConstantExpressionEvaluator
 		{
 			IntegerConstant integer => FloatingConstant.FromInteger(integer.Value, target),
 			FloatingConstant floating => FloatingConstant.FromDouble(floating.Value, target),
-			ConstantDependent or ConstantNotConstant or ConstantInvalid or ConstantUnsupported or ConstantResourceLimit or null
+			BooleanConstant or ConstantDependent or ConstantNotConstant or ConstantInvalid or ConstantUnsupported or ConstantResourceLimit or null
 				=> throw new InvalidOperationException("Expected a concrete numeric constant.")
 		};
 	}
@@ -326,13 +380,14 @@ internal static class ConstantExpressionEvaluator
 	/// Request-local bounds prevent deep syntax and excessive work from
 	/// overflowing the host stack. Cancellation never becomes a result case.
 	/// </summary>
-	private sealed class EvaluationBudget(CancellationToken cancellation)
+	private sealed class EvaluationBudget(CancellationToken cancellation, Func<string, long?>? variantLookup = null)
 	{
 		private const int MaxDepth = 256;
 		private const int MaxNodes = 16384;
 		private int _remaining = MaxNodes;
 
 		internal CancellationToken Cancellation { get; } = cancellation;
+		internal Func<string, long?>? VariantLookup { get; } = variantLookup;
 
 		internal bool TryEnter(int depth)
 		{
@@ -348,7 +403,7 @@ internal static class ConstantExpressionEvaluator
 	private static ResolvedBinaryExpression? BindNumericOperation(BinaryExpressionSyntax binary, BindingContext? context, TypeSymbol left, TypeSymbol right)
 	{
 		if (context is null)
-			return BinaryExpressionBinder.BindNumericBuiltin(binary, left, right);
+			return left.Equals(right) ? BinaryExpressionBinder.BindScalarBuiltin(binary, left) : BinaryExpressionBinder.BindNumericBuiltin(binary, left, right);
 
 		if (context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding))
 			return binding;

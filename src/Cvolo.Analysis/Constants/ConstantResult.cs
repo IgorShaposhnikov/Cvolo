@@ -17,7 +17,12 @@ internal readonly record struct IntegerConstant(TypeSymbol Type, BigInteger Valu
 /// can accidentally expose a default integer or floating value. Cancellation
 /// remains an exception outside this semantic result.
 /// </summary>
-internal union ConstantResult(IntegerConstant, FloatingConstant, ConstantDependent, ConstantNotConstant, ConstantInvalid, ConstantUnsupported, ConstantResourceLimit);
+internal union ConstantResult(IntegerConstant, FloatingConstant, BooleanConstant, ConstantDependent, ConstantNotConstant, ConstantInvalid, ConstantUnsupported, ConstantResourceLimit);
+
+/// <summary>
+/// A concrete boolean value, including the result of a selected comparison.
+/// </summary>
+internal readonly record struct BooleanConstant(bool Value);
 
 /// <summary>
 /// The selected operation needs additional type or target information.

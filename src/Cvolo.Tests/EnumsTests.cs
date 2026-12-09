@@ -1,4 +1,6 @@
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
@@ -272,4 +274,29 @@ public sealed class EnumsTests : CompilerTestBase
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains("must terminate with a 'return' but ends in non-terminating statement(s).", stderr);
 	}
+	/// <summary>
+	/// The enum policy permits previous variant references and bitwise masks,
+	/// but must not expand to general numeric expressions or forward references.
+	/// </summary>
+	[Fact]
+	public void EnumInitializerUsesSharedKernelWithRestrictedPolicy()
+	{
+		var previous = new IdentifierExpressionSyntax(default, "Read");
+		var mask = new IntegerLiteralExpressionSyntax(default, 4);
+		var combined = new BinaryExpressionSyntax(default, previous, "|", mask);
+		long? Lookup(string name)
+		{
+			return name == "Read" ? 2L : null;
+		}
+
+		var result = ConstantExpressionEvaluator.EvaluateEnumInitializer(combined, Lookup);
+		Assert.Equal(6L, (long)Assert.IsType<IntegerConstant>(result.Value).Value);
+
+		var arithmetic = new BinaryExpressionSyntax(default, previous, "+", mask);
+		Assert.IsType<ConstantUnsupported>(ConstantExpressionEvaluator.EvaluateEnumInitializer(arithmetic, Lookup).Value);
+
+		var forward = new IdentifierExpressionSyntax(default, "Later");
+		Assert.IsType<ConstantNotConstant>(ConstantExpressionEvaluator.EvaluateEnumInitializer(forward, Lookup).Value);
+	}
+
 }

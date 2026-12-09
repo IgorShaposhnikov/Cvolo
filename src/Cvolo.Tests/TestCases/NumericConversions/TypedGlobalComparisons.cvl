@@ -1,0 +1,15 @@
+/// <summary>
+/// Feature: Global comparisons use source floating precision, unsigned integer
+/// ordering and ordered NaN predicates, with independently expected results.
+/// </summary>
+
+global bool Rounded = 16777217.0f == 16777216.0;
+global bool NaNNotEqual = (0.0 / 0.0) != 1.0;
+global bool UnsignedGreater = 18446744073709551615UL > 1UL;
+global bool WrappedNegative = (2147483647 + 1) < 0;
+global bool BooleanEqual = true == true;
+
+int main()
+{
+    return Rounded && !NaNNotEqual && UnsignedGreater && WrappedNegative && BooleanEqual ? 0 : 1;
+}

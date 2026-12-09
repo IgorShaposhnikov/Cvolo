@@ -73,7 +73,10 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 			var diagnosticId = invalid.DiagnosticId == DiagnosticIds.DivisionByZeroConstant
 				? DiagnosticIds.ConstantIntegerDivisionByZero
 				: invalid.DiagnosticId ?? DiagnosticIds.GlobalInitializerNotConstant;
-			context.Diagnostics.Report(currentFileContext, globalDecl.Span, $"Invalid constant initializer for global variable '{globalDecl.Name}': {invalid.Reason}", diagnosticId);
+			var message = diagnosticId == DiagnosticIds.ConstantIntegerDivisionByZero
+				? $"Division by zero in constant initializer for global variable '{globalDecl.Name}'."
+				: $"Invalid constant initializer for global variable '{globalDecl.Name}': {invalid.Reason}";
+			context.Diagnostics.Report(currentFileContext, globalDecl.Span, message, diagnosticId);
 			return;
 		}
 
@@ -693,14 +696,14 @@ internal sealed class GlobalVariableRegistrar(BindingContext context)
 		if (expression is not (UnaryExpressionSyntax or BinaryExpressionSyntax))
 			return null;
 
-		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.NumericProbe);
+		var result = ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer);
 		if (result is ConstantInvalid { DiagnosticId: not null } invalid)
 			return invalid;
 
 		if (result is ConstantResourceLimit limit)
 			return new ConstantInvalid(limit.Reason, DiagnosticIds.GlobalInitializerNotConstant);
 
-		if (result is IntegerConstant or FloatingConstant)
+		if (result is IntegerConstant or FloatingConstant or BooleanConstant)
 			return null;
 
 		// Comparisons and other admitted nonnumeric forms can contain a numeric

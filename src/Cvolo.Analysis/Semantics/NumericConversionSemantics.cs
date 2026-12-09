@@ -90,6 +90,22 @@ public static class NumericConversionSemantics
 	}
 
 	/// <summary>
+	/// Compatibility projection for a global boolean initializer. The
+	/// expression is interpreted only by the common typed evaluator.
+	/// </summary>
+	public static bool TryGetBooleanConstant(ExpressionSyntax expression, BindingContext context, out bool value)
+	{
+		if (ConstantExpressionEvaluator.Evaluate(expression, context, IntegerConstantPolicy.GlobalInitializer) is BooleanConstant boolean)
+		{
+			value = boolean.Value;
+			return true;
+		}
+
+		value = false;
+		return false;
+	}
+
+	/// <summary>
 	/// Direct layout operators retain their established exact-conversion policy.
 	/// </summary>
 	private static bool IsDirectLayout(ExpressionSyntax expression)
