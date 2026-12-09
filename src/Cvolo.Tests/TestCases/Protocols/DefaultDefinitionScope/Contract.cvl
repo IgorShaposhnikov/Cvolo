@@ -20,7 +20,7 @@ extension IReader<T>
 
 struct Reader<T>
 {
-    T Value;
+    public T Value;
 }
 
 int Use(IReader<int> reader)

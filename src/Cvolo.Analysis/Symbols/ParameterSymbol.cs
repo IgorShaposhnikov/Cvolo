@@ -5,14 +5,14 @@ namespace Cvolo.Analysis.Symbols;
 
 public sealed class ParameterSymbol(string name, TypeSymbol type, BoundDefaultArgument? defaultArgument = null) : Symbol(name)
 {
-	public TypeSymbol Type { get; internal set; }
+	public TypeSymbol Type { get; internal set; } = type;
 
 	/// <summary>
 	/// Selected constraint proofs and their materialized members for this concrete
 	/// parameter. Deferred body binding consumes these without repeating lookup.
 	/// </summary>
 	internal IReadOnlyList<ProtocolConformanceEvidence> ProtocolProofs { get; set; } = [];
-	internal IReadOnlyList<(string Member, FunctionSymbol Implementation)> ProtocolWitnesses { get; set; } = []; = type;
+	internal IReadOnlyList<(string Member, FunctionSymbol Implementation)> ProtocolWitnesses { get; set; } = [];
 
 	/// <summary>Intrinsic [NoAlias] applied directly to this parameter.</summary>
 	public bool IsNoAlias { get; set; }

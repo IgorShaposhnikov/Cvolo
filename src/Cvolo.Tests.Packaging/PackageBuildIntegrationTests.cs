@@ -771,7 +771,7 @@ public int Use(IWorker worker)
 /// </summary>
 struct Point
 {
-    int X;
+    public int X;
 }
 
 int main()
