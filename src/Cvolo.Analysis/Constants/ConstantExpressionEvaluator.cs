@@ -80,15 +80,16 @@ internal static class ConstantExpressionEvaluator
 	}
 
 	/// <summary>
-	/// Evaluates the existing static expression subset in one traversal, using
-	/// the ordinary selected operation except for the checked extent policy.
-	/// A request owns its budget; no evaluation state survives the request.
+	/// Binds the admitted static expression before executing its selected
+	/// operations. The bound tree is request-local and is never retained in
+	/// a query key or published as an ordinary expression binding.
 	/// </summary>
 	internal static ConstantResult Evaluate(ExpressionSyntax expression, BindingContext? context, IntegerConstantPolicy policy, CancellationToken cancellation = default, bool requirePublishedBinaryBindings = false)
 	{
 		try
 		{
-			return EvaluateCore(expression, context, policy, new EvaluationBudget(cancellation, requirePublishedBinaryBindings: requirePublishedBinaryBindings), 0);
+			var bound = BindConstant(expression, context, policy, cancellation, requirePublishedBinaryBindings);
+			return EvaluateBoundConstant(bound, context, cancellation);
 		}
 		catch (QueryBudgetExceededException exception)
 		{
@@ -139,17 +140,28 @@ internal static class ConstantExpressionEvaluator
 	/// </summary>
 	internal static ConstantResult EvaluateEnumInitializer(ExpressionSyntax expression, TypeSymbol storage, Func<string, BigInteger?> variantLookup)
 	{
-		return EvaluateCore(expression, null, IntegerConstantPolicy.EnumInitializer, new EvaluationBudget(default, variantLookup, storage), 0);
+		var bound = BindCore(expression, null, IntegerConstantPolicy.EnumInitializer, new EvaluationBudget(default, variantLookup, storage), 0);
+		return EvaluateBoundConstant(bound, null);
 	}
 
 	/// <summary>
-	/// Selects and evaluates a single syntax node after charging its request.
-	/// Non-value results propagate unchanged through enclosing operations.
+	/// Binds in the current lexical environment. Only selected types, operations,
+	/// concrete leaf facts and explicit failure results survive into execution.
+	/// The result belongs to this request and the same target/binding context.
 	/// </summary>
-	private static ConstantResult EvaluateCore(ExpressionSyntax expression, BindingContext? context, IntegerConstantPolicy policy, EvaluationBudget budget, int depth)
+	internal static BoundConstantExpression BindConstant(ExpressionSyntax expression, BindingContext? context, IntegerConstantPolicy policy, CancellationToken cancellation = default, bool requirePublishedBinaryBindings = false)
+	{
+		return BindCore(expression, context, policy, new EvaluationBudget(cancellation, requirePublishedBinaryBindings: requirePublishedBinaryBindings), 0);
+	}
+
+	/// <summary>
+	/// Resolves admitted leaves and selects operation descriptors without
+	/// executing compound arithmetic or publishing provisional bindings.
+	/// </summary>
+	private static BoundConstantExpression BindCore(ExpressionSyntax expression, BindingContext? context, IntegerConstantPolicy policy, EvaluationBudget budget, int depth)
 	{
 		if (!budget.TryEnter(depth))
-			return new ConstantResourceLimit("Constant expression evaluation limit exceeded.");
+			return new BoundValue(new ConstantResourceLimit("Constant expression evaluation limit exceeded."));
 
 		var extent = policy == IntegerConstantPolicy.CheckedExtent;
 		var enumInitializer = policy == IntegerConstantPolicy.EnumInitializer;
@@ -157,10 +169,10 @@ internal static class ConstantExpressionEvaluator
 		{
 			case IntegerLiteralExpressionSyntax literal:
 				if (extent)
-					return IntegerConstantOperations.FormExtent(literal.Value);
+					return new BoundValue(IntegerConstantOperations.FormExtent(literal.Value));
 
 				if (enumInitializer)
-					return IntegerConstantOperations.FormEnumInteger(literal.Value, budget.EnumStorage!);
+					return new BoundValue(IntegerConstantOperations.FormEnumInteger(literal.Value, budget.EnumStorage!));
 
 				var type = literal.LiteralType switch
 				{
@@ -169,77 +181,78 @@ internal static class ConstantExpressionEvaluator
 					_ => TypeSymbol.IntegerLiteralType(literal.Value, literal.LiteralType)
 				};
 
-				return ConstantOperationEvaluator.FormInteger(literal.Value, type, context?.Target);
+				return new BoundValue(ConstantOperationEvaluator.FormInteger(literal.Value, type, context?.Target));
 
 			case DoubleLiteralExpressionSyntax literal:
 				if (policy is IntegerConstantPolicy.DefaultArgument or IntegerConstantPolicy.CheckedExtent or IntegerConstantPolicy.EnumInitializer)
-					return new ConstantUnsupported("Floating operands are not admitted by this integer policy.");
+					return new BoundValue(new ConstantUnsupported("Floating operands are not admitted by this integer policy."));
 
-				return FloatingConstant.FromDouble(literal.Value, literal.IsFloat ? TypeSymbol.Float : TypeSymbol.Double);
+				return new BoundValue(FloatingConstant.FromDouble(literal.Value, literal.IsFloat ? TypeSymbol.Float : TypeSymbol.Double));
 
 			case BooleanLiteralExpressionSyntax boolean when policy == IntegerConstantPolicy.GlobalInitializer:
-				return new BooleanConstant(boolean.Value);
+				return new BoundValue(new BooleanConstant(boolean.Value));
 
 			case CharacterLiteralExpressionSyntax character when policy == IntegerConstantPolicy.GlobalInitializer:
-				return ConstantOperationEvaluator.FormInteger(character.Value, TypeSymbol.Char, context?.Target);
+				return new BoundValue(ConstantOperationEvaluator.FormInteger(character.Value, TypeSymbol.Char, context?.Target));
 
 			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
 				if (context is null)
-					return new ConstantUnsupported("Layout evaluation requires a binding context.");
+					return new BoundValue(new ConstantUnsupported("Layout evaluation requires a binding context."));
 
 				var layout = EvaluateLayout(expression, context, budget.Cancellation);
 				if (extent && layout is IntegerConstant size)
-					return IntegerConstantOperations.FormExtent(size.Value);
+					return new BoundValue(IntegerConstantOperations.FormExtent(size.Value));
 
-				return layout;
+				return new BoundValue(layout);
 
 			case MemberAccessExpressionSyntax member:
 				if (policy is not (IntegerConstantPolicy.NumericProbe or IntegerConstantPolicy.GlobalInitializer or IntegerConstantPolicy.EnumInitializer) && context is not null)
-					return EvaluateEnumMetadata(member, context, policy, budget.Cancellation);
+					return new BoundValue(EvaluateEnumMetadata(member, context, policy, budget.Cancellation));
 
-				return new ConstantNotConstant("Member is not admitted static enum metadata.");
+				return new BoundValue(new ConstantNotConstant("Member is not admitted static enum metadata."));
 
 			case UnaryExpressionSyntax unary:
 				if (enumInitializer && unary.Operator != "-")
-					return new ConstantUnsupported("Only unary minus is admitted in enum initializers.");
+					return new BoundValue(new ConstantUnsupported("Only unary minus is admitted in enum initializers."));
 
-				// Check a negative literal as a mathematical value before forming
-				// its storage, including the signed minimum's unsigned magnitude.
+				// Check negative literal magnitudes before forming their storage.
 				if (enumInitializer && unary is { Operator: "-", Operand: IntegerLiteralExpressionSyntax enumMagnitude })
-					return IntegerConstantOperations.FormEnumInteger(-new BigInteger(enumMagnitude.Value), budget.EnumStorage!);
+					return new BoundValue(IntegerConstantOperations.FormEnumInteger(-new BigInteger(enumMagnitude.Value), budget.EnumStorage!));
 
-				// The signed minimum has a magnitude beyond long.MaxValue.
 				if (extent && unary is { Operator: "-", Operand: IntegerLiteralExpressionSyntax magnitude })
-					return IntegerConstantOperations.FormExtent(-new BigInteger(magnitude.Value));
+					return new BoundValue(IntegerConstantOperations.FormExtent(-new BigInteger(magnitude.Value)));
 
-				var operand = EvaluateCore(unary.Operand, context, policy, budget, depth + 1);
-				if (enumInitializer && operand is IntegerConstant enumOperand)
-					return IntegerConstantOperations.FormEnumInteger(-enumOperand.Value, budget.EnumStorage!);
+				var operand = BindCore(unary.Operand, context, policy, budget, depth + 1);
+				if (operand.ResultType is null)
+					return operand;
 
-				return EvaluateUnary(unary, operand, context, policy, budget.Cancellation);
+				if (enumInitializer)
+					return new BoundEnumNegation(operand, budget.EnumStorage!);
+
+				return BindUnary(unary, operand, context, policy);
 
 			case BinaryExpressionSyntax binary:
 				if (!AdmitsBinary(binary.Operator, policy))
-					return new ConstantUnsupported("Binary operation is not admitted by this constant policy.");
+					return new BoundValue(new ConstantUnsupported("Binary operation is not admitted by this constant policy."));
 
-				var left = EvaluateCore(binary.Left, context, policy, budget, depth + 1);
-				if (left is not (IntegerConstant or FloatingConstant or BooleanConstant))
+				var left = BindCore(binary.Left, context, policy, budget, depth + 1);
+				if (left.ResultType is null)
 					return left;
 
-				var right = EvaluateCore(binary.Right, context, policy, budget, depth + 1);
-				if (right is not (IntegerConstant or FloatingConstant or BooleanConstant))
-					return right;
+				var right = BindCore(binary.Right, context, policy, budget, depth + 1);
+				if (right.ResultType is null)
+					return new BoundRejected(left, right, new ConstantUnsupported("Right operand has no concrete scalar type."));
 
-				return EvaluateBinary(binary, left, right, context, policy, budget.RequirePublishedBinaryBindings, budget.Cancellation);
+				return BindBinary(binary, left, right, context, policy, budget.RequirePublishedBinaryBindings);
 
 			case IdentifierExpressionSyntax identifier:
 				if (enumInitializer && budget.VariantLookup?.Invoke(identifier.Name) is { } variant)
-					return IntegerConstantOperations.FormEnumInteger(variant, budget.EnumStorage!);
+					return new BoundValue(IntegerConstantOperations.FormEnumInteger(variant, budget.EnumStorage!));
 
-				return new ConstantNotConstant("Identifier is not a permitted static value.");
+				return new BoundValue(new ConstantNotConstant("Identifier is not a permitted static value."));
 
 			default:
-				return new ConstantUnsupported("Expression is outside the supported constant subset.");
+				return new BoundValue(new ConstantUnsupported("Expression is outside the supported constant subset."));
 		}
 	}
 
@@ -257,26 +270,23 @@ internal static class ConstantExpressionEvaluator
 	}
 
 	/// <summary>
-	/// Selects an admitted unary operation in the declaration environment.
-	/// Execution consumes the resulting descriptor without resolving names.
+	/// Selects a unary operation with its resolved source and destination
+	/// types. Rejected operations still preserve operand failure order.
 	/// </summary>
-	private static ConstantResult EvaluateUnary(UnaryExpressionSyntax unary, ConstantResult operand, BindingContext? context, IntegerConstantPolicy policy, CancellationToken cancellation)
+	private static BoundConstantExpression BindUnary(UnaryExpressionSyntax unary, BoundConstantExpression operand, BindingContext? context, IntegerConstantPolicy policy)
 	{
-		if (operand is BooleanConstant)
-			return new ConstantUnsupported("Unary numeric operations do not consume a boolean.");
+		var type = operand.ResultType!;
+		if (type.Equals(TypeSymbol.Bool))
+			return new BoundRejected(operand, null, new ConstantUnsupported("Unary numeric operations do not consume a boolean."));
 
-		if (operand is not (IntegerConstant or FloatingConstant))
-			return operand;
-
-		var type = GetNumericType(operand);
 		if (policy != IntegerConstantPolicy.CheckedExtent && context?.FindOperatorOverload(unary.Operator, type) is not null)
-			return new ConstantUnsupported("User-defined operators are not static primitive operations.");
+			return new BoundRejected(operand, null, new ConstantUnsupported("User-defined operators are not static primitive operations."));
 
 		BoundConstantUnaryOperation operation;
 		if (NumericConversionSemantics.TryParseCastOperator(unary.Operator, out var castName))
 		{
 			if (policy == IntegerConstantPolicy.CheckedExtent || context?.ResolveType(castName) is not { } target)
-				return new ConstantUnsupported("Explicit cast is not admitted by this constant policy.");
+				return new BoundRejected(operand, null, new ConstantUnsupported("Explicit cast is not admitted by this constant policy."));
 
 			if (TypeSymbol.IsNumericIntegerType(target) || (policy == IntegerConstantPolicy.GlobalInitializer && target.Equals(TypeSymbol.Char)))
 			{
@@ -288,7 +298,7 @@ internal static class ConstantExpressionEvaluator
 			}
 			else
 			{
-				return new ConstantUnsupported("Explicit cast is outside the admitted scalar conversions.");
+				return new BoundRejected(operand, null, new ConstantUnsupported("Explicit cast is outside the admitted scalar conversions."));
 			}
 		}
 		else
@@ -297,57 +307,139 @@ internal static class ConstantExpressionEvaluator
 			{
 				"+" => ConstantUnaryOperationKind.Identity,
 				"-" => ConstantUnaryOperationKind.Negate,
-				"~" when operand is IntegerConstant && policy != IntegerConstantPolicy.NumericProbe => ConstantUnaryOperationKind.Complement,
+				"~" when TypeSymbol.IsIntegerType(type) && policy != IntegerConstantPolicy.NumericProbe => ConstantUnaryOperationKind.Complement,
 				_ => (ConstantUnaryOperationKind?)null
 			};
 
 			if (kind is null)
-				return new ConstantUnsupported(operand is FloatingConstant ? "Unary operation is not floating arithmetic." : "Unary operation is not admitted by this constant policy.");
+			{
+				var reason = TypeSymbol.IsFloatingPointType(type) ? "Unary operation is not floating arithmetic." : "Unary operation is not admitted by this constant policy.";
+				return new BoundRejected(operand, null, new ConstantUnsupported(reason));
+			}
 
 			operation = new BoundConstantUnaryOperation(kind.Value, type, type, policy == IntegerConstantPolicy.CheckedExtent);
 		}
 
-		return ConstantOperationQueries.EvaluateUnary(operation, operand, context, cancellation);
+		return new BoundUnary(operation, operand);
 	}
 
 	/// <summary>
-	/// Selects the ordinary operation and applies consumer admissibility before
-	/// invoking the context-independent primitive evaluator.
+	/// Selects the ordinary binary descriptor once, or the explicit checked
+	/// extent operation where the existing context uses that domain.
 	/// </summary>
-	private static ConstantResult EvaluateBinary(BinaryExpressionSyntax binary, ConstantResult left, ConstantResult right, BindingContext? context, IntegerConstantPolicy policy, bool requirePublishedBinaryBindings, CancellationToken cancellation)
+	private static BoundConstantExpression BindBinary(BinaryExpressionSyntax binary, BoundConstantExpression left, BoundConstantExpression right, BindingContext? context, IntegerConstantPolicy policy, bool requirePublishedBinaryBindings)
 	{
 		if (policy == IntegerConstantPolicy.CheckedExtent)
 		{
-			if (left is IntegerConstant extentLeft && right is IntegerConstant extentRight)
-				return IntegerConstantOperations.EvaluateCheckedExtent(binary.Operator, (long)extentLeft.Value, (long)extentRight.Value);
+			if (TypeSymbol.IsIntegerType(left.ResultType!) && TypeSymbol.IsIntegerType(right.ResultType!))
+				return new BoundExtentBinary(binary.Operator, left, right);
 
-			return new ConstantUnsupported("Extent arithmetic requires integer operands.");
+			return new BoundRejected(left, right, new ConstantUnsupported("Extent arithmetic requires integer operands."));
 		}
 
-		var binding = BindNumericOperation(binary, context, GetNumericType(left), GetNumericType(right), requirePublishedBinaryBindings);
-		if (binding is not { IsSuccess: true, IsUserDefined: false, OperationType: not null })
-			return new ConstantUnsupported("No admitted builtin numeric operation was selected.");
+		var binding = BindNumericOperation(binary, context, left.ResultType!, right.ResultType!, requirePublishedBinaryBindings);
+		if (binding is not { IsSuccess: true, IsUserDefined: false, OperationType: not null, ResultType: not null })
+			return new BoundRejected(left, right, new ConstantUnsupported("No admitted builtin numeric operation was selected."));
 
 		if (binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.FloatingArithmetic && policy == IntegerConstantPolicy.DefaultArgument)
-			return new ConstantUnsupported("Floating arithmetic is not admitted by the integer default policy.");
+			return new BoundRejected(left, right, new ConstantUnsupported("Floating arithmetic is not admitted by the integer default policy."));
 
-		return ConstantOperationQueries.EvaluateBinary(binding, left, right, context, cancellation);
+		return new BoundBinary(binding, left, right);
 	}
 
 	/// <summary>
-	/// Retrieves the semantic type of an already proven numeric value.
+	/// Executes the request-local bound tree in operand order. The context
+	/// supplies only target facts and selected-operation query publication;
+	/// no syntax traversal, name resolution or overload search occurs here.
 	/// </summary>
-	private static TypeSymbol GetNumericType(ConstantResult result)
+	internal static ConstantResult EvaluateBoundConstant(BoundConstantExpression expression, BindingContext? context, CancellationToken cancellation = default)
 	{
-		return result switch
+		cancellation.ThrowIfCancellationRequested();
+
+		switch (expression)
 		{
-			IntegerConstant integer => integer.Type,
-			FloatingConstant floating => floating.Type,
-			BooleanConstant => TypeSymbol.Bool,
-			CharacterConstant or StringConstant or EnumConstant or ConstantDependent or ConstantNotConstant or ConstantInvalid or ConstantUnsupported or ConstantResourceLimit or null
-				=> throw new InvalidOperationException("Expected a concrete numeric constant.")
-		};
+			case BoundValue value:
+				return value.Value;
+
+			case BoundUnary unary:
+				var operand = EvaluateBoundConstant(unary.Operand, context, cancellation);
+				if (operand is not (IntegerConstant or FloatingConstant or BooleanConstant))
+					return operand;
+
+				return ConstantOperationQueries.EvaluateUnary(unary.Operation, operand, context, cancellation);
+
+			case BoundEnumNegation negation:
+				var enumOperand = EvaluateBoundConstant(negation.Operand, context, cancellation);
+				if (enumOperand is IntegerConstant integer)
+					return IntegerConstantOperations.FormEnumInteger(-integer.Value, negation.Storage);
+
+				return enumOperand;
+
+			case BoundBinary binary:
+				var left = EvaluateBoundConstant(binary.Left, context, cancellation);
+				if (left is not (IntegerConstant or FloatingConstant or BooleanConstant))
+					return left;
+
+				var right = EvaluateBoundConstant(binary.Right, context, cancellation);
+				if (right is not (IntegerConstant or FloatingConstant or BooleanConstant))
+					return right;
+
+				return ConstantOperationQueries.EvaluateBinary(binary.Operation, left, right, context, cancellation);
+
+			case BoundExtentBinary extent:
+				var extentLeft = EvaluateBoundConstant(extent.Left, context, cancellation);
+				if (extentLeft is not IntegerConstant leftInteger)
+					return extentLeft;
+
+				var extentRight = EvaluateBoundConstant(extent.Right, context, cancellation);
+				if (extentRight is not IntegerConstant rightInteger)
+					return extentRight;
+
+				return IntegerConstantOperations.EvaluateCheckedExtent(extent.Operator, (long)leftInteger.Value, (long)rightInteger.Value);
+
+			case BoundRejected rejected:
+				var first = EvaluateBoundConstant(rejected.Left, context, cancellation);
+				if (first is not (IntegerConstant or FloatingConstant or BooleanConstant))
+					return first;
+
+				if (rejected.Right is { } secondOperand)
+				{
+					var second = EvaluateBoundConstant(secondOperand, context, cancellation);
+					if (second is not (IntegerConstant or FloatingConstant or BooleanConstant))
+						return second;
+				}
+
+				return rejected.Failure;
+
+			default:
+				throw new InvalidOperationException("Unknown bound constant expression.");
+		}
 	}
+
+	/// <summary>
+	/// Request-local typed expression. A missing result type denotes a known
+	/// rejection or a non-value leaf, never a fabricated numeric type.
+	/// </summary>
+	internal abstract record BoundConstantExpression(TypeSymbol? ResultType);
+
+	private sealed record BoundValue(ConstantResult Value) : BoundConstantExpression(Value switch
+	{
+		IntegerConstant integer => integer.Type,
+		FloatingConstant floating => floating.Type,
+		BooleanConstant => TypeSymbol.Bool,
+		_ => null
+	});
+
+	private sealed record BoundUnary(BoundConstantUnaryOperation Operation, BoundConstantExpression Operand) : BoundConstantExpression(Operation.ResultType);
+	private sealed record BoundBinary(ResolvedBinaryExpression Operation, BoundConstantExpression Left, BoundConstantExpression Right) : BoundConstantExpression(Operation.ResultType);
+	private sealed record BoundEnumNegation(BoundConstantExpression Operand, TypeSymbol Storage) : BoundConstantExpression(Storage);
+	private sealed record BoundExtentBinary(string Operator, BoundConstantExpression Left, BoundConstantExpression Right) : BoundConstantExpression(TypeSymbol.Long);
+
+	/// <summary>
+	/// Keeps the selected rejection after operands so an earlier invalid
+	/// operation remains the primary result, even when a later form is unsupported.
+	/// </summary>
+	private sealed record BoundRejected(BoundConstantExpression Left, BoundConstantExpression? Right, ConstantResult Failure) : BoundConstantExpression((TypeSymbol?)null);
 
 	/// <summary>
 	/// Request-local bounds prevent deep syntax and excessive work from

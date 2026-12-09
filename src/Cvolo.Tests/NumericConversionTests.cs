@@ -277,6 +277,60 @@ public sealed class NumericConversionTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Binding selects every compound operation before execution. The
+	/// evaluator can then reuse the bound tree without rebinding source.
+	/// </summary>
+	[Fact]
+	public void ConstantBindingAndExecutionAreSeparate()
+	{
+		var context = new BindingContext();
+		var left = new IntegerLiteralExpressionSyntax(default, 2147483647);
+		var right = new IntegerLiteralExpressionSyntax(default, 1);
+		var sum = new BinaryExpressionSyntax(default, left, "+", right);
+		var cast = new UnaryExpressionSyntax(default, "(long)", sum);
+
+		var binding = BinaryExpressionBinder.Bind(context, sum, TypeSymbol.Int, TypeSymbol.Int);
+		context.ResolvedBinaryExpressions.Add(sum, binding);
+
+		var bound = ConstantExpressionEvaluator.BindConstant(cast, context, IntegerConstantPolicy.GlobalInitializer, requirePublishedBinaryBindings: true);
+		Assert.Equal(TypeSymbol.Long, bound.ResultType);
+		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+		Assert.Equal(0L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
+
+		var result = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
+		Assert.Equal(TypeSymbol.Long, result.Type);
+		Assert.Equal(new BigInteger(int.MinValue), result.Value);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.binary").Computations);
+		Assert.Equal(1L, context.SemanticQueries.GetFamilyStatistics("constant.operation.unary").Computations);
+
+		// The tree owns the selected operations; removing the publication
+		// cannot force execution to resolve the original source expression.
+		context.ResolvedBinaryExpressions.Clear();
+		var repeated = Assert.IsType<IntegerConstant>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
+		Assert.Equal(result, repeated);
+		Assert.Empty(context.ResolvedBinaryExpressions);
+	}
+
+	/// <summary>
+	/// An invalid left operation remains the result when a later operand
+	/// is nonconstant; binding the tree does not replace evaluation order.
+	/// </summary>
+	[Fact]
+	public void BoundConstantRetainsEarlierOperandFailure()
+	{
+		var context = new BindingContext();
+		var one = new IntegerLiteralExpressionSyntax(default, 1);
+		var zero = new IntegerLiteralExpressionSyntax(default, 0);
+		var division = new BinaryExpressionSyntax(default, one, "/", zero);
+		var runtime = new IdentifierExpressionSyntax(default, "runtime");
+		var expression = new BinaryExpressionSyntax(default, division, "+", runtime);
+
+		var bound = ConstantExpressionEvaluator.BindConstant(expression, context, IntegerConstantPolicy.NumericProbe);
+		var result = Assert.IsType<ConstantInvalid>(ConstantExpressionEvaluator.EvaluateBoundConstant(bound, context).Value);
+		Assert.Equal(DiagnosticIds.DivisionByZeroConstant, result.DiagnosticId);
+	}
+
+	/// <summary>
 	/// Ordinary consumers agree on the independently expected wrapped value.
 	/// Checked extents deliberately retain their wider signed arithmetic.
 	/// </summary>
