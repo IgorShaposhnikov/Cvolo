@@ -848,19 +848,43 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirFieldPlace? BindReceiverField(ExpressionSyntax expression, (TypeIdentity Owner, TypeIdentity Type, int Ordinal) field)
 	{
+		var origin = Origin(expression);
+		if (expression is MemberAccessExpressionSyntax member && context.ResolvedReceiverFields.ContainsKey(member.Expression))
+		{
+			if (BindPlace(member.Expression) is not { } parent)
+				return null;
+
+			return ProjectReceiverField(origin, parent, field);
+		}
+
+		return BindEnclosingField(origin, field);
+	}
+
+	/// <summary>
+	/// Both implicit field access and a selected field receiver use the
+	/// enclosing reference, rather than a fabricated local with the field name.
+	/// </summary>
+	private HirFieldPlace? BindEnclosingField(HirOrigin origin, (TypeIdentity Owner, TypeIdentity Type, int Ordinal) field)
+	{
 		if (FindLocal("this") is not { IsParameter: true } local || local.Id.Ordinal != 0
-			|| _shapes.GetValueOrDefault(local.Type) is not HirReferenceShape reference || !reference.Referent.Equals(field.Owner)
-			|| _shapes.GetValueOrDefault(field.Owner) is not HirStructShape structure
-			|| field.Ordinal < 0 || field.Ordinal >= structure.Fields.Length || !structure.Fields[field.Ordinal].Type.Equals(field.Type))
+			|| _shapes.GetValueOrDefault(local.Type) is not HirReferenceShape reference || !reference.Referent.Equals(field.Owner))
 			return null;
 
-		var origin = Origin(expression);
 		var slot = Add(new HirLocalPlace(NextId(), origin, local.Type, local.Id, local.IsMutable));
 		var load = Add(new HirLoad(NextId(), origin, slot.Type, slot.Id));
 		if (Dereference(load) is not { } referent)
 			return null;
 
-		return Add(new HirFieldPlace(NextId(), origin, field.Type, referent.IsWritable, referent.Id, field.Owner, field.Ordinal));
+		return ProjectReceiverField(origin, referent, field);
+	}
+
+	private HirFieldPlace? ProjectReceiverField(HirOrigin origin, HirPlace receiver, (TypeIdentity Owner, TypeIdentity Type, int Ordinal) field)
+	{
+		if (!receiver.Type.Equals(field.Owner) || _shapes.GetValueOrDefault(field.Owner) is not HirStructShape structure
+			|| field.Ordinal < 0 || field.Ordinal >= structure.Fields.Length || !structure.Fields[field.Ordinal].Type.Equals(field.Type))
+			return null;
+
+		return Add(new HirFieldPlace(NextId(), origin, field.Type, receiver.IsWritable, receiver.Id, field.Owner, field.Ordinal));
 	}
 
 	/// <summary>
@@ -1215,15 +1239,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Captures a lexical receiver, including the enclosing instance. An existing
 	/// reference is loaded and dereferenced once, without copying its referent.
-	/// Projected and temporary receivers remain unsupported.
+	/// Lifted fields retain their selected slot; arbitrary dotted and temporary
+	/// receivers remain unsupported.
 	/// </summary>
 	private HirPlace? BindCallReceiver(CallExpressionSyntax call, FunctionSymbol target, HirCallSelection selection)
 	{
 		if (selection.Receiver is not { Source: { StoragePath: { } path } } receiver
 			|| receiver.Source.Kind is not (HirReceiverKind.ExplicitValue or HirReceiverKind.ImplicitThis)
 			|| target.Parameters[0].Type is not PointerTypeSymbol parameter
-			|| !parameter.Identity.Equals(receiver.ParameterType) || receiver.PassingMode != BindingContext.PassingMode(parameter)
-			|| FindLocal(path) is not { } local || !local.Type.Equals(receiver.Source.Type))
+			|| !parameter.Identity.Equals(receiver.ParameterType) || receiver.PassingMode != BindingContext.PassingMode(parameter))
+			return null;
+
+		if (receiver.Source.ReceiverField is { } field)
+		{
+			if (BindEnclosingField(Origin(call), field) is not { } projected
+				|| !projected.Type.Equals(parameter.ReferencedType.Identity) || parameter.IsMutable && !projected.IsWritable)
+				return null;
+
+			return projected;
+		}
+
+		if (FindLocal(path) is not { } local || !local.Type.Equals(receiver.Source.Type))
 			return null;
 
 		if (receiver.Source.Kind == HirReceiverKind.ImplicitThis)

@@ -843,6 +843,54 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(field.Id.Ordinal, invalid) }));
 	}
 
+	/// <summary>
+	/// Nested field projections preserve each declaration slot and the
+	/// enclosing receiver's access capability.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadNested", false)]
+	[InlineData("UpdateNested", true)]
+	public void NestedExtensionFieldsRetainProjectionChain(string name, bool isMutable)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Holder");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var fields = body.Operations.OfType<HirFieldPlace>().ToArray();
+		Assert.Equal(2, fields.Length);
+		Assert.Equal(fields[0].Id, fields[1].Receiver);
+		Assert.Equal("Item", Assert.IsType<HirStructShape>(body.StorageShapes[fields[0].Owner]).Fields[fields[0].FieldOrdinal].Name);
+		Assert.Equal("Value", Assert.IsType<HirStructShape>(body.StorageShapes[fields[1].Owner]).Fields[fields[1].FieldOrdinal].Name);
+		Assert.All(fields, field => Assert.Equal(isMutable, field.IsWritable));
+	}
+
+	[Theory]
+	[InlineData("ReadItem", false)]
+	[InlineData("UpdateItem", true)]
+	public void LiftedFieldCallsRetainSelectedReceiverProjection(string name, bool isMutable)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Holder");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		var source = Assert.IsType<HirReceiver>(call.Selection.Receiver).Source;
+		Assert.NotNull(source.ReceiverField);
+		var projection = Assert.IsType<HirFieldPlace>(body.GetOperation(call.ReceiverPlace!.Value));
+		Assert.Equal(source.ReceiverField!.Value.Ordinal, projection.FieldOrdinal);
+		Assert.Equal(isMutable, projection.IsWritable);
+		Assert.Equal("Item", Assert.IsType<HirStructShape>(body.StorageShapes[projection.Owner]).Fields[projection.FieldOrdinal].Name);
+
+		var invalid = call with { Selection = call.Selection with { Receiver = call.Selection.Receiver! with { Source = source with { ReceiverField = null } } } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, invalid) }));
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]

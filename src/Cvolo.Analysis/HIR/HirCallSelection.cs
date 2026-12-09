@@ -43,7 +43,14 @@ internal enum HirReceiverKind
 /// vector. StoragePath is a compatibility address spelling, not a local ID.
 /// Unknown sources remain explicit instead of claiming a capability proof.
 /// </summary>
-internal sealed record HirReceiverSource(HirReceiverKind Kind, TypeIdentity? Type, bool? IsMutable, string? StoragePath);
+internal sealed record HirReceiverSource(HirReceiverKind Kind, TypeIdentity? Type, bool? IsMutable, string? StoragePath)
+{
+	/// <summary>
+	/// The declaration slot selected when the receiver is a field lifted into
+	/// an extension scope. The enclosing reference controls actual access.
+	/// </summary>
+	internal (TypeIdentity Owner, TypeIdentity Type, int Ordinal)? ReceiverField { get; init; }
+}
 
 /// <summary>
 /// The selected receiver parameter and available source capability. The
@@ -76,7 +83,8 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 				|| (source.Kind == HirReceiverKind.Unclassified) != (source.Type is null)
 				|| (source.Type is null) != (source.IsMutable is null)
 				|| (source.Kind is HirReceiverKind.ExplicitValue or HirReceiverKind.ImplicitThis) != (source.StoragePath is not null)
-				|| (source.Kind is HirReceiverKind.ConstructorDestination or HirReceiverKind.DelegatingDestination) && source.IsMutable != true)
+				|| (source.Kind is HirReceiverKind.ConstructorDestination or HirReceiverKind.DelegatingDestination) && source.IsMutable != true
+				|| source.ReceiverField is { } field && (source.Kind != HirReceiverKind.ExplicitValue || field.Ordinal < 0 || !field.Type.Equals(source.Type)))
 				return false;
 		}
 

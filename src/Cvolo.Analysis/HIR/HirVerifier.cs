@@ -798,6 +798,16 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool MatchesReceiverSource(HirBody body, HirPlace place, HirReceiverSource source)
 	{
+		if (source.ReceiverField is { } field)
+		{
+			return source.Kind == HirReceiverKind.ExplicitValue && place is HirFieldPlace projection
+				&& projection.Owner.Equals(field.Owner) && projection.Type.Equals(field.Type) && projection.FieldOrdinal == field.Ordinal
+				&& body.GetOperation(projection.Receiver) is HirDereferencePlace owner
+				&& body.GetOperation(owner.Reference) is HirLoad ownerLoad
+				&& body.GetOperation(ownerLoad.Place) is HirLocalPlace ownerSlot && body.Receiver == ownerSlot.Local
+				&& owner.Origin == place.Origin && ownerLoad.Origin == place.Origin && ownerSlot.Origin == place.Origin;
+		}
+
 		HirLocalPlace? local = place as HirLocalPlace;
 		if (place is HirDereferencePlace dereference
 			&& body.GetOperation(dereference.Reference) is HirLoad load

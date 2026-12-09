@@ -1944,9 +1944,10 @@ internal sealed class ExpressionValidator(
 				$"Member '{expr.MemberName}' on type '{structType.Name}' is inaccessible due to its visibility level.", DiagnosticIds.InaccessibleMember);
 		}
 
-		else if (expr.Expression is IdentifierExpressionSyntax { Name: "this" }
-			&& scope.Lookup("this") is VariableSymbol { Type: PointerTypeSymbol receiver }
-			&& receiver.ReferencedType.Equals(structType))
+		else if (context.ResolvedReceiverFields.ContainsKey(expr.Expression)
+			|| expr.Expression is IdentifierExpressionSyntax { Name: "this" }
+				&& scope.Lookup("this") is VariableSymbol { Type: PointerTypeSymbol receiver }
+				&& receiver.ReferencedType.Equals(structType))
 		{
 			var ordinal = structType.Fields.IndexOf(field);
 			if (ordinal >= 0)

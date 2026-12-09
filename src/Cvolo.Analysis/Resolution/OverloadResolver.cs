@@ -736,7 +736,10 @@ internal sealed class OverloadResolver(BindingContext context)
 	private static HirReceiverSource CaptureValueReceiver(string name, DottedReceiver receiver)
 	{
 		var path = name[..(name.Length - receiver.MemberName.Length - 1)];
-		return new HirReceiverSource(HirReceiverKind.ExplicitValue, receiver.ValueType!.Identity, receiver.IsMutable, path);
+		return new HirReceiverSource(HirReceiverKind.ExplicitValue, receiver.ValueType!.Identity, receiver.IsMutable, path)
+		{
+			ReceiverField = receiver.Variable?.ReceiverField
+		};
 	}
 
 	private readonly record struct DottedReceiver(bool IsValue, TypeSymbol? ValueType, string MemberName, bool IsMutable, VariableSymbol? Variable);
