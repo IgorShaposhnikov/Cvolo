@@ -522,6 +522,24 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 				}
 			}
 
+			// Recover calls with written arguments, including nested calls, before
+			// the existing bare-opener and declaration recovery paths.
+			if (atBoundary && braceDepth > 0 && !atFileMember && !insideExtension && !insideFields)
+			{
+				var callEnd = FindIncompleteCallEnd(visible, i);
+				if (callEnd >= 0)
+				{
+					var end = visible[callEnd].StopIndex + 1;
+					var span = new TextSpan(current.StartIndex, end - current.StartIndex);
+					recovery.Add(new StandaloneRecoveryToken(span,
+						"Expected ')' to close function call.", DiagnosticIds.ExpectedToken,
+						new TextSpan(end, 0)));
+					recoveredTokenIndices.Add(callEnd);
+					i = callEnd;
+					continue;
+				}
+			}
+
 			// Recover incomplete expression-style statements before an unmistakable
 			// control-flow keyword on a later line. Mask the *whole* unfinished
 			// statement (including the opening parenthesis or '='), otherwise
@@ -1153,6 +1171,46 @@ public sealed class AntlrSyntaxParser : ISyntaxParser
 			|| tokens[openIndex].Line != tokens[start].Line)
 			return -1;
 
+		return FindUnclosedParenthesisBeforeStatement(tokens, openIndex);
+	}
+
+	/// <summary>
+	/// Find an incomplete standalone call or a call used as a simple inferred
+	/// initializer. Keep the existing diagnostic for a bare standalone opener.
+	/// </summary>
+	private static int FindIncompleteCallEnd(IToken[] tokens, int start)
+	{
+		var nameIndex = start;
+		if (tokens[start].Type is CvoloLexer.VAL or CvoloLexer.VAR)
+		{
+			if (start + 3 >= tokens.Length || tokens[start + 1].Type != CvoloLexer.Identifier
+				|| tokens[start + 2].Type != CvoloLexer.ASSIGN)
+				return -1;
+
+			nameIndex = start + 3;
+		}
+
+		if (tokens[nameIndex].Type != CvoloLexer.Identifier)
+			return -1;
+
+		var openIndex = nameIndex + 1;
+		if (openIndex >= tokens.Length || tokens[openIndex].Type != CvoloLexer.LPAREN
+			|| tokens[openIndex].Line != tokens[start].Line)
+			return -1;
+
+		var end = FindUnclosedParenthesisBeforeStatement(tokens, openIndex);
+		if (nameIndex == start && end == openIndex)
+			return -1;
+
+		return end;
+	}
+
+	/// <summary>
+	/// Recognize a missing closer on the current line only when an independent
+	/// statement keyword follows. A physical newline is not itself a terminator.
+	/// </summary>
+	private static int FindUnclosedParenthesisBeforeStatement(IToken[] tokens, int openIndex)
+	{
 		var depth = 1;
 		for (var i = openIndex + 1; i < tokens.Length; i++)
 		{

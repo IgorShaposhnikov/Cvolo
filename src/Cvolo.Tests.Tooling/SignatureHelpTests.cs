@@ -1,5 +1,6 @@
 using Cvolo.Compiler.Tooling;
 using Cvolo.Compiler.Tooling.SignatureHelp;
+using Cvolo.Tests.Shared;
 
 namespace Cvolo.Tests.Tooling;
 
@@ -249,5 +250,74 @@ public sealed class SignatureHelpTests
 		Assert.Null(document.GetSignatureHelp(source.IndexOf("return", StringComparison.Ordinal)));
 		Assert.Throws<ArgumentOutOfRangeException>(() => document.GetSignatureHelp(-1));
 		Assert.Throws<ArgumentOutOfRangeException>(() => document.GetSignatureHelp(source.Length + 1));
+	}
+
+	/// <summary>
+	/// A lost call node must not suppress signature help after written arguments
+	/// or poison the independent statements on either side of the edit.
+	/// </summary>
+	[Theory]
+	[InlineData("Add(1|", "Add", 0)]
+	[InlineData("Add(1, |", "Add", 1)]
+	[InlineData("val broken = Add(|", "Add", 0)]
+	[InlineData("val broken = Add(1, |", "Add", 1)]
+	[InlineData("Add(1, Min(2, |", "Min", 1)]
+	[InlineData("Add(Min(1, 2), |", "Add", 1)]
+	public void UnclosedCall_PreservesSignatureHelpAndIndependentStatements(string marked, string function, int activeParameter)
+	{
+		var source = TestCases.ReadText("SignatureHelp/IncompleteCalls.cvl");
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var id = project.GetDocumentId("Main.cvl");
+		var initial = project.InitialSnapshot;
+		var baseline = initial.GetDocument(id);
+		Assert.Empty(baseline.GetDiagnostics());
+
+		var marker = marked.IndexOf('|');
+		var fragment = marked.Remove(marker, 1);
+		var offset = source.IndexOf("    val total", StringComparison.Ordinal);
+		var edited = initial.WithDocument(id, SourceText.From(source.Insert(offset, "    " + fragment + "\n")));
+		var document = edited.GetDocument(id);
+		var error = Assert.Single(document.GetDiagnostics());
+		Assert.Equal("CVL4174", error.Id);
+		Assert.Equal("Expected ')' to close function call.", error.Message);
+		Assert.Equal(offset + 4 + fragment.TrimEnd().Length, error.Location.Span.Start);
+		Assert.Equal(0, error.Location.Span.Length);
+
+		var help = document.GetSignatureHelp(offset + 4 + marker);
+		Assert.NotNull(help);
+		var signature = Assert.Single(help!.Signatures);
+		Assert.Equal($"int {function}(int left, int right)", signature.Label);
+		Assert.Equal(activeParameter, signature.ActiveParameter);
+
+		var baselineLenses = baseline.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References);
+		var lenses = document.GetCodeLenses().Where(lens => lens.Kind == ToolingCodeLensKind.References);
+		Assert.Equal(baselineLenses.Select(lens => (baseline.Text.GetText(lens.Range), lens.Title)),
+			lenses.Select(lens => (document.Text.GetText(lens.Range), lens.Title)));
+
+		foreach (var name in new[] { "sum", "total" })
+		{
+			var locals = document.GetSemanticTokens().Where(token => document.Text.GetText(token.Span) == name).ToArray();
+			Assert.Equal(2, locals.Length);
+			Assert.All(locals, token => Assert.Equal(ToolingSymbolKind.Local, token.Kind));
+		}
+
+		var restored = edited.WithDocument(id, SourceText.From(source)).GetDocument(id);
+		Assert.Empty(restored.GetDiagnostics());
+	}
+
+	[Theory]
+	[InlineData("Add(1, 2);")]
+	[InlineData("Add(1,\n        2);")]
+	[InlineData("val value = Add(Min(1, 2),\n        3);")]
+	public void CompleteCall_RemainsValidAcrossLines(string statement)
+	{
+		var source = TestCases.ReadText("SignatureHelp/IncompleteCalls.cvl");
+		var offset = source.IndexOf("    val total", StringComparison.Ordinal);
+		source = source.Insert(offset, "    " + statement + "\n");
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+		Assert.Empty(document.GetDiagnostics());
 	}
 }

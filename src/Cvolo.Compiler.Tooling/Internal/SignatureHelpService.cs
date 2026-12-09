@@ -1,5 +1,6 @@
 using System.Linq;
 using System.Text;
+using Antlr4.Runtime;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -10,6 +11,7 @@ using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Observability;
 using Cvolo.Observability.Abstractions;
+using Cvolo.Syntax.Antlr;
 
 namespace Cvolo.Compiler.Tooling.Internal;
 
@@ -104,7 +106,16 @@ internal static class SignatureHelpService
 		ProjectSnapshot snapshot, DocumentSnapshot document, int position)
 	{
 		var text = document.Text.ToString();
-		if (position < 1 || position > text.Length || text[position - 1] != '(')
+		if (position < 1 || position > text.Length)
+			return null;
+
+		if (TryCompleteOpenCall(text, position) is { } completed)
+		{
+			var completedSnapshot = snapshot.WithDocument(document.Id, SourceText.From(completed));
+			return Compute(completedSnapshot, completedSnapshot.GetDocument(document.Id), position, allowIncompleteProbe: false);
+		}
+
+		if (text[position - 1] != '(')
 			return null;
 
 		// Only treat a function-like identifier followed by '(' as a call;
@@ -145,6 +156,76 @@ internal static class SignatureHelpService
 		var probed = snapshot.WithDocument(document.Id, SourceText.From(probeText));
 		var probeDocument = probed.GetDocument(document.Id);
 		return Compute(probed, probeDocument, position, allowIncompleteProbe: false);
+	}
+
+	/// <summary>
+	/// Complete unmatched call parentheses at a proven statement boundary.
+	/// Lexer tokens keep literal contents out of delimiter counting. The
+	/// placeholder for a trailing comma exists only in the private probe.
+	/// </summary>
+	private static string? TryCompleteOpenCall(string text, int position)
+	{
+		var lexer = new CvoloLexer(new AntlrInputStream(text));
+		lexer.RemoveErrorListeners();
+		var tokens = lexer.GetAllTokens();
+		var openCalls = new Stack<bool>();
+		IToken? previous = null;
+		IToken? following = null;
+
+		foreach (var token in tokens)
+		{
+			if (token.Type == CvoloLexer.WS)
+				continue;
+
+			if (token.StartIndex < position && token.StopIndex >= position)
+				return null;
+
+			if (token.Channel != Lexer.DefaultTokenChannel)
+				continue;
+
+			if (token.StartIndex >= position)
+			{
+				following = token;
+				break;
+			}
+
+			switch (token.Type)
+			{
+				case CvoloLexer.SEMI:
+				case CvoloLexer.LBRACE:
+				case CvoloLexer.RBRACE:
+					openCalls.Clear();
+					break;
+				case CvoloLexer.LPAREN:
+					openCalls.Push(previous?.Type == CvoloLexer.Identifier);
+					break;
+				case CvoloLexer.RPAREN:
+					if (openCalls.Count > 0)
+						openCalls.Pop();
+					break;
+			}
+
+			previous = token;
+		}
+
+		if (previous is null || following is null || openCalls.Count == 0 || openCalls.Any(call => !call))
+			return null;
+
+		if (text.AsSpan(previous.StopIndex + 1, position - previous.StopIndex - 1).IndexOfAny('\r', '\n') >= 0)
+			return null;
+
+		var hasTerminator = following.Type == CvoloLexer.SEMI;
+		var independentStatement = following.Line > previous.Line && following.Type is
+			(CvoloLexer.VAL or CvoloLexer.VAR or CvoloLexer.RETURN or CvoloLexer.IF or CvoloLexer.WHILE
+			or CvoloLexer.FOR or CvoloLexer.FOREACH or CvoloLexer.SWITCH or CvoloLexer.TRY
+			or CvoloLexer.UNSAFE or CvoloLexer.DEFER or CvoloLexer.BREAK or CvoloLexer.CONTINUE);
+		if (!hasTerminator && !independentStatement && following.Type != CvoloLexer.RBRACE)
+			return null;
+
+		var argument = previous.Type == CvoloLexer.COMMA ? "default" : string.Empty;
+		var closers = new string(')', openCalls.Count);
+		var terminator = hasTerminator ? string.Empty : ";";
+		return text.Insert(position, argument + closers + terminator);
 	}
 
 	/// <summary>
