@@ -1853,4 +1853,53 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+
+	/// <summary>
+	/// A direct payload replacement is not a read of the active variant.
+	/// Reads and compound modification retain the logical payload place.
+	/// </summary>
+	[Fact]
+	public void UnionPayloadBodyDistinguishesReplacementFromAccess()
+	{
+		var (_, context) = AnalyzeProject("Unions/BoundUnionPayload.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var stores = body.Operations.OfType<HirUnionStore>().ToArray();
+		Assert.Equal(2, stores.Length);
+		var textPlace = Assert.IsType<HirUnionPayloadPlace>(body.GetOperation(stores[0].Place));
+		Assert.Equal(1, textPlace.VariantOrdinal);
+		Assert.Equal(TypeSymbol.String.Identity, textPlace.Type);
+		var numberPlace = Assert.IsType<HirUnionPayloadPlace>(body.GetOperation(stores[1].Place));
+		Assert.Equal(0, numberPlace.VariantOrdinal);
+
+		var update = Assert.Single(body.Operations.OfType<HirCompoundAssignment>());
+		Assert.IsType<HirUnionPayloadPlace>(body.GetOperation(update.Place));
+		Assert.Contains(body.Operations.OfType<HirLoad>(), load => body.GetOperation(load.Place) is HirUnionPayloadPlace);
+
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(stores[0].Id.Ordinal,
+				new HirAssignment(stores[0].Id, stores[0].Origin, stores[0].Place, stores[0].Value))
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(textPlace.Id.Ordinal, textPlace with { VariantOrdinal = 0 })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void UnionPayloadBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Unions/BoundUnionPayload.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundUnionPayload", "Unions");
+		Assert.Equal(0, runCode);
+	}
+
 }

@@ -450,7 +450,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool CaptureOptionPayload(TypeSymbol type)
 	{
-		if (IsScalar(type))
+		if (IsScalar(type) || type.Equals(TypeSymbol.String))
 			return true;
 
 		if (_shapes.TryGetValue(type.Identity, out var existing))
@@ -1197,6 +1197,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| BindPlace(assignment.Left) is not { IsWritable: true } place || !place.Type.Equals(value.Type))
 			return null;
 
+		if (place is HirUnionPayloadPlace)
+			return Add(new HirUnionStore(NextId(), Origin(assignment), place.Id, value.Id));
+
 		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id));
 	}
 
@@ -1388,6 +1391,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				receiver = referent;
 			}
 
+			if (context.ResolvedUnionPlaces.TryGetValue(member, out var payload))
+			{
+				if (!receiver.Type.Equals(payload.Owner) || payload.Type.Equals(TypeSymbol.Void.Identity)
+					|| !Equals(GetTaggedPayload(payload.Owner, payload.Ordinal), payload.Type))
+					return null;
+
+				return Add(new HirUnionPayloadPlace(NextId(), Origin(member), payload.Type, receiver.IsWritable,
+					receiver.Id, payload.Owner, payload.Ordinal));
+			}
+
 			// The finite replay descriptor is authoritative when available.
 			// Ordinary binding supplies the same logical slot otherwise.
 			if (fact is { FieldOrdinals.Length: 1 })
@@ -1481,6 +1494,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return ProjectReceiverField(origin, referent, field);
+	}
+
+	/// <summary>
+	/// Returns a logical variant payload from a frozen storage shape.
+	/// </summary>
+	private TypeIdentity? GetTaggedPayload(TypeIdentity owner, int ordinal)
+	{
+		return _shapes.GetValueOrDefault(owner) switch
+		{
+			HirUnionShape union when ordinal >= 0 && ordinal < union.Variants.Length => union.Variants[ordinal].Type,
+			HirOptionShape option when ordinal == option.SomeOrdinal => option.Payload,
+			HirResultShape result when ordinal == result.Ok.Ordinal => result.Ok.Payload,
+			HirResultShape result when ordinal == result.Err.Ordinal => result.Err.Payload,
+			_ => null
+		};
 	}
 
 	private HirFieldPlace? ProjectReceiverField(HirOrigin origin, HirPlace receiver, (TypeIdentity Owner, TypeIdentity Type, int Ordinal) field)

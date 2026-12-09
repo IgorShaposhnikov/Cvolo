@@ -1,0 +1,28 @@
+/// <summary>
+/// Feature: Direct tagged payload replacement establishes a variant;
+/// reads and compound writes operate on the already active payload.
+/// </summary>
+union Data
+{
+    int Number;
+    string Text;
+}
+
+int Calculate()
+{
+    var data = Data { Number: 1 };
+    data.Text = "hello";
+    if (!(data is Text))
+    {
+        return 1;
+    }
+
+    data.Number = 4;
+    data.Number += 3;
+    return data.Number - 7;
+}
+
+int main()
+{
+    return Calculate();
+}

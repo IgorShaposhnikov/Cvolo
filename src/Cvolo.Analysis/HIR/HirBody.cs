@@ -284,6 +284,14 @@ internal sealed record HirFieldPlace(HirOperationId Id, HirOrigin Origin, TypeId
 	HirOperationId Receiver, TypeIdentity Owner, int FieldOrdinal) : HirPlace(Id, Origin, Type, IsWritable);
 
 /// <summary>
+/// Logical payload storage. Reading, borrowing or modifying the existing
+/// payload requires the selected variant to be active; a direct replacement
+/// uses HirUnionStore instead and establishes the selected variant.
+/// </summary>
+internal sealed record HirUnionPayloadPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
+	HirOperationId Receiver, TypeIdentity Owner, int VariantOrdinal) : HirPlace(Id, Origin, Type, IsWritable);
+
+/// <summary>
 /// Evaluates the receiver and index once. The fixed extent is the bound
 /// runtime bounds-check obligation, not a physical address calculation.
 /// </summary>
@@ -425,6 +433,13 @@ internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Bod
 	ImmutableArray<HirCatchRegion> Catches, HirRegion? Finally, ImmutableArray<TypeIdentity> ErrorAlternatives) : HirOperation(Id, Origin);
 
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
+
+/// <summary>
+/// Replaces a direct non-owning tagged payload and establishes its logical
+/// variant. Evaluate the new value before the destination, as for assignment.
+/// No read of the old payload is implied.
+/// </summary>
+internal sealed record HirUnionStore(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>
 /// Evaluates the destination and loads its old value once, then evaluates

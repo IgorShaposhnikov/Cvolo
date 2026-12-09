@@ -330,6 +330,12 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal Dictionary<ExpressionSyntax, VariableSymbol> ResolvedGlobalPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedFieldPlaces { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Logical tagged payload projections, distinct from ordinary fields.
+	/// The use of the projection determines its active-variant obligation.
+	/// </summary>
+	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedUnionPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Array, TypeIdentity Element, int Extent)> ResolvedArrayPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Slice, TypeIdentity Element, TypeIdentity Index)> ResolvedSlicePlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Pointer, TypeIdentity Element, TypeIdentity Index)> ResolvedRawPointerPlaces { get; } = new(ReferenceEqualityComparer.Instance);

@@ -1876,6 +1876,7 @@ internal sealed class ExpressionValidator(
 		context.ResolvedEnumVariants.Remove(expr);
 		context.ResolvedReceiverFields.Remove(expr);
 		context.ResolvedFieldPlaces.Remove(expr);
+		context.ResolvedUnionPlaces.Remove(expr);
 		context.ResolvedGlobalPlaces.Remove(expr);
 		context.ResolvedSliceLengths.Remove(expr);
 
@@ -1984,6 +1985,13 @@ internal sealed class ExpressionValidator(
 				context.Diagnostics.Report(currentFileContext, expr.Span,
 					$"Member '{expr.MemberName}' on type '{unionType.Name}' is inaccessible due to its visibility level.", DiagnosticIds.InaccessibleMember);
 				return variantField.Type;
+			}
+
+			if (!unionType.IsUnsafe && !unionType.IsNpoEligible && !variantField.IsVoidVariant)
+			{
+				var ordinal = Array.IndexOf(unionType.Fields.ToArray(), variantField);
+				if (ordinal >= 0)
+					context.ResolvedUnionPlaces[expr] = (unionType.Identity, variantField.Type.Identity, ordinal);
 			}
 
 			return variantField.Type;
@@ -3928,7 +3936,7 @@ internal sealed class ExpressionValidator(
 		if (context.HasInvalidAggregateMembers(unionType.Name, isUnion: true))
 			return null;
 
-		if ((unionType.IsCanonicalOption || unionType.IsDeclaredResult) && !unionType.Identity.IsDependent
+		if (!unionType.IsUnsafe && !unionType.Identity.IsDependent
 			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && initType is not null && field.Type.Equals(initType))
 		{
 			var ordinal = Array.IndexOf(unionType.Fields.ToArray(), field);

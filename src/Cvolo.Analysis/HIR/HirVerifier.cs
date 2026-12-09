@@ -540,6 +540,14 @@ internal static class HirVerifier
 
 					break;
 
+				case HirUnionPayloadPlace payloadPlace:
+					if (Use(payloadPlace.Receiver) is not HirPlace unionReceiver || !unionReceiver.Type.Equals(payloadPlace.Owner)
+						|| payloadPlace.IsWritable != unionReceiver.IsWritable || payloadPlace.Type.Equals(TypeSymbol.Void.Identity)
+						|| !Equals(GetTaggedVariant(body, payloadPlace.Owner, payloadPlace.VariantOrdinal), payloadPlace.Type))
+						return false;
+
+					break;
+
 				case HirIndexPlace projection:
 					if (Use(projection.Receiver) is not HirPlace arrayReceiver
 						|| body.StorageShapes.GetValueOrDefault(arrayReceiver.Type) is not HirArrayShape arrayShape
@@ -709,9 +717,18 @@ internal static class HirVerifier
 
 					break;
 
+				case HirUnionStore store:
+					if (Use(store.Place) is not HirUnionPayloadPlace { IsWritable: true } replacement
+						|| Operand(store.Value) is not { } newPayload || !replacement.Type.Equals(newPayload.Type)
+						|| store.Value.Ordinal >= store.Place.Ordinal)
+						return false;
+
+					break;
+
 				case HirAssignment assignment:
 				{
-					if (Use(assignment.Place) is not HirPlace { IsWritable: true } destination || Operand(assignment.Value) is not { } assigned
+					if (Use(assignment.Place) is not HirPlace { IsWritable: true } destination || destination is HirUnionPayloadPlace
+						|| Operand(assignment.Value) is not { } assigned
 						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal
 						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape or HirSliceShape)
 						return false;
@@ -986,7 +1003,7 @@ internal static class HirVerifier
 
 		bool IsLoopIncrement(HirOperation? operation)
 		{
-			return operation is HirAssignment or HirCompoundAssignment || operation is HirExpressionStatement statement
+			return operation is HirAssignment or HirCompoundAssignment or HirUnionStore || operation is HirExpressionStatement statement
 				&& body.GetOperation(statement.Value) is HirMutation;
 		}
 
@@ -1019,11 +1036,11 @@ internal static class HirVerifier
 	{
 		var active = new HashSet<TypeIdentity>();
 		var verified = new HashSet<TypeIdentity>();
-		return body.StorageShapes.Keys.All(type => !IsScalar(type) && Visit(type));
+		return body.StorageShapes.Keys.All(type => !IsScalar(type) && !type.Equals(TypeSymbol.String.Identity) && Visit(type));
 
 		bool Visit(TypeIdentity type)
 		{
-			if (IsScalar(type) || verified.Contains(type))
+			if (IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || verified.Contains(type))
 				return true;
 
 			if (type.IsDependent || !active.Add(type) || !body.StorageShapes.TryGetValue(type, out var shape) || !shape.Type.Equals(type))
@@ -1048,7 +1065,8 @@ internal static class HirVerifier
 				HirUnionShape union => (type.IsNominalDeclaration || type.ConstructedArity > 0)
 					&& !union.Variants.IsDefaultOrEmpty && union.Variants.Select(variant => variant.Name).Distinct(StringComparer.Ordinal).Count() == union.Variants.Length
 					&& union.Variants.All(variant => variant.Type.Equals(TypeSymbol.Void.Identity)
-						|| (IsScalar(variant.Type) || body.StorageShapes.GetValueOrDefault(variant.Type) is HirStructShape { Destructor: null }
+						|| (IsScalar(variant.Type) || variant.Type.Equals(TypeSymbol.String.Identity)
+							|| body.StorageShapes.GetValueOrDefault(variant.Type) is HirStructShape { Destructor: null }
 							or HirArrayShape or HirEnumShape or HirOptionShape or HirResultShape or HirUnionShape) && Visit(variant.Type)),
 				HirEnumShape enumeration => type.IsNominalDeclaration && IsValidEnumStorage(enumeration),
 				HirResultShape result => (type.IsNominalDeclaration || type.ConstructedArity > 0)
@@ -1694,6 +1712,7 @@ internal static class HirVerifier
 				HirLocalReference reference => visible.Contains(reference.Local),
 				HirLocalPlace place => visible.Contains(place.Local),
 				HirFieldPlace field => Visit(field.Receiver),
+				HirUnionPayloadPlace payload => Visit(payload.Receiver),
 				HirIndexPlace index => Visit(index.Receiver) && Visit(index.Index),
 				HirSliceFromArray view => Visit(view.Array),
 				HirSliceLength length => Visit(length.Slice),
@@ -1736,6 +1755,7 @@ internal static class HirVerifier
 				HirCall call => (!call.Selection.IsNative || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
+				HirUnionStore store => Visit(store.Value) && Visit(store.Place),
 				HirCompoundAssignment compound => Visit(compound.Place) && Visit(compound.Right),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
 				HirTry attempt => VisitTry(attempt),
