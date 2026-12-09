@@ -1,5 +1,6 @@
 using Cvolo.Analysis.Symbols;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis;
