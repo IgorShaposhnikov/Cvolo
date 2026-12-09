@@ -1,5 +1,10 @@
+using System.Buffers.Binary;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Win32.SafeHandles;
 
 namespace Cvolo.Packaging;
 
@@ -86,7 +91,10 @@ public sealed class LockFile
 		try
 		{
 			File.WriteAllText(temporaryPath, JsonSerializer.Serialize(normalized, Options) + Environment.NewLine);
-			File.Move(temporaryPath, fullPath, overwrite: true);
+			if (OperatingSystem.IsWindows())
+				ReplaceOnWindows(temporaryPath, fullPath);
+			else
+				File.Move(temporaryPath, fullPath, overwrite: true);
 		}
 		finally
 		{
@@ -94,4 +102,42 @@ public sealed class LockFile
 				File.Delete(temporaryPath);
 		}
 	}
+
+	/// <summary>
+	/// Uses the Windows POSIX rename operation so a reader sharing deletion
+	/// retains the old file while new opens resolve to the replacement.
+	/// Unlike MoveFileEx, this supports an open destination on modern Windows.
+	/// </summary>
+	private static void ReplaceOnWindows(string source, string destination)
+	{
+		const uint DeleteAccess = 0x00010000;
+		const uint OpenExisting = 3;
+		const int FileRenameInfoEx = 22;
+		const int ReplaceIfExists = 1;
+		const int PosixSemantics = 2;
+
+		using var handle = CreateFileW(source, DeleteAccess, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+		if (handle.IsInvalid)
+			throw new IOException($"Cannot open temporary package lock '{source}' for replacement.", new Win32Exception(Marshal.GetLastWin32Error()));
+
+		// FILE_RENAME_INFO has a pointer-aligned RootDirectory followed by
+		// a DWORD byte count and a variable-length UTF-16 file name.
+		var fileNameLengthOffset = 2 * IntPtr.Size;
+		var fileNameOffset = fileNameLengthOffset + sizeof(int);
+		var fileNameLength = Encoding.Unicode.GetByteCount(destination);
+		var buffer = new byte[fileNameOffset + fileNameLength + sizeof(char)];
+		BinaryPrimitives.WriteInt32LittleEndian(buffer, ReplaceIfExists | PosixSemantics);
+		BinaryPrimitives.WriteInt32LittleEndian(buffer.AsSpan(fileNameLengthOffset), fileNameLength);
+		Encoding.Unicode.GetBytes(destination.AsSpan(), buffer.AsSpan(fileNameOffset));
+
+		if (!SetFileInformationByHandle(handle, FileRenameInfoEx, buffer, (uint)buffer.Length))
+			throw new IOException($"Cannot atomically replace package lock '{destination}'.", new Win32Exception(Marshal.GetLastWin32Error()));
+	}
+
+	[DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+	private static extern SafeFileHandle CreateFileW(string fileName, uint desiredAccess, FileShare shareMode, IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+	[DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+	[return: MarshalAs(UnmanagedType.Bool)]
+	private static extern bool SetFileInformationByHandle(SafeFileHandle file, int informationClass, byte[] information, uint bufferSize);
 }
