@@ -60,17 +60,16 @@ internal sealed class QueryContext(QueryExecution execution, QueryRequest reques
 		foreach (var dependency in prepared.Reads)
 		{
 			CheckCancellation();
-			if (reads.TryGetValue(dependency.Key, out var previous) && !ReferenceEquals(previous, dependency.Stamp))
-			{
-				SetStatus(QueryResultStatus.Unsupported);
-				return default!;
-			}
+			// Uncached root demands deliberately discard their publications.
+			// The same logical query may therefore be computed more than once
+			// with different stamps while a builder observes unchanged inputs.
+			// All flattened input observations still require exact agreement.
+			var transientQuery = execution.Snapshot.Mode == QueryCacheMode.Uncached && dependency.Key is QueryRequest;
+			if (!transientQuery && reads.TryGetValue(dependency.Key, out var previous) && !ReferenceEquals(previous, dependency.Stamp))
+				throw new StalePreparedQueryException();
 
 			if (!execution.Snapshot.IsCurrentObservation(dependency))
-			{
-				SetStatus(QueryResultStatus.Unsupported);
-				return default!;
-			}
+				throw new StalePreparedQueryException();
 
 			reads[dependency.Key] = dependency.Stamp;
 		}
@@ -112,6 +111,15 @@ internal sealed class MissingQueryInputException(string name) : InvalidOperation
 /// not a semantic error, and never publishes an entry.
 /// </summary>
 internal sealed class PreparedQueryUnavailableException : InvalidOperationException
+{
+}
+
+/// <summary>
+/// The staged builder observed incompatible or obsolete dependency versions.
+/// Unlike an explicitly unsupported semantic result, this incomplete transfer
+/// must not publish a query entry or its partial dependency collector.
+/// </summary>
+internal sealed class StalePreparedQueryException : InvalidOperationException
 {
 }
 

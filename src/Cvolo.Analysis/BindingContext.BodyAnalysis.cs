@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Declarations;
 
@@ -33,6 +34,31 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, IReadOnlyList<QueryDependency>> _bodyBindingReads = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyFlowAnalysisResult> _bodyFlowResults = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Captures the producer contracts actually registered with this binder.
+	/// CLI and pack supply these directly, while tooling also retains the
+	/// serialized producer API. Full values, not fingerprints alone, are
+	/// compared across revisions.
+	/// </summary>
+	internal string CaptureRegisteredBodyEnvironment()
+	{
+		return JsonSerializer.Serialize(new
+		{
+			ProjectPackage = _projectPackageModule,
+			LegacyVisibility,
+			StrictOption,
+			Defaultability = ImportedDefaultCertificates.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray(),
+			Layouts = LayoutService.CaptureImportedPlans(),
+			Abi = _importedAbiContracts.OrderBy(pair => pair.Key.FilePath, StringComparer.Ordinal)
+				.Select(pair => new
+				{
+					pair.Key.FilePath,
+					Producer = _packageProducers.GetValueOrDefault(pair.Key),
+					Contracts = pair.Value.OrderBy(contract => contract.Key, StringComparer.Ordinal).ToArray()
+				}).ToArray()
+		});
+	}
 
 	/// <summary>
 	/// Associates completed callable validation observations, including entry

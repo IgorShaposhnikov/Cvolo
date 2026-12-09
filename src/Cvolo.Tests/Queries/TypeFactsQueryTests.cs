@@ -20,6 +20,102 @@ namespace Cvolo.Tests.Queries;
 public sealed class TypeFactsQueryTests
 {
 	/// <summary>
+	/// Already-published source slots cannot be used as fresh replay targets.
+	/// The caller retains ordinary validation authority rather than silently
+	/// replacing a local or materializing the same call defaults twice.
+	/// </summary>
+	[Fact]
+	public void BodyBindingRejectsPreviouslyPublishedSyntaxSlots()
+	{
+		var binder = new Binder();
+		var context = binder.Context;
+		var unit = new AntlrSyntaxParser().Parse(new CompilationContext(
+			"int QueryValue(int value = 2) { return value; } int main() { val value = QueryValue(); return value + 1; }", "BodySlots.cvl"))!;
+		context.FileContexts[unit] = unit.Context;
+		binder.Bind([unit]);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = null;
+
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+		var local = Assert.Single(function.Body.Statements.OfType<VariableDeclarationSyntax>());
+		var call = Assert.IsType<CallExpressionSyntax>(local.Initializer);
+		var symbol = context.VariableSymbols[local];
+		var target = context.ResolvedCalls[call];
+		Assert.Equal(0, call.WrittenArgumentCount);
+		Assert.Single(call.Arguments);
+
+		var invoked = false;
+		Assert.False(ScalarBodyBindingQueries.TryBind(context, function, new SymbolTable(context.Globals), () => invoked = true));
+		Assert.False(invoked);
+		Assert.Same(symbol, context.VariableSymbols[local]);
+		Assert.Same(target, context.ResolvedCalls[call]);
+		Assert.Single(call.Arguments);
+	}
+
+	/// <summary>
+	/// A direct Binder client has no workspace package inputs. Its actual
+	/// imported contracts and compilation options must still invalidate both
+	/// completed body demands across independent binding universes.
+	/// </summary>
+	[Theory]
+	[InlineData("abi")]
+	[InlineData("strict")]
+	[InlineData("package")]
+	public void StandaloneBodyQueriesTrackRegisteredEnvironment(string changedInput)
+	{
+		(Binder Binder, QueryDependency Binding, QueryDependency Flow) Bind(QuerySnapshot queries, bool changed)
+		{
+			var binder = new Binder(queries);
+			var context = binder.Context;
+			context.SetProjectPackageModule("QueryConsumer", changed && changedInput == "package" ? "2.0.0" : "1.0.0");
+			context.StrictOption = changed && changedInput == "strict";
+			var parser = new AntlrSyntaxParser();
+			var main = parser.Parse(new CompilationContext("int main() { return 0; }", "Main.cvl"))!;
+			var producer = parser.Parse(new CompilationContext("namespace QueryProducer; public struct Payload { public int Value; }", "Producer.cvl") { Origin = SourceOrigin.Package })!;
+			context.FileContexts[main] = main.Context;
+			context.FileContexts[producer] = producer.Context;
+			context.ExternalPackageUnits.Add(producer);
+			context.RegisterPackageUnit(producer.Context, "QueryProducer", "1.0.0", "artifact");
+			context.RegisterImportedAbiContracts(producer.Context, new Dictionary<string, string>
+			{
+				["contract"] = changed && changedInput == "abi" ? "changed" : "original"
+			});
+
+			binder.Bind([main, producer]);
+			Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var binding = context.GetBodyBindingReads(function);
+			var flow = context.GetBodyFlowAnalysis(function)!.Reads;
+			foreach (var reads in new[] { binding, flow })
+			{
+				Assert.Contains(reads, read => read.Key is QueryInput<string> { Name: "compilation.body-registered-contracts" });
+			}
+
+			return (binder, Assert.Single(binding, read => read.Key is QueryRequest { Name: "body.bind.scalar" }),
+				Assert.Single(flow, read => read.Key is QueryRequest { Name: "body.flow.complete" }));
+		}
+
+		var original = new QuerySnapshot(new QueryInputs());
+		var first = Bind(original, false);
+		var same = Bind(original.ApplyChanges(new QueryInputs()), false);
+		Assert.Same(first.Binding.Stamp, same.Binding.Stamp);
+		Assert.Same(first.Flow.Stamp, same.Flow.Stamp);
+
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var edited = Bind(original.ApplyChanges(new QueryInputs(), mode), true);
+			Assert.NotSame(first.Binding.Stamp, edited.Binding.Stamp);
+			Assert.NotSame(first.Flow.Stamp, edited.Flow.Stamp);
+			Assert.Equal(first.Binding.Key, edited.Binding.Key);
+			Assert.Equal(first.Flow.Key, edited.Flow.Key);
+		}
+
+		GC.KeepAlive(first);
+		GC.KeepAlive(original);
+	}
+
+	/// <summary>
 	/// Changing a stored member to a reference changes ownership without demanding layout.
 	/// </summary>
 	[Fact]
@@ -428,6 +524,65 @@ public sealed class TypeFactsQueryTests
 		Assert.False(changed.IsMutableReference(1));
 		Assert.False(oldPlan.IsMutableReference(0));
 		Assert.Equal(1L, next.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Computations);
+		GC.KeepAlive(first);
+	}
+
+	/// <summary>
+	/// Explicit argument positions exclude an extension receiver and the
+	/// hidden delegate thunk context. Current signature changes invalidate
+	/// the immutable effect plan without altering an older revision.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void CallEffectsUseDeclaredArgumentPositions(bool isDelegate)
+	{
+		var span = new TextSpan(0, 0);
+		CallExpressionSyntax CreateCall()
+		{
+			return new CallExpressionSyntax(span, "Invoke", [], [
+				new IdentifierExpressionSyntax(span, "first"),
+				new IdentifierExpressionSyntax(span, "second")
+			]);
+		}
+
+		void Bind(BindingContext context, CallExpressionSyntax call, bool mutable)
+		{
+			var parameters = new ParameterSymbol[]
+			{
+				new("first", new PointerTypeSymbol(TypeSymbol.Int, mutable)),
+				new("second", TypeSymbol.Int)
+			};
+			if (isDelegate)
+			{
+				context.ResolvedDelegateCalls[call] = new DelegateTypeSymbol("Invoke", TypeSymbol.Void, parameters, [], [], false, null);
+			}
+			else
+			{
+				context.ResolvedCalls[call] = new FunctionSymbol("Invoke", TypeSymbol.Void, [
+					new ParameterSymbol("this", new PointerTypeSymbol(TypeSymbol.Int, false)), .. parameters
+				]) { CallableKind = CallableKind.InstanceExtension };
+			}
+		}
+
+		var first = new BindingContext();
+		var original = CreateCall();
+		Bind(first, original, true);
+		var previous = BodyFlowQueries.GetCallPlan(first, original);
+		Assert.True(previous.IsMutableReference(0));
+		Assert.False(previous.IsMutableReference(1));
+
+		var next = new BindingContext(first.SemanticQueries.ApplyChanges(new QueryInputs()));
+		var current = CreateCall();
+		Bind(next, current, true);
+		Assert.Same(previous, BodyFlowQueries.GetCallPlan(next, current));
+
+		Bind(next, current, false);
+		var changed = BodyFlowQueries.GetCallPlan(next, current);
+		Assert.NotSame(previous, changed);
+		Assert.False(changed.IsMutableReference(0));
+		Assert.False(changed.IsMutableReference(1));
+		Assert.True(previous.IsMutableReference(0));
 		GC.KeepAlive(first);
 	}
 

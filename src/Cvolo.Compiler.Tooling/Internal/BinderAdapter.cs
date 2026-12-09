@@ -160,7 +160,7 @@ internal static class BinderAdapter
 				.ToList();
 			for (var externalIndex = 0; externalIndex < snapshot.ExternalUnits.Count; externalIndex++)
 			{
-				var external = snapshot.ExternalUnits[externalIndex];
+				var external = pass == 0 ? snapshot.ExternalUnits[externalIndex] : snapshot.ExternalUnits[externalIndex].CreateIndependentUnit();
 				var package = WorkspaceSemanticInputs.ReadPackage(snapshot.CompilationInputs, externalIndex);
 				allUnits.Add(external.Unit);
 				binder.Context.FileContexts[external.Unit] = external.Unit.Context;
@@ -237,9 +237,10 @@ internal static class BinderAdapter
 			{
 				binderDiagnostics = binder.Diagnostics;
 				if (pass == 0 && AmbiguousDeclarationRecovery.TryRecover(
-					snapshot, binderContext, unitsByDocument, parseDiagnostics) is { } repaired)
+					snapshot, binderContext, unitsByDocument) is { } repaired)
 				{
 					(units, unitsByDocument, parseDiagnostics) = repaired;
+					snapshot.RestartSemanticQueriesForRecovery();
 					continue;
 				}
 			}

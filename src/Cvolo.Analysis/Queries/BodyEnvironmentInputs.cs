@@ -18,6 +18,8 @@ internal static class BodyEnvironmentInputs
 
 	internal static readonly QueryInput<int> PackageCount = new("compilation.body-package-count");
 	private static readonly QueryInput<string> TargetAndSdk = new("compilation.body-target-sdk");
+	private static readonly QueryInput<string> RegisteredContracts = new("compilation.body-registered-contracts");
+	private static readonly QueryInput<object?> UnverifiedProducer = new("compilation.body-unverified-producer");
 
 	internal static QueryInput<PackageInput> Package(int index)
 	{
@@ -51,9 +53,20 @@ internal static class BodyEnvironmentInputs
 			BasePaths = context.BaseSourcePaths.OrderBy(path => path, StringComparer.Ordinal).ToArray()
 		});
 		context.SemanticQueries.SetBindingInput(TargetAndSdk, environment);
+		context.SemanticQueries.SetBindingInput(RegisteredContracts, context.CaptureRegisteredBodyEnvironment());
 
-		if (!context.SemanticQueries.Inputs.TryRead(PackageCount, out _))
+		if (!context.SemanticQueries.Inputs.TryRead(PackageCount, out var packages))
+		{
 			context.SemanticQueries.SetBindingInput(PackageCount, 0);
+			packages = context.SemanticQueries.Inputs.Read(PackageCount);
+		}
+
+		// Standalone clients may supply synthetic AST declarations with no
+		// exact serialized API. Their source and registered contracts alone
+		// do not establish equality of the entire producer surface.
+		var unverified = (int)packages.Value! == 0 && units.Any(unit =>
+			context.ExternalPackageUnits.Contains(unit) && string.IsNullOrEmpty(unit.Context.Source));
+		context.SemanticQueries.SetBindingInput(UnverifiedProducer, unverified ? new object() : null);
 	}
 
 	/// <summary>
@@ -64,6 +77,8 @@ internal static class BodyEnvironmentInputs
 	internal static void Require(QueryContext query)
 	{
 		_ = query.Read(TargetAndSdk);
+		_ = query.Read(RegisteredContracts);
+		_ = query.Read(UnverifiedProducer);
 		var count = query.Read(PackageCount);
 		for (var index = 0; index < count; index++)
 		{

@@ -1,6 +1,7 @@
 using Cvolo.Core.Diagnostics;
 using System.Threading;
 using Cvolo.Analysis.Queries;
+using Cvolo.Observability.Abstractions;
 
 namespace Cvolo.Tests.Queries;
 
@@ -600,4 +601,405 @@ public sealed class QueryRuntimeTests
 		Assert.Equal(10, original.Get(definition, "body"));
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// Inconsistent staged observations do not become cached Unsupported
+	/// results. The ordinary producer can retry with a complete current
+	/// read set, even when query retention is disabled.
+	/// </summary>
+	[Theory]
+	[InlineData((int)QueryCacheMode.Warm, false)]
+	[InlineData((int)QueryCacheMode.Cold, false)]
+	[InlineData((int)QueryCacheMode.Uncached, false)]
+	[InlineData((int)QueryCacheMode.Warm, true)]
+	[InlineData((int)QueryCacheMode.Cold, true)]
+	[InlineData((int)QueryCacheMode.Uncached, true)]
+	public void StalePreparedReadsDoNotPublish(int cacheMode, bool observeBothVersions)
+	{
+		var mode = (QueryCacheMode)cacheMode;
+		var input = new QueryInput<int>("prepared.version");
+		var definition = new QueryDefinition<string, int>("prepared.stale", (query, _) => query.ReadPrepared<int>(), revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 1), mode: mode);
+		IReadOnlyList<QueryDependency> stale;
+		using (var capture = snapshot.BeginReadCapture())
+		{
+			snapshot.ObserveBindingInput(input, 1);
+			snapshot.SetBindingInput(input, 2);
+			if (observeBothVersions)
+			{
+				snapshot.ObserveBindingInput(input, 2);
+			}
+
+			stale = capture.Complete();
+		}
+
+		var rejected = snapshot.GetPreparedResult(definition, "body", 10, QueryResultStatus.Success, stale);
+		Assert.Equal(QueryResultStatus.Unsupported, rejected.Status);
+		Assert.Equal(0, snapshot.Statistics.Entries);
+		Assert.Equal(0, snapshot.GetFamilyStatistics("prepared.stale").Computations);
+		Assert.False(snapshot.TryGetPreparedResult(definition, "body", out _));
+
+		IReadOnlyList<QueryDependency> current;
+		using (var capture = snapshot.BeginReadCapture())
+		{
+			snapshot.ObserveBindingInput(input, 2);
+			current = capture.Complete();
+		}
+
+		var completed = snapshot.GetPreparedResult(definition, "body", 20, QueryResultStatus.Success, current);
+		Assert.Equal(QueryResultStatus.Success, completed.Status);
+		Assert.Equal(20, completed.Value);
+		Assert.Equal(1, snapshot.GetFamilyStatistics("prepared.stale").Computations);
+	}
+
+	/// <summary>
+	/// An explicit Unsupported result with a complete dependency set remains
+	/// a legitimate publication and is invalidated when its input changes.
+	/// </summary>
+	[Fact]
+	public void CompleteUnsupportedPreparedResultRetainsDependencies()
+	{
+		var input = new QueryInput<int>("prepared.domain");
+		var definition = new QueryDefinition<string, string?>("prepared.domain", (query, _) => query.ReadPrepared<string?>(), revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 1));
+		IReadOnlyList<QueryDependency> reads;
+		using (var capture = snapshot.BeginReadCapture())
+		{
+			snapshot.ObserveBindingInput(input, 1);
+			reads = capture.Complete();
+		}
+
+		Assert.Equal(QueryResultStatus.Unsupported, snapshot.GetPreparedResult(definition, "body", null, QueryResultStatus.Unsupported, reads).Status);
+		Assert.True(snapshot.TryGetPreparedResult(definition, "body", out var existing));
+		Assert.Equal(QueryResultStatus.Unsupported, existing.Status);
+		Assert.Equal(input, Assert.Single(snapshot.InspectDependencies(definition, "body")).Key);
+		snapshot.SetBindingInput(input, 2);
+		Assert.False(snapshot.TryGetPreparedResult(definition, "body", out _));
+	}
+
+	/// <summary>
+	/// In uncached mode repeated logical queries have different transient
+	/// publication stamps. Identical input observations still authorize a
+	/// completed, non-retained staged result.
+	/// </summary>
+	[Fact]
+	public void UncachedPreparedResultAcceptsRepeatedTransientQueryStamps()
+	{
+		var input = new QueryInput<int>("prepared.transient-input");
+		var leaf = new QueryDefinition<int, int>("prepared.transient-leaf", (query, _) => query.Read(input), revisionIndependent: true);
+		var body = new QueryDefinition<int, int>("prepared.transient-body", (query, _) => query.ReadPrepared<int>(), revisionIndependent: true);
+		var snapshot = new QuerySnapshot(new QueryInputs().With(input, 5), mode: QueryCacheMode.Uncached);
+		IReadOnlyList<QueryDependency> reads;
+		using (var capture = snapshot.BeginReadCapture())
+		{
+			Assert.Equal(5, snapshot.Get(leaf, 0));
+			Assert.Equal(5, snapshot.Get(leaf, 0));
+			reads = capture.Complete();
+		}
+
+		Assert.Equal(2, reads.Count(read => Equals(read.Key, leaf.Request(0))));
+		var result = snapshot.GetPreparedResult(body, 0, 10, QueryResultStatus.Success, reads);
+		Assert.Equal(QueryResultStatus.Success, result.Status);
+		Assert.Equal(10, result.Value);
+		Assert.Equal(1, snapshot.GetFamilyStatistics("prepared.transient-body").Computations);
+		Assert.Equal(0, snapshot.Statistics.Entries);
+	}
+
+
+	/// <summary>
+	/// An older revision may be evaluating an expensive independent request.
+	/// The current revision must capture inputs and evaluate without waiting
+	/// for that request, even if the older store contains a reusable result.
+	/// </summary>
+	[Fact]
+	public async Task BusyAncestorDoesNotBlockCurrentRevision()
+	{
+		var cancellation = TestContext.Current.CancellationToken;
+		var input = new QueryInput<int>("ancestor.input");
+		var value = new QueryDefinition<int, int>("ancestor.value", (query, _) => query.Read(input), revisionIndependent: true);
+		using var release = new ManualResetEventSlim();
+		var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		var blocked = new QueryDefinition<int, int>("ancestor.blocked", (_, key) =>
+		{
+			entered.SetResult();
+			release.Wait(cancellation);
+			return key;
+		});
+		var ancestor = new QuerySnapshot(new QueryInputs());
+		ancestor.SetBindingInput(input, 5);
+		Assert.Equal(5, ancestor.Get(value, 0, cancellation));
+		var child = ancestor.ApplyChanges(new QueryInputs());
+		var oldDemand = Task.Run(() => ancestor.Get(blocked, 9, cancellation), cancellation);
+
+		try
+		{
+			await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellation);
+			var currentDemand = Task.Run(() =>
+			{
+				child.SetBindingInput(input, 5);
+				return child.Get(value, 0, cancellation);
+			}, cancellation);
+
+			Assert.Equal(5, await currentDemand.WaitAsync(TimeSpan.FromSeconds(10), cancellation));
+			Assert.Equal(1, child.GetFamilyStatistics("ancestor.value").Computations);
+			Assert.Equal(0, child.GetFamilyStatistics("ancestor.value").Reuses);
+			Assert.False(oldDemand.IsCompleted);
+		}
+		finally
+		{
+			release.Set();
+			await oldDemand;
+		}
+
+		Assert.Equal(5, ancestor.Get(value, 0, cancellation));
+		Assert.Equal(5, child.Get(value, 0, cancellation));
+	}
+
+	/// <summary>
+	/// Validated reusable results must not pin their previous publication
+	/// store or local-only payloads once the previous revision is released.
+	/// </summary>
+	[Fact]
+	public void ReusedResultsDoNotRetainObsoleteSnapshot()
+	{
+		var input = new QueryInput<int>("lifetime.input");
+		var value = new QueryDefinition<int, int>("lifetime.value", (query, _) => query.Read(input), revisionIndependent: true);
+		var (current, previous, localPayload) = CreateRevisionWithLocalPayload(input, value);
+
+		for (var attempt = 0; attempt < 3 && (previous.IsAlive || localPayload.IsAlive); attempt++)
+		{
+			GC.Collect();
+			GC.WaitForPendingFinalizers();
+			GC.Collect();
+		}
+
+		Assert.False(previous.IsAlive);
+		Assert.False(localPayload.IsAlive);
+		Assert.Equal(5, current.Get(value, 0));
+		Assert.Equal(1, current.GetFamilyStatistics("lifetime.value").Reuses);
+		GC.KeepAlive(current);
+	}
+
+	/// <summary>
+	/// Keep the previous revision and its local payload outside the caller's
+	/// JIT lifetime so the collection test measures retained references.
+	/// </summary>
+	[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+	private static (QuerySnapshot Current, WeakReference Previous, WeakReference LocalPayload) CreateRevisionWithLocalPayload(
+		QueryInput<int> input, QueryDefinition<int, int> value)
+	{
+		var previous = new QuerySnapshot(new QueryInputs());
+		previous.SetBindingInput(input, 5);
+		var payload = new object();
+		var local = new QueryDefinition<int, object>("lifetime.local", (_, _) => payload);
+		Assert.Same(payload, previous.Get(local, 0));
+		Assert.Equal(5, previous.Get(value, 0));
+
+		var current = previous.ApplyChanges(new QueryInputs());
+		current.SetBindingInput(input, 5);
+		Assert.Equal(5, current.Get(value, 0));
+		Assert.Equal(1, current.GetFamilyStatistics("lifetime.value").Reuses);
+		return (current, new WeakReference(previous), new WeakReference(payload));
+	}
+
+
+	/// <summary>
+	/// A failed ancestor validation may publish its valid children, but their
+	/// historical edges must not contaminate the new parent's collector.
+	/// </summary>
+	[Fact]
+	public void FailedReuseDiscardsValidatedHistoricalEdges()
+	{
+		var left = new QueryInput<int>("abandoned.left");
+		var right = new QueryInput<int>("abandoned.right");
+		var select = new QueryInput<bool>("abandoned.select");
+		var replacement = new QueryInput<int>("abandoned.replacement");
+		var firstChild = new QueryDefinition<int, int>("abandoned.first", (query, _) => query.Read(left), revisionIndependent: true);
+		var secondChild = new QueryDefinition<int, int>("abandoned.second", (query, _) => query.Read(right), revisionIndependent: true);
+		// Exercise both legal demand schedules for the same expression. The
+		// old schedule speculates on both children; the new one short-circuits
+		// that speculation after reading the changed selector.
+		var speculate = true;
+		var root = new QueryDefinition<int, int>("abandoned.root", (query, _) =>
+		{
+			if (speculate)
+			{
+				var sum = query.Require(firstChild, 0) + query.Require(secondChild, 0);
+				return query.Read(select) ? sum : query.Read(replacement);
+			}
+
+			return query.Read(select)
+				? query.Require(firstChild, 0) + query.Require(secondChild, 0)
+				: query.Read(replacement);
+		}, revisionIndependent: true);
+		var inputs = new QueryInputs().With(left, 1).With(right, 2).With(select, true).With(replacement, 9);
+		var previous = new QuerySnapshot(inputs);
+		Assert.Equal(3, previous.Get(root, 0));
+
+		speculate = false;
+		var current = previous.ApplyChanges(inputs.With(select, false));
+		Assert.Equal(9, current.Get(root, 0));
+		Assert.Equal(1, current.GetFamilyStatistics("abandoned.first").Reuses);
+		Assert.Equal(1, current.GetFamilyStatistics("abandoned.second").Reuses);
+		Assert.Equal(1, current.GetFamilyStatistics("abandoned.root").Computations);
+		var reads = current.InspectDependencies(root, 0);
+		Assert.Equal(new object[] { select, replacement }, reads.Select(read => read.Key).ToArray());
+		current.SetBindingInput(left, 20);
+		current.SetBindingInput(right, 30);
+		Assert.Equal(9, current.Get(root, 0));
+		Assert.Equal(1, current.GetFamilyStatistics("abandoned.root").Computations);
+		Assert.Equal(3, previous.Get(root, 0));
+		GC.KeepAlive(previous);
+	}
+
+	/// <summary>
+	/// Full logical equality, not the hash code, determines query identity.
+	/// Reordering independent demands preserves results and reuse.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void CollidingKeysRemainDistinctAcrossDemandOrders(bool reverse)
+	{
+		var definition = new QueryDefinition<CollidingKey, int>("collision", (_, key) => key.Value * 10, revisionIndependent: true);
+		var previous = new QuerySnapshot(new QueryInputs());
+		Assert.Equal(10, previous.Get(definition, new CollidingKey(1)));
+		Assert.Equal(20, previous.Get(definition, new CollidingKey(2)));
+		var current = previous.ApplyChanges(new QueryInputs());
+		var keys = reverse ? new[] { 2, 1 } : new[] { 1, 2 };
+		foreach (var key in keys)
+		{
+			Assert.Equal(key * 10, current.Get(definition, new CollidingKey(key)));
+		}
+
+		Assert.Equal(2, current.Statistics.Entries);
+		Assert.Equal(2, current.GetFamilyStatistics("collision").Reuses);
+		Assert.Equal(0, current.GetFamilyStatistics("collision").Computations);
+		GC.KeepAlive(previous);
+	}
+
+	private sealed record CollidingKey(int Value)
+	{
+		public override int GetHashCode()
+		{
+			return 0;
+		}
+	}
+
+	/// <summary>
+	/// Actual runtime observation failures cannot change results, read edges
+	/// or publication, whether the gate or event sink throws.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void QueryObserverFailureIsNeutral(bool failGate)
+	{
+		var observer = new FailingQueryObserver(failGate);
+		var input = new QueryInput<int>("observer.input");
+		var leaf = new QueryDefinition<int, int>("observer.leaf", (query, _) => query.Read(input), revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("observer.root", (query, _) => query.Require(leaf, 0) + 1, revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 4);
+		var previous = new QuerySnapshot(inputs, observer: observer);
+		var reference = new QuerySnapshot(inputs);
+		Assert.Equal(reference.Get(root, 0), previous.Get(root, 0));
+		Assert.Equal(reference.Statistics, previous.Statistics);
+		Assert.Equal(leaf.Request(0), Assert.Single(previous.InspectDependencies(root, 0)).Key);
+		Assert.Equal(input, Assert.Single(previous.InspectDependencies(leaf, 0)).Key);
+
+		var current = previous.ApplyChanges(inputs);
+		Assert.Equal(5, current.Get(root, 0));
+		Assert.Equal(2, current.Statistics.Reuses);
+		Assert.Equal(0, current.Statistics.Computations);
+		Assert.True(observer.Attempts > 0);
+		GC.KeepAlive(previous);
+	}
+
+	private sealed class FailingQueryObserver(bool failGate) : ICompilerObserver
+	{
+		public int Attempts { get; private set; }
+
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			Attempts++;
+			if (failGate)
+				throw new InvalidOperationException("observer gate");
+
+			return true;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			throw new InvalidOperationException("observer operation");
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			throw new InvalidOperationException("observer sink");
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+			throw new InvalidOperationException("observer lifecycle");
+		}
+	}
+
+
+	/// <summary>
+	/// Cancellation during ancestor validation leaves a validated child
+	/// available, but never publishes the incomplete parent. Cancellation
+	/// immediately after root publication retains the complete immutable
+	/// result without reporting success to the cancelled caller.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void CancellationDuringReuseOrAfterPublicationDoesNotReportSuccess(bool cancelRoot)
+	{
+		using var cancellation = new CancellationTokenSource();
+		var observer = new CancelOnReuseObserver(cancellation, cancelRoot ? "cancel.reuse.root" : "cancel.reuse.leaf");
+		var input = new QueryInput<int>("cancel.reuse.input");
+		var leaf = new QueryDefinition<int, int>("cancel.reuse.leaf", (query, _) => query.Read(input), revisionIndependent: true);
+		var root = new QueryDefinition<int, int>("cancel.reuse.root", (query, _) => query.Require(leaf, 0) + 1, revisionIndependent: true);
+		var inputs = new QueryInputs().With(input, 4);
+		var previous = new QuerySnapshot(inputs, observer: observer);
+		Assert.Equal(5, previous.Get(root, 0));
+
+		var current = previous.ApplyChanges(inputs);
+		Assert.Throws<OperationCanceledException>(() => current.Get(root, 0, cancellation.Token));
+		Assert.Equal(1, current.GetFamilyStatistics("cancel.reuse.leaf").Reuses);
+		Assert.Equal(cancelRoot ? 1L : 0L, current.GetFamilyStatistics("cancel.reuse.root").Reuses);
+		Assert.Equal(cancelRoot ? 2 : 1, current.Statistics.Entries);
+
+		var cold = new QuerySnapshot(inputs, mode: QueryCacheMode.Cold);
+		Assert.Equal(cold.Get(root, 0), current.Get(root, 0));
+		Assert.Equal(leaf.Request(0), Assert.Single(current.InspectDependencies(root, 0)).Key);
+		Assert.Equal(input, Assert.Single(current.InspectDependencies(leaf, 0)).Key);
+		Assert.Equal(5, previous.Get(root, 0));
+		GC.KeepAlive(previous);
+	}
+
+	private sealed class CancelOnReuseObserver(CancellationTokenSource cancellation, string family) : ICompilerObserver
+	{
+		public bool IsEnabled(CompilerEventKind kind, DiagnosticDetail detail)
+		{
+			return true;
+		}
+
+		public IOperationScope BeginOperation(in OperationStart start)
+		{
+			return NoopCompilerObserver.Instance.BeginOperation(start);
+		}
+
+		public void Emit(in CompilerEvent value)
+		{
+			if (value.Outcome == "reuse" && value.Attributes?.Any(pair => pair.Key == "family" && pair.Value == family) == true)
+				cancellation.Cancel();
+		}
+
+		public void EmitLifecycle(in CompilerEvent value)
+		{
+		}
+	}
+
 }

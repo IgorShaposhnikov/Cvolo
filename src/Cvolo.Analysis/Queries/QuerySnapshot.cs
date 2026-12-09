@@ -109,7 +109,8 @@ internal enum QueryCacheMode
 
 /// <summary>
 /// Owns one revision's publication store. Evaluation is synchronous and serialized per
-/// snapshot; ancestor locks are only acquired to copy an already published candidate.
+/// snapshot; ancestor locks are attempted only to copy an already published candidate.
+/// A busy ancestor is a reuse miss, never a prerequisite for current computation.
 /// </summary>
 internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = null, ICompilerObserver? observer = null, QueryLimits? limits = null, QueryCacheMode? mode = null)
 {
@@ -187,11 +188,22 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		return Mode == QueryCacheMode.Warm && _parent is not null && _parent.TryGetTarget(out var ancestor) ? ancestor.FindInput(key) : null;
 	}
 
+	/// <summary>
+	/// Ancestor input stamps are an optimization. A concurrent older
+	/// computation must not delay capture of the current immutable value.
+	/// </summary>
 	private InputEntry? FindInput(object key)
 	{
-		lock (_gate)
+		if (!Monitor.TryEnter(_gate))
+			return null;
+
+		try
 		{
 			return Inputs.TryRead(key, out var entry) ? entry : null;
+		}
+		finally
+		{
+			Monitor.Exit(_gate);
 		}
 	}
 
@@ -276,7 +288,16 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 	{
 		var request = definition.Request(key);
 		var prepared = new PreparedQueryValue(request, value, status, reads);
-		return GetResultCore<TResult>(request, prepared, cancellation);
+		try
+		{
+			return GetResultCore<TResult>(request, prepared, cancellation);
+		}
+		catch (StalePreparedQueryException)
+		{
+			// The ordinary producer already ran. Its local output remains
+			// authoritative, but a partial read set cannot authorize retention.
+			return new QueryResult<TResult>(default!, QueryResultStatus.Unsupported, Array.Empty<QueryDiagnostic>());
+		}
 	}
 
 	private QueryResult<TResult> GetResultCore<TResult>(QueryRequest request, PreparedQueryValue? prepared, CancellationToken cancellation)
@@ -296,6 +317,10 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 			{
 				var execution = new QueryExecution(this, cancellation, _limits, prepared);
 				var entry = execution.Get(request);
+				// Publication may already have completed when cancellation arrives.
+				// Retain that valid immutable entry, but do not return success to
+				// the cancelled requester or record a completed consumer demand.
+				cancellation.ThrowIfCancellationRequested();
 				RecordDemand(request, entry);
 				return entry.AsResult<TResult>();
 			}
@@ -465,10 +490,19 @@ internal sealed class QuerySnapshot(QueryInputs inputs, QuerySnapshot? parent = 
 		QuerySnapshot? current = this;
 		while (current is not null)
 		{
-			lock (current._gate)
+			// Do not wait for an older snapshot's evaluator, including during
+			// cancellation or speculative validation of a descendant.
+			if (!Monitor.TryEnter(current._gate))
+				return null;
+
+			try
 			{
 				if (current._entries.TryGetValue(request, out var entry))
 					return entry;
+			}
+			finally
+			{
+				Monitor.Exit(current._gate);
 			}
 
 			current = current._parent is not null && current._parent.TryGetTarget(out var ancestor) ? ancestor : null;

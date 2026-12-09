@@ -59,6 +59,12 @@ internal static class ScalarBodyBindingQueries
 		var declarations = new List<VariableDeclarationSyntax>();
 		var calls = new CallCapture(scope);
 		var input = Capture(context, function, scope, binaries, declarations, calls);
+		// A body may share a syntax node with a previous binding operation.
+		// Never overwrite an existing output or append defaults a second time.
+		var slots = input is null ? null : BodyOutputSlots.TryCapture(context, function.Body, declarations, binaries, calls);
+		if (slots is null)
+			input = null;
+
 		context.SemanticQueries.SetBindingInput(Input(identity), input);
 		if (input is null)
 		{
@@ -91,10 +97,16 @@ internal static class ScalarBodyBindingQueries
 		using var reads = context.SemanticQueries.BeginReadCapture();
 		bindOrdinary();
 		var warnings = CaptureWarnings(context, file, span, source, diagnosticCount);
+		var knownStructures = calls.Structures.Count;
 		var result = warnings is not null && before.Matches(context, declarations.Count, binaries.Count, calls.Targets.Count)
+			&& slots!.Matches(context)
 			? CaptureResult(context, declarations, binaries, calls, warnings)
 			: null;
-		if (result is not null && context.Diagnostics.Diagnostics.Count != diagnosticCount + warnings!.Items.Count)
+		// Output-only nominal types cannot be restored from the input capture
+		// on a hit. Require every referenced nominal identity to be mapped
+		// before ordinary binding, rather than assuming the old map survives.
+		if (result is not null && (calls.Structures.Count != knownStructures
+			|| context.Diagnostics.Diagnostics.Count != diagnosticCount + warnings!.Items.Count))
 			result = null;
 
 		if (result is not null && result.Warnings.Items.Count > 0)
@@ -988,6 +1000,104 @@ internal static class ScalarBodyBindingQueries
 	}
 
 	/// <summary>
+	/// Tracks exact output slots owned by the current body, not just global
+	/// registry counts. The capture is revision-local and linear in body size.
+	/// A shared source node is acceptable only when it has one output slot.
+	/// </summary>
+	private sealed class BodyOutputSlots
+	{
+		private readonly HashSet<SyntaxNode> _nodes = new(ReferenceEqualityComparer.Instance);
+		private readonly HashSet<VariableDeclarationSyntax> _locals = new(ReferenceEqualityComparer.Instance);
+		private readonly HashSet<BinaryExpressionSyntax> _binaries = new(ReferenceEqualityComparer.Instance);
+		private readonly HashSet<CallExpressionSyntax> _calls = new(ReferenceEqualityComparer.Instance);
+
+		internal static BodyOutputSlots? TryCapture(BindingContext context, SyntaxNode body, List<VariableDeclarationSyntax> declarations,
+			List<BinaryExpressionSyntax> binaries, CallCapture calls)
+		{
+			var slots = new BodyOutputSlots();
+			slots._locals.UnionWith(declarations);
+			slots._binaries.UnionWith(binaries);
+			slots._calls.UnionWith(calls.Targets.Select(target => target.Syntax));
+			if (slots._locals.Count != declarations.Count || slots._binaries.Count != binaries.Count
+				|| slots._calls.Count != calls.Targets.Count)
+				return null;
+
+			var pending = new Stack<SyntaxNode>();
+			pending.Push(body);
+			while (pending.TryPop(out var node))
+			{
+				if (!slots._nodes.Add(node))
+					continue;
+
+				if (HasOtherOutput(context, node) || node is VariableDeclarationSyntax local && context.VariableSymbols.ContainsKey(local)
+					|| node is BinaryExpressionSyntax binary && context.ResolvedBinaryExpressions.ContainsKey(binary)
+					|| node is CallExpressionSyntax call && (context.ResolvedCalls.ContainsKey(call) || call.Arguments.Count != call.WrittenArgumentCount))
+					return null;
+
+				foreach (var child in node.GetChildren())
+				{
+					pending.Push(child);
+				}
+			}
+
+			return slots._locals.All(slots._nodes.Contains) && slots._binaries.All(slots._nodes.Contains) && slots._calls.All(slots._nodes.Contains)
+				? slots : null;
+		}
+
+		/// <summary>
+		/// Checks the exact current-body key set. Existing entries were ruled
+		/// out before demand; no unrelated body needs to be copied or scanned.
+		/// Global count checks remain a separate conservative safeguard.
+		/// </summary>
+		internal bool Matches(BindingContext context)
+		{
+			foreach (var node in _nodes)
+			{
+				if (HasOtherOutput(context, node))
+					return false;
+
+				if (node is VariableDeclarationSyntax local && context.VariableSymbols.ContainsKey(local) != _locals.Contains(local))
+					return false;
+
+				if (node is BinaryExpressionSyntax binary && context.ResolvedBinaryExpressions.ContainsKey(binary) != _binaries.Contains(binary))
+					return false;
+
+				if (node is CallExpressionSyntax call && context.ResolvedCalls.ContainsKey(call) != _calls.Contains(call))
+					return false;
+			}
+
+			return true;
+		}
+
+		private static bool HasOtherOutput(BindingContext context, SyntaxNode node)
+		{
+			if (context.BuiltinBindings.ContainsKey(node))
+				return true;
+
+			if (node is ExpressionSyntax expression && (context.ResolvedLayoutConstants.ContainsKey(expression)
+				|| context.ResolvedFunctionConversions.ContainsKey(expression)))
+				return true;
+
+			return node switch
+			{
+				CallExpressionSyntax call => context.ResolvedIsLiveQueries.ContainsKey(call)
+					|| context.ResolvedFormattingOperations.ContainsKey(call) || context.ResolvedFormatterInterpolations.ContainsKey(call)
+					|| context.ResolvedDelegateCalls.ContainsKey(call) || context.ResolvedDelegateTargets.ContainsKey(call),
+				BinaryExpressionSyntax binary => context.ResolvedAssignments.ContainsKey(binary) || context.ResolvedReferenceRebinds.Contains(binary),
+				VariableDeclarationSyntax declaration => context.ResolvedDeclarationMoves.ContainsKey(declaration),
+				IndexExpressionSyntax index => context.ResolvedDynamicMoves.ContainsKey(index),
+				CoalesceExpressionSyntax coalesce => context.ResolvedCoalesceExpressions.ContainsKey(coalesce),
+				MemberAccessExpressionSyntax member => context.ResolvedTargetTypedOptionNone.ContainsKey(member),
+				OptionalChainExpressionSyntax optional => context.ResolvedOptionalChains.ContainsKey(optional),
+				LambdaExpressionSyntax lambda => context.ResolvedLambdas.ContainsKey(lambda),
+				UnaryExpressionSyntax unary => context.ResolvedNativeFunctionAddresses.ContainsKey(unary),
+				DefaultExpressionSyntax @default => context.ContextualDefaultTypes.ContainsKey(@default),
+				_ => false
+			};
+		}
+	}
+
+	/// <summary>
 	/// Admission safeguard for the finite publication format. Other validator
 	/// outputs must not grow while producing a reusable result in this domain.
 	/// These are builder-local counts, never reusable identities.
@@ -1005,7 +1115,12 @@ internal static class ScalarBodyBindingQueries
 					context.ContextualDefaultTypes.Count, context.BuiltinBindings.Count, context.MonomorphizedFunctions.Count,
 					context.MonomorphizedExtensionNames.Count, context.MaterializedProtocolDefaults.Count,
 					context.DeclaredFunctionSymbols.Count, context.StructTypes.Count, context.UnionTypes.Count, context.EnumTypes.Count,
-					context.DelegateTypes.Count, context.InterfaceTypes.Count, context.ProtocolTypes.Count
+					context.DelegateTypes.Count, context.InterfaceTypes.Count, context.ProtocolTypes.Count,
+					context.ResolvedDynamicMoves.Count, context.ResolvedAssignments.Count, context.ResolvedReferenceRebinds.Count,
+					context.ResolvedDeclarationMoves.Count, context.MonomorphizedFunctionDecls.Count, context.MonomorphizedExtensionDecls.Count,
+					context.MonomorphizedExtensionExtendedTypes.Count, context.ConstructorDelegationTargets.Count,
+					context.NativeLibraryUsages.Sum(pair => pair.Value.Count), context.ReportedAliasCycles.Count,
+					context.ReportedVisibilityLeaks.Count, context.ReportedRefTypeArgumentInstantiations.Count
 				]));
 		}
 

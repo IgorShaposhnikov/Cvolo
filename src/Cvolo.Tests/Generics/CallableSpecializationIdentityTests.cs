@@ -43,6 +43,24 @@ public sealed class CallableSpecializationIdentityTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Repeated concrete calls demand the readiness of the same specialization,
+	/// including recursive provisional state, through the revision-local ledger.
+	/// </summary>
+	[Fact]
+	public void SpecializationCacheHitsObserveCurrentReadiness()
+	{
+		var (_, context) = AnalyzeProject(Folder);
+		var template = context.GenericFunctionTemplates["Alpha.Read"];
+		var key = context.GetFunctionSpecializationKey(template, [Cvolo.Analysis.Symbols.Base.TypeSymbol.Int]);
+		var symbol = context.MonomorphizedFunctions["Alpha.Read<int>"];
+		using var capture = context.SemanticQueries.BeginReadCapture();
+		Assert.True(context.TryGetFunctionSpecialization(key, symbol.Name, template, out var selected));
+		Assert.Same(symbol, selected);
+		var reads = capture.Complete();
+		Assert.Contains(reads, read => read.Key is Cvolo.Analysis.Queries.QueryRequest { Name: "specialization.state" });
+	}
+
+	/// <summary>
 	/// Template lookup observes both the absence of a definition and replacement
 	/// by a distinct declaration under the same spelling.
 	/// </summary>

@@ -1033,7 +1033,7 @@ public sealed partial class BindingContext
 		return declared;
 	}
 
-	private static readonly Dictionary<string, UsingDirectiveSyntax> EmptyNamespaceAliases = new(StringComparer.Ordinal);
+	private static readonly IReadOnlyDictionary<string, UsingDirectiveSyntax> EmptyNamespaceAliases = ImmutableDictionary.Create<string, UsingDirectiveSyntax>(StringComparer.Ordinal);
 
 	/// <summary>
 	/// Rewrites the namespace prefix of a qualified name when that prefix is a namespace alias

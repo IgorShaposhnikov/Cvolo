@@ -1822,4 +1822,114 @@ public sealed class SnapshotTests
 		Assert.Same(first.Stamp, Read(original, true).Stamp);
 		GC.KeepAlive(original);
 	}
+
+	/// <summary>
+	/// An unchanged importing document observes a negative nominal lookup.
+	/// Adding and removing the declaration in another file must invalidate
+	/// the diagnostic and bind the current type in all retention modes.
+	/// </summary>
+	[Fact]
+	public void MissingImportedTypeBecomesAvailableAndDisappears()
+	{
+		const string main = "using QueryProvider; int main() { QueryPayload item = QueryPayload { Value = 1 }; return item.Value; }";
+		const string library = "namespace QueryProvider; public struct QueryOther { public int Value; }";
+		const string added = " public struct QueryPayload { public int Value; }";
+		using var fixture = TempProject.Create(("Main.cvl", main), ("Lib.cvl", library));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var mainId = project.GetDocumentId("Main.cvl");
+		var libraryId = project.GetDocumentId("Lib.cvl");
+		var original = project.InitialSnapshot;
+
+		void VerifyMissing(ProjectSnapshot snapshot)
+		{
+			Assert.Contains(snapshot.GetDocument(mainId).GetDiagnostics(), diagnostic =>
+				diagnostic.Message.Contains("QueryPayload", StringComparison.Ordinal));
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			Assert.Contains(context.GetBodyBindingReads(function), read => read.Key is QueryRequest { Name: "lookup.type.nominal" });
+		}
+
+		VerifyMissing(original);
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var corrected = original.WithDocument(libraryId, SourceText.From(library + added), mode);
+			Assert.Empty(corrected.GetDocument(mainId).GetDiagnostics());
+			var context = corrected.GetAnalysis().BinderContext!;
+			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
+			var local = Assert.Single(function.Body.Statements.OfType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>());
+			Assert.Same(context.StructTypes["QueryProvider.QueryPayload"], context.VariableSymbols[local].Type);
+			Assert.True(corrected.SemanticQueries.GetFamilyStatistics("lookup.type.nominal").Computations > 0);
+			var removed = corrected.WithDocument(libraryId, SourceText.From(library), mode);
+			VerifyMissing(removed);
+			Assert.Empty(corrected.GetDocument(mainId).GetDiagnostics());
+		}
+
+		VerifyMissing(original);
+		GC.KeepAlive(original);
+	}
+
+
+	/// <summary>
+	/// Serialized package metadata replaces the effective default without
+	/// changing the consumer source or the callable's parameter types.
+	/// Each revision materializes its own argument syntax.
+	/// </summary>
+	[Fact]
+	public void PackageReplacementChangesEffectiveDefaultAcrossCacheModes()
+	{
+		const string source = "using QueryProducer; int main() { return QueryRead(); }";
+		Cvolo.Packaging.PackageApiMetadata Metadata(string value)
+		{
+			return new Cvolo.Packaging.PackageApiMetadata
+			{
+				Units =
+				[
+					new Cvolo.Packaging.PackageApiUnit
+					{
+						Namespace = "QueryProducer",
+						Functions =
+						[
+							new Cvolo.Packaging.PackageApiFunction
+							{
+								Name = "QueryRead",
+								ReturnType = "int",
+								Parameters = [new Cvolo.Packaging.PackageApiParameter("int", "value", new Cvolo.Packaging.PackageApiParameterDefault("Integer", "int", value))]
+							}
+						]
+					}
+				]
+			};
+		}
+
+		var (original, document) = ExternalPackageToolingFixture.Create(source, Metadata("5"), "QueryProducer");
+		var (replacement, _) = ExternalPackageToolingFixture.Create(source, Metadata("7"), "QueryProducer");
+
+		CallExpressionSyntax Verify(ProjectSnapshot snapshot, ulong expected)
+		{
+			Assert.Empty(snapshot.GetDocument(document.Id).GetDiagnostics());
+			var context = snapshot.GetAnalysis().BinderContext!;
+			var entry = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "QueryRead");
+			Assert.Equal("int", entry.Value.Parameters[0].Type.Name);
+			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(entry.Key.Arguments)).Value);
+			Assert.Equal(0, entry.Key.WrittenArgumentCount);
+			return entry.Key;
+		}
+
+		var first = Verify(original, 5);
+		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
+		{
+			var current = new DocumentSnapshot(document.Id, document.FilePath, document.Text, null);
+			var next = ProjectSnapshot.CreateOwned(original.ProjectId,
+				new Dictionary<DocumentId, DocumentSnapshot> { [document.Id] = current },
+				replacement.ExternalUnits.Select(unit => unit.CreateIndependentUnit() with { ArtifactFingerprint = "replacement" }).ToArray(),
+				previous: original, queryMode: mode);
+			Assert.NotSame(first, Verify(next, 7));
+			Assert.NotSame(original.CompilationInputs.Read(WorkspaceSemanticInputs.Package(0)).Stamp, next.CompilationInputs.Read(WorkspaceSemanticInputs.Package(0)).Stamp);
+			Assert.True(next.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
+			Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(first.Arguments)).Value);
+		}
+
+		GC.KeepAlive(original);
+	}
+
 }

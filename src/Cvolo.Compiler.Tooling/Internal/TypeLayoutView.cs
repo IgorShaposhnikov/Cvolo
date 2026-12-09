@@ -187,14 +187,20 @@ internal static class TypeLayoutView
 		// supplied, so the layout service would fall back to a default width that is a guess. A
 		// template that stores only pointers, slices or delegates to its parameters has a real,
 		// target-independent layout, so that case is allowed through and laid out normally.
-		if (DependsOnOpenTypeParameter(type, []))
-			return false;
+		// Open field projections and layout capture may consult the mutable
+		// current type universe before the immutable layout query is demanded.
+		// Protect that whole operation, not just the preceding name lookup.
+		lock (context)
+		{
+			if (DependsOnOpenTypeParameter(type, []))
+				return false;
 
-		if (!context.LayoutService.TryInspect(type, out var layout))
-			return false;
+			if (!context.LayoutService.TryInspect(type, out var layout))
+				return false;
 
-		inspection = TypeLayoutAdapter.ToTooling(layout);
-		return true;
+			inspection = TypeLayoutAdapter.ToTooling(layout);
+			return true;
+		}
 	}
 
 	/// <summary>
@@ -445,13 +451,29 @@ internal static class TypeLayoutView
 			return null;
 		}
 
-		TypeSymbol? resolved;
-		lock (context)
+		// Resolve the nested declaration in its own unit whenever available,
+		// and keep the concrete-layout demand inside the same context gate.
+		var declared = navigation.Declaration(type.SymbolId);
+		var unit = declared is null ? null : FindUnit(snapshot.GetAnalysis(), declared);
+		bool available;
+		if (unit is not null)
 		{
-			resolved = context.ResolveType(type.Name);
+			available = UnderUnit(context, unit, () =>
+			{
+				var resolved = context.ResolveType(context.GetMangledName(type.Name, unit.NamespaceDeclaration?.Name));
+				return resolved is not null && context.LayoutService.TryGetLayout(resolved, out _);
+			});
+		}
+		else
+		{
+			lock (context)
+			{
+				var resolved = context.ResolveType(type.Name);
+				available = resolved is not null && context.LayoutService.TryGetLayout(resolved, out _);
+			}
 		}
 
-		if (resolved is null || !context.LayoutService.TryGetLayout(resolved, out _))
+		if (!available)
 			return null;
 
 		return Definition(navigation, document, type.SymbolId);
