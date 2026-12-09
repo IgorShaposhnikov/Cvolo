@@ -307,6 +307,15 @@ public sealed partial class BindingContext
 	internal Dictionary<ExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedReceiverFields { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Exact global and aggregate projections selected by ordinary binding.
+	/// Finite replay already restores its equivalent field and array facts.
+	/// These syntax indexes are current-revision inputs, never frozen HIR.
+	/// </summary>
+	internal Dictionary<ExpressionSyntax, VariableSymbol> ResolvedGlobalPlaces { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedFieldPlaces { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Array, TypeIdentity Element, int Extent)> ResolvedArrayPlaces { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Exact variant selected during validation of a canonical Option or
 	/// attributed Result literal. This adapter is revision-local.
 	/// </summary>

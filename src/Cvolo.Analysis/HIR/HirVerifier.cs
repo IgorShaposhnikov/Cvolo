@@ -76,6 +76,11 @@ internal static class HirVerifier
 			|| !destructor.Equals(body.Signature.Callable) || body.Locals.Any(local => local.Type.Equals(destructorOwner))))
 			return false;
 
+		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
+			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
+			|| pair.Value.IsForeign || !IsStorage(body, pair.Value.Type) || body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape))
+			return false;
+
 		var uses = new int[body.Operations.Length];
 		var regionIds = new HashSet<HirRegionId>();
 		for (var index = 0; index < body.Operations.Length; index++)
@@ -417,7 +422,7 @@ internal static class HirVerifier
 						var selected = call.Selection.Arguments[argumentIndex].Conversion;
 						if (argumentIndex < call.WrittenArgumentCount)
 						{
-							if (argument is HirDefault || selected is null || !MatchesCallConversion(argument, selected))
+							if (argument is HirDefault || selected is null || !MatchesCallConversion(body, argument, selected))
 								return false;
 						}
 						else if (argument is not HirDefault omitted || omitted.Value != parameter.Default
@@ -434,6 +439,13 @@ internal static class HirVerifier
 					break;
 
 				case HirLocalPlace place when Local(place.Local) is { } storage && storage.IsMutable == place.IsWritable && storage.Type.Equals(place.Type):
+					break;
+
+				case HirGlobalPlace global:
+					if (!body.GlobalStorage.TryGetValue(global.Global, out var globalStorage)
+						|| !global.Type.Equals(globalStorage.Type) || global.IsWritable != globalStorage.IsMutable)
+						return false;
+
 					break;
 
 				case HirFieldPlace field:
@@ -468,6 +480,16 @@ internal static class HirVerifier
 						|| body.StorageShapes.GetValueOrDefault(borrow.Type) is not HirReferenceShape borrowShape
 						|| !borrowShape.Referent.Equals(borrowed.Type) || borrow.IsMutable != borrowShape.IsMutable
 						|| borrow.IsMutable && !borrowed.IsWritable)
+						return false;
+
+					break;
+
+				case HirReferenceQualification qualification:
+					if (Operand(qualification.Operand) is not { } qualified || !qualified.Type.Equals(qualification.SourceType)
+						|| qualified.Origin != qualification.Origin
+						|| body.StorageShapes.GetValueOrDefault(qualification.SourceType) is not HirReferenceShape { IsMutable: true } from
+						|| body.StorageShapes.GetValueOrDefault(qualification.Type) is not HirReferenceShape { IsMutable: false } to
+						|| !from.Referent.Equals(to.Referent))
 						return false;
 
 					break;
@@ -1026,14 +1048,22 @@ internal static class HirVerifier
 		};
 	}
 
-	private static bool MatchesCallConversion(HirValue argument, HirArgumentConversion selected)
+	private static bool MatchesCallConversion(HirBody body, HirValue argument, HirArgumentConversion selected)
 	{
 		if (!argument.Type.Equals(selected.Target))
 			return false;
 
 		return selected.Kind switch
 		{
-			CallArgumentConversionKind.Identity => argument.Type.Equals(selected.Source) && argument is not (HirIntegerConversion or HirFloatingConversion),
+			CallArgumentConversionKind.Identity => argument.Type.Equals(selected.Source)
+				&& argument is not (HirIntegerConversion or HirFloatingConversion or HirReferenceQualification),
+			CallArgumentConversionKind.ReferenceQualification => argument is HirReferenceQualification qualification
+				&& qualification.SourceType.Equals(selected.Source),
+			CallArgumentConversionKind.Borrow => argument is HirBorrow borrow
+				&& body.GetOperation(borrow.Place) is HirPlace place && place.Type.Equals(selected.Source),
+			CallArgumentConversionKind.Dereference => argument is HirLoad load
+				&& body.GetOperation(load.Place) is HirDereferencePlace dereference
+				&& body.GetOperation(dereference.Reference) is HirValue reference && reference.Type.Equals(selected.Source),
 			CallArgumentConversionKind.IntegerWidth => argument is HirIntegerConversion conversion && conversion.SourceType.Equals(selected.Source),
 			CallArgumentConversionKind.IntegerToFloating => argument is HirFloatingConversion { Kind: BinaryNumericConversionKind.IntegerToFloating } toFloat
 				&& toFloat.SourceType.Equals(selected.Source),
@@ -1221,6 +1251,7 @@ internal static class HirVerifier
 				HirIndexPlace index => Visit(index.Receiver) && Visit(index.Index),
 				HirLoad load => Visit(load.Place),
 				HirBorrow borrow => Visit(borrow.Place),
+				HirReferenceQualification qualification => Visit(qualification.Operand),
 				HirDereferencePlace dereference => Visit(dereference.Reference),
 				HirStructValue aggregate => aggregate.Fields.All(field => Visit(field.Value)),
 				HirArrayValue array => array.Elements.All(Visit),

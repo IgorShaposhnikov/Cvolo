@@ -1383,4 +1383,46 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundNumericBody", "BinaryBinding/Builtins");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// Ordinary bodies preserve global declaration identity and logical
+	/// projection slots without requiring the finite replay plan.
+	/// </summary>
+	[Fact]
+	public void GlobalAndAggregatePlacesRetainSelectedStorage()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundGlobalPlaces.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var global = Assert.Single(body.GlobalStorage.Values);
+		Assert.Equal("Total", global.QualifiedName);
+		Assert.True(global.IsMutable);
+		Assert.All(body.Operations.OfType<HirGlobalPlace>(), place => Assert.Equal(global.Identity, place.Global));
+		var projection = Assert.Single(body.Operations.OfType<HirFieldPlace>());
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[projection.Owner]);
+		Assert.Equal("Value", shape.Fields[projection.FieldOrdinal].Name);
+		var index = Assert.Single(body.Operations.OfType<HirIndexPlace>());
+		Assert.Equal(3, index.Extent);
+		Assert.Equal(TypeSymbol.Int.Identity, index.Type);
+
+		var invalid = body.Operations.OfType<HirGlobalPlace>().First();
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid with { IsWritable = false }) }));
+		Assert.False(HirVerifier.IsValid(body with { GlobalStorage = body.GlobalStorage.Clear() }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(index.Id.Ordinal, index with { Extent = 4 }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GlobalAndAggregatePlacesPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundGlobalPlaces.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundGlobalPlaces", "Objects");
+		Assert.Equal(0, runCode);
+	}
 }

@@ -131,11 +131,13 @@ internal sealed class ExpressionValidator(
 			case IdentifierExpressionSyntax id:
 				{
 					var symbol = scope.Lookup(id.Name);
+					RecordGlobalPlace(id, symbol as VariableSymbol);
 					CaptureReceiverField(id, symbol as VariableSymbol);
 					RecordLambdaCapture(id, symbol as VariableSymbol);
 					if (symbol is null)
 					{
 						var resolvedGlobal = context.ResolveGlobalReference(id.Name, out var ambiguousCandidates);
+						RecordGlobalPlace(id, resolvedGlobal);
 						if (ambiguousCandidates is not null)
 						{
 							var currentFileContext2 = context.FileContexts[context.CurrentUnit!];
@@ -197,6 +199,13 @@ internal sealed class ExpressionValidator(
 				Check(index.Left, scope);
 				Check(index.Index, scope);
 				CheckRawPointerIndex(index, scope);
+				context.ResolvedArrayPlaces.Remove(index);
+				if (GetType(index.Left, scope) is ArrayTypeSymbol { Size: > 0 } array
+					&& GetType(index.Index, scope) == TypeSymbol.Int)
+				{
+					context.ResolvedArrayPlaces[index] = (array.Identity, array.ElementType.Identity, array.Size);
+				}
+
 				break;
 			case ArrayInitializationExpressionSyntax arrInit:
 				foreach (var el in arrInit.Elements)
@@ -785,6 +794,7 @@ internal sealed class ExpressionValidator(
 							var varSymbol = scope.Lookup(id.Name) as VariableSymbol
 								?? context.ResolveGlobalReference(id.Name, out _);
 							CaptureReceiverField(id, varSymbol);
+							RecordGlobalPlace(id, varSymbol);
 							if (varSymbol is not null)
 							{
 								// A reference's write capability comes from ref/refvar, not the
@@ -1837,6 +1847,8 @@ internal sealed class ExpressionValidator(
 	{
 		context.ResolvedEnumVariants.Remove(expr);
 		context.ResolvedReceiverFields.Remove(expr);
+		context.ResolvedFieldPlaces.Remove(expr);
+		context.ResolvedGlobalPlaces.Remove(expr);
 
 		// Context-typed `Option.None`. The bare `Option` template has no payload type of its own, so
 		// the surrounding target type is the only thing that can supply `T`. Like the enum path below,
@@ -1851,6 +1863,7 @@ internal sealed class ExpressionValidator(
 		// checked as an expression so 'Math' is not reported as an undefined variable.
 		if (TryResolveNamespaceGlobal(expr, scope, out var globalSymbol))
 		{
+			RecordGlobalPlace(expr, globalSymbol);
 			return globalSymbol.Type;
 		}
 
@@ -1969,14 +1982,21 @@ internal sealed class ExpressionValidator(
 				$"Member '{expr.MemberName}' on type '{structType.Name}' is inaccessible due to its visibility level.", DiagnosticIds.InaccessibleMember);
 		}
 
-		else if (context.ResolvedReceiverFields.ContainsKey(expr.Expression)
-			|| expr.Expression is IdentifierExpressionSyntax { Name: "this" }
-				&& scope.Lookup("this") is VariableSymbol { Type: PointerTypeSymbol receiver }
-				&& receiver.ReferencedType.Equals(structType))
+		else
 		{
 			var ordinal = structType.Fields.IndexOf(field);
 			if (ordinal >= 0)
-				context.ResolvedReceiverFields[expr] = (structType.Identity, field.Type.Identity, ordinal);
+			{
+				var selected = (structType.Identity, field.Type.Identity, ordinal);
+				context.ResolvedFieldPlaces[expr] = selected;
+				if (context.ResolvedReceiverFields.ContainsKey(expr.Expression)
+					|| expr.Expression is IdentifierExpressionSyntax { Name: "this" }
+						&& scope.Lookup("this") is VariableSymbol { Type: PointerTypeSymbol receiver }
+						&& receiver.ReferencedType.Equals(structType))
+				{
+					context.ResolvedReceiverFields[expr] = selected;
+				}
+			}
 		}
 
 		return field.Type;
@@ -1986,6 +2006,13 @@ internal sealed class ExpressionValidator(
 	/// Records the field selected by lexical binding, including writes that
 	/// bypass the ordinary identifier-expression validation path.
 	/// </summary>
+	private void RecordGlobalPlace(ExpressionSyntax syntax, VariableSymbol? symbol)
+	{
+		context.ResolvedGlobalPlaces.Remove(syntax);
+		if (symbol is { IsGlobal: true })
+			context.ResolvedGlobalPlaces[syntax] = symbol;
+	}
+
 	private void CaptureReceiverField(IdentifierExpressionSyntax syntax, VariableSymbol? symbol)
 	{
 		context.ResolvedReceiverFields.Remove(syntax);

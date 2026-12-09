@@ -206,6 +206,14 @@ internal sealed record HirLocalPlace(HirOperationId Id, HirOrigin Origin, TypeId
 	bool IsWritable = true) : HirPlace(Id, Origin, Type, IsWritable);
 
 /// <summary>
+/// A global declaration has a single storage identity within the binding
+/// universe. Neither the qualified name nor an address is its identity.
+/// </summary>
+internal sealed record HirGlobalStorage(TypeIdentity Identity, string QualifiedName, TypeIdentity Type, bool IsMutable, bool IsForeign);
+internal sealed record HirGlobalPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
+	TypeIdentity Global) : HirPlace(Id, Origin, Type, IsWritable);
+
+/// <summary>
 /// Fresh, uninitialized logical storage owned by a constructor invocation.
 /// Only that invocation may consume the destination; no load or borrow is
 /// permitted before initialization. Physical allocation belongs to MIR.
@@ -235,6 +243,13 @@ internal sealed record HirLoad(HirOperationId Id, HirOrigin Origin, TypeIdentity
 /// </summary>
 internal sealed record HirBorrow(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Place, bool IsMutable) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Weakens refvar access to ref without changing the referent or forming
+/// a new mutable loan. The selected call conversion owns this adjustment.
+/// </summary>
+internal sealed record HirReferenceQualification(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	TypeIdentity SourceType, HirOperationId Operand) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// Accesses the referent of a safe reference value, without interpreting
@@ -349,6 +364,13 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// </summary>
 	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } =
 		ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
+
+	/// <summary>
+	/// Global storage contracts referenced by this body, not initializer
+	/// expressions or backend linkage handles.
+	/// </summary>
+	internal ImmutableDictionary<TypeIdentity, HirGlobalStorage> GlobalStorage { get; init; } =
+		ImmutableDictionary<TypeIdentity, HirGlobalStorage>.Empty;
 
 	/// <summary>
 	/// The synthetic receiver parameter of an instance body, if present.

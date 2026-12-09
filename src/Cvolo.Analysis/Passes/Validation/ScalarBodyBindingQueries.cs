@@ -1253,7 +1253,8 @@ internal static class ScalarBodyBindingQueries
 				return true;
 
 			if (node is ExpressionSyntax expression && (context.ResolvedLayoutConstants.ContainsKey(expression)
-				|| context.ResolvedFunctionConversions.ContainsKey(expression) || context.ResolvedReceiverFields.ContainsKey(expression)))
+				|| context.ResolvedFunctionConversions.ContainsKey(expression) || context.ResolvedReceiverFields.ContainsKey(expression)
+				|| context.ResolvedGlobalPlaces.ContainsKey(expression)))
 				return true;
 
 			return node switch
@@ -1296,7 +1297,7 @@ internal static class ScalarBodyBindingQueries
 					context.ResolvedDelegateTargets.Count, context.ResolvedFunctionConversions.Count, context.ResolvedNativeFunctionAddresses.Count,
 					context.ContextualDefaultTypes.Count, context.BuiltinBindings.Count, context.MonomorphizedFunctions.Count,
 					context.ResolvedScalarUnaryExpressions.Count, context.ResolvedTaggedInitializers.Count, context.ResolvedEnumVariants.Count,
-					context.ResolvedReceiverFields.Count,
+					context.ResolvedReceiverFields.Count, context.ResolvedGlobalPlaces.Count,
 					context.ResolvedForeachPlans.Count,
 					context.MonomorphizedExtensionNames.Count, context.MaterializedProtocolDefaults.Count,
 					context.DeclaredFunctionSymbols.Count, context.StructTypes.Count, context.UnionTypes.Count, context.EnumTypes.Count,

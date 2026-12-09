@@ -12,8 +12,7 @@ internal enum ScalarUnaryKind
 	PrefixIncrement,
 	PrefixDecrement,
 	PostfixIncrement,
-	PostfixDecrement,
-	NumericCast
+	PostfixDecrement
 }
 
 /// <summary>
@@ -27,18 +26,13 @@ internal sealed record ResolvedScalarUnary(ScalarUnaryKind Kind, TypeIdentity Op
 
 	internal bool IsValid()
 	{
-		var integer = ScalarPrimitiveFacts.IsNumericInteger(OperandType);
-		var numeric = integer || ScalarPrimitiveFacts.IsFloating(OperandType);
+		var integer = OperandType.Equals(TypeSymbol.Int.Identity) || OperandType.Equals(TypeSymbol.Long.Identity);
 		var sameType = OperandType.Equals(ResultType);
 		return Kind switch
 		{
 			ScalarUnaryKind.LogicalNot => sameType && OperandType.Equals(TypeSymbol.Bool.Identity),
-			ScalarUnaryKind.IntegerCast => ScalarPrimitiveFacts.IsInteger(OperandType) && ScalarPrimitiveFacts.IsInteger(ResultType),
-			ScalarUnaryKind.NumericCast => (ScalarPrimitiveFacts.IsInteger(OperandType) || ScalarPrimitiveFacts.IsFloating(OperandType))
-				&& (ScalarPrimitiveFacts.IsInteger(ResultType) || ScalarPrimitiveFacts.IsFloating(ResultType))
-				&& (ScalarPrimitiveFacts.IsFloating(OperandType) || ScalarPrimitiveFacts.IsFloating(ResultType)),
-			ScalarUnaryKind.Plus or ScalarUnaryKind.Negate => numeric && sameType,
-			ScalarUnaryKind.BitwiseNot
+			ScalarUnaryKind.IntegerCast => integer && (ResultType.Equals(TypeSymbol.Int.Identity) || ResultType.Equals(TypeSymbol.Long.Identity)),
+			ScalarUnaryKind.Plus or ScalarUnaryKind.Negate or ScalarUnaryKind.BitwiseNot
 				or ScalarUnaryKind.PrefixIncrement or ScalarUnaryKind.PrefixDecrement
 				or ScalarUnaryKind.PostfixIncrement or ScalarUnaryKind.PostfixDecrement => integer && sameType,
 			_ => false
