@@ -305,6 +305,13 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	internal HirLocalId? Receiver { get; init; }
 
 	/// <summary>
+	/// Constructor bodies write caller-owned storage and return void.
+	/// A delegating body begins with the recorded initializer statement.
+	/// </summary>
+	internal TypeIdentity? ConstructorOwner { get; init; }
+	internal HirOperationId? Delegation { get; init; }
+
+	/// <summary>
 	/// Canonical generic-kernel specialization key, including constraint
 	/// evidence when part of that key. Ordinary bodies have no such key.
 	/// </summary>

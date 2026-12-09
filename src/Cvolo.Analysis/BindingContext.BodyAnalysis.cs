@@ -2,6 +2,7 @@ using System.Text.Json;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Analysis.Queries;
@@ -55,7 +56,7 @@ internal sealed record SourceBodyIdentity(string FilePath, string CallableName)
 public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<ForEachStatementSyntax, HirForeachPlan> ResolvedForeachPlans { get; } = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<CallExpressionSyntax, HirCall> _hirCalls = new(ReferenceEqualityComparer.Instance);
@@ -181,7 +182,68 @@ public sealed partial class BindingContext
 		}
 	}
 
-	internal HirBody? GetHirBody(FunctionDeclarationSyntax declaration)
+	/// <summary>
+	/// Constructors have a void body signature and a caller-owned destination.
+	/// Verify the complete delegation chain before publishing any such body.
+	/// No synthetic wrapper becomes the public declaration identity.
+	/// </summary>
+	internal void PublishValidatedConstructorHir()
+	{
+		var declarations = new Dictionary<FunctionSymbol, ConstructorDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+		foreach (var (declaration, symbol) in _validatedConstructors)
+		{
+			declarations.Add(symbol, declaration);
+		}
+
+		foreach (var (declaration, symbol) in _validatedConstructors)
+		{
+			if (symbol.DeclaringUnit is not { } unit || !FileContexts.TryGetValue(unit, out var file)
+				|| !HasValidDelegationChain(declaration, symbol, declarations) || _hirBodies.ContainsKey(declaration))
+				continue;
+
+			var builder = new ScalarHirBuilder(this, file.FilePath);
+			var delegation = GetConstructorDelegationCall(declaration);
+			if (builder.Build(declaration.ToFunctionDeclaration(), symbol, isConstructor: true, delegation: delegation) is not { } publication)
+				continue;
+
+			_hirBodies.Add(declaration, publication);
+			foreach (var (syntax, id) in publication.Calls)
+			{
+				_hirCalls[syntax] = (HirCall)publication.Body.GetOperation(id);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Every selected target must have completed constructor validation.
+	/// Generated targets must also remain ready after dependency closure.
+	/// A missing or cyclic edge cannot publish an initialized destination.
+	/// </summary>
+	private bool HasValidDelegationChain(ConstructorDeclarationSyntax declaration, FunctionSymbol symbol,
+		IReadOnlyDictionary<FunctionSymbol, ConstructorDeclarationSyntax> declarations)
+	{
+		var visited = new HashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+		while (visited.Add(symbol))
+		{
+			if (FindGeneratedFunctionSymbol(declaration) is not null && GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
+				return false;
+
+			if (!declaration.HasConstructorInitializer)
+				return true;
+
+			var call = GetConstructorDelegationCall(declaration);
+			if (call is null || !ResolvedCalls.TryGetValue(call, out var target)
+				|| !declarations.TryGetValue(target, out var targetDeclaration))
+				return false;
+
+			symbol = target;
+			declaration = targetDeclaration;
+		}
+
+		return false;
+	}
+
+	internal HirBody? GetHirBody(SyntaxNode declaration)
 	{
 		return _hirBodies.GetValueOrDefault(declaration)?.Body;
 	}

@@ -380,6 +380,7 @@ internal sealed class ExtensionRegistrar(
 			}
 
 			registeredCtors.Add(ctorSymbol);
+			context.RegisterDeclaredConstructor(ctorDecl, ctorSymbol);
 		}
 	}
 

@@ -37,6 +37,18 @@ internal static class HirVerifier
 			|| receiverLocal != body.Locals[0].Id || body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape))
 			return false;
 
+		if (body.ConstructorOwner is { } owner && (body.Receiver is null
+			|| !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			|| body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape { IsMutable: true } destination
+			|| !destination.Referent.Equals(owner) || !IsConstructionStorage(body, owner)))
+			return false;
+
+		if (body.Delegation is { } delegation && (body.ConstructorOwner is null || body.Root.Statements.IsEmpty
+			|| body.Root.Statements[0] != delegation || !ReferenceEquals(delegation.Revision, body.Revision)
+			|| delegation.Ordinal < 0 || delegation.Ordinal >= body.Operations.Length
+			|| body.Operations[delegation.Ordinal] is not HirExpressionStatement))
+			return false;
+
 		var uses = new int[body.Operations.Length];
 		var regionIds = new HashSet<HirRegionId>();
 		for (var index = 0; index < body.Operations.Length; index++)
@@ -245,12 +257,16 @@ internal static class HirVerifier
 				case HirCall call:
 				{
 					var constructs = call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination;
+					var delegates = call.Selection.Receiver?.Source.Kind == HirReceiverKind.DelegatingDestination;
 					if (!call.Selection.IsValid() || call.Selection.IsDelegate
 						|| call.Selection.Kind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
-						|| constructs && call.Selection.Kind != CallableKind.Free
-						|| call.Selection.ReceiverParameterCount != (call.Selection.Kind == CallableKind.InstanceExtension || constructs ? 1 : 0)
+						|| (constructs || delegates) && call.Selection.Kind != CallableKind.Free
+						|| call.Selection.ReceiverParameterCount != (call.Selection.Kind == CallableKind.InstanceExtension || constructs || delegates ? 1 : 0)
 						|| (call.ReceiverPlace is not null) != (call.Selection.ReceiverParameterCount == 1)
-						|| call.Selection.IsVariadic || call.Signature.Callable.IsDependent || !call.Type.Equals(call.Signature.ReturnType)
+						|| call.Selection.IsVariadic || call.Signature.Callable.IsDependent
+						|| (delegates ? !call.Type.Equals(TypeSymbol.Void.Identity) || !Equals(body.ConstructorOwner, call.Signature.ReturnType)
+							|| body.Delegation is not { } initializer || body.Operations[initializer.Ordinal] is not HirExpressionStatement step || step.Value != call.Id
+							: !call.Type.Equals(call.Signature.ReturnType))
 						|| !(constructs ? IsConstructionStorage(body, call.Type) : IsReturnStorage(body, call.Type))
 						|| call.Arguments.Length != call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
@@ -600,6 +616,10 @@ internal static class HirVerifier
 				case HirExpressionStatement statement:
 				{
 					var discarded = Operand(statement.Value);
+					if (statement.Id == body.Delegation && (discarded is not HirCall initializer
+						|| initializer.Selection.Receiver?.Source.Kind != HirReceiverKind.DelegatingDestination))
+						return false;
+
 					if (discarded is not HirMutation
 						&& !(discarded is HirCall callValue && (IsScalar(callValue.Type) || callValue.Type.Equals(TypeSymbol.Void.Identity)))
 						&& !(discarded is HirOptionalChain chainValue && chainValue.Type.Equals(TypeSymbol.Void.Identity)))
@@ -841,6 +861,12 @@ internal static class HirVerifier
 			&& reference.Origin == place.Origin && load.Origin == place.Origin)
 		{
 			local = reference;
+		}
+
+		if (source.Kind == HirReceiverKind.DelegatingDestination)
+		{
+			return local is not null && body.Receiver == local.Local && place is HirDereferencePlace
+				&& place.IsWritable && place.Type.Equals(source.Type) && Equals(body.ConstructorOwner, place.Type);
 		}
 
 		if (local is null || !local.Type.Equals(source.Type))

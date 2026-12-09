@@ -11,6 +11,38 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<string, CallExpressionSyntax> _constructorDelegationCalls = new(StringComparer.Ordinal);
 	private readonly Dictionary<ConstructorDeclarationSyntax, CallExpressionSyntax> _constructorDelegationOrigins = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<ConstructorDeclarationSyntax, FunctionSymbol> _declaredConstructorSymbols = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<ConstructorDeclarationSyntax, FunctionSymbol> _validatedConstructors = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Retains the exact declaration binding independently of its linkage name.
+	/// Generated constructors already have a corresponding generated binding.
+	/// </summary>
+	internal void RegisterDeclaredConstructor(ConstructorDeclarationSyntax declaration, FunctionSymbol symbol)
+	{
+		_declaredConstructorSymbols.Add(declaration, symbol);
+	}
+
+	internal FunctionSymbol? FindConstructorSymbol(ConstructorDeclarationSyntax declaration)
+	{
+		return FindGeneratedFunctionSymbol(declaration) ?? _declaredConstructorSymbols.GetValueOrDefault(declaration);
+	}
+
+	/// <summary>
+	/// Called only after constructor-specific validation has completed.
+	/// Publication waits until all delegation edges and specialization states
+	/// are available, including forward references.
+	/// </summary>
+	internal void RecordValidatedConstructor(ConstructorDeclarationSyntax declaration)
+	{
+		if (FindConstructorSymbol(declaration) is { } symbol)
+			_validatedConstructors[declaration] = symbol;
+	}
+
+	internal CallExpressionSyntax? GetConstructorDelegationCall(ConstructorDeclarationSyntax declaration)
+	{
+		return _constructorDelegationOrigins.GetValueOrDefault(declaration);
+	}
 
 	/// <summary>
 	/// Compatibility view of selected delegation targets. Both lookup and

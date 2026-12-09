@@ -14,6 +14,11 @@ extension Counter
         Value = value + offset;
     }
 
+    Counter() : this(5)
+    {
+        Value = 8;
+    }
+
     int Read(ref this)
     {
         return Value;
@@ -29,5 +34,11 @@ int Calculate()
 
 int main()
 {
+    Counter counter = Counter();
+    if (counter.Read() != 8)
+    {
+        return 1;
+    }
+
     return Calculate();
 }

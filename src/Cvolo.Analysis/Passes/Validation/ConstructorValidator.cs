@@ -38,6 +38,7 @@ internal sealed class ConstructorValidator(
 		if (extendedType is null)
 			return;
 
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 		var wrapper = ctor.ToFunctionDeclaration();
 
 		// Validate the body like any extension method, but "this" is always mutable:
@@ -50,6 +51,7 @@ internal sealed class ConstructorValidator(
 		if (ctor.HasConstructorInitializer)
 		{
 			ValidateInitializer(extendedType, ctor);
+			RecordValidatedBody();
 			return;
 		}
 
@@ -69,6 +71,14 @@ internal sealed class ConstructorValidator(
 					$"Defensive initialization: constructor '{extendedTypeName}' does not initialize field '{field.Name}'."
 				, DiagnosticIds.DefensiveInitializationConstructorDoesNotInitializeField);
 			}
+		}
+
+		RecordValidatedBody();
+
+		void RecordValidatedBody()
+		{
+			if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) == errorsBefore)
+				context.RecordValidatedConstructor(ctor);
 		}
 	}
 

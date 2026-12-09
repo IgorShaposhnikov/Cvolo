@@ -1060,4 +1060,60 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundConstructorCalls", "Objects");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// A constructor body retains its source declaration, writes the caller's
+	/// destination and runs the selected delegation before ordinary statements.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ConstructorBodiesRetainDestinationAndDelegation(bool delegates)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundConstructorCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Counter");
+		var declaration = Assert.Single(extension.Constructors, candidate => candidate.HasConstructorInitializer == delegates);
+		var symbol = Assert.IsType<FunctionSymbol>(context.FindConstructorSymbol(declaration));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Equal(TypeSymbol.Void.Identity, body.Signature.ReturnType);
+		Assert.Equal(symbol.ReturnType.Identity, body.ConstructorOwner);
+		Assert.Equal(body.Locals[0].Id, body.Receiver);
+		Assert.Empty(body.Operations.OfType<HirConstructionPlace>());
+
+		if (delegates)
+		{
+			Assert.Equal(body.Root.Statements[0], body.Delegation);
+			var statement = Assert.IsType<HirExpressionStatement>(body.GetOperation(body.Delegation!.Value));
+			var call = Assert.IsType<HirCall>(body.GetOperation(statement.Value));
+			Assert.Equal(HirReceiverKind.DelegatingDestination, call.Selection.Receiver!.Source.Kind);
+			Assert.Equal(TypeSymbol.Void.Identity, call.Type);
+			Assert.Equal(body.ConstructorOwner, call.Signature.ReturnType);
+			var place = Assert.IsType<HirDereferencePlace>(body.GetOperation(call.ReceiverPlace!.Value));
+			var load = Assert.IsType<HirLoad>(body.GetOperation(place.Reference));
+			Assert.Equal(body.Receiver, Assert.IsType<HirLocalPlace>(body.GetOperation(load.Place)).Local);
+			Assert.Equal(2, Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1])).Origin.DefaultParameter);
+			Assert.False(HirVerifier.IsValid(body with { Delegation = null }));
+		}
+		else
+		{
+			Assert.Null(body.Delegation);
+			Assert.Empty(body.Operations.OfType<HirCall>());
+		}
+
+		Assert.Single(body.Operations.OfType<HirAssignment>());
+	}
+
+	[Fact]
+	public void CyclicConstructorDelegationDoesNotPublishBodies()
+	{
+		var (units, context) = AnalyzeProject("Generics/ConstructorChainingCycleFail.cvl");
+		Assert.True(context.Diagnostics.HasErrors);
+		var constructors = units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>()
+			.SelectMany(extension => extension.Constructors).Where(constructor => constructor.HasConstructorInitializer).ToArray();
+		Assert.NotEmpty(constructors);
+		Assert.All(constructors, constructor => Assert.Null(context.GetHirBody(constructor)));
+	}
 }
