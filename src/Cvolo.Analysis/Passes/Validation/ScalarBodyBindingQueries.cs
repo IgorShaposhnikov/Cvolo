@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Resolution;
@@ -52,6 +54,7 @@ internal static class ScalarBodyBindingQueries
 	internal static bool TryBind(BindingContext context, FunctionDeclarationSyntax function, SymbolTable scope, Action bindOrdinary, out BodyBindingMode mode)
 	{
 		mode = BodyBindingMode.Ordinary;
+		context.HirAggregateInputs.Remove(function);
 		var identity = SourceBodyIdentity.TryGet(context, function);
 		if (identity is null)
 			return false;
@@ -98,6 +101,7 @@ internal static class ScalarBodyBindingQueries
 			}
 
 			mode = BodyBindingMode.ReplayedPlan;
+			PublishAggregateInputs(context, function, reused, calls);
 			return true;
 		}
 
@@ -126,8 +130,11 @@ internal static class ScalarBodyBindingQueries
 		var dependencies = reads.Complete();
 		var status = result is null ? QueryResultStatus.Unsupported : QueryResultStatus.Success;
 		var published = context.SemanticQueries.GetPreparedResult(Bind, identity, result, status, dependencies);
-		if (published.Status == QueryResultStatus.Success && published.Value is not null)
+		if (published.Status == QueryResultStatus.Success && published.Value is { } completed)
+		{
 			mode = BodyBindingMode.PublishedPlan;
+			PublishAggregateInputs(context, function, completed, calls);
+		}
 
 		return true;
 	}
@@ -297,6 +304,69 @@ internal static class ScalarBodyBindingQueries
 		}
 
 		return new BindingPlan(new Sequence<LocalBinding>(locals), new Sequence<BinaryBinding>(operations), new Sequence<CallFact>(calls.Facts), warnings);
+	}
+
+	/// <summary>
+	/// Remaps the checked finite plan's aggregate input slots to the current
+	/// universe only after ordinary publication or successful replay. The
+	/// reusable query itself never contains syntax or current type identities.
+	/// </summary>
+	private static void PublishAggregateInputs(BindingContext context, FunctionDeclarationSyntax function, BindingPlan plan, CallCapture calls)
+	{
+		if (!calls.AggregatesComplete || calls.Aggregates.Count == 0)
+			return;
+
+		var shapes = ImmutableDictionary.CreateBuilder<TypeIdentity, HirStorageShape>();
+		var expressions = ImmutableDictionary.CreateBuilder<ExpressionSyntax, HirAggregateFact>(ReferenceEqualityComparer.Instance);
+		foreach (var local in plan.Locals.Items)
+		{
+			if (!CaptureShape(local.Type))
+				return;
+		}
+
+		foreach (var (syntax, fact) in calls.Aggregates)
+		{
+			if (!CaptureShape(fact.Type))
+				return;
+
+			expressions.Add(syntax, new HirAggregateFact(calls.Restore(fact.Type).Identity, fact.FieldOrdinals));
+		}
+
+		context.HirAggregateInputs[function] = new HirAggregateBindings(shapes.ToImmutable(), expressions.ToImmutable());
+
+		bool CaptureShape(StorageType storage)
+		{
+			if (storage.ReferenceMutable is not null || !calls.CanRestore(storage))
+				return false;
+
+			var type = calls.Restore(storage).Identity;
+			if (shapes.ContainsKey(type) || storage.IsPrimitive)
+				return true;
+
+			if (storage.Length is { } extent && storage.Item is { } item)
+			{
+				if (!CaptureShape(item))
+					return false;
+
+				shapes.Add(type, new HirArrayShape(type, calls.Restore(item).Identity, extent));
+				return true;
+			}
+
+			if (storage.Structure is not { } structure)
+				return false;
+
+			var fields = ImmutableArray.CreateBuilder<HirStorageField>();
+			foreach (var field in structure.Fields.Items)
+			{
+				if (!CaptureShape(field.Type))
+					return false;
+
+				fields.Add(new HirStorageField(field.Name, calls.Restore(field.Type).Identity));
+			}
+
+			shapes.Add(type, new HirStructShape(type, fields.ToImmutable()));
+			return true;
+		}
 	}
 
 	private static bool SameDefault(ExpressionSyntax expected, ExpressionSyntax actual)
@@ -663,7 +733,48 @@ internal static class ScalarBodyBindingQueries
 		return ReferenceEquals(type, TypeSymbol.Int) || ReferenceEquals(type, TypeSymbol.Bool);
 	}
 
+	/// <summary>
+	/// Retains current syntax slots for aggregate facts already captured by
+	/// the finite plan. They are not published on an unsupported or failed plan.
+	/// </summary>
 	private static ValueFact? CaptureValue(BindingContext context, ExpressionSyntax? expression, List<BinaryExpressionSyntax> binaries, CallCapture calls)
+	{
+		var fact = CaptureValueCore(context, expression, binaries, calls);
+		if (expression is null || fact is not (StructureValueFact or MemberFact or ArrayFact or ReplicationFact or IndexFact))
+			return fact;
+
+		var type = ProbeType(fact, calls.Names);
+		if (type is null || type.ReferenceMutable is not null)
+		{
+			calls.AggregatesComplete = false;
+			return fact;
+		}
+
+		ImmutableArray<int> fields = [];
+		if (fact is StructureValueFact initializer)
+		{
+			var names = initializer.Type.Structure!.Fields.Items.Select(field => field.Name).ToList();
+			fields = [.. initializer.Members.Items.Select(member => names.IndexOf(member.Name))];
+		}
+		else if (fact is MemberFact member)
+		{
+			var owner = ProbeType(member.Receiver, calls.Names);
+			if (owner?.Structure is not { } structure)
+			{
+				calls.AggregatesComplete = false;
+				return fact;
+			}
+
+			fields = [structure.Fields.Items.Select(field => field.Name).ToList().IndexOf(member.Name)];
+		}
+
+		if (fields.Any(ordinal => ordinal < 0) || !calls.Aggregates.TryAdd(expression, (type, fields)))
+			calls.AggregatesComplete = false;
+
+		return fact;
+	}
+
+	private static ValueFact? CaptureValueCore(BindingContext context, ExpressionSyntax? expression, List<BinaryExpressionSyntax> binaries, CallCapture calls)
 	{
 		if (expression is StructInitializationExpressionSyntax initializer)
 		{
@@ -1215,6 +1326,8 @@ internal static class ScalarBodyBindingQueries
 		public List<(CallExpressionSyntax Syntax, FunctionSymbol Target)> Targets { get; } = [];
 		public List<CallFact> Facts { get; } = [];
 		public Dictionary<StructureFact, StructTypeSymbol> Structures { get; } = [];
+		public Dictionary<ExpressionSyntax, (StorageType Type, ImmutableArray<int> FieldOrdinals)> Aggregates { get; } = new(ReferenceEqualityComparer.Instance);
+		public bool AggregatesComplete { get; set; } = true;
 
 		/// <summary>
 		/// Proves that every referenced type is available in the current

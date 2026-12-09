@@ -197,6 +197,54 @@ public sealed class BoundBodyTests : CompilerTestBase
 	}
 
 	[Fact]
+	public void AggregateBodyRetainsLogicalFieldsAndCheckedPlaces()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/AggregateBoundBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var structure = Assert.Single(body.StorageShapes.Values.OfType<HirStructShape>());
+		Assert.Equal(new[] { "X", "Y" }, structure.Fields.Select(field => field.Name));
+		var initializer = Assert.Single(body.Operations.OfType<HirStructValue>());
+		Assert.Equal(new[] { 1, 0 }, initializer.Fields.Select(field => field.FieldOrdinal));
+		var array = Assert.Single(body.Operations.OfType<HirArrayValue>());
+		Assert.Equal(3, array.Elements.Length);
+		var replication = Assert.Single(body.Operations.OfType<HirArrayReplication>());
+		Assert.Equal(2, replication.Extent);
+
+		var projections = body.Operations.OfType<HirIndexPlace>().ToArray();
+		Assert.Contains(projections, projection => projection.Extent == 3 && projection.IsWritable);
+		Assert.Contains(projections, projection => projection.Extent == 2 && !projection.IsWritable);
+		Assert.Contains(body.Operations.OfType<HirLoad>(), load => body.GetOperation(load.Place) is HirFieldPlace);
+		var fieldWrite = Assert.Single(body.Operations.OfType<HirAssignment>(), assignment => body.GetOperation(assignment.Place) is HirFieldPlace);
+		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(fieldWrite.Place));
+		Assert.Equal(structure.Type, field.Owner);
+		Assert.Equal(0, field.FieldOrdinal);
+
+		var invalidField = field with { FieldOrdinal = structure.Fields.Length };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(field.Id.Ordinal, invalidField) }));
+		var projection = projections[0];
+		var invalidIndex = projection with { Extent = projection.Extent + 1 };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(projection.Id.Ordinal, invalidIndex) }));
+		var invalidInitializer = initializer with { Fields = initializer.Fields.SetItem(0, initializer.Fields[0] with { FieldOrdinal = 0 }) };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(initializer.Id.Ordinal, invalidInitializer) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void AggregateBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "DefiniteAssignment/AggregateBoundBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("AggregateBoundBody", "DefiniteAssignment");
+		Assert.Equal(0, runCode);
+	}
+
+	[Fact]
 	public void ScalarUnaryBodyRetainsSelectedOperationsAndMutationPlaces()
 	{
 		var (_, context) = AnalyzeProject("DefiniteAssignment/ScalarUnaryBoundBody.cvl");

@@ -14,7 +14,7 @@ namespace Cvolo.Analysis.HIR;
 /// Only completed ordinary binding or its validated replay may enter here.
 /// This adapter does not select overloads or infer types for unsupported nodes.
 /// </summary>
-internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
+internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null)
 {
 	private readonly HirBodyRevision _revision = new();
 	private readonly List<HirOperation> _operations = [];
@@ -45,7 +45,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 		if (root is null)
 			return null;
 
-		var body = new HirBody(_revision, Signature(callable), [.. _locals], root, [.. _operations]);
+		var body = new HirBody(_revision, Signature(callable), [.. _locals], root, [.. _operations])
+		{
+			StorageShapes = aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty
+		};
 		if (!HirVerifier.IsValid(body))
 			return null;
 
@@ -55,6 +58,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 	private static bool IsScalar(TypeSymbol type)
 	{
 		return type == TypeSymbol.Int || type == TypeSymbol.Long || type == TypeSymbol.Bool;
+	}
+
+	private bool IsStorage(TypeSymbol type)
+	{
+		return IsScalar(type) || aggregates?.Shapes.ContainsKey(type.Identity) == true;
 	}
 
 	private HirOrigin Origin(SyntaxNode syntax)
@@ -174,7 +182,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 		{
 			case VariableDeclarationSyntax declaration:
 			{
-				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || !IsScalar(symbol.Type))
+				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || !IsStorage(symbol.Type)
+					|| symbol.IsHeapAllocated || symbol.IsRawPointer)
 					return null;
 
 				var value = declaration.Initializer is { } initializer ? BindValue(initializer) : null;
@@ -290,16 +299,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 	/// </summary>
 	private HirAssignment? BindAssignment(BinaryExpressionSyntax assignment)
 	{
-		if (assignment.Left is not IdentifierExpressionSyntax destination
-			|| FindLocal(destination.Name) is not { IsMutable: true } local
-			|| !context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
+		if (!context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
 			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
 			|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
-			|| selected.LeftType is not { } leftType || !leftType.Identity.Equals(local.Type)
-			|| BindValue(assignment.Right) is not { } value || !value.Type.Equals(local.Type))
+			|| selected.LeftType is not { } leftType
+			|| BindValue(assignment.Right) is not { } value || !value.Type.Equals(leftType.Identity)
+			|| BindPlace(assignment.Left) is not { IsWritable: true } place || !place.Type.Equals(value.Type))
 			return null;
 
-		var place = Add(new HirLocalPlace(NextId(), Origin(destination), local.Type, local.Id));
 		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id));
 	}
 
@@ -347,6 +354,92 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 		return Add(new HirUnary(NextId(), Origin(unary), selected.ResultType, selected, operand.Id));
 	}
 
+	/// <summary>
+	/// Materializes a lexical storage path from the checked finite binding
+	/// facts. Read-only paths are valid places but cannot be assignment targets.
+	/// </summary>
+	private HirPlace? BindPlace(ExpressionSyntax expression)
+	{
+		if (expression is IdentifierExpressionSyntax identifier && FindLocal(identifier.Name) is { } local)
+			return Add(new HirLocalPlace(NextId(), Origin(identifier), local.Type, local.Id, local.IsMutable));
+
+		if (aggregates is null || !aggregates.Expressions.TryGetValue(expression, out var fact))
+			return null;
+
+		if (expression is MemberAccessExpressionSyntax member && fact.FieldOrdinals.Length == 1
+			&& BindPlace(member.Expression) is { } receiver
+			&& aggregates.Shapes.GetValueOrDefault(receiver.Type) is HirStructShape structure)
+		{
+			var ordinal = fact.FieldOrdinals[0];
+			if (ordinal < 0 || ordinal >= structure.Fields.Length || !structure.Fields[ordinal].Type.Equals(fact.Type))
+				return null;
+
+			return Add(new HirFieldPlace(NextId(), Origin(member), fact.Type, receiver.IsWritable, receiver.Id, receiver.Type, ordinal));
+		}
+
+		if (expression is IndexExpressionSyntax index && BindPlace(index.Left) is { } array
+			&& aggregates.Shapes.GetValueOrDefault(array.Type) is HirArrayShape shape
+			&& shape.Element.Equals(fact.Type) && BindValue(index.Index) is { } subscript
+			&& subscript.Type.Equals(TypeSymbol.Int.Identity))
+			return Add(new HirIndexPlace(NextId(), Origin(index), fact.Type, array.IsWritable, array.Id, subscript.Id, shape.Extent));
+
+		return null;
+	}
+
+	/// <summary>
+	/// Aggregate formation uses the checked storage type and field slots.
+	/// Operand order is preserved even when declaration order differs.
+	/// </summary>
+	private HirValue? BindAggregate(ExpressionSyntax expression)
+	{
+		if (aggregates is null || !aggregates.Expressions.TryGetValue(expression, out var fact))
+			return null;
+
+		switch (expression)
+		{
+			case StructInitializationExpressionSyntax initializer:
+			{
+				if (fact.FieldOrdinals.Length != initializer.Initializers.Count)
+					return null;
+
+				var fields = ImmutableArray.CreateBuilder<HirFieldInitializer>();
+				for (var index = 0; index < initializer.Initializers.Count; index++)
+				{
+					if (BindValue(initializer.Initializers[index].Expression) is not { } value)
+						return null;
+
+					fields.Add(new HirFieldInitializer(fact.FieldOrdinals[index], value.Id));
+				}
+
+				return Add(new HirStructValue(NextId(), Origin(initializer), fact.Type, fields.ToImmutable()));
+			}
+
+			case ArrayInitializationExpressionSyntax array:
+			{
+				var elements = ImmutableArray.CreateBuilder<HirOperationId>();
+				foreach (var element in array.Elements)
+				{
+					if (BindValue(element) is not { } value)
+						return null;
+
+					elements.Add(value.Id);
+				}
+
+				return Add(new HirArrayValue(NextId(), Origin(array), fact.Type, elements.ToImmutable()));
+			}
+
+			case ArrayReplicationExpressionSyntax replication:
+				if (aggregates.Shapes.GetValueOrDefault(fact.Type) is not HirArrayShape shape
+					|| BindValue(replication.Value) is not { } repeated)
+					return null;
+
+				return Add(new HirArrayReplication(NextId(), Origin(replication), fact.Type, repeated.Id, shape.Extent));
+
+			default:
+				return null;
+		}
+	}
+
 	private HirValue? BindValue(ExpressionSyntax expression)
 	{
 		switch (expression)
@@ -365,6 +458,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 
 			case IdentifierExpressionSyntax identifier when FindLocal(identifier.Name) is { } local:
 				return Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));
+
+			case MemberAccessExpressionSyntax or IndexExpressionSyntax:
+				return BindPlace(expression) is { } place ? Add(new HirLoad(NextId(), Origin(expression), place.Type, place.Id)) : null;
+
+			case StructInitializationExpressionSyntax or ArrayInitializationExpressionSyntax or ArrayReplicationExpressionSyntax:
+				return BindAggregate(expression);
 
 			case UnaryExpressionSyntax unary:
 				return BindUnary(unary);

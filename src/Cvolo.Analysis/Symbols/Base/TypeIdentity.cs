@@ -56,6 +56,17 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal int ConstructedArity => _kind == Kind.Constructed ? _components.Length - 1 : 0;
 
+	internal bool IsNominalDeclaration => _kind == Kind.Declaration;
+
+	/// <summary>
+	/// Checks the logical array contract without reconstructing a symbol or
+	/// consulting a layout service.
+	/// </summary>
+	internal bool MatchesArray(TypeIdentity element, int extent)
+	{
+		return _kind == Kind.Array && _value == extent && _components[0].Equals(element);
+	}
+
 	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components, PackageDeclarationKey? declarationKey = null, TypeUniverse? universe = null)
 	{
 		_kind = kind;
