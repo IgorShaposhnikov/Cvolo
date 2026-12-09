@@ -104,10 +104,12 @@ public sealed class SnapshotTests
 	/// Only call-resolution findings are provisional when package declarations
 	/// are unavailable. Independent immutability and parser errors remain errors.
 	/// </summary>
-	[Fact]
-	public void PartialSnapshot_MarksCallResolutionButNotIndependentErrors()
+	[Theory]
+	[InlineData("MissingCall()", "CVL1078")]
+	[InlineData("ParityPackage.PackageValue(1)", "CVL4129")]
+	public void PartialSnapshot_MarksCallResolutionButNotIndependentErrors(string callExpression, string expectedId)
 	{
-		const string source = "int Main() { val count = 1; count = 2; MissingCall(); return count; }";
+		var source = $"int Main() {{ val count = 1; count = 2; {callExpression}; return count; }}";
 		using var fixture = TempProject.Create(("Main.cvl", source), ("Broken.cvl", "int Broken( {"));
 		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
 		var complete = project.InitialSnapshot;
@@ -122,7 +124,7 @@ public sealed class SnapshotTests
 		foreach (var snapshot in new[] { complete, partial })
 		{
 			var diagnostics = snapshot.GetDocument(main).GetDiagnostics();
-			var call = Assert.Single(diagnostics.Where(d => d.Id == "CVL1078" || d.Id == "CVL4084"));
+			var call = Assert.Single(diagnostics.Where(d => d.Id == expectedId));
 			Assert.Equal(snapshot.IsPartial, call.IsProvisional);
 			Assert.Equal(DiagnosticSeverity.Error, call.Severity);
 			var assignment = Assert.Single(diagnostics.Where(d => d.Id == "CVL4011"));

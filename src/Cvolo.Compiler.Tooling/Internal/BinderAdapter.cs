@@ -259,11 +259,29 @@ internal static class BinderAdapter
 				// Missing package declarations can change the candidate set for a call.
 				// Preserve the finding and its original severity; the editor may present
 				// its uncertainty without treating the incomplete universe as valid.
+				var callArguments = new HashSet<(DocumentId Document, int Start, int Length)>();
+				foreach (var (documentId, unit) in unitsByDocument)
+				{
+					foreach (var call in Descendants(unit).OfType<CallExpressionSyntax>())
+					{
+						if (call.FunctionName.Contains('.', StringComparison.Ordinal))
+							callArguments.Add((documentId, call.ArgumentListSpan.Start, call.ArgumentListSpan.Length));
+					}
+				}
+
+				// The unresolved receiver diagnostic shares its id with other unknown
+				// type expressions. Only the argument span of a dotted call identifies
+				// the call-resolution path; do not classify every CVL4129 as provisional.
 				semantic = semantic.Select(diagnostic =>
-					diagnostic.Severity == DiagnosticSeverity.Error
-					&& diagnostic.Id is DiagnosticIds.UnresolvedFunctionCall or DiagnosticIds.NoOverloadOfFunctionMatchesArgumentTypes
-						? diagnostic with { IsProvisional = true }
-						: diagnostic).ToArray();
+				{
+					var isCallResolution = diagnostic.Id is DiagnosticIds.UnresolvedFunctionCall or DiagnosticIds.NoOverloadOfFunctionMatchesArgumentTypes
+						|| (diagnostic.Id == DiagnosticIds.UnknownTypeInExpression
+							&& callArguments.Contains((diagnostic.Location.DocumentId, diagnostic.Location.Span.Start, diagnostic.Location.Span.Length)));
+					if (diagnostic.Severity == DiagnosticSeverity.Error && isCallResolution)
+						return diagnostic with { IsProvisional = true };
+
+					return diagnostic;
+				}).ToArray();
 			}
 
 			// A syntax error in one editor document must never mute legitimate
