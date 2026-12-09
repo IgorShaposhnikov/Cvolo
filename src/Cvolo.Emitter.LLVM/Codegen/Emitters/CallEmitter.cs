@@ -293,7 +293,9 @@ internal sealed class CallEmitter(
 			}
 		}
 
-		var actualParamOffset = paramOffset + (isExtensionCall ? 1 : 0);
+		// A supplied destination and the selected receiver describe the same
+		// parameter slot for constructor calls, not two independent parameters.
+		var actualParamOffset = isExtensionCall ? 1 : paramOffset;
 		var effectiveArguments = BindingContext.GetEffectiveCallArguments(call);
 
 		for (var i = 0; i < effectiveArguments.Count; i++)
