@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Resolution;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -24,12 +26,12 @@ public sealed partial class BindingContext
 	/// The same entry is constructed by checked query replay and constructor
 	/// delegation. Source syntax is never extended by omitted operands.
 	/// </summary>
-	internal void PublishSelectedCall(CallExpressionSyntax call, FunctionSymbol target, IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions)
+	internal void PublishSelectedCall(CallExpressionSyntax call, FunctionSymbol target, IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions, IReadOnlyList<TypeSymbol> argumentTypes)
 	{
 		var receiverCount = target.IsAssociated ? 0 : target.DeclaredParameterStart;
 		var parameters = target.Parameters.Skip(receiverCount).ToArray();
 		var selected = CreateSelectedInvocation(call, target, GetSelectedCallableIdentity(target), target.Name, target.ReturnType,
-			parameters, receiverCount, target.CallableKind, false, target.IsNativeAbi || target.IsExtern || target.IsExported, target.IsVariadic, defaults, expressions);
+			parameters, receiverCount, target.CallableKind, false, target.IsNativeAbi || target.IsExtern || target.IsExported, target.IsVariadic, defaults, expressions, argumentTypes);
 		_selectedInvocations[call] = selected;
 		ResolvedCalls[call] = target;
 	}
@@ -38,16 +40,16 @@ public sealed partial class BindingContext
 	/// Publishes a nominal delegate invocation without treating its hidden thunk
 	/// context as a source parameter or allowing declaration defaults.
 	/// </summary>
-	internal void PublishSelectedDelegateCall(CallExpressionSyntax call, DelegateTypeSymbol target)
+	internal void PublishSelectedDelegateCall(CallExpressionSyntax call, DelegateTypeSymbol target, IReadOnlyList<TypeSymbol> argumentTypes)
 	{
 		_selectedInvocations[call] = CreateSelectedInvocation(call, target, target.Identity, target.Name, target.ReturnType,
-			target.Parameters, 0, CallableKind.Free, true, target.IsNative, false, [], []);
+			target.Parameters, 0, CallableKind.Free, true, target.IsNative, false, [], [], argumentTypes);
 		ResolvedDelegateCalls[call] = target;
 	}
 
 	private SelectedInvocation CreateSelectedInvocation(CallExpressionSyntax call, object target, TypeIdentity identity, string name,
 		TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters, int receiverCount, CallableKind kind, bool isDelegate, bool isNative,
-		bool isVariadic, IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions)
+		bool isVariadic, IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions, IReadOnlyList<TypeSymbol> argumentTypes)
 	{
 		if (defaults.Count != expressions.Count)
 			throw new ArgumentException("Every omitted value must have a matching compatibility expression.", nameof(expressions));
@@ -69,7 +71,8 @@ public sealed partial class BindingContext
 				int? parameterOrdinal = parameter is null ? null : receiverCount + index;
 				var origin = new HirOrigin(file.FilePath, omitted ? call.ArgumentListSpan : arguments[index].Span, omitted ? parameterOrdinal : null);
 				var defaultArgument = omitted ? defaults[index - call.WrittenArgumentCount] : null;
-				operands.Add(new HirCallArgument(parameterOrdinal, parameter?.Type, parameter?.PassingMode ?? HirPassingMode.Variadic, origin, defaultArgument));
+				var conversion = CaptureArgumentConversion(index, arguments[index], parameter is null ? null : parameters[index].Type, defaultArgument, argumentTypes);
+				operands.Add(new HirCallArgument(parameterOrdinal, parameter?.Type, parameter?.PassingMode ?? HirPassingMode.Variadic, origin, defaultArgument, conversion));
 			}
 
 			var candidate = new HirCallSelection(signature, kind, receiverCount, isDelegate, isNative, isVariadic, call.WrittenArgumentCount, operands.MoveToImmutable());
@@ -78,6 +81,52 @@ public sealed partial class BindingContext
 		}
 
 		return new SelectedInvocation(target, selection, [.. defaults], arguments, [.. parameters.Select(parameter => parameter.Type)]);
+	}
+
+	/// <summary>
+	/// Captures adjustment of the selected argument using the types already
+	/// supplied to overload resolution. This does not perform candidate lookup.
+	/// Unsupported or erroneous legacy operands carry no conversion fact.
+	/// </summary>
+	private HirArgumentConversion? CaptureArgumentConversion(int index, ExpressionSyntax expression, TypeSymbol? target,
+		BoundDefaultArgument? defaultArgument, IReadOnlyList<TypeSymbol> argumentTypes)
+	{
+		if (defaultArgument is not null)
+			return new HirArgumentConversion(CallArgumentConversionKind.DefaultMaterialization, null, target?.Identity);
+
+		if (index >= argumentTypes.Count)
+			return null;
+
+		var source = argumentTypes[index];
+		if (target is null)
+			return new HirArgumentConversion(CallArgumentConversionKind.Variadic, source.Identity, null);
+
+		var conversion = CallArgumentSemantics.Classify(target, source, expression, this);
+		if (conversion is null)
+			return null;
+
+		var sourceIdentity = source == OverloadResolver.DeferredCallableArgument ? null : source.Identity;
+		return new HirArgumentConversion(conversion.Value.Kind, sourceIdentity, target.Identity);
+	}
+
+	/// <summary>
+	/// Returns the selected semantic conversion for an effective argument.
+	/// Backend ABI packing remains separate from this source-level contract.
+	/// </summary>
+	public CallArgumentConversionKind? GetSelectedCallConversion(CallExpressionSyntax call, int index, TypeSymbol source, TypeSymbol target)
+	{
+		var selection = GetCallSelection(call);
+		if (selection is null || index < 0 || index >= selection.Arguments.Length)
+			return null;
+
+		var conversion = selection.Arguments[index].Conversion;
+		// The legacy emitter may still materialize declaration defaults or
+		// contextual delegate values through a different representation.
+		// Only consume a source conversion for its exact semantic operands.
+		if (conversion is null || !source.Identity.Equals(conversion.Source) || !target.Identity.Equals(conversion.Target))
+			return null;
+
+		return conversion.Kind;
 	}
 
 	private static HirPassingMode PassingMode(TypeSymbol type)

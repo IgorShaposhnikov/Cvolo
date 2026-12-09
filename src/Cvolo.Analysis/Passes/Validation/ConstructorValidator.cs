@@ -152,7 +152,7 @@ internal sealed class ConstructorValidator(
 				validateExpression(expression, scope);
 			}
 
-			context.PublishConstructorDelegation(callerName, ctor, call, target, defaults, expressions);
+			context.PublishConstructorDelegation(callerName, ctor, call, target, defaults, expressions, writtenArgTypes);
 
 			// 4. Accessibility: the target must be visible from the delegating constructor.
 			if (target.Visibility == Visibility.Private

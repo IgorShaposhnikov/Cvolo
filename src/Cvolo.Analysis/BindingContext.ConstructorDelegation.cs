@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
@@ -23,9 +24,9 @@ public sealed partial class BindingContext
 	}
 
 	internal void PublishConstructorDelegation(string callerName, ConstructorDeclarationSyntax constructor, CallExpressionSyntax call, FunctionSymbol target,
-		IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions)
+		IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions, IReadOnlyList<TypeSymbol> argumentTypes)
 	{
-		PublishSelectedCall(call, target, defaults, expressions);
+		PublishSelectedCall(call, target, defaults, expressions, argumentTypes);
 		_constructorDelegationCalls[callerName] = call;
 		_constructorDelegationOrigins[constructor] = call;
 	}

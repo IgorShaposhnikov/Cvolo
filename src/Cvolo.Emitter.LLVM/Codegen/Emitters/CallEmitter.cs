@@ -1,6 +1,7 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -450,20 +451,25 @@ internal sealed class CallEmitter(
 			}
 			else if (paramTy is not null)
 			{
-				if (TypeSymbol.IsFloatingPointType(paramTy) && TypeSymbol.IsIntegerType(valTy))
+				var conversion = BindingContext.GetSelectedCallConversion(call, i, valTy, paramTy);
+				var legacyConversion = conversion is null;
+				if (conversion == CallArgumentConversionKind.IntegerToFloating
+					|| (legacyConversion && TypeSymbol.IsFloatingPointType(paramTy) && TypeSymbol.IsIntegerType(valTy)))
 				{
 					val = TypeSymbol.IsSignedIntegerType(valTy)
 						? Builder.BuildSIToFP(val, codegen.Types.Lower(paramTy), "call_sitofp")
 						: Builder.BuildUIToFP(val, codegen.Types.Lower(paramTy), "call_uitofp");
 					valTy = paramTy;
 				}
-				else if (TypeSymbol.IsIntegerType(valTy) && TypeSymbol.IsIntegerType(paramTy))
+				else if (conversion == CallArgumentConversionKind.IntegerWidth
+					|| (legacyConversion && TypeSymbol.IsIntegerType(valTy) && TypeSymbol.IsIntegerType(paramTy)))
 				{
 					val = coercion.CoerceIntegerWidth(val, valTy, paramTy);
 					valTy = paramTy;
 				}
 
-				else if (valTy.Equals(TypeSymbol.Float) && paramTy.Equals(TypeSymbol.Double))
+				else if (conversion == CallArgumentConversionKind.FloatToDouble
+					|| (legacyConversion && valTy.Equals(TypeSymbol.Float) && paramTy.Equals(TypeSymbol.Double)))
 				{
 					val = coercion.CoerceFloatWidth(val, valTy, paramTy);
 					valTy = paramTy;

@@ -202,7 +202,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 				argument = Add(new HirDefault(NextId(), origin, parameter.Type.Identity, omitted));
 			}
 
-			if (argument is null || !argument.Type.Equals(parameter.Type.Identity))
+			if (argument is null || !argument.Type.Equals(parameter.Type.Identity)
+				|| selection.Arguments[index].Conversion is null)
 				return null;
 
 			arguments.Add(argument.Id);

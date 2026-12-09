@@ -561,7 +561,7 @@ internal sealed class ExpressionValidator(
 						Check(insertedArgument, scope);
 					}
 
-					context.PublishSelectedCall(call, func, omittedDefaults, insertedArguments);
+					context.PublishSelectedCall(call, func, omittedDefaults, insertedArguments, argTypes);
 					var effectiveArguments = context.GetEffectiveCallArguments(call);
 
 					// Target-type any deferred lambda/group arguments against the callee's
@@ -1145,7 +1145,7 @@ internal sealed class ExpressionValidator(
 		if (!Calls.TryResolveDelegateInvocation(call, scope, out var delegateType) || delegateType is null)
 			return false;
 
-		context.PublishSelectedDelegateCall(call, delegateType);
+		context.PublishSelectedDelegateCall(call, delegateType, argumentTypes);
 
 		// Delegate calls do not pass through ordinary function overload resolution, so validate
 		// their argument shape explicitly. Reuse the ordinary signature compatibility rules to

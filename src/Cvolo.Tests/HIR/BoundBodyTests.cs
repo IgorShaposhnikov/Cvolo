@@ -40,6 +40,10 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(2, context.GetEffectiveCallArguments(syntax).Count);
 		Assert.Equal(omitted.Value, Assert.Single(context.GetSelectedCallDefaults(syntax)));
 		Assert.Same(context.GetCallSelection(syntax), call.Selection);
+		Assert.Equal(CallArgumentConversionKind.Identity, call.Selection.Arguments[0].Conversion!.Kind);
+		Assert.Equal(TypeSymbol.Int.Identity, call.Selection.Arguments[0].Conversion!.Source);
+		Assert.Equal(CallArgumentConversionKind.DefaultMaterialization, call.Selection.Arguments[1].Conversion!.Kind);
+		Assert.Null(call.Selection.Arguments[1].Conversion!.Source);
 		Assert.Equal(0, call.Selection.ReceiverParameterCount);
 		Assert.Equal(1, call.Selection.Arguments[1].ParameterOrdinal);
 		Assert.Equal(omitted.Origin, call.Selection.Arguments[1].Origin);
@@ -64,6 +68,10 @@ public sealed class BoundBodyTests : CompilerTestBase
 			Arguments = call.Selection.Arguments.SetItem(1, call.Selection.Arguments[1] with { ParameterOrdinal = 2 })
 		};
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { Selection = wrongSelection }) }));
+		var wrongConversion = call.Selection.Arguments[0].Conversion! with { Target = TypeSymbol.Bool.Identity };
+		var invalidArgument = call.Selection.Arguments[0] with { Conversion = wrongConversion };
+		var invalidSelection = call.Selection with { Arguments = call.Selection.Arguments.SetItem(0, invalidArgument) };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { Selection = invalidSelection }) }));
 		Assert.True(HirVerifier.IsValid(body));
 	}
 

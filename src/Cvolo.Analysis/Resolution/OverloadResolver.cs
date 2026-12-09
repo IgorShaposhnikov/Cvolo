@@ -957,81 +957,11 @@ internal sealed class OverloadResolver(BindingContext context)
 				? call.Arguments[i - expressionOffset]
 				: null;
 
-			if (argument == UnresolvedArgument)
+			var conversion = CallArgumentSemantics.Classify(parameter, argument, argumentExpression, context);
+			if (conversion is null)
 				return null;
 
-			if (argument == DeferredCallableArgument)
-			{
-				if (parameter is not DelegateTypeSymbol)
-					return null;
-
-				ranks.Add(4);
-				continue;
-			}
-
-			int rank;
-			if (parameter.Equals(argument))
-			{
-				rank = 4;
-			}
-			else if (argument.Equals(TypeSymbol.Null)
-					 && (parameter is RawPointerTypeSymbol
-						 || parameter is UnionTypeSymbol { IsOption: true }
-						 || parameter is DelegateTypeSymbol { IsNative: true }))
-			{
-				rank = 3;
-			}
-			else if (parameter is PointerTypeSymbol parameterPointer
-					 && argument is PointerTypeSymbol argumentPointer
-					 && parameterPointer.ReferencedType is SliceTypeSymbol sliceType
-					 && argumentPointer.ReferencedType is ArrayTypeSymbol arrayType
-					 && sliceType.ElementType.Equals(arrayType.ElementType))
-			{
-				if (parameterPointer.IsMutable && !argumentPointer.IsMutable)
-					return null;
-				rank = parameterPointer.IsMutable == argumentPointer.IsMutable ? 3 : 2;
-			}
-			else if (parameter is PointerTypeSymbol pointerParameter
-					 && argument is PointerTypeSymbol pointerArgument
-					 && pointerParameter.ReferencedType.Equals(pointerArgument.ReferencedType))
-			{
-				if (pointerParameter.IsMutable && !pointerArgument.IsMutable)
-					return null;
-				rank = pointerParameter.IsMutable == pointerArgument.IsMutable ? 3 : 2;
-			}
-			else if (parameter is SliceTypeSymbol slice && argument is ArrayTypeSymbol array
-					 && slice.ElementType.Equals(array.ElementType))
-			{
-				rank = 3;
-			}
-			else if (parameter is PointerTypeSymbol pointer && pointer.ReferencedType.Equals(argument))
-			{
-				rank = 2;
-			}
-			else if (argument is PointerTypeSymbol dereferencedArgumentPointer && parameter.Equals(dereferencedArgumentPointer.ReferencedType))
-			{
-				rank = 2;
-			}
-			else if (NumericConversionSemantics.IsImplicitConversionAllowed(parameter, argument, argumentExpression, context))
-			{
-				rank = 1;
-			}
-			else if (TypeSymbol.IsNumericIntegerType(parameter) && TypeSymbol.IsNumericIntegerType(argument) && !parameter.Equals(argument))
-			{
-				rank = 1;
-			}
-			else if (parameter.Name == "string"
-					 && ((argument is ArrayTypeSymbol charArray && charArray.ElementType.Name == "char")
-						 || (argument is SliceTypeSymbol charSlice && charSlice.ElementType.Name == "char")))
-			{
-				rank = 1;
-			}
-			else
-			{
-				return null;
-			}
-
-			ranks.Add(rank);
+			ranks.Add(conversion.Value.Rank);
 		}
 
 		if (isVariadic && explicitCount >= parameterTypes.Count)

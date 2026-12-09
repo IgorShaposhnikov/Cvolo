@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.HIR;
@@ -19,13 +20,20 @@ internal enum HirPassingMode
 /// A variadic operand has no declared parameter identity.
 /// </summary>
 internal sealed record HirCallArgument(int? ParameterOrdinal, TypeIdentity? ParameterType, HirPassingMode PassingMode, HirOrigin Origin,
-	BoundDefaultArgument? Default);
+	BoundDefaultArgument? Default, HirArgumentConversion? Conversion);
+
+/// <summary>
+/// Frozen source-to-parameter conversion, without a revision-local symbol or
+/// syntax reference. Target-typed values and canonical defaults are produced
+/// directly in their selected parameter type.
+/// </summary>
+internal sealed record HirArgumentConversion(CallArgumentConversionKind Kind, TypeIdentity? Source, TypeIdentity? Target);
 
 /// <summary>
 /// Immutable selection shared by scalar HIR, checked Result and the legacy
 /// executable adapter. Signature parameters are the declared arguments only.
-/// Receiver position is fixed here; receiver capability, expression conversion,
-/// ownership proof and evaluation operations are not a completed body HIR.
+/// Receiver position and admitted argument conversions are fixed here; receiver
+/// capability, ownership proof and evaluation operations are not completed body HIR.
 /// </summary>
 internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kind, int ReceiverParameterCount, bool IsDelegate,
 	bool IsNative, bool IsVariadic, int WrittenArgumentCount, ImmutableArray<HirCallArgument> Arguments)
@@ -41,6 +49,16 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 		for (var index = 0; index < Arguments.Length; index++)
 		{
 			var argument = Arguments[index];
+			if (argument.Conversion is { } conversion)
+			{
+				var producedInTarget = conversion.Kind is CallArgumentConversionKind.TargetTypedCallable or CallArgumentConversionKind.DefaultMaterialization;
+				if (!Equals(conversion.Target, argument.ParameterType)
+					|| producedInTarget != (conversion.Source is null)
+					|| conversion.Kind == CallArgumentConversionKind.Identity && !Equals(conversion.Source, conversion.Target)
+					|| (conversion.Kind == CallArgumentConversionKind.DefaultMaterialization) != (argument.Default is not null)
+					|| (conversion.Kind == CallArgumentConversionKind.Variadic) != (argument.ParameterOrdinal is null))
+					return false;
+			}
 			if (index >= Signature.Parameters.Length)
 			{
 				if (!IsVariadic || index >= WrittenArgumentCount || argument.PassingMode != HirPassingMode.Variadic

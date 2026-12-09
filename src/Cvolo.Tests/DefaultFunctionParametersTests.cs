@@ -136,6 +136,11 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		Assert.Equal(2, selection.Arguments[1].ParameterOrdinal);
 		Assert.Equal(2, selection.Arguments[1].Origin.DefaultParameter);
 		Assert.Equal(TypeSymbol.Float.Identity, selection.Arguments[0].ParameterType);
+		var conversion = Assert.IsType<HirArgumentConversion>(selection.Arguments[0].Conversion);
+		Assert.Equal(Cvolo.Analysis.Semantics.CallArgumentConversionKind.IntegerToFloating, conversion.Kind);
+		Assert.Equal(TypeSymbol.Int.Identity, conversion.Source);
+		Assert.Equal(TypeSymbol.Float.Identity, conversion.Target);
+		Assert.Equal(Cvolo.Analysis.Semantics.CallArgumentConversionKind.DefaultMaterialization, selection.Arguments[1].Conversion!.Kind);
 		Assert.Equal(TypeSymbol.Int.Identity, selection.Arguments[1].ParameterType);
 		Assert.Equal("7", selection.Arguments[1].Default!.Value);
 

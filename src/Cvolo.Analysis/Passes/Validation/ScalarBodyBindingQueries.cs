@@ -168,7 +168,8 @@ internal static class ScalarBodyBindingQueries
 		{
 			var (syntax, target) = calls.Targets[operation.Index];
 			var defaults = operation.Defaults.Items.Select(argument => argument.CreateExpression(syntax.ArgumentListSpan)).ToArray();
-			return (Syntax: syntax, Target: target, Defaults: operation.Defaults.Items, Expressions: defaults);
+			return (Syntax: syntax, Target: target, Defaults: operation.Defaults.Items, Expressions: defaults,
+				ArgumentTypes: operation.ArgumentTypes.Items.Select(calls.Restore).ToArray());
 		}).ToArray();
 
 		foreach (var local in locals)
@@ -183,7 +184,7 @@ internal static class ScalarBodyBindingQueries
 
 		foreach (var invocation in invocations)
 		{
-			context.PublishSelectedCall(invocation.Syntax, invocation.Target, invocation.Defaults, invocation.Expressions);
+			context.PublishSelectedCall(invocation.Syntax, invocation.Target, invocation.Defaults, invocation.Expressions, invocation.ArgumentTypes);
 		}
 
 		foreach (var warning in result.Warnings.Items)
