@@ -130,7 +130,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			}
 
 			IReadOnlyList<FunctionDeclarationSyntax> defaults = [];
-			var defaultKey = matches.Count > 0 ? null : CaptureDefault(member, protocol, out defaults);
+			var defaultKey = matches.Count > 0 ? null : CaptureDefault(member, protocol, baseType, out defaults);
 			if (matches.Count == 1)
 			{
 				witnesses.Add(new ProtocolMemberWitness(member, matches[0], null));
@@ -262,7 +262,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// Returns whether the protocol or the owning base protocol supplies a canonical default
 	/// implementation for the requested member.
 	/// </summary>
-	private DefaultMatchKey CaptureDefault(ProtocolMethodDeclarationSyntax member, ProtocolTypeSymbol protocol, out IReadOnlyList<FunctionDeclarationSyntax> matches)
+	private DefaultMatchKey CaptureDefault(ProtocolMethodDeclarationSyntax member, ProtocolTypeSymbol protocol, TypeSymbol subject, out IReadOnlyList<FunctionDeclarationSyntax> matches)
 	{
 		var selected = new List<FunctionDeclarationSyntax>();
 		matches = selected.AsReadOnly();
@@ -273,8 +273,6 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		if (context.ProtocolEffectiveMembers.TryGetValue(protocolName, out var effective))
 		{
 			var owner = effective.FirstOrDefault(entry => ReferenceEquals(entry.Member, member));
-			if (owner == default)
-				owner = effective.FirstOrDefault(entry => entry.Member.Name == member.Name);
 			if (owner != default)
 			{
 				ownerName = owner.OwnerProtocol;
@@ -283,13 +281,34 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 			}
 		}
 
-		// Capture only defaults for this requirement. Resolve their canonical signatures in
-		// the current context before publishing immutable evidence to the query runtime.
 		if (!context.ProtocolDefaults.TryGetValue(ownerName, out var defaults))
 		{
 			return new DefaultMatchKey(ownerName, member.Name, null, new CanonicalSignatureSet([]));
 		}
 
+		// A closed requirement and its default each bind in their own declaration
+		// environment. The registered default signature already retains its exact types.
+		if (protocol.GenericParameters.Count == 0 || protocol.BoundTypeArguments is not null || protocol.OpenApplication is not null)
+		{
+			var probes = new List<MemberMatchKey>();
+			foreach (var (defaultName, declaration) in defaults)
+			{
+				if (defaultName != member.Name || context.FindDeclaredExtensionSymbol(declaration) is not { } symbol)
+					continue;
+
+				var probe = CaptureMemberMatch(member, symbol, protocol, subject);
+				if (!probe.HasBoundRequirement)
+					continue;
+
+				probes.Add(probe);
+				if (context.SemanticQueries.Get(MemberMatch, probe))
+					selected.Add(declaration);
+			}
+
+			return new DefaultMatchKey(ownerName, member.Name, null, new CanonicalSignatureSet([]), new EvidenceList<MemberMatchKey>(probes));
+		}
+
+		// Preserve the existing topology check for an unapplied generic definition.
 		var memberToken = ProtocolCanonicalizer.BuildMemberToken(
 			member, ownerGenerics, context, selfReplacement: null, protocol.GenericTypeArguments);
 		var tokens = new List<string>();
@@ -308,7 +327,7 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 		return new DefaultMatchKey(ownerName, member.Name, memberToken, signatures);
 	}
 
-	private sealed record DefaultMatchKey(string Owner, string Member, string? RequiredToken, CanonicalSignatureSet Signatures);
+	private sealed record DefaultMatchKey(string Owner, string Member, string? RequiredToken, CanonicalSignatureSet Signatures, EvidenceList<MemberMatchKey>? BoundCandidates = null);
 
 	/// <summary>
 	/// Determines default applicability from the observed signature set, including
@@ -317,8 +336,11 @@ internal sealed class ProtocolConformance(BindingContext context, InterfaceConfo
 	/// </summary>
 	private static readonly QueryDefinition<DefaultMatchKey, bool> DefaultMemberMatch = new("conformance.protocol.default", (query, key) =>
 	{
+		if (key.BoundCandidates is { } candidates)
+			return candidates.Items.Any(candidate => query.Require(MemberMatch, candidate));
+
 		return key.RequiredToken is not null && key.Signatures.Tokens.Contains(key.RequiredToken, StringComparer.Ordinal);
-	}, revisionIndependent: true);
+	});
 
 	/// <summary>
 	/// Returns the declared generic arity of a concrete generic struct or union instance.

@@ -179,6 +179,21 @@ public sealed class ProtocolsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A default of a closed generic protocol is selected in the declaration
+	/// environment even when the consumer defines a conflicting type alias.
+	/// </summary>
+	[Fact]
+	public void GenericProtocolDefaultUsesDeclarationSignature()
+	{
+		const string folder = "Protocols/DefaultDefinitionScope";
+		var (exitCode, stdout, stderr) = RunCompiler(folder);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, folder);
+
+		var (runCode, _) = ExecuteBinary("DefaultDefinitionScope", folder);
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
 	/// The production structural matcher observes current protocol signatures and
 	/// visible extension methods. Removing a required method must reject conformance
 	/// even after successful semantic member queries.
