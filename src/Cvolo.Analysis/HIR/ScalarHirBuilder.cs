@@ -800,6 +800,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirPlace? BindPlace(ExpressionSyntax expression)
 	{
+		if (context.ResolvedReceiverFields.TryGetValue(expression, out var receiverField))
+			return BindReceiverField(expression, receiverField);
+
 		if (expression is IdentifierExpressionSyntax identifier && FindLocal(identifier.Name) is { } local)
 			return Add(new HirLocalPlace(NextId(), Origin(identifier), local.Type, local.Id, local.IsMutable));
 
@@ -837,6 +840,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return Add(new HirIndexPlace(NextId(), Origin(index), fact.Type, array.IsWritable, array.Id, subscript.Id, shape.Extent));
 
 		return null;
+	}
+
+	/// <summary>
+	/// Projects the selected logical field from the actual enclosing reference.
+	/// The receiver's referent controls access; no member lookup is repeated.
+	/// </summary>
+	private HirFieldPlace? BindReceiverField(ExpressionSyntax expression, (TypeIdentity Owner, TypeIdentity Type, int Ordinal) field)
+	{
+		if (FindLocal("this") is not { IsParameter: true } local || local.Id.Ordinal != 0
+			|| _shapes.GetValueOrDefault(local.Type) is not HirReferenceShape reference || !reference.Referent.Equals(field.Owner)
+			|| _shapes.GetValueOrDefault(field.Owner) is not HirStructShape structure
+			|| field.Ordinal < 0 || field.Ordinal >= structure.Fields.Length || !structure.Fields[field.Ordinal].Type.Equals(field.Type))
+			return null;
+
+		var origin = Origin(expression);
+		var slot = Add(new HirLocalPlace(NextId(), origin, local.Type, local.Id, local.IsMutable));
+		var load = Add(new HirLoad(NextId(), origin, slot.Type, slot.Id));
+		if (Dereference(load) is not { } referent)
+			return null;
+
+		return Add(new HirFieldPlace(NextId(), origin, field.Type, referent.IsWritable, referent.Id, field.Owner, field.Ordinal));
 	}
 
 	/// <summary>
@@ -930,6 +954,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case BooleanLiteralExpressionSyntax boolean:
 				return Add(new HirBoolean(NextId(), Origin(boolean), TypeSymbol.Bool.Identity, boolean.Value));
+
+			case IdentifierExpressionSyntax identifier when context.ResolvedReceiverFields.ContainsKey(identifier):
+				return BindPlace(identifier) is { } field ? Add(new HirLoad(NextId(), Origin(identifier), field.Type, field.Id)) : null;
 
 			case IdentifierExpressionSyntax identifier when FindLocal(identifier.Name) is { } local:
 				return Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));

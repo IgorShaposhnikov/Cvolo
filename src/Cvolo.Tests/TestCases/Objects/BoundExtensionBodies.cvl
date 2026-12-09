@@ -29,6 +29,16 @@ extension Counter
         Update(value);
     }
 
+    int ReadExplicit(ref this)
+    {
+        return this.Value;
+    }
+
+    void UpdateExplicit(refvar this, int value)
+    {
+        this.Value = value;
+    }
+
     int .Twice(int value)
     {
         return value * 2;
@@ -39,5 +49,11 @@ int main()
 {
     var Counter counter(Value: 3);
     counter.UpdateViaSibling(7);
-    return counter.ReadViaSibling(Counter.Twice(2)) - 11;
+    if (counter.ReadViaSibling(Counter.Twice(2)) != 11)
+    {
+        return 1;
+    }
+
+    counter.UpdateExplicit(9);
+    return counter.ReadExplicit() - 9;
 }

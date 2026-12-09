@@ -19,6 +19,12 @@ public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable)
 	/// of materialized default implementations for nested specialization demands.
 	/// </summary>
 	internal IReadOnlyList<ProtocolConformanceEvidence> ProtocolProofs { get; init; } = [];
+	/// <summary>
+	/// Declaration slot of a struct field lifted into an extension's scope.
+	/// Ordinary locals with the same name do not inherit this binding.
+	/// </summary>
+	internal (TypeIdentity Owner, TypeIdentity Type, int Ordinal)? ReceiverField { get; init; }
+
 	public bool IsMutable { get; } = isMutable;
 	/// <summary>
 	/// Source-level `val` (distinct from a legacy bare typed declaration).

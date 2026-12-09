@@ -803,6 +803,46 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Single(body.Operations.OfType<HirBinary>());
 	}
 
+	/// <summary>
+	/// Lifted and explicitly qualified receiver fields denote the same logical
+	/// slot, with the access mode of the enclosing receiver reference.
+	/// </summary>
+	[Theory]
+	[InlineData("Read", false)]
+	[InlineData("ReadExplicit", false)]
+	[InlineData("Update", true)]
+	[InlineData("UpdateExplicit", true)]
+	public void ExtensionFieldsRetainSelectedReceiverSlot(string name, bool isWrite)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Counter");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var field = Assert.Single(body.Operations.OfType<HirFieldPlace>());
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[field.Owner]);
+		Assert.Equal("Value", shape.Fields[field.FieldOrdinal].Name);
+		Assert.Equal(TypeSymbol.Int.Identity, field.Type);
+		Assert.Equal(isWrite, field.IsWritable);
+		var receiver = Assert.IsType<HirDereferencePlace>(body.GetOperation(field.Receiver));
+		var reference = Assert.IsType<HirLoad>(body.GetOperation(receiver.Reference));
+		var slot = Assert.IsType<HirLocalPlace>(body.GetOperation(reference.Place));
+		Assert.Equal(body.Receiver, slot.Local);
+		if (isWrite)
+		{
+			Assert.Equal(field.Id, Assert.Single(body.Operations.OfType<HirAssignment>()).Place);
+		}
+		else
+		{
+			Assert.Contains(body.Operations.OfType<HirLoad>(), load => load.Place == field.Id);
+		}
+
+		var invalid = field with { FieldOrdinal = shape.Fields.Length };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(field.Id.Ordinal, invalid) }));
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]

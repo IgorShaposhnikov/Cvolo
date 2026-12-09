@@ -107,6 +107,7 @@ internal sealed class ExpressionValidator(
 			case IdentifierExpressionSyntax id:
 				{
 					var symbol = scope.Lookup(id.Name);
+					CaptureReceiverField(id, symbol as VariableSymbol);
 					if (symbol is null)
 					{
 						var resolvedGlobal = context.ResolveGlobalReference(id.Name, out var ambiguousCandidates);
@@ -758,6 +759,7 @@ internal sealed class ExpressionValidator(
 						{
 							var varSymbol = scope.Lookup(id.Name) as VariableSymbol
 								?? context.ResolveGlobalReference(id.Name, out _);
+							CaptureReceiverField(id, varSymbol);
 							if (varSymbol is not null)
 							{
 								// A reference's write capability comes from ref/refvar, not the
@@ -1809,6 +1811,7 @@ internal sealed class ExpressionValidator(
 	private TypeSymbol? CheckMemberAccessExpression(MemberAccessExpressionSyntax expr, SymbolTable scope, TypeSymbol? expectedType = null)
 	{
 		context.ResolvedEnumVariants.Remove(expr);
+		context.ResolvedReceiverFields.Remove(expr);
 
 		// Context-typed `Option.None`. The bare `Option` template has no payload type of its own, so
 		// the surrounding target type is the only thing that can supply `T`. Like the enum path below,
@@ -1941,7 +1944,27 @@ internal sealed class ExpressionValidator(
 				$"Member '{expr.MemberName}' on type '{structType.Name}' is inaccessible due to its visibility level.", DiagnosticIds.InaccessibleMember);
 		}
 
+		else if (expr.Expression is IdentifierExpressionSyntax { Name: "this" }
+			&& scope.Lookup("this") is VariableSymbol { Type: PointerTypeSymbol receiver }
+			&& receiver.ReferencedType.Equals(structType))
+		{
+			var ordinal = structType.Fields.IndexOf(field);
+			if (ordinal >= 0)
+				context.ResolvedReceiverFields[expr] = (structType.Identity, field.Type.Identity, ordinal);
+		}
+
 		return field.Type;
+	}
+
+	/// <summary>
+	/// Records the field selected by lexical binding, including writes that
+	/// bypass the ordinary identifier-expression validation path.
+	/// </summary>
+	private void CaptureReceiverField(IdentifierExpressionSyntax syntax, VariableSymbol? symbol)
+	{
+		context.ResolvedReceiverFields.Remove(syntax);
+		if (symbol?.ReceiverField is { } field)
+			context.ResolvedReceiverFields[syntax] = field;
 	}
 
 	/// <summary>
