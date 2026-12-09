@@ -2,13 +2,17 @@
 /// Feature: Constrained calls preserve selected concrete and inherited
 /// default witnesses in the specialized HIR body.
 /// </summary>
-protocol IReadable
+protocol IFallback
 {
-    int Read();
     int Fallback();
 }
 
-extension IReadable
+protocol IReadable<T> : IFallback
+{
+    T Read();
+}
+
+extension IFallback
 {
     int Fallback()
     {
@@ -29,7 +33,7 @@ extension Counter
     }
 }
 
-int ReadBound<T>(ref T value) where T : IReadable
+int ReadBound<T>(ref T value) where T : IReadable<int>
 {
     return value.Read() + value.Fallback();
 }
