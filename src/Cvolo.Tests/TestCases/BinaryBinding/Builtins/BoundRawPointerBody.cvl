@@ -1,0 +1,31 @@
+/// <summary>
+/// Feature: Raw pointer HIR distinguishes addresses, unchecked dereferences,
+/// original-width stepping, null comparison and representation conversions.
+/// </summary>
+using System;
+
+[UnsafeBody]
+int Calculate()
+{
+    var int[3] values = [1, 2, 3];
+    int* start = (int*)&values;
+    int* second = start + 1;
+    long offset = (long)1;
+    int* third = offset + second;
+    int* first = second - 1;
+    nuint bits = (nuint)third;
+    int* recovered = (int*)bits;
+    if (recovered == null)
+        return 1;
+
+    *recovered = 9;
+    if (first < recovered && *first == 1 && *second == 2 && values[2] == 9)
+        return 0;
+
+    return 2;
+}
+
+int main()
+{
+    return Calculate();
+}

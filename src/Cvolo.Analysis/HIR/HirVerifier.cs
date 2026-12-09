@@ -40,7 +40,7 @@ internal static class HirVerifier
 			var parameter = index < body.Signature.Parameters.Length;
 			var captureIndex = index - body.Signature.Parameters.Length;
 			var capture = captureIndex >= 0 && captureIndex < body.CaptureSlots.Length;
-			if (!parameter && body.StorageShapes.GetValueOrDefault(local.Type) is HirSliceShape or HirRawPointerShape)
+			if (!parameter && body.StorageShapes.GetValueOrDefault(local.Type) is HirSliceShape)
 				return false;
 
 			if (local.IsParameter != (parameter || capture) || (parameter && (!local.Type.Equals(body.Signature.Parameters[index].Type)
@@ -521,6 +521,42 @@ internal static class HirVerifier
 
 					break;
 
+				case HirRawAddress address:
+					if (Use(address.Place) is not HirPlace addressed || body.StorageShapes.GetValueOrDefault(address.Type) is not HirRawPointerShape addressShape
+						|| !addressShape.Element.Equals(addressed.Type))
+						return false;
+
+					break;
+
+				case HirRawDereferencePlace rawDereference:
+					if (Operand(rawDereference.Pointer) is not { } rawValue
+						|| body.StorageShapes.GetValueOrDefault(rawValue.Type) is not HirRawPointerShape dereferenceShape
+						|| !rawDereference.Type.Equals(dereferenceShape.Element) || !IsStorage(body, rawDereference.Type)
+						|| !rawDereference.IsWritable)
+						return false;
+
+					break;
+
+				case HirRawNull nil:
+					if (body.StorageShapes.GetValueOrDefault(nil.Type) is not HirRawPointerShape)
+						return false;
+
+					break;
+
+				case HirRawCast cast:
+					if (Operand(cast.Operand) is not { } castOperand || !castOperand.Type.Equals(cast.SourceType)
+						|| !IsValidRawCast(body, cast))
+						return false;
+
+					break;
+
+				case HirRawBinary rawBinary:
+					if (Operand(rawBinary.Left) is not { } rawLeft || Operand(rawBinary.Right) is not { } rawRight
+						|| rawBinary.Left.Ordinal >= rawBinary.Right.Ordinal || !IsValidRawBinary(body, rawBinary, rawLeft, rawRight))
+						return false;
+
+					break;
+
 				case HirLoad load:
 					if (Use(load.Place) is not HirPlace sourcePlace || !sourcePlace.Type.Equals(load.Type))
 						return false;
@@ -605,7 +641,7 @@ internal static class HirVerifier
 				{
 					if (Use(assignment.Place) is not HirPlace { IsWritable: true } destination || Operand(assignment.Value) is not { } assigned
 						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal
-						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape or HirSliceShape or HirRawPointerShape)
+						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape or HirSliceShape)
 						return false;
 
 					break;
@@ -881,7 +917,9 @@ internal static class HirVerifier
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
 					&& body.StorageShapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
 				HirSliceShape slice => type.MatchesSlice(slice.Element) && IsScalar(slice.Element),
-				HirRawPointerShape pointer => type.MatchesRawPointer(pointer.Element) && IsScalar(pointer.Element),
+				HirRawPointerShape pointer => type.MatchesRawPointer(pointer.Element)
+					&& (pointer.Element.Equals(TypeSymbol.Void.Identity) || IsScalar(pointer.Element)
+						|| body.StorageShapes.GetValueOrDefault(pointer.Element) is HirArrayShape && Visit(pointer.Element)),
 				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload)
 					&& body.StorageShapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
@@ -1146,6 +1184,7 @@ internal static class HirVerifier
 		{
 			CallArgumentConversionKind.Identity => argument.Type.Equals(selected.Source)
 				&& argument is not (HirIntegerConversion or HirFloatingConversion or HirReferenceQualification or HirSliceFromArray),
+			CallArgumentConversionKind.ContextualNull => argument is HirRawNull && Equals(selected.Source, TypeSymbol.Null.Identity),
 			CallArgumentConversionKind.ArrayToSlice => argument is HirSliceFromArray view
 				&& body.GetOperation(view.Array) is HirPlace array && array.Type.Equals(selected.Source),
 			CallArgumentConversionKind.ReferenceQualification => argument is HirReferenceQualification qualification
@@ -1178,6 +1217,53 @@ internal static class HirVerifier
 				&& ScalarPrimitiveFacts.IsFloating(conversion.Type),
 			BinaryNumericConversionKind.FloatToDouble => conversion.SourceType.Equals(TypeSymbol.Float.Identity)
 				&& conversion.Type.Equals(TypeSymbol.Double.Identity),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Checks the selected raw representation conversion, not provenance.
+	/// </summary>
+	private static bool IsValidRawCast(HirBody body, HirRawCast cast)
+	{
+		var sourcePointer = body.StorageShapes.GetValueOrDefault(cast.SourceType) is HirRawPointerShape;
+		var targetPointer = body.StorageShapes.GetValueOrDefault(cast.Type) is HirRawPointerShape;
+		return cast.Kind switch
+		{
+			HirRawCastKind.Reinterpret => sourcePointer && targetPointer,
+			HirRawCastKind.PointerToInteger => sourcePointer && ScalarPrimitiveFacts.IsInteger(cast.Type),
+			HirRawCastKind.IntegerToPointer => targetPointer && ScalarPrimitiveFacts.IsInteger(cast.SourceType),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Pointer stepping consumes the original integer operand, never the
+	/// promoted pointer type. Comparison preserves the existing heterogeneous
+	/// raw-pointer contract; null literals are only valid for equality.
+	/// </summary>
+	private static bool IsValidRawBinary(HirBody body, HirRawBinary binary, HirValue left, HirValue right)
+	{
+		if (body.StorageShapes.GetValueOrDefault(binary.PointerType) is not HirRawPointerShape pointer)
+			return false;
+
+		if (binary.Builtin == BuiltinBinaryOperatorKind.RawPointerComparison)
+		{
+			return binary.Type.Equals(TypeSymbol.Bool.Identity) && left.Type.Equals(binary.PointerType)
+				&& body.StorageShapes.GetValueOrDefault(right.Type) is HirRawPointerShape
+				&& binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">="
+				&& (left is not HirRawNull && right is not HirRawNull || binary.Operator is "==" or "!=")
+				&& !(left is HirRawNull && right is HirRawNull);
+		}
+
+		if (!binary.Type.Equals(binary.PointerType) || pointer.Element.Equals(TypeSymbol.Void.Identity))
+			return false;
+
+		return binary.Builtin switch
+		{
+			BuiltinBinaryOperatorKind.RawPointerAdd => binary.Operator == "+" && left.Type.Equals(binary.PointerType) && ScalarPrimitiveFacts.IsInteger(right.Type),
+			BuiltinBinaryOperatorKind.RawPointerSubtract => binary.Operator == "-" && left.Type.Equals(binary.PointerType) && ScalarPrimitiveFacts.IsInteger(right.Type),
+			BuiltinBinaryOperatorKind.RawPointerAddReversed => binary.Operator == "+" && right.Type.Equals(binary.PointerType) && ScalarPrimitiveFacts.IsInteger(left.Type),
 			_ => false
 		};
 	}
@@ -1355,6 +1441,11 @@ internal static class HirVerifier
 				HirSliceLength length => Visit(length.Slice),
 				HirSliceIndexPlace sliceIndex => Visit(sliceIndex.Slice) && Visit(sliceIndex.Index),
 				HirRawIndexPlace rawIndex => unsafeDepth > 0 && Visit(rawIndex.Pointer) && Visit(rawIndex.Index),
+				HirRawAddress address => unsafeDepth > 0 && Visit(address.Place),
+				HirRawDereferencePlace rawDereference => unsafeDepth > 0 && Visit(rawDereference.Pointer),
+				HirRawNull => unsafeDepth > 0,
+				HirRawCast cast => Visit(cast.Operand),
+				HirRawBinary rawBinary => Visit(rawBinary.Left) && Visit(rawBinary.Right),
 				HirLoad load => Visit(load.Place),
 				HirBorrow borrow => Visit(borrow.Place),
 				HirReferenceQualification qualification => Visit(qualification.Operand),
@@ -1382,7 +1473,8 @@ internal static class HirVerifier
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
 				HirTry attempt => VisitTry(attempt),
-				HirDeclaration { Initializer: { } initializer } => Visit(initializer),
+				HirDeclaration declaration => (body.StorageShapes.GetValueOrDefault(body.Locals[declaration.Local.Ordinal].Type) is not HirRawPointerShape || unsafeDepth > 0)
+					&& (declaration.Initializer is null || Visit(declaration.Initializer.Value)),
 				HirReturn { Value: { } value } => Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),

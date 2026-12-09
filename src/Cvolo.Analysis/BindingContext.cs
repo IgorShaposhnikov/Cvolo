@@ -301,6 +301,12 @@ public sealed partial class BindingContext
 	internal Dictionary<UnaryExpressionSyntax, ResolvedScalarUnary> ResolvedScalarUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Selected raw data address, dereference and non-owning cast types.
+	/// Destructive handle extraction is not represented by these facts.
+	/// </summary>
+	internal Dictionary<UnaryExpressionSyntax, (TypeSymbol Operand, TypeSymbol Result)> ResolvedRawUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Selected logical field slots reached through the enclosing receiver.
 	/// Both lifted identifiers and explicit this accesses retain the same slot.
 	/// </summary>

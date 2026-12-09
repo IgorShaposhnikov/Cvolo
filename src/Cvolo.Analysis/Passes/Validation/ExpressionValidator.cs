@@ -923,6 +923,7 @@ internal sealed class ExpressionValidator(
 				break;
 			case UnaryExpressionSyntax unary:
 				context.ResolvedScalarUnaryExpressions.Remove(unary);
+				context.ResolvedRawUnaryExpressions.Remove(unary);
 				// Conditional writeback through an increment/decrement is deferred, exactly as the
 				// assignment form is (see the binary `=` case).
 				if (unary.Operator is "++_postfix" or "--_postfix" or "++_prefix" or "--_prefix"
@@ -965,6 +966,7 @@ internal sealed class ExpressionValidator(
 				CheckUnaryEnumTilde(unary, scope);
 				ReportMissingOperatorOverload(unary.Operator, unaryOperandType, null, unary: true, unary.Span);
 				CaptureScalarUnary(unary, unaryOperandType, scope);
+				CaptureRawUnary(unary, unaryOperandType);
 				break;
 			case IsPatternExpressionSyntax isPat:
 				CheckIsPatternExpression(isPat, scope);
@@ -4268,6 +4270,42 @@ internal sealed class ExpressionValidator(
 
 	/// <summary>
 	/// Returns the semantic result type produced by a unary expression.
+	/// </summary>
+	private void CaptureRawUnary(UnaryExpressionSyntax unary, TypeSymbol? operand)
+	{
+		if (operand is null)
+			return;
+
+		if (unary.Operator == "&" && _validation.UnsafeDepth > 0)
+		{
+			context.ResolvedRawUnaryExpressions[unary] = (operand, new RawPointerTypeSymbol(operand));
+			return;
+		}
+
+		if (unary.Operator == "*" && operand is RawPointerTypeSymbol pointer && _validation.UnsafeDepth > 0)
+		{
+			context.ResolvedRawUnaryExpressions[unary] = (operand, pointer.ElementType);
+			return;
+		}
+
+		if (unary.Operator.Length < 3 || unary.Operator[0] != '(' || unary.Operator[^1] != ')')
+			return;
+
+		var target = context.ResolveType(unary.Operator[1..^1]);
+		if (target is null)
+			return;
+
+		// Only representation conversions between raw pointers and integers.
+		// A cast extracting an owning handle requires its own ownership plan.
+		if (operand is RawPointerTypeSymbol && (target is RawPointerTypeSymbol || TypeSymbol.IsIntegerType(target))
+			|| target is RawPointerTypeSymbol && TypeSymbol.IsIntegerType(operand))
+		{
+			context.ResolvedRawUnaryExpressions[unary] = (operand, target);
+		}
+	}
+
+	/// <summary>
+	/// Returns the selected source-language result type of a unary expression.
 	/// </summary>
 	private TypeSymbol? GetUnaryExpressionType(UnaryExpressionSyntax unary, SymbolTable scope)
 	{

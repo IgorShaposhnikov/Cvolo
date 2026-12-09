@@ -268,6 +268,46 @@ internal sealed record HirSliceIndexPlace(HirOperationId Id, HirOrigin Origin, T
 internal sealed record HirRawIndexPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Pointer, HirOperationId Index, TypeIdentity IndexType) : HirPlace(Id, Origin, Type, true);
 
+/// <summary>
+/// Forms a raw data address of a place without reading its stored value.
+/// </summary>
+internal sealed record HirRawAddress(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Place) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Explicit unchecked access to a raw pointee, separate from safe loans.
+/// </summary>
+internal sealed record HirRawDereferencePlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Pointer) : HirPlace(Id, Origin, Type, true);
+
+/// <summary>
+/// A null literal materialized in its selected raw-pointer type.
+/// </summary>
+internal sealed record HirRawNull(HirOperationId Id, HirOrigin Origin, TypeIdentity Type) : HirValue(Id, Origin, Type);
+
+internal enum HirRawCastKind
+{
+	Reinterpret,
+	PointerToInteger,
+	IntegerToPointer
+}
+
+/// <summary>
+/// A selected non-owning representation conversion. It does not extract
+/// a heap handle, construct a loan or establish pointer provenance.
+/// </summary>
+internal sealed record HirRawCast(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	TypeIdentity SourceType, HirOperationId Operand, HirRawCastKind Kind) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Raw pointer stepping or comparison, retaining the source operand order
+/// and actual index type. Unlike numeric binary operations, operand types
+/// need not be identical and there is no integer-edge guard plan.
+/// </summary>
+internal sealed record HirRawBinary(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	TypeIdentity PointerType, string Operator, BuiltinBinaryOperatorKind Builtin,
+	HirOperationId Left, HirOperationId Right) : HirValue(Id, Origin, Type);
+
 internal sealed record HirLoad(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type);
 
 /// <summary>

@@ -1591,4 +1591,56 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+
+	/// <summary>
+	/// Data addresses, raw stepping, reinterpretation and dereference retain
+	/// distinct typed operations and the original unsafe region.
+	/// </summary>
+	[Fact]
+	public void RawPointerBodyRetainsAddressCastAndStepping()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Builtins/BoundRawPointerBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(body.AllowsUnsafe);
+		Assert.True(HirVerifier.IsValid(body));
+
+		var address = Assert.Single(body.Operations.OfType<HirRawAddress>());
+		var backing = Assert.IsType<HirLocalPlace>(body.GetOperation(address.Place));
+		var array = Assert.IsType<HirArrayShape>(body.StorageShapes[backing.Type]);
+		Assert.Equal(3, array.Extent);
+		var casts = body.Operations.OfType<HirRawCast>().ToArray();
+		Assert.Contains(casts, cast => cast.Kind == HirRawCastKind.Reinterpret);
+		Assert.Contains(casts, cast => cast.Kind == HirRawCastKind.PointerToInteger);
+		Assert.Contains(casts, cast => cast.Kind == HirRawCastKind.IntegerToPointer);
+		var reversed = Assert.Single(body.Operations.OfType<HirRawBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.RawPointerAddReversed);
+		Assert.Equal(TypeSymbol.Long.Identity, Assert.IsAssignableFrom<HirValue>(body.GetOperation(reversed.Left)).Type);
+		Assert.Contains(body.Operations.OfType<HirRawBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.RawPointerAdd);
+		Assert.Contains(body.Operations.OfType<HirRawBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.RawPointerSubtract);
+		Assert.Single(body.Operations.OfType<HirRawNull>());
+		Assert.Contains(body.Operations.OfType<HirRawDereferencePlace>(), place => place.IsWritable);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(reversed.Id.Ordinal, reversed with { Builtin = BuiltinBinaryOperatorKind.RawPointerAdd })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(address.Id.Ordinal, address with { Type = TypeSymbol.Int.Identity })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void RawPointerBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "BinaryBinding/Builtins/BoundRawPointerBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundRawPointerBody", "BinaryBinding/Builtins");
+		Assert.Equal(0, runCode);
+	}
+
 }
