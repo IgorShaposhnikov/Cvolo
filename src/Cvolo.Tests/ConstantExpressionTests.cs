@@ -19,6 +19,7 @@ public sealed class ConstantExpressionTests : CompilerTestBase
 	[InlineData("UnaryAndIntermediate", "a=8\nb=28")]
 	[InlineData("EnumMetadataComposes", "a=4")]
 	[InlineData("EquivalentSpellings", "ok=56")]
+	[InlineData("CheckedExtentIntermediates", "a=1\nb=1\nc=1")]
 	public void ExtentUsesOrdinaryExpressionSemantics(string caseName, string expectedStdout)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";
@@ -38,6 +39,7 @@ public sealed class ConstantExpressionTests : CompilerTestBase
 	[InlineData("UnaryAndIntermediate")]
 	[InlineData("EnumMetadataComposes")]
 	[InlineData("EquivalentSpellings")]
+	[InlineData("CheckedExtentIntermediates")]
 	public void Extent_DoesNotChangeBetweenOptimizationLevels(string caseName)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";
@@ -61,6 +63,10 @@ public sealed class ConstantExpressionTests : CompilerTestBase
 	[InlineData("RemainderByZeroReject")]
 	[InlineData("NegativeExtentReject")]
 	[InlineData("NonConstantVariableReject")]
+	[InlineData("ExtentAdditionOverflowReject")]
+	[InlineData("ExtentMultiplicationOverflowReject")]
+	[InlineData("ExtentUnsignedMagnitudeReject")]
+	[InlineData("ExtentNegationOverflowReject")]
 	public void InvalidExtent_IsRejected(string caseName)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";

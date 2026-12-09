@@ -1,0 +1,10 @@
+/// <summary>
+/// Feature: Addition overflow in an extent is invalid even if a later
+/// subtraction would hide the overflow (CVL4023).
+/// </summary>
+
+int main()
+{
+    var byte[9223372036854775807L + 2 - 9223372036854775807L] values = {};
+    return 0;
+}

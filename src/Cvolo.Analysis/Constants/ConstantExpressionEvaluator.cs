@@ -29,7 +29,7 @@ internal enum IntegerConstantPolicy
 /// Supported: integer literals; unary <c>-</c>/<c>+</c>/<c>~</c>; the integer operators
 /// <c>+ - * / %</c>; the layout operators <c>sizeof</c>/<c>alignof</c>/<c>offsetof</c>; and the enum
 /// metadata members <c>Enum.Min</c>, <c>Enum.Max</c>, <c>Enum.Count</c>. Unsupported or invalid
-/// forms (non-constant references, division/remainder by zero, invalid layout operands) return
+/// forms (non-constant references, invalid division/remainder, extent overflow, invalid layout operands) return
 /// false so the caller can produce a deterministic diagnostic instead of an unrelated
 /// "unknown type".
 /// </summary>
@@ -40,15 +40,16 @@ internal static class ConstantExpressionEvaluator
 		switch (expression)
 		{
 			case IntegerLiteralExpressionSyntax literal:
-				value = unchecked((long)literal.Value);
-				return true;
+				return IntegerConstantOperations.TryGetExtent(literal.Value, out value);
+
+			case UnaryExpressionSyntax { Operator: "-", Operand: IntegerLiteralExpressionSyntax magnitude }:
+				// The direct spelling of long.MinValue has an unsigned magnitude
+				// one greater than long.MaxValue; the signed result is representable.
+				return IntegerConstantOperations.TryGetExtent(-new BigInteger(magnitude.Value), out value);
 
 			case UnaryExpressionSyntax { Operator: "-" } negate:
 				if (TryEvaluateInteger(negate.Operand, context, out var negated))
-				{
-					value = unchecked(-negated);
-					return true;
-				}
+					return IntegerConstantOperations.TryGetExtent(-new BigInteger(negated), out value);
 
 				break;
 
@@ -389,30 +390,7 @@ internal static class ConstantExpressionEvaluator
 			return false;
 		}
 
-		switch (binary.Operator)
-		{
-			case "+":
-				value = unchecked(left + right);
-				return true;
-			case "-":
-				value = unchecked(left - right);
-				return true;
-			case "*":
-				value = unchecked(left * right);
-				return true;
-			case "/":
-				if (right == 0 || (left == long.MinValue && right == -1))
-					return false;
-				value = left / right;
-				return true;
-			case "%":
-				if (right == 0 || (left == long.MinValue && right == -1))
-					return false;
-				value = left % right;
-				return true;
-			default:
-				return false;
-		}
+		return IntegerConstantOperations.TryEvaluateCheckedExtent(binary.Operator, left, right, out value);
 	}
 
 	private static bool TryEvaluateEnumMetadata(MemberAccessExpressionSyntax memberAccess, BindingContext context, out long value)

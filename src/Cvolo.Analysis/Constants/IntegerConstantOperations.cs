@@ -66,14 +66,8 @@ internal static class IntegerConstantOperations
 
 			var signed = binding.IntegerEdgeCheckSignedMinMinusOne;
 			var divisor = Normalize(operand, width, signed);
-			if (divisor.IsZero)
-				return IntegerEdgeConstantFailure.DivisionByZero;
-
-			if (signed && divisor == -1 && left is { } dividend
-				&& Normalize(dividend, width, true) == -(BigInteger.One << (width - 1)))
-			{
-				return IntegerEdgeConstantFailure.SignedMinDivMinusOne;
-			}
+			BigInteger? dividend = left is { } value ? Normalize(value, width, signed) : null;
+			return ClassifyDivision(dividend, divisor, signed, width);
 		}
 		else if (binding.IntegerEdgeCheckShiftCountDomain && binding.LeftConversion is { } conversion)
 		{
@@ -122,19 +116,11 @@ internal static class IntegerConstantOperations
 		switch (binding.Operator)
 		{
 			case "+":
-				result = left + right;
-				break;
 			case "-":
-				result = left - right;
-				break;
 			case "*":
-				result = left * right;
-				break;
 			case "/":
-				result = left / right;
-				break;
 			case "%":
-				result = left % right;
+				result = EvaluateMathematicalArithmetic(binding.Operator, left, right);
 				break;
 			case "&":
 				result = left & right;
@@ -159,4 +145,75 @@ internal static class IntegerConstantOperations
 
 		return new(Normalize(result, width, TypeSymbol.IsSignedIntegerType(type)), IntegerEdgeConstantFailure.None);
 	}
+
+	/// <summary>
+	/// The existing extent language uses signed 64-bit intermediate values,
+	/// not ordinary fixed-width expression promotions. Check every result
+	/// before it can become a valid physical size.
+	/// </summary>
+	internal static bool TryEvaluateCheckedExtent(string op, long left, long right, out long value)
+	{
+		if (op is not ("+" or "-" or "*" or "/" or "%"))
+		{
+			value = 0;
+			return false;
+		}
+
+		if ((op is "/" or "%") && ClassifyDivision(left, right, true, 64) != IntegerEdgeConstantFailure.None)
+		{
+			value = 0;
+			return false;
+		}
+
+		var exact = EvaluateMathematicalArithmetic(op, left, right);
+		return TryGetExtent(exact, out value);
+	}
+
+	/// <summary>
+	/// Reject overflow rather than truncate an extent intermediate.
+	/// </summary>
+	internal static bool TryGetExtent(BigInteger value, out long extent)
+	{
+		if (value < long.MinValue || value > long.MaxValue)
+		{
+			extent = 0;
+			return false;
+		}
+
+		extent = (long)value;
+		return true;
+	}
+
+	/// <summary>
+	/// Shared division and remainder edge predicate. The inputs already have
+	/// the selected arithmetic interpretation; the extent policy uses signed 64 bits.
+	/// </summary>
+	private static IntegerEdgeConstantFailure ClassifyDivision(BigInteger? left, BigInteger right, bool signed, int width)
+	{
+		if (right.IsZero)
+			return IntegerEdgeConstantFailure.DivisionByZero;
+
+		if (signed && right == -1 && left is { } dividend && dividend == -(BigInteger.One << (width - 1)))
+			return IntegerEdgeConstantFailure.SignedMinDivMinusOne;
+
+		return IntegerEdgeConstantFailure.None;
+	}
+
+	/// <summary>
+	/// Single exact arithmetic implementation. The caller selects the operation,
+	/// checks division edges and applies either wrapping or checked extent policy.
+	/// </summary>
+	private static BigInteger EvaluateMathematicalArithmetic(string op, BigInteger left, BigInteger right)
+	{
+		return op switch
+		{
+			"+" => left + right,
+			"-" => left - right,
+			"*" => left * right,
+			"/" => left / right,
+			"%" => left % right,
+			_ => throw new InvalidOperationException("Unsupported integer arithmetic operation.")
+		};
+	}
+
 }
