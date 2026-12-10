@@ -742,20 +742,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Finds one already validated legacy copy of each source defer action.
-	/// Checked-error edges still require a separate activation contract.
+	/// Finally exit copies are not independent source registrations.
 	/// </summary>
 	private bool PrepareDeferActions(BlockStatementSyntax body)
 	{
 		var registrations = new HashSet<DeferSite>(ReferenceEqualityComparer.Instance);
 		var pending = new Stack<SyntaxNode>();
-		var containsTry = false;
 		pending.Push(body);
 		while (pending.TryPop(out var node))
 		{
-			if (node is LambdaExpressionSyntax)
+			if (node is LambdaExpressionSyntax or BlockStatementSyntax { IsFinallyExitCopy: true })
 				continue;
-
-			containsTry |= node is TryStatementSyntax;
 			if (node is BlockStatementSyntax { DeferredAction: { } site } block)
 			{
 				if (block.IsDeferRegistration)
@@ -773,7 +770,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				pending.Push(child);
 		}
 
-		return !(containsTry && registrations.Count > 0) && registrations.SetEquals(_deferActions.Keys);
+		return registrations.SetEquals(_deferActions.Keys);
 	}
 
 	/// <summary>
@@ -839,6 +836,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			foreach (var statement in block.Statements)
 			{
+				if (statement is BlockStatementSyntax { IsFinallyExitCopy: true })
+					continue;
+
 				if (statement is BlockStatementSyntax { DeferredAction: { } site } deferred)
 				{
 					if (deferred.IsDeferRegistration)
@@ -1269,14 +1269,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Attaches the selected Result plan to ordinary lexical regions. No
 	/// synthetic default slots, exception mechanism or new cleanup rules
-	/// are introduced. Prebinding cleanup snapshots require typed actions
-	/// before this adapter can admit them.
+	/// are introduced. Checked Err edges refer to the already registered
+	/// actions of the success region rather than cloned cleanup bodies.
 	/// </summary>
 	private HirOperationId? BindTry(TryStatementSyntax syntax)
 	{
 		if (context.GetTryPlan(syntax) is not { } plan || plan.Origin != Origin(syntax)
 			|| plan.Catches.Length != syntax.CatchClauses.Count || plan.HasFinally != (syntax.FinallyBody is not null)
-			|| plan.Steps.Any(step => !step.ErrorCleanup.IsEmpty || step.StatementOrdinal < 0 || step.StatementOrdinal >= syntax.Body.Statements.Count)
+			|| plan.Steps.Any(step => step.StatementOrdinal < 0 || step.StatementOrdinal >= syntax.Body.Statements.Count)
 			|| plan.Steps.Select(step => step.StatementOrdinal).Distinct().Count() != plan.Steps.Length)
 			return null;
 
@@ -1289,7 +1289,42 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			for (var index = 0; index < syntax.Body.Statements.Count; index++)
 			{
 				var statement = syntax.Body.Statements[index];
-				var operation = steps.TryGetValue(index, out var step) ? BindTryStep(statement, step) : BindStatement(statement);
+				if (statement is BlockStatementSyntax { IsFinallyExitCopy: true })
+					continue;
+
+				if (statement is BlockStatementSyntax { DeferredAction: { } site } deferred)
+				{
+					if (deferred.IsDeferRegistration)
+					{
+						if (BindDefer(deferred, bodyId) is not { } registration)
+							return null;
+
+						statements.Add(registration);
+					}
+					else if (!_deferActions.ContainsKey(site))
+					{
+						return null;
+					}
+
+					continue;
+				}
+
+				HirOperationId? operation;
+				if (steps.TryGetValue(index, out var step))
+				{
+					var errorDefers = step.Disposition == HirResultDisposition.Raw ? ImmutableArray<HirOperationId>.Empty
+						: [.. statements.Select(id => _operations[id.Ordinal]).OfType<HirDefer>()
+							.Where(defer => defer.Scope == bodyId).Reverse().Select(defer => defer.Id)];
+					if (!errorDefers.Select(id => ((HirDefer)_operations[id.Ordinal]).Action.Origin).SequenceEqual(step.ErrorCleanup))
+						return null;
+
+					operation = BindTryStep(statement, step with { StatementOrdinal = statements.Count }, errorDefers);
+				}
+				else
+				{
+					operation = BindStatement(statement);
+				}
+
 				if (operation is null)
 					return null;
 
@@ -1301,7 +1336,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_scopes.Pop();
 		}
 
-		var body = new HirRegion(bodyId, Origin(syntax.Body), statements.ToImmutable());
+		var ownedCleanup = statements.Select(id => _operations[id.Ordinal]).Select(operation => operation switch
+		{
+			HirDeclaration declaration => declaration.Local,
+			HirTryStep step => step.Local,
+			_ => null
+		}).OfType<HirLocalId>().Where(local => IsOwnedStorage(_locals[local.Ordinal].Type)).Reverse().ToImmutableArray();
+		var body = new HirRegion(bodyId, Origin(syntax.Body), statements.ToImmutable()) { OwnedCleanup = ownedCleanup };
 		var catches = ImmutableArray.CreateBuilder<HirCatchRegion>();
 		for (var index = 0; index < syntax.CatchClauses.Count; index++)
 		{
@@ -1345,7 +1386,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// The direct statement seam determines storage, but the existing plan
 	/// determines whether that storage receives the raw Result or Ok.
 	/// </summary>
-	private HirOperationId? BindTryStep(SyntaxNode statement, HirResultStep step)
+	private HirOperationId? BindTryStep(SyntaxNode statement, HirResultStep step, ImmutableArray<HirOperationId> errorDefers)
 	{
 		var syntax = statement switch
 		{
@@ -1396,7 +1437,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (step.Disposition != HirResultDisposition.CheckedDiscard && !consumed.Equals(step.Destination))
 			return null;
 
-		return Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place)).Id;
+		return Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place) { ErrorDefers = errorDefers }).Id;
 	}
 
 	/// <summary>

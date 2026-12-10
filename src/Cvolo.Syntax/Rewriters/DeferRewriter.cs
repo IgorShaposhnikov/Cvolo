@@ -332,7 +332,8 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		return new BlockStatementSyntax(block.Span, result)
 		{
 			DeferredAction = block.DeferredAction,
-			IsDeferRegistration = block.IsDeferRegistration
+			IsDeferRegistration = block.IsDeferRegistration,
+				IsFinallyExitCopy = block.IsFinallyExitCopy
 		};
 	}
 
@@ -619,7 +620,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 
 			var reversed = defers.ToList();
 			reversed.Reverse();
-			spliced.AddRange(reversed.Select(CloneNode));
+			spliced.AddRange(reversed.Select(action => CloneExitAction(action, _registryStack[i].IsSelectedFinally)));
 		}
 
 		spliced.Add(exit);
@@ -686,7 +687,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 
 			var reversed = defers.ToList();
 			reversed.Reverse();
-			spliced.AddRange(reversed.Select(CloneNode));
+			spliced.AddRange(reversed.Select(action => CloneExitAction(action, _registryStack[i].IsSelectedFinally)));
 		}
 
 		spliced.Add(exitStmt);
@@ -705,6 +706,19 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		};
 	}
 
+	/// <summary>
+	/// Preserves the distinction between an ordinary defer exit copy and
+	/// the lexical finally already represented by its selected try.
+	/// </summary>
+	private SyntaxNode CloneExitAction(SyntaxNode action, bool isFinally)
+	{
+		var clone = CloneNode(action);
+		if (isFinally && clone is BlockStatementSyntax block)
+			return new BlockStatementSyntax(block.Span, block.Statements) { IsFinallyExitCopy = true };
+
+		return clone;
+	}
+
 	private SyntaxNode CloneNode(SyntaxNode node)
 	{
 		return node switch
@@ -714,7 +728,8 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			BlockStatementSyntax block => new BlockStatementSyntax(block.Span, block.Statements.Select(CloneNode).ToList())
 			{
 				DeferredAction = block.DeferredAction,
-				IsDeferRegistration = block.IsDeferRegistration
+				IsDeferRegistration = block.IsDeferRegistration,
+				IsFinallyExitCopy = block.IsFinallyExitCopy
 			},
 			IfStatementSyntax ifStmt => CloneIf(ifStmt),
 			WhileStatementSyntax whileStmt => new WhileStatementSyntax(whileStmt.Span, CloneExpression(whileStmt.Condition), CloneNode(whileStmt.Body), whileStmt.Label),

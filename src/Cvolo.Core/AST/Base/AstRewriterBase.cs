@@ -150,7 +150,8 @@ public abstract class AstRewriterBase
 			return new BlockStatementSyntax(block.Span, rewrittenStatements)
 			{
 				DeferredAction = block.DeferredAction,
-				IsDeferRegistration = block.IsDeferRegistration
+				IsDeferRegistration = block.IsDeferRegistration,
+				IsFinallyExitCopy = block.IsFinallyExitCopy
 			};
 		}
 

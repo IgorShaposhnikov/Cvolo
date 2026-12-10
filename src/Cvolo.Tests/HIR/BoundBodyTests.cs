@@ -2603,4 +2603,40 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("1\n2\n3\n4\n5\n105", output.Trim().Replace("\r\n", "\n"));
 	}
+
+	/// <summary>
+	/// Checked Err exits refer to registrations in LIFO order; raw Result
+	/// calls do not leave the success region or activate its actions.
+	/// </summary>
+	[Fact]
+	public void CheckedResultRetainsRegisteredDeferActions()
+	{
+		var (_, context) = AnalyzeProject("Finally/BoundResultErrorDefers.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Run");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var attempt = Assert.Single(body.Operations.OfType<HirTry>());
+		Assert.NotNull(attempt.Finally);
+		var registrations = attempt.Body.Statements.Select(body.GetOperation).OfType<HirDefer>().ToArray();
+		var steps = attempt.Body.Statements.Select(body.GetOperation).OfType<HirTryStep>().ToArray();
+		Assert.Equal(3, registrations.Length);
+		Assert.Equal(3, steps.Length);
+		Assert.Equal(registrations[0].Id, Assert.Single(steps[0].ErrorDefers));
+		Assert.Empty(steps[1].ErrorDefers);
+		Assert.Equal(new[] { registrations[1].Id, registrations[0].Id }, steps[2].ErrorDefers.ToArray());
+
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(steps[2].Id.Ordinal, steps[2] with
+			{
+				ErrorDefers = steps[2].ErrorDefers.Reverse().ToImmutableArray()
+			})
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(steps[1].Id.Ordinal, steps[1] with { ErrorDefers = steps[0].ErrorDefers })
+		}));
+	}
 }

@@ -17,6 +17,12 @@ public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode
 
 	public bool IsDeferRegistration { get; init; }
 
+	/// <summary>
+	/// Marks a legacy exit copy of a selected try's finally region. The
+	/// source finally remains the canonical action in bound HIR.
+	/// </summary>
+	public bool IsFinallyExitCopy { get; init; }
+
 	public override IEnumerable<SyntaxNode> GetChildren() => Statements;
 }
 

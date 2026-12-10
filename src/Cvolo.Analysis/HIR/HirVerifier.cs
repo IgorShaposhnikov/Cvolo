@@ -821,7 +821,8 @@ internal static class HirVerifier
 				case HirTryStep step:
 				{
 					if (Operand(step.Call) is not HirCall resultCall || !ReferenceEquals(resultCall.Selection, step.Selection.Selection)
-						|| resultCall.Origin != step.Selection.Origin || !step.Selection.ErrorCleanup.IsEmpty
+						|| resultCall.Origin != step.Selection.Origin
+						|| step.Selection.Disposition == HirResultDisposition.Raw && (!step.ErrorDefers.IsEmpty || !step.Selection.ErrorCleanup.IsEmpty)
 						|| body.StorageShapes.GetValueOrDefault(resultCall.Type) is not HirResultShape resultShape || resultShape != step.Selection.Shape)
 						return false;
 
@@ -855,12 +856,21 @@ internal static class HirVerifier
 						return false;
 
 					var errors = new List<TypeIdentity>();
+					var registered = new List<HirDefer>();
 					for (var ordinal = 0; ordinal < attempt.Body.Statements.Length; ordinal++)
 					{
-						if (body.GetOperation(attempt.Body.Statements[ordinal]) is not HirTryStep step)
+						var statement = body.GetOperation(attempt.Body.Statements[ordinal]);
+						if (statement is HirDefer defer && defer.Scope == attempt.Body.Id)
+							registered.Add(defer);
+
+						if (statement is not HirTryStep step)
 							continue;
 
-						if (step.Selection.StatementOrdinal != ordinal)
+						var expected = step.Selection.Disposition == HirResultDisposition.Raw ? Array.Empty<HirDefer>()
+							: registered.AsEnumerable().Reverse().ToArray();
+						if (step.Selection.StatementOrdinal != ordinal
+							|| !step.ErrorDefers.SequenceEqual(expected.Select(defer => defer.Id))
+							|| !step.Selection.ErrorCleanup.SequenceEqual(expected.Select(defer => defer.Action.Origin)))
 							return false;
 
 						if (step.Selection.Disposition != HirResultDisposition.Raw && !errors.Contains(step.Selection.Shape.Err.Payload))
@@ -1141,9 +1151,12 @@ internal static class HirVerifier
 				preceding.Add(statement);
 			}
 
-			var cleanup = region.Statements.Select(statement => body.GetOperation(statement)).OfType<HirDeclaration>()
-				.Where(declaration => IsOwned(body, body.Locals[declaration.Local.Ordinal].Type))
-				.Select(declaration => declaration.Local).Reverse();
+			var cleanup = region.Statements.Select(body.GetOperation).Select(operation => operation switch
+			{
+				HirDeclaration declaration => declaration.Local,
+				HirTryStep step => step.Local,
+				_ => null
+			}).OfType<HirLocalId>().Where(local => IsOwned(body, body.Locals[local.Ordinal].Type)).Reverse();
 
 			if (region.Id == body.Root.Id)
 				cleanup = cleanup.Concat(body.Locals.Where(local => local.IsParameter && IsOwned(body, local.Type)).Reverse().Select(local => local.Id));

@@ -433,7 +433,15 @@ internal sealed record HirArrayReplication(HirOperationId Id, HirOrigin Origin, 
 /// evaluating the destination place or introducing the success local.
 /// </summary>
 internal sealed record HirTryStep(HirOperationId Id, HirOrigin Origin, HirResultStep Selection,
-	HirOperationId Call, HirLocalId? Local, HirOperationId? Place) : HirOperation(Id, Origin);
+	HirOperationId Call, HirLocalId? Local, HirOperationId? Place) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// Registered actions of the exited success region, in LIFO order.
+	/// These are non-consuming references to registration operations; raw
+	/// Result transport has no Err edge and therefore no exit actions.
+	/// </summary>
+	internal ImmutableArray<HirOperationId> ErrorDefers { get; init; } = [];
+}
 
 /// <summary>
 /// A selected error pattern and its lexical handler. A binding, if present,
