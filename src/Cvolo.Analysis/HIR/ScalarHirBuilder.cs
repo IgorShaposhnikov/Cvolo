@@ -2039,6 +2039,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirOperationId? BindFor(ForStatementSyntax loop, BlockStatementSyntax block)
 	{
+		var initializerScope = NewRegion();
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		try
 		{
@@ -2048,7 +2049,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| BindForIncrement(loop.Increment) is not { } step)
 				return null;
 
-			return Add(new HirFor(NextId(), Origin(loop), initializer, condition.Id, body, step)).Id;
+			return Add(new HirFor(NextId(), Origin(loop), initializerScope, initializer, condition.Id, body, step)).Id;
 		}
 		finally
 		{

@@ -634,7 +634,7 @@ internal sealed record HirWhile(HirOperationId Id, HirOrigin Origin, HirOperatio
 /// The initializer introduces a local in the loop scope. The increment runs
 /// after normal body completion or a continue targeting this loop, not a break.
 /// </summary>
-internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationId Initializer, HirOperationId Condition,
+internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirRegionId InitializerScope, HirOperationId Initializer, HirOperationId Condition,
 	HirRegion Body, HirOperationId Increment) : HirOperation(Id, Origin);
 
 /// <summary>

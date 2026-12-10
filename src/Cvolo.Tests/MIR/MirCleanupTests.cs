@@ -179,6 +179,109 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// The actual while fixture has a continue on its first success, a
+	/// break on its second success and a separate checked-error break.
+	/// Every transfer runs the same finally body before reaching the
+	/// loop test or exit, without staging an unrelated value.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void LoopExitRunsFinallyBeforeItsActualDestination(bool checkedSuccess)
+	{
+		var (hir, graph) = Lower("Finally/BoundResultCleanupOnExit.cvl", "Iterate");
+		var loop = Assert.Single(hir.Operations.OfType<HirWhile>());
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var test = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch candidate && candidate.Origin == loop.Origin);
+		var branch = Assert.IsType<MirBranch>(test.Terminator);
+		var exit = branch.WhenFalse.Target;
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.Equal(attempt.Finally!.Id, action.Scope);
+		var cleanup = graph.Blocks[action.Entry.Ordinal];
+		var resume = Assert.IsType<MirResumeCleanup>(cleanup.Terminator);
+		Assert.Equal(3, resume.Routes.Length);
+		Assert.All(resume.Routes, route => Assert.Null(Assert.IsType<MirEnterCleanup>(graph.Blocks[route.Invocation.Ordinal].Terminator).Staged));
+		var destinations = resume.Routes.Select(route => Assert.IsType<MirGoto>(graph.Blocks[route.Continuation.Target.Ordinal].Terminator).Edge).ToArray();
+		Assert.Single(destinations, edge => edge.Target == test.Id);
+		Assert.Equal(2, destinations.Count(edge => edge.Target == exit));
+		Assert.All(destinations, edge => Assert.Contains(loop.Body.Id, edge.ExitedScopes));
+		Assert.Contains(cleanup.Instructions, instruction => instruction is MirGlobalAddress);
+
+		var path = checkedSuccess ? Trace(graph, [true, true], [true, true, true, false])
+			: Trace(graph, [false], [true]);
+		Assert.Equal(checkedSuccess ? 2 : 1, path.Cleanups.Count);
+		Assert.All(path.Cleanups, item => Assert.Equal(action.Scope, item.Enter.Action));
+	}
+
+	/// <summary>
+	/// Each loop activation registers and discharges its own defer.
+	/// Continue reaches the increment only after finally and defer;
+	/// break leaves the initializer scope without running the increment.
+	/// </summary>
+	[Fact]
+	public void ForIterationRunsItsCleanupBeforeContinueAndBreak()
+	{
+		var (hir, graph) = Lower("Finally/BoundMirLoopCleanup.cvl", "Iterate");
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var increment = Assert.Single(graph.Blocks, block => block.Scope == loop.InitializerScope
+			&& block.Instructions.OfType<MirStore>().Any(store => store.Origin == hir.GetOperation(loop.Increment).Origin));
+		var path = Trace(graph, [true, true], [true, true, true, false]);
+		Assert.Equal(new[] { attempt.Finally!.Id, defer.Action.Id, attempt.Finally.Id, defer.Action.Id },
+			path.Cleanups.Select(item => item.Enter.Action));
+		var deferred = graph.Blocks[Assert.Single(graph.CleanupActions, action => action.Scope == defer.Action.Id).Entry.Ordinal];
+		var resume = Assert.IsType<MirResumeCleanup>(deferred.Terminator);
+		var edges = resume.Routes.Select(route => Assert.IsType<MirGoto>(graph.Blocks[route.Continuation.Target.Ordinal].Terminator).Edge).ToArray();
+		var next = Assert.Single(edges, edge => edge.Target == increment.Id);
+		Assert.Contains(loop.Body.Id, next.ExitedScopes);
+		Assert.DoesNotContain(loop.InitializerScope, next.ExitedScopes);
+		Assert.All(edges.Where(edge => edge.Target != increment.Id), edge => Assert.Contains(loop.InitializerScope, edge.ExitedScopes));
+	}
+
+	/// <summary>
+	/// A continue bypassing an activated defer is invalid even if the
+	/// corresponding scope edge is otherwise well formed. The activation
+	/// verifier follows the real resume route, not all possible continuations.
+	/// </summary>
+	[Fact]
+	public void RejectsSkippedIterationDefer()
+	{
+		var (hir, graph) = Lower("Finally/BoundMirLoopCleanup.cvl", "Iterate");
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var plan = Assert.Single(graph.CleanupActions, action => action.Scope == defer.Action.Id);
+		var resume = Assert.IsType<MirResumeCleanup>(graph.Blocks[plan.Entry.Ordinal].Terminator);
+		var route = Assert.Single(resume.Routes, candidate =>
+			Assert.IsType<MirGoto>(graph.Blocks[candidate.Continuation.Target.Ordinal].Terminator).Edge.Target
+				== graph.Blocks.Single(block => block.Scope == Assert.Single(hir.Operations.OfType<HirFor>()).InitializerScope
+					&& block.Instructions.OfType<MirStore>().Any()).Id);
+		var invocation = graph.Blocks[route.Invocation.Ordinal];
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		var jump = Assert.IsType<MirGoto>(graph.Blocks[route.Continuation.Target.Ordinal].Terminator);
+		var edge = MirScopeTransitions.Between(scopes, invocation.Scope, graph.Blocks[jump.Edge.Target.Ordinal].Scope, jump.Edge.Target);
+		invocation = invocation with { Terminator = new MirGoto(invocation.Terminator.Origin, edge) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(invocation.Id.Ordinal, invocation) };
+		Assert.False(MirDeferActivationVerifier.IsValid(graph, scopes));
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
+	/// The native baseline checks exact order and repeated activation
+	/// independently of the MIR graph inspection.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ForCleanupPreservesNativeExecution(string optimization)
+	{
+		const string file = "Finally/BoundMirLoopCleanup.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundMirLoopCleanup", "Finally");
+		Assert.Equal(0, runCode);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

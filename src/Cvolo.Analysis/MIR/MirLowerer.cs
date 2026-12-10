@@ -21,6 +21,7 @@ internal sealed class MirLowerer
 	private readonly HirBody _source;
 	private readonly MirBuilder _builder;
 	private readonly List<ExitFrame> _exitFrames = [];
+	private readonly Dictionary<HirRegionId, JumpTarget> _jumpTargets = [];
 	private int _cleanupDepth;
 
 	private sealed class CleanupAction(HirRegion region, HirRegionId owner, MirCleanupAction plan)
@@ -34,6 +35,20 @@ internal sealed class MirLowerer
 	private sealed class ExitFrame
 	{
 		internal List<CleanupAction> Actions { get; } = [];
+	}
+
+	/// <summary>
+	/// The frame depth is captured before entering the target body. Break
+	/// and continue discharge exactly the frames crossed by that transfer.
+	/// A block that has no incoming transfer is never materialized.
+	/// </summary>
+	private sealed class JumpTarget(int frameDepth, HirRegionId breakScope, HirRegionId? continueScope)
+	{
+		internal int FrameDepth { get; } = frameDepth;
+		internal HirRegionId BreakScope { get; } = breakScope;
+		internal HirRegionId? ContinueScope { get; } = continueScope;
+		internal MirBlockId? Break { get; set; }
+		internal MirBlockId? Continue { get; set; }
 	}
 
 	private sealed record TryFrame(IReadOnlyDictionary<TypeIdentity, MirBlockId> Dispatch);
@@ -112,22 +127,12 @@ internal sealed class MirLowerer
 			switch (operation)
 			{
 				case HirDeclaration declaration:
-					_builder.Append(new MirStorageBegin(declaration.Origin, declaration.Local));
-					if (declaration.Initializer is { } initializer)
-					{
-						var value = LowerValue(initializer);
-						_builder.Append(new MirInitialize(declaration.Origin, declaration.Local, value));
-					}
-
+					LowerDeclaration(declaration);
 					break;
 
 				case HirAssignment assignment when !assignment.RebindsReference:
-				{
-					var place = LowerPlace(assignment.Place);
-					var value = LowerValue(assignment.Value);
-					_builder.Append(new MirStore(assignment.Origin, place, value));
+					LowerAssignment(assignment);
 					break;
-				}
 
 				case HirExpressionStatement statement:
 					LowerValue(statement.Value);
@@ -157,7 +162,19 @@ internal sealed class MirLowerer
 					LowerIf(conditional, region.Id);
 					break;
 
-				case HirBlock block when !block.IsBreakTarget && !block.IsUnsafe && block.StreamInterpolationSegmentCount is null:
+				case HirWhile loop:
+					LowerWhile(loop, region.Id);
+					break;
+
+				case HirFor loop:
+					LowerFor(loop, region.Id);
+					break;
+
+				case HirJump jump:
+					LowerJump(jump);
+					break;
+
+				case HirBlock block when !block.IsUnsafe && block.StreamInterpolationSegmentCount is null:
 					LowerBlock(block, region.Id);
 					break;
 
@@ -194,7 +211,7 @@ internal sealed class MirLowerer
 
 	private void RegisterDefer(HirDefer defer, HirRegionId scope, ExitFrame frame)
 	{
-		if (_cleanupDepth != 0 || defer.IsTargeted || defer.Scope != scope)
+		if (_cleanupDepth != 0 || defer.Scope != scope)
 			throw Unsupported(defer);
 
 		var action = CreateCleanup(defer.Action, scope, defer.Id, defer.Origin);
@@ -304,19 +321,143 @@ internal sealed class MirLowerer
 		_builder.SelectBlock(continuation);
 	}
 
+	private void LowerDeclaration(HirDeclaration declaration)
+	{
+		_builder.Append(new MirStorageBegin(declaration.Origin, declaration.Local));
+		if (declaration.Initializer is { } initializer)
+		{
+			var value = LowerValue(initializer);
+			_builder.Append(new MirInitialize(declaration.Origin, declaration.Local, value));
+		}
+	}
+
+	private void LowerAssignment(HirAssignment assignment)
+	{
+		var place = LowerPlace(assignment.Place);
+		var value = LowerValue(assignment.Value);
+		_builder.Append(new MirStore(assignment.Origin, place, value));
+	}
+
+	/// <summary>
+	/// A labeled block has a single exit, shared by normal completion
+	/// and breaks targeting its bound lexical region.
+	/// </summary>
 	private void LowerBlock(HirBlock block, HirRegionId scope)
 	{
 		_builder.AddScope(block.Body, scope);
 		var entry = _builder.CreateBlock(block.Body.Id);
-		_builder.Terminate(new MirGoto(block.Origin, _builder.Edge(entry)));
+		Goto(block.Origin, entry);
 		_builder.SelectBlock(entry);
-		LowerRegion(block.Body);
-		if (_builder.Current is null)
-			return;
+		var target = new JumpTarget(_exitFrames.Count, scope, null);
+		if (block.IsBreakTarget)
+			_jumpTargets.Add(block.Body.Id, target);
 
-		var continuation = _builder.CreateBlock(scope);
-		_builder.Terminate(new MirGoto(block.Origin, _builder.Edge(continuation)));
-		_builder.SelectBlock(continuation);
+		LowerRegion(block.Body);
+		if (block.IsBreakTarget)
+			_jumpTargets.Remove(block.Body.Id);
+
+		if (_builder.Current is not null)
+			Goto(block.Origin, BreakDestination(target));
+
+		if (target.Break is { } continuation)
+			_builder.SelectBlock(continuation);
+	}
+
+	private void LowerWhile(HirWhile loop, HirRegionId scope)
+	{
+		_builder.AddScope(loop.Body, scope);
+		var test = _builder.CreateBlock(scope);
+		var body = _builder.CreateBlock(loop.Body.Id);
+		var target = new JumpTarget(_exitFrames.Count, scope, scope) { Continue = test };
+
+		Goto(loop.Origin, test);
+		_builder.SelectBlock(test);
+		var condition = LowerValue(loop.Condition);
+		_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+
+		_jumpTargets.Add(loop.Body.Id, target);
+		_builder.SelectBlock(body);
+		LowerRegion(loop.Body);
+		_jumpTargets.Remove(loop.Body.Id);
+		if (_builder.Current is not null)
+			Goto(loop.Origin, test);
+
+		_builder.SelectBlock(target.Break!.Value);
+	}
+
+	/// <summary>
+	/// The initializer has a distinct enclosing scope. A continue leaves
+	/// the iteration body but preserves initializer storage and reaches
+	/// the increment; a break also exits the initializer scope.
+	/// </summary>
+	private void LowerFor(HirFor loop, HirRegionId scope)
+	{
+		_builder.AddScope(loop.InitializerScope, loop.Origin, scope);
+		_builder.AddScope(loop.Body, loop.InitializerScope);
+		var initialization = _builder.CreateBlock(loop.InitializerScope);
+		var test = _builder.CreateBlock(loop.InitializerScope);
+		var body = _builder.CreateBlock(loop.Body.Id);
+		var target = new JumpTarget(_exitFrames.Count, scope, loop.InitializerScope);
+
+		Goto(loop.Origin, initialization);
+		_builder.SelectBlock(initialization);
+		LowerDeclaration((HirDeclaration)_source.GetOperation(loop.Initializer));
+		Goto(loop.Origin, test);
+
+		_builder.SelectBlock(test);
+		var condition = LowerValue(loop.Condition);
+		_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+
+		_jumpTargets.Add(loop.Body.Id, target);
+		_builder.SelectBlock(body);
+		LowerRegion(loop.Body);
+		_jumpTargets.Remove(loop.Body.Id);
+		if (_builder.Current is not null)
+			Goto(loop.Origin, ContinueDestination(target));
+
+		if (target.Continue is { } increment)
+		{
+			_builder.SelectBlock(increment);
+			var operation = _source.GetOperation(loop.Increment);
+			switch (operation)
+			{
+				case HirAssignment assignment when !assignment.RebindsReference:
+					LowerAssignment(assignment);
+					break;
+
+				case HirExpressionStatement statement:
+					LowerValue(statement.Value);
+					break;
+
+				default:
+					throw Unsupported(operation);
+			}
+
+			Goto(loop.Origin, test);
+		}
+		_builder.SelectBlock(target.Break!.Value);
+	}
+
+	private void LowerJump(HirJump jump)
+	{
+		if (_cleanupDepth != 0 || !_jumpTargets.TryGetValue(jump.Target, out var target)
+			|| jump.IsContinue && target.ContinueScope is null)
+			throw Unsupported(jump);
+
+		var destination = jump.IsContinue ? ContinueDestination(target) : BreakDestination(target);
+		var actions = _exitFrames.Skip(target.FrameDepth).Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse());
+		RouteThroughCleanups(actions, jump.Origin, null, null);
+		Goto(jump.Origin, destination);
+	}
+
+	private MirBlockId BreakDestination(JumpTarget target)
+	{
+		return target.Break ??= _builder.CreateBlock(target.BreakScope);
+	}
+
+	private MirBlockId ContinueDestination(JumpTarget target)
+	{
+		return target.Continue ??= _builder.CreateBlock(target.ContinueScope!.Value);
 	}
 
 	/// <summary>
@@ -532,6 +673,10 @@ internal sealed class MirLowerer
 		var operation = _source.GetOperation(id);
 		if (operation is HirLocalPlace local)
 			return _builder.AppendPlace(new MirLocalAddress(local.Origin, local.Type, local.IsWritable, local.Local));
+
+		if (operation is HirGlobalPlace global && _source.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false }
+			&& MirTypeContracts.SupportsValue(global.Type, _source.StorageShapes))
+			return _builder.AppendPlace(new MirGlobalAddress(global.Origin, global.Type, global.IsWritable, global.Global));
 
 		throw Unsupported(operation);
 	}

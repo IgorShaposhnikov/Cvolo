@@ -93,6 +93,11 @@ internal sealed record MirInvoke(HirOrigin Origin, TypeIdentity Type, HirCallSel
 /// Initialize are also distinct: a declaration need not initialize storage.
 /// </summary>
 internal sealed record MirLocalAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, HirLocalId Local) : MirPlaceInstruction(Origin, Type, IsWritable);
+/// <summary>
+/// Addresses the selected internal global storage without resolving its
+/// source name or copying the current value.
+/// </summary>
+internal sealed record MirGlobalAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, TypeIdentity Global) : MirPlaceInstruction(Origin, Type, IsWritable);
 internal sealed record MirRead(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place) : MirValueInstruction(Origin, Type);
 internal sealed record MirStorageBegin(HirOrigin Origin, HirLocalId Local) : MirInstruction(Origin);
 internal sealed record MirInitialize(HirOrigin Origin, HirLocalId Local, MirValueId Value) : MirInstruction(Origin);
@@ -147,6 +152,7 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 {
 	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } = ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
 	internal ImmutableArray<MirCleanupAction> CleanupActions { get; init; } = [];
+	internal ImmutableDictionary<TypeIdentity, HirGlobalStorage> GlobalStorage { get; init; } = ImmutableDictionary<TypeIdentity, HirGlobalStorage>.Empty;
 }
 
 internal abstract record MirLoweringResult;
