@@ -6,6 +6,7 @@ using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Core.AST.Base;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Ownership;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -78,6 +79,13 @@ internal sealed record HirStringView(HirOperationId Id, HirOrigin Origin, TypeId
 internal sealed record HirLayoutConstant(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Value) : HirValue(Id, Origin, Type);
 internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : HirValue(Id, Origin, Type);
 internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Transfers an owner from a stable lexical place or one field of a
+/// destructor-free aggregate. The source projection becomes unavailable;
+/// subsequent cleanup must skip that moved-from storage.
+/// </summary>
+internal sealed record HirOwnedMove(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// An integer width adjustment selected by binding. The operand is evaluated
@@ -435,6 +443,13 @@ internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Bod
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>
+/// Installs an owned value into a whole local. The existing ownership
+/// analysis selects whether the previous value requires destruction.
+/// </summary>
+internal sealed record HirOwnedReplace(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value,
+	DestinationOwnershipState PreviousState, DestinationCleanupPlan Cleanup, TypeIdentity Destructor) : HirOperation(Id, Origin);
+
+/// <summary>
 /// Replaces a direct non-owning tagged payload and establishes its logical
 /// variant. Evaluate the new value before the destination, as for assignment.
 /// No read of the old payload is implied.
@@ -519,7 +534,15 @@ internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origi
 /// A body-local lexical region. Statement order is independent of postorder
 /// storage; loop conditions are evaluated again on each iteration.
 /// </summary>
-internal sealed record HirRegion(HirRegionId Id, HirOrigin Origin, ImmutableArray<HirOperationId> Statements);
+internal sealed record HirRegion(HirRegionId Id, HirOrigin Origin, ImmutableArray<HirOperationId> Statements)
+{
+	/// <summary>
+	/// Whole-local owners registered by successful declarations, in reverse
+	/// declaration order, followed by owned parameters on the root region.
+	/// Exit elaboration must destroy only live owners.
+	/// </summary>
+	internal ImmutableArray<HirLocalId> OwnedCleanup { get; init; } = [];
+}
 
 /// <summary>
 /// Immutable binding product for a completely represented body. It establishes

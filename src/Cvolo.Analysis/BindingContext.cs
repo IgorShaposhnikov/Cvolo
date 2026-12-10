@@ -348,6 +348,11 @@ public sealed partial class BindingContext
 	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedTaggedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Fully selected resource literal slots, in written evaluation order.
+	/// </summary>
+	internal Dictionary<StructInitializationExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> ResolvedOwnedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Selected scoped enum constants, retaining the declaration slot even
 	/// when several variants share the same numeric representation.
 	/// </summary>
@@ -387,6 +392,27 @@ public sealed partial class BindingContext
 	/// Projection-aware cleanup consults these so the moved-from field is not destroyed twice.
 	/// </summary>
 	public Dictionary<VariableDeclarationSyntax, Ownership.MovePath> ResolvedDeclarationMoves { get; } = [];
+
+	/// <summary>
+	/// Whole-storage transfers selected at consuming expression sites.
+	/// Projection moves keep their existing separate legacy descriptors.
+	/// </summary>
+	internal Dictionary<ExpressionSyntax, MovePath> ResolvedWholeOwnerMoves { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Selected single-field consuming reads from an owned struct without
+	/// its own destructor. The source path is validated by ownership analysis.
+	/// </summary>
+	internal Dictionary<ExpressionSyntax, MovePath> ResolvedOwnedProjectionMoves { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Returns the ownership analyzer's selected whole-local transfer at
+	/// an expression site. An absent selection is not permission to move.
+	/// </summary>
+	public MovePath? GetResolvedWholeOwnerMove(ExpressionSyntax expression)
+	{
+		return ResolvedWholeOwnerMoves.GetValueOrDefault(expression);
+	}
 
 	/// <summary>
 	/// Canonical fallback (<c>??</c>) expression bindings, keyed by syntax node. Populated by

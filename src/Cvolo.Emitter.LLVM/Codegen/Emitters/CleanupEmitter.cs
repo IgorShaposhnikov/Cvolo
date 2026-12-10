@@ -179,7 +179,9 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// </summary>
 	public void EmitScopeCleanup(FunctionCodegenContext function, IEnumerable<string> variableNames, bool skipHeapFree = false)
 	{
-		foreach (var name in variableNames)
+		// Destruction follows lexical ownership order: the most recently
+		// registered local is destroyed first, including on early exits.
+		foreach (var name in variableNames.Reverse())
 		{
 			if (function.DisposedVars.Contains(name))
 			{

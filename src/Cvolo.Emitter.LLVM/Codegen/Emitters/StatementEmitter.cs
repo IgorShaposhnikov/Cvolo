@@ -225,6 +225,12 @@ internal sealed class StatementEmitter(
 			var value = emitExpression(ret.Expression);
 			var type = expressionTypes.Resolve(ret.Expression);
 
+			// A returned whole owner is already selected as consumed by
+			// ownership analysis. Transfer it before exiting the scope so
+			// cleanup cannot destroy the caller's newly acquired resource.
+			if (BindingContext.GetResolvedWholeOwnerMove(ret.Expression) is { Depth: 0 } returnedOwner)
+				cleanup.SetLiveFlag(Function, returnedOwner.Root, false);
+
 			// Implicit Dereference: if expected return type is value but actual is a reference
 			if (type is PointerTypeSymbol retPtr && value.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind && expectedType is not PointerTypeSymbol)
 			{

@@ -1,0 +1,31 @@
+/// <summary>
+/// Feature: Whole owned locals retain their selected replacement and
+/// reverse lexical destruction obligations.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+void Calculate()
+{
+    var Resource first = Resource { Id: 1 };
+    Resource second = Resource { Id: 3 };
+    first = Resource { Id: 2 };
+}
+
+int main()
+{
+    Calculate();
+    return 0;
+}

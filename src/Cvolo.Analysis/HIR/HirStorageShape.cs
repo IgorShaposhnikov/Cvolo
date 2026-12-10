@@ -13,8 +13,9 @@ internal abstract record HirStorageShape(TypeIdentity Type);
 internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type)
 {
 	/// <summary>
-	/// Resource storage admitted solely for the enclosing destructor receiver.
-	/// Such an owner cannot be transported as a value in the finite HIR domain.
+	/// The selected user destructor, when present. Resource transport is
+	/// tracked separately from ordinary copyable aggregate values; structs
+	/// without destructors may still own nested resource fields.
 	/// </summary>
 	internal TypeIdentity? Destructor { get; init; }
 }

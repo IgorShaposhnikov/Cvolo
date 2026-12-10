@@ -2603,6 +2603,10 @@ internal sealed class ExpressionValidator(
 			return null;
 		}
 
+		context.ResolvedOwnedInitializers.Remove(expr);
+		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
+		var selectedOrdinals = new List<int>();
+		var exact = true;
 		var initializedFields = new HashSet<string>();
 		foreach (var init in expr.Initializers)
 		{
@@ -2654,6 +2658,10 @@ internal sealed class ExpressionValidator(
 			// group/lambda check above already verified assignability. Defaults were
 			// checked against the field type inside BindFieldSlotDefault.
 			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
+			if (initType is null || !field.Type.Equals(initType))
+				exact = false;
+
+			selectedOrdinals.Add(structType.Fields.IndexOf(field));
 			if (initType is not null && !TypesAssignable(field.Type, initType) && !IsValidNullFieldValue(field.Type, initType))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -2682,6 +2690,12 @@ internal sealed class ExpressionValidator(
 				context.Diagnostics.Report(currentFileContext, expr.Span, $"Missing initializer for field '{field.Name}' of struct '{structType.Name}'", DiagnosticIds.MissingInitializerForFieldOfStruct);
 			}
 		}
+
+		if (OwnershipTypeFacts.NeedsDestruction(structType, context)
+			&& exact && context.Diagnostics.Diagnostics.Count == diagnosticCount
+			&& selectedOrdinals.Count == structType.Fields.Count && selectedOrdinals.All(ordinal => ordinal >= 0)
+			&& !context.HasInvalidAggregateMembers(structType.Name, isUnion: false))
+			context.ResolvedOwnedInitializers[expr] = (structType, [.. selectedOrdinals]);
 
 		return context.HasInvalidAggregateMembers(structType.Name, isUnion: false) ? null : structType;
 	}
