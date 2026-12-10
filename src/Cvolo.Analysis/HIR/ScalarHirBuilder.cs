@@ -181,6 +181,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			HirStructShape structure => structure.Destructor is not null || structure.Fields.Any(field => IsOwnedStorage(field.Type)),
 			HirArrayShape array => IsOwnedStorage(array.Element),
+			HirOptionShape option => !option.IsNpo && IsOwnedStorage(option.Payload),
+			HirResultShape result => IsOwnedStorage(result.Ok.Payload) || IsOwnedStorage(result.Err.Payload),
+			HirUnionShape union => union.Variants.Any(variant => IsOwnedStorage(variant.Type)),
 			_ => false
 		};
 	}
@@ -191,10 +194,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool CaptureOwnedStorage(TypeSymbol type)
 	{
+		if (!ownershipReady || !OwnershipTypeFacts.NeedsDestruction(type, context))
+			return false;
+
 		if (CaptureOwnedLocal(type))
 			return true;
 
-		if (!ownershipReady || type is not ArrayTypeSymbol { Size: > 0 } array || !CaptureOwnedLocal(array.ElementType))
+		if (type is UnionTypeSymbol { IsUnsafe: false, IsNpoEligible: false })
+			return (CaptureOption(type) || CaptureResult(type) || CaptureTaggedUnion(type)) && IsOwnedStorage(type.Identity);
+
+		if (type is not ArrayTypeSymbol { Size: > 0 } array
+			|| !(array.ElementType is StructTypeSymbol or UnionTypeSymbol) || !CaptureOwnedStorage(array.ElementType))
 			return false;
 
 		_shapes.TryAdd(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
@@ -493,7 +503,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Freezes the actual compiler-authorized Option declaration and its
 	/// selected payload. This is not a source-name lookup or layout query.
-	/// Only finite non-owning value payloads are admitted until ownership is modeled.
+	/// Owned payloads are captured only after ownership binding has completed.
 	/// </summary>
 	private bool CaptureOption(TypeSymbol type)
 	{
@@ -507,7 +517,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		try
 		{
-			if (!(option.IsNpoEligible ? CaptureReference(some.Type) : CaptureOptionPayload(some.Type)))
+			if (!(option.IsNpoEligible ? CaptureReference(some.Type) : CaptureTaggedPayload(some.Type)))
 				return false;
 
 			var fields = option.Fields.ToArray();
@@ -576,8 +586,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Admits finite owned payloads only after ownership binding.
+	/// </summary>
+	private bool CaptureTaggedPayload(TypeSymbol type)
+	{
+		return OwnershipTypeFacts.NeedsDestruction(type, context)
+			? CaptureOwnedStorage(type) : CaptureOptionPayload(type);
+	}
+
+	/// <summary>
 	/// Reuses the attributed Result shape shared with checked try/catch
-	/// binding. Only finite non-owning payloads are admitted here.
+	/// binding. Owned payload transport does not imply consuming patterns.
 	/// </summary>
 	private bool CaptureResult(TypeSymbol type)
 	{
@@ -606,12 +625,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool CaptureResultPayload(TypeSymbol type)
 	{
-		return CaptureEnum(type) || CaptureOptionPayload(type);
+		return CaptureEnum(type) || CaptureTaggedPayload(type);
 	}
 
 	/// <summary>
-	/// Captures ordinary tagged unions without pretending that a resource,
-	/// raw union or nullable reference is an ordinary copyable payload.
+	/// Captures safe tagged storage and its selected logical variants.
+	/// Raw unions and nullable references remain distinct representations.
 	/// </summary>
 	private bool CaptureTaggedUnion(TypeSymbol type)
 	{
@@ -622,7 +641,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| union.IsCanonicalOption || union.IsDeclaredResult || union.IsNpoEligible || union.ProjectOpenFields is not null
 			|| type.Identity.IsDependent || !(type.Identity.IsNominalDeclaration || type.Identity.ConstructedArity > 0)
 			|| union.Fields.Count == 0 || context.HasInvalidAggregateMembers(union.Name, isUnion: true)
-			|| OwnershipTypeFacts.NeedsDestruction(union, context) || !_activeShapes.Add(type.Identity))
+			|| OwnershipTypeFacts.NeedsDestruction(union, context) && !ownershipReady || !_activeShapes.Add(type.Identity))
 			return false;
 
 		try
@@ -630,7 +649,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			var variants = ImmutableArray.CreateBuilder<HirStorageField>();
 			foreach (var variant in union.Fields)
 			{
-				if (!variant.IsVoidVariant && !CaptureOptionPayload(variant.Type))
+				if (!variant.IsVoidVariant && !CaptureTaggedPayload(variant.Type))
 					return false;
 
 				variants.Add(new HirStorageField(variant.Name, variant.IsVoidVariant ? TypeSymbol.Void.Identity : variant.Type.Identity));
@@ -1395,8 +1414,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| BindPlace(assignment.Left) is not { IsWritable: true } place || !place.Type.Equals(value.Type))
 			return null;
 
-		if (place is HirUnionPayloadPlace)
+		if (place is HirUnionPayloadPlace payload)
+		{
+			if (IsOwnedTaggedStorage(payload.Owner))
+			{
+				if (!ownershipReady || _operations[payload.Receiver.Ordinal] is not HirLocalPlace root
+					|| _locals[root.Local.Ordinal].IsParameter)
+					return null;
+
+				return Add(new HirUnionStore(NextId(), Origin(assignment), place.Id, value.Id) { TagAwareCleanup = true });
+			}
+
 			return Add(new HirUnionStore(NextId(), Origin(assignment), place.Id, value.Id));
+		}
 
 		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id));
 	}
@@ -1409,7 +1439,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		if (!ownershipReady || !IsOwnedStorage(type)
 			|| !context.ResolvedAssignments.TryGetValue(syntax, out var plan) || !plan.DestinationType.Identity.Equals(type)
-			|| plan.ReplacementKind != ReplacementKind.Ordinary)
+			|| plan.ReplacementKind != (IsOwnedTaggedStorage(type) ? ReplacementKind.TagAwareUnionReplace : ReplacementKind.Ordinary))
 			return null;
 
 		var path = plan.DestinationMovePath;
@@ -1420,7 +1450,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (FindLocal(identifier.Name) is not { IsMutable: true, IsParameter: false } local || !local.Type.Equals(type)
 					|| runtimeSelected || path is not { Depth: 0 } || path.Root != identifier.Name
 					|| !MatchesOwnedReplacementSource(syntax.Right, plan, path)
-					|| !MatchesStableCleanup(plan))
+					|| !MatchesReplacementCleanup(type, plan))
 					return null;
 
 				break;
@@ -1429,7 +1459,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (runtimeSelected || path is not { Depth: > 0 } || !path.Equals(MovePathBuilder.TryBuild(member))
 					|| path.Steps.Any(step => step.Kind != ProjectionStepKind.Field)
 					|| FindLocal(path.Root) is not { IsMutable: true, IsParameter: false }
-					|| !MatchesOwnedReplacementSource(syntax.Right, plan, path) || !MatchesStableCleanup(plan))
+					|| !MatchesOwnedReplacementSource(syntax.Right, plan, path) || !MatchesReplacementCleanup(type, plan))
 					return null;
 
 				break;
@@ -1439,7 +1469,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					|| _shapes.GetValueOrDefault(arrayLocal.Type) is not HirArrayShape array || !array.Element.Equals(type)
 					|| !MatchesArrayDestination(index, arrayRoot.Name, array, plan)
 					|| plan.DestinationOwnershipState != DestinationOwnershipState.Conditional
-					|| plan.DestinationCleanupPlan != DestinationCleanupPlan.ConditionalProjectionAware
+					|| plan.DestinationCleanupPlan != (IsOwnedTaggedStorage(type) ? DestinationCleanupPlan.TagAwareUnionCleanup : DestinationCleanupPlan.ConditionalProjectionAware)
 					|| (runtimeSelected
 						? plan.SourceOwnershipAction != SourceOwnershipAction.Copy || plan.SourceMovePath is not null
 							|| plan.MovePathRelation != MovePathRelation.None || syntax.Right is not StructInitializationExpressionSyntax
@@ -1496,19 +1526,32 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		return plan.SourceOwnershipAction == SourceOwnershipAction.Copy && plan.SourceMovePath is null
-			&& plan.MovePathRelation == MovePathRelation.None && source is StructInitializationExpressionSyntax or CallExpressionSyntax;
+			&& plan.MovePathRelation == MovePathRelation.None && source is StructInitializationExpressionSyntax
+				or ParenthesizedStructInitializerExpressionSyntax or CallExpressionSyntax;
 	}
 
 	/// <summary>
 	/// Preserves the existing selected cleanup for stable destinations.
 	/// Path-dependent availability remains a downstream flow obligation.
 	/// </summary>
-	private static bool MatchesStableCleanup(ResolvedAssignmentOperation plan)
+	private bool MatchesReplacementCleanup(TypeIdentity type, ResolvedAssignmentOperation plan)
 	{
+		if (IsOwnedTaggedStorage(type))
+			return plan.DestinationCleanupPlan == (plan.DestinationOwnershipState == DestinationOwnershipState.Unavailable
+				? DestinationCleanupPlan.None : DestinationCleanupPlan.TagAwareUnionCleanup);
+
 		return (plan.DestinationOwnershipState, plan.DestinationCleanupPlan) is
 			(DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive)
 			or (DestinationOwnershipState.Unavailable, DestinationCleanupPlan.None)
 			or (DestinationOwnershipState.Partial, DestinationCleanupPlan.ProjectionAware);
+	}
+
+	/// <summary>
+	/// Identifies tagged storage with a recursive ownership obligation.
+	/// </summary>
+	private bool IsOwnedTaggedStorage(TypeIdentity type)
+	{
+		return IsOwnedStorage(type) && _shapes.GetValueOrDefault(type) is HirOptionShape or HirResultShape or HirUnionShape;
 	}
 
 	/// <summary>
@@ -1880,6 +1923,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		HirValue? value = expression switch
 		{
+			StructInitializationExpressionSyntax { Initializers.Count: 1 } tagged when IsOwnedTaggedStorage(type)
+				=> BindTaggedInitializer(tagged, tagged.Initializers[0]),
+			ParenthesizedStructInitializerExpressionSyntax { Initializers.Count: 1 } tagged when IsOwnedTaggedStorage(type)
+				=> BindTaggedInitializer(tagged, tagged.Initializers[0]),
 			StructInitializationExpressionSyntax fresh => BindOwnedInitializer(fresh, type),
 			ArrayInitializationExpressionSyntax array when _shapes.GetValueOrDefault(type) is HirArrayShape shape
 				=> BindArrayInitializer(array, shape),

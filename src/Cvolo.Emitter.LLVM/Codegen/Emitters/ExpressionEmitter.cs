@@ -1113,7 +1113,8 @@ internal sealed class ExpressionEmitter(
 
 		// 5. Dereference aggregate pointers before storing them into value targets
 		if (right.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind
-			&& (rTy is StructTypeSymbol || rTy is ArrayTypeSymbol || rTy is UnionTypeSymbol { IsUnsafe: true }))
+			&& (rTy is StructTypeSymbol || rTy is ArrayTypeSymbol || rTy is UnionTypeSymbol { IsUnsafe: true }
+				|| rTy is UnionTypeSymbol { IsNpoEligible: false } ownedUnion && cleanup.UnionNeedsTagCheckedCleanup(ownedUnion)))
 		{
 			right = Builder.BuildLoad2(llvmTy, right, "loaded_assign_struct");
 		}
@@ -1171,7 +1172,8 @@ internal sealed class ExpressionEmitter(
 				{
 					EmitOwnershipPreStoreCleanup(bin, ptr, type, id.Name);
 
-					if (type is UnionTypeSymbol && bin.Right is StructInitializationExpressionSyntax reinit)
+					if (type is UnionTypeSymbol ordinaryUnion && !cleanup.UnionNeedsTagCheckedCleanup(ordinaryUnion)
+						&& bin.Right is StructInitializationExpressionSyntax reinit)
 					{
 						aggregates.EmitStructInitializationInPlace(reinit, ptr);
 					}
@@ -1362,7 +1364,8 @@ internal sealed class ExpressionEmitter(
 				EmitOwnershipPreStoreCleanup(bin, elementPtr, elementType, "elem");
 			}
 
-			if (elementType is UnionTypeSymbol && bin.Right is StructInitializationExpressionSyntax elemReinit)
+			if (elementType is UnionTypeSymbol ordinaryElementUnion && !cleanup.UnionNeedsTagCheckedCleanup(ordinaryElementUnion)
+				&& bin.Right is StructInitializationExpressionSyntax elemReinit)
 				aggregates.EmitStructInitializationInPlace(elemReinit, elementPtr);
 			else
 			{
@@ -1481,7 +1484,17 @@ internal sealed class ExpressionEmitter(
 		// always emitted regardless of the statically-bound plan.
 		if (destinationType is UnionTypeSymbol unionDestination && cleanup.UnionNeedsTagCheckedCleanup(unionDestination))
 		{
-			cleanup.EmitUnionTagCheckedCleanup(name, destinationPtr, unionDestination);
+			if (operation.DestinationMovePath is { Depth: 0 } unionPath && Function.LiveFlags.ContainsKey(unionPath.Root))
+			{
+				cleanup.EmitGuardedByLiveFlag(Function, unionPath.Root,
+					() => cleanup.EmitUnionTagCheckedCleanup(name, destinationPtr, unionDestination));
+				cleanup.SetLiveFlag(Function, unionPath.Root, true);
+			}
+			else
+			{
+				cleanup.EmitUnionTagCheckedCleanup(name, destinationPtr, unionDestination);
+			}
+
 			return;
 		}
 

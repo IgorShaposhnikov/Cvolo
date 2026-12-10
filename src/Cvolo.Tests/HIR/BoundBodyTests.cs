@@ -2442,4 +2442,65 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("1\n2\n3\n4", output.Trim().Replace("\r\n", "\n"));
 	}
+
+	/// <summary>
+	/// Resource-bearing tagged shapes retain their selected payload and
+	/// cleanup contract even when the replacement has no owned payload.
+	/// </summary>
+	[Theory]
+	[InlineData("CalculateUnion")]
+	[InlineData("CalculateOption")]
+	[InlineData("CalculateResult")]
+	public void OwnedTaggedBodyRetainsTagAwareReplacement(string name)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundOwnedTagged.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var replacement = Assert.Single(body.Operations.OfType<HirOwnedReplace>());
+		Assert.Equal(Cvolo.Analysis.Ownership.DestinationCleanupPlan.TagAwareUnionCleanup, replacement.Cleanup);
+		Assert.Null(replacement.Destructor);
+		Assert.True(replacement.Place.Ordinal < replacement.Value.Ordinal);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(replacement.Id.Ordinal, replacement with
+			{
+				Cleanup = Cvolo.Analysis.Ownership.DestinationCleanupPlan.WholeLive
+			})
+		}));
+
+		if (name == "CalculateUnion")
+		{
+			Assert.Equal(2, body.Operations.OfType<HirUnionValue>().Count());
+			var store = Assert.Single(body.Operations.OfType<HirUnionStore>());
+			Assert.True(store.TagAwareCleanup);
+			Assert.False(HirVerifier.IsValid(body with
+			{
+				Operations = body.Operations.SetItem(store.Id.Ordinal, store with { TagAwareCleanup = false })
+			}));
+		}
+		else if (name == "CalculateOption")
+		{
+			Assert.Equal(2, body.Operations.OfType<HirOptionValue>().Count());
+		}
+		else
+		{
+			Assert.Equal(2, body.Operations.OfType<HirResultValue>().Count());
+		}
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwnedTaggedReplacementPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundOwnedTagged.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundOwnedTagged", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\n2\n3\n4", output.Trim().Replace("\r\n", "\n"));
+	}
 }

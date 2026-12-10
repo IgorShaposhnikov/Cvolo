@@ -1,0 +1,63 @@
+/// <summary>
+/// Feature: Resource-bearing tagged values retain selected variants and
+/// tag-aware replacement; a fresh payload is evaluated exactly once.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+union Choice
+{
+	Resource Item;
+	int Code;
+}
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+int Payload()
+{
+	Console.WriteLine(10);
+	return 2;
+}
+
+int CalculateUnion()
+{
+	var Choice value = Choice { Item: Resource { Id: 1 } };
+	value = Choice { Item: Resource { Id: Payload() } };
+	value.Code = 7;
+	return 0;
+}
+
+int CalculateOption()
+{
+	var Option<Resource> value = Option<Resource> { Some: Resource { Id: 3 } };
+	value = Option<Resource> { None: void };
+	return 0;
+}
+
+int CalculateResult()
+{
+	var Result<Resource, Failure> value = Result<Resource, Failure> { Ok: Resource { Id: 4 } };
+	value = Result<Resource, Failure> { Err: Failure.Failed };
+	return 0;
+}
+
+int main()
+{
+	return CalculateUnion() + CalculateOption() + CalculateResult();
+}

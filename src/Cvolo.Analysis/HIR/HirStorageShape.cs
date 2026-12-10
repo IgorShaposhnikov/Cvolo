@@ -32,7 +32,7 @@ internal sealed record HirSliceShape(TypeIdentity Type, TypeIdentity Element) : 
 /// </summary>
 internal sealed record HirRawPointerShape(TypeIdentity Type, TypeIdentity Element) : HirStorageShape(Type);
 /// <summary>
-/// A canonical tagged Option with a finite, non-owning value payload. Ordinals identify
+/// A canonical tagged Option with a finite value payload. Ordinals identify
 /// logical variants, never their physical discriminator encoding.
 /// </summary>
 internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, int SomeOrdinal, int NoneOrdinal) : HirStorageShape(Type)

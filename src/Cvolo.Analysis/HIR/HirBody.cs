@@ -464,11 +464,13 @@ internal sealed record HirOwnedReplace(HirOperationId Id, HirOrigin Origin, HirO
 }
 
 /// <summary>
-/// Replaces a direct non-owning tagged payload and establishes its logical
-/// variant. Evaluate the new value before the destination, as for assignment.
-/// No read of the old payload is implied.
+/// Establishes the selected logical variant. A resource-owning receiver
+/// requires tag-aware cleanup of the previously active variant.
 /// </summary>
-internal sealed record HirUnionStore(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
+internal sealed record HirUnionStore(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin)
+{
+	internal bool TagAwareCleanup { get; init; }
+}
 
 /// <summary>
 /// Evaluates the destination and loads its old value once, then evaluates
