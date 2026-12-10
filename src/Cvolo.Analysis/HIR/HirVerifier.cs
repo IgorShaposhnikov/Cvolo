@@ -569,7 +569,7 @@ internal static class HirVerifier
 						|| (delegates ? !call.Type.Equals(TypeSymbol.Void.Identity) || !Equals(body.ConstructorOwner, call.Signature.ReturnType)
 							|| body.Delegation is not { } initializer || body.Operations[initializer.Ordinal] is not HirExpressionStatement step || step.Value != call.Id
 							: !call.Type.Equals(call.Signature.ReturnType))
-						|| !(constructs ? IsConstructionStorage(body, call.Type) : IsReturnStorage(body, call.Type))
+						|| !(constructs ? IsConstructionStorage(body, call.Type) : IsCallReturnStorage(body, call))
 						|| call.Arguments.Length != call.Selection.Arguments.Length
 						|| call.VariadicConversions.IsDefault || call.VariadicConversions.Length != call.Arguments.Length - call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
@@ -1876,6 +1876,16 @@ internal static class HirVerifier
 	private static bool IsConstructionStorage(HirBody body, TypeIdentity type)
 	{
 		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } or HirOptionShape or HirResultShape;
+	}
+
+	/// <summary>
+	/// Unmanaged pointer-word results require the native call contract;
+	/// ordinary body returns retain their existing storage restrictions.
+	/// </summary>
+	private static bool IsCallReturnStorage(HirBody body, HirCall call)
+	{
+		return IsReturnStorage(body, call.Type) || call.Selection.IsNative
+			&& body.StorageShapes.GetValueOrDefault(call.Type) is HirRawPointerShape or HirDelegateShape { NativeAbi: not null };
 	}
 
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)

@@ -1608,6 +1608,36 @@ public sealed class BoundBodyTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Native call results retain their pointer or callable representation
+	/// without recovering their type from the receiving local declaration.
+	/// </summary>
+	[Fact]
+	public void NativeCallRetainsPointerAndDelegateResults()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "InvokeReturnedCallback");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(3, calls.Length);
+		Assert.All(calls, call =>
+		{
+			Assert.True(call.Selection.IsNative);
+			Assert.NotNull(call.NativeAbi);
+		});
+		var callback = Assert.IsType<HirDelegateShape>(body.StorageShapes[calls[0].Type]);
+		var pointer = Assert.IsType<HirRawPointerShape>(body.StorageShapes[calls[1].Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, pointer.Element);
+		Assert.Equal(callback.Type, calls[2].Signature.Callable);
+		Assert.Equal(callback.NativeAbi, calls[2].NativeAbi);
+		Assert.NotNull(calls[2].DelegateValue);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(calls[0].Id.Ordinal, calls[0] with { NativeAbi = calls[1].NativeAbi }) }));
+	}
+
+	/// <summary>
 	/// Direct native calls retain their selected transport independently of
 	/// delegate formation and require an authorized unsafe region.
 	/// </summary>

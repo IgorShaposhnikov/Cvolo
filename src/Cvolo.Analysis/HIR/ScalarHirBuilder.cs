@@ -587,6 +587,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return null;
 	}
 
+	/// <summary>
+	/// Native calls can produce unmanaged pointer words without granting a
+	/// safe reference lifetime or admitting general delegate return transport.
+	/// </summary>
+	private bool IsCallReturnStorage(TypeSymbol type, bool isNative)
+	{
+		return IsReturnStorage(type) || isNative && (CaptureRawPointer(type)
+			|| type is DelegateTypeSymbol { IsNative: true } && CaptureDelegate(type));
+	}
+
 	private bool IsReturnStorage(TypeSymbol type)
 	{
 		if (type is UnionTypeSymbol { IsNpoEligible: true })
@@ -3259,7 +3269,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| (constructs || delegates) && selected.CallableKind != CallableKind.Free
 			|| selected.IsUnsafeBody && selection is not { IsNative: true } || selected.RequiresNoAliasPrecondition
 			|| selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType) : IsReturnStorage(selected.ReturnType))
+			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType) : IsCallReturnStorage(selected.ReturnType, selection is { IsNative: true }))
 			|| context.GetEffectiveCallArguments(call).Count != selection?.Arguments.Length)
 			return null;
 

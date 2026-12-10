@@ -20,6 +20,10 @@ void native_bump_counter(void) {
 	native_counter += 5;
 }
 
+int32_t* native_counter_address(void) {
+	return &native_counter;
+}
+
 int32_t call_stored_callback(int32_t v) {
 	return native_callback ? native_callback(v) : -1000;
 }
