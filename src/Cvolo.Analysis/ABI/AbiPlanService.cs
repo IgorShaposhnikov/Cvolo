@@ -4,6 +4,8 @@ using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Ownership;
 
 namespace Cvolo.Analysis.ABI;
 
@@ -11,7 +13,7 @@ namespace Cvolo.Analysis.ABI;
 /// Composes concrete signature transport from the existing managed aggregate
 /// classifier. No LLVM types or host-dependent layout decisions enter this service.
 /// </summary>
-public sealed class AbiPlanService(TypeLayoutService layout)
+public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bool>? needsDestruction = null)
 {
 	/// <summary>
 	/// Produces a signature only when every required native aggregate position is
@@ -20,7 +22,9 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	public bool TryGetSignature(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind, string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
 	{
 		plan = null!;
-		if (!layout.Target.IsLayoutSupported)
+		if (!layout.Target.IsLayoutSupported
+			|| kind == AbiSignatureKind.SafeDelegateThunk && (GetOwnershipArrayState(returnType) is not null
+				|| parameters.Any(parameter => GetOwnershipArrayState(parameter) is not null)))
 			return false;
 
 		var resultKey = CaptureValue(returnType, kind, true);
@@ -45,8 +49,8 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 
 		// Reattach semantic identity in the current universe. Only the physical
 		// transport is reusable, never a prior AbiSignaturePlan or TypeSymbol.
-		var values = parameters.Select((parameter, index) => transport.Parameters[index].Attach(parameter)).ToArray();
-		plan = new AbiSignaturePlan(layout.Target, kind, convention, isVariadic, transport.Return.Attach(returnType), values);
+		var values = parameters.Select((parameter, index) => AttachState(transport.Parameters[index].Attach(parameter), kind)).ToArray();
+		plan = new AbiSignaturePlan(layout.Target, kind, convention, isVariadic, AttachState(transport.Return.Attach(returnType), kind), values);
 		return true;
 	}
 
@@ -169,8 +173,27 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 		if (value is not { } facts)
 			return false;
 
-		plan = facts.Attach(type);
+		if (kind == AbiSignatureKind.SafeDelegateThunk && GetOwnershipArrayState(type) is not null)
+			return false;
+
+		plan = AttachState(facts.Attach(type), kind);
 		return true;
+	}
+
+	/// <summary>
+	/// Selects the direct owning fixed-array contract from the concrete
+	/// type and bound destruction obligation, never caller liveness.
+	/// </summary>
+	public OwnershipArrayStatePlan? GetOwnershipArrayState(TypeSymbol type)
+	{
+		return type is ArrayTypeSymbol { Size: > 0 } array && needsDestruction?.Invoke(array.ElementType) == true
+			? new OwnershipArrayStatePlan(array.Identity, array.ElementType.Identity, array.Size) : null;
+	}
+
+	private AbiValuePlan AttachState(AbiValuePlan plan, AbiSignatureKind kind)
+	{
+		return kind == AbiSignatureKind.Internal
+			? plan with { OwnershipState = GetOwnershipArrayState(plan.SemanticType) } : plan;
 	}
 
 	private ValueKey? CaptureValue(TypeSymbol type, AbiSignatureKind kind, bool isReturn)

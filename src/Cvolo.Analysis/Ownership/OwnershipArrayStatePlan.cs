@@ -8,7 +8,7 @@ namespace Cvolo.Analysis.Ownership;
 /// availability belongs to the owner, independently of its payload bytes.
 /// This contract does not select a physical ABI or authorize a new boundary.
 /// </summary>
-internal sealed record OwnershipArrayStatePlan(TypeIdentity Type, TypeIdentity Element, int Extent)
+public sealed record OwnershipArrayStatePlan(TypeIdentity Type, TypeIdentity Element, int Extent)
 {
 	/// <summary>
 	/// Both bound and lowered consuming operations must preserve the exact

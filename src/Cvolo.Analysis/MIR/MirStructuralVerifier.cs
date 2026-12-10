@@ -380,8 +380,8 @@ internal static class MirStructuralVerifier
 					case MirStageMove move when VerifyMove(move, index):
 						break;
 
-					case MirIsLive query when Place(query.Array, index) is MirLocalAddress { IsWritable: true } arrayAddress
-						&& GetLocal(arrayAddress.Local) is { IsParameter: false }
+					case MirIsLive query when Place(query.Array, index) is MirLocalAddress arrayAddress
+						&& GetLocal(arrayAddress.Local) is { } queriedArray && (queriedArray.IsParameter || queriedArray.IsMutable)
 						&& body.StorageShapes.GetValueOrDefault(arrayAddress.Type) is HirArrayShape arrayShape
 						&& IsOwned(arrayShape.Element) && query.Extent == arrayShape.Extent
 						&& Value(query.Index, index) is { } subscript && ScalarPrimitiveFacts.IsInteger(subscript.Type)

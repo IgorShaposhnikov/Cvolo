@@ -9,6 +9,7 @@ using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Emitter.LLVM.Codegen.Values;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
@@ -847,6 +848,19 @@ internal sealed class ExpressionEmitter(
 			cleanup.EmitGuardedByLiveFlag(Function, destination.Root,
 				() => cleanup.EmitTrackedReplacementCleanup(Function, Function.Locals[destination.Root], array, destination.Root));
 			cleanup.InstallArrayOwner(Function, destination.Root, array, payload, state);
+			return payload;
+		}
+
+		if (BindingContext.ResolvedAssignments.TryGetValue(bin, out var callReplacement)
+			&& callReplacement.DestinationType is ArrayTypeSymbol resultArray
+			&& callReplacement.DestinationMovePath is { Depth: 0 } resultDestination
+			&& bin.Right is CallExpressionSyntax resultCall && BindingContext.AbiPlans.GetOwnershipArrayState(resultArray) is not null)
+		{
+			var transport = cleanup.StageArrayTransport(Function, resultArray, resultCall, Emit);
+			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, transport);
+			cleanup.EmitGuardedByLiveFlag(Function, resultDestination.Root,
+				() => cleanup.EmitTrackedReplacementCleanup(Function, Function.Locals[resultDestination.Root], resultArray, resultDestination.Root));
+			cleanup.InstallArrayOwner(Function, resultDestination.Root, resultArray, payload, state);
 			return payload;
 		}
 

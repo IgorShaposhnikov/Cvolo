@@ -309,6 +309,12 @@ internal sealed class CallEmitter(
 			var paramTy = selectedParameters is null ? GetParamType(emitName, i + actualParamOffset)
 				: i < selectedParameters.Count ? selectedParameters[i] : null;
 
+			if (nativePlan is null && paramTy is ArrayTypeSymbol ownerArray && BindingContext.AbiPlans.GetOwnershipArrayState(ownerArray) is not null)
+			{
+				args.Add(cleanup.StageArrayTransport(Function, ownerArray, argExpr, emitExpression));
+				continue;
+			}
+
 			var targetSlice = paramTy is SliceTypeSymbol sl
 				? sl
 				: (paramTy is PointerTypeSymbol pPtr && pPtr.ReferencedType is SliceTypeSymbol sRef ? sRef : null);

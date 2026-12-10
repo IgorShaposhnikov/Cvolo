@@ -197,6 +197,14 @@ internal sealed class StatementEmitter(
 			// 1. Handle Null Returns on Options (Lowers null to Option.None)
 			var expectedType = codegen.FunctionReturnTypes.TryGetValue(Builder.InsertBlock.Parent.Name, out var et) ? et : TypeSymbol.Int;
 
+			if (Function.NativeAbiPlan is null && expectedType is ArrayTypeSymbol ownerArray && BindingContext.AbiPlans.GetOwnershipArrayState(ownerArray) is not null)
+			{
+				var staged = cleanup.StageArrayTransport(Function, ownerArray, ret.Expression, emitExpression);
+				cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
+				Builder.BuildRet(staged);
+				return;
+			}
+
 			if (ret.Expression is NullLiteralExpressionSyntax && expectedType is UnionTypeSymbol optionUnion && optionUnion.IsOption)
 			{
 				var unionLayout = codegen.Types.Lower(optionUnion);
@@ -342,6 +350,19 @@ internal sealed class StatementEmitter(
 			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(arrayType), varDecl.Name);
 			Function.VariableTypes[varDecl.Name] = arrayType;
 			cleanup.InstallArrayOwner(Function, varDecl.Name, arrayType, payload, state);
+			return;
+		}
+
+		if (varDecl.Initializer is CallExpressionSyntax returnedCall
+			&& BindingContext.ResolvedCalls.TryGetValue(returnedCall, out var returnedFunction)
+			&& !returnedFunction.IsExtern && !returnedFunction.IsExported && !returnedFunction.IsNativeAbi
+			&& returnedFunction.ReturnType is ArrayTypeSymbol returnedArray && BindingContext.AbiPlans.GetOwnershipArrayState(returnedArray) is not null)
+		{
+			var transport = cleanup.StageArrayTransport(Function, returnedArray, returnedCall, emitExpression);
+			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, transport);
+			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(returnedArray), varDecl.Name);
+			Function.VariableTypes[varDecl.Name] = returnedArray;
+			cleanup.InstallArrayOwner(Function, varDecl.Name, returnedArray, payload, state);
 			return;
 		}
 

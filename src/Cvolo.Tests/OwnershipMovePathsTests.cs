@@ -6,6 +6,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 {
 	private const string Category = "OwnershipMovePaths";
 
+	/// <summary>
+	/// Direct calls and returns transport actual array state with one stable
+	/// internal ABI for fully-live and partial callers.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DirectArrayOwnershipTransport(string optimization)
+	{
+		const string name = "DirectArrayOwnershipTransport";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("drop=2\nstate=1,0,1\nstate=1,1,1\ndrop=6\ndrop=5\ndrop=4\ndrop=3\ndrop=1", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("LiveLocalReassignment")]
 	[InlineData("LiveFieldReassignment")]

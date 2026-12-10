@@ -590,7 +590,7 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Managed callable transport producer bound to this snapshot's target and layout service.
 	/// </summary>
-	public AbiPlanService AbiPlans => _abiPlans ??= new AbiPlanService(LayoutService);
+	public AbiPlanService AbiPlans => _abiPlans ??= new AbiPlanService(LayoutService, type => OwnershipTypeFacts.NeedsDestruction(type, this));
 
 	/// <summary>
 	/// Consumes the layout fact published by semantic validation in this context.

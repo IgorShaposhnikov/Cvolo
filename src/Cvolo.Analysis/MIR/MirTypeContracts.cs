@@ -1,5 +1,6 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 
@@ -129,12 +130,20 @@ internal static class MirTypeContracts
 	{
 		return !signature.Parameters.IsDefault
 			&& (SupportsValue(signature.ReturnType, shapes) || signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+			&& MatchesArrayState(signature.ReturnType, signature.ReturnArrayState, shapes)
 			&& signature.Parameters.All(parameter => SupportsValue(parameter.Type, shapes)
+				&& MatchesArrayState(parameter.Type, parameter.ArrayState, shapes)
 				&& (shapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
 					? parameter.Default is null && parameter.PassingMode == (reference.IsMutable ? HirPassingMode.MutableReference : HirPassingMode.ReadOnlyReference)
 					: shapes.GetValueOrDefault(parameter.Type) is HirRawPointerShape
 						? parameter.Default is null && parameter.PassingMode == HirPassingMode.RawPointer
 						: parameter.PassingMode == HirPassingMode.Value));
+	}
+
+	private static bool MatchesArrayState(TypeIdentity type, OwnershipArrayStatePlan? state, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return shapes.GetValueOrDefault(type) is HirArrayShape array && IsOwned(type, shapes)
+			? OwnershipArrayStatePlan.Matches(state, array) : state is null;
 	}
 
 	/// <summary>

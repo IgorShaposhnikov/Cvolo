@@ -25,6 +25,7 @@ internal static class HirVerifier
 			|| !(IsReturnStorage(body, body.Signature.ReturnType)
 				|| body.LambdaOrigin is null && body.ForwardingThunk is null
 					&& IsReferenceReturnStorage(body, body.Signature.ReturnType))
+			|| !MatchesArrayState(body, body.Signature.ReturnType, body.Signature.ReturnArrayState)
 			|| body.Locals.Length < body.Signature.Parameters.Length
 			|| body.Specialization is { } specialization && (specialization.IsDependent
 				|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))
@@ -232,7 +233,7 @@ internal static class HirVerifier
 				case HirIsLive query:
 				{
 					if (!query.Type.Equals(TypeSymbol.Bool.Identity)
-						|| Local(query.Array) is not { IsParameter: false, IsMutable: true } queriedArray
+						|| Local(query.Array) is not { } queriedArray || !queriedArray.IsParameter && !queriedArray.IsMutable
 						|| body.StorageShapes.GetValueOrDefault(queriedArray.Type) is not HirArrayShape array
 						|| !IsOwned(body, array.Element) || query.Extent != array.Extent
 						|| Operand(query.Index) is not { } queriedIndex || !ScalarPrimitiveFacts.IsInteger(queriedIndex.Type))
@@ -607,6 +608,7 @@ internal static class HirVerifier
 							|| body.Delegation is not { } initializer || body.Operations[initializer.Ordinal] is not HirExpressionStatement step || step.Value != call.Id
 							: !call.Type.Equals(call.Signature.ReturnType))
 						|| !(constructs ? IsConstructionStorage(body, call.Type) : IsCallReturnStorage(body, call))
+						|| !MatchesArrayState(body, call.Signature.ReturnType, call.Signature.ReturnArrayState)
 						|| call.Arguments.Length != call.Selection.Arguments.Length
 						|| call.VariadicConversions.IsDefault || call.VariadicConversions.Length != call.Arguments.Length - call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
@@ -1936,6 +1938,12 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsValidParameter(HirBody body, HirParameter parameter)
 	{
+		if (!MatchesArrayState(body, parameter.Type, parameter.ArrayState))
+			return false;
+
+		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirArrayShape && IsOwned(body, parameter.Type))
+			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
+
 		if (IsScalar(parameter.Type))
 			return parameter.PassingMode == HirPassingMode.Value;
 
@@ -2102,9 +2110,16 @@ internal static class HirVerifier
 		});
 	}
 
+	private static bool MatchesArrayState(HirBody body, TypeIdentity type, OwnershipArrayStatePlan? state)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirArrayShape array && IsOwned(body, type)
+			? OwnershipArrayStatePlan.Matches(state, array) : state is null;
+	}
+
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
 	{
-		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
+		return body.StorageShapes.GetValueOrDefault(type) is HirArrayShape && IsOwned(body, type)
+			|| IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
 			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape or HirRawUnionShape or HirEnumShape or HirStructShape;
 	}
 

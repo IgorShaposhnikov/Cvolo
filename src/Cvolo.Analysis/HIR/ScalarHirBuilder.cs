@@ -277,7 +277,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.String) || CaptureReference(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
 			|| CaptureDelegate(type) || CaptureSlice(type) || CaptureRawPointer(type)
-			|| CaptureTaggedUnion(type) || CaptureRawUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
+			|| CaptureTaggedUnion(type) || CaptureRawUnion(type) || CaptureOwnedLocal(type)
+			|| type is ArrayTypeSymbol && CaptureOwnedStorage(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
 
 	/// <summary>
@@ -655,7 +656,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return false;
 
 		return type == TypeSymbol.Void || IsScalar(type) || type.Equals(TypeSymbol.String) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
-			|| CaptureTaggedUnion(type) || CaptureRawUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
+			|| CaptureTaggedUnion(type) || CaptureRawUnion(type) || CaptureOwnedLocal(type)
+			|| type is ArrayTypeSymbol && CaptureOwnedStorage(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
 
 	/// <summary>
@@ -1173,7 +1175,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirSignature Signature(FunctionSymbol callable)
 	{
 		return new HirSignature(context.GetSelectedCallableIdentity(callable), callable.Name, callable.ReturnType.Identity,
-			[.. callable.Parameters.Select(parameter => new HirParameter(parameter.Type.Identity, parameter.DefaultArgument, BindingContext.PassingMode(parameter.Type)))]);
+			[.. callable.Parameters.Select(parameter => new HirParameter(parameter.Type.Identity, parameter.DefaultArgument, BindingContext.PassingMode(parameter.Type))
+			{
+				ArrayState = callable.IsExported || callable.IsNativeAbi || callable.IsExtern ? null : context.AbiPlans.GetOwnershipArrayState(parameter.Type)
+			})])
+		{
+			ReturnArrayState = callable.IsExported || callable.IsNativeAbi || callable.IsExtern ? null : context.AbiPlans.GetOwnershipArrayState(callable.ReturnType)
+		};
 	}
 
 	private HirOperationId? BindStatement(SyntaxNode statement)
@@ -3156,7 +3164,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirIsLive? BindIsLive(CallExpressionSyntax syntax, IsLiveQuery query)
 	{
-		if (!ownershipReady || FindLocal(query.ArrayName) is not { IsParameter: false, IsMutable: true } local
+		if (!ownershipReady || FindLocal(query.ArrayName) is not { } local || !local.IsParameter && !local.IsMutable
 			|| _shapes.GetValueOrDefault(local.Type) is not HirArrayShape array || !IsOwnedStorage(array.Element)
 			|| syntax.Arguments.Count != 1 || !ReferenceEquals(syntax.Arguments[0], query.Index)
 			|| BindValue(query.Index) is not { } index || !ScalarPrimitiveFacts.IsInteger(index.Type))
@@ -3758,7 +3766,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirValue? BindSelectedCallOperand(ExpressionSyntax expression, TypeIdentity source, TypeIdentity target,
 		CallArgumentConversionKind kind, TypeSymbol parameter)
 	{
-		if (_shapes.GetValueOrDefault(parameter.Identity) is HirStructShape { Destructor: not null })
+		if (IsOwnedStorage(parameter.Identity))
 			return kind == CallArgumentConversionKind.Identity && source.Equals(target) && target.Equals(parameter.Identity)
 				? BindOwnedValue(expression, target) : null;
 

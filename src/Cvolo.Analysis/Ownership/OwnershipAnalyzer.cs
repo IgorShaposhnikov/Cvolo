@@ -70,7 +70,11 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			_parameterReferenceNames.Add(param.Name);
 			scope.Declare(new VariableSymbol(param.Name, type, false) { IsInitialized = true, Origin = OriginKind.Parameter });
 			if (OwnershipTypeFacts.NeedsDestruction(type, context))
+			{
 				_state[new MovePath(param.Name)] = OwnershipState.Live;
+				if (type is ArrayTypeSymbol)
+					_arraysWithPotentiallyUnavailableElements.Add(param.Name);
+			}
 		}
 
 		AnalyzeBlock(context.GetExecutableBody(func.Body), scope);
@@ -142,6 +146,22 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				if (r.Expression is not null)
 				{
 					AnalyzeExpression(r.Expression, scope);
+					if (ResolveType(r.Expression, scope) is ArrayTypeSymbol returnedArray && OwnershipTypeFacts.NeedsDestruction(returnedArray, context))
+					{
+						if (IsDirectArrayResult(r.Expression, returnedArray))
+							break;
+
+						if (r.Expression is not IdentifierExpressionSyntax || MovePathBuilder.TryBuild(r.Expression) is not { } owner || !IsDirectArrayOwner(owner, scope))
+						{
+							Report(r.Expression, "Owning array return requires a direct available owner or direct callable result.", DiagnosticIds.DynamicIndexOwnershipUnsupported);
+							break;
+						}
+
+						RecordWholeOwnerMove(r.Expression, owner, scope);
+						MarkMoved(owner);
+						break;
+					}
+
 					if (ResolveMovePath(r.Expression) is { } returnedPath && OwnsDestructibleValue(returnedPath, scope))
 					{
 						if (HasDestructorAncestor(r.Expression, scope))
@@ -470,8 +490,15 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (ResolveType(v.Initializer, scope) is ArrayTypeSymbol { } wholeArraySource
 			&& OwnershipTypeFacts.NeedsDestruction(wholeArraySource.ElementType, context))
 		{
+			if (IsDirectArrayResult(v.Initializer, wholeArraySource))
+			{
+				_state[root] = OwnershipState.Live;
+				_arraysWithPotentiallyUnavailableElements.Add(root.Root);
+				return;
+			}
+
 			var wholeArrayPath = MovePathBuilder.TryBuild(v.Initializer);
-			if (wholeArrayPath is null
+			if (v.Initializer is not IdentifierExpressionSyntax || wholeArrayPath is null
 				|| !IsDirectArrayOwner(wholeArrayPath, scope))
 			{
 				Report(v.Initializer, "Whole-array ownership transfer requires an available directly owned local array.",
@@ -652,13 +679,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			&& OwnershipTypeFacts.NeedsDestruction(wholeArrayAssignSource.ElementType, context))
 		{
 			var wholeArraySourcePath = MovePathBuilder.TryBuild(bin.Right);
-			if (wholeArraySourcePath is null
-				|| destPath is null
+			var directResult = IsDirectArrayResult(bin.Right, wholeArrayAssignSource);
+			if (destPath is null || bin.Left is not IdentifierExpressionSyntax
 				|| ResolveType(bin.Left, scope) is not ArrayTypeSymbol { } wholeArrayAssignDest
-				|| !IsDirectArrayOwner(wholeArraySourcePath, scope)
 				|| !IsDirectArrayStorage(destPath, scope)
 				|| !wholeArrayAssignSource.Equals(wholeArrayAssignDest)
-				|| wholeArraySourcePath.Root == destPath.Root)
+				|| !directResult && (bin.Right is not IdentifierExpressionSyntax || wholeArraySourcePath is null
+					|| !IsDirectArrayOwner(wholeArraySourcePath, scope) || wholeArraySourcePath.Root == destPath.Root))
 			{
 				Report(bin.Right, "Whole-array ownership transfer requires distinct directly owned local arrays.",
 					DiagnosticIds.DynamicIndexOwnershipUnsupported);
@@ -767,6 +794,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 					_state.Remove(descendant);
 
 				_state[destPath] = OwnershipState.Live;
+				if (destType is ArrayTypeSymbol returnedArray && IsDirectArrayResult(bin.Right, returnedArray))
+					_arraysWithPotentiallyUnavailableElements.Add(destPath.Root);
 			}
 		}
 		// A dynamic destination intentionally leaves static per-element state untouched: the
@@ -814,9 +843,27 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			// below consumes that proof, so it must run only after the read has been checked.
 			AnalyzeExpression(argument, scope);
 
-			if (func is not null && i < func.Parameters.Count)
+			if (func is not null && i + func.DeclaredParameterStart < func.Parameters.Count)
 			{
-				var parameter = func.Parameters[i];
+				var parameter = func.Parameters[i + func.DeclaredParameterStart];
+				if (!func.IsExtern && !func.IsExported && !func.IsNativeAbi
+					&& parameter.Type is ArrayTypeSymbol array && OwnershipTypeFacts.NeedsDestruction(array, context))
+				{
+					if (IsDirectArrayResult(argument, array))
+						continue;
+
+					if (argument is not IdentifierExpressionSyntax || MovePathBuilder.TryBuild(argument) is not { } owner || !IsDirectArrayOwner(owner, scope))
+					{
+						Report(argument, "Owning array argument requires a direct available owner or direct callable result.", DiagnosticIds.DynamicIndexOwnershipUnsupported);
+						continue;
+					}
+
+					RecordWholeOwnerMove(argument, owner, scope);
+					MarkMoved(owner);
+					InvalidateProofsFor(owner.Root);
+					continue;
+				}
+
 				var byValue = parameter.Type is not PointerTypeSymbol;
 				if (byValue
 					&& argument is UnaryExpressionSyntax { Operator: "*" }
@@ -1070,7 +1117,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	{
 		return path.Depth == 0 && scope.Lookup(path.Root) is VariableSymbol
 		{
-			IsGlobal: false, Origin: OriginKind.Local, Type: ArrayTypeSymbol
+			IsGlobal: false, Origin: OriginKind.Local or OriginKind.Parameter, Type: ArrayTypeSymbol
 		};
 	}
 
@@ -1078,6 +1125,12 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	/// A partial or empty array still owns its backing and logical state.
 	/// A moved root does not, regardless of the old slot flags.
 	/// </summary>
+	private bool IsDirectArrayResult(ExpressionSyntax expression, ArrayTypeSymbol array)
+	{
+		return expression is CallExpressionSyntax call && context.ResolvedCalls.TryGetValue(call, out var target)
+			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && target.ReturnType.Equals(array);
+	}
+
 	private bool IsDirectArrayOwner(MovePath path, SymbolTable scope)
 	{
 		return IsDirectArrayStorage(path, scope)
@@ -1177,6 +1230,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 					SliceTypeSymbol slice => slice.ElementType,
 					_ => null
 				};
+
+			case CallExpressionSyntax call when context.ResolvedCalls.TryGetValue(call, out var target) && target.ReturnType is ArrayTypeSymbol:
+				return target.ReturnType;
 
 			case BorrowExpressionSyntax b:
 				return ResolveType(b.Expression, scope);

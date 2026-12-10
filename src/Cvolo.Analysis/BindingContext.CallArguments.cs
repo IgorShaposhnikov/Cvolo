@@ -75,7 +75,13 @@ public sealed partial class BindingContext
 			? call.Arguments.ToImmutableArray()
 			: [.. call.Arguments.Take(call.WrittenArgumentCount), .. expressions];
 		var signature = new HirSignature(identity, name, returnType.Identity,
-			[.. parameters.Select(parameter => new HirParameter(parameter.Type.Identity, parameter.DefaultArgument, PassingMode(parameter.Type)))]);
+			[.. parameters.Select(parameter => new HirParameter(parameter.Type.Identity, parameter.DefaultArgument, PassingMode(parameter.Type))
+			{
+				ArrayState = isNative || isDelegate ? null : AbiPlans.GetOwnershipArrayState(parameter.Type)
+			})])
+		{
+			ReturnArrayState = isNative || isDelegate ? null : AbiPlans.GetOwnershipArrayState(returnType)
+		};
 		HirCallSelection? selection = null;
 		if (CurrentUnit is not null && FileContexts.TryGetValue(CurrentUnit, out var file)
 			&& call.Arguments.Count == call.WrittenArgumentCount)

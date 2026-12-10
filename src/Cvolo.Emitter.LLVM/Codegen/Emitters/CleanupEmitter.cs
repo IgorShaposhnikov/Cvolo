@@ -3,6 +3,9 @@ using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using LLVMSharp.Interop;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
@@ -173,6 +176,27 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		ClearAllElementFlags(function, root, type.Size);
 		SetLiveFlag(function, root, false);
 		return (Builder.BuildLoad2(layout, staged, "array_move_value"), state);
+	}
+
+	/// <summary>
+	/// Consumes a bound direct owner or forwards an already staged callable
+	/// result. No caller chooses a different physical signature.
+	/// </summary>
+	public LLVMValueRef StageArrayTransport(FunctionCodegenContext function, ArrayTypeSymbol type, ExpressionSyntax expression, Func<ExpressionSyntax, LLVMValueRef> emit)
+	{
+		var plan = BindingContext.AbiPlans.GetOwnershipArrayState(type)
+			?? throw new InvalidOperationException("Missing owning array ABI plan.");
+		if (BindingContext.GetResolvedWholeOwnerMove(expression) is { Depth: 0 } owner)
+		{
+			var (payload, state) = StageArrayOwner(function, owner.Root, type);
+			return InternalAbiLowering.PackArrayOwner(Builder, plan, payload, state);
+		}
+
+		if (expression is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)
+			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && target.ReturnType.Equals(type))
+			return emit(expression);
+
+		throw new InvalidOperationException("Owning array transfer has no selected direct owner or callable result.");
 	}
 
 	/// <summary>
