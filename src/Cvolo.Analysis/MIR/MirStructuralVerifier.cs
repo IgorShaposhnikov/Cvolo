@@ -942,7 +942,8 @@ internal static class MirStructuralVerifier
 			bool VerifyMove(MirStageMove move, int use)
 			{
 				if (Place(move.Source, use) is not { } source || !source.Type.Equals(move.Type) || !IsOwned(move.Type)
-					|| source.Origin != move.Origin || !OwnedSource(source, use, move.RuntimeSelected))
+					|| source.Origin != move.Origin || !OwnedSource(source, use, move.RuntimeSelected)
+					|| !OwnershipArrayStatePlan.Matches(move.ArrayState, body.StorageShapes.GetValueOrDefault(move.Type)))
 					return false;
 
 				return !move.RuntimeSelected || flow!.Predecessors(block.Id) is { Count: 1 } predecessors

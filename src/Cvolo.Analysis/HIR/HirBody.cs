@@ -124,6 +124,7 @@ internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, Ty
 internal sealed record HirOwnedMove(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type)
 {
 	internal bool RuntimeSelected { get; init; }
+	internal OwnershipArrayStatePlan? ArrayState { get; init; }
 }
 
 /// <summary>

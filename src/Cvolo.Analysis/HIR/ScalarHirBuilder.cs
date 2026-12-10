@@ -2811,7 +2811,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| expression is IndexExpressionSyntax && place is not HirIndexPlace)
 			return null;
 
-		return Add(new HirOwnedMove(NextId(), Origin(expression), place.Type, place.Id) { RuntimeSelected = runtimeSelected });
+		var statePlan = _shapes.GetValueOrDefault(place.Type) is HirArrayShape arrayShape
+			? new OwnershipArrayStatePlan(arrayShape.Type, arrayShape.Element, arrayShape.Extent) : null;
+		return Add(new HirOwnedMove(NextId(), Origin(expression), place.Type, place.Id)
+		{
+			RuntimeSelected = runtimeSelected,
+			ArrayState = statePlan
+		});
 	}
 
 	/// <summary>

@@ -307,7 +307,14 @@ internal sealed record MirTaggedValue(HirOrigin Origin, TypeIdentity Type, int V
 /// and invalidates source availability and drop state at extraction.
 /// Runtime-selected moves consume the same guarded index as the address.
 /// </summary>
-internal sealed record MirStageMove(HirOrigin Origin, TypeIdentity Type, MirPlaceId Source, bool RuntimeSelected) : MirValueInstruction(Origin, Type);
+internal sealed record MirStageMove(HirOrigin Origin, TypeIdentity Type, MirPlaceId Source, bool RuntimeSelected) : MirValueInstruction(Origin, Type)
+{
+	/// <summary>
+	/// A whole fixed-array move transfers actual logical slot state with
+	/// its payload, not an implicit all-live aggregate load.
+	/// </summary>
+	internal OwnershipArrayStatePlan? ArrayState { get; init; }
+}
 
 /// <summary>
 /// A nontrapping liveness query; an out-of-range index returns false.

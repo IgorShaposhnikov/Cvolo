@@ -221,6 +221,74 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 	}
 
+	/// <summary>
+	/// A whole-array move carries a logical state contract selected by HIR.
+	/// The plan cannot be omitted or changed independently of its storage.
+	/// </summary>
+	[Theory]
+	[InlineData("missing")]
+	[InlineData("wrong-extent")]
+	public void RejectsInvalidArrayStateTransport(string fault)
+	{
+		var (hir, graph) = Lower("BoundArrayStateTransfer", "Calculate");
+		var source = Assert.Single(hir.Operations.OfType<HirOwnedMove>(), move => move.ArrayState is not null);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirStageMove>().Any(move => move.ArrayState is not null));
+		var move = Assert.Single(block.Instructions.OfType<MirStageMove>(), candidate => candidate.ArrayState is not null);
+		Assert.Same(source.ArrayState, move.ArrayState);
+		var shape = Assert.IsType<HirArrayShape>(hir.StorageShapes[source.Type]);
+		Assert.Equal(shape.Extent, source.ArrayState!.Extent);
+		Assert.Equal(shape.Element, source.ArrayState.Element);
+		var invalid = fault == "missing" ? null : source.ArrayState with { Extent = shape.Extent + 1 };
+		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(source.Id.Ordinal, source with { ArrayState = invalid }) }));
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(move), move with { ArrayState = invalid }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// The symbolic graph transports the actual hole from a source owner
+	/// to its destination. This internal injection does not enable partial
+	/// array transfers in the production source or physical callable ABI.
+	/// </summary>
+	[Theory]
+	[InlineData(1, false)]
+	[InlineData(2, true)]
+	public void ArrayStateFollowsTheTransferredOwner(int lastIndex, bool valid)
+	{
+		var (_, graph) = Lower("BoundArrayStateTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var moves = block.Instructions.OfType<MirStageMove>().ToArray();
+		Assert.Equal(4, moves.Length);
+		var partialSlot = Assert.IsType<MirIndexAddress>(Place(graph, moves[0].Source));
+		var partial = Assert.IsType<MirLocalAddress>(Place(graph, partialSlot.Receiver));
+		var whole = Assert.IsType<MirLocalAddress>(Place(graph, moves[1].Source));
+		var lastSlot = Assert.IsType<MirIndexAddress>(Place(graph, moves[3].Source));
+		var literal = Assert.IsType<MirIntegerConstant>(Value(graph, lastSlot.Index));
+		block = block with
+		{
+			Instructions = block.Instructions.SetItem(moves[1].Source.Ordinal, whole with { Local = partial.Local })
+				.SetItem(lastSlot.Index.Ordinal, literal with { Value = (ulong)lastIndex })
+		};
+		Assert.Equal(valid, MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// A whole-root transfer invalidates the old storage, not merely the
+	/// temporary owner. Moving an old source slot again must be rejected.
+	/// </summary>
+	[Fact]
+	public void RejectsMoveFromTransferredArrayRoot()
+	{
+		var (_, graph) = Lower("BoundArrayStateTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var whole = Assert.Single(block.Instructions.OfType<MirStageMove>(), move => move.ArrayState is not null);
+		var source = Assert.IsType<MirLocalAddress>(Place(graph, whole.Source));
+		var last = block.Instructions.OfType<MirStageMove>().Last();
+		var slot = Assert.IsType<MirIndexAddress>(Place(graph, last.Source));
+		var receiver = Assert.IsType<MirLocalAddress>(Place(graph, slot.Receiver));
+		block = block with { Instructions = block.Instructions.SetItem(slot.Receiver.Ordinal, receiver with { Local = source.Local }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");

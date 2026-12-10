@@ -223,7 +223,8 @@ internal static class HirVerifier
 				case HirOwnedMove move:
 					if (!IsOwned(body, move.Type) || Use(move.Place) is not HirPlace movedPlace
 						|| !movedPlace.Type.Equals(move.Type) || !MatchesOwnedSourcePlace(body, movedPlace, move.RuntimeSelected)
-						|| move.Origin != movedPlace.Origin)
+						|| move.Origin != movedPlace.Origin
+						|| !OwnershipArrayStatePlan.Matches(move.ArrayState, body.StorageShapes.GetValueOrDefault(move.Type)))
 						return false;
 
 					break;
