@@ -20,7 +20,21 @@ internal sealed class MirLowerer
 
 	private readonly HirBody _source;
 	private readonly MirBuilder _builder;
-	private int _pendingFinally;
+	private readonly List<ExitFrame> _exitFrames = [];
+	private int _cleanupDepth;
+
+	private sealed class CleanupAction(HirRegion region, HirRegionId owner, MirCleanupAction plan)
+	{
+		internal HirRegion Region { get; } = region;
+		internal HirRegionId Owner { get; } = owner;
+		internal MirCleanupAction Plan { get; } = plan;
+		internal List<(MirBlockId Invocation, MirBlockId Continuation)> Routes { get; } = [];
+	}
+
+	private sealed class ExitFrame
+	{
+		internal List<CleanupAction> Actions { get; } = [];
+	}
 
 	private sealed record TryFrame(IReadOnlyDictionary<TypeIdentity, MirBlockId> Dispatch);
 
@@ -87,6 +101,8 @@ internal sealed class MirLowerer
 		if (!region.OwnedCleanup.IsEmpty)
 			throw new UnsupportedOperation(region.Origin, "Owning scope requires cleanup elaboration.");
 
+		var frame = new ExitFrame();
+		_exitFrames.Add(frame);
 		foreach (var id in region.Statements)
 		{
 			var operation = _source.GetOperation(id);
@@ -122,14 +138,12 @@ internal sealed class MirLowerer
 					break;
 
 				case HirReturn returned:
-				{
-					if (_pendingFinally != 0)
-						throw new UnsupportedOperation(returned.Origin, "Return across finally requires exit elaboration.");
-
-					MirValueId? value = returned.Value is { } operand ? LowerValue(operand) : null;
-					_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()));
+					LowerReturn(returned);
 					break;
-				}
+
+				case HirDefer defer:
+					RegisterDefer(defer, region.Id, frame);
+					break;
 
 				case HirTry attemptRegion:
 					LowerTry(attemptRegion, region.Id);
@@ -151,6 +165,93 @@ internal sealed class MirLowerer
 					throw Unsupported(operation);
 			}
 		}
+
+		if (_builder.Current is not null)
+			RouteThroughCleanups(frame.Actions.AsEnumerable().Reverse(), region.Origin, null, null);
+
+		_exitFrames.RemoveAt(_exitFrames.Count - 1);
+		foreach (var action in frame.Actions)
+		{
+			FinishCleanup(action);
+		}
+	}
+
+	/// <summary>
+	/// Stages a return before the first exit action. Each nested lexical
+	/// frame is discharged from inside out, preserving the actual value
+	/// rather than reading its original source after cleanup.
+	/// </summary>
+	private void LowerReturn(HirReturn returned)
+	{
+		if (_cleanupDepth != 0)
+			throw Unsupported(returned);
+
+		MirValueId? value = returned.Value is { } operand ? LowerValue(operand) : null;
+		var actions = _exitFrames.AsEnumerable().Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse());
+		value = RouteThroughCleanups(actions, returned.Origin, value, value.HasValue ? _source.Signature.ReturnType : null);
+		_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()));
+	}
+
+	private void RegisterDefer(HirDefer defer, HirRegionId scope, ExitFrame frame)
+	{
+		if (_cleanupDepth != 0 || defer.IsTargeted || defer.Scope != scope)
+			throw Unsupported(defer);
+
+		var action = CreateCleanup(defer.Action, scope, defer.Id, defer.Origin);
+		frame.Actions.Add(action);
+		_builder.Append(new MirDeferRegister(defer.Origin, defer.Id, action.Plan.Scope, defer.Captures));
+	}
+
+	private CleanupAction CreateCleanup(HirRegion region, HirRegionId owner, HirOperationId? registration, HirOrigin origin)
+	{
+		_builder.AddScope(region, owner);
+		var plan = new MirCleanupAction(region.Id, _builder.CreateBlock(region.Id), registration, origin);
+		_builder.AddCleanupAction(plan);
+		return new CleanupAction(region, owner, plan);
+	}
+
+	/// <summary>
+	/// Connects each actual exit to the shared action graph, in logical
+	/// order. Its continuation carries the original staged value through
+	/// the action, if any. Action bodies are lowered once after collecting
+	/// all invocation routes, not cloned for every return or Err.
+	/// </summary>
+	private MirValueId? RouteThroughCleanups(IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	{
+		if (staged.HasValue != (type is not null))
+			throw new InvalidOperationException("Cleanup continuation requires an exact staged type.");
+
+		foreach (var action in actions)
+		{
+			var invocation = _builder.Current ?? throw new InvalidOperationException("Cleanup invocation requires an open block.");
+			var continuation = _builder.CreateBlock(action.Owner);
+			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), staged));
+			action.Routes.Add((invocation, continuation));
+			_builder.SelectBlock(continuation);
+			if (type is not null)
+				staged = _builder.AppendValue(new MirCleanupValue(origin, type, invocation));
+		}
+
+		return staged;
+	}
+
+	private void FinishCleanup(CleanupAction action)
+	{
+		if (action.Routes.Count == 0)
+			throw new UnsupportedOperation(action.Plan.Origin, "Cleanup action has no represented normal exit.");
+
+		var previous = _builder.Current;
+		_builder.SelectBlock(action.Plan.Entry);
+		_cleanupDepth++;
+		LowerRegion(action.Region);
+		_cleanupDepth--;
+		if (_builder.Current is null)
+			throw new UnsupportedOperation(action.Plan.Origin, "Nonreturning cleanup requires explicit termination lowering.");
+
+		var routes = action.Routes.Select(route => new MirCleanupRoute(route.Invocation, _builder.Edge(route.Continuation))).ToImmutableArray();
+		_builder.Terminate(new MirResumeCleanup(action.Plan.Origin, action.Plan.Scope, routes));
+		if (previous is { } continuation)
+			_builder.SelectBlock(continuation);
 	}
 
 	private void LowerIf(HirIf conditional, HirRegionId scope)
@@ -254,8 +355,7 @@ internal sealed class MirLowerer
 	/// </summary>
 	private void LowerTryStep(HirTryStep step, TryFrame attempt)
 	{
-		if (!step.ErrorDefers.IsEmpty || !step.Selection.ErrorCleanup.IsEmpty
-			|| !MirTypeContracts.SupportsValue(step.Selection.Shape.Type, _source.StorageShapes))
+		if (!MirTypeContracts.SupportsValue(step.Selection.Shape.Type, _source.StorageShapes))
 			throw Unsupported(step);
 
 		var result = LowerValue(step.Call);
@@ -273,7 +373,13 @@ internal sealed class MirLowerer
 
 		_builder.SelectBlock(err);
 		var error = _builder.AppendValue(new MirResultPayload(step.Origin, shape.Err.Payload, result, shape.Err.Ordinal));
-		Goto(step.Origin, attempt.Dispatch[shape.Err.Payload], error);
+		var actions = _exitFrames[^1].Actions.AsEnumerable().Reverse().ToArray();
+		if (!actions.Select(action => action.Plan.Registration).SequenceEqual(step.ErrorDefers.Select(id => (HirOperationId?)id))
+			|| !actions.Select(action => action.Region.Origin).SequenceEqual(step.Selection.ErrorCleanup))
+			throw Unsupported(step);
+
+		var staged = RouteThroughCleanups(actions, step.Origin, error, shape.Err.Payload);
+		Goto(step.Origin, attempt.Dispatch[shape.Err.Payload], staged);
 
 		_builder.SelectBlock(ok);
 		if (step.Selection.Disposition == HirResultDisposition.CheckedValue)
@@ -322,8 +428,11 @@ internal sealed class MirLowerer
 		}
 
 		var exits = new List<MirBlockId>();
-		if (attempt.Finally is not null)
-			_pendingFinally++;
+		var finallyFrame = new ExitFrame();
+		if (attempt.Finally is { } finallyRegion)
+			finallyFrame.Actions.Add(CreateCleanup(finallyRegion, scope, null, finallyRegion.Origin));
+
+		_exitFrames.Add(finallyFrame);
 
 		Goto(attempt.Origin, entry);
 		_builder.SelectBlock(entry);
@@ -376,26 +485,18 @@ internal sealed class MirLowerer
 			RecordExit();
 		}
 
-		if (attempt.Finally is not null)
-			_pendingFinally--;
-
-		if (exits.Count == 0)
-			return;
-
-		if (attempt.Finally is { } cleanup)
+		_exitFrames.RemoveAt(_exitFrames.Count - 1);
+		if (finallyFrame.Actions.Count != 0)
 		{
-			_builder.AddScope(cleanup, scope);
-			var cleanupEntry = _builder.CreateBlock(cleanup.Id);
-			foreach (var exit in exits)
+			var cleanup = finallyFrame.Actions[0];
+			for (var index = 0; index < exits.Count; index++)
 			{
-				_builder.SelectBlock(exit);
-				Goto(attempt.Origin, cleanupEntry);
+				_builder.SelectBlock(exits[index]);
+				RouteThroughCleanups(finallyFrame.Actions, attempt.Origin, null, null);
+				exits[index] = _builder.Current!.Value;
 			}
 
-			_builder.SelectBlock(cleanupEntry);
-			LowerRegion(cleanup);
-			exits.Clear();
-			RecordExit();
+			FinishCleanup(cleanup);
 		}
 
 		if (exits.Count == 0)

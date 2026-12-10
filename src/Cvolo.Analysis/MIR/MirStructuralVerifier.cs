@@ -81,7 +81,11 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var flow = MirControlFlow.Create(body);
-		return flow is not null && body.Blocks.All(VerifyBlock);
+		if (flow is null)
+			return false;
+
+		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
+		return cleanup is not null && body.Blocks.All(VerifyBlock);
 
 		bool OriginIsValid(HirOrigin origin)
 		{
@@ -111,6 +115,14 @@ internal static class MirStructuralVerifier
 				switch (instruction)
 				{
 					case MirStorageBegin:
+						break;
+
+					case MirDeferRegister registration when !registration.Captures.IsDefault
+						&& registration.Captures.All(capture => GetLocal(capture) is { IsParameter: false, IsMutable: false }
+							&& LocalAvailable(capture, index)):
+						break;
+
+					case MirCleanupValue staged when cleanup!.IsContinuationValue(block.Id, index, staged):
 						break;
 
 					case MirInitialize initialize when LocalAvailable(initialize.Local, index)
@@ -202,6 +214,13 @@ internal static class MirStructuralVerifier
 						&& body.StorageShapes.GetValueOrDefault(tagged.Type) is HirResultShape
 						&& resultBranch.Ok.Target != resultBranch.Err.Target && VerifyEdge(resultBranch.Ok) && VerifyEdge(resultBranch.Err);
 
+				case MirEnterCleanup enter:
+					return (enter.Staged is not { } staged || Value(staged, block.Instructions.Length) is not null)
+						&& VerifyEdge(enter.Entry);
+
+				case MirResumeCleanup resume:
+					return !resume.Routes.IsDefaultOrEmpty && resume.Routes.All(route => VerifyEdge(route.Continuation));
+
 				case MirReturn returned:
 					return !returned.ExitedScopes.IsDefault && returned.ExitedScopes.SequenceEqual(scopePath)
 						&& (returned.Value is { } result
@@ -245,6 +264,7 @@ internal static class MirStructuralVerifier
 			bool LocalAvailable(HirLocalId id, int use)
 			{
 				return GetLocal(id) is { } local && scopePath.Contains(declarations[id])
+					&& cleanup!.AllowsLocal(scopePath, declarations[id], id)
 					&& (local.IsParameter || declarationSites.TryGetValue(id, out var site) && Available(site.Block, site.Ordinal, use));
 			}
 

@@ -20,6 +20,7 @@ internal sealed class MirBuilder(HirBody source)
 	private readonly MirGraphRevision _revision = new();
 	private readonly List<Draft> _blocks = [];
 	private readonly Dictionary<HirRegionId, MirScope> _scopes = [];
+	private readonly List<MirCleanupAction> _cleanupActions = [];
 	private Draft? _current;
 	private bool _frozen;
 
@@ -37,6 +38,16 @@ internal sealed class MirBuilder(HirBody source)
 		}
 
 		_scopes.Add(region.Id, new MirScope(region.Id, parent, region.Origin));
+	}
+
+	internal void AddCleanupAction(MirCleanupAction action)
+	{
+		RequireMutable();
+		if (GetBlock(action.Entry).Scope != action.Scope || !_scopes.ContainsKey(action.Scope)
+			|| _cleanupActions.Any(existing => existing.Scope == action.Scope))
+			throw new InvalidOperationException("Invalid or duplicate MIR cleanup action.");
+
+		_cleanupActions.Add(action);
 	}
 
 	internal MirBlockId CreateBlock(HirRegionId scope)
@@ -114,7 +125,8 @@ internal sealed class MirBuilder(HirBody source)
 		return new MirBody(_revision, source.Revision, source.Signature, source.NativeIntegerBits, source.Locals,
 			source.Root.Id, _scopes.Values.ToImmutableArray(), entry, blocks.MoveToImmutable())
 		{
-			StorageShapes = source.StorageShapes
+			StorageShapes = source.StorageShapes,
+			CleanupActions = _cleanupActions.ToImmutableArray()
 		};
 	}
 
