@@ -24,8 +24,8 @@ void DiscardNested(ref Outer source)
 int ReadNested(ref Outer source)
 {
     ref Outer selected = SelectNested(source);
-    ref Outer alias = selected;
-    return alias.Item.Value;
+    ref Outer view = selected;
+    return view.Item.Value;
 }
 
 int main()

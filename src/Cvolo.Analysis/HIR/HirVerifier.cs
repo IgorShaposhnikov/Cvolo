@@ -1466,9 +1466,9 @@ internal static class HirVerifier
 					&& (structure.Destructor is null || !structure.Destructor.IsDependent
 						&& ReferenceEquals(structure.Destructor.Universe, body.Signature.Callable.Universe)
 						&& structure.Fields.All(field => IsScalar(field.Type))
-						&& (Equals(body.DestructorOwner, type)
-							? structure.Destructor.Equals(body.Signature.Callable)
-							: HasOwner(type)))
+						&& (structure.Destructor.Equals(body.Signature.Callable)
+							? Equals(body.DestructorOwner, type)
+							: !Equals(body.DestructorOwner, type) && HasOwner(type)))
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
 					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
