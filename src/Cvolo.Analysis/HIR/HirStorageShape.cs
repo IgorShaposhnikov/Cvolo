@@ -84,14 +84,19 @@ internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, Imm
 /// Nominal safe delegate signature, without hidden thunk parameters.
 /// </summary>
 internal sealed record HirDelegateShape(TypeIdentity Type, TypeIdentity ReturnType,
-	ImmutableArray<TypeIdentity> Parameters, AbiSignatureIdentity? NativeAbi = null) : HirStorageShape(Type)
+	ImmutableArray<TypeIdentity> Parameters, AbiSignatureIdentity? NativeAbi = null) : HirStorageShape(Type);
+
+/// <summary>
+/// Shared finite copyable value domain for safe callable transport
+/// without an ownership or reference-state ABI.
+/// </summary>
+internal static class HirCopyableCallValue
 {
 	/// <summary>
-	/// The safe delegate value ABI admits finite copyable structs and
-	/// enums. Owners, references and pointer-bearing aggregates require
-	/// separate transport and lifetime contracts.
+	/// Owners, references and pointer-bearing aggregates require separate
+	/// transport and lifetime contracts.
 	/// </summary>
-	internal static bool SupportsValueType(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	internal static bool Supports(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
 		var active = new HashSet<TypeIdentity>();
 		var verified = new HashSet<TypeIdentity>();

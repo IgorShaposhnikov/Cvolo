@@ -26,7 +26,7 @@ internal static class MirTypeContracts
 		bool DelegateValue(TypeIdentity value, HirDelegateShape callable)
 		{
 			return callable.NativeAbi is not null ? ScalarPrimitiveFacts.IsScalar(value)
-				: HirDelegateShape.SupportsValueType(value, shapes) && Visit(value);
+				: HirCopyableCallValue.Supports(value, shapes) && Visit(value);
 		}
 
 		bool Visit(TypeIdentity candidate)

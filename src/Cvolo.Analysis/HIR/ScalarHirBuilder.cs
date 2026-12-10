@@ -398,7 +398,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool CaptureDelegateValue(TypeSymbol type, bool native)
 	{
-		return native ? IsScalar(type) : CaptureOptionPayload(type) && HirDelegateShape.SupportsValueType(type.Identity, _shapes);
+		return native ? IsScalar(type) : CaptureOptionPayload(type) && HirCopyableCallValue.Supports(type.Identity, _shapes);
 	}
 
 	/// <summary>
@@ -3311,7 +3311,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			for (var index = 0; index < written.Count; index++)
 			{
 				var parameter = method.Parameters[index + 1];
-				if (!IsScalar(parameter.Type) || BindValue(written[index]) is not { } argument || !argument.Type.Equals(parameter.Type.Identity))
+				if (!CaptureOptionPayload(parameter.Type) || !HirCopyableCallValue.Supports(parameter.Type.Identity, _shapes)
+					|| BindValue(written[index]) is not { } argument || !argument.Type.Equals(parameter.Type.Identity))
 					return null;
 
 				arguments.Add(argument.Id);

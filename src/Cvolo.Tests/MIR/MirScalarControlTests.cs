@@ -227,6 +227,34 @@ public sealed class MirScalarControlTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
 	}
 
+	/// <summary>
+	/// The argument-producing calls are on the Some edge only. Their
+	/// selected aggregate identities and source order survive lowering.
+	/// </summary>
+	[Fact]
+	public void OptionalAggregateArgumentsRemainOnSomeEdge()
+	{
+		var (hir, graph) = Lower("OptionalChaining/BoundAggregateChain/BoundAggregateChain.cvl", "Read");
+		var source = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var none = graph.Blocks[branch.None.Target.Ordinal];
+		var invoke = Assert.Single(some.Instructions.OfType<MirOptionalInvoke>());
+		var method = Assert.IsType<HirOptionalMethod>(source.Member);
+		Assert.Same(method.Signature, invoke.Signature);
+		Assert.Equal(2, invoke.Arguments.Length);
+		Assert.Equal(some.Id, invoke.Arguments[0].Block);
+		Assert.Equal(some.Id, invoke.Arguments[1].Block);
+		Assert.True(invoke.Arguments[0].Ordinal < invoke.Arguments[1].Ordinal);
+		Assert.IsType<HirStructShape>(graph.StorageShapes[Assert.IsType<MirInvoke>(Value(graph, invoke.Arguments[0])).Type]);
+		Assert.IsType<HirStructShape>(graph.StorageShapes[Assert.IsType<MirInvoke>(Value(graph, invoke.Arguments[1])).Type]);
+		Assert.Empty(none.Instructions.OfType<MirInvoke>());
+		Assert.Empty(none.Instructions.OfType<MirOptionalInvoke>());
+		var invalid = invoke with { Arguments = [invoke.Arguments[1], invoke.Arguments[0]] };
+		some = some with { Instructions = some.Instructions.SetItem(some.Instructions.IndexOf(invoke), invalid) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(some.Id.Ordinal, some) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);

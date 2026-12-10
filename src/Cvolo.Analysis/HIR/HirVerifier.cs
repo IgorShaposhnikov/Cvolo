@@ -469,7 +469,8 @@ internal static class HirVerifier
 							var parameter = signature.Parameters[argumentIndex + 1];
 							var argumentId = chain.Arguments[argumentIndex];
 							if (argumentId.Ordinal <= previous || Operand(argumentId) is not { } argument
-								|| !IsScalar(parameter.Type) || parameter.PassingMode != HirPassingMode.Value || !argument.Type.Equals(parameter.Type))
+								|| !HirCopyableCallValue.Supports(parameter.Type, body.StorageShapes)
+								|| parameter.PassingMode != HirPassingMode.Value || parameter.ArrayState is not null || !argument.Type.Equals(parameter.Type))
 								return false;
 
 							previous = argumentId.Ordinal;
@@ -1502,7 +1503,7 @@ internal static class HirVerifier
 		bool DelegateValue(TypeIdentity value, HirDelegateShape callable)
 		{
 			return callable.NativeAbi is not null ? IsScalar(value)
-				: HirDelegateShape.SupportsValueType(value, body.StorageShapes) && Visit(value);
+				: HirCopyableCallValue.Supports(value, body.StorageShapes) && Visit(value);
 		}
 
 		bool Visit(TypeIdentity type)

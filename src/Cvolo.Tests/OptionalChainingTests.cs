@@ -114,6 +114,19 @@ public sealed class OptionalChainingTests : CompilerTestBase
 		Assert.Equal(new[] { "field=12", "method=12" }, SplitLines(runStdout));
 	}
 
+	/// <summary>
+	/// Aggregate arguments are evaluated once and left-to-right on Some,
+	/// with no argument construction on None.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void AggregateArgumentsRemainLazy(string optimization)
+	{
+		var (_, stdout) = RunAndCapture("BoundAggregateChain", optimization);
+		Assert.Equal(new[] { "1", "2", "15", "0" }, SplitLines(stdout));
+	}
+
 	[Fact]
 	public void PlainReceiver_IsRejectedWithOptionRequired()
 	{

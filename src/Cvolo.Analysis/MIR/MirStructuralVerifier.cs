@@ -1525,8 +1525,9 @@ internal static class MirStructuralVerifier
 					var argument = call.Arguments[ordinal];
 					var parameter = signature.Parameters[ordinal + 1];
 					if (!Before(previous, argument) || Value(argument, use) is not { } value
-						|| parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type)
-						|| !parameter.Type.Equals(value.Type))
+						|| parameter.PassingMode != HirPassingMode.Value || parameter.ArrayState is not null
+						|| !HirCopyableCallValue.Supports(parameter.Type, body.StorageShapes)
+						|| !MirTypeContracts.SupportsValue(parameter.Type, body.StorageShapes) || !parameter.Type.Equals(value.Type))
 						return false;
 
 					previous = argument;
