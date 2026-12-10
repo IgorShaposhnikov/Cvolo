@@ -3051,18 +3051,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 		if (!context.ResolvedCalls.TryGetValue(call, out var selected)
 			|| selected.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
-			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension || constructs || delegates ? 1 : 0) || selected.IsVariadic
+			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension || constructs || delegates ? 1 : 0) || selected.IsVariadic && selection is not { IsNative: true }
 			|| (constructs || delegates) && selected.CallableKind != CallableKind.Free
 			|| selected.IsUnsafeBody && selection is not { IsNative: true } || selected.RequiresNoAliasPrecondition
 			|| selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
 			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType) : IsReturnStorage(selected.ReturnType))
-			|| context.GetEffectiveCallArguments(call).Count != selected.TotalDeclaredParameterCount)
+			|| context.GetEffectiveCallArguments(call).Count != selection?.Arguments.Length)
 			return null;
 
 		if (selection is null || selection.Kind != selected.CallableKind
 			|| selected.IntrinsicName != selection.Intrinsic?.Operation
 			|| selection.Intrinsic is { } intrinsic && !intrinsic.Matches(selection)
-			|| selection.Arguments.Length != selected.TotalDeclaredParameterCount || selection.ReceiverParameterCount != selected.DeclaredParameterStart)
+			|| selection.IsVariadic != selected.IsVariadic || selection.Arguments.Length < selected.TotalDeclaredParameterCount
+			|| !selection.IsVariadic && selection.Arguments.Length != selected.TotalDeclaredParameterCount
+			|| selection.ReceiverParameterCount != selected.DeclaredParameterStart)
 			return null;
 
 		AbiSignatureIdentity? nativeAbi = null;
@@ -3071,14 +3073,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			if (!(selected.IsExtern || selected.IsNativeAbi) || constructs || delegates || selected.DeclaredParameterStart != 0
 				|| selected.IntrinsicName is not null || (selected.CallingConvention ?? "C") != "C"
 				|| !context.AbiPlans.TryGetSignature(selected.ReturnType, selected.Parameters.Select(parameter => parameter.Type).ToArray(),
-					AbiSignatureKind.Native, selected.CallingConvention, false, out var nativePlan))
+					AbiSignatureKind.Native, selected.CallingConvention, selected.IsVariadic, out var nativePlan))
 				return null;
 
 			nativeAbi = nativePlan.Identity;
 		}
 
 		var defaults = context.GetSelectedCallDefaults(call);
-		if (call.WrittenArgumentCount + defaults.Count != selected.TotalDeclaredParameterCount)
+		if (selection.IsVariadic ? defaults.Count != 0 || call.WrittenArgumentCount < selected.TotalDeclaredParameterCount
+			: call.WrittenArgumentCount + defaults.Count != selected.TotalDeclaredParameterCount)
 			return null;
 
 		HirOperationId? receiverPlace = null;
@@ -3145,8 +3148,24 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			arguments.Add(argument.Id);
 		}
 
+		var variadicConversions = ImmutableArray.CreateBuilder<AbiScalarConversion>();
+		for (var index = selected.TotalDeclaredParameterCount; index < selection.Arguments.Length; index++)
+		{
+			if (selection.Arguments[index].Conversion is not { Kind: CallArgumentConversionKind.Variadic, Source: { } source, Target: null }
+				|| !ScalarPrimitiveFacts.IsScalar(source)
+				|| BindValue(call.Arguments[index]) is not { } argument || !argument.Type.Equals(source))
+				return null;
+
+			arguments.Add(argument.Id);
+			variadicConversions.Add(AbiPlanService.GetVariadicScalarConversion(source));
+		}
+
 		var result = delegates ? TypeSymbol.Void.Identity : selected.ReturnType.Identity;
-		var operation = Add(new HirCall(NextId(), Origin(call), result, selection, arguments.ToImmutable(), receiverPlace) { NativeAbi = nativeAbi });
+		var operation = Add(new HirCall(NextId(), Origin(call), result, selection, arguments.ToImmutable(), receiverPlace)
+		{
+			NativeAbi = nativeAbi,
+			VariadicConversions = variadicConversions.ToImmutable()
+		});
 		if (!_calls.TryAdd(call, operation.Id))
 			return null;
 

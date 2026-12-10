@@ -249,6 +249,12 @@ internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity
 	/// source argument ordinals and backend-only physical parameters.
 	/// </summary>
 	internal AbiSignatureIdentity? NativeAbi { get; init; }
+
+	/// <summary>
+	/// Physical conversions of the trailing variadic operands, in source order.
+	/// Fixed parameters are described by the native signature instead.
+	/// </summary>
+	internal ImmutableArray<AbiScalarConversion> VariadicConversions { get; init; } = [];
 }
 
 /// <summary>

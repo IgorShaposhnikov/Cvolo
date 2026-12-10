@@ -42,12 +42,12 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 	}
 
 	/// <summary>
-	/// Checks the source signature of a frozen native delegate transport
+	/// Checks the fixed source signature of a frozen native transport
 	/// without reconstructing a target or consulting mutable symbols.
 	/// </summary>
-	internal bool MatchesNativeSourceSignature(TypeIdentity returnType, IEnumerable<TypeIdentity> parameters)
+	internal bool MatchesNativeSourceSignature(TypeIdentity returnType, IEnumerable<TypeIdentity> parameters, bool isVariadic = false)
 	{
-		return _kind == AbiSignatureKind.Native && _callingConvention == "C" && !_isVariadic
+		return _kind == AbiSignatureKind.Native && _callingConvention == "C" && _isVariadic == isVariadic
 			&& _returnType.Equals(returnType) && _parameters.SequenceEqual(parameters);
 	}
 

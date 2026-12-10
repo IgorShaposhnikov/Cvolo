@@ -1,4 +1,5 @@
 using Cvolo.Core.AST.Base;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -1360,6 +1361,45 @@ public sealed class BoundBodyTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("BoundNativeCalls", "UnsafeCAbi");
 		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Variadic operands retain their source types and separate ABI conversions
+	/// without inventing declared parameter slots.
+	/// </summary>
+	[Fact]
+	public void NativeVariadicCallsRetainScalarConversions()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/BoundVariadicCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "PrintValues");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		var call = calls[0];
+		Assert.True(call.Selection.IsVariadic);
+		Assert.NotNull(call.NativeAbi);
+		Assert.Single(call.Signature.Parameters);
+		Assert.Equal(4, call.Arguments.Length);
+		Assert.Equal(new[] { AbiScalarConversion.ZeroExtendToInt32, AbiScalarConversion.ZeroExtendToInt32, AbiScalarConversion.None }, call.VariadicConversions.ToArray());
+		Assert.All(call.Selection.Arguments.Skip(1), argument => Assert.Null(argument.ParameterOrdinal));
+		Assert.Empty(calls[1].VariadicConversions);
+		var wrong = call with { VariadicConversions = call.VariadicConversions.SetItem(0, AbiScalarConversion.None) };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, wrong) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NativeVariadicCallsPreserveExecution(string optimization)
+	{
+		const string file = "UnsafeCAbi/BoundVariadicCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundVariadicCalls", "UnsafeCAbi");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1 A 7!", output.Trim());
 	}
 
 	[Theory]

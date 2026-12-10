@@ -141,7 +141,15 @@ public sealed class AbiPlanService(TypeLayoutService layout)
 	/// </summary>
 	public static AbiScalarConversion GetVariadicScalarConversion(TypeSymbol type)
 	{
-		if (type.Identity.Equals(TypeSymbol.Bool.Identity) || type.Identity.Equals(TypeSymbol.Char.Identity))
+		return GetVariadicScalarConversion(type.Identity);
+	}
+
+	/// <summary>
+	/// Applies the same transport rule to a frozen semantic identity.
+	/// </summary>
+	internal static AbiScalarConversion GetVariadicScalarConversion(TypeIdentity type)
+	{
+		if (type.Equals(TypeSymbol.Bool.Identity) || type.Equals(TypeSymbol.Char.Identity))
 			return AbiScalarConversion.ZeroExtendToInt32;
 
 		return AbiScalarConversion.None;

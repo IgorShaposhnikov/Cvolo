@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Numerics;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
@@ -491,7 +492,7 @@ internal static class HirVerifier
 						|| call.Selection.IsNative != (call.NativeAbi is not null)
 						|| call.NativeAbi is { } callAbi && (call.Selection.ReceiverParameterCount != 0
 							|| call.Selection.Intrinsic is not null
-							|| !callAbi.MatchesNativeSourceSignature(call.Signature.ReturnType, call.Signature.Parameters.Select(parameter => parameter.Type)))
+							|| !callAbi.MatchesNativeSourceSignature(call.Signature.ReturnType, call.Signature.Parameters.Select(parameter => parameter.Type), call.Selection.IsVariadic))
 						|| call.Selection.IsDelegate != call.DelegateValue.HasValue
 						|| call.Selection.IsDelegate && (call.Selection.Kind != CallableKind.Free
 							|| call.Selection.ReceiverParameterCount != 0 || call.WrittenArgumentCount != call.Arguments.Length)
@@ -499,12 +500,14 @@ internal static class HirVerifier
 						|| (constructs || delegates) && call.Selection.Kind != CallableKind.Free
 						|| call.Selection.ReceiverParameterCount != (call.Selection.Kind == CallableKind.InstanceExtension || constructs || delegates ? 1 : 0)
 						|| (call.ReceiverPlace is not null) != (call.Selection.ReceiverParameterCount == 1)
-						|| call.Selection.IsVariadic || call.Signature.Callable.IsDependent
+						|| call.Selection.IsVariadic && (!call.Selection.IsNative || call.Selection.IsDelegate || call.WrittenArgumentCount != call.Arguments.Length)
+						|| call.Signature.Callable.IsDependent
 						|| (delegates ? !call.Type.Equals(TypeSymbol.Void.Identity) || !Equals(body.ConstructorOwner, call.Signature.ReturnType)
 							|| body.Delegation is not { } initializer || body.Operations[initializer.Ordinal] is not HirExpressionStatement step || step.Value != call.Id
 							: !call.Type.Equals(call.Signature.ReturnType))
 						|| !(constructs ? IsConstructionStorage(body, call.Type) : IsReturnStorage(body, call.Type))
-						|| call.Arguments.Length != call.Signature.Parameters.Length
+						|| call.Arguments.Length != call.Selection.Arguments.Length
+						|| call.VariadicConversions.IsDefault || call.VariadicConversions.Length != call.Arguments.Length - call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
 						return false;
 
@@ -539,15 +542,25 @@ internal static class HirVerifier
 					for (var argumentIndex = 0; argumentIndex < call.Arguments.Length; argumentIndex++)
 					{
 						var argument = Operand(call.Arguments[argumentIndex]);
-						var parameter = call.Signature.Parameters[argumentIndex];
-						if (argument is null || !argument.Type.Equals(parameter.Type) || !IsValidParameter(body, parameter)
-							|| argument.Origin != call.Selection.Arguments[argumentIndex].Origin)
-							return false;
-
-						if (argumentIndex > 0 && call.Arguments[argumentIndex - 1].Ordinal >= call.Arguments[argumentIndex].Ordinal)
+						if (argument is null || argument.Origin != call.Selection.Arguments[argumentIndex].Origin
+							|| argumentIndex > 0 && call.Arguments[argumentIndex - 1].Ordinal >= call.Arguments[argumentIndex].Ordinal)
 							return false;
 
 						var selected = call.Selection.Arguments[argumentIndex].Conversion;
+						if (argumentIndex >= call.Signature.Parameters.Length)
+						{
+							if (selected is not { Kind: CallArgumentConversionKind.Variadic, Source: { } source, Target: null }
+								|| !argument.Type.Equals(source) || !IsScalar(source) || argument is HirDefault
+								|| call.VariadicConversions[argumentIndex - call.Signature.Parameters.Length] != AbiPlanService.GetVariadicScalarConversion(source))
+								return false;
+
+							continue;
+						}
+
+						var parameter = call.Signature.Parameters[argumentIndex];
+						if (!argument.Type.Equals(parameter.Type) || !IsValidParameter(body, parameter))
+							return false;
+
 						if (argumentIndex < call.WrittenArgumentCount)
 						{
 							if (argument is HirDefault || selected is null || !MatchesCallConversion(body, argument, selected))
