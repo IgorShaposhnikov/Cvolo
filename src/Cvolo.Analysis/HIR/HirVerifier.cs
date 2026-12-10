@@ -325,13 +325,15 @@ internal static class HirVerifier
 
 					break;
 
-				case HirRawUnionValue rawValue:
-					if (body.StorageShapes.GetValueOrDefault(rawValue.Type) is not HirRawUnionShape rawShape
-						|| rawValue.FieldOrdinal < 0 || rawValue.FieldOrdinal >= rawShape.Fields.Length
-						|| Operand(rawValue.Value) is not { } fieldValue || !fieldValue.Type.Equals(rawShape.Fields[rawValue.FieldOrdinal].Type))
+				case HirRawUnionValue rawUnionValue:
+				{
+					if (body.StorageShapes.GetValueOrDefault(rawUnionValue.Type) is not HirRawUnionShape rawUnionShape
+						|| rawUnionValue.FieldOrdinal < 0 || rawUnionValue.FieldOrdinal >= rawUnionShape.Fields.Length
+						|| Operand(rawUnionValue.Value) is not { } rawUnionMember || !rawUnionMember.Type.Equals(rawUnionShape.Fields[rawUnionValue.FieldOrdinal].Type))
 						return false;
 
 					break;
+				}
 
 				case HirUnionValue unionValue:
 				{
@@ -1426,7 +1428,7 @@ internal static class HirVerifier
 							or HirArrayShape or HirEnumShape or HirOptionShape or HirResultShape or HirUnionShape) && Visit(variant.Type)),
 				HirRawUnionShape rawUnion => type.IsNominalDeclaration && !rawUnion.Fields.IsDefaultOrEmpty
 					&& rawUnion.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == rawUnion.Fields.Length
-					&& rawUnion.Fields.All(field => IsScalar(field.Type)),
+					&& rawUnion.Fields.All(field => Visit(field.Type) && IsNativeObjectStorage(body, field.Type)),
 				HirEnumShape enumeration => type.IsNominalDeclaration && IsValidEnumStorage(enumeration),
 				HirResultShape result => (type.IsNominalDeclaration || type.ConstructedArity > 0)
 					&& result.Ok.Ordinal is 0 or 1 && result.Err.Ordinal == 1 - result.Ok.Ordinal

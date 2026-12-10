@@ -1665,6 +1665,35 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(state.Type, enumeration with { HasExplicitStorageType = false }) }));
 	}
 
+	/// <summary>
+	/// Native overlapping storage retains nested object shapes, not tagged variants.
+	/// </summary>
+	[Fact]
+	public void NativeRawUnionRetainsMixedFieldShapes()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadMixedNativeObject");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var storage = Assert.Single(body.GlobalStorage.Values);
+		var shape = Assert.IsType<HirRawUnionShape>(body.StorageShapes[storage.Type]);
+		Assert.Equal(new[] { "PayloadValue", "Pointer", "Proc", "Values", "State", "Number" }, shape.Fields.Select(field => field.Name));
+		var payload = Assert.IsType<HirStructShape>(body.StorageShapes[shape.Fields[0].Type]);
+		Assert.True(payload.IsSequentialLayout);
+		Assert.Equal(payload.Fields[1].Type, shape.Fields[1].Type);
+		Assert.IsType<HirRawPointerShape>(body.StorageShapes[shape.Fields[1].Type]);
+		Assert.NotNull(Assert.IsType<HirDelegateShape>(body.StorageShapes[shape.Fields[2].Type]).NativeAbi);
+		Assert.Equal(2, Assert.IsType<HirArrayShape>(body.StorageShapes[shape.Fields[3].Type]).Extent);
+		Assert.True(Assert.IsType<HirEnumShape>(body.StorageShapes[shape.Fields[4].Type]).HasExplicitStorageType);
+		Assert.IsType<HirRawUnionShape>(body.StorageShapes[shape.Fields[5].Type]);
+		Assert.Equal(2, body.Operations.OfType<HirRawUnionFieldPlace>().Count());
+		Assert.Equal(2, body.Operations.OfType<HirFieldPlace>().Count());
+		Assert.Single(body.Operations.OfType<HirRawDereferencePlace>());
+		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(payload.Type, payload with { IsSequentialLayout = false }) }));
+	}
+
 	[Fact]
 	public void NativeRawUnionRetainsOverlappingFieldsAndTransport()
 	{

@@ -667,7 +667,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (type is UnionTypeSymbol union)
 			return !union.IsNpoEligible && (CaptureOption(type) || CaptureResult(type) || CaptureTaggedUnion(type));
 
+		return CaptureNonOwningStruct(type, nativeFields: false);
+	}
+
+	/// <summary>
+	/// Shares the logical field capture for ordinary aggregates and native objects.
+	/// Native members have a separate representation contract.
+	/// </summary>
+	private bool CaptureNonOwningStruct(TypeSymbol type, bool nativeFields)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirStructShape { Destructor: null };
+
 		if (type is not StructTypeSymbol { IsLayoutComplete: true } structure
+			|| nativeFields && !structure.IsSequentialLayout
 			|| !type.Identity.IsNominalDeclaration || structure.IsCanonicalFormatter || structure.RequiresProducerLayout
 			|| structure.ProjectOpenFields is not null || structure.EmbeddedType is not null || structure.HasDestructor
 			|| OwnershipTypeFacts.NeedsDestruction(structure, context) || context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
@@ -679,7 +692,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			var fields = ImmutableArray.CreateBuilder<HirStorageField>();
 			foreach (var field in structure.Fields)
 			{
-				if (field.IsCycleCut || !CaptureOptionPayload(field.Type))
+				if (field.IsCycleCut || !(nativeFields ? CaptureNativeObjectStorage(field.Type) : CaptureOptionPayload(field.Type)))
 					return false;
 
 				fields.Add(new HirStorageField(field.Name, field.Type.Identity));
@@ -739,7 +752,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Captures finite native-compatible overlapping fields without inventing a tag.
-	/// This slice admits scalar members only; unsupported member shapes fail closed.
+	/// Members must have a supported native object representation.
 	/// </summary>
 	private bool CaptureRawUnion(TypeSymbol type)
 	{
@@ -749,13 +762,55 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (type is not UnionTypeSymbol { IsUnsafe: true, IsLayoutComplete: true } union
 			|| !type.Identity.IsNominalDeclaration || union.ProjectOpenFields is not null
 			|| union.Fields.Count == 0 || context.HasInvalidAggregateMembers(union.Name, isUnion: true)
-			|| union.Fields.Any(field => field.IsVoidVariant || !IsScalar(field.Type))
-			|| !NativeAbiRepresentability.IsNativeAbiRepresentable(type, NativeAbiPosition.ForeignGlobalStorage))
+			|| !NativeAbiRepresentability.IsNativeAbiRepresentable(type, NativeAbiPosition.ForeignGlobalStorage)
+			|| !_activeShapes.Add(type.Identity))
 			return false;
 
-		_shapes.Add(type.Identity, new HirRawUnionShape(type.Identity,
-			[.. union.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))]));
-		return true;
+		try
+		{
+			foreach (var field in union.Fields)
+			{
+				if (field.IsVoidVariant || !CaptureNativeObjectStorage(field.Type))
+					return false;
+			}
+
+			_shapes.Add(type.Identity, new HirRawUnionShape(type.Identity,
+				[.. union.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))]));
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
+	}
+
+	/// <summary>
+	/// Captures the supported logical members of an already checked native object.
+	/// Physical offsets and transport classification remain outside HIR.
+	/// </summary>
+	private bool CaptureNativeObjectStorage(TypeSymbol type)
+	{
+		if (IsScalar(type))
+			return true;
+
+		if (type is ArrayTypeSymbol { Size: > 0 } array)
+		{
+			if (!CaptureNativeObjectStorage(array.ElementType))
+				return false;
+
+			_shapes.TryAdd(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
+			return true;
+		}
+
+		return type switch
+		{
+			EnumTypeSymbol { HasExplicitStorageType: true } => CaptureEnum(type),
+			RawPointerTypeSymbol => CaptureRawPointer(type),
+			DelegateTypeSymbol { IsNative: true } => CaptureDelegate(type),
+			StructTypeSymbol { IsSequentialLayout: true } => CaptureNonOwningStruct(type, nativeFields: true),
+			UnionTypeSymbol { IsUnsafe: true } => CaptureRawUnion(type),
+			_ => false
+		};
 	}
 
 	/// <summary>
@@ -2340,7 +2395,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		if (symbol.IsForeign && !NativeAbiRepresentability.IsNativeAbiRepresentable(symbol.Type, NativeAbiPosition.ForeignGlobalStorage)
 			|| symbol.Type is PointerTypeSymbol or SliceTypeSymbol or UnionTypeSymbol { IsNpoEligible: true }
-			|| OwnershipTypeFacts.NeedsDestruction(symbol.Type, context) || !IsStorage(symbol.Type)
+			|| OwnershipTypeFacts.NeedsDestruction(symbol.Type, context)
+			|| !(symbol.IsForeign ? CaptureNativeObjectStorage(symbol.Type) : IsStorage(symbol.Type))
 			|| context.GetHirGlobalStorage(symbol) is not { } global)
 			return null;
 
