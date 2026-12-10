@@ -68,7 +68,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var objectIndex = Array.IndexOf(instructions, objectReservation);
 		Assert.All(fields, field => Assert.True(objectIndex < Array.IndexOf(instructions, Instruction(graph, field.Value))));
 		var count = Assert.IsType<MirInvoke>(Instruction(graph, arrayReservation.Count!.Value));
-		Assert.Equal("Count", count.Selection.Signature.Name);
+		Assert.Equal("Count", count.Selection.Signature.DisplayName);
 		Assert.True(Array.IndexOf(instructions, count) < Array.IndexOf(instructions, arrayReservation));
 		var publications = instructions.OfType<MirHeapPublish>().ToArray();
 		Assert.Equal(2, publications.Length);
