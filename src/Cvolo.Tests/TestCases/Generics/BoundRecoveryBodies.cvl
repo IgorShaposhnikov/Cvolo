@@ -1,0 +1,32 @@
+/// <summary>
+/// Feature: Invalid and dependent source bodies cannot become concrete HIR.
+/// </summary>
+/// <remarks>
+/// InvalidBoundBody contains a binding error; UninitializedBoundBody contains
+/// a definite-assignment error after binding. ValidBoundBody is independent.
+/// </remarks>
+int InvalidBoundBody()
+{
+    return MissingBoundRecoveryValue;
+}
+
+int UninitializedBoundBody()
+{
+    var int value;
+    return value;
+}
+
+T BoundRecoveryIdentity<T>(T value)
+{
+    return value;
+}
+
+int ValidBoundBody()
+{
+    return 7;
+}
+
+int main()
+{
+    return 0;
+}

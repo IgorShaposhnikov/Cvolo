@@ -93,6 +93,7 @@ public sealed class Binder
 			new OwnershipPass(_context).Process(units);
 			_context.PublishOwnedLocalHir();
 			_context.PublishReadyGeneratedHir(ownershipReady: true);
+			_context.FinalizeSourceHir(units);
 		});
 	}
 }

@@ -118,7 +118,9 @@ internal static class HirVerifier
 				return false;
 
 			if (operation is HirPlace sinkPlace && IsFormatterStorage(body, sinkPlace.Type)
-				|| operation is HirValue sinkValue && IsFormatterStorage(body, sinkValue.Type))
+				&& (sinkPlace is not HirLocalPlace || body.StorageShapes.GetValueOrDefault(sinkPlace.Type) is not HirFormatterShape)
+				|| operation is HirValue sinkValue && IsFormatterStorage(body, sinkValue.Type)
+				&& (sinkValue is not HirBorrow || body.StorageShapes.GetValueOrDefault(sinkValue.Type) is not HirReferenceShape))
 				return false;
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
@@ -132,6 +134,14 @@ internal static class HirVerifier
 					return null;
 
 				var used = body.Operations[id.Ordinal];
+				// Opaque sinks can only supply an explicit borrow to an ordinary
+				// call. Their value representation is never materialized.
+				if (used is HirPlace sink && IsFormatterStorage(body, sink.Type) && operation is not HirBorrow
+					|| used is HirValue borrowedSink && IsFormatterStorage(body, borrowedSink.Type)
+						&& (operation is not HirCall sinkCall || sinkCall.Selection.IsNative || sinkCall.Selection.IsDelegate
+							|| !sinkCall.Arguments.Contains(id)))
+					return null;
+
 				// Heap backing is unique in this finite seam. Only access to
 				// scalar fields or slice elements/length is represented.
 				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
@@ -8,6 +9,7 @@ using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis;
 
@@ -58,6 +60,7 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
@@ -410,6 +413,97 @@ public sealed partial class BindingContext
 			CurrentUnit = previousUnit;
 			CurrentNamespace = previousNamespace;
 		}
+	}
+
+	/// <summary>
+	/// Finalizes source body availability against the completed diagnostics,
+	/// including flow and ownership findings that follow initial HIR construction.
+	/// A migration gap is neither a source error nor a dependent definition.
+	/// </summary>
+	internal void FinalizeSourceHir(IReadOnlyList<CompilationUnitSyntax> units)
+	{
+		var errors = Diagnostics.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+			.ToLookup(diagnostic => diagnostic.Context.FilePath, StringComparer.Ordinal);
+		var templates = new HashSet<FunctionDeclarationSyntax>(GenericFunctionTemplates.Values, ReferenceEqualityComparer.Instance);
+		templates.UnionWith(InterfaceFunctionTemplates.Values);
+		templates.UnionWith(ProtocolFunctionTemplates.Values);
+
+		foreach (var unit in units)
+		{
+			if (ExternalPackageUnits.Contains(unit) || !FileContexts.TryGetValue(unit, out var file))
+				continue;
+
+			var members = unit.NamespaceDeclaration?.Members ?? unit.Members;
+			foreach (var member in members)
+			{
+				switch (member)
+				{
+					case FunctionDeclarationSyntax function when function.HasBody:
+						Finalize(function, function.GenericParameters.Count != 0 || templates.Contains(function));
+						break;
+
+					case ExposeExternBlockSyntax exports:
+						foreach (var exported in exports.Functions.Where(function => function.HasBody))
+						{
+							Finalize(exported, exported.GenericParameters.Count != 0 || templates.Contains(exported));
+						}
+						break;
+
+					case ExtensionDeclarationSyntax extension:
+						var dependent = extension.GenericParameters.Count != 0;
+						foreach (var method in extension.Methods.Where(function => function.HasBody))
+						{
+							Finalize(method, dependent || method.GenericParameters.Count != 0);
+						}
+
+						foreach (var constructor in extension.Constructors.Where(constructor => !constructor.IsDeclarationOnly))
+						{
+							Finalize(constructor, dependent);
+						}
+
+						foreach (var destructor in extension.Destructors.Where(destructor => !destructor.IsDeclarationOnly))
+						{
+							Finalize(destructor, dependent);
+						}
+						break;
+				}
+			}
+
+			void Finalize(SyntaxNode declaration, bool dependent)
+			{
+				var diagnostics = errors[file.FilePath]
+					.Where(diagnostic => diagnostic.Span.Start >= declaration.Span.Start && diagnostic.Span.End <= declaration.Span.End)
+					.Select(diagnostic => new HirRecoveryDiagnostic(new HirOrigin(file.FilePath, diagnostic.Span), diagnostic.Id, diagnostic.Message))
+					.ToImmutableArray();
+
+				if (!diagnostics.IsEmpty)
+				{
+					RemoveHirPublication(declaration);
+				}
+				else if (_hirBodies.ContainsKey(declaration))
+				{
+					_unavailableHirBodies.Remove(declaration);
+					return;
+				}
+
+				var status = !diagnostics.IsEmpty ? HirUnavailableBodyKind.Recovery
+					: dependent ? HirUnavailableBodyKind.Dependent : HirUnavailableBodyKind.Unrepresented;
+				_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
+					new HirOrigin(file.FilePath, declaration.Span), status, diagnostics);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Returns the concrete binding product or its explicit non-executable
+	/// source status. No recovery or dependent type is invented.
+	/// </summary>
+	internal HirBodyResult? GetHirBodyResult(SyntaxNode declaration)
+	{
+		if (_hirBodies.TryGetValue(declaration, out var publication))
+			return new HirConcreteBody(publication.Body);
+
+		return _unavailableHirBodies.GetValueOrDefault(declaration);
 	}
 
 	internal HirBody? GetHirBody(SyntaxNode declaration)
