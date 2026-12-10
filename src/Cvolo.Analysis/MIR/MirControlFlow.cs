@@ -97,6 +97,7 @@ internal sealed class MirControlFlow
 		{
 			MirGoto jump => [jump.Edge],
 			MirDeferPending pending => [pending.Pending, pending.Empty],
+			MirDeferDispatch dispatch when !dispatch.Arms.IsDefault => dispatch.Arms.Select(arm => arm is null ? null! : arm.Edge).Append(dispatch.Empty),
 			MirBranch branch => [branch.WhenTrue, branch.WhenFalse],
 			MirResultBranch result => [result.Ok, result.Err],
 			MirBoundsBranch bounds => [bounds.Valid, bounds.Invalid],

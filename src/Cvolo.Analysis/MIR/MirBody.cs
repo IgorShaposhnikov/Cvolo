@@ -50,6 +50,12 @@ internal sealed record MirCleanupAction(HirRegionId Scope, MirBlockId Entry, Hir
 	/// use a count rather than an ordered registration stack.
 	/// </summary>
 	internal bool IsCounted { get; init; }
+
+	/// <summary>
+	/// The owner uses a common ordered stack of capture-free registrations.
+	/// Each execution pushes this action identity, not an independent count.
+	/// </summary>
+	internal bool IsStacked { get; init; }
 }
 
 internal abstract record MirInstruction(HirOrigin Origin);
@@ -415,6 +421,15 @@ internal sealed record MirEnterCleanup(HirOrigin Origin, HirRegionId Action, Mir
 /// cleanup consumes one registration before the action runs.
 /// </summary>
 internal sealed record MirDeferPending(HirOrigin Origin, HirRegionId Action, MirEdge Pending, MirEdge Empty) : MirTerminator(Origin);
+
+/// <summary>
+/// Dispatches the actual top registration of one owner activation.
+/// Only the matching arm is taken; its cleanup entry consumes that one
+/// activation. The empty edge is taken only when the whole stack is empty.
+/// </summary>
+internal sealed record MirDeferDispatch(HirOrigin Origin, HirRegionId Owner, ImmutableArray<MirDeferDispatchArm> Arms, MirEdge Empty) : MirTerminator(Origin);
+
+internal sealed record MirDeferDispatchArm(HirRegionId Action, MirEdge Edge);
 
 internal sealed record MirCleanupRoute(MirBlockId Invocation, MirEdge Continuation);
 

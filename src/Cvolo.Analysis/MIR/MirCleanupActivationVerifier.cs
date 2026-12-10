@@ -37,6 +37,8 @@ internal static class MirCleanupActivationVerifier
 		var parameters = body.Locals.Where(local => local.IsParameter && trackedStorage.Contains(local.Id))
 			.Select(local => local.Id).ToImmutableHashSet();
 		var counted = body.CleanupActions.Where(action => action.IsCounted).Select(action => action.Scope).ToImmutableHashSet();
+		var stacked = body.CleanupActions.Where(action => action.IsStacked).Select(action => action.Scope).ToImmutableHashSet();
+		var dynamicActions = counted.Union(stacked);
 		var states = new Dictionary<Position, State>();
 		var pending = new Queue<Position>();
 		var visited = new HashSet<MirBlockId>();
@@ -95,7 +97,7 @@ internal static class MirCleanupActivationVerifier
 				if (registered is not { } action)
 					continue;
 
-				if (counted.Contains(action))
+				if (dynamicActions.Contains(action))
 				{
 					registrations = registrations.Add(action);
 					continue;
@@ -125,6 +127,26 @@ internal static class MirCleanupActivationVerifier
 						return false;
 					break;
 
+				case MirDeferDispatch dispatch:
+					// Pending is a finite may-set, not the runtime stack.
+					// The dispatch itself selects only the actual top. The
+					// verifier explores all possibly pending actions, and only
+					// the empty edge discharges the entire owner's may-set.
+					if (dispatch.Owner != block.Scope || dispatch.Arms.Any(arm => !stacked.Contains(arm.Action)))
+						return false;
+
+					foreach (var arm in dispatch.Arms)
+					{
+						if (registrations.Contains(arm.Action)
+							&& !Follow(block.Id, arm.Edge, position.ActiveInvocation, active, owners, storage, registrations, arrays))
+							return false;
+					}
+
+					if (!Follow(block.Id, dispatch.Empty, position.ActiveInvocation, active, owners, storage,
+							registrations.Except(dispatch.Arms.Select(arm => arm.Action)), arrays))
+						return false;
+					break;
+
 				case MirEnterCleanup enter:
 				{
 					for (var invocation = position.ActiveInvocation; invocation is not null; invocation = invocation.Parent)
@@ -133,7 +155,7 @@ internal static class MirCleanupActivationVerifier
 							return false;
 					}
 
-					if (counted.Contains(enter.Action))
+					if (dynamicActions.Contains(enter.Action))
 					{
 						if (!registrations.Contains(enter.Action))
 							return false;
@@ -219,7 +241,7 @@ internal static class MirCleanupActivationVerifier
 			}
 		}
 
-		if (counted.IsEmpty && visited.Count != body.Blocks.Length)
+		if (dynamicActions.IsEmpty && visited.Count != body.Blocks.Length)
 			return false;
 
 		exitCleanup = exits.Where(pair => !pair.Value.IsEmpty).ToImmutableDictionary();

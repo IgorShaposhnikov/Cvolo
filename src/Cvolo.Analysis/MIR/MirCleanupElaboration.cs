@@ -87,6 +87,11 @@ internal sealed class MirCleanupElaboration(MirBody body)
 		{
 			MirGoto jump => jump with { Edge = Bind(jump.Edge) },
 			MirDeferPending pending => pending with { Pending = Bind(pending.Pending), Empty = Bind(pending.Empty) },
+			MirDeferDispatch dispatch => dispatch with
+			{
+				Arms = dispatch.Arms.Select(arm => arm with { Edge = Bind(arm.Edge) }).ToImmutableArray(),
+				Empty = Bind(dispatch.Empty)
+			},
 			MirBranch branch => branch with { WhenTrue = Bind(branch.WhenTrue), WhenFalse = Bind(branch.WhenFalse) },
 			MirResultBranch result => result with { Ok = Bind(result.Ok), Err = Bind(result.Err) },
 			MirBoundsBranch bounds => bounds with { Valid = Bind(bounds.Valid), Invalid = Bind(bounds.Invalid) },

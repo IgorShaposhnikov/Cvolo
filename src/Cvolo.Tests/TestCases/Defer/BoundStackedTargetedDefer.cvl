@@ -1,0 +1,40 @@
+/// <summary>
+/// Feature: Different capture-free targeted defer sites register into one
+/// enclosing activation. Each exit drains the actual stack in LIFO order,
+/// including an early return before the next iteration registers anything.
+/// </summary>
+using System;
+
+int Interleaved(int count)
+{
+    outer:
+    {
+        for (var int i = 0; i < count; i++)
+        {
+            if (i == 2)
+            {
+                return 9;
+            }
+
+            defer outer
+            {
+                Console.WriteLine(1);
+            }
+
+            if (i == 0)
+            {
+                defer outer
+                {
+                    Console.WriteLine(2);
+                }
+            }
+        }
+
+        return 8;
+    }
+}
+
+int main()
+{
+    return 0;
+}

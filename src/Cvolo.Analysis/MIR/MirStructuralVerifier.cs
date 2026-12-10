@@ -638,6 +638,14 @@ internal static class MirStructuralVerifier
 						&& pending.Pending.ExitedScopes.IsEmpty && pending.Pending.EnteredScopes.IsEmpty
 						&& pending.Empty.ExitedScopes.IsEmpty && pending.Empty.EnteredScopes.IsEmpty;
 
+				case MirDeferDispatch dispatch:
+					return dispatch.Owner == block.Scope && !dispatch.Arms.IsDefaultOrEmpty && dispatch.Arms.Length > 1
+						&& dispatch.Arms.All(arm => arm is not null && VerifyEdge(arm.Edge)
+							&& arm.Edge.ExitedScopes.IsEmpty && arm.Edge.EnteredScopes.IsEmpty)
+						&& dispatch.Arms.Select(arm => arm.Action).Distinct().Count() == dispatch.Arms.Length
+						&& dispatch.Arms.Select(arm => arm.Edge.Target).Append(dispatch.Empty.Target).Distinct().Count() == dispatch.Arms.Length + 1
+						&& VerifyEdge(dispatch.Empty) && dispatch.Empty.ExitedScopes.IsEmpty && dispatch.Empty.EnteredScopes.IsEmpty;
+
 				case MirResultBranch resultBranch:
 					return Value(resultBranch.Result, block.Instructions.Length) is { } tagged
 						&& body.StorageShapes.GetValueOrDefault(tagged.Type) is HirResultShape

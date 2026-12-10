@@ -56,9 +56,14 @@ internal sealed class MirCleanupRouting
 				return null;
 		}
 
-		foreach (var action in actions.Values.Where(action => action.IsCounted))
+		var groups = actions.Values.ToLookup(action => scopes[action.Scope].Parent!.Value);
+		foreach (var group in groups)
 		{
-			if (action.Registration is null || actions.Values.Count(candidate => scopes[candidate.Scope].Parent == scopes[action.Scope].Parent) != 1)
+			var counted = group.Count(action => action.IsCounted);
+			var stacked = group.Count(action => action.IsStacked);
+			if (counted != 0 && (group.Count() != 1 || stacked != 0)
+				|| stacked != 0 && (stacked < 2 || stacked != group.Count())
+				|| group.Any(action => (action.IsCounted || action.IsStacked) && action.Registration is null))
 				return null;
 		}
 
@@ -90,8 +95,8 @@ internal sealed class MirCleanupRouting
 					|| action.Origin != register.Origin || scopes[register.Action].Parent is not { } owner
 					|| !MirScopeTransitions.ExitPath(scopes, block.Scope).Contains(owner)
 					|| register.Captures.IsDefault || register.Captures.Distinct().Count() != register.Captures.Length
-					|| (owner != block.Scope || action.IsCounted) && !register.Captures.IsEmpty
-					|| action.IsCounted && owner == block.Scope
+					|| (owner != block.Scope || action.IsCounted || action.IsStacked) && !register.Captures.IsEmpty
+					|| (action.IsCounted || action.IsStacked) && owner == block.Scope
 					|| !registrations.TryAdd(register.Action, (block.Id, register)))
 					return null;
 			}
@@ -104,6 +109,23 @@ internal sealed class MirCleanupRouting
 						|| body.Blocks[pending.Pending.Target.Ordinal].Terminator is not MirEnterCleanup countedEnter || countedEnter.Action != counted.Scope
 						|| flow.Predecessors(pending.Pending.Target) is not { Count: 1 } guardPredecessors || guardPredecessors[0] != block.Id)
 						return null;
+					break;
+
+				case MirDeferDispatch dispatch:
+					if (dispatch.Owner != block.Scope || dispatch.Arms.IsDefaultOrEmpty
+						|| !IsBlock(dispatch.Empty.Target) || dispatch.Arms.Any(arm => arm is null)
+						|| dispatch.Arms.Length != groups[dispatch.Owner].Count()
+						|| !dispatch.Arms.Select(arm => arm.Action).ToHashSet().SetEquals(groups[dispatch.Owner].Select(action => action.Scope)))
+						return null;
+
+					foreach (var arm in dispatch.Arms)
+					{
+						if (!actions.TryGetValue(arm.Action, out var stacked) || !stacked.IsStacked || !IsBlock(arm.Edge.Target)
+							|| body.Blocks[arm.Edge.Target.Ordinal].Terminator is not MirEnterCleanup stackedEnter || stackedEnter.Action != arm.Action
+							|| flow.Predecessors(arm.Edge.Target) is not { Count: 1 } armPredecessors || armPredecessors[0] != block.Id)
+							return null;
+					}
+
 					break;
 
 				case MirEnterCleanup enter:
@@ -190,29 +212,37 @@ internal sealed class MirCleanupRouting
 					|| flow.Predecessors(target) is not { Count: 1 } predecessors || predecessors[0] != resumeBlock)
 					return null;
 
-				if (!action.IsCounted && registrations.TryGetValue(action.Scope, out var registration) && !flow.Dominates(registration.Block, route.Invocation)
+				if (!action.IsCounted && !action.IsStacked && registrations.TryGetValue(action.Scope, out var registration) && !flow.Dominates(registration.Block, route.Invocation)
 					|| finallyActivations.TryGetValue(action.Scope, out var activation) && !flow.Dominates(activation, route.Invocation))
 					return null;
 
-				if (action.IsCounted)
+				if (action.IsCounted || action.IsStacked)
 				{
 					if (flow.Predecessors(route.Invocation) is not { Count: 1 } incoming
-						|| body.Blocks[incoming[0].Ordinal].Terminator is not MirDeferPending pending || pending.Action != action.Scope
-						|| pending.Pending.Target != route.Invocation
 						|| body.Blocks[target.Ordinal].Terminator is not MirGoto repeat || repeat.Edge.Target != incoming[0])
 						return null;
 
 					var check = body.Blocks[incoming[0].Ordinal];
+					var empty = check.Terminator switch
+					{
+						MirDeferPending pending when action.IsCounted && pending.Action == action.Scope && pending.Pending.Target == route.Invocation => pending.Empty,
+						MirDeferDispatch dispatch when action.IsStacked && dispatch.Arms.Any(arm => arm.Action == action.Scope && arm.Edge.Target == route.Invocation) => dispatch.Empty,
+						_ => null
+					};
+
+					if (empty is null)
+						return null;
+
 					var continuation = body.Blocks[target.Ordinal];
 					if (enter.Staged is { } stagedValue)
 					{
 						if (stagedValue != new MirValueId(check.Id, 0) || check.Instructions.Length != 1
 							|| check.Instructions[0] is not MirBlockParameter || continuation.Instructions.Length != 1
 							|| !repeat.Edge.Arguments.SequenceEqual(new[] { new MirValueId(target, 0) })
-							|| !pending.Empty.Arguments.SequenceEqual(new[] { stagedValue }))
+							|| !empty.Arguments.SequenceEqual(new[] { stagedValue }))
 							return null;
 					}
-					else if (!check.Instructions.IsEmpty || !continuation.Instructions.IsEmpty || !repeat.Edge.Arguments.IsEmpty || !pending.Empty.Arguments.IsEmpty)
+					else if (!check.Instructions.IsEmpty || !continuation.Instructions.IsEmpty || !repeat.Edge.Arguments.IsEmpty || !empty.Arguments.IsEmpty)
 						return null;
 				}
 
