@@ -2105,4 +2105,55 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal("2\n1", output.Trim().Replace("\r\n", "\n"));
 	}
 
+	/// <summary>
+	/// A field move from a destructor-free owning aggregate retains its
+	/// logical field place; the moved owner remains registered for cleanup.
+	/// </summary>
+	[Fact]
+	public void PartialOwnedFieldBodyRetainsSelectedMovePath()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundPartialOwner.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var pair = Assert.Single(body.Locals, local => body.StorageShapes.GetValueOrDefault(local.Type) is HirStructShape { Destructor: null });
+		var moves = body.Operations.OfType<HirOwnedMove>().ToArray();
+		var extracted = Assert.Single(moves);
+		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(extracted.Place));
+		Assert.Equal(0, field.FieldOrdinal);
+		Assert.Equal(pair.Id, Assert.IsType<HirLocalPlace>(body.GetOperation(field.Receiver)).Local);
+		Assert.Equal(new[] { body.Locals[1].Id, pair.Id }, body.Root.OwnedCleanup);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(extracted.Id.Ordinal,
+				new HirLoad(extracted.Id, extracted.Origin, extracted.Type, extracted.Place))
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(field.Id.Ordinal, field with { Owner = extracted.Type })
+		}));
+
+		var called = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "MoveIntoCall");
+		var callBody = Assert.IsType<HirBody>(context.GetHirBody(called));
+		Assert.True(HirVerifier.IsValid(callBody));
+		var consumer = Assert.Single(callBody.Operations.OfType<HirCall>());
+		var consumed = Assert.IsType<HirOwnedMove>(callBody.GetOperation(Assert.Single(consumer.Arguments)));
+		Assert.IsType<HirFieldPlace>(callBody.GetOperation(consumed.Place));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void PartialOwnedFieldPreservesNativeExecution(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundPartialOwner.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundPartialOwner", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n3\n4", output.Trim().Replace("\r\n", "\n"));
+	}
+
 }

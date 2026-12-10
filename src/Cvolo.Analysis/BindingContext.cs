@@ -400,6 +400,12 @@ public sealed partial class BindingContext
 	internal Dictionary<ExpressionSyntax, MovePath> ResolvedWholeOwnerMoves { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Selected single-field consuming reads from an owned struct without
+	/// its own destructor. The source path is validated by ownership analysis.
+	/// </summary>
+	internal Dictionary<ExpressionSyntax, MovePath> ResolvedOwnedProjectionMoves { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Returns the ownership analyzer's selected whole-local transfer at
 	/// an expression site. An absent selection is not permission to move.
 	/// </summary>

@@ -81,8 +81,9 @@ internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdent
 internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirValue(Id, Origin, Type);
 
 /// <summary>
-/// Transfers a whole owner from a lexical place. The source becomes
-/// unavailable; subsequent cleanup must skip that moved-from slot.
+/// Transfers an owner from a stable lexical place or one field of a
+/// destructor-free aggregate. The source projection becomes unavailable;
+/// subsequent cleanup must skip that moved-from storage.
 /// </summary>
 internal sealed record HirOwnedMove(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type);
 

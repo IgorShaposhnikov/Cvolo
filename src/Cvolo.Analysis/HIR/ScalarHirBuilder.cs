@@ -129,25 +129,56 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Admits whole local resources with scalar fields and an exact bound
-	/// destructor. Nested resource shapes require projection-aware cleanup.
+	/// Captures finite whole-resource storage. A struct with its own
+	/// destructor has only scalar fields; a destructor-free struct may
+	/// recursively own other finite resource structs.
 	/// </summary>
 	private bool CaptureOwnedLocal(TypeSymbol type)
 	{
-		if (!ownershipReady || type is not StructTypeSymbol { HasDestructor: true, IsLayoutComplete: true } structure
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return ownershipReady && existing is HirStructShape && IsOwnedStorage(type.Identity);
+
+		if (!ownershipReady || type is not StructTypeSymbol { IsLayoutComplete: true } structure
 			|| !structure.Identity.IsNominalDeclaration || structure.RequiresProducerLayout || structure.ProjectOpenFields is not null
 			|| structure.EmbeddedType is not null || structure.IsCanonicalFormatter
 			|| context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
-			|| structure.Fields.Any(field => field.IsCycleCut || !IsScalar(field.Type))
-			|| context.Destructors.GetValueOrDefault(type.Identity) is not { } destructor)
+			|| !OwnershipTypeFacts.NeedsDestruction(type, context) || !_activeShapes.Add(type.Identity))
 			return false;
 
-		_shapes.TryAdd(type.Identity, new HirStructShape(type.Identity,
-			[.. structure.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))])
+		try
 		{
-			Destructor = context.GetSelectedCallableIdentity(destructor)
-		});
-		return true;
+			var destructor = context.Destructors.GetValueOrDefault(type.Identity);
+			if (structure.HasDestructor && destructor is null
+				|| destructor is not null && structure.Fields.Any(field => !IsScalar(field.Type)))
+				return false;
+
+			foreach (var field in structure.Fields)
+			{
+				if (field.IsCycleCut || !IsScalar(field.Type) && !CaptureOwnedLocal(field.Type))
+					return false;
+			}
+
+			_shapes.Add(type.Identity, new HirStructShape(type.Identity,
+				[.. structure.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))])
+			{
+				Destructor = destructor is null ? null : context.GetSelectedCallableIdentity(destructor)
+			});
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
+	}
+
+	/// <summary>
+	/// A destructor-free struct remains an owner when one of its fields
+	/// contains an owned value. The captured shape graph is acyclic.
+	/// </summary>
+	private bool IsOwnedStorage(TypeIdentity type)
+	{
+		return _shapes.GetValueOrDefault(type) is HirStructShape structure
+			&& (structure.Destructor is not null || structure.Fields.Any(field => IsOwnedStorage(field.Type)));
 	}
 
 	private static bool IsScalar(TypeSymbol type)
@@ -1738,13 +1769,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirValue? BindOwnedValue(ExpressionSyntax expression, TypeIdentity type)
 	{
-		if (!ownershipReady || _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: not null })
+		if (!ownershipReady || !IsOwnedStorage(type))
 			return null;
 
 		HirValue? value = expression switch
 		{
 			StructInitializationExpressionSyntax fresh => BindOwnedInitializer(fresh, type),
 			IdentifierExpressionSyntax identifier => BindOwnedMove(identifier),
+			MemberAccessExpressionSyntax member => BindOwnedMove(member),
 			CallExpressionSyntax call => BindCall(call),
 			_ => null
 		};
@@ -1756,16 +1788,39 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// Converts a selected consuming read to a body-local place reference.
 	/// This does not resolve ownership again or create a normal load.
 	/// </summary>
-	private HirOwnedMove? BindOwnedMove(IdentifierExpressionSyntax identifier)
+	private HirOwnedMove? BindOwnedMove(ExpressionSyntax expression)
 	{
-		if (!ownershipReady || !context.ResolvedWholeOwnerMoves.TryGetValue(identifier, out var path)
-			|| path.Depth != 0 || path.Root != identifier.Name
-			|| FindLocal(identifier.Name) is not { } local
-			|| _shapes.GetValueOrDefault(local.Type) is not HirStructShape { Destructor: not null }
-			|| BindPlace(identifier) is not HirLocalPlace place)
+		if (!ownershipReady)
 			return null;
 
-		return Add(new HirOwnedMove(NextId(), Origin(identifier), local.Type, place.Id));
+		switch (expression)
+		{
+			case IdentifierExpressionSyntax identifier:
+				if (!context.ResolvedWholeOwnerMoves.TryGetValue(identifier, out var whole)
+					|| whole.Depth != 0 || whole.Root != identifier.Name || FindLocal(identifier.Name) is null)
+					return null;
+
+				break;
+
+			case MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax root } member:
+				if (!context.ResolvedOwnedProjectionMoves.TryGetValue(member, out var selected)
+					|| selected.Depth != 1 || selected.Root != root.Name || selected.Steps[0].Kind != ProjectionStepKind.Field
+					|| selected.Steps[0].Name != member.MemberName || FindLocal(root.Name) is not { } local
+					|| _shapes.GetValueOrDefault(local.Type) is not HirStructShape { Destructor: null }
+					|| !IsOwnedStorage(local.Type))
+					return null;
+
+				break;
+
+			default:
+				return null;
+		}
+
+		if (BindPlace(expression) is not { } place || !IsOwnedStorage(place.Type)
+			|| expression is MemberAccessExpressionSyntax && place is not HirFieldPlace)
+			return null;
+
+		return Add(new HirOwnedMove(NextId(), Origin(expression), place.Type, place.Id));
 	}
 
 	/// <summary>
@@ -1774,7 +1829,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirStructValue? BindOwnedInitializer(StructInitializationExpressionSyntax syntax, TypeIdentity type)
 	{
 		if (!context.ResolvedOwnedInitializers.TryGetValue(syntax, out var selected) || !selected.Type.Identity.Equals(type)
-			|| _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: not null } shape
+			|| _shapes.GetValueOrDefault(type) is not HirStructShape shape || !IsOwnedStorage(type)
 			|| selected.Ordinals.Length != shape.Fields.Length || syntax.Initializers.Count != shape.Fields.Length)
 			return null;
 
@@ -1892,7 +1947,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					? Add(new HirLoad(NextId(), Origin(identifier), globalPlace.Type, globalPlace.Id)) : null;
 
 			case IdentifierExpressionSyntax identifier when FindLocal(identifier.Name) is { } local:
-				return _shapes.GetValueOrDefault(local.Type) is HirStructShape { Destructor: not null }
+				return IsOwnedStorage(local.Type)
 					? BindOwnedMove(identifier)
 					: Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));
 
@@ -1914,6 +1969,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				return Add(new HirSliceLength(NextId(), Origin(member), TypeSymbol.Int.Identity, slice.Id));
+
+			case MemberAccessExpressionSyntax member when ownershipReady && context.ResolvedOwnedProjectionMoves.ContainsKey(member):
+				return BindOwnedMove(member);
 
 			case MemberAccessExpressionSyntax or IndexExpressionSyntax:
 				return BindPlace(expression) is { } place ? Add(new HirLoad(NextId(), Origin(expression), place.Type, place.Id)) : null;

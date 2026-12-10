@@ -2691,7 +2691,8 @@ internal sealed class ExpressionValidator(
 			}
 		}
 
-		if (structType.HasDestructor && exact && context.Diagnostics.Diagnostics.Count == diagnosticCount
+		if (OwnershipTypeFacts.NeedsDestruction(structType, context)
+			&& exact && context.Diagnostics.Diagnostics.Count == diagnosticCount
 			&& selectedOrdinals.Count == structType.Fields.Count && selectedOrdinals.All(ordinal => ordinal >= 0)
 			&& !context.HasInvalidAggregateMembers(structType.Name, isUnion: false))
 			context.ResolvedOwnedInitializers[expr] = (structType, [.. selectedOrdinals]);
