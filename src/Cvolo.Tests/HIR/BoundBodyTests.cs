@@ -2685,4 +2685,48 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundHeapBody", "Memory");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// Intrinsic selection retains the declaration identity and rejects an
+	/// incompatible compiler operation without treating ordinary calls as intrinsics.
+	/// </summary>
+	[Fact]
+	public void ScalarIntrinsicsRetainSelectedDeclarationAndSignature()
+	{
+		var (_, context) = AnalyzeProject("CompileTimeOps/BoundIntrinsicCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(4, calls.Length);
+		Assert.Equal("abs", calls[0].Selection.Intrinsic?.Operation);
+		Assert.Equal("rotl", calls[1].Selection.Intrinsic?.Operation);
+		Assert.Null(calls[2].Selection.Intrinsic);
+		Assert.Equal("sqrt", calls[3].Selection.Intrinsic?.Operation);
+		Assert.All(calls.Where(call => call.Selection.Intrinsic is not null), call =>
+		{
+			Assert.Equal(call.Signature.Callable, call.Selection.Intrinsic!.Callable);
+			Assert.True(call.Selection.Intrinsic.Matches(call.Selection));
+		});
+
+		var rotate = calls[1];
+		Assert.Equal(TypeSymbol.UInt.Identity, rotate.Signature.Parameters[1].Type);
+		var incorrect = rotate.Selection with { Intrinsic = rotate.Selection.Intrinsic! with { Operation = "sqrt" } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(rotate.Id.Ordinal, rotate with { Selection = incorrect }) }));
+		var wrongTarget = rotate.Selection with { Intrinsic = rotate.Selection.Intrinsic! with { Callable = calls[0].Signature.Callable } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(rotate.Id.Ordinal, rotate with { Selection = wrongTarget }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarIntrinsicsPreserveNativeExecution(string optimization)
+	{
+		const string file = "CompileTimeOps/BoundIntrinsicCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundIntrinsicCalls", "CompileTimeOps");
+		Assert.Equal(0, runCode);
+	}
 }

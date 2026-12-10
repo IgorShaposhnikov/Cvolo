@@ -487,6 +487,7 @@ internal static class HirVerifier
 					var constructs = call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination;
 					var delegates = call.Selection.Receiver?.Source.Kind == HirReceiverKind.DelegatingDestination;
 					if (!call.Selection.IsValid()
+						|| call.Selection.Intrinsic is { } intrinsic && !intrinsic.Matches(call.Selection)
 						|| call.Selection.IsDelegate != call.DelegateValue.HasValue
 						|| call.Selection.IsDelegate && (call.Selection.Kind != CallableKind.Free
 							|| call.Selection.ReceiverParameterCount != 0 || call.WrittenArgumentCount != call.Arguments.Length)

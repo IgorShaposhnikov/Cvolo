@@ -3045,12 +3045,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension || constructs || delegates ? 1 : 0) || selected.IsVariadic || selected.IsExtern
 			|| (constructs || delegates) && selected.CallableKind != CallableKind.Free
 			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
-			|| selected.IntrinsicName is not null || selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
+			|| selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
 			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType) : IsReturnStorage(selected.ReturnType))
 			|| context.GetEffectiveCallArguments(call).Count != selected.TotalDeclaredParameterCount)
 			return null;
 
 		if (selection is null || selection.Kind != selected.CallableKind
+			|| selected.IntrinsicName != selection.Intrinsic?.Operation
+			|| selection.Intrinsic is { } intrinsic && !intrinsic.Matches(selection)
 			|| selection.Arguments.Length != selected.TotalDeclaredParameterCount || selection.ReceiverParameterCount != selected.DeclaredParameterStart)
 			return null;
 
