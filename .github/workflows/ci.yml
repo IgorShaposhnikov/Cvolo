@@ -76,7 +76,34 @@ jobs:
         run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
 
       - name: Run Cvolo.Tests
-        run: dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
+        run: dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=compiler.trx" --results-directory "${{ github.workspace }}/TestResults/compiler" -- RunConfiguration.TestSessionTimeout=1800000
+
+      - name: Report HIR coverage audit
+        if: always()
+        shell: pwsh
+        run: |
+          $path = Join-Path $env:GITHUB_WORKSPACE 'TestResults/compiler/compiler.trx'
+          if (-not (Test-Path $path)) {
+            Write-Warning 'No compiler test results available for HIR coverage reporting.'
+            exit 0
+          }
+          [xml]$results = Get-Content -Raw $path
+          $lines = @(
+            foreach ($result in $results.SelectNodes("//*[local-name()='UnitTestResult']")) {
+              if ($result.testName -notlike '*HirCoverageAuditTests*') { continue }
+              foreach ($stdout in $result.SelectNodes(".//*[local-name()='StdOut']")) {
+                $stdout.InnerText -split '\r?\n' | Where-Object { $_ -match 'HIR (coverage|gap):' }
+              }
+            }
+          )
+          if ($lines.Count -eq 0) {
+            Write-Warning 'No HIR audit output was recorded; inspect the compiler TRX.'
+          } else {
+            $lines | Sort-Object | ForEach-Object { Write-Output $_ }
+            '### HIR body coverage (sampled regression cases)' >> $env:GITHUB_STEP_SUMMARY
+            '' >> $env:GITHUB_STEP_SUMMARY
+            $lines | Sort-Object | ForEach-Object { "- $_" >> $env:GITHUB_STEP_SUMMARY }
+          }
 
       - name: Run Cvolo.Tests.Std
         run: dotnet test src/Cvolo.Tests.Std/Cvolo.Tests.Std.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000

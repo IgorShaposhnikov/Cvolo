@@ -60,7 +60,7 @@ public sealed class HirSyntaxInventoryTests
 			new(SyntaxCoverage.Partial, "BindRegion / HirBlock", [SyntaxKind.BlockStatement, SyntaxKind.UnsafeBlockStatement, SyntaxKind.LabeledBlockStatement]),
 			new(SyntaxCoverage.Partial, "BindStatement / HirExpressionStatement / HirDiscard / HirReturn", [SyntaxKind.ExpressionStatement, SyntaxKind.ReturnStatement]),
 			new(SyntaxCoverage.Partial, "BindStatement / HirIf / HirWhile / BindFor / HirFor", [SyntaxKind.IfStatement, SyntaxKind.WhileStatement, SyntaxKind.ForStatement]),
-			new(SyntaxCoverage.Partial, "BindForeach / HirForeach; array, slice and structural iterator including finite resource cleanup; projected collections and broader storage remain gaps", [SyntaxKind.ForEachStatement]),
+			new(SyntaxCoverage.Partial, "BindForeach / HirForeach; array, slice and structural iterator including finite resource cleanup and selected field projections; broader storage and returned-reference consumers remain gaps", [SyntaxKind.ForEachStatement]),
 			new(SyntaxCoverage.Partial, "BindSwitch / HirSwitch", [SyntaxKind.SwitchStatement]),
 			new(SyntaxCoverage.Partial, "BindTry / HirTry / HirTryStep", [SyntaxKind.TryStatement]),
 			new(SyntaxCoverage.Partial, "BindDefer / HirDefer", [SyntaxKind.DeferStatement]),
