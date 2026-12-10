@@ -265,7 +265,10 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		// registered local is destroyed first, including on early exits.
 		foreach (var name in variableNames.Reverse())
 		{
-			if (function.DisposedVars.Contains(name))
+			// A runtime flag belongs to the executed path. Emitting cleanup
+			// for one return must not suppress it on a sibling return.
+			var hasFlag = function.LiveFlags.ContainsKey(name);
+			if (!hasFlag && function.DisposedVars.Contains(name))
 			{
 				continue;
 			}
@@ -279,19 +282,27 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 			// When a runtime liveness flag exists it is the sole authority for this projection:
 			// a compile-time "moved" mark would incorrectly suppress cleanup on paths where the
 			// move did not execute. Without a flag the previous name-based skip is preserved.
-			var hasFlag = function.LiveFlags.ContainsKey(name);
 			if (!hasFlag && function.MovedVars.Contains(name))
 			{
 				continue;
 			}
 
-			function.DisposedVars.Add(name);
+			if (!hasFlag)
+				function.DisposedVars.Add(name);
 
 			var ptrAlloc = function.Locals[name];
 			var type = function.VariableTypes[name];
 
 			EmitGuardedByLiveFlag(hasFlag ? function : null, name, () =>
-				EmitScopeDestruction(function, name, ptrAlloc, type, isHeap, skipHeapFree));
+			{
+				EmitScopeDestruction(function, name, ptrAlloc, type, isHeap, skipHeapFree);
+				if (hasFlag)
+				{
+					SetLiveFlag(function, name, false);
+					if (type is ArrayTypeSymbol array)
+						ClearAllElementFlags(function, name, array.Size);
+				}
+			});
 		}
 	}
 

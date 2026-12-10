@@ -71,7 +71,7 @@ internal sealed class StatementEmitter(
 			}
 		}
 
-		if (!EndsWithReturn(block))
+		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
 		{
 			cleanup.EmitScopeCleanup(Function, blockVars, skipHeapFree: Function.OwnershipTransferFunction);
 		}

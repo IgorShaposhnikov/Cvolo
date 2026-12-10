@@ -1,6 +1,6 @@
 /// <summary>
-/// Feature: A retained or rebound reference invalidates the closed
-/// captured-index domain; unknown overlap is rejected (CVL4001).
+/// Feature: An overlapping loan in a different lexical region is outside
+/// the closed captured-index domain and is rejected (CVL4001).
 /// </summary>
 using System;
 
@@ -26,7 +26,10 @@ int main()
     };
     var int i = 0;
     refvar Resource first = refvar values[i];
-    refvar Resource second = refvar values[1];
-    refvar Resource alias = refvar first;
-    return first.Id + second.Id + alias.Id;
+    {
+        refvar Resource second = refvar values[1];
+        Console.WriteLine(first.Id + second.Id);
+    }
+
+    return first.Id;
 }
