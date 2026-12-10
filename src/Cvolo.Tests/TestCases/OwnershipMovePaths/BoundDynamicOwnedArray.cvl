@@ -1,0 +1,71 @@
+/// <summary>
+/// Feature: Runtime-selected resource array destinations and consuming reads
+/// share their bound index with conditional destruction and liveness queries.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Consume(Resource resource)
+{
+}
+
+int Calculate(int index)
+{
+	var Resource[2] values;
+	values[index] = Resource { Id: 1 };
+	values[index] = Resource { Id: 2 };
+
+	if (values.IsLive(index))
+	{
+		var moved = values[index];
+		Consume(moved);
+	}
+
+	if (values.IsLive(index))
+	{
+		return 1;
+	}
+
+	if (values.IsLive(-1))
+	{
+		return 2;
+	}
+
+	return 0;
+}
+
+int SelectIndex()
+{
+	Console.WriteLine(10);
+	return 1;
+}
+
+int FormPayload()
+{
+	Console.WriteLine(20);
+	return 3;
+}
+
+int CalculateOrder()
+{
+	var Resource[2] values;
+	values[SelectIndex()] = Resource { Id: FormPayload() };
+	return 0;
+}
+
+int main()
+{
+	return Calculate(1) + CalculateOrder();
+}

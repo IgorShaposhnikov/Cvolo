@@ -2156,4 +2156,358 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal("1\n2\n3\n4", output.Trim().Replace("\r\n", "\n"));
 	}
 
+
+	/// <summary>
+	/// Fixed resource-array extraction retains its selected index place,
+	/// while the owning array remains registered for lexical cleanup.
+	/// </summary>
+	[Fact]
+	public void FixedOwnedArrayBodyRetainsSelectedMoves()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundFixedOwnedArray.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var owner = Assert.Single(body.Locals, local => body.StorageShapes.GetValueOrDefault(local.Type) is HirArrayShape);
+		var formation = Assert.Single(body.Operations.OfType<HirArrayValue>());
+		Assert.Equal(2, formation.Elements.Length);
+		var moves = body.Operations.OfType<HirOwnedMove>().ToArray();
+		Assert.Equal(2, moves.Length);
+		for (var ordinal = 0; ordinal < moves.Length; ordinal++)
+		{
+			var place = Assert.IsType<HirIndexPlace>(body.GetOperation(moves[ordinal].Place));
+			Assert.Equal(owner.Id, Assert.IsType<HirLocalPlace>(body.GetOperation(place.Receiver)).Local);
+			Assert.Equal((ulong)ordinal, Assert.IsType<HirInteger>(body.GetOperation(place.Index)).Value);
+		}
+
+		Assert.Equal(new[] { body.Locals[1].Id, owner.Id }, body.Root.OwnedCleanup);
+		var first = moves[0];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(first.Id.Ordinal,
+				new HirLoad(first.Id, first.Origin, first.Type, first.Place))
+		}));
+
+		var indexed = Assert.IsType<HirIndexPlace>(body.GetOperation(first.Place));
+		var subscript = Assert.IsType<HirInteger>(body.GetOperation(indexed.Index));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(subscript.Id.Ordinal, subscript with { Value = 2 })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FixedOwnedArrayPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundFixedOwnedArray.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundFixedOwnedArray", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("2\n1", output.Trim().Replace("\r\n", "\n"));
+	}
+
+	/// <summary>
+	/// Fixed array initialization and replacement retain the runtime liveness
+	/// obligation instead of treating a preceding branch as unconditional.
+	/// </summary>
+	[Fact]
+	public void ConditionalOwnedArrayBodyRetainsCleanupObligation()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundConditionalOwnedArray.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var owner = Assert.Single(body.Operations.OfType<HirDeclaration>());
+		Assert.Null(owner.Initializer);
+		Assert.Equal(owner.Local, Assert.Single(body.Root.OwnedCleanup));
+
+		var replacements = body.Operations.OfType<HirOwnedReplace>().ToArray();
+		Assert.Equal(3, replacements.Length);
+		foreach (var replacement in replacements)
+		{
+			var place = Assert.IsType<HirIndexPlace>(body.GetOperation(replacement.Place));
+			Assert.Equal(owner.Local, Assert.IsType<HirLocalPlace>(body.GetOperation(place.Receiver)).Local);
+			Assert.True(replacement.Place.Ordinal < replacement.Value.Ordinal);
+			Assert.Equal(Cvolo.Analysis.Ownership.DestinationOwnershipState.Conditional, replacement.PreviousState);
+			Assert.Equal(Cvolo.Analysis.Ownership.DestinationCleanupPlan.ConditionalProjectionAware, replacement.Cleanup);
+		}
+
+		var selected = replacements[1];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(selected.Id.Ordinal, selected with
+			{
+				PreviousState = Cvolo.Analysis.Ownership.DestinationOwnershipState.Unavailable,
+				Cleanup = Cvolo.Analysis.Ownership.DestinationCleanupPlan.None
+			})
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConditionalOwnedArrayPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundConditionalOwnedArray.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundConditionalOwnedArray", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n3\n2\n3\n2", output.Trim().Replace("\r\n", "\n"));
+	}
+
+	/// <summary>
+	/// The compiler-owned query, dynamic destination and consuming read
+	/// refer to the same lexical array and preserve the selected index.
+	/// </summary>
+	[Fact]
+	public void DynamicOwnedArrayBodyRetainsRuntimeSelections()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundDynamicOwnedArray.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var owner = Assert.Single(body.Locals, local => body.StorageShapes.GetValueOrDefault(local.Type) is HirArrayShape);
+		var replacements = body.Operations.OfType<HirOwnedReplace>().ToArray();
+		Assert.Equal(2, replacements.Length);
+		foreach (var replacement in replacements)
+		{
+			Assert.True(replacement.RuntimeSelected);
+			Assert.Equal(Cvolo.Analysis.Ownership.DestinationCleanupPlan.ConditionalProjectionAware, replacement.Cleanup);
+			var place = Assert.IsType<HirIndexPlace>(body.GetOperation(replacement.Place));
+			Assert.Equal(owner.Id, Assert.IsType<HirLocalPlace>(body.GetOperation(place.Receiver)).Local);
+			Assert.IsType<HirLocalReference>(body.GetOperation(place.Index));
+		}
+
+		var queries = body.Operations.OfType<HirIsLive>().ToArray();
+		Assert.Equal(3, queries.Length);
+		Assert.All(queries, candidate =>
+		{
+			Assert.Equal(owner.Id, candidate.Array);
+			Assert.Equal(2, candidate.Extent);
+		});
+
+		var move = Assert.Single(body.Operations.OfType<HirOwnedMove>(), candidate => candidate.RuntimeSelected);
+		var indexed = Assert.IsType<HirIndexPlace>(body.GetOperation(move.Place));
+		Assert.Equal(owner.Id, Assert.IsType<HirLocalPlace>(body.GetOperation(indexed.Receiver)).Local);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(move.Id.Ordinal, move with { RuntimeSelected = false })
+		}));
+
+		var query = queries[0];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(query.Id.Ordinal, query with { Extent = 3 })
+		}));
+
+		var replacementToCorrupt = replacements[0];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(replacementToCorrupt.Id.Ordinal, replacementToCorrupt with { RuntimeSelected = false })
+		}));
+
+		var orderDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "CalculateOrder");
+		var orderBody = Assert.IsType<HirBody>(context.GetHirBody(orderDeclaration));
+		Assert.True(HirVerifier.IsValid(orderBody));
+		var orderedReplacement = Assert.Single(orderBody.Operations.OfType<HirOwnedReplace>());
+		var destination = Assert.IsType<HirIndexPlace>(orderBody.GetOperation(orderedReplacement.Place));
+		var formation = Assert.IsType<HirStructValue>(orderBody.GetOperation(orderedReplacement.Value));
+		var indexCall = Assert.IsType<HirCall>(orderBody.GetOperation(destination.Index));
+		var sourceCall = Assert.IsType<HirCall>(orderBody.GetOperation(Assert.Single(formation.Fields).Value));
+		Assert.Equal(2, orderBody.Operations.OfType<HirCall>().Count());
+		Assert.True(indexCall.Id.Ordinal < sourceCall.Id.Ordinal);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DynamicOwnedArrayPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundDynamicOwnedArray.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundDynamicOwnedArray", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n10\n20\n3", output.Trim().Replace("\r\n", "\n"));
+	}
+
+	/// <summary>
+	/// Return and replacement retain both selected field slots rather than
+	/// converting a nested consuming read into an ordinary aggregate load.
+	/// </summary>
+	[Theory]
+	[InlineData("ReturnNested")]
+	[InlineData("ReplaceFromNested")]
+	public void NestedOwnedBodyRetainsSelectedFieldPath(string name)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundNestedOwnedFields.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var move = Assert.Single(body.Operations.OfType<HirOwnedMove>());
+		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(move.Place));
+		var parent = Assert.IsType<HirFieldPlace>(body.GetOperation(field.Receiver));
+		var owner = Assert.IsType<HirLocalPlace>(body.GetOperation(parent.Receiver));
+		Assert.Equal(0, field.FieldOrdinal);
+		Assert.Equal(0, parent.FieldOrdinal);
+		Assert.Contains(owner.Local, body.Root.OwnedCleanup);
+
+		if (name == "ReturnNested")
+		{
+			Assert.Equal(move.Id, Assert.Single(body.Operations.OfType<HirReturn>()).Value);
+		}
+		else
+		{
+			var replacement = Assert.Single(body.Operations.OfType<HirOwnedReplace>());
+			Assert.Equal(move.Id, replacement.Value);
+			Assert.True(replacement.Place.Ordinal < move.Id.Ordinal);
+		}
+
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(move.Id.Ordinal, new HirLoad(move.Id, move.Origin, move.Type, move.Place))
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NestedOwnedFieldsPreserveNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundNestedOwnedFields.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundNestedOwnedFields", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("2\n3\n7\n4\n5\n6\n1", output.Trim().Replace("\r\n", "\n"));
+	}
+
+	/// <summary>
+	/// A sibling transfer is disjoint; replacing its partially moved owner
+	/// retains recursive cleanup instead of inventing a whole-user destructor.
+	/// </summary>
+	[Fact]
+	public void OwnedAggregateReplacementRetainsProjectionCleanup()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundOwnedReplacement.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var replacements = body.Operations.OfType<HirOwnedReplace>().ToArray();
+		Assert.Equal(2, replacements.Length);
+		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(replacements[0].Place));
+		var move = Assert.IsType<HirOwnedMove>(body.GetOperation(replacements[0].Value));
+		var source = Assert.IsType<HirFieldPlace>(body.GetOperation(move.Place));
+		Assert.Equal(0, field.FieldOrdinal);
+		Assert.Equal(1, source.FieldOrdinal);
+		Assert.NotNull(replacements[0].Destructor);
+
+		var whole = replacements[1];
+		Assert.IsType<HirLocalPlace>(body.GetOperation(whole.Place));
+		Assert.Null(whole.Destructor);
+		Assert.Equal(Cvolo.Analysis.Ownership.DestinationCleanupPlan.ProjectionAware, whole.Cleanup);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(source.Id.Ordinal, source with { FieldOrdinal = field.FieldOrdinal })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(whole.Id.Ordinal, whole with { Destructor = replacements[0].Destructor })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwnedAggregateReplacementPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundOwnedReplacement.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundOwnedReplacement", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n3\n4", output.Trim().Replace("\r\n", "\n"));
+	}
+
+	/// <summary>
+	/// Resource-bearing tagged shapes retain their selected payload and
+	/// cleanup contract even when the replacement has no owned payload.
+	/// </summary>
+	[Theory]
+	[InlineData("CalculateUnion")]
+	[InlineData("CalculateOption")]
+	[InlineData("CalculateResult")]
+	public void OwnedTaggedBodyRetainsTagAwareReplacement(string name)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundOwnedTagged.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var replacement = Assert.Single(body.Operations.OfType<HirOwnedReplace>());
+		Assert.Equal(Cvolo.Analysis.Ownership.DestinationCleanupPlan.TagAwareUnionCleanup, replacement.Cleanup);
+		Assert.Null(replacement.Destructor);
+		Assert.True(replacement.Place.Ordinal < replacement.Value.Ordinal);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(replacement.Id.Ordinal, replacement with
+			{
+				Cleanup = Cvolo.Analysis.Ownership.DestinationCleanupPlan.WholeLive
+			})
+		}));
+
+		if (name == "CalculateUnion")
+		{
+			Assert.Equal(2, body.Operations.OfType<HirUnionValue>().Count());
+			var stores = body.Operations.OfType<HirUnionStore>().ToArray();
+			Assert.Equal(3, stores.Length);
+			Assert.All(stores, store =>
+			{
+				Assert.True(store.TagAwareCleanup);
+				Assert.True(store.Place.Ordinal < store.Value.Ordinal);
+			});
+
+			var store = stores[0];
+			Assert.False(HirVerifier.IsValid(body with
+			{
+				Operations = body.Operations.SetItem(store.Id.Ordinal, store with { TagAwareCleanup = false })
+			}));
+		}
+		else if (name == "CalculateOption")
+		{
+			Assert.Equal(2, body.Operations.OfType<HirOptionValue>().Count());
+		}
+		else
+		{
+			Assert.Equal(2, body.Operations.OfType<HirResultValue>().Count());
+		}
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwnedTaggedReplacementPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundOwnedTagged.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundOwnedTagged", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\n2\n5\n3\n4", output.Trim().Replace("\r\n", "\n"));
+	}
 }

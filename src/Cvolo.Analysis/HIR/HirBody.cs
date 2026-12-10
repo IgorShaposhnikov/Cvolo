@@ -81,11 +81,21 @@ internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdent
 internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirValue(Id, Origin, Type);
 
 /// <summary>
-/// Transfers an owner from a stable lexical place or one field of a
-/// destructor-free aggregate. The source projection becomes unavailable;
-/// subsequent cleanup must skip that moved-from storage.
+/// Transfers an owner from a lexical place. A runtime-selected array
+/// element uses the same evaluated index for the payload and liveness bit.
+/// Subsequent cleanup must skip the consumed storage.
 /// </summary>
-internal sealed record HirOwnedMove(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type);
+internal sealed record HirOwnedMove(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type)
+{
+	internal bool RuntimeSelected { get; init; }
+}
+
+/// <summary>
+/// Queries a local resource array's element liveness without loading its
+/// payload. Out-of-range indices yield false; the index retains its width.
+/// </summary>
+internal sealed record HirIsLive(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Array,
+	HirOperationId Index, int Extent) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// An integer width adjustment selected by binding. The operand is evaluated
@@ -443,18 +453,24 @@ internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Bod
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>
-/// Installs an owned value into a whole local. The existing ownership
-/// analysis selects whether the previous value requires destruction.
+/// Installs an owned value into a stable local, field or selected array element.
+/// The destination is evaluated first, then the new value is materialized.
+/// The selected cleanup obligation applies before installing that value.
 /// </summary>
 internal sealed record HirOwnedReplace(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value,
-	DestinationOwnershipState PreviousState, DestinationCleanupPlan Cleanup, TypeIdentity Destructor) : HirOperation(Id, Origin);
+	DestinationOwnershipState PreviousState, DestinationCleanupPlan Cleanup, TypeIdentity? Destructor) : HirOperation(Id, Origin)
+{
+	internal bool RuntimeSelected { get; init; }
+}
 
 /// <summary>
-/// Replaces a direct non-owning tagged payload and establishes its logical
-/// variant. Evaluate the new value before the destination, as for assignment.
-/// No read of the old payload is implied.
+/// Establishes the selected logical variant. A resource-owning receiver
+/// requires tag-aware cleanup of the previously active variant.
 /// </summary>
-internal sealed record HirUnionStore(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
+internal sealed record HirUnionStore(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin)
+{
+	internal bool TagAwareCleanup { get; init; }
+}
 
 /// <summary>
 /// Evaluates the destination and loads its old value once, then evaluates

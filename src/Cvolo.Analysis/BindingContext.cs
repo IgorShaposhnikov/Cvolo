@@ -400,8 +400,8 @@ public sealed partial class BindingContext
 	internal Dictionary<ExpressionSyntax, MovePath> ResolvedWholeOwnerMoves { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
-	/// Selected single-field consuming reads from an owned struct without
-	/// its own destructor. The source path is validated by ownership analysis.
+	/// Selected stable consuming reads through destructor-free struct fields
+	/// or a direct fixed resource-array element. Ownership validates the source path.
 	/// </summary>
 	internal Dictionary<ExpressionSyntax, MovePath> ResolvedOwnedProjectionMoves { get; } = new(ReferenceEqualityComparer.Instance);
 
@@ -412,6 +412,15 @@ public sealed partial class BindingContext
 	public MovePath? GetResolvedWholeOwnerMove(ExpressionSyntax expression)
 	{
 		return ResolvedWholeOwnerMoves.GetValueOrDefault(expression);
+	}
+
+	/// <summary>
+	/// Returns a validated consuming projection, not an ordinary read.
+	/// Cleanup uses this selection to suppress destruction of the moved source.
+	/// </summary>
+	public MovePath? GetResolvedOwnedProjectionMove(ExpressionSyntax expression)
+	{
+		return ResolvedOwnedProjectionMoves.GetValueOrDefault(expression);
 	}
 
 	/// <summary>

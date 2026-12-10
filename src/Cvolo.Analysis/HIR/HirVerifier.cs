@@ -83,7 +83,7 @@ internal static class HirVerifier
 
 		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
 			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
-			|| pair.Value.IsForeign || !IsStorage(body, pair.Value.Type)
+			|| pair.Value.IsForeign || !IsStorage(body, pair.Value.Type) || IsOwned(body, pair.Value.Type)
 			|| body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape or HirSliceShape or HirRawPointerShape))
 			return false;
 
@@ -99,7 +99,7 @@ internal static class HirVerifier
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
-				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirOwnedMove or HirCall)))
+				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -113,7 +113,8 @@ internal static class HirVerifier
 					return null;
 
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
-					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue))
+					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
+						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -156,11 +157,23 @@ internal static class HirVerifier
 
 				case HirOwnedMove move:
 					if (!IsOwned(body, move.Type) || Use(move.Place) is not HirPlace movedPlace
-						|| !movedPlace.Type.Equals(move.Type) || !MatchesOwnedSourcePlace(body, movedPlace)
+						|| !movedPlace.Type.Equals(move.Type) || !MatchesOwnedSourcePlace(body, movedPlace, move.RuntimeSelected)
 						|| move.Origin != movedPlace.Origin)
 						return false;
 
 					break;
+
+				case HirIsLive query:
+				{
+					if (!query.Type.Equals(TypeSymbol.Bool.Identity)
+						|| Local(query.Array) is not { IsParameter: false, IsMutable: true } queriedArray
+						|| body.StorageShapes.GetValueOrDefault(queriedArray.Type) is not HirArrayShape array
+						|| !IsOwned(body, array.Element) || query.Extent != array.Extent
+						|| Operand(query.Index) is not { } queriedIndex || !ScalarPrimitiveFacts.IsInteger(queriedIndex.Type))
+						return false;
+
+					break;
+				}
 
 				case HirUnary unary:
 					if (Operand(unary.Operand) is not { } unaryOperand || unary.Selection.IsMutation
@@ -689,7 +702,7 @@ internal static class HirVerifier
 					{
 						if (field.FieldOrdinal < 0 || field.FieldOrdinal >= shape.Fields.Length || !initialized.Add(field.FieldOrdinal)
 							|| Operand(field.Value) is not { } fieldValue || !fieldValue.Type.Equals(shape.Fields[field.FieldOrdinal].Type)
-							|| IsOwned(body, fieldValue.Type) && fieldValue is not (HirStructValue or HirOwnedMove or HirCall)
+							|| IsOwned(body, fieldValue.Type) && fieldValue is not (HirStructValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)
 							|| field.Value.Ordinal <= previous)
 							return false;
 
@@ -707,7 +720,9 @@ internal static class HirVerifier
 					var previous = -1;
 					foreach (var element in array.Elements)
 					{
-						if (Operand(element) is not { } elementValue || !elementValue.Type.Equals(shape.Element) || element.Ordinal <= previous)
+						if (Operand(element) is not { } elementValue || !elementValue.Type.Equals(shape.Element)
+							|| IsOwned(body, elementValue.Type) && elementValue is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)
+							|| element.Ordinal <= previous)
 							return false;
 
 						previous = element.Ordinal;
@@ -736,25 +751,60 @@ internal static class HirVerifier
 				case HirUnionStore store:
 					if (Use(store.Place) is not HirUnionPayloadPlace { IsWritable: true } replacement
 						|| Operand(store.Value) is not { } newPayload || !replacement.Type.Equals(newPayload.Type)
-						|| store.Value.Ordinal >= store.Place.Ordinal)
+						|| (store.TagAwareCleanup ? store.Place.Ordinal >= store.Value.Ordinal : store.Value.Ordinal >= store.Place.Ordinal)
+						|| store.TagAwareCleanup != IsOwned(body, replacement.Owner)
+						|| store.TagAwareCleanup && (body.GetOperation(replacement.Receiver) is not HirLocalPlace variantRoot
+							|| Local(variantRoot.Local) is not { IsParameter: false }
+							|| newPayload is HirOwnedMove payloadMove && GetOwnedRoot(body, (HirPlace)body.GetOperation(payloadMove.Place)) == variantRoot.Local))
 						return false;
 
 					break;
 
 				case HirOwnedReplace ownedReplacement:
-					if (Use(ownedReplacement.Place) is not HirLocalPlace { IsWritable: true } ownerPlace
-						|| Local(ownerPlace.Local) is not { IsParameter: false }
+				{
+					if (Use(ownedReplacement.Place) is not HirPlace { IsWritable: true } ownerPlace
 						|| Operand(ownedReplacement.Value) is not { } ownedSource || !ownedSource.Type.Equals(ownerPlace.Type)
-						|| ownedSource is HirOwnedMove sourceMove && body.GetOperation(sourceMove.Place) is HirLocalPlace movedSourcePlace
-							&& movedSourcePlace.Local.Equals(ownerPlace.Local)
-						|| ownedReplacement.Value.Ordinal >= ownedReplacement.Place.Ordinal
-						|| body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: { } drop }
-						|| !drop.Equals(ownedReplacement.Destructor)
-						|| !(ownedReplacement.PreviousState == DestinationOwnershipState.WholeLive && ownedReplacement.Cleanup == DestinationCleanupPlan.WholeLive
-							|| ownedReplacement.PreviousState == DestinationOwnershipState.Unavailable && ownedReplacement.Cleanup == DestinationCleanupPlan.None))
+						|| ownedReplacement.Place.Ordinal >= ownedReplacement.Value.Ordinal
+						|| !IsOwned(body, ownerPlace.Type)
+						|| !Equals((body.StorageShapes.GetValueOrDefault(ownerPlace.Type) as HirStructShape)?.Destructor, ownedReplacement.Destructor))
+						return false;
+
+					if (!MatchesOwnedSourcePlace(body, ownerPlace, ownedReplacement.RuntimeSelected)
+						|| GetOwnedRoot(body, ownerPlace) is not { } root || Local(root) is not { IsParameter: false })
+						return false;
+
+					if (ownedSource is HirOwnedMove move
+						&& !AreDisjointOwnedPlaces(body, ownerPlace, (HirPlace)body.GetOperation(move.Place)))
+						return false;
+
+					var tagged = body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is HirOptionShape or HirResultShape or HirUnionShape;
+					if (ownerPlace is HirIndexPlace)
+					{
+						if (ownedReplacement.PreviousState != DestinationOwnershipState.Conditional
+							|| ownedReplacement.Cleanup != (tagged ? DestinationCleanupPlan.TagAwareUnionCleanup : DestinationCleanupPlan.ConditionalProjectionAware)
+							|| ownedReplacement.RuntimeSelected && ownedSource is not (HirStructValue or HirOptionValue or HirResultValue or HirUnionValue))
+							return false;
+					}
+					else if (tagged)
+					{
+						if (ownedReplacement.Cleanup != (ownedReplacement.PreviousState == DestinationOwnershipState.Unavailable
+							? DestinationCleanupPlan.None : DestinationCleanupPlan.TagAwareUnionCleanup))
+							return false;
+					}
+					else if ((ownedReplacement.PreviousState, ownedReplacement.Cleanup) is not
+						((DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive)
+						or (DestinationOwnershipState.Unavailable, DestinationCleanupPlan.None)
+						or (DestinationOwnershipState.Partial, DestinationCleanupPlan.ProjectionAware)))
+					{
+						return false;
+					}
+
+					if (ownedReplacement.Cleanup == DestinationCleanupPlan.ProjectionAware
+						&& body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: null })
 						return false;
 
 					break;
+				}
 
 				case HirAssignment assignment:
 				{
@@ -981,7 +1031,8 @@ internal static class HirVerifier
 				case HirDeclaration declaration:
 				{
 					var local = Local(declaration.Local);
-					if (local is null || local.IsParameter || IsOwned(body, local.Type) && declaration.Initializer is null)
+					if (local is null || local.IsParameter || IsOwned(body, local.Type) && declaration.Initializer is null
+						&& body.StorageShapes.GetValueOrDefault(local.Type) is not HirArrayShape)
 						return false;
 
 					if (declaration.Initializer is { } initializer)
@@ -1090,6 +1141,34 @@ internal static class HirVerifier
 		var verified = new HashSet<TypeIdentity>();
 		return body.StorageShapes.Keys.All(type => !IsScalar(type) && !type.Equals(TypeSymbol.String.Identity) && Visit(type));
 
+		bool HasOwner(TypeIdentity type)
+		{
+			var pending = new Stack<TypeIdentity>();
+			var seen = new HashSet<TypeIdentity>();
+			pending.Push(type);
+			while (pending.TryPop(out var candidate))
+			{
+				if (!seen.Add(candidate))
+					continue;
+
+				if (body.Locals.Any(local => local.Type.Equals(candidate)) || body.Signature.ReturnType.Equals(candidate)
+					|| body.Operations.OfType<HirCall>().Any(call => call.Type.Equals(candidate)))
+					return true;
+
+				foreach (var shape in body.StorageShapes.Values)
+				{
+					if (shape is HirStructShape structure && structure.Fields.Any(field => field.Type.Equals(candidate))
+						|| shape is HirArrayShape array && array.Element.Equals(candidate)
+						|| shape is HirOptionShape option && option.Payload.Equals(candidate)
+						|| shape is HirResultShape result && (result.Ok.Payload.Equals(candidate) || result.Err.Payload.Equals(candidate))
+						|| shape is HirUnionShape union && union.Variants.Any(variant => variant.Type.Equals(candidate)))
+						pending.Push(shape.Type);
+				}
+			}
+
+			return false;
+		}
+
 		bool Visit(TypeIdentity type)
 		{
 			if (IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || verified.Contains(type))
@@ -1106,13 +1185,7 @@ internal static class HirVerifier
 						&& structure.Fields.All(field => IsScalar(field.Type))
 						&& (Equals(body.DestructorOwner, type)
 							? structure.Destructor.Equals(body.Signature.Callable)
-							: body.Locals.Any(local => local.Type.Equals(type))
-								|| body.Signature.ReturnType.Equals(type)
-								|| body.Operations.OfType<HirCall>().Any(call => call.Type.Equals(type))
-								|| body.StorageShapes.Values.OfType<HirStructShape>().Any(parent => !parent.Type.Equals(type)
-									&& parent.Fields.Any(field => field.Type.Equals(type))
-									&& (body.Locals.Any(local => local.Type.Equals(parent.Type))
-										|| body.Signature.ReturnType.Equals(parent.Type)))))
+							: HasOwner(type)))
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
 					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && type.MatchesArray(array.Element, array.Extent)
@@ -1128,7 +1201,7 @@ internal static class HirVerifier
 					&& !union.Variants.IsDefaultOrEmpty && union.Variants.Select(variant => variant.Name).Distinct(StringComparer.Ordinal).Count() == union.Variants.Length
 					&& union.Variants.All(variant => variant.Type.Equals(TypeSymbol.Void.Identity)
 						|| (IsScalar(variant.Type) || variant.Type.Equals(TypeSymbol.String.Identity)
-							|| body.StorageShapes.GetValueOrDefault(variant.Type) is HirStructShape { Destructor: null }
+							|| body.StorageShapes.GetValueOrDefault(variant.Type) is HirStructShape
 							or HirArrayShape or HirEnumShape or HirOptionShape or HirResultShape or HirUnionShape) && Visit(variant.Type)),
 				HirEnumShape enumeration => type.IsNominalDeclaration && IsValidEnumStorage(enumeration),
 				HirResultShape result => (type.IsNominalDeclaration || type.ConstructedArity > 0)
@@ -1287,24 +1360,102 @@ internal static class HirVerifier
 
 	private static bool IsOwned(HirBody body, TypeIdentity type)
 	{
-		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape structure
-			&& (structure.Destructor is not null || structure.Fields.Any(field => IsOwned(body, field.Type)));
+		return body.StorageShapes.GetValueOrDefault(type) switch
+		{
+			HirStructShape structure => structure.Destructor is not null || structure.Fields.Any(field => IsOwned(body, field.Type)),
+			HirArrayShape array => IsOwned(body, array.Element),
+			HirOptionShape option => !option.IsNpo && IsOwned(body, option.Payload),
+			HirResultShape result => IsOwned(body, result.Ok.Payload) || IsOwned(body, result.Err.Payload),
+			HirUnionShape union => union.Variants.Any(variant => IsOwned(body, variant.Type)),
+			_ => false
+		};
 	}
 
 	/// <summary>
-	/// A projected move cannot extract a field from an owner that defines
-	/// its own destructor. These projections are stable local-field places;
-	/// nested or dynamically indexed paths remain outside this boundary.
+	/// A projected move cannot extract a field from an owner with its own
+	/// destructor. A runtime selection must refer to a mutable local array
+	/// with per-element metadata; fixed slots must be in-range literals.
 	/// </summary>
-	private static bool MatchesOwnedSourcePlace(HirBody body, HirPlace place)
+	private static bool MatchesOwnedSourcePlace(HirBody body, HirPlace place, bool runtimeSelected = false)
 	{
 		return place switch
 		{
-			HirLocalPlace => true,
-			HirFieldPlace field => body.GetOperation(field.Receiver) is HirLocalPlace root
-				&& body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: null }
-				&& IsOwned(body, root.Type),
+			HirLocalPlace => !runtimeSelected,
+			HirFieldPlace field => !runtimeSelected && body.GetOperation(field.Receiver) is HirPlace receiver
+				&& body.StorageShapes.GetValueOrDefault(receiver.Type) is HirStructShape { Destructor: null }
+				&& IsOwned(body, receiver.Type)
+				&& receiver is HirLocalPlace or HirFieldPlace && MatchesOwnedSourcePlace(body, receiver),
+			HirIndexPlace index => body.GetOperation(index.Receiver) is HirLocalPlace arrayRoot
+				&& body.StorageShapes.GetValueOrDefault(arrayRoot.Type) is HirArrayShape array
+				&& array.Element.Equals(index.Type) && IsOwned(body, arrayRoot.Type)
+				&& (runtimeSelected
+					? arrayRoot.IsWritable && !body.Locals[arrayRoot.Local.Ordinal].IsParameter && body.GetOperation(index.Index) is not HirInteger
+					: body.GetOperation(index.Index) is HirInteger subscript
+						&& subscript.Type.Equals(TypeSymbol.Int.Identity) && subscript.Value < (ulong)array.Extent),
 			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Compares lexical storage identities and logical projection slots.
+	/// Runtime-selected elements of the same array cannot prove disjointness.
+	/// </summary>
+	private static bool AreDisjointOwnedPlaces(HirBody body, HirPlace destination, HirPlace source)
+	{
+		if (GetOwnedRoot(body, destination) != GetOwnedRoot(body, source))
+			return true;
+
+		var destinationSlots = GetSlots(destination);
+		var sourceSlots = GetSlots(source);
+		if (destinationSlots is null || sourceSlots is null)
+			return false;
+
+		for (var index = 0; index < Math.Min(destinationSlots.Count, sourceSlots.Count); index++)
+		{
+			if (destinationSlots[index] != sourceSlots[index])
+				return true;
+		}
+
+		return false;
+
+		List<int>? GetSlots(HirPlace place)
+		{
+			var slots = new List<int>();
+			while (place is not HirLocalPlace)
+			{
+				switch (place)
+				{
+					case HirFieldPlace field:
+						slots.Add(field.FieldOrdinal);
+						place = (HirPlace)body.GetOperation(field.Receiver);
+						break;
+
+					case HirIndexPlace element when body.GetOperation(element.Index) is HirInteger literal:
+						slots.Add((int)literal.Value);
+						place = (HirPlace)body.GetOperation(element.Receiver);
+						break;
+
+					default:
+						return null;
+				}
+			}
+
+			slots.Reverse();
+			return slots;
+		}
+	}
+
+	/// <summary>
+	/// Returns the lexical root of a previously verified ownership place.
+	/// </summary>
+	private static HirLocalId? GetOwnedRoot(HirBody body, HirPlace place)
+	{
+		return place switch
+		{
+			HirLocalPlace local => local.Local,
+			HirFieldPlace field => GetOwnedRoot(body, (HirPlace)body.GetOperation(field.Receiver)),
+			HirIndexPlace index => GetOwnedRoot(body, (HirPlace)body.GetOperation(index.Receiver)),
+			_ => null
 		};
 	}
 
@@ -1854,6 +2005,7 @@ internal static class HirVerifier
 				HirRawBinary rawBinary => Visit(rawBinary.Left) && Visit(rawBinary.Right),
 				HirLoad load => Visit(load.Place),
 				HirOwnedMove move => Visit(move.Place),
+				HirIsLive query => visible.Contains(query.Array) && Visit(query.Index),
 				HirBorrow borrow => Visit(borrow.Place),
 				HirReferenceQualification qualification => Visit(qualification.Operand),
 				HirDereferencePlace dereference => Visit(dereference.Reference),
@@ -1885,7 +2037,7 @@ internal static class HirVerifier
 				HirCall call => (!call.Selection.IsNative || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
-				HirOwnedReplace replacement => Visit(replacement.Value) && Visit(replacement.Place),
+				HirOwnedReplace replacement => Visit(replacement.Place) && Visit(replacement.Value),
 				HirUnionStore store => Visit(store.Value) && Visit(store.Place),
 				HirCompoundAssignment compound => Visit(compound.Place) && Visit(compound.Right),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),

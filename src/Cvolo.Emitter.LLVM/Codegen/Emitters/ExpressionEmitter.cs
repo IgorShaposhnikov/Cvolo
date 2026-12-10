@@ -352,7 +352,16 @@ internal sealed class ExpressionEmitter(
 					aggregates.ApplyTbaa(tbaa, instr);
 
 					if (move is not null && moveIndex is not null)
+					{
 						cleanup.SetElementFlagByValue(Function, move.ArrayName, move.ArraySize, moveIndex.Value, false);
+					}
+					else if (BindingContext.GetResolvedOwnedProjectionMove(idx) is { Depth: 1 } fixedMove
+						&& fixedMove.Steps[0].Kind == ProjectionStepKind.FixedIndex
+						&& Function.VariableTypes.TryGetValue(fixedMove.Root, out var rootType)
+						&& rootType is ArrayTypeSymbol fixedArray)
+					{
+						cleanup.SetElementFlag(Function, fixedMove.Root, fixedArray.Size, fixedMove.Steps[0].Index, false);
+					}
 
 					return instr;
 				}
@@ -971,6 +980,16 @@ internal sealed class ExpressionEmitter(
 
 		var rTy = expressionTypes.Resolve(bin.Right);
 
+		if (bin.Left is MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax receiver } variant
+			&& BindingContext.ResolvedAssignments.TryGetValue(bin, out var variantPlan)
+			&& variantPlan.ReplacementKind == ReplacementKind.TagAwareUnionReplace
+			&& variantPlan.DestinationMovePath is { Depth: 0 } variantPath && variantPath.Root == receiver.Name
+			&& variantPlan.DestinationType is UnionTypeSymbol taggedOwner
+			&& Function.Locals.TryGetValue(receiver.Name, out var ownerPtr))
+		{
+			return EmitOwnedVariantStore(bin, variant, taggedOwner, ownerPtr, rTy);
+		}
+
 		// 2. Handle in-place constructor assignments (e.g. x = Resource(10) or arr[0] = Resource(100))
 		// Must be checked BEFORE evaluating bin.Right to prevent void-store LLVM crashes.
 		if (bin.Right is CallExpressionSyntax ctorCall && expressionTypes.IsConstructorCall(ctorCall, rTy))
@@ -1075,7 +1094,18 @@ internal sealed class ExpressionEmitter(
 			}
 		}
 
-		// 3. Evaluate right-hand side expression
+		// 3. Stage a selected runtime ownership destination before evaluating the source.
+		// Keep both the checked address and the original index for the later flag update.
+		LLVMValueRef? stagedIndex = null;
+		(LLVMValueRef ptr, TypeSymbol type, bool valueProvenance, LLVMValueRef? tbaa)? stagedElement = null;
+		if (bin.Left is IndexExpressionSyntax selectedIndex
+			&& BindingContext.ResolvedAssignments.TryGetValue(bin, out var selectedAssignment)
+			&& selectedAssignment.DestinationOwnershipRegion is { } selectedRegion)
+		{
+			stagedIndex = Emit(selectedRegion.IndexExpression);
+			stagedElement = aggregates.GetFieldPointer(selectedIndex, stagedIndex.Value);
+		}
+
 		var right = Emit(bin.Right);
 		var llvmTy = LowerType(rTy);
 
@@ -1093,7 +1123,8 @@ internal sealed class ExpressionEmitter(
 
 		// 5. Dereference aggregate pointers before storing them into value targets
 		if (right.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind
-			&& (rTy is StructTypeSymbol || rTy is ArrayTypeSymbol || rTy is UnionTypeSymbol { IsUnsafe: true }))
+			&& (rTy is StructTypeSymbol || rTy is ArrayTypeSymbol || rTy is UnionTypeSymbol { IsUnsafe: true }
+				|| rTy is UnionTypeSymbol { IsNpoEligible: false } ownedUnion && cleanup.UnionNeedsTagCheckedCleanup(ownedUnion)))
 		{
 			right = Builder.BuildLoad2(llvmTy, right, "loaded_assign_struct");
 		}
@@ -1151,7 +1182,8 @@ internal sealed class ExpressionEmitter(
 				{
 					EmitOwnershipPreStoreCleanup(bin, ptr, type, id.Name);
 
-					if (type is UnionTypeSymbol && bin.Right is StructInitializationExpressionSyntax reinit)
+					if (type is UnionTypeSymbol ordinaryUnion && !cleanup.UnionNeedsTagCheckedCleanup(ordinaryUnion)
+						&& bin.Right is StructInitializationExpressionSyntax reinit)
 					{
 						aggregates.EmitStructInitializationInPlace(reinit, ptr);
 					}
@@ -1299,12 +1331,12 @@ internal sealed class ExpressionEmitter(
 			{
 				dynamicArrayId = candidateDynamicId;
 				dynamicArrayType = candidateDynamicArray;
-				dynamicIndexValue = Emit(idx.Index);
+				dynamicIndexValue = stagedIndex ?? Emit(idx.Index);
 			}
 
-			var (elementPtr, elementType, _, tbaa) = dynamicIndexValue is not null
+			var (elementPtr, elementType, _, tbaa) = stagedElement ?? (dynamicIndexValue is not null
 				? aggregates.GetFieldPointer(idx, dynamicIndexValue.Value)
-				: aggregates.GetFieldPointer(idx);
+				: aggregates.GetFieldPointer(idx));
 
 			// Fixed-index elements of an owned array carry per-element liveness. The static analyzer
 			// reports such elements as Unavailable, so the runtime element flag is the authority for
@@ -1342,7 +1374,8 @@ internal sealed class ExpressionEmitter(
 				EmitOwnershipPreStoreCleanup(bin, elementPtr, elementType, "elem");
 			}
 
-			if (elementType is UnionTypeSymbol && bin.Right is StructInitializationExpressionSyntax elemReinit)
+			if (elementType is UnionTypeSymbol ordinaryElementUnion && !cleanup.UnionNeedsTagCheckedCleanup(ordinaryElementUnion)
+				&& bin.Right is StructInitializationExpressionSyntax elemReinit)
 				aggregates.EmitStructInitializationInPlace(elemReinit, elementPtr);
 			else
 			{
@@ -1418,6 +1451,30 @@ internal sealed class ExpressionEmitter(
 	}
 
 	/// <summary>
+	/// Replaces a bound tagged owner without dropping the newly selected
+	/// payload or evaluating the source twice. Publish the tag after storage.
+	/// </summary>
+	private LLVMValueRef EmitOwnedVariantStore(BinaryExpressionSyntax syntax, MemberAccessExpressionSyntax variant,
+		UnionTypeSymbol owner, LLVMValueRef ownerPtr, TypeSymbol sourceType)
+	{
+		var (payloadPtr, payloadType, _, _) = aggregates.GetFieldPointer(variant);
+		var value = Emit(syntax.Right);
+		if (value.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind
+			&& sourceType is StructTypeSymbol or ArrayTypeSymbol or UnionTypeSymbol { IsNpoEligible: false })
+			value = Builder.BuildLoad2(LowerType(sourceType), value, "variant_stage");
+
+		value = coercion.CoerceIntegerWidth(value, sourceType, payloadType);
+		value = coercion.CoerceFloatWidth(value, sourceType, payloadType);
+		EmitOwnershipPreStoreCleanup(syntax, ownerPtr, owner, variant.MemberName);
+		Builder.BuildStore(value, payloadPtr);
+
+		var ordinal = codegen.AggregateLayout.GetFieldIndex(owner, variant.MemberName);
+		var tagPtr = codegen.GetUnionTagPointer(LowerType(owner), ownerPtr, "variant_publish");
+		Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)ordinal), tagPtr);
+		return value;
+	}
+
+	/// <summary>
 	/// Emits the pre-store ownership cleanup for an assignment destination whose previously-held
 	/// value is live. The decision of what to destroy was bound during analysis; the emitter only
 	/// materializes that destruction at the resolved destination address, before the new value is
@@ -1461,7 +1518,17 @@ internal sealed class ExpressionEmitter(
 		// always emitted regardless of the statically-bound plan.
 		if (destinationType is UnionTypeSymbol unionDestination && cleanup.UnionNeedsTagCheckedCleanup(unionDestination))
 		{
-			cleanup.EmitUnionTagCheckedCleanup(name, destinationPtr, unionDestination);
+			if (operation.DestinationMovePath is { Depth: 0 } unionPath && Function.LiveFlags.ContainsKey(unionPath.Root))
+			{
+				cleanup.EmitGuardedByLiveFlag(Function, unionPath.Root,
+					() => cleanup.EmitUnionTagCheckedCleanup(name, destinationPtr, unionDestination));
+				cleanup.SetLiveFlag(Function, unionPath.Root, true);
+			}
+			else
+			{
+				cleanup.EmitUnionTagCheckedCleanup(name, destinationPtr, unionDestination);
+			}
+
 			return;
 		}
 
@@ -1475,12 +1542,33 @@ internal sealed class ExpressionEmitter(
 			cleanup.EmitGuardedByLiveFlag(
 				Function,
 				destinationPath.Root,
-				() => cleanup.EmitDestructionAt(destinationPtr, destinationType, name));
+				() => cleanup.EmitTrackedReplacementCleanup(Function, destinationPtr, destinationType, destinationPath.Root));
 			cleanup.SetLiveFlag(Function, destinationPath.Root, true);
+			if (destinationType is StructTypeSymbol)
+				cleanup.RestoreFieldOwnership(Function, destinationPath.Root);
+
+			if (destinationType is ArrayTypeSymbol destinationArray)
+			{
+				for (var index = 0; index < destinationArray.Size; index++)
+					cleanup.SetElementFlag(Function, destinationPath.Root, destinationArray.Size, index, true);
+			}
+
 			return;
 		}
 
-		// Field, element, deref, and call-return destinations still use the statically-bound plan.
+		// Stable local struct projections use the enclosing owner's cleanup metadata.
+		if (operation.DestinationMovePath is { Depth: > 0 } fieldPath
+			&& fieldPath.ToFieldPathString() is { } trackedField
+			&& Function.VariableTypes.TryGetValue(fieldPath.Root, out var rootStorage) && rootStorage is StructTypeSymbol)
+		{
+			if (operation.DestinationCleanupPlan is DestinationCleanupPlan.WholeLive or DestinationCleanupPlan.ProjectionAware)
+				cleanup.EmitTrackedReplacementCleanup(Function, destinationPtr, destinationType, trackedField);
+
+			cleanup.RestoreFieldOwnership(Function, trackedField);
+			return;
+		}
+
+		// Other destinations retain the statically-bound cleanup plan.
 		switch (operation.DestinationCleanupPlan)
 		{
 			case DestinationCleanupPlan.WholeLive:

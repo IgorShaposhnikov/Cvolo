@@ -142,8 +142,19 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				if (r.Expression is not null)
 				{
 					AnalyzeExpression(r.Expression, scope);
-					if (ResolveMovePath(r.Expression) is { } returnedPath)
-						RecordWholeOwnerMove(r.Expression, returnedPath, scope);
+					if (ResolveMovePath(r.Expression) is { } returnedPath && OwnsDestructibleValue(returnedPath, scope))
+					{
+						if (HasDestructorAncestor(r.Expression, scope))
+						{
+							Report(r.Expression, $"Cannot move '{returnedPath}' out of an aggregate with a user-defined destructor.",
+								DiagnosticIds.PartialMoveFromDestructorAggregate);
+						}
+						else
+						{
+							RecordWholeOwnerMove(r.Expression, returnedPath, scope);
+							RecordOwnedProjectionMove(r.Expression, returnedPath, scope);
+						}
+					}
 
 					if (r.Expression is IndexExpressionSyntax returnedIndex
 						&& ResolveType(returnedIndex, scope) is { } returnedType
@@ -584,6 +595,17 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		var destPath = ResolveMovePath(bin.Left);
 		var destType = ResolveType(bin.Left, scope);
 
+		// A variant write replaces the complete tagged owner, even when the
+		// selected payload itself is copyable. Preserve its root cleanup plan.
+		if (bin.Left is MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax receiver } member
+			&& scope.Lookup(receiver.Name) is VariableSymbol { IsGlobal: false, Type: UnionTypeSymbol { IsUnsafe: false } union }
+			&& OwnershipTypeFacts.IsResourceOwningUnion(union, context)
+			&& union.FindField(member.MemberName) is not null)
+		{
+			destPath = new MovePath(receiver.Name);
+			destType = union;
+		}
+
 		// Assignment through a borrowed 'ref'/'refvar' local targets the referenced storage, so the
 		// effective destination type is the referent's type and the effective move path is the
 		// borrowed owner's path (§17).
@@ -686,8 +708,15 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			MarkDynamicSlotLive(dynamicIndex, scope);
 		}
 
-		var destState = destinationRegion is not null
-			? DestinationOwnershipState.WholeLive
+		// Direct fixed-array elements already use frame-local liveness flags in the
+		// backend. A sequential state cannot prove which incoming branch initialized
+		// the slot, so preserve that conditional cleanup obligation in binding.
+		var trackedFixedElement = bin.Left is IndexExpressionSyntax { Left: IdentifierExpressionSyntax arrayRoot }
+			&& destPath is { Depth: 1 } && destPath.Root == arrayRoot.Name
+			&& destPath.Steps[0].Kind == ProjectionStepKind.FixedIndex
+			&& scope.Lookup(arrayRoot.Name) is VariableSymbol { IsGlobal: false, Origin: OriginKind.Local, Type: ArrayTypeSymbol };
+		var destState = trackedFixedElement || destinationRegion is not null
+			? DestinationOwnershipState.Conditional
 			: ComputeDestinationState(destPath);
 		var relation = MovePathRelation.None;
 
@@ -720,7 +749,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			relation);
 
 		if (destPath is not null)
+		{
+			// Installing a complete value restores all of its owned descendants.
+			foreach (var descendant in _state.Keys.Where(destPath.IsStrictAncestorOf).ToArray())
+				_state.Remove(descendant);
+
 			_state[destPath] = OwnershipState.Live;
+		}
 		// A dynamic destination intentionally leaves static per-element state untouched: the
 		// runtime flag is authoritative for that slot, and claiming all candidates Live would
 		// permit reads of slots that were never initialized.
@@ -728,6 +763,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (sourceIsMove && sourcePath is not null)
 		{
 			RecordWholeOwnerMove(bin.Right, sourcePath, scope);
+			RecordOwnedProjectionMove(bin.Right, sourcePath, scope);
 			MarkMoved(sourcePath);
 			InvalidateProofsFor(sourcePath.Root);
 		}
@@ -937,6 +973,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		{
 			DestinationOwnershipState.WholeLive => DestinationCleanupPlan.WholeLive,
 			DestinationOwnershipState.Partial => DestinationCleanupPlan.ProjectionAware,
+			DestinationOwnershipState.Conditional => DestinationCleanupPlan.ConditionalProjectionAware,
 			_ => DestinationCleanupPlan.None
 		};
 	}
@@ -957,19 +994,47 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	}
 
 	/// <summary>
-	/// Records only an already validated stable field move. Dynamic indexing
-	/// and moving a field out of an owner with its own destructor are excluded
-	/// from this finite projection transport.
+	/// Records a stable consuming projection through local struct storage
+	/// or a direct fixed-array slot. No reference alias, union payload or
+	/// ancestor with a user destructor is admitted by this transport.
 	/// </summary>
 	private void RecordOwnedProjectionMove(ExpressionSyntax expression, MovePath path, SymbolTable scope)
 	{
-		if (expression is not MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax root } member
-			|| path.Depth != 1 || path.Root != root.Name
-			|| path.Steps[0].Kind != ProjectionStepKind.Field || path.Steps[0].Name != member.MemberName
-			|| scope.Lookup(root.Name) is not VariableSymbol { IsGlobal: false, Type: StructTypeSymbol owner }
-			|| context.Destructors.ContainsKey(owner.Identity)
-			|| !OwnsDestructibleValue(path, scope))
+		if (path.Depth == 0 || !OwnsDestructibleValue(path, scope)
+			|| !path.Equals(MovePathBuilder.TryBuild(expression))
+			|| scope.Lookup(path.Root) is not VariableSymbol { IsGlobal: false } variable)
 			return;
+
+		switch (expression)
+		{
+			case MemberAccessExpressionSyntax:
+			{
+				var type = variable.Type;
+				foreach (var step in path.Steps)
+				{
+					if (step.Kind != ProjectionStepKind.Field || type is not StructTypeSymbol owner
+						|| context.Destructors.ContainsKey(owner.Identity) || owner.FindField(step.Name!) is not { } field)
+						return;
+
+					type = field.Type;
+				}
+
+				break;
+			}
+
+			case IndexExpressionSyntax { Left: IdentifierExpressionSyntax arrayRoot } index:
+				if (path.Depth != 1 || path.Root != arrayRoot.Name || path.Steps[0].Kind != ProjectionStepKind.FixedIndex
+					|| !MovePathBuilder.TryGetConstantIndex(index.Index, out var ordinal)
+					|| path.Steps[0].Index != ordinal
+					|| scope.Lookup(arrayRoot.Name) is not VariableSymbol { IsGlobal: false, Type: ArrayTypeSymbol array }
+					|| ordinal < 0 || ordinal >= array.Size)
+					return;
+
+				break;
+
+			default:
+				return;
+		}
 
 		context.ResolvedOwnedProjectionMoves[expression] = path;
 	}
