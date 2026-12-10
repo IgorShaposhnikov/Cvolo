@@ -921,7 +921,8 @@ internal static class HirVerifier
 					if (!ReferenceEquals(defer.Scope.Revision, body.Revision) || defer.Scope.Ordinal < 0
 						|| defer.Captures.Distinct().Count() != defer.Captures.Length
 						|| defer.Captures.Any(capture => Local(capture) is not { IsParameter: false, IsMutable: false } local
-							|| !IsScalar(local.Type)) || !CheckRegion(defer.Action, index))
+							|| !(IsScalar(local.Type) || local.Type.Equals(TypeSymbol.String.Identity) || IsOwned(body, local.Type)))
+						|| !CheckRegion(defer.Action, index))
 						return false;
 
 					break;
@@ -1127,9 +1128,11 @@ internal static class HirVerifier
 					return false;
 
 				if (body.GetOperation(statement) is HirDefer registration
-					&& (registration.Scope != region.Id || registration.Captures.Length > preceding.Count
+					&& ((!registration.IsTargeted || registration.Captures.Length != 0) && registration.Scope != region.Id
+						|| registration.Captures.Length > preceding.Count
 						|| !preceding.TakeLast(registration.Captures.Length).Select(body.GetOperation)
-							.OfType<HirDeclaration>().Where(declaration => declaration.Initializer is not null)
+							.OfType<HirDeclaration>().Where(declaration => declaration.Initializer is { } value
+								&& (!IsOwned(body, body.Locals[declaration.Local.Ordinal].Type) || body.GetOperation(value) is HirOwnedMove))
 							.Select(declaration => declaration.Local).SequenceEqual(registration.Captures)))
 					return false;
 
@@ -2006,7 +2009,8 @@ internal static class HirVerifier
 
 		bool VisitDefer(HirDefer defer)
 		{
-			if (deferDepth != 0 || !defer.Captures.All(visible.Contains))
+			if (deferDepth != 0 || !defer.Captures.All(visible.Contains)
+				|| defer.IsTargeted && !targets.ContainsKey(defer.Scope))
 				return false;
 
 			var outer = visible.ToArray();

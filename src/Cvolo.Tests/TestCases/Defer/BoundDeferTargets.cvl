@@ -1,0 +1,46 @@
+/// <summary>
+/// Feature: Targeted defer retains its enclosing control region identity;
+/// local defer snapshots preserve immutable resource ownership.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id + 100);
+	}
+}
+
+int Targeted()
+{
+	outer:
+	{
+		{
+			defer outer Console.WriteLine(3);
+			Console.WriteLine(1);
+		}
+
+		Console.WriteLine(2);
+	}
+
+	return 0;
+}
+
+int Captured()
+{
+	var Resource resource = Resource { Id: 5 };
+	defer Console.WriteLine(resource.Id);
+	Console.WriteLine(4);
+	return 0;
+}
+
+int main()
+{
+	return Targeted() + Captured();
+}

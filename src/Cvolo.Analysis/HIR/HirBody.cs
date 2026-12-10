@@ -488,7 +488,14 @@ internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion B
 /// lexical region invoked by exit elaboration in reverse registration order.
 /// </summary>
 internal sealed record HirDefer(HirOperationId Id, HirOrigin Origin, HirRegionId Scope,
-	ImmutableArray<HirLocalId> Captures, HirRegion Action) : HirOperation(Id, Origin);
+	ImmutableArray<HirLocalId> Captures, HirRegion Action) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// A targeted registration belongs to an enclosing labeled control
+	/// region, not necessarily the region that executes the registration.
+	/// </summary>
+	internal bool IsTargeted { get; init; }
+}
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin)
 {
 	/// <summary>

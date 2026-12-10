@@ -468,10 +468,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		else
 		{
-			root = lambda.BlockBody is { } block ? BindRegion(block, NewRegion(), nested: false) : null;
+			root = lambda.BlockBody is { } block && PrepareDeferActions(block)
+				? BindRegion(block, NewRegion(), nested: false) : null;
 		}
 
-		if (root is null)
+		if (root is null || _boundDefers.Count != _deferActions.Count)
 			return null;
 
 		var signature = new HirSignature(context.GetLambdaIdentity(lambda), "lambda", binding.ReturnType.Identity, parameters.ToImmutable());
@@ -740,9 +741,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Finds the already validated legacy copy of each local defer action.
-	/// Targeted registration and checked-error edges require their own
-	/// activation contracts and are not published through this finite seam.
+	/// Finds one already validated legacy copy of each source defer action.
+	/// Checked-error edges still require a separate activation contract.
 	/// </summary>
 	private bool PrepareDeferActions(BlockStatementSyntax body)
 	{
@@ -758,9 +758,6 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			containsTry |= node is TryStatementSyntax;
 			if (node is BlockStatementSyntax { DeferredAction: { } site } block)
 			{
-				if (site.TargetLabel is not null)
-					return false;
-
 				if (block.IsDeferRegistration)
 				{
 					if (block.Statements.Count != 0 || !registrations.Add(site))
@@ -789,18 +786,40 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| !_boundDefers.Add(site))
 			return null;
 
+		var owner = scope;
+		if (site.TargetLabel is { } label)
+		{
+			var found = false;
+			foreach (var target in _targets)
+			{
+				if (target.Label != label)
+					continue;
+
+				owner = target.Region;
+				found = true;
+				break;
+			}
+
+			if (!found || owner != scope && site.Captures.Count != 0)
+				return null;
+		}
+
 		var captures = ImmutableArray.CreateBuilder<HirLocalId>();
 		foreach (var name in site.Captures)
 		{
 			if (FindLocal(name) is not { IsMutable: false, IsParameter: false } local
-				|| !ScalarPrimitiveFacts.IsScalar(local.Type))
+				|| !(ScalarPrimitiveFacts.IsScalar(local.Type) || local.Type.Equals(TypeSymbol.String.Identity)
+					|| ownershipReady && IsOwnedStorage(local.Type)))
 				return null;
 
 			captures.Add(local.Id);
 		}
 
 		var region = BindRegion(action, NewRegion());
-		return region is null ? null : Add(new HirDefer(NextId(), Origin(registration), scope, captures.ToImmutable(), region)).Id;
+		return region is null ? null : Add(new HirDefer(NextId(), Origin(registration), owner, captures.ToImmutable(), region)
+		{
+			IsTargeted = site.TargetLabel is not null
+		}).Id;
 	}
 
 	/// <summary>

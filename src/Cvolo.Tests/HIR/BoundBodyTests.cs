@@ -2553,4 +2553,54 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("2\n9\n1\n3\n4", output.Trim().Replace("\r\n", "\n"));
 	}
+
+	/// <summary>
+	/// The selected outer target is independent of the executing inner
+	/// block. A resource snapshot is an actual consuming local declaration.
+	/// </summary>
+	[Theory]
+	[InlineData("Targeted", true)]
+	[InlineData("Captured", false)]
+	public void DeferRetainsTargetAndOwnedSnapshot(string name, bool targeted)
+	{
+		var (_, context) = AnalyzeProject("Defer/BoundDeferTargets.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var registration = Assert.Single(body.Operations.OfType<HirDefer>());
+		Assert.Equal(targeted, registration.IsTargeted);
+
+		if (targeted)
+		{
+			var outer = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.IsBreakTarget);
+			Assert.Equal(outer.Body.Id, registration.Scope);
+			Assert.Empty(registration.Captures);
+			Assert.False(HirVerifier.IsValid(body with
+			{
+				Operations = body.Operations.SetItem(registration.Id.Ordinal, registration with { Scope = body.Root.Id })
+			}));
+		}
+		else
+		{
+			var capture = Assert.Single(registration.Captures);
+			var snapshot = Assert.Single(body.Operations.OfType<HirDeclaration>(), local => local.Local == capture);
+			Assert.IsType<HirOwnedMove>(body.GetOperation(snapshot.Initializer!.Value));
+			Assert.Contains(capture, body.Root.OwnedCleanup);
+		}
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DeferTargetsPreserveNativeCleanup(string optimization)
+	{
+		const string file = "Defer/BoundDeferTargets.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundDeferTargets", "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n3\n4\n5\n105", output.Trim().Replace("\r\n", "\n"));
+	}
 }
