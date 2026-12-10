@@ -10,9 +10,15 @@ double Calculate()
     return value;
 }
 
+double Initialize(float value)
+{
+    double result = value;
+    return result;
+}
+
 int main()
 {
-    if (Calculate() == 123.0)
+    if (Calculate() == 123.0 && Initialize(123.0f) == 123.0)
     {
         return 0;
     }

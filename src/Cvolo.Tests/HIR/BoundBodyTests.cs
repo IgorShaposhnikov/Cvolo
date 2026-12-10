@@ -1136,6 +1136,14 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(floating[1].Id, returned.Value);
 		var invalid = floating[0] with { SourceType = TypeSymbol.Bool.Identity };
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+
+		var initialize = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Initialize");
+		var initializerBody = Assert.IsType<HirBody>(context.GetHirBody(initialize));
+		Assert.True(HirVerifier.IsValid(initializerBody));
+		var initialization = Assert.Single(initializerBody.Operations.OfType<HirFloatingConversion>());
+		Assert.Equal(BinaryNumericConversionKind.FloatToDouble, initialization.Kind);
+		Assert.Equal(TypeSymbol.Float.Identity, initialization.SourceType);
+		Assert.Equal(TypeSymbol.Double.Identity, initialization.Type);
 	}
 
 	[Theory]
