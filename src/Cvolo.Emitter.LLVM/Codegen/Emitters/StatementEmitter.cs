@@ -229,7 +229,13 @@ internal sealed class StatementEmitter(
 			// ownership analysis. Transfer it before exiting the scope so
 			// cleanup cannot destroy the caller's newly acquired resource.
 			if (BindingContext.GetResolvedWholeOwnerMove(ret.Expression) is { Depth: 0 } returnedOwner)
+			{
 				cleanup.SetLiveFlag(Function, returnedOwner.Root, false);
+			}
+			else if (BindingContext.GetResolvedOwnedProjectionMove(ret.Expression)?.ToFieldPathString() is { } returnedField)
+			{
+				Function.MovedFieldPaths.Add(returnedField);
+			}
 
 			// Implicit Dereference: if expected return type is value but actual is a reference
 			if (type is PointerTypeSymbol retPtr && value.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind && expectedType is not PointerTypeSymbol)

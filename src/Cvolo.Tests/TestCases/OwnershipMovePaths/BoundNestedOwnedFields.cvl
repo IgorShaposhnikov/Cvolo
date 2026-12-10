@@ -1,0 +1,50 @@
+/// <summary>
+/// Feature: Nested field ownership is transferred at return and replacement
+/// without destroying the moved-from field during recursive cleanup.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+struct Envelope
+{
+	Pair Inner;
+	Resource Extra;
+}
+
+Resource ReturnNested()
+{
+	var Envelope outer = Envelope { Inner: Pair { First: Resource { Id: 1 }, Second: Resource { Id: 2 } }, Extra: Resource { Id: 3 } };
+	return outer.Inner.First;
+}
+
+int ReplaceFromNested()
+{
+	var Envelope outer = Envelope { Inner: Pair { First: Resource { Id: 4 }, Second: Resource { Id: 5 } }, Extra: Resource { Id: 6 } };
+	var Resource target = Resource { Id: 7 };
+	target = outer.Inner.First;
+	return target.Id - 4;
+}
+
+int main()
+{
+	var Resource taken = ReturnNested();
+	return ReplaceFromNested() + taken.Id - 1;
+}

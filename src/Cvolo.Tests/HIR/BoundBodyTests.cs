@@ -2340,4 +2340,57 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("1\n2\n10\n20\n3", output.Trim().Replace("\r\n", "\n"));
 	}
+
+	/// <summary>
+	/// Return and replacement retain both selected field slots rather than
+	/// converting a nested consuming read into an ordinary aggregate load.
+	/// </summary>
+	[Theory]
+	[InlineData("ReturnNested")]
+	[InlineData("ReplaceFromNested")]
+	public void NestedOwnedBodyRetainsSelectedFieldPath(string name)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundNestedOwnedFields.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var move = Assert.Single(body.Operations.OfType<HirOwnedMove>());
+		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(move.Place));
+		var parent = Assert.IsType<HirFieldPlace>(body.GetOperation(field.Receiver));
+		var owner = Assert.IsType<HirLocalPlace>(body.GetOperation(parent.Receiver));
+		Assert.Equal(0, field.FieldOrdinal);
+		Assert.Equal(0, parent.FieldOrdinal);
+		Assert.Contains(owner.Local, body.Root.OwnedCleanup);
+
+		if (name == "ReturnNested")
+		{
+			Assert.Equal(move.Id, Assert.Single(body.Operations.OfType<HirReturn>()).Value);
+		}
+		else
+		{
+			var replacement = Assert.Single(body.Operations.OfType<HirOwnedReplace>());
+			Assert.Equal(move.Id, replacement.Value);
+			Assert.True(replacement.Place.Ordinal < move.Id.Ordinal);
+		}
+
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(move.Id.Ordinal, new HirLoad(move.Id, move.Origin, move.Type, move.Place))
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NestedOwnedFieldsPreserveNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundNestedOwnedFields.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundNestedOwnedFields", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("2\n3\n7\n4\n5\n6\n1", output.Trim().Replace("\r\n", "\n"));
+	}
 }

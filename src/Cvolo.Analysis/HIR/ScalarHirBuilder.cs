@@ -1471,15 +1471,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Cross-checks the existing replacement and source transfer descriptors.
-	/// Only disjoint whole-owner moves are admitted in this slice.
+	/// Stable consuming projections from a distinct lexical root are admitted.
 	/// </summary>
 	private bool MatchesOwnedReplacementSource(ExpressionSyntax source, ResolvedAssignmentOperation plan, string destination)
 	{
 		if (plan.SourceOwnershipAction == SourceOwnershipAction.Move)
 		{
-			return plan.SourceMovePath is { Depth: 0 } path && path.Root != destination
+			return plan.SourceMovePath is { } path && path.Root != destination
 				&& plan.MovePathRelation == MovePathRelation.Disjoint
-				&& context.ResolvedWholeOwnerMoves.TryGetValue(source, out var selected) && selected.Equals(path);
+				&& (context.ResolvedWholeOwnerMoves.TryGetValue(source, out var whole) && whole.Equals(path)
+					|| context.ResolvedOwnedProjectionMoves.TryGetValue(source, out var projected) && projected.Equals(path));
 		}
 
 		return plan.SourceOwnershipAction == SourceOwnershipAction.Copy && plan.SourceMovePath is null
@@ -1887,12 +1888,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 				break;
 
-			case MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax root } member:
+			case MemberAccessExpressionSyntax member:
 				if (!context.ResolvedOwnedProjectionMoves.TryGetValue(member, out var selected)
-					|| selected.Depth != 1 || selected.Root != root.Name || selected.Steps[0].Kind != ProjectionStepKind.Field
-					|| selected.Steps[0].Name != member.MemberName || FindLocal(root.Name) is not { } local
-					|| _shapes.GetValueOrDefault(local.Type) is not HirStructShape { Destructor: null }
-					|| !IsOwnedStorage(local.Type))
+					|| selected.Depth == 0 || !selected.Equals(MovePathBuilder.TryBuild(member))
+					|| FindLocal(selected.Root) is not { } local || !IsOwnedStorage(local.Type)
+					|| selected.Steps.Any(step => step.Kind != ProjectionStepKind.Field))
 					return null;
 
 				break;
@@ -1926,11 +1926,32 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		if (BindPlace(expression) is not { } place || !IsOwnedStorage(place.Type)
-			|| expression is MemberAccessExpressionSyntax && place is not HirFieldPlace
+			|| expression is MemberAccessExpressionSyntax memberSource
+				&& !MatchesOwnedFieldPath(place, context.ResolvedOwnedProjectionMoves[memberSource])
 			|| expression is IndexExpressionSyntax && place is not HirIndexPlace)
 			return null;
 
 		return Add(new HirOwnedMove(NextId(), Origin(expression), place.Type, place.Id) { RuntimeSelected = runtimeSelected });
+	}
+
+	/// <summary>
+	/// Checks a selected field path against the actual lexical root and bound
+	/// declaration slots. Every ancestor must be destructor-free struct storage.
+	/// </summary>
+	private bool MatchesOwnedFieldPath(HirPlace place, MovePath path)
+	{
+		for (var index = path.Depth - 1; index >= 0; index--)
+		{
+			if (place is not HirFieldPlace field || _shapes.GetValueOrDefault(field.Owner) is not HirStructShape { Destructor: null } owner
+				|| field.FieldOrdinal < 0 || field.FieldOrdinal >= owner.Fields.Length
+				|| owner.Fields[field.FieldOrdinal].Name != path.Steps[index].Name
+				|| _operations[field.Receiver.Ordinal] is not HirPlace receiver)
+				return false;
+
+			place = receiver;
+		}
+
+		return place is HirLocalPlace root && FindLocal(path.Root)?.Id == root.Local;
 	}
 
 	/// <summary>

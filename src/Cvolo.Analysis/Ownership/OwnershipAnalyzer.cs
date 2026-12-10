@@ -142,8 +142,19 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				if (r.Expression is not null)
 				{
 					AnalyzeExpression(r.Expression, scope);
-					if (ResolveMovePath(r.Expression) is { } returnedPath)
-						RecordWholeOwnerMove(r.Expression, returnedPath, scope);
+					if (ResolveMovePath(r.Expression) is { } returnedPath && OwnsDestructibleValue(returnedPath, scope))
+					{
+						if (HasDestructorAncestor(r.Expression, scope))
+						{
+							Report(r.Expression, $"Cannot move '{returnedPath}' out of an aggregate with a user-defined destructor.",
+								DiagnosticIds.PartialMoveFromDestructorAggregate);
+						}
+						else
+						{
+							RecordWholeOwnerMove(r.Expression, returnedPath, scope);
+							RecordOwnedProjectionMove(r.Expression, returnedPath, scope);
+						}
+					}
 
 					if (r.Expression is IndexExpressionSyntax returnedIndex
 						&& ResolveType(returnedIndex, scope) is { } returnedType
@@ -735,6 +746,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (sourceIsMove && sourcePath is not null)
 		{
 			RecordWholeOwnerMove(bin.Right, sourcePath, scope);
+			RecordOwnedProjectionMove(bin.Right, sourcePath, scope);
 			MarkMoved(sourcePath);
 			InvalidateProofsFor(sourcePath.Root);
 		}
@@ -965,28 +977,36 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	}
 
 	/// <summary>
-	/// Records only an already validated stable field or fixed-index move.
-	/// Dynamic indexing and moving a field out of an owner with its own
-	/// destructor are excluded from this finite projection transport.
+	/// Records a stable consuming projection through local struct storage
+	/// or a direct fixed-array slot. No reference alias, union payload or
+	/// ancestor with a user destructor is admitted by this transport.
 	/// </summary>
 	private void RecordOwnedProjectionMove(ExpressionSyntax expression, MovePath path, SymbolTable scope)
 	{
-		if (path.Depth != 1 || !OwnsDestructibleValue(path, scope))
+		if (path.Depth == 0 || !OwnsDestructibleValue(path, scope)
+			|| !path.Equals(MovePathBuilder.TryBuild(expression))
+			|| scope.Lookup(path.Root) is not VariableSymbol { IsGlobal: false } variable)
 			return;
 
 		switch (expression)
 		{
-			case MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax root } member:
-				if (path.Root != root.Name || path.Steps[0].Kind != ProjectionStepKind.Field
-					|| path.Steps[0].Name != member.MemberName
-					|| scope.Lookup(root.Name) is not VariableSymbol { IsGlobal: false, Type: StructTypeSymbol owner }
-					|| context.Destructors.ContainsKey(owner.Identity))
-					return;
+			case MemberAccessExpressionSyntax:
+			{
+				var type = variable.Type;
+				foreach (var step in path.Steps)
+				{
+					if (step.Kind != ProjectionStepKind.Field || type is not StructTypeSymbol owner
+						|| context.Destructors.ContainsKey(owner.Identity) || owner.FindField(step.Name!) is not { } field)
+						return;
+
+					type = field.Type;
+				}
 
 				break;
+			}
 
 			case IndexExpressionSyntax { Left: IdentifierExpressionSyntax arrayRoot } index:
-				if (path.Root != arrayRoot.Name || path.Steps[0].Kind != ProjectionStepKind.FixedIndex
+				if (path.Depth != 1 || path.Root != arrayRoot.Name || path.Steps[0].Kind != ProjectionStepKind.FixedIndex
 					|| !MovePathBuilder.TryGetConstantIndex(index.Index, out var ordinal)
 					|| path.Steps[0].Index != ordinal
 					|| scope.Lookup(arrayRoot.Name) is not VariableSymbol { IsGlobal: false, Type: ArrayTypeSymbol array }

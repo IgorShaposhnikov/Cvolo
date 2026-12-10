@@ -352,7 +352,16 @@ internal sealed class ExpressionEmitter(
 					aggregates.ApplyTbaa(tbaa, instr);
 
 					if (move is not null && moveIndex is not null)
+					{
 						cleanup.SetElementFlagByValue(Function, move.ArrayName, move.ArraySize, moveIndex.Value, false);
+					}
+					else if (BindingContext.GetResolvedOwnedProjectionMove(idx) is { Depth: 1 } fixedMove
+						&& fixedMove.Steps[0].Kind == ProjectionStepKind.FixedIndex
+						&& Function.VariableTypes.TryGetValue(fixedMove.Root, out var rootType)
+						&& rootType is ArrayTypeSymbol fixedArray)
+					{
+						cleanup.SetElementFlag(Function, fixedMove.Root, fixedArray.Size, fixedMove.Steps[0].Index, false);
+					}
 
 					return instr;
 				}
