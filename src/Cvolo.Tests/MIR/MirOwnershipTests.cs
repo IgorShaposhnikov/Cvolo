@@ -368,13 +368,15 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[Fact]
 	public void ExitCleanupContainsOnlyActivatedStorage()
 	{
-		var (_, graph) = Lower("BoundExitStorageCleanup", "Calculate");
+		var (hir, graph) = Lower("BoundExitStorageCleanup", "Calculate");
+		var declarations = hir.Operations.OfType<HirDeclaration>().Select(declaration => declaration.Local).ToArray();
+		Assert.Equal(3, declarations.Length);
 		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
 		Assert.Equal(2, returns.Length);
 		var plans = returns.Select(block => graph.ExitCleanup[new MirExitSite(block.Id, null)]
-			.Select(cleanup => graph.Locals[cleanup.Local.Ordinal].Name).ToArray()).ToArray();
-		Assert.Contains(plans, plan => plan.SequenceEqual(new[] { "inner", "first" }));
-		Assert.Contains(plans, plan => plan.SequenceEqual(new[] { "later", "first" }));
+			.Select(cleanup => cleanup.Local).ToArray()).ToArray();
+		Assert.Contains(plans, plan => plan.SequenceEqual(new[] { declarations[1], declarations[0] }));
+		Assert.Contains(plans, plan => plan.SequenceEqual(new[] { declarations[2], declarations[0] }));
 	}
 
 	/// <summary>
@@ -389,15 +391,17 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[InlineData("backing")]
 	public void RejectsMalformedExitCleanup(string fault)
 	{
-		var (_, graph) = Lower("BoundExitStorageCleanup", "Calculate");
-		var early = Assert.Single(graph.ExitCleanup, pair => pair.Value.Any(cleanup => graph.Locals[cleanup.Local.Ordinal].Name == "inner"));
-		var later = Assert.Single(graph.Locals, local => local.Name == "later");
+		var (hir, graph) = Lower("BoundExitStorageCleanup", "Calculate");
+		var declarations = hir.Operations.OfType<HirDeclaration>().Select(declaration => declaration.Local).ToArray();
+		Assert.Equal(3, declarations.Length);
+		var early = Assert.Single(graph.ExitCleanup, pair => pair.Value.Any(cleanup => cleanup.Local == declarations[1]));
+		var later = declarations[2];
 		var plan = fault switch
 		{
 			"missing" => early.Value.RemoveAt(0),
 			"duplicate" => early.Value.Add(early.Value[0]),
 			"reverse" => early.Value.Reverse().ToImmutableArray(),
-			"inactive" => early.Value.SetItem(0, new MirLocalCleanup(later.Id, false)),
+			"inactive" => early.Value.SetItem(0, new MirLocalCleanup(later, false)),
 			"backing" => early.Value.SetItem(0, early.Value[0] with { ReleasesBacking = true }),
 			_ => throw new ArgumentOutOfRangeException(nameof(fault))
 		};
