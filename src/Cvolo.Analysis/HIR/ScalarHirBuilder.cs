@@ -256,16 +256,33 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Freezes non-owning scalar array storage from its bound declaration type.
+	/// Freezes finite non-owning array storage using the existing logical
+	/// payload domain, including nominal enum and aggregate elements.
 	/// Owned arrays are admitted only through CaptureOwnedStorage.
 	/// </summary>
 	private bool CaptureFixedArray(TypeSymbol type)
 	{
-		if (type is not ArrayTypeSymbol { Size: > 0 } array || !IsScalar(array.ElementType))
+		if (type is not ArrayTypeSymbol { Size: > 0 } array)
 			return false;
 
-		_shapes.TryAdd(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
-		return true;
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirArrayShape && !IsOwnedStorage(type.Identity);
+
+		if (!_activeShapes.Add(type.Identity))
+			return false;
+
+		try
+		{
+			if (!CaptureOptionPayload(array.ElementType))
+				return false;
+
+			_shapes.Add(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
 	}
 
 	/// <summary>
@@ -303,7 +320,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private bool CaptureRawPointer(TypeSymbol type)
 	{
 		if (type is not RawPointerTypeSymbol pointer
-			|| !(pointer.ElementType.Equals(TypeSymbol.Void) || IsScalar(pointer.ElementType) || CaptureFixedArray(pointer.ElementType)))
+			|| !(pointer.ElementType.Equals(TypeSymbol.Void) || IsScalar(pointer.ElementType)
+				|| pointer.ElementType is ArrayTypeSymbol array && IsScalar(array.ElementType) && CaptureFixedArray(array)))
 			return false;
 
 		_shapes.TryAdd(type.Identity, new HirRawPointerShape(type.Identity, pointer.ElementType.Identity));
