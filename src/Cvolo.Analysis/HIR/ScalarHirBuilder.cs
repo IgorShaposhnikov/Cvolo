@@ -1165,10 +1165,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirOperationId? BindStatement(SyntaxNode statement)
 	{
-		if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax catcher } assignment }
+		if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax catcher } catchAssignment }
 			&& context.GetCatchExpressionPlan(catcher) is { } catchPlan)
 		{
-			return BindCatchAssignment(statement, assignment, catcher, catchPlan);
+			return BindCatchAssignment(statement, catchAssignment, catcher, catchPlan);
 		}
 
 		switch (statement)
