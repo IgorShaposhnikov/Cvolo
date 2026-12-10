@@ -418,11 +418,11 @@ public sealed partial class BindingContext
 		var previousNamespace = CurrentNamespace;
 		try
 		{
-			foreach (var (declaration, callable) in DeclaredFunctionSymbols)
+			foreach (var (declaration, callable) in DeclaredFunctionSymbols.Concat(_declaredExtensionSymbols))
 			{
 				if (_hirBodies.ContainsKey(declaration) || GetBodyBindingObservation(declaration) is not { HasNewErrors: false }
 					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
-					|| callable.CallableKind != CallableKind.Free || callable.IsExtern)
+					|| callable.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension) || callable.IsExtern)
 					continue;
 
 				CurrentUnit = unit;
@@ -449,6 +449,7 @@ public sealed partial class BindingContext
 		var templates = new HashSet<FunctionDeclarationSyntax>(GenericFunctionTemplates.Values, ReferenceEqualityComparer.Instance);
 		templates.UnionWith(InterfaceFunctionTemplates.Values);
 		templates.UnionWith(ProtocolFunctionTemplates.Values);
+		templates.UnionWith(ProtocolDefaults.Values.SelectMany(defaults => defaults.Select(member => member.Decl)));
 
 		foreach (var unit in units)
 		{
@@ -475,7 +476,7 @@ public sealed partial class BindingContext
 						var dependent = extension.GenericParameters.Count != 0;
 						foreach (var method in extension.Methods.Where(function => function.HasBody))
 						{
-							Finalize(method, dependent || method.GenericParameters.Count != 0);
+							Finalize(method, dependent || method.GenericParameters.Count != 0 || templates.Contains(method));
 						}
 
 						foreach (var declaredOperator in extension.Operators.Where(declaration => declaration.HasBody))

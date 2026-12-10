@@ -305,7 +305,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (type is not PointerTypeSymbol reference
 			|| !(CaptureEnum(reference.ReferencedType) || CaptureFixedArray(reference.ReferencedType)
 				|| CaptureOption(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)
-				|| CaptureFormatter(reference.ReferencedType)))
+				|| CaptureFormatter(reference.ReferencedType)
+				|| ownershipReady && CaptureOwnedLocal(reference.ReferencedType)))
 			return false;
 
 		_shapes.Add(type.Identity, new HirReferenceShape(type.Identity, reference.ReferencedType.Identity, reference.IsMutable));

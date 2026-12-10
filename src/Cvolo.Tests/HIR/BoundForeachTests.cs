@@ -152,7 +152,7 @@ public sealed class BoundForeachTests : CompilerTestBase
 	[Fact]
 	public void OwnedEnumeratorRetainsLoopLifetimeCleanup()
 	{
-		var (_, context) = AnalyzeProject("ForEach/BoundOwnedEnumerator.cvl");
+		var (units, context) = AnalyzeProject("ForEach/BoundOwnedEnumerator.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "SumOwnedEnumerator");
 		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
@@ -165,6 +165,21 @@ public sealed class BoundForeachTests : CompilerTestBase
 		Assert.NotNull(shape.Destructor);
 		Assert.Equal(context.GetSelectedCallableIdentity(context.Destructors[shape.Type]), shape.Destructor);
 		Assert.True(loop.RequiresIteratorCleanup);
+		var unit = Assert.Single(units!, candidate => Path.GetFileName(candidate.Context.FilePath) == "BoundOwnedEnumerator.cvl");
+		var methods = unit.Members.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>()
+			.SelectMany(extension => extension.Methods).ToArray();
+		var selection = Assert.IsType<HirEnumeratorSelection>(loop.Selection.Enumerator);
+		foreach (var signature in new[] { selection.GetEnumerator, selection.MoveNext, selection.Current })
+		{
+			var method = Assert.Single(methods, candidate => context.FindDeclaredExtensionSymbol(candidate) is { } symbol
+				&& context.GetSelectedCallableIdentity(symbol).Equals(signature.Callable));
+			var methodBody = Assert.IsType<HirBody>(context.GetHirBody(method));
+			Assert.True(HirVerifier.IsValid(methodBody));
+			Assert.Equal(signature.Callable, methodBody.Signature.Callable);
+			Assert.Equal(signature.ReturnType, methodBody.Signature.ReturnType);
+			Assert.Empty(methodBody.Root.OwnedCleanup);
+		}
+
 		Assert.DoesNotContain(iterator, loop.Body.OwnedCleanup);
 		Assert.DoesNotContain(iterator, body.Root.OwnedCleanup);
 		Assert.Contains(body.Operations.OfType<HirJump>(), jump => jump.IsContinue && jump.Target == loop.Body.Id);

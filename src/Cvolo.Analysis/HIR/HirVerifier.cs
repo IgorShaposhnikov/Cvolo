@@ -1411,7 +1411,9 @@ internal static class HirVerifier
 				if (!seen.Add(candidate))
 					continue;
 
-				if (body.Locals.Any(local => local.Type.Equals(candidate)) || body.Signature.ReturnType.Equals(candidate)
+				if (body.Locals.Any(local => local.Type.Equals(candidate)
+						|| local.IsParameter && body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape reference
+							&& reference.Referent.Equals(candidate)) || body.Signature.ReturnType.Equals(candidate)
 					|| body.Operations.OfType<HirCall>().Any(call => call.Type.Equals(candidate)))
 					return true;
 
