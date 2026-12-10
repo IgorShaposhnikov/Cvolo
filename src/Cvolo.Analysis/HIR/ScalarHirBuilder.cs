@@ -2424,8 +2424,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var fact = aggregates?.Expressions.GetValueOrDefault(expression);
 		if (fact is null)
 		{
-			if (expression is not StructInitializationExpressionSyntax structure
-				|| !context.ResolvedStructInitializers.TryGetValue(structure, out var selected)
+			if (!context.ResolvedStructInitializers.TryGetValue(expression, out var selected)
 				|| !CaptureOptionPayload(selected.Type))
 				return null;
 
@@ -2435,21 +2434,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		switch (expression)
 		{
 			case StructInitializationExpressionSyntax initializer:
-			{
-				if (fact.FieldOrdinals.Length != initializer.Initializers.Count)
-					return null;
+				return BindStructFields(initializer, initializer.Initializers, fact);
 
-				var fields = ImmutableArray.CreateBuilder<HirFieldInitializer>();
-				for (var index = 0; index < initializer.Initializers.Count; index++)
-				{
-					if (BindValue(initializer.Initializers[index].Expression) is not { } value)
-						return null;
-
-					fields.Add(new HirFieldInitializer(fact.FieldOrdinals[index], value.Id));
-				}
-
-				return Add(new HirStructValue(NextId(), Origin(initializer), fact.Type, fields.ToImmutable()));
-			}
+			case ParenthesizedStructInitializerExpressionSyntax contextual:
+				return BindStructFields(contextual, contextual.Initializers, fact);
 
 			case ArrayInitializationExpressionSyntax array:
 			{
@@ -2475,6 +2463,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Materializes the selected field slots in written evaluation order,
+	/// independently of the source initializer spelling.
+	/// </summary>
+	private HirStructValue? BindStructFields(ExpressionSyntax syntax, IReadOnlyList<MemberInitializerSyntax> initializers, HirAggregateFact fact)
+	{
+		if (fact.FieldOrdinals.Length != initializers.Count)
+			return null;
+
+		var fields = ImmutableArray.CreateBuilder<HirFieldInitializer>();
+		for (var index = 0; index < initializers.Count; index++)
+		{
+			if (BindValue(initializers[index].Expression) is not { } value)
+				return null;
+
+			fields.Add(new HirFieldInitializer(fact.FieldOrdinals[index], value.Id));
+		}
+
+		return Add(new HirStructValue(NextId(), Origin(syntax), fact.Type, fields.ToImmutable()));
 	}
 
 	/// <summary>
@@ -2607,10 +2616,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				&& context.ResolvedTaggedInitializers.ContainsKey(initializer.Initializers[0]):
 				return BindTaggedInitializer(initializer, initializer.Initializers[0]);
 
-			case ParenthesizedStructInitializerExpressionSyntax initializer when initializer.Initializers.Count == 1:
+			case ParenthesizedStructInitializerExpressionSyntax initializer when initializer.Initializers.Count == 1
+				&& context.ResolvedTaggedInitializers.ContainsKey(initializer.Initializers[0]):
 				return BindTaggedInitializer(initializer, initializer.Initializers[0]);
 
-			case StructInitializationExpressionSyntax or ArrayInitializationExpressionSyntax or ArrayReplicationExpressionSyntax:
+			case StructInitializationExpressionSyntax or ParenthesizedStructInitializerExpressionSyntax or ArrayInitializationExpressionSyntax or ArrayReplicationExpressionSyntax:
 				return BindAggregate(expression);
 
 			case UnaryExpressionSyntax address when context.ResolvedNativeFunctionAddresses.ContainsKey(address):

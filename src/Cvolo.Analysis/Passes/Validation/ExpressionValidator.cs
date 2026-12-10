@@ -3973,6 +3973,7 @@ internal sealed class ExpressionValidator(
 	/// </summary>
 	private void CheckParenthesizedStructInitialization(ParenthesizedStructInitializerExpressionSyntax expr, SymbolTable scope)
 	{
+		context.ResolvedStructInitializers.Remove(expr);
 		if (expr.ResolvedStructTypeName is null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -3998,6 +3999,9 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
+		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
+		var selectedOrdinals = new List<int>();
+		var exact = true;
 		foreach (var init in expr.Initializers)
 		{
 			var field = structType.FindField(init.MemberName);
@@ -4029,7 +4033,20 @@ internal sealed class ExpressionValidator(
 			{
 				Check(init.Expression, scope);
 			}
+
+			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
+			if (initType is null || !field.Type.Equals(initType))
+				exact = false;
+
+			selectedOrdinals.Add(structType.Fields.IndexOf(field));
 		}
+
+		if (exact && context.Diagnostics.Diagnostics.Count == diagnosticCount
+			&& selectedOrdinals.Count == expr.Initializers.Count && selectedOrdinals.Count == structType.Fields.Count
+			&& selectedOrdinals.All(ordinal => ordinal >= 0) && selectedOrdinals.Distinct().Count() == selectedOrdinals.Count
+			&& !context.HasInvalidAggregateMembers(structType.Name, isUnion: false)
+			&& !OwnershipTypeFacts.NeedsDestruction(structType, context))
+			context.ResolvedStructInitializers[expr] = (structType, [.. selectedOrdinals]);
 	}
 
 	/// <summary>

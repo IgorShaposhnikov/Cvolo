@@ -988,6 +988,40 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal("7\n7", output.Trim().Replace("\r\n", "\n"));
 	}
 
+	/// <summary>
+	/// Contextual and nested struct literals retain selected declaration
+	/// slots independently of written order and initializer syntax.
+	/// </summary>
+	[Fact]
+	public void ContextualStructInitializersRetainSelectedSlots()
+	{
+		var (_, context) = AnalyzeProject("NamedFieldSeparators/BoundContextualInitializers.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var values = body.Operations.OfType<HirStructValue>().ToArray();
+		Assert.Equal(4, values.Length);
+		Assert.Equal(new[] { 1, 0 }, values[0].Fields.Select(field => field.FieldOrdinal).ToArray());
+		Assert.Equal(new[] { 0 }, values[1].Fields.Select(field => field.FieldOrdinal).ToArray());
+		Assert.Equal(new[] { 1, 0 }, values[2].Fields.Select(field => field.FieldOrdinal).ToArray());
+		Assert.Equal(new[] { 0, 1 }, values[3].Fields.Select(field => field.FieldOrdinal).ToArray());
+		var invalid = values[0] with { Fields = [values[0].Fields[0], values[0].Fields[1] with { FieldOrdinal = 1 }] };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ContextualInitializersPreserveNativeExecution(string optimization)
+	{
+		const string file = "NamedFieldSeparators/BoundContextualInitializers.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundContextualInitializers", "NamedFieldSeparators");
+		Assert.Equal(0, runCode);
+	}
+
 	[Fact]
 	public void GeneratedAssociatedBodyRetainsSelectedIdentity()
 	{
