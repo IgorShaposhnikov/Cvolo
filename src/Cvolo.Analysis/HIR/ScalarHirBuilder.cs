@@ -2129,6 +2129,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			&& IsOwnedTaggedStorage(variant.Owner))
 			return BindOwnedVariantStore(assignment, member, variant.Owner);
 
+		if (context.ResolvedReferenceRebinds.Contains(assignment))
+			return leftType is PointerTypeSymbol rebound ? BindReferenceRebind(assignment, selected, rebound) : null;
+
 		if (OwnershipTypeFacts.NeedsDestruction(leftType, context))
 			return BindOwnedReplacement(assignment, leftType.Identity);
 
@@ -2292,16 +2295,38 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Writes a scalar through a mutable loan without rebinding its slot.
+	/// Rebinds a local reference slot only when ownership analysis selected
+	/// pointer reassignment. The referent is neither copied nor destroyed.
+	/// </summary>
+	private HirAssignment? BindReferenceRebind(BinaryExpressionSyntax assignment, ResolvedBinaryExpression selected, PointerTypeSymbol reference)
+	{
+		if (assignment.Left is not IdentifierExpressionSyntax identifier
+			|| FindLocal(identifier.Name) is not { IsParameter: false, IsMutable: true } local || !local.Type.Equals(reference.Identity)
+			|| selected.RightType is not PointerTypeSymbol source || !source.Identity.Equals(reference.Identity)
+			|| !CaptureReference(reference))
+			return null;
+
+		var value = assignment.Right is BorrowExpressionSyntax borrow
+			? BindBorrow(borrow, reference.Identity) : BindValue(assignment.Right);
+		if (value is not (HirBorrow or HirLocalReference or HirCall { Selection: { IsNative: false, IsDelegate: false } })
+			|| !value.Type.Equals(local.Type)
+			|| BindPlace(assignment.Left) is not HirLocalPlace { IsWritable: true } slot)
+			return null;
+
+		return Add(new HirAssignment(NextId(), Origin(assignment), slot.Id, value.Id) { RebindsReference = true });
+	}
+
+	/// <summary>
+	/// Writes non-owning storage through a mutable loan without rebinding its slot.
 	/// </summary>
 	private HirAssignment? BindReferenceStore(BinaryExpressionSyntax assignment, ResolvedBinaryExpression selected, PointerTypeSymbol reference)
 	{
-		if (!reference.IsMutable || !IsScalar(reference.ReferencedType)
+		if (!reference.IsMutable || !CaptureReference(reference) || !IsReferenceResultReferent(reference.ReferencedType.Identity)
 			|| context.ResolvedReferenceRebinds.Contains(assignment)
 			|| assignment.Left is not IdentifierExpressionSyntax identifier
 			|| FindLocal(identifier.Name) is not { } local || !local.Type.Equals(reference.Identity)
 			|| selected.RightType is not { } right || !right.Equals(reference.ReferencedType)
-			|| !CaptureReference(reference) || BindValue(assignment.Right) is not { } value
+			|| BindValue(assignment.Right) is not { } value
 			|| !value.Type.Equals(reference.ReferencedType.Identity)
 			|| BindValue(assignment.Left) is not { } alias || Dereference(alias) is not { IsWritable: true } destination
 			|| !destination.Type.Equals(value.Type))

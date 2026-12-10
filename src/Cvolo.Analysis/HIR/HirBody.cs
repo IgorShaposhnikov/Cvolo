@@ -538,7 +538,13 @@ internal sealed record HirCatchRegion(HirCatchPattern Pattern, HirLocalId? Bindi
 internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Body,
 	ImmutableArray<HirCatchRegion> Catches, HirRegion? Finally, ImmutableArray<TypeIdentity> ErrorAlternatives) : HirOperation(Id, Origin);
 
-internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
+internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// The selected store changes the reference slot, not its referent.
+	/// </summary>
+	internal bool RebindsReference { get; init; }
+}
 
 /// <summary>
 /// Installs an owned value into a stable local, field or selected array element.

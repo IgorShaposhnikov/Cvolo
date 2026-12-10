@@ -959,8 +959,20 @@ internal static class HirVerifier
 						|| IsOwned(body, destination.Type)
 						|| Operand(assignment.Value) is not { } assigned
 						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal
-						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape or HirSliceShape)
+						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirSliceShape)
 						return false;
+
+					if (assignment.RebindsReference)
+					{
+						if (destination is not HirLocalPlace slot || Local(slot.Local) is not { IsParameter: false, IsMutable: true }
+							|| body.StorageShapes.GetValueOrDefault(destination.Type) is not HirReferenceShape
+							|| assigned is not (HirBorrow or HirLocalReference or HirCall { Selection: { IsNative: false, IsDelegate: false } }))
+							return false;
+					}
+					else if (body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape)
+					{
+						return false;
+					}
 
 					break;
 				}

@@ -102,6 +102,34 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.IsType<HirReferenceShape>(body.StorageShapes[alias.Type]);
 	}
 
+	/// <summary>
+	/// A reference-slot update and a referent store must remain distinct
+	/// even when both source operations use assignment syntax.
+	/// </summary>
+	[Fact]
+	public void ReferenceAssignmentsDistinguishRebindAndReferentStore()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundReferenceAssignments.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "UpdateReference");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var assignments = body.Operations.OfType<HirAssignment>().ToArray();
+		Assert.Equal(2, assignments.Length);
+
+		var rebind = Assert.Single(assignments, assignment => assignment.RebindsReference);
+		var slot = Assert.IsType<HirLocalPlace>(body.GetOperation(rebind.Place));
+		Assert.IsType<HirReferenceShape>(body.StorageShapes[slot.Type]);
+		Assert.IsType<HirBorrow>(body.GetOperation(rebind.Value));
+
+		var store = Assert.Single(assignments, assignment => !assignment.RebindsReference);
+		var destination = Assert.IsType<HirDereferencePlace>(body.GetOperation(store.Place));
+		Assert.IsType<HirStructShape>(body.StorageShapes[destination.Type]);
+
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(rebind.Id.Ordinal, rebind with { RebindsReference = false }) }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(store.Id.Ordinal, store with { RebindsReference = true }) }));
+	}
+
 	[Fact]
 	public void ScalarBodyPublishesSelectedOperationsAndDefaultOrigins()
 	{
