@@ -34,12 +34,23 @@ internal static class HirVerifier
 			|| body.Locals.Length < body.Signature.Parameters.Length + body.CaptureSlots.Length)
 			return false;
 
+		if (body.ForwardingThunk is { } thunk && (body.LambdaOrigin is not null || body.Receiver is not null
+			|| body.ConstructorOwner is not null || body.DestructorOwner is not null || body.Delegation is not null
+			|| body.AllowsUnsafe || body.Specialization is not null || !body.CaptureSlots.IsEmpty
+			|| body.Locals.Length != body.Signature.Parameters.Length + (thunk.ContextReceiver.HasValue ? 1 : 0)
+			|| thunk.ContextReceiver is { } contextSlot && contextSlot != new HirLocalId(body.Revision, body.Signature.Parameters.Length)))
+			return false;
+
 		var heapLocals = body.Operations.OfType<HirHeapDeclaration>().Select(allocation => allocation.Local).ToHashSet();
 		for (var index = 0; index < body.Locals.Length; index++)
 		{
 			var local = body.Locals[index];
 			if (local.Id != new HirLocalId(body.Revision, index) || !IsStorage(body, local.Type)
 				|| local.Origin.FilePath != body.Root.Origin.FilePath || local.Origin.DefaultParameter is not null)
+				return false;
+
+			if (local.AllowsProjectionWrite && (local.IsParameter || local.IsMutable || local.IsHeapAllocated || IsOwned(body, local.Type)
+				|| body.StorageShapes.GetValueOrDefault(local.Type) is not (HirStructShape { Destructor: null } or HirArrayShape)))
 				return false;
 
 			var parameter = index < body.Signature.Parameters.Length;
@@ -49,7 +60,11 @@ internal static class HirVerifier
 				|| !parameter && !local.IsHeapAllocated && body.StorageShapes.GetValueOrDefault(local.Type) is HirSliceShape)
 				return false;
 
-			if (local.IsParameter != (parameter || capture) || (parameter && (!local.Type.Equals(body.Signature.Parameters[index].Type)
+			var thunkContext = body.ForwardingThunk?.ContextReceiver == local.Id;
+			if (thunkContext && (local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is not HirReferenceShape { IsMutable: false }))
+				return false;
+
+			if (local.IsParameter != (parameter || capture || thunkContext) || (parameter && (!local.Type.Equals(body.Signature.Parameters[index].Type)
 				|| local.IsMutable || !IsValidParameter(body, body.Signature.Parameters[index]))))
 				return false;
 
@@ -125,6 +140,9 @@ internal static class HirVerifier
 					&& operation is not (HirSliceIndexPlace or HirSliceLength))
 					return null;
 
+				if (used is HirFormDefault { Formation: FormationContextKind.Embedded } && operation is not HirStructValue)
+					return null;
+
 				if (used is HirConstructionPlace && (operation is not HirCall constructor
 					|| constructor.ReceiverPlace != id || constructor.Selection.Receiver?.Source.Kind != HirReceiverKind.ConstructorDestination))
 					return null;
@@ -169,6 +187,10 @@ internal static class HirVerifier
 				case HirDefault argument when IsValidDefault(body, argument):
 					break;
 
+				case HirFormDefault formation when formation.Formation is FormationContextKind.General or FormationContextKind.Embedded
+					&& HirDefaultRecipe.IsSupported(formation.Type, body.StorageShapes):
+					break;
+
 				case HirLocalReference reference when Local(reference.Local) is { } local && local.Type.Equals(reference.Type):
 					break;
 
@@ -201,7 +223,8 @@ internal static class HirVerifier
 					break;
 
 				case HirMutation mutation:
-					if (Use(mutation.Place) is not HirLocalPlace { IsWritable: true } mutationPlace || !mutation.Selection.IsMutation
+					if (Use(mutation.Place) is not HirPlace { IsWritable: true } mutationPlace
+						|| mutationPlace is HirUnionPayloadPlace or HirConstructionPlace || !mutation.Selection.IsMutation
 						|| !mutation.Selection.IsValid() || !mutationPlace.Type.Equals(mutation.Selection.OperandType)
 						|| !mutation.Type.Equals(mutation.Selection.ResultType))
 						return false;
@@ -430,7 +453,8 @@ internal static class HirVerifier
 
 				case HirFunctionDelegate function:
 					if (body.StorageShapes.GetValueOrDefault(function.Type) is not HirDelegateShape { NativeAbi: null } functionShape
-						|| function.Target.Callable.IsDependent || !MatchesDelegateSignature(functionShape, function.Target))
+						|| function.Target.Callable.IsDependent || !MatchesDelegateSignature(functionShape, function.Target)
+						|| !MatchesForwardingThunk(body, function.Thunk, function.Type, function.Target, function.Origin, false))
 						return false;
 
 					break;
@@ -441,7 +465,8 @@ internal static class HirVerifier
 						|| Operand(method.ReceiverBorrow) is not HirBorrow { IsMutable: false } receiverBorrow
 						|| method.Target.Parameters[0] is not { PassingMode: HirPassingMode.ReadOnlyReference, Default: null } receiverParameter
 						|| !receiverParameter.Type.Equals(receiverBorrow.Type)
-						|| !MatchesDelegateSignature(methodShape, method.Target with { Parameters = method.Target.Parameters.RemoveAt(0) }))
+						|| !MatchesDelegateSignature(methodShape, method.Target with { Parameters = method.Target.Parameters.RemoveAt(0) })
+						|| !MatchesForwardingThunk(body, method.Thunk, method.Type, method.Target, method.Origin, true))
 						return false;
 
 					break;
@@ -630,7 +655,7 @@ internal static class HirVerifier
 
 				case HirFieldPlace field:
 					if (Use(field.Receiver) is not HirPlace fieldReceiver || !fieldReceiver.Type.Equals(field.Owner)
-						|| field.IsWritable != fieldReceiver.IsWritable
+						|| field.IsWritable != IsProjectionWritable(body, fieldReceiver)
 						|| body.StorageShapes.GetValueOrDefault(field.Owner) is not HirStructShape structure
 						|| field.FieldOrdinal < 0 || field.FieldOrdinal >= structure.Fields.Length
 						|| !field.Type.Equals(structure.Fields[field.FieldOrdinal].Type))
@@ -651,7 +676,7 @@ internal static class HirVerifier
 					if (Use(projection.Receiver) is not HirPlace arrayReceiver
 						|| body.StorageShapes.GetValueOrDefault(arrayReceiver.Type) is not HirArrayShape arrayShape
 						|| !projection.Type.Equals(arrayShape.Element) || projection.Extent != arrayShape.Extent
-						|| projection.IsWritable != arrayReceiver.IsWritable
+						|| projection.IsWritable != IsProjectionWritable(body, arrayReceiver)
 						|| Operand(projection.Index) is not { } subscript || !subscript.Type.Equals(TypeSymbol.Int.Identity)
 						|| projection.Receiver.Ordinal >= projection.Index.Ordinal)
 						return false;
@@ -1161,7 +1186,7 @@ internal static class HirVerifier
 							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape && initialValue is not HirBorrow)
 							return false;
 					}
-					else if (!local.IsMutable || local.Type.Equals(TypeSymbol.String.Identity)
+					else if (!local.IsMutable && !local.AllowsProjectionWrite || local.Type.Equals(TypeSymbol.String.Identity)
 						|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape or HirDelegateShape)
 					{
 						return false;
@@ -1214,6 +1239,13 @@ internal static class HirVerifier
 
 					break;
 
+				case HirDiscard discard:
+					if (Operand(discard.Value) is not { } discardedValue
+						|| !IsDiscardableResult(body, discardedValue.Type))
+						return false;
+
+					break;
+
 				case HirExpressionStatement statement:
 				{
 					var discarded = Operand(statement.Value);
@@ -1222,7 +1254,7 @@ internal static class HirVerifier
 						return false;
 
 					if (discarded is not (HirMutation or HirInlineAsm)
-						&& !(discarded is HirCall callValue && (IsScalar(callValue.Type) || callValue.Type.Equals(TypeSymbol.Void.Identity) || callValue.Type.Equals(TypeSymbol.String.Identity)))
+						&& !(discarded is HirCall callValue && IsDiscardableResult(body, callValue.Type))
 						&& !(discarded is HirOptionalChain chainValue && chainValue.Type.Equals(TypeSymbol.Void.Identity)))
 						return false;
 
@@ -1238,7 +1270,7 @@ internal static class HirVerifier
 			|| !Enumerable.Range(0, regionIds.Count).All(index => regionIds.Contains(new HirRegionId(body.Revision, index))))
 			return false;
 
-		return VerifyLexicalScope(body);
+		return VerifyLexicalScope(body) && VerifyForwardingBody(body);
 
 		bool IsLoopIncrement(HirOperation? operation)
 		{
@@ -1384,6 +1416,23 @@ internal static class HirVerifier
 
 			return valid;
 		}
+	}
+
+	/// <summary>
+	/// A discarded value must have a supported representation without cleanup obligations.
+	/// </summary>
+	private static bool IsDiscardableResult(HirBody body, TypeIdentity type)
+	{
+		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
+			|| body.StorageShapes.GetValueOrDefault(type) is HirEnumShape;
+	}
+
+	/// <summary>
+	/// A bare typed aggregate may permit projection writes without whole-binding reassignment.
+	/// </summary>
+	private static bool IsProjectionWritable(HirBody body, HirPlace receiver)
+	{
+		return receiver.IsWritable || receiver is HirLocalPlace local && body.Locals[local.Local.Ordinal].AllowsProjectionWrite;
 	}
 
 	/// <summary>
@@ -1707,6 +1756,74 @@ internal static class HirVerifier
 	/// Safe callable signatures contain only source parameters, with no
 	/// omitted operands or hidden thunk context.
 	/// </summary>
+	/// <summary>
+	/// Verifies the generated body against the originating delegate formation.
+	/// Independent revision, target and nominal delegate identities are mandatory.
+	/// </summary>
+	private static bool MatchesForwardingThunk(HirBody parent, HirBody child, TypeIdentity type, HirSignature target, HirOrigin origin, bool bound)
+	{
+		return !ReferenceEquals(parent.Revision, child.Revision)
+			&& ReferenceEquals(parent.Signature.Callable.Universe, child.Signature.Callable.Universe)
+			&& child.Root.Origin == origin && child.ForwardingThunk is { } thunk
+			&& thunk.DelegateType.Equals(type) && SameSignature(thunk.Target, target)
+			&& thunk.ContextReceiver.HasValue == bound && IsValid(child);
+	}
+
+	private static bool SameSignature(HirSignature left, HirSignature right)
+	{
+		return left.Callable.Equals(right.Callable) && left.ReturnType.Equals(right.ReturnType)
+			&& left.Parameters.SequenceEqual(right.Parameters);
+	}
+
+	/// <summary>
+	/// The generated body forwards every source parameter once, in order,
+	/// to the frozen target. A receiver is supplied only by its context slot.
+	/// </summary>
+	private static bool VerifyForwardingBody(HirBody body)
+	{
+		if (body.ForwardingThunk is not { } thunk)
+			return true;
+
+		var offset = thunk.ContextReceiver.HasValue ? 1 : 0;
+		if (!body.Signature.Callable.IsNominalDeclaration || body.Signature.Callable.Equals(thunk.Target.Callable)
+			|| thunk.Target.Callable.IsDependent || thunk.DelegateType.IsDependent
+			|| !ReferenceEquals(body.Signature.Callable.Universe, thunk.Target.Callable.Universe)
+			|| !body.Signature.ReturnType.Equals(thunk.Target.ReturnType)
+			|| thunk.Target.Parameters.Length != body.Signature.Parameters.Length + offset
+			|| !body.Signature.Parameters.SequenceEqual(thunk.Target.Parameters.Skip(offset))
+			|| body.Root.Statements.Length != 1 || !body.Root.OwnedCleanup.IsEmpty
+			|| body.Operations.Length != body.Signature.Parameters.Length + 2 + offset * 3)
+			return false;
+
+		var statement = body.GetOperation(body.Root.Statements[0]);
+		var invocation = statement switch
+		{
+			HirReturn { Value: { } value } => body.GetOperation(value),
+			HirExpressionStatement expression => body.GetOperation(expression.Value),
+			_ => null
+		};
+		if (invocation is not HirCall call || call.Selection.IsDelegate || call.Selection.IsNative || call.Selection.IsVariadic
+			|| call.Selection.Intrinsic is not null || call.Selection.ReceiverParameterCount != offset
+			|| !SameSignature(call.Signature, thunk.Target with { Parameters = body.Signature.Parameters })
+			|| call.WrittenArgumentCount != body.Signature.Parameters.Length
+			|| call.Arguments.Length != body.Signature.Parameters.Length)
+			return false;
+
+		for (var index = 0; index < call.Arguments.Length; index++)
+		{
+			if (body.GetOperation(call.Arguments[index]) is not HirLocalReference argument || argument.Local != body.Locals[index].Id)
+				return false;
+		}
+
+		if (thunk.ContextReceiver is not { } receiver)
+			return call.ReceiverPlace is null;
+
+		return call.ReceiverPlace is { } place && body.GetOperation(place) is HirDereferencePlace dereference
+			&& body.GetOperation(dereference.Reference) is HirLoad load
+			&& body.GetOperation(load.Place) is HirLocalPlace slot && slot.Local == receiver
+			&& call.Selection.Receiver?.ParameterType.Equals(thunk.Target.Parameters[0].Type) == true;
+	}
+
 	private static bool MatchesDelegateSignature(HirDelegateShape shape, HirSignature signature)
 	{
 		return shape.ReturnType.Equals(signature.ReturnType)
@@ -2292,6 +2409,7 @@ internal static class HirVerifier
 					&& (declaration.Initializer is null || Visit(declaration.Initializer.Value)),
 				HirReturn { Value: { } value } => Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
+				HirDiscard discard => Visit(discard.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),
 				HirFormatterWrite write => visible.Contains(write.Receiver)
 					&& write.Segments.OfType<HirFormatterValue>().All(segment => Visit(segment.Value)),

@@ -900,7 +900,14 @@ internal sealed class ExpressionValidator(
 					// Assignment is compiler-owned rather than overloadable, but it is still a
 					// BinaryExpressionSyntax and therefore receives a canonical descriptor too.
 					if (bin.Operator == "=")
-						_ = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
+					{
+						var store = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
+						context.ResolvedValueConversions.Remove(bin);
+						if (preboundRight is null && store.IsSuccess && store.LeftType is { } target && store.RightType is { } source
+							&& NumericConversionSemantics.DescribeAcceptedConversion(source, target) is { } conversion
+							&& NumericConversionSemantics.IsImplicitConversionAllowed(target, source, bin.Right, context))
+							context.ResolvedValueConversions[bin] = conversion;
+					}
 
 					break;
 				}
@@ -999,6 +1006,7 @@ internal sealed class ExpressionValidator(
 				break;
 			case DefaultExpressionSyntax defaultExpr:
 				{
+					context.ResolvedDefaultPlans.Remove(defaultExpr);
 					if (defaultExpr.TypeName is null)
 					{
 						// Bare 'default' is only target-typed inside a typed declaration or a bound
@@ -2184,7 +2192,11 @@ internal sealed class ExpressionValidator(
 				var plan = analyzer.GetDefaultPlan(defaultTy, formation, CurrentDefaultTier,
 					type => !ReferenceEquals(type, localRoot) && IsImportedDefaultType(type), Classification.Classify);
 				if (plan.IsEligible)
+				{
+					context.ResolvedDefaultPlans[defaultExpr] = plan;
 					return;
+				}
+
 				ReportDefaultPlanFailure(defaultExpr, defaultTy, plan, currentFileContext);
 				return;
 			}
@@ -2197,7 +2209,11 @@ internal sealed class ExpressionValidator(
 
 		var planFallback = analyzer.GetDefaultPlan(defaultTy, formation, CurrentDefaultTier, IsImportedDefaultType, Classification.Classify);
 		if (planFallback.IsEligible)
+		{
+			context.ResolvedDefaultPlans[defaultExpr] = planFallback;
 			return;
+		}
+
 		ReportDefaultPlanFailure(defaultExpr, defaultTy, planFallback, currentFileContext);
 	}
 
@@ -2240,6 +2256,7 @@ internal sealed class ExpressionValidator(
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 		// Struct-field slots are Embedded; union variant slots are NOT struct fields and
 		// keep General semantics, so a raw-pointer variant payload does not get the embedded privilege.
+		context.ResolvedDefaultPlans.Remove(defaultExpr);
 		var formation = slotFormation ?? new EmbeddedFormationContext($"{ownerTypeName}.{memberName}");
 		var analyzer = context.Defaultability;
 
@@ -2660,7 +2677,9 @@ internal sealed class ExpressionValidator(
 			// group/lambda check above already verified assignability. Defaults were
 			// checked against the field type inside BindFieldSlotDefault.
 			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
-			if (initType is null || !field.Type.Equals(initType))
+			var selectedType = init.Expression is DefaultExpressionSyntax writtenDefault
+				? context.ResolvedDefaultPlans.GetValueOrDefault(writtenDefault)?.Type : initType;
+			if (selectedType is null || !field.Type.Equals(selectedType))
 				exact = false;
 
 			selectedOrdinals.Add(structType.Fields.IndexOf(field));
@@ -3973,6 +3992,7 @@ internal sealed class ExpressionValidator(
 	/// </summary>
 	private void CheckParenthesizedStructInitialization(ParenthesizedStructInitializerExpressionSyntax expr, SymbolTable scope)
 	{
+		context.ResolvedStructInitializers.Remove(expr);
 		if (expr.ResolvedStructTypeName is null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -3998,6 +4018,9 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
+		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
+		var selectedOrdinals = new List<int>();
+		var exact = true;
 		foreach (var init in expr.Initializers)
 		{
 			var field = structType.FindField(init.MemberName);
@@ -4029,7 +4052,22 @@ internal sealed class ExpressionValidator(
 			{
 				Check(init.Expression, scope);
 			}
+
+			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
+			var selectedType = init.Expression is DefaultExpressionSyntax writtenDefault
+				? context.ResolvedDefaultPlans.GetValueOrDefault(writtenDefault)?.Type : initType;
+			if (selectedType is null || !field.Type.Equals(selectedType))
+				exact = false;
+
+			selectedOrdinals.Add(structType.Fields.IndexOf(field));
 		}
+
+		if (exact && context.Diagnostics.Diagnostics.Count == diagnosticCount
+			&& selectedOrdinals.Count == expr.Initializers.Count && selectedOrdinals.Count == structType.Fields.Count
+			&& selectedOrdinals.All(ordinal => ordinal >= 0) && selectedOrdinals.Distinct().Count() == selectedOrdinals.Count
+			&& !context.HasInvalidAggregateMembers(structType.Name, isUnion: false)
+			&& !OwnershipTypeFacts.NeedsDestruction(structType, context))
+			context.ResolvedStructInitializers[expr] = (structType, [.. selectedOrdinals]);
 	}
 
 	/// <summary>
@@ -4306,8 +4344,19 @@ internal sealed class ExpressionValidator(
 		if (selected is ScalarUnaryKind.PrefixIncrement or ScalarUnaryKind.PrefixDecrement
 			or ScalarUnaryKind.PostfixIncrement or ScalarUnaryKind.PostfixDecrement)
 		{
-			if (unary.Operand is not IdentifierExpressionSyntax identifier
-				|| scope.Lookup(identifier.Name) is not VariableSymbol { IsMutable: true, IsGlobal: false })
+			// Only selected storage paths may reach the mutation adapter.
+			// Its place contract also checks the writable capability.
+			var operandSyntax = unary.Operand;
+			var hasPlace = operandSyntax is IdentifierExpressionSyntax identifier
+				&& scope.Lookup(identifier.Name) is VariableSymbol { IsMutable: true }
+				|| context.ResolvedGlobalPlaces.ContainsKey(operandSyntax)
+				|| context.ResolvedReceiverFields.ContainsKey(operandSyntax)
+				|| operandSyntax is MemberAccessExpressionSyntax member && context.ResolvedFieldPlaces.ContainsKey(member)
+				|| operandSyntax is IndexExpressionSyntax index && (context.ResolvedArrayPlaces.ContainsKey(index)
+					|| context.ResolvedSlicePlaces.ContainsKey(index) || context.ResolvedRawPointerPlaces.ContainsKey(index))
+				|| operandSyntax is UnaryExpressionSyntax { Operator: "*" } dereference
+					&& context.ResolvedRawUnaryExpressions.ContainsKey(dereference);
+			if (!hasPlace)
 				return;
 		}
 

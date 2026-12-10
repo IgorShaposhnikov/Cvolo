@@ -2,6 +2,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -940,6 +941,223 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.NotEqual(bodies[0].Specialization, bodies[1].Specialization);
 	}
 
+	/// <summary>
+	/// A ready generated body may require ownership facts that become
+	/// available only after specialization validation has completed.
+	/// </summary>
+	[Fact]
+	public void ReadyGenericBodiesRetainOwnershipAndCleanup()
+	{
+		var (_, context) = AnalyzeProject("Generics/BoundGenericOwnership.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var calls = caller.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		var bodies = new List<HirBody>();
+		foreach (var call in calls)
+		{
+			var generated = Assert.Single(context.MonomorphizedFunctionDecls, function =>
+				context.GetSelectedCallableIdentity(context.GetGeneratedFunctionSymbol(function)).Equals(call.Signature.Callable));
+			var body = Assert.IsType<HirBody>(context.GetHirBody(generated));
+			Assert.True(HirVerifier.IsValid(body));
+			Assert.Equal(call.Signature.Callable, body.Signature.Callable);
+			Assert.NotNull(body.Specialization);
+			var shape = Assert.Single(body.StorageShapes.Values.OfType<HirStructShape>());
+			Assert.NotNull(shape.Destructor);
+			var locals = body.Operations.OfType<HirDeclaration>().ToArray();
+			Assert.Equal(2, locals.Length);
+			Assert.IsType<HirOwnedMove>(body.GetOperation(locals[1].Initializer!.Value));
+			Assert.Equal(new[] { locals[1].Local, locals[0].Local }, body.Root.OwnedCleanup.ToArray());
+			bodies.Add(body);
+		}
+
+		Assert.NotEqual(bodies[0].Specialization, bodies[1].Specialization);
+		Assert.NotSame(bodies[0].Revision, bodies[1].Revision);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GeneratedOwnershipPreservesNativeExecution(string optimization)
+	{
+		const string file = "Generics/BoundGenericOwnership.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundGenericOwnership", "Generics");
+		Assert.Equal(0, runCode);
+		Assert.Equal("7\n7", output.Trim().Replace("\r\n", "\n"));
+	}
+
+	/// <summary>
+	/// Contextual and nested struct literals retain selected declaration
+	/// slots independently of written order and initializer syntax.
+	/// </summary>
+	[Fact]
+	public void ContextualStructInitializersRetainSelectedSlots()
+	{
+		var (_, context) = AnalyzeProject("NamedFieldSeparators/BoundContextualInitializers.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var values = body.Operations.OfType<HirStructValue>().ToArray();
+		Assert.Equal(4, values.Length);
+		Assert.Equal(new[] { 1, 0 }, values[0].Fields.Select(field => field.FieldOrdinal).ToArray());
+		Assert.Equal(new[] { 0 }, values[1].Fields.Select(field => field.FieldOrdinal).ToArray());
+		Assert.Equal(new[] { 1, 0 }, values[2].Fields.Select(field => field.FieldOrdinal).ToArray());
+		Assert.Equal(new[] { 0, 1 }, values[3].Fields.Select(field => field.FieldOrdinal).ToArray());
+		var invalid = values[0] with { Fields = [values[0].Fields[0], values[0].Fields[1] with { FieldOrdinal = 1 }] };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ContextualInitializersPreserveNativeExecution(string optimization)
+	{
+		const string file = "NamedFieldSeparators/BoundContextualInitializers.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundContextualInitializers", "NamedFieldSeparators");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Written defaults are not omitted call arguments and preserve the
+	/// formation context and concrete aggregate storage recipe.
+	/// </summary>
+	[Fact]
+	public void DefaultExpressionsRetainFormation()
+	{
+		var (_, context) = AnalyzeProject("ContextualDefault/BoundDefaultFormation.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var formations = body.Operations.OfType<HirFormDefault>().ToArray();
+		Assert.Equal(4, formations.Length);
+		Assert.Equal(FormationContextKind.General, formations[0].Formation);
+		Assert.Equal(TypeSymbol.Int.Identity, formations[0].Type);
+		Assert.Equal(FormationContextKind.Embedded, formations[1].Formation);
+		Assert.Equal(FormationContextKind.General, formations[2].Formation);
+		Assert.Equal(FormationContextKind.General, formations[3].Formation);
+		Assert.IsType<HirStructShape>(body.StorageShapes[formations[2].Type]);
+		Assert.IsType<HirArrayShape>(body.StorageShapes[formations[3].Type]);
+		Assert.Empty(body.Operations.OfType<HirDefault>());
+		var invalid = formations[0] with { Formation = FormationContextKind.Embedded };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DefaultFormationPreservesNativeExecution(string optimization)
+	{
+		const string file = "ContextualDefault/BoundDefaultFormation.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundDefaultFormation", "ContextualDefault");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Projected mutations use one writable place and explicit discard
+	/// retains the evaluated call and its original result type.
+	/// </summary>
+	[Fact]
+	public void ProjectedMutationsAndDiscardsRetainSelectedOperations()
+	{
+		var (_, context) = AnalyzeProject("IncrementDecrement/BoundProjectedMutation.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var mutations = body.Operations.OfType<HirMutation>().ToArray();
+		Assert.Equal(2, mutations.Length);
+		Assert.Equal(ScalarUnaryKind.PostfixIncrement, mutations[0].Selection.Kind);
+		Assert.IsType<HirFieldPlace>(body.GetOperation(mutations[0].Place));
+		Assert.Equal(ScalarUnaryKind.PrefixIncrement, mutations[1].Selection.Kind);
+		var index = Assert.IsType<HirIndexPlace>(body.GetOperation(mutations[1].Place));
+		var array = Assert.IsType<HirLocalPlace>(body.GetOperation(index.Receiver));
+		Assert.False(array.IsWritable);
+		Assert.True(index.IsWritable);
+		var arrayLocal = body.Locals[array.Local.Ordinal];
+		Assert.True(arrayLocal.AllowsProjectionWrite);
+		Assert.False(HirVerifier.IsValid(body with { Locals = body.Locals.SetItem(array.Local.Ordinal, arrayLocal with { AllowsProjectionWrite = false }) }));
+		Assert.IsType<HirCall>(body.GetOperation(index.Index));
+		var discard = Assert.Single(body.Operations.OfType<HirDiscard>());
+		var discarded = Assert.IsType<HirCall>(body.GetOperation(discard.Value));
+		Assert.Equal(TypeSymbol.Int.Identity, discarded.Type);
+		Assert.Equal(2, body.Operations.OfType<HirCall>().Count());
+
+		var invalid = mutations[1] with { Place = index.Index };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ProjectedMutationPreservesNativeExecution(string optimization)
+	{
+		const string file = "IncrementDecrement/BoundProjectedMutation.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundProjectedMutation", "IncrementDecrement");
+		Assert.Equal(0, runCode);
+		Assert.Equal("index\ndiscard", output.Trim().Replace("\r\n", "\n"));
+	}
+
+	/// <summary>
+	/// Checked numeric boundary conversions retain the original value type
+	/// and the concrete destination type without rerunning applicability.
+	/// </summary>
+	[Fact]
+	public void NumericBoundariesRetainSelectedConversions()
+	{
+		var (_, context) = AnalyzeProject("NumericConversions/BoundNumericBoundaries.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var width = Assert.Single(body.Operations.OfType<HirIntegerConversion>());
+		Assert.Equal(TypeSymbol.Int.Identity, width.SourceType);
+		Assert.Equal(TypeSymbol.Short.Identity, width.Type);
+		var floating = body.Operations.OfType<HirFloatingConversion>().ToArray();
+		Assert.Equal(2, floating.Length);
+		Assert.Equal(BinaryNumericConversionKind.IntegerToFloating, floating[0].Kind);
+		Assert.Equal(TypeSymbol.Short.Identity, floating[0].SourceType);
+		Assert.Equal(TypeSymbol.Float.Identity, floating[0].Type);
+		var store = Assert.Single(body.Operations.OfType<HirAssignment>());
+		Assert.Equal(floating[0].Id, store.Value);
+		Assert.Equal(BinaryNumericConversionKind.FloatToDouble, floating[1].Kind);
+		var returned = Assert.Single(body.Operations.OfType<HirReturn>());
+		Assert.Equal(floating[1].Id, returned.Value);
+		var invalid = floating[0] with { SourceType = TypeSymbol.Bool.Identity };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+
+		var initialize = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Initialize");
+		var initializerBody = Assert.IsType<HirBody>(context.GetHirBody(initialize));
+		Assert.True(HirVerifier.IsValid(initializerBody));
+		var initialization = Assert.Single(initializerBody.Operations.OfType<HirFloatingConversion>());
+		Assert.Equal(BinaryNumericConversionKind.FloatToDouble, initialization.Kind);
+		Assert.Equal(TypeSymbol.Float.Identity, initialization.SourceType);
+		Assert.Equal(TypeSymbol.Double.Identity, initialization.Type);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NumericBoundariesPreserveNativeExecution(string optimization)
+	{
+		const string file = "NumericConversions/BoundNumericBoundaries.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundNumericBoundaries", "NumericConversions");
+		Assert.Equal(0, runCode);
+	}
+
 	[Fact]
 	public void GeneratedAssociatedBodyRetainsSelectedIdentity()
 	{
@@ -1179,6 +1397,15 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var creation = Assert.Single(body.Operations.OfType<HirFunctionDelegate>());
 		var target = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Increment").Value;
 		Assert.Equal(context.GetSelectedCallableIdentity(target), creation.Target.Callable);
+		Assert.True(HirVerifier.IsValid(creation.Thunk));
+		Assert.NotSame(body.Revision, creation.Thunk.Revision);
+		Assert.NotEqual(creation.Target.Callable, creation.Thunk.Signature.Callable);
+		Assert.Null(creation.Thunk.ForwardingThunk!.ContextReceiver);
+		var forward = Assert.Single(creation.Thunk.Operations.OfType<HirCall>());
+		Assert.Equal(creation.Target.Callable, forward.Signature.Callable);
+		Assert.Equal(creation.Thunk.Locals[0].Id, Assert.IsType<HirLocalReference>(creation.Thunk.GetOperation(Assert.Single(forward.Arguments))).Local);
+		var malformed = creation.Thunk with { ForwardingThunk = creation.Thunk.ForwardingThunk with { Target = creation.Target with { ReturnType = TypeSymbol.Bool.Identity } } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(creation.Id.Ordinal, creation with { Thunk = malformed }) }));
 		var call = Assert.Single(body.Operations.OfType<HirCall>(), candidate => candidate.Selection.IsDelegate);
 		Assert.Equal(creation.Type, call.Signature.Callable);
 		Assert.NotEqual(creation.Target.Callable, call.Signature.Callable);
@@ -1230,6 +1457,18 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(borrow.IsMutable);
 		Assert.Equal(formation.Target.Parameters[0].Type, borrow.Type);
 		Assert.Equal(HirPassingMode.ReadOnlyReference, formation.Target.Parameters[0].PassingMode);
+		Assert.True(HirVerifier.IsValid(formation.Thunk));
+		Assert.NotSame(body.Revision, formation.Thunk.Revision);
+		var contextReceiver = formation.Thunk.ForwardingThunk!.ContextReceiver;
+		Assert.NotNull(contextReceiver);
+		Assert.Equal(formation.Target.Parameters.Length - 1, formation.Thunk.Signature.Parameters.Length);
+		var forwarded = Assert.Single(formation.Thunk.Operations.OfType<HirCall>());
+		Assert.Equal(formation.Target.Callable, forwarded.Signature.Callable);
+		var forwardedPlace = Assert.IsType<HirDereferencePlace>(formation.Thunk.GetOperation(forwarded.ReceiverPlace!.Value));
+		var contextLoad = Assert.IsType<HirLoad>(formation.Thunk.GetOperation(forwardedPlace.Reference));
+		Assert.Equal(contextReceiver, Assert.IsType<HirLocalPlace>(formation.Thunk.GetOperation(contextLoad.Place)).Local);
+		var missingContext = formation.Thunk with { ForwardingThunk = formation.Thunk.ForwardingThunk with { ContextReceiver = null } };
+		Assert.False(HirVerifier.IsValid(missingContext));
 		if (throughReference)
 		{
 			var referent = Assert.IsType<HirDereferencePlace>(body.GetOperation(borrow.Place));
@@ -1602,6 +1841,15 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(TypeSymbol.Byte.Identity, shape.Storage);
 		Assert.Equal(shape.Type, flags.Type);
 		Assert.Equal(2, body.Operations.OfType<HirBinary>().Count(operation => operation.Builtin == BuiltinBinaryOperatorKind.EnumComparison));
+
+		var discard = Assert.Single(body.Operations.OfType<HirDiscard>());
+		var discardedCall = Assert.IsType<HirCall>(body.GetOperation(discard.Value));
+		var statement = Assert.Single(body.Operations.OfType<HirExpressionStatement>());
+		var statementCall = Assert.IsType<HirCall>(body.GetOperation(statement.Value));
+		Assert.IsType<HirEnumShape>(body.StorageShapes[discardedCall.Type]);
+		Assert.Equal(discardedCall.Type, statementCall.Type);
+		Assert.Equal(discardedCall.Signature.Callable, statementCall.Signature.Callable);
+		Assert.NotEqual(discardedCall.Id, statementCall.Id);
 		Assert.False(HirVerifier.IsValid(body with
 		{
 			Operations = body.Operations.SetItem(flags.Id.Ordinal, flags with { Operator = "+" })

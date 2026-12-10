@@ -48,8 +48,15 @@ int Calculate()
     return scaled.Value;
 }
 
+State ReadState()
+{
+    return State.First;
+}
+
 bool CheckEnums()
 {
+    _ = ReadState();
+    ReadState();
     Permissions flags = Permissions.Read | Permissions.Write;
     return flags != Permissions.None && State.First < State.Second;
 }

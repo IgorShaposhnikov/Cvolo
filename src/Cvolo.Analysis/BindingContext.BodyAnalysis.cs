@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -129,6 +130,11 @@ public sealed partial class BindingContext
 	/// Uses the current semantic universe's declaration identity for a lambda,
 	/// independent of its target delegate type or display name.
 	/// </summary>
+	internal TypeIdentity AllocateThunkIdentity()
+	{
+		return _typeUniverse.AllocateDeclaration();
+	}
+
 	internal TypeIdentity GetLambdaIdentity(LambdaExpressionSyntax lambda)
 	{
 		return GetGenericOwner(lambda);
@@ -150,6 +156,44 @@ public sealed partial class BindingContext
 		}
 
 		return null;
+	}
+
+	/// <summary>
+	/// Publishes static storage under the exact registered declaration.
+	/// The legacy emitter reads the same immutable plan through its symbol.
+	/// </summary>
+	internal void PublishGlobalInitializer(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol, StaticInitializerPlan plan)
+	{
+		if (symbol.IsForeign || symbol.DeclaringUnit is not { } unit || ExternalPackageUnits.Contains(unit)
+			|| !FileContexts.TryGetValue(unit, out var file) || GetHirGlobalStorage(symbol) is not { } storage)
+			return;
+
+		var kind = declaration.Initializer switch
+		{
+			null => HirGlobalInitializerKind.ImplicitStorage,
+			DefaultExpressionSyntax => HirGlobalInitializerKind.ExplicitDefault,
+			_ => HirGlobalInitializerKind.ExplicitValue
+		};
+
+		TypeIdentity? callable = null;
+		if (plan is StaticFunctionInitializer relocation)
+		{
+			if (declaration.Initializer is not { } expression || !ResolvedFunctionConversions.TryGetValue(expression, out var selected)
+				|| selected.Name != relocation.FunctionName)
+				return;
+
+			callable = GetSelectedCallableIdentity(selected);
+		}
+
+		var origin = new HirOrigin(file.FilePath, declaration.Initializer?.Span ?? declaration.Span);
+		var initializer = new HirGlobalInitializer(storage, origin, kind, plan, callable);
+		if (initializer.MatchesStorage(symbol.Type, Target.PointerBytes * 8))
+			symbol.BoundStaticInitializer = initializer;
+	}
+
+	internal HirGlobalInitializer? GetHirGlobalInitializer(GlobalVariableDeclarationSyntax declaration)
+	{
+		return GlobalVariables.FirstOrDefault(entry => ReferenceEquals(entry.Node, declaration)).Symbol?.BoundStaticInitializer;
 	}
 
 	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
@@ -211,9 +255,14 @@ public sealed partial class BindingContext
 	/// Generated bodies are eligible only after deferred validation and closure
 	/// of rejected specialization dependencies. Reuse their registered symbol
 	/// and canonical specialization key; do not bind their syntax a second time.
+	/// After ownership analysis, retry only unpublished ready bodies that
+	/// require the newly available ownership facts.
 	/// </summary>
-	internal void PublishReadyGeneratedHir()
+	internal void PublishReadyGeneratedHir(bool ownershipReady = false)
 	{
+		if (ownershipReady && Diagnostics.HasErrors)
+			return;
+
 		var keys = new Dictionary<FunctionSymbol, TypeIdentity>(ReferenceEqualityComparer.Instance);
 		foreach (var (key, symbol) in _functionSpecializations)
 		{
@@ -234,7 +283,7 @@ public sealed partial class BindingContext
 
 				CurrentUnit = unit;
 				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol));
+				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol), ownershipReady);
 			}
 		}
 		finally

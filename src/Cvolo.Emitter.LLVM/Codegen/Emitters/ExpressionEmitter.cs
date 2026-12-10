@@ -1107,6 +1107,12 @@ internal sealed class ExpressionEmitter(
 		}
 
 		var right = Emit(bin.Right);
+		if (BindingContext.TryGetResolvedValueConversion(bin, out var selectedConversion))
+		{
+			right = ApplyBinaryConversion(right, selectedConversion, "store");
+			rTy = selectedConversion.TargetType;
+		}
+
 		var llvmTy = LowerType(rTy);
 
 		// 4. Handle Heap-Allocated owning handles

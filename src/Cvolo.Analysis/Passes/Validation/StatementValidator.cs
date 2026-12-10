@@ -737,6 +737,7 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private void CheckVariableDeclaration(VariableDeclarationSyntax varDecl, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding = null)
 	{
+		context.ResolvedValueConversions.Remove(varDecl);
 		var existing = scope.Lookup(varDecl.Name);
 		if (existing is not null)
 		{
@@ -864,6 +865,7 @@ internal sealed class StatementValidator(
 			var initializerType = isTryCall ? projectedInitializerType
 				: declaredDelegateType is null && varDecl.Initializer != null ? GetExpressionType(varDecl.Initializer, scope, declaredType) : null;
 
+			var originalInitializerType = initializerType;
 			// Implicit Dereference: If target is value but initializer is a pointer, unwrap it
 			if (initializerType is PointerTypeSymbol ptr && resolvedType is not PointerTypeSymbol)
 			{
@@ -883,6 +885,10 @@ internal sealed class StatementValidator(
 					initializerType,
 					varDecl.Initializer,
 					context);
+
+				if (!isTryCall && isImplicitConversion && ReferenceEquals(originalInitializerType, initializerType)
+					&& NumericConversionSemantics.DescribeAcceptedConversion(initializerType, resolvedType) is { } conversion)
+					context.ResolvedValueConversions[varDecl] = conversion;
 
 				if (initializerType.Equals(TypeSymbol.Null) && _validation.UnsafeDepth > 0)
 				{
@@ -1013,6 +1019,7 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private void CheckReturnStatement(ReturnStatementSyntax ret, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
 	{
+		context.ResolvedValueConversions.Remove(ret);
 		if (ret.Expression is null)
 			return;
 
@@ -1040,6 +1047,7 @@ internal sealed class StatementValidator(
 
 		if (actualType != null && expectedType != null)
 		{
+			var originalActualType = actualType;
 			// Implicit Dereference: If expected is value but actual returned is a pointer, unwrap it
 			if (actualType is PointerTypeSymbol ptr && expectedType is not PointerTypeSymbol)
 			{
@@ -1067,6 +1075,10 @@ internal sealed class StatementValidator(
 					actualType,
 					ret.Expression,
 					context);
+
+				if (isImplicitConversion && ReferenceEquals(originalActualType, actualType)
+					&& NumericConversionSemantics.DescribeAcceptedConversion(actualType, expectedType) is { } conversion)
+					context.ResolvedValueConversions[ret] = conversion;
 
 				if (!isValidNull && !isImplicitConversion)
 				{

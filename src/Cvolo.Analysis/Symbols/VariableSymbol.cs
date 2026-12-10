@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Constants;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Symbols.Base;
 
@@ -40,7 +41,9 @@ public sealed class VariableSymbol(string name, TypeSymbol type, bool isMutable)
 	/// Declaration-bound static storage plan, required for defined globals
 	/// after semantic validation. Foreign globals have no initializer.
 	/// </summary>
-	public StaticInitializerPlan? StaticInitializer { get; internal set; }
+	public StaticInitializerPlan? StaticInitializer => BoundStaticInitializer?.Plan;
+
+	internal HirGlobalInitializer? BoundStaticInitializer { get; set; }
 
 	public bool IsRawPointer { get; set; } = false;
 

@@ -8,6 +8,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Passes.Validation;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -40,6 +41,12 @@ internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Orig
 	/// independently of whether the stored value has a destructor.
 	/// </summary>
 	internal bool IsHeapAllocated { get; init; }
+
+	/// <summary>
+	/// Legacy bare typed aggregate storage permits member and element writes
+	/// without permitting reassignment of the complete local binding.
+	/// </summary>
+	internal bool AllowsProjectionWrite { get; init; }
 }
 
 /// <summary>
@@ -86,6 +93,14 @@ internal sealed record HirStringView(HirOperationId Id, HirOrigin Origin, TypeId
 /// </summary>
 internal sealed record HirLayoutConstant(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Value) : HirValue(Id, Origin, Type);
 internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Forms an explicitly requested semantic default. The frozen storage graph
+/// determines scalar zero, canonical None and recursive aggregate formation;
+/// this is not an omitted call argument or an arbitrary zero-byte image.
+/// </summary>
+internal sealed record HirFormDefault(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	FormationContextKind Formation) : HirValue(Id, Origin, Type);
 internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirValue(Id, Origin, Type);
 
 /// <summary>
@@ -278,7 +293,7 @@ internal sealed record HirInlineAsm(HirOperationId Id, HirOrigin Origin, TypeIde
 /// No closure environment or physical thunk address is part of HIR.
 /// </summary>
 internal sealed record HirFunctionDelegate(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
-	HirSignature Target) : HirValue(Id, Origin, Type);
+	HirSignature Target, HirBody Thunk) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// Captures a read-only borrow of the selected instance method's receiver.
@@ -286,7 +301,7 @@ internal sealed record HirFunctionDelegate(HirOperationId Id, HirOrigin Origin, 
 /// that obligation belongs to lifetime and escape analysis, not HIR binding.
 /// </summary>
 internal sealed record HirBoundMethodDelegate(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
-	HirSignature Target, HirOperationId ReceiverBorrow) : HirValue(Id, Origin, Type);
+	HirSignature Target, HirOperationId ReceiverBorrow, HirBody Thunk) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// A native function pointer has no captured context or safe thunk.
@@ -304,6 +319,8 @@ internal sealed record HirLambda(HirOperationId Id, HirOrigin Origin, TypeIdenti
 	HirBody Implementation, ImmutableArray<HirOperationId> Captures) : HirValue(Id, Origin, Type);
 
 internal sealed record HirCaptureSlot(HirLocalId Local, TypeIdentity Type, LambdaCaptureMode Mode);
+
+internal sealed record HirForwardingThunk(TypeIdentity DelegateType, HirSignature Target, HirLocalId? ContextReceiver);
 
 /// <summary>
 /// An addressable local is distinct from reading its value. The assignment
@@ -634,6 +651,12 @@ internal sealed record HirFormatterWrite(HirOperationId Id, HirOrigin Origin, Hi
 internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>
+/// Explicitly discards an evaluated value without creating a destination
+/// or changing the selected result type. Owned results need a cleanup plan.
+/// </summary>
+internal sealed record HirDiscard(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
+
+/// <summary>
 /// A body-local lexical region. Statement order is independent of postorder
 /// storage; loop conditions are evaluated again on each iteration.
 /// </summary>
@@ -682,6 +705,13 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// </summary>
 	internal HirOrigin? LambdaOrigin { get; init; }
 	internal ImmutableArray<HirCaptureSlot> CaptureSlots { get; init; } = [];
+
+	/// <summary>
+	/// A generated forwarding body consumes the uniform delegate context.
+	/// A bound method has one read-only reference slot after the source
+	/// parameters; a free function ignores its null context.
+	/// </summary>
+	internal HirForwardingThunk? ForwardingThunk { get; init; }
 
 	/// <summary>
 	/// Body-wide permission comes from the checked callable modifier or

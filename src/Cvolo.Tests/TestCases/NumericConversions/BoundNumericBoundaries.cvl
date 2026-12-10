@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: Implicit numeric conversions at local initialization,
+/// assignment and return preserve the selected source and target types.
+/// </summary>
+double Calculate()
+{
+    short small = 123;
+    var float value = 0.0f;
+    value = small;
+    return value;
+}
+
+double Initialize(float value)
+{
+    double result = value;
+    return result;
+}
+
+int main()
+{
+    if (Calculate() == 123.0 && Initialize(123.0f) == 123.0)
+    {
+        return 0;
+    }
+
+    return 1;
+}

@@ -295,6 +295,20 @@ public sealed partial class BindingContext
 	public Dictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> ResolvedBinaryExpressions { get; } = [];
 
 	/// <summary>
+	/// Selected nonidentity numeric conversions at declaration, store and
+	/// return boundaries. The boundary, not a shared operand node, owns the conversion.
+	/// </summary>
+	internal Dictionary<SyntaxNode, BinaryOperandConversion> ResolvedValueConversions { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Returns the numeric conversion selected during binding for the given value boundary.
+	/// </summary>
+	public bool TryGetResolvedValueConversion(SyntaxNode boundary, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BinaryOperandConversion? conversion)
+	{
+		return ResolvedValueConversions.TryGetValue(boundary, out conversion);
+	}
+
+	/// <summary>
 	/// Selected builtin scalar unary operations from ordinary validation.
 	/// Unsupported forms and user-defined operators have no scalar entry.
 	/// </summary>
@@ -357,7 +371,7 @@ public sealed partial class BindingContext
 	/// Fully selected non-owning struct literal slots from ordinary binding,
 	/// in written evaluation order. Reusable aggregate queries retain their own facts.
 	/// </summary>
-	internal Dictionary<StructInitializationExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> ResolvedStructInitializers { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<ExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> ResolvedStructInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Fully selected resource literal slots, in written evaluation order.
@@ -946,6 +960,12 @@ public sealed partial class BindingContext
 	/// (call arguments, cast operands, conditional arms) never inherit the privilege.
 	/// </summary>
 	public Dictionary<DefaultExpressionSyntax, TypeSymbol> ContextualDefaultTypes { get; } = [];
+
+	/// <summary>
+	/// Successful defaultability verdicts for concrete source expressions.
+	/// The formation context belongs to this exact occurrence.
+	/// </summary>
+	internal Dictionary<DefaultExpressionSyntax, DefaultPlan> ResolvedDefaultPlans { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// The package that owns each packaged unit. A package contributes two kinds of unit - the API
