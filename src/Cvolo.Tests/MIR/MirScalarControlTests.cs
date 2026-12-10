@@ -268,6 +268,12 @@ public sealed class MirScalarControlTests : CompilerTestBase
 		var (hir, graph) = Lower("OptionalChaining/BoundDelegateChain/BoundDelegateChain.cvl", name);
 		var chain = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
 		var selected = Assert.IsType<HirOptionalDelegate>(chain.Member);
+		var formation = Assert.Single(hir.Operations.OfType<HirOptionValue>(), value => value.Payload.HasValue);
+		var formedCallable = Assert.IsType<HirLocalReference>(hir.GetOperation(formation.Payload!.Value));
+		var shape = Assert.IsType<HirOptionShape>(hir.StorageShapes[formation.Type]);
+		Assert.Equal(shape.SomeOrdinal, formation.VariantOrdinal);
+		Assert.Equal(shape.Payload, formedCallable.Type);
+		Assert.Equal(selected.Selection.Signature.Callable, formedCallable.Type);
 		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
 		var some = graph.Blocks[branch.Some.Target.Ordinal];
 		var none = graph.Blocks[branch.None.Target.Ordinal];
