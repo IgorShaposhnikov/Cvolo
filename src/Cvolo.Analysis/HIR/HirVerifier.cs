@@ -20,6 +20,13 @@ internal static class HirVerifier
 				|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))
 			return false;
 
+		if (body.LambdaOrigin is null && !body.CaptureSlots.IsEmpty
+			|| body.LambdaOrigin is not null && (body.Receiver is not null || body.ConstructorOwner is not null
+				|| body.DestructorOwner is not null || body.Delegation is not null || body.AllowsUnsafe
+				|| body.LambdaOrigin.FilePath != body.Root.Origin.FilePath)
+			|| body.Locals.Length < body.Signature.Parameters.Length + body.CaptureSlots.Length)
+			return false;
+
 		for (var index = 0; index < body.Locals.Length; index++)
 		{
 			var local = body.Locals[index];
@@ -28,9 +35,19 @@ internal static class HirVerifier
 				return false;
 
 			var parameter = index < body.Signature.Parameters.Length;
-			if (local.IsParameter != parameter || (parameter && (!local.Type.Equals(body.Signature.Parameters[index].Type)
+			var captureIndex = index - body.Signature.Parameters.Length;
+			var capture = captureIndex >= 0 && captureIndex < body.CaptureSlots.Length;
+			if (local.IsParameter != (parameter || capture) || (parameter && (!local.Type.Equals(body.Signature.Parameters[index].Type)
 				|| local.IsMutable || !IsValidParameter(body, body.Signature.Parameters[index]))))
 				return false;
+
+			if (capture)
+			{
+				var slot = body.CaptureSlots[captureIndex];
+				if (slot.Local != local.Id || local.IsMutable || !slot.Type.Equals(local.Type) || !IsScalar(slot.Type)
+					|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
+					return false;
+			}
 		}
 
 		if (body.Receiver is { } receiverLocal && (body.Signature.Parameters.IsEmpty
@@ -263,11 +280,71 @@ internal static class HirVerifier
 					break;
 				}
 
+				case HirFunctionDelegate function:
+					if (body.StorageShapes.GetValueOrDefault(function.Type) is not HirDelegateShape { NativeAbi: null } functionShape
+						|| function.Target.Callable.IsDependent || !MatchesDelegateSignature(functionShape, function.Target))
+						return false;
+
+					break;
+
+				case HirBoundMethodDelegate method:
+					if (body.StorageShapes.GetValueOrDefault(method.Type) is not HirDelegateShape { NativeAbi: null } methodShape
+						|| method.Target.Callable.IsDependent || method.Target.Parameters.IsEmpty
+						|| Operand(method.ReceiverBorrow) is not HirBorrow { IsMutable: false } receiverBorrow
+						|| method.Target.Parameters[0] is not { PassingMode: HirPassingMode.ReadOnlyReference, Default: null } receiverParameter
+						|| !receiverParameter.Type.Equals(receiverBorrow.Type)
+						|| !MatchesDelegateSignature(methodShape, method.Target with { Parameters = method.Target.Parameters.RemoveAt(0) }))
+						return false;
+
+					break;
+
+				case HirNativeFunctionAddress address:
+					if (body.StorageShapes.GetValueOrDefault(address.Type) is not HirDelegateShape { NativeAbi: { } abi } nativeShape
+						|| !abi.Equals(address.Abi) || address.Target.Callable.IsDependent || !MatchesDelegateSignature(nativeShape, address.Target))
+						return false;
+
+					break;
+
+				case HirLambda lambda:
+				{
+					var implementation = lambda.Implementation;
+					if (body.StorageShapes.GetValueOrDefault(lambda.Type) is not HirDelegateShape { NativeAbi: null } lambdaShape
+						|| implementation.LambdaOrigin != lambda.Origin || ReferenceEquals(body.Revision, implementation.Revision)
+						|| !ReferenceEquals(body.Signature.Callable.Universe, implementation.Signature.Callable.Universe)
+						|| !MatchesDelegateSignature(lambdaShape, implementation.Signature)
+						|| lambda.Captures.Length != implementation.CaptureSlots.Length || !IsValid(implementation))
+						return false;
+
+					for (var captureIndex = 0; captureIndex < lambda.Captures.Length; captureIndex++)
+					{
+						var slot = implementation.CaptureSlots[captureIndex];
+						var captured = Operand(lambda.Captures[captureIndex]);
+						if (captured is null || captureIndex > 0 && lambda.Captures[captureIndex - 1].Ordinal >= captured.Id.Ordinal)
+							return false;
+
+						if (slot.Mode == LambdaCaptureMode.Ref)
+						{
+							if (captured is not HirBorrow { IsMutable: false }
+								|| !captured.Type.MatchesReference(slot.Type, false))
+								return false;
+						}
+						else if (captured is not HirLocalReference || !captured.Type.Equals(slot.Type))
+						{
+							return false;
+						}
+					}
+
+					break;
+				}
+
 				case HirCall call:
 				{
 					var constructs = call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination;
 					var delegates = call.Selection.Receiver?.Source.Kind == HirReceiverKind.DelegatingDestination;
-					if (!call.Selection.IsValid() || call.Selection.IsDelegate
+					if (!call.Selection.IsValid()
+						|| call.Selection.IsDelegate != call.DelegateValue.HasValue
+						|| call.Selection.IsDelegate && (call.Selection.Kind != CallableKind.Free
+							|| call.Selection.ReceiverParameterCount != 0 || call.WrittenArgumentCount != call.Arguments.Length)
 						|| call.Selection.Kind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
 						|| (constructs || delegates) && call.Selection.Kind != CallableKind.Free
 						|| call.Selection.ReceiverParameterCount != (call.Selection.Kind == CallableKind.InstanceExtension || constructs || delegates ? 1 : 0)
@@ -280,6 +357,17 @@ internal static class HirVerifier
 						|| call.Arguments.Length != call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
 						return false;
+
+					if (call.DelegateValue is { } delegateId)
+					{
+						if (Operand(delegateId) is not HirLocalReference callable
+							|| callable.Origin != call.Origin || !callable.Type.Equals(call.Signature.Callable)
+							|| body.StorageShapes.GetValueOrDefault(callable.Type) is not HirDelegateShape delegateShape
+							|| call.Selection.IsNative != (delegateShape.NativeAbi is not null)
+							|| !MatchesDelegateSignature(delegateShape, call.Signature)
+							|| call.Arguments.Any(argument => argument.Ordinal <= delegateId.Ordinal))
+							return false;
+					}
 
 					if (call.ReceiverPlace is { } receiverId)
 					{
@@ -532,7 +620,7 @@ internal static class HirVerifier
 				}
 
 				case HirBlock block:
-					if (!CheckRegion(block.Body, index))
+					if (block.IsUnsafe && block.IsBreakTarget || !CheckRegion(block.Body, index))
 						return false;
 
 					break;
@@ -593,7 +681,7 @@ internal static class HirVerifier
 							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape && initialValue is not HirBorrow)
 							return false;
 					}
-					else if (!local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+					else if (!local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape or HirDelegateShape)
 					{
 						return false;
 					}
@@ -712,6 +800,10 @@ internal static class HirVerifier
 					&& body.StorageShapes.GetValueOrDefault(result.Ok.Payload) is not HirReferenceShape
 					&& body.StorageShapes.GetValueOrDefault(result.Err.Payload) is not HirReferenceShape
 					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload)) && Visit(result.Err.Payload),
+				HirDelegateShape callable => (type.IsNominalDeclaration || type.ConstructedArity > 0)
+					&& (IsScalar(callable.ReturnType) || callable.ReturnType.Equals(TypeSymbol.Void.Identity))
+					&& callable.Parameters.All(IsScalar)
+					&& (callable.NativeAbi is null || callable.NativeAbi.MatchesNativeSourceSignature(callable.ReturnType, callable.Parameters)),
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
 					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
 				_ => false
@@ -761,12 +853,23 @@ internal static class HirVerifier
 		if (IsScalar(parameter.Type))
 			return parameter.PassingMode == HirPassingMode.Value;
 
-		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape)
+		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape or HirDelegateShape)
 			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
 
 		return body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
 			&& parameter.Default is null
 			&& parameter.PassingMode == (reference.IsMutable ? HirPassingMode.MutableReference : HirPassingMode.ReadOnlyReference);
+	}
+
+	/// <summary>
+	/// Safe callable signatures contain only source parameters, with no
+	/// omitted operands or hidden thunk context.
+	/// </summary>
+	private static bool MatchesDelegateSignature(HirDelegateShape shape, HirSignature signature)
+	{
+		return shape.ReturnType.Equals(signature.ReturnType)
+			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && parameter.Default is null)
+			&& shape.Parameters.SequenceEqual(signature.Parameters.Select(parameter => parameter.Type));
 	}
 
 	private static bool IsSignedInteger(TypeIdentity type)
@@ -901,6 +1004,8 @@ internal static class HirVerifier
 		{
 			CallArgumentConversionKind.Identity => argument.Type.Equals(selected.Source) && argument is not HirIntegerConversion,
 			CallArgumentConversionKind.IntegerWidth => argument is HirIntegerConversion conversion && conversion.SourceType.Equals(selected.Source),
+			CallArgumentConversionKind.TargetTypedCallable => selected.Source is null
+				&& argument is HirFunctionDelegate or HirBoundMethodDelegate or HirLambda,
 			_ => false
 		};
 	}
@@ -949,6 +1054,7 @@ internal static class HirVerifier
 		var declared = body.Locals.Where(local => local.IsParameter).Select(local => local.Id).ToHashSet();
 		var visible = new HashSet<HirLocalId>(declared);
 		var targets = new Dictionary<HirRegionId, bool>();
+		var unsafeDepth = body.AllowsUnsafe ? 1 : 0;
 		return VisitRegion(body.Root) && declared.Count == body.Locals.Length;
 
 		bool VisitRegion(HirRegion region, bool? isLoopTarget = null, bool isTryBody = false)
@@ -1030,6 +1136,22 @@ internal static class HirVerifier
 			return attempt.Finally is null || VisitRegion(attempt.Finally);
 		}
 
+		bool VisitBlock(HirBlock block)
+		{
+			if (block.IsUnsafe)
+				unsafeDepth++;
+
+			try
+			{
+				return VisitRegion(block.Body, block.IsBreakTarget ? false : null);
+			}
+			finally
+			{
+				if (block.IsUnsafe)
+					unsafeDepth--;
+			}
+		}
+
 		bool Visit(HirOperationId id)
 		{
 			return body.GetOperation(id) switch
@@ -1054,7 +1176,11 @@ internal static class HirVerifier
 				HirOptionValue { Payload: { } payload } => Visit(payload),
 				HirResultValue { Payload: { } payload } => Visit(payload),
 				HirCatchValue catcher => Visit(catcher.Operand) && Visit(catcher.Fallback),
-				HirCall call => (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value)) && call.Arguments.All(Visit),
+				HirBoundMethodDelegate method => Visit(method.ReceiverBorrow),
+				HirLambda lambda => lambda.Captures.All(Visit),
+				HirNativeFunctionAddress => unsafeDepth > 0,
+				HirCall call => (!call.Selection.IsNative || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
+					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
 				HirTry attempt => VisitTry(attempt),
@@ -1062,7 +1188,7 @@ internal static class HirVerifier
 				HirReturn { Value: { } value } => Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),
-				HirBlock block => VisitRegion(block.Body, block.IsBreakTarget ? false : null),
+				HirBlock block => VisitBlock(block),
 				HirIf branch => Visit(branch.Condition) && VisitRegion(branch.Then) && (branch.Else is null || VisitRegion(branch.Else)),
 				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),
 				HirFor loop => VisitFor(loop),

@@ -1,6 +1,7 @@
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.Semantics;
 
@@ -16,4 +17,12 @@ public sealed class LambdaBindingInfo
 	public IReadOnlyList<TypeSymbol> ParameterTypes { get; init; } = Array.Empty<TypeSymbol>();
 	public TypeSymbol ReturnType { get; init; } = TypeSymbol.Void;
 	public bool BodyIsValueExpression { get; init; }
+
+	/// <summary>
+	/// Ordered outer variables selected by the ordinary identifier binder.
+	/// This is current-revision input, not the frozen closure environment.
+	/// </summary>
+	internal IReadOnlyList<LambdaCaptureSource> CaptureSources { get; set; } = [];
 }
+
+internal sealed record LambdaCaptureSource(IdentifierExpressionSyntax Origin, TypeSymbol Type);
