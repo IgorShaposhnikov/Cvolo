@@ -55,7 +55,7 @@ public sealed class BoundForeachTests : CompilerTestBase
 	[InlineData("RefVarEnumerator", ForEachVariableKind.RefVar, true, true)]
 	public void StructuralForeachRetainsSelectedMembers(string name, ForEachVariableKind kind, bool returnsReference, bool referenceBinding)
 	{
-		var (_, context) = AnalyzeProject($"ForEach/{name}.cvl");
+		var (units, context) = AnalyzeProject($"ForEach/{name}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var plan = Assert.Single(context.ResolvedForeachPlans.Values, candidate => Path.GetFileName(candidate.Origin.FilePath) == $"{name}.cvl");
 		var selection = Assert.IsType<HirEnumeratorSelection>(plan.Enumerator);
@@ -66,6 +66,31 @@ public sealed class BoundForeachTests : CompilerTestBase
 		Assert.Null(plan.Extent);
 		Assert.Equal(TypeSymbol.Bool.Identity, selection.MoveNext.ReturnType);
 		Assert.Equal(!referenceBinding, plan.Binding.Equals(plan.Element));
+		var unit = Assert.Single(units!, candidate => Path.GetFileName(candidate.Context.FilePath) == $"{name}.cvl");
+		var getter = Assert.Single(unit.Members.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>()
+			.SelectMany(extension => extension.Methods), method => method.Name == "GetEnumerator");
+		var getterBody = Assert.IsType<HirBody>(context.GetHirBody(getter));
+		Assert.True(HirVerifier.IsValid(getterBody));
+		Assert.Equal(selection.GetEnumerator.Callable, getterBody.Signature.Callable);
+		var iterator = Assert.IsType<HirStructShape>(getterBody.StorageShapes[selection.GetEnumerator.ReturnType]);
+		if (returnsReference)
+		{
+			Assert.Contains(iterator.Fields, field => getterBody.StorageShapes.GetValueOrDefault(field.Type) is HirRawPointerShape);
+			var current = Assert.Single(unit.Members.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>()
+				.SelectMany(extension => extension.Methods), method => method.Name == "Current");
+			var currentBody = Assert.IsType<HirBody>(context.GetHirBody(current));
+			Assert.True(HirVerifier.IsValid(currentBody));
+			Assert.Equal(selection.Current.Callable, currentBody.Signature.Callable);
+			Assert.Equal(selection.Current.ReturnType, currentBody.Signature.ReturnType);
+			var result = Assert.Single(currentBody.Operations.OfType<HirReturn>());
+			var borrow = Assert.IsType<HirBorrow>(currentBody.GetOperation(result.Value!.Value));
+			Assert.Equal(kind == ForEachVariableKind.RefVar, borrow.IsMutable);
+			Assert.IsType<HirRawDereferencePlace>(currentBody.GetOperation(borrow.Place));
+			Assert.False(HirVerifier.IsValid(currentBody with { AllowsUnsafe = false }));
+			var invalid = borrow with { IsMutable = !borrow.IsMutable };
+			Assert.False(HirVerifier.IsValid(currentBody with { Operations = currentBody.Operations.SetItem(borrow.Id.Ordinal, invalid) }));
+		}
+
 		foreach (var signature in new[] { selection.GetEnumerator, selection.MoveNext, selection.Current })
 		{
 			var methods = context.OverloadedFunctions.Values.SelectMany(candidates => candidates).Distinct();
@@ -160,6 +185,43 @@ public sealed class BoundForeachTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("BoundOwnedEnumerator", "ForEach");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// A structural collection may be a selected field rather than a local.
+	/// The loop retains the original place and never copies the collection.
+	/// </summary>
+	[Fact]
+	public void ProjectedForeachRetainsSelectedCollectionPlace()
+	{
+		var (_, context) = AnalyzeProject("ForEach/BoundProjectedForeach.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "SumProjectedForeach");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var loop = Assert.Single(body.Operations.OfType<HirForeach>());
+		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(loop.Collection));
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[field.Owner]);
+		Assert.Equal("Range", shape.Fields[field.FieldOrdinal].Name);
+		Assert.Equal(loop.Selection.Collection, field.Type);
+		Assert.IsType<HirLocalPlace>(body.GetOperation(field.Receiver));
+		Assert.NotNull(loop.Selection.Enumerator);
+
+		var invalid = loop with { Collection = field.Receiver };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(loop.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ProjectedForeachPreservesNativeExecution(string optimization)
+	{
+		const string file = "ForEach/BoundProjectedForeach.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundProjectedForeach", "ForEach");
 		Assert.Equal(0, runCode);
 	}
 
