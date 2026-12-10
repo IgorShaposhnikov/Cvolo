@@ -26,6 +26,7 @@ internal sealed class MirLowerer
 	private readonly Dictionary<HirRegionId, JumpTarget> _jumpTargets = [];
 	private readonly Dictionary<HirOperationId, MirValueId> _capturedLoans = [];
 	private int _cleanupDepth;
+	private HirDefer? _activeDefer;
 	private readonly Dictionary<HirRegionId, List<(HirDefer Defer, bool Variable)>> _dynamicDefers = [];
 	private readonly Dictionary<HirOperationId, CleanupAction> _dynamicActions = [];
 
@@ -357,7 +358,22 @@ internal sealed class MirLowerer
 			frame.Actions.Add(action);
 		}
 
-		_builder.Append(new MirDeferRegister(defer.Origin, defer.Id, action.Plan.Scope, defer.Captures));
+		var snapshots = ImmutableArray.CreateBuilder<MirDeferSnapshot>();
+		foreach (var capture in defer.Captures)
+		{
+			var local = _source.Locals[capture.Ordinal];
+			if (!ScalarPrimitiveFacts.IsScalar(local.Type))
+				continue;
+
+			var address = _builder.AppendPlace(new MirLocalAddress(defer.Origin, local.Type, false, capture));
+			var value = _builder.AppendValue(new MirRead(defer.Origin, local.Type, address));
+			snapshots.Add(new MirDeferSnapshot(capture, value));
+		}
+
+		_builder.Append(new MirDeferRegister(defer.Origin, defer.Id, action.Plan.Scope, defer.Captures)
+		{
+			Snapshots = snapshots.ToImmutable()
+		});
 	}
 
 	private CleanupAction CreateCleanup(HirRegion region, HirRegionId owner, HirOperationId? registration, HirOrigin origin, bool isCounted = false, bool isStacked = false)
@@ -484,9 +500,18 @@ internal sealed class MirLowerer
 
 		var previous = _builder.Current;
 		_builder.SelectBlock(action.Plan.Entry);
+		var previousDefer = _activeDefer;
+		_activeDefer = action.Plan.Registration is { } registration ? (HirDefer)_source.GetOperation(registration) : null;
 		_cleanupDepth++;
-		LowerRegion(action.Region);
-		_cleanupDepth--;
+		try
+		{
+			LowerRegion(action.Region);
+		}
+		finally
+		{
+			_cleanupDepth--;
+			_activeDefer = previousDefer;
+		}
 		if (_builder.Current is null)
 			throw new UnsupportedOperation(action.Plan.Origin, "Nonreturning cleanup requires explicit termination lowering.");
 
@@ -1574,11 +1599,29 @@ internal sealed class MirLowerer
 		_builder.Terminate(new MirGoto(origin, edge));
 	}
 
+	/// <summary>
+	/// Scalar captures in a cleanup body access the actual invocation
+	/// snapshot, not the local that was used to form the registration.
+	/// Other locals retain the ordinary lexical storage representation.
+	/// </summary>
+	private MirPlaceId LowerLocalAddress(HirOrigin origin, TypeIdentity type, bool writable, HirLocalId local)
+	{
+		if (_activeDefer is { } defer && defer.Captures.Contains(local) && ScalarPrimitiveFacts.IsScalar(type))
+		{
+			if (writable)
+				throw new UnsupportedOperation(origin, "A defer snapshot is readonly.");
+
+			return _builder.AppendPlace(new MirDeferCaptureAddress(origin, type, defer.Action.Id, local));
+		}
+
+		return _builder.AppendPlace(new MirLocalAddress(origin, type, writable, local));
+	}
+
 	private MirPlaceId LowerPlace(HirOperationId id)
 	{
 		var operation = _source.GetOperation(id);
 		if (operation is HirLocalPlace local)
-			return _builder.AppendPlace(new MirLocalAddress(local.Origin, local.Type, local.IsWritable, local.Local));
+			return LowerLocalAddress(local.Origin, local.Type, local.IsWritable, local.Local);
 
 		if (operation is HirDereferencePlace dereference)
 			return _builder.AppendPlace(new MirDereferenceAddress(dereference.Origin, dereference.Type, dereference.IsWritable,
@@ -1744,7 +1787,7 @@ internal sealed class MirLowerer
 			case HirLocalReference local:
 			{
 				var storage = _source.Locals[local.Local.Ordinal];
-				var place = _builder.AppendPlace(new MirLocalAddress(local.Origin, local.Type, storage.IsMutable, local.Local));
+				var place = LowerLocalAddress(local.Origin, local.Type, storage.IsMutable, local.Local);
 				return _builder.AppendValue(new MirRead(local.Origin, local.Type, place));
 			}
 

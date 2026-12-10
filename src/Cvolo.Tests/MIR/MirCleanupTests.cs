@@ -512,6 +512,70 @@ public sealed class MirCleanupTests : CompilerTestBase
 		});
 	}
 
+	/// <summary>
+	/// The copied values are bound at registration and the shared action
+	/// addresses its invocation snapshot rather than the registering local.
+	/// </summary>
+	[Fact]
+	public void ScalarDeferCapturesUseInvocationStorage()
+	{
+		var (hir, graph) = Lower("Defer/BoundScalarDeferSnapshots.cvl", "Run");
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDeferRegister>().Any());
+		var register = Assert.Single(block.Instructions.OfType<MirDeferRegister>());
+		Assert.Equal(2, defer.Captures.Length);
+		Assert.Equal(defer.Captures.ToArray(), register.Snapshots.Select(snapshot => snapshot.Local).ToArray());
+		foreach (var snapshot in register.Snapshots)
+		{
+			Assert.Equal(block.Id, snapshot.Value.Block);
+			var read = Assert.IsType<MirRead>(Instruction(graph, snapshot.Value));
+			var address = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]);
+			Assert.Equal(snapshot.Local, address.Local);
+		}
+
+		var captures = graph.Blocks.SelectMany(candidate => candidate.Instructions.OfType<MirDeferCaptureAddress>()).ToArray();
+		Assert.Equal(2, captures.Length);
+		Assert.All(captures, capture =>
+		{
+			Assert.Equal(defer.Action.Id, capture.Action);
+			Assert.Contains(capture.Local, defer.Captures);
+			Assert.False(capture.IsWritable);
+		});
+	}
+
+	/// <summary>
+	/// An activation must contain every declared scalar snapshot, with
+	/// the actual value of its own source local, and its action must not
+	/// use the old lexical address instead of the invocation storage.
+	/// </summary>
+	[Theory]
+	[InlineData("missing")]
+	[InlineData("swapped")]
+	[InlineData("lexical-address")]
+	public void RejectsMalformedDeferSnapshots(string kind)
+	{
+		var (_, graph) = Lower("Defer/BoundScalarDeferSnapshots.cvl", "Run");
+		if (kind == "lexical-address")
+		{
+			var block = graph.Blocks.First(candidate => candidate.Instructions.OfType<MirDeferCaptureAddress>().Any());
+			var address = block.Instructions.OfType<MirDeferCaptureAddress>().First();
+			var replacement = new MirLocalAddress(address.Origin, address.Type, false, address.Local);
+			block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(address), replacement) };
+			graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) };
+		}
+		else
+		{
+			var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDeferRegister>().Any());
+			var register = Assert.Single(block.Instructions.OfType<MirDeferRegister>());
+			var snapshots = kind == "missing" ? register.Snapshots.RemoveAt(0)
+				: register.Snapshots.SetItem(0, register.Snapshots[0] with { Value = register.Snapshots[1].Value });
+			block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(register), register with { Snapshots = snapshots }) };
+			graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) };
+		}
+
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

@@ -67,11 +67,22 @@ internal abstract record MirInstruction(HirOrigin Origin);
 internal sealed record MirFinallyActivate(HirOrigin Origin, HirRegionId Action) : MirInstruction(Origin);
 
 /// <summary>
-/// Activates the non-targeted deferred action for this lexical scope.
-/// Captures are the immutable snapshots established at registration.
+/// Activates the deferred action of the selected lexical owner.
+/// Scalar snapshots are evaluated operands copied into this particular
+/// activation. Non-scalar captures retain their existing lexical storage
+/// contract until the corresponding ownership transport is represented.
 /// </summary>
 internal sealed record MirDeferRegister(HirOrigin Origin, HirOperationId Registration, HirRegionId Action,
-	ImmutableArray<HirLocalId> Captures) : MirInstruction(Origin);
+	ImmutableArray<HirLocalId> Captures) : MirInstruction(Origin)
+{
+	internal ImmutableArray<MirDeferSnapshot> Snapshots { get; init; } = [];
+}
+
+/// <summary>
+/// Associates one immutable scalar capture identity with the actual value
+/// copied at registration. This value is not re-read at cleanup time.
+/// </summary>
+internal sealed record MirDeferSnapshot(HirLocalId Local, MirValueId Value);
 
 /// <summary>
 /// The instruction ordinal identifies its evaluated result. The initial
@@ -288,6 +299,13 @@ internal sealed record MirConstructInto(HirOrigin Origin, MirPlaceId Destination
 /// Initialize are also distinct: a declaration need not initialize storage.
 /// </summary>
 internal sealed record MirLocalAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, HirLocalId Local) : MirPlaceInstruction(Origin, Type, IsWritable);
+
+/// <summary>
+/// Readonly address of a scalar snapshot belonging to the current cleanup
+/// invocation. The registration's lexical storage is not the backing of
+/// this place. Its lifetime ends when the invocation completes.
+/// </summary>
+internal sealed record MirDeferCaptureAddress(HirOrigin Origin, TypeIdentity Type, HirRegionId Action, HirLocalId Local) : MirPlaceInstruction(Origin, Type, false);
 /// <summary>
 /// Addresses the selected internal global storage without resolving its
 /// source name or copying the current value.

@@ -59,6 +59,9 @@ internal static class MirCleanupActivationVerifier
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
+				if (instruction is MirDeferCaptureAddress capture && position.ActiveInvocation?.Action != capture.Action)
+					return false;
+
 				if (instruction is MirStorageBegin beginStorage && trackedStorage.Contains(beginStorage.Local))
 				{
 					if (storage.Contains(beginStorage.Local))

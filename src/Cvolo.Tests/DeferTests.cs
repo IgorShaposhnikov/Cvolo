@@ -67,6 +67,24 @@ public sealed class DeferTests : CompilerTestBase
 		Assert.Equal("8\n2\n1\n8\n1\n2\n1\n8\n2\n1\n1\n2\n1\n8\n2\n1\n1\n2\n1\n9\n5\n4\n6\n5\n1\n1\n4\n6\n7\n9\n8\n9", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Each ordinary loop activation captures its own values, including
+	/// both a continue exit and a return after a later mutation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarDeferPreservesRegistrationValues(string optimization)
+	{
+		const string name = "BoundScalarDeferSnapshots";
+		var file = $"Defer/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n10\n21\n30\n10\n21\n32\n40", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("DeferLabelNotFound", "CVL1061", "`defer Nope { ... }` refers to a label `Nope` not in scope")]
 	[InlineData("BreakLabelNotFound", "CVL1061", "`break Nope;` refers to a label `Nope` not in scope")]

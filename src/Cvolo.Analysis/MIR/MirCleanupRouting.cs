@@ -13,13 +13,13 @@ namespace Cvolo.Analysis.MIR;
 internal sealed class MirCleanupRouting
 {
 	private readonly Dictionary<MirBlockId, (MirBlockId Invocation, TypeIdentity Type, HirOrigin Origin)> _continuationValues;
-	private readonly Dictionary<HirRegionId, ImmutableArray<HirLocalId>> _captures;
+	private readonly Dictionary<HirRegionId, MirDeferRegister> _registrations;
 
 	private MirCleanupRouting(Dictionary<MirBlockId, (MirBlockId Invocation, TypeIdentity Type, HirOrigin Origin)> continuationValues,
-		Dictionary<HirRegionId, ImmutableArray<HirLocalId>> captures)
+		Dictionary<HirRegionId, MirDeferRegister> registrations)
 	{
 		_continuationValues = continuationValues;
-		_captures = captures;
+		_registrations = registrations;
 	}
 
 	internal bool IsContinuationValue(MirBlockId block, int ordinal, MirCleanupValue value)
@@ -33,11 +33,27 @@ internal sealed class MirCleanupRouting
 		var declarationIndex = scopePath.IndexOf(declaration);
 		for (var index = 0; index < declarationIndex; index++)
 		{
-			if (_captures.TryGetValue(scopePath[index], out var captures) && !captures.Contains(local))
+			if (_registrations.TryGetValue(scopePath[index], out var registration)
+				&& (!registration.Captures.Contains(local) || registration.Snapshots.Any(snapshot => snapshot.Local == local)))
 				return false;
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// A capture address is available only inside the action that owns its
+	/// registration. A sibling action or ordinary continuation cannot use it.
+	/// </summary>
+	internal bool AllowsSnapshot(ImmutableArray<HirRegionId> scopePath, HirRegionId action, HirLocalId local)
+	{
+		foreach (var scope in scopePath)
+		{
+			if (_registrations.TryGetValue(scope, out var registration))
+				return scope == action && registration.Snapshots.Any(snapshot => snapshot.Local == local);
+		}
+
+		return false;
 	}
 
 	internal static MirCleanupRouting? Create(MirBody body, MirControlFlow flow, IReadOnlyDictionary<HirRegionId, MirScope> scopes)
@@ -95,6 +111,7 @@ internal sealed class MirCleanupRouting
 					|| action.Origin != register.Origin || scopes[register.Action].Parent is not { } owner
 					|| !MirScopeTransitions.ExitPath(scopes, block.Scope).Contains(owner)
 					|| register.Captures.IsDefault || register.Captures.Distinct().Count() != register.Captures.Length
+					|| register.Snapshots.IsDefault || register.Snapshots.Any(snapshot => snapshot is null)
 					|| (owner != block.Scope || action.IsCounted || action.IsStacked) && !register.Captures.IsEmpty
 					|| action.IsCounted && owner == block.Scope
 					|| !registrations.TryAdd(register.Action, (block.Id, register)))
@@ -268,7 +285,7 @@ internal sealed class MirCleanupRouting
 		if (routed.Count != invocations.Count)
 			return null;
 
-		return new MirCleanupRouting(continuationValues, registrations.ToDictionary(pair => pair.Key, pair => pair.Value.Register.Captures));
+		return new MirCleanupRouting(continuationValues, registrations.ToDictionary(pair => pair.Key, pair => pair.Value.Register));
 
 		bool IsBlock(MirBlockId id)
 		{
