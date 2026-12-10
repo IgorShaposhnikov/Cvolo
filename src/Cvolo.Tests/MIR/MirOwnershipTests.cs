@@ -97,6 +97,54 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Fresh alternative owners transfer their actual value through one
+	/// typed join. The join is consumed exactly once by its boundary.
+	/// </summary>
+	[Theory]
+	[InlineData("SelectConditionalOwner")]
+	[InlineData("InitializeConditionalOwner")]
+	[InlineData("ReplaceConditionalOwner")]
+	[InlineData("PassConditionalOwner")]
+	public void FreshConditionalOwnerTransfersThroughJoin(string name)
+	{
+		var (hir, graph) = Lower("BoundFreshConditionalOwner", name);
+		var conditional = Assert.Single(hir.Operations.OfType<HirConditional>());
+		Assert.True(MirTypeContracts.IsOwned(conditional.Type, graph.StorageShapes));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		Assert.Same(Assert.Single(then.Instructions.OfType<MirInvoke>()), Value(graph, Assert.Single(thenEdge.Arguments)));
+		Assert.Same(Assert.Single(otherwise.Instructions.OfType<MirInvoke>()), Value(graph, Assert.Single(elseEdge.Arguments)));
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		Assert.Equal(conditional.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		var parameter = new MirValueId(join.Id, 0);
+		switch (name)
+		{
+			case "SelectConditionalOwner":
+				Assert.Equal(parameter, Assert.IsType<MirReturn>(join.Terminator).Value);
+				break;
+
+			case "InitializeConditionalOwner":
+				Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirInitialize>()).Value);
+				break;
+
+			case "ReplaceConditionalOwner":
+				Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirBeginReplacement>()).Staged);
+				break;
+
+			case "PassConditionalOwner":
+				Assert.Equal(parameter, Assert.Single(Assert.Single(join.Instructions.OfType<MirInvoke>()).Arguments));
+				break;
+		}
+
+		var invalid = then with { Terminator = new MirGoto(then.Terminator.Origin, thenEdge with { Arguments = elseEdge.Arguments }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(then.Id.Ordinal, invalid) }));
+	}
+
+	/// <summary>
 	/// A runtime-selected address uses the captured index on its guard.
 	/// The subsequent consuming read requires a live-slot edge on the
 	/// exact same place; the liveness query never reads a payload.

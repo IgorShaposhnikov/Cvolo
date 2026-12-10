@@ -7,6 +7,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	private const string Category = "OwnershipMovePaths";
 
 	/// <summary>
+	/// Each selected arm creates one owner, and its final boundary
+	/// destroys it once without evaluating the other arm.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FreshConditionalOwnersExecuteSelectedArm(string optimization)
+	{
+		const string name = "BoundFreshConditionalOwner";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("101\n1\n102\n2\n103\n3\n104\n4\n105\n9\n5\n106\n9\n6\n107\n7\n108\n8", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Direct calls and returns transport actual array state with one stable
 	/// internal ABI for fully-live and partial callers.
 	/// </summary>

@@ -137,7 +137,7 @@ internal static class HirVerifier
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
-				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)))
+				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional)))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -172,7 +172,7 @@ internal static class HirVerifier
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
 					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }
-						or HirDiscard or HirExpressionStatement))
+						or HirDiscard or HirExpressionStatement or HirConditional))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -334,6 +334,7 @@ internal static class HirVerifier
 						|| Operand(conditional.Then) is not { } thenValue || !thenValue.Type.Equals(conditional.Type)
 						|| Operand(conditional.Else) is not { } elseValue || !elseValue.Type.Equals(conditional.Type)
 						|| !IsConditionalValue(body, conditional.Type)
+						|| IsOwned(body, conditional.Type) && (!IsFreshConditionalOwner(body, thenValue) || !IsFreshConditionalOwner(body, elseValue))
 						|| conditional.Condition.Ordinal >= conditional.Then.Ordinal
 						|| conditional.Then.Ordinal >= conditional.Else.Ordinal)
 						return false;
@@ -2231,17 +2232,39 @@ internal static class HirVerifier
 
 	/// <summary>
 	/// A conditional value uses the same finite logical storage on both
-	/// arms. Ownership transfer and reference-slot joins require their own
-	/// contracts; no default or physical layout is selected at this join.
+	/// arms. Fresh whole resources may transfer through the join; partial
+	/// owners and reference-slot joins require their own contracts.
 	/// </summary>
 	private static bool IsConditionalValue(HirBody body, TypeIdentity type)
 	{
 		if (IsOwned(body, type))
-			return false;
+			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null };
 
 		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity)
 			|| body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirEnumShape or HirArrayShape
 				or HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape;
+	}
+
+	/// <summary>
+	/// Only fresh whole owners can enter this conditional transport until
+	/// source ownership selection accounts for alternative branch states.
+	/// Scalar leaf operands cannot conceal another consuming expression.
+	/// </summary>
+	private static bool IsFreshConditionalOwner(HirBody body, HirValue value)
+	{
+		bool ScalarLeaf(HirOperationId id)
+		{
+			return body.GetOperation(id) is HirValue operand && IsScalar(operand.Type)
+				&& operand is HirInteger or HirBoolean or HirFloating or HirCharacter or HirLocalReference or HirDefault;
+		}
+
+		return value switch
+		{
+			HirCall { Selection: { IsNative: false, IsDelegate: false, Intrinsic: null, Receiver: null } } call
+				=> call.Arguments.All(ScalarLeaf),
+			HirStructValue structure => structure.Fields.All(field => ScalarLeaf(field.Value)),
+			_ => false
+		};
 	}
 
 	/// <summary>
