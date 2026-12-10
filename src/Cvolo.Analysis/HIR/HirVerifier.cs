@@ -21,7 +21,11 @@ internal static class HirVerifier
 {
 	internal static bool IsValid(HirBody body)
 	{
-		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent || !IsReturnStorage(body, body.Signature.ReturnType)
+		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent
+			|| !(IsReturnStorage(body, body.Signature.ReturnType)
+				|| body.LambdaOrigin is null && body.ForwardingThunk is null
+					&& body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirReferenceShape returnedReference
+					&& IsScalar(returnedReference.Referent))
 			|| body.Locals.Length < body.Signature.Parameters.Length
 			|| body.Specialization is { } specialization && (specialization.IsDependent
 				|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))
@@ -1252,7 +1256,9 @@ internal static class HirVerifier
 				case HirReturn ret:
 					if (ret.Value is { } returned)
 					{
-						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType))
+						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
+							|| body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
+								&& !MatchesReferenceReturn(body, result))
 							return false;
 					}
 					else if (!body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
@@ -2021,6 +2027,21 @@ internal static class HirVerifier
 	{
 		return IsReturnStorage(body, call.Type) || call.Selection.IsNative
 			&& body.StorageShapes.GetValueOrDefault(call.Type) is HirRawPointerShape or HirDelegateShape { NativeAbi: not null };
+	}
+
+	/// <summary>
+	/// Admits the existing finite reference-return forms without fabricating
+	/// a lifetime for a local value. Raw dereference still requires the
+	/// enclosing unsafe capability in lexical verification. More general
+	/// reference provenance remains a separate safety and MIR obligation.
+	/// </summary>
+	private static bool MatchesReferenceReturn(HirBody body, HirValue value)
+	{
+		if (value is HirLocalReference reference)
+			return body.Locals[reference.Local.Ordinal].IsParameter;
+
+		return value is HirBorrow borrow
+			&& body.GetOperation(borrow.Place) is HirRawDereferencePlace or HirRawIndexPlace or HirGlobalPlace;
 	}
 
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)

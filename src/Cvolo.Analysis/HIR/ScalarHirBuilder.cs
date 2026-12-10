@@ -32,6 +32,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Dictionary<DeferSite, BlockStatementSyntax> _deferActions = new(ReferenceEqualityComparer.Instance);
 	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
 	private int _regionCount;
+	private TypeIdentity? _referenceReturn;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
 	private readonly HashSet<TypeIdentity> _activeShapes = [];
@@ -56,12 +57,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable, bool isConstructor = false, CallExpressionSyntax? delegation = null, bool isDestructor = false)
 	{
 		var receiverCount = callable.IsInstanceExtension || isConstructor ? 1 : 0;
+		if (!isConstructor && callable.ReturnType is PointerTypeSymbol reference
+			&& IsScalar(reference.ReferencedType) && CaptureReference(reference))
+		{
+			_referenceReturn = reference.Identity;
+		}
+
 		if (declaration.Body is null || declaration.GenericParameters.Count != 0
 			|| callable.DeclaredParameterStart != receiverCount || callable.TotalDeclaredParameterCount != declaration.Parameters.Count
 			|| receiverCount == 1 && callable.Parameters[0].Type is not PointerTypeSymbol
 			|| isDestructor && (isConstructor || !CaptureDestructorReceiver(callable))
 			|| callable.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| !(isConstructor ? CaptureConstructionStorage(callable.ReturnType) : IsReturnStorage(callable.ReturnType))
+			|| !(isConstructor ? CaptureConstructionStorage(callable.ReturnType) : _referenceReturn is not null || IsReturnStorage(callable.ReturnType))
 			|| isConstructor && (callable.Parameters[0].Type is not PointerTypeSymbol { IsMutable: true } destination
 				|| !destination.ReferencedType.Equals(callable.ReturnType))
 			|| delegation is not null && !isConstructor)
@@ -1268,7 +1275,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case ReturnStatementSyntax ret:
 			{
-				var value = ret.Expression is null ? null : BindValue(ret.Expression);
+				var value = ret.Expression switch
+				{
+					null => null,
+					BorrowExpressionSyntax borrow when _referenceReturn is { } reference => BindBorrow(borrow, reference),
+					_ => BindValue(ret.Expression)
+				};
 				if (value is not null)
 					value = ApplyBoundaryConversion(ret, value);
 

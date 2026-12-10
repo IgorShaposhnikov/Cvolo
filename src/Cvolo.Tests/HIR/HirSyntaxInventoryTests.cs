@@ -52,7 +52,7 @@ public sealed class HirSyntaxInventoryTests
 			new(SyntaxCoverage.Partial, "BindHeapDeclaration / HirHeapDeclaration", [SyntaxKind.HeapAllocationExpression, SyntaxKind.HeapArrayAllocationExpression]),
 			new(SyntaxCoverage.Partial, "BindCall / BindDelegateCall / HirCall", [SyntaxKind.CallExpression]),
 			new(SyntaxCoverage.Partial, "BindLambda / BuildLambdaBody / HirLambda", [SyntaxKind.LambdaExpression]),
-			new(SyntaxCoverage.Partial, "BindConsoleFormat / BindFormatterInterpolation / HirBlock streaming region; general producing expression not established", [SyntaxKind.InterpolatedStringExpression]),
+			new(SyntaxCoverage.Partial, "BindConsoleFormat / BindFormatterInterpolation / HirBlock streaming region; no general string-producing interpolation established in legacy emitter", [SyntaxKind.InterpolatedStringExpression]),
 			new(SyntaxCoverage.Partial, "BindValue / HirString / HirLayoutConstant", [SyntaxKind.NameOfExpression, SyntaxKind.SizeOfExpression, SyntaxKind.AlignOfExpression, SyntaxKind.OffsetOfExpression]),
 			new(SyntaxCoverage.Partial, "BindValue / HirTypeDescriptor / RequireTypeofConstant", [SyntaxKind.TypeOfExpression]),
 			new(SyntaxCoverage.Partial, "BindInlineAsm / HirInlineAsm", [SyntaxKind.AsmExpression]),

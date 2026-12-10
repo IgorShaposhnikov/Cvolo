@@ -76,6 +76,19 @@ public sealed class BoundForeachTests : CompilerTestBase
 		if (returnsReference)
 		{
 			Assert.Contains(iterator.Fields, field => getterBody.StorageShapes.GetValueOrDefault(field.Type) is HirRawPointerShape);
+			var current = Assert.Single(unit.Members.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>()
+				.SelectMany(extension => extension.Methods), method => method.Name == "Current");
+			var currentBody = Assert.IsType<HirBody>(context.GetHirBody(current));
+			Assert.True(HirVerifier.IsValid(currentBody));
+			Assert.Equal(selection.Current.Callable, currentBody.Signature.Callable);
+			Assert.Equal(selection.Current.ReturnType, currentBody.Signature.ReturnType);
+			var result = Assert.Single(currentBody.Operations.OfType<HirReturn>());
+			var borrow = Assert.IsType<HirBorrow>(currentBody.GetOperation(result.Value!.Value));
+			Assert.Equal(kind == ForEachVariableKind.RefVar, borrow.IsMutable);
+			Assert.IsType<HirRawDereferencePlace>(currentBody.GetOperation(borrow.Place));
+			Assert.False(HirVerifier.IsValid(currentBody with { AllowsUnsafe = false }));
+			var invalid = borrow with { IsMutable = !borrow.IsMutable };
+			Assert.False(HirVerifier.IsValid(currentBody with { Operations = currentBody.Operations.SetItem(borrow.Id.Ordinal, invalid) }));
 		}
 
 		foreach (var signature in new[] { selection.GetEnumerator, selection.MoveNext, selection.Current })
