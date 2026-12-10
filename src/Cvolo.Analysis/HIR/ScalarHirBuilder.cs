@@ -1401,7 +1401,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
-				if (BindCall(call) is not { } value || !IsDiscardableCallResult(value.Type))
+				if (BindCall(call) is not { } value || !IsDiscardableCallResult(value))
 					return null;
 
 				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
@@ -2125,15 +2125,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Evaluates the selected non-owning scalar discard once. Resource
-	/// destruction is not silently dropped by this finite adapter.
+	/// Evaluates the selected discard once. Owning callable results retain
+	/// their destruction obligation through the full-expression boundary.
 	/// </summary>
 	private HirOperationId? BindDiscard(BinaryExpressionSyntax syntax, SyntaxNode statement)
 	{
 		if (!context.ResolvedBinaryExpressions.TryGetValue(syntax, out var selected) || !selected.IsSuccess
 			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment || selected.LeftType is not null
 			|| selected.RightType is not { } type || BindValue(syntax.Right) is not { } value
-			|| !value.Type.Equals(type.Identity) || !IsDiscardableCallResult(value.Type))
+			|| !value.Type.Equals(type.Identity) || !IsDiscardableCallResult(value))
 			return null;
 
 		return Add(new HirDiscard(NextId(), Origin(statement), value.Id)).Id;
@@ -3543,11 +3543,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Ordinary binding already checked the discarded result. Primitive values,
-	/// strings, nominal enums and void need no additional cleanup plan.
+	/// Ordinary binding already checked the discarded result. A direct owning
+	/// callable result has a temporary destruction obligation.
 	/// </summary>
-	private bool IsDiscardableCallResult(TypeIdentity type)
+	private bool IsDiscardableCallResult(HirValue value)
 	{
+		var type = value.Type;
+		if (IsOwnedStorage(type))
+			return value is HirCall { Selection: { IsNative: false, IsDelegate: false } };
+
 		return type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
 			|| ScalarPrimitiveFacts.IsScalar(type) || _shapes.GetValueOrDefault(type) is HirEnumShape
 			|| _shapes.GetValueOrDefault(type) is HirReferenceShape reference

@@ -343,6 +343,23 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
 	}
 
+	/// <summary>
+	/// Every unused owning callable result is consumed by one explicit
+	/// temporary destruction operation, not by an implicit scalar discard.
+	/// </summary>
+	[Fact]
+	public void DiscardedCallOwnersHaveExplicitCleanup()
+	{
+		var (_, graph) = Lower("DiscardedCallOwners", "main");
+		var discards = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirDiscardOwner>().ToArray();
+		Assert.Equal(3, discards.Length);
+		Assert.Equal(3, discards.Select(discard => discard.Value).Distinct().Count());
+		foreach (var discard in discards)
+		{
+			Assert.IsType<MirInvoke>(Value(graph, discard.Value));
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");

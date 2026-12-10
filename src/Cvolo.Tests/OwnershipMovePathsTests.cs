@@ -63,6 +63,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		Assert.Contains(diagnostic, stderr);
 	}
 
+	/// <summary>
+	/// Returned owners are discharged before the next statement, including
+	/// partially available array results.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DiscardedCallOwners(string optimization)
+	{
+		const string name = "DiscardedCallOwners";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("drop=2\ndrop=3\ndrop=1\nafter-array\ndrop=4\nafter-value\ndrop=5\nafter-discard", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("LiveLocalReassignment")]
 	[InlineData("LiveFieldReassignment")]

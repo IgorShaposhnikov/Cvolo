@@ -170,7 +170,8 @@ internal static class HirVerifier
 
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
 					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
-						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }))
+						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }
+						or HirDiscard or HirExpressionStatement))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -1333,7 +1334,7 @@ internal static class HirVerifier
 
 				case HirDiscard discard:
 					if (Operand(discard.Value) is not { } discardedValue
-						|| !IsDiscardableResult(body, discardedValue.Type))
+						|| !IsDiscardableResult(body, discardedValue))
 						return false;
 
 					break;
@@ -1346,7 +1347,7 @@ internal static class HirVerifier
 						return false;
 
 					if (discarded is not (HirMutation or HirInlineAsm)
-						&& !(discarded is HirCall callValue && IsDiscardableResult(body, callValue.Type))
+						&& !(discarded is HirCall callValue && IsDiscardableResult(body, callValue))
 						&& !(discarded is HirOptionalChain chainValue && chainValue.Type.Equals(TypeSymbol.Void.Identity)))
 						return false;
 
@@ -1561,10 +1562,15 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// A discarded value must have a supported representation without cleanup obligations.
+	/// A discarded owner must be an actual direct callable temporary, not an
+	/// arbitrary owner read.
 	/// </summary>
-	private static bool IsDiscardableResult(HirBody body, TypeIdentity type)
+	private static bool IsDiscardableResult(HirBody body, HirValue value)
 	{
+		var type = value.Type;
+		if (IsOwned(body, type))
+			return value is HirCall { Selection: { IsNative: false, IsDelegate: false } };
+
 		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
 			|| body.StorageShapes.GetValueOrDefault(type) is HirEnumShape || IsReferenceReturnStorage(body, type);
 	}

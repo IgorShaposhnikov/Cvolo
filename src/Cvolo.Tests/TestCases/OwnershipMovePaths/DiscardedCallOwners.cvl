@@ -1,0 +1,49 @@
+/// <summary>
+/// Feature: Discarding a direct owning call result destroys the temporary
+/// at the expression boundary, respecting the transported array state.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+Resource[3] RoundTrip(Resource[3] items)
+{
+    return items;
+}
+
+Resource Make(int id)
+{
+    return Resource { Id: id };
+}
+
+int main()
+{
+    var Resource[3] items =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 },
+        Resource { Id: 3 }
+    };
+    {
+        var Resource taken = items[1];
+    }
+
+    RoundTrip(items);
+    Console.WriteLine("after-array");
+    Make(4);
+    Console.WriteLine("after-value");
+    _ = Make(5);
+    Console.WriteLine("after-discard");
+    return 0;
+}

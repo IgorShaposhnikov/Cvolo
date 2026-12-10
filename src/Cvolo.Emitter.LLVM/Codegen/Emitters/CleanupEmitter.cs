@@ -489,9 +489,9 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// Emits the reverse-index destructor loop for a static array whose element type requires
 	/// destruction.
 	/// </summary>
-	private void EmitArrayDestructorLoop(LLVMValueRef ptrAlloc, ArrayTypeSymbol arrayType, string name, FunctionCodegenContext? function = null)
+	private void EmitArrayDestructorLoop(LLVMValueRef ptrAlloc, ArrayTypeSymbol arrayType, string name, FunctionCodegenContext? function = null, LLVMValueRef? temporaryFlags = null)
 	{
-		if (!TypeNeedsDestruction(arrayType.ElementType))
+		if (arrayType.Size == 0 || !TypeNeedsDestruction(arrayType.ElementType))
 			return;
 
 		var currentFunc = Builder.InsertBlock.Parent;
@@ -522,10 +522,14 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		// Per-element liveness: a fixed-array element that was never initialized (or whose
 		// ownership already moved out) must not be destroyed. When element flags exist the
 		// destruction is conditioned on the runtime flag value.
-		if (function is not null && function.ElementLiveFlagArrays.TryGetValue(name, out var flagsArray))
+		var flagsArray = temporaryFlags;
+		if (flagsArray is null && function is not null && function.ElementLiveFlagArrays.TryGetValue(name, out var localFlags))
+			flagsArray = localFlags;
+
+		if (flagsArray is { } flagsStorage)
 		{
 			var flagsType = LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)arrayType.Size);
-			var flagPtr = Builder.BuildGEP2(flagsType, flagsArray, new LLVMValueRef[]
+			var flagPtr = Builder.BuildGEP2(flagsType, flagsStorage, new LLVMValueRef[]
 			{
 				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
 				iVal
@@ -543,6 +547,35 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		Builder.BuildBr(condBlock);
 
 		Builder.PositionAtEnd(endBlock);
+	}
+
+	/// <summary>
+	/// Discharges a direct callable temporary at the end of its expression.
+	/// Array ABI state is carried separately from the payload and never
+	/// replaced with an all-live assumption.
+	/// </summary>
+	public void EmitDiscardedCallOwner(LLVMValueRef value, TypeSymbol type)
+	{
+		var layout = codegen.Types.Lower(type);
+		if (type is ArrayTypeSymbol array && BindingContext.AbiPlans.GetOwnershipArrayState(array) is not null)
+		{
+			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, value);
+			var storage = Builder.BuildAlloca(layout, "discard_array");
+			var flags = Builder.BuildAlloca(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Size), "discard_array_flags");
+			Builder.BuildStore(payload, storage);
+			Builder.BuildStore(state, flags);
+			EmitArrayDestructorLoop(storage, array, "discard_array", temporaryFlags: flags);
+			return;
+		}
+
+		if (value.TypeOf.Kind != LLVMTypeKind.LLVMPointerTypeKind)
+		{
+			var storage = Builder.BuildAlloca(layout, "discard_owner");
+			Builder.BuildStore(value, storage);
+			value = storage;
+		}
+
+		EmitElementDestructor(value, type, "discard_owner");
 	}
 
 	/// <summary>

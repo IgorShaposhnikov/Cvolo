@@ -146,7 +146,7 @@ internal sealed class StatementEmitter(
 				EmitReturnStatement(ret);
 				break;
 			case ExpressionStatementSyntax exprStmt:
-				emitExpression(exprStmt.Expression);
+				EmitExpressionStatement(exprStmt.Expression);
 				break;
 			case VariableDeclarationSyntax varDecl:
 				EmitVariableDeclaration(varDecl);
@@ -317,6 +317,25 @@ internal sealed class StatementEmitter(
 			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
 			Builder.BuildRetVoid();
 		}
+	}
+
+	/// <summary>
+	/// An unused direct callable result still owns its returned resources.
+	/// Discharge that temporary before execution advances to the next statement.
+	/// </summary>
+	private void EmitExpressionStatement(ExpressionSyntax expression)
+	{
+		var discarded = expression is BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" } } assignment
+			? assignment.Right : expression;
+		if (discarded is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)
+			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && cleanup.TypeRequiresDestruction(target.ReturnType))
+		{
+			var value = emitExpression(call);
+			cleanup.EmitDiscardedCallOwner(value, target.ReturnType);
+			return;
+		}
+
+		emitExpression(expression);
 	}
 
 	/// <summary>
