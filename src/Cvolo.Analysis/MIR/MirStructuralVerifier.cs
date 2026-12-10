@@ -197,10 +197,10 @@ internal static class MirStructuralVerifier
 					return Value(branch.Condition, block.Instructions.Length) is { } condition
 						&& condition.Type.Equals(TypeSymbol.Bool.Identity) && VerifyEdge(branch.WhenTrue) && VerifyEdge(branch.WhenFalse);
 
-				case MirResultBranch result:
-					return Value(result.Result, block.Instructions.Length) is { } tagged
+				case MirResultBranch resultBranch:
+					return Value(resultBranch.Result, block.Instructions.Length) is { } tagged
 						&& body.StorageShapes.GetValueOrDefault(tagged.Type) is HirResultShape
-						&& result.Ok.Target != result.Err.Target && VerifyEdge(result.Ok) && VerifyEdge(result.Err);
+						&& resultBranch.Ok.Target != resultBranch.Err.Target && VerifyEdge(resultBranch.Ok) && VerifyEdge(resultBranch.Err);
 
 				case MirReturn returned:
 					return !returned.ExitedScopes.IsDefault && returned.ExitedScopes.SequenceEqual(scopePath)
