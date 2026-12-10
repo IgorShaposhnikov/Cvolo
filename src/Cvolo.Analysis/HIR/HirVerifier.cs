@@ -30,6 +30,13 @@ internal static class HirVerifier
 				|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))
 			return false;
 
+		if (body.NativeExport is { } export && (string.IsNullOrWhiteSpace(export.LinkageName)
+			|| body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null
+			|| body.LambdaOrigin is not null || body.ForwardingThunk is not null || body.Specialization is not null
+			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || parameter.Default is not null)
+			|| !export.Abi.MatchesNativeSourceSignature(body.Signature.ReturnType, body.Signature.Parameters.Select(parameter => parameter.Type))))
+			return false;
+
 		if (body.LambdaOrigin is null && !body.CaptureSlots.IsEmpty
 			|| body.LambdaOrigin is not null && (body.Receiver is not null || body.ConstructorOwner is not null
 				|| body.DestructorOwner is not null || body.Delegation is not null || body.AllowsUnsafe

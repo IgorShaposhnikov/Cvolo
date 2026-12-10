@@ -32,15 +32,20 @@ public sealed class ExposeExternTests : CompilerTestBase
 		Assert.Equal(context.GetSelectedCallableIdentity(tick.Value), body.Signature.Callable);
 		Assert.Equal(TypeSymbol.Int.Identity, body.Signature.ReturnType);
 		Assert.Equal(TypeSymbol.Int.Identity, Assert.Single(body.Signature.Parameters).Type);
+		var export = Assert.IsType<HirNativeExport>(body.NativeExport);
+		Assert.Equal(tick.Value.ExposeName, export.LinkageName);
+		Assert.False(HirVerifier.IsValid(body with { NativeExport = export with { LinkageName = "" } }));
 
 		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "main");
 		var caller = Assert.IsType<HirBody>(context.GetHirBody(main));
 		Assert.True(HirVerifier.IsValid(caller));
 		Assert.False(caller.AllowsUnsafe);
+		Assert.Null(caller.NativeExport);
 		var calls = caller.Operations.OfType<HirCall>().Where(call => call.Selection.IsSafeExportCall).ToArray();
 		Assert.Equal(2, calls.Length);
 		Assert.Equal(new[] { context.GetSelectedCallableIdentity(render.Value), context.GetSelectedCallableIdentity(tick.Value) },
 			calls.Select(call => call.Signature.Callable));
+		Assert.Equal(export.Abi, calls[1].NativeAbi);
 		Assert.All(calls, call =>
 		{
 			Assert.True(call.Selection.IsNative);

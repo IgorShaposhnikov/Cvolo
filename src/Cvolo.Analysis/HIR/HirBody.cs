@@ -34,6 +34,12 @@ internal sealed record HirParameter(TypeIdentity Type, BoundDefaultArgument? Def
 
 internal sealed record HirSignature(TypeIdentity Callable, string DisplayName, TypeIdentity ReturnType, ImmutableArray<HirParameter> Parameters);
 
+/// <summary>
+/// Frozen exported symbol and native transport signature. The ABI plan
+/// belongs to the binding target, not the physical backend wrapper.
+/// </summary>
+internal sealed record HirNativeExport(string LinkageName, AbiSignatureIdentity Abi);
+
 internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Origin, bool IsParameter, bool IsMutable)
 {
 	/// <summary>
@@ -735,6 +741,12 @@ internal sealed record HirRegion(HirRegionId Id, HirOrigin Origin, ImmutableArra
 internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature, ImmutableArray<HirLocal> Locals,
 	HirRegion Root, ImmutableArray<HirOperation> Operations)
 {
+	/// <summary>
+	/// Native export entry contract selected from the registered callable.
+	/// The source body retains its ordinary callable identity.
+	/// </summary>
+	internal HirNativeExport? NativeExport { get; init; }
+
 	/// <summary>
 	/// Frozen logical storage contracts for the finite aggregate domain.
 	/// No mutable declaration or physical layout is retained in the body.

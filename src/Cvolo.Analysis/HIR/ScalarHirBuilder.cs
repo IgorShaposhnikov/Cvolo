@@ -73,6 +73,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| delegation is not null && !isConstructor)
 			return null;
 
+		HirNativeExport? nativeExport = null;
+		if (callable.IsExported)
+		{
+			if (isConstructor || isDestructor || receiverCount != 0 || callable.IsVariadic
+				|| callable.ExposeName is not { Length: > 0 } linkage
+				|| (callable.CallingConvention ?? "C") != "C"
+				|| !context.AbiPlans.TryGetSignature(callable.ReturnType, callable.Parameters.Select(parameter => parameter.Type).ToArray(),
+					AbiSignatureKind.Native, callable.CallingConvention, callable.IsVariadic, out var exportPlan))
+				return null;
+
+			nativeExport = new HirNativeExport(linkage, exportPlan.Identity);
+		}
+
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		for (var index = 0; index < callable.Parameters.Count; index++)
 		{
@@ -106,6 +119,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			StorageShapes = _shapes.ToImmutable(),
 			GlobalStorage = _globals.ToImmutable(),
+			NativeExport = nativeExport,
 			Receiver = receiverCount == 1 ? _locals[0].Id : null,
 			ConstructorOwner = isConstructor ? callable.ReturnType.Identity : null,
 			DestructorOwner = isDestructor ? ((PointerTypeSymbol)callable.Parameters[0].Type).ReferencedType.Identity : null,

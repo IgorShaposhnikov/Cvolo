@@ -332,7 +332,8 @@ public sealed partial class BindingContext
 	{
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);
 		if (builder.Build(declaration, callable) is not { } publication
-			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null }))
+			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
+				&& !publication.Body.Operations.OfType<HirAssignment>().Any(assignment => assignment.RebindsReference))
 			return;
 
 		if (specialization is not null)
