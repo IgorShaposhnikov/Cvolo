@@ -27,6 +27,7 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 {
 	private readonly Action<BinaryExpressionSyntax>? _registerSynthesizedBinary;
 	private readonly Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? _transferCallableBinding;
+	private readonly Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? _transferConstructorBinding;
 	private int _counter;
 
 	/// <summary>
@@ -34,10 +35,11 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 	/// expression synthesized by this pass so the semantic layer can attach a canonical binding before
 	/// LLVM emission consumes the rewritten tree.
 	/// </summary>
-	public ForeachLoweringRewriter(Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null, Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null)
+	public ForeachLoweringRewriter(Action<BinaryExpressionSyntax>? registerSynthesizedBinary = null, Action<FunctionDeclarationSyntax, FunctionDeclarationSyntax>? transferCallableBinding = null, Action<ConstructorDeclarationSyntax, ConstructorDeclarationSyntax>? transferConstructorBinding = null)
 	{
 		_registerSynthesizedBinary = registerSynthesizedBinary;
 		_transferCallableBinding = transferCallableBinding;
+		_transferConstructorBinding = transferConstructorBinding;
 	}
 
 	public override SyntaxNode Rewrite(SyntaxNode node)
@@ -108,12 +110,14 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 			case ConstructorDeclarationSyntax ctor:
 				{
 					var body = (BlockStatementSyntax)Rewrite(ctor.Body);
-					return new ConstructorDeclarationSyntax(ctor.Span, ctor.StructName, ctor.Parameters, body, ctor.ConstructorArguments, ctor.ConstructorInitializerSpan, ctor.Attributes, ctor.SyntacticVisibility, writtenConstructorArgumentCount: ctor.WrittenConstructorArgumentCount)
+					var rewritten = new ConstructorDeclarationSyntax(ctor.Span, ctor.StructName, ctor.Parameters, body, ctor.ConstructorArguments, ctor.ConstructorInitializerSpan, ctor.Attributes, ctor.SyntacticVisibility, writtenConstructorArgumentCount: ctor.WrittenConstructorArgumentCount)
 					{
 						IsBuiltin = ctor.IsBuiltin,
 						IsDeclarationOnly = ctor.IsDeclarationOnly,
 						BuiltinSpan = ctor.BuiltinSpan
 					};
+					_transferConstructorBinding?.Invoke(ctor, rewritten);
+					return rewritten;
 				}
 
 			case BlockStatementSyntax block:

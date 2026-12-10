@@ -8,15 +8,42 @@ namespace Cvolo.Core.AST;
 
 public sealed class CvoloSourcePrinter
 {
+	private readonly Func<CallExpressionSyntax, IReadOnlyList<ExpressionSyntax>>? _callArguments;
+	private readonly Func<ConstructorDeclarationSyntax, IReadOnlyList<ExpressionSyntax>?>? _constructorArguments;
+
+	public CvoloSourcePrinter()
+	{
+	}
+
+	private CvoloSourcePrinter(Func<CallExpressionSyntax, IReadOnlyList<ExpressionSyntax>> callArguments, Func<ConstructorDeclarationSyntax, IReadOnlyList<ExpressionSyntax>?> constructorArguments)
+	{
+		_callArguments = callArguments;
+		_constructorArguments = constructorArguments;
+	}
+
 	public static string Print(SyntaxNode node, int indent = 0)
+	{
+		return new CvoloSourcePrinter().PrintNode(node, indent);
+	}
+
+	/// <summary>
+	/// Prints the lowered inspection view with the bound effective argument lists,
+	/// without inserting generated arguments into parser-published syntax.
+	/// </summary>
+	public static string PrintLowered(SyntaxNode node, Func<CallExpressionSyntax, IReadOnlyList<ExpressionSyntax>> callArguments, Func<ConstructorDeclarationSyntax, IReadOnlyList<ExpressionSyntax>?> constructorArguments)
+	{
+		return new CvoloSourcePrinter(callArguments, constructorArguments).PrintNode(node);
+	}
+
+	private string PrintNode(SyntaxNode node, int indent = 0)
 	{
 		var ind = new string(' ', indent * 4);
 		switch (node)
 		{
 			case CompilationUnitSyntax c:
-				var usings = string.Join("", c.Usings.Select(u => Print(u, indent)));
-				var nsd = c.NamespaceDeclaration != null ? Print(c.NamespaceDeclaration, indent) : "";
-				var members = string.Join("\n", c.Members.Select(m => Print(m, indent)));
+				var usings = string.Join("", c.Usings.Select(u => PrintNode(u, indent)));
+				var nsd = c.NamespaceDeclaration != null ? PrintNode(c.NamespaceDeclaration, indent) : "";
+				var members = string.Join("\n", c.Members.Select(m => PrintNode(m, indent)));
 				return $"{usings}{nsd}{members}";
 
 			case UsingDirectiveSyntax u:
@@ -25,8 +52,8 @@ public sealed class CvoloSourcePrinter
 				return $"{ind}{(u.IsExposed ? "expose " : "")}using {u.NamespaceName};\n";
 
 			case NamespaceDeclarationSyntax ns:
-				var nsUsings = string.Join("", ns.Usings.Select(u => Print(u, indent + 1)));
-				var nsMembers = string.Join("\n", ns.Members.Select(m => Print(m, indent + 1)));
+				var nsUsings = string.Join("", ns.Usings.Select(u => PrintNode(u, indent + 1)));
+				var nsMembers = string.Join("\n", ns.Members.Select(m => PrintNode(m, indent + 1)));
 				return $"{ind}namespace {ns.Name};\n{nsUsings}{nsMembers}\n";
 
 			case AttributeSyntax attr:
@@ -35,15 +62,15 @@ public sealed class CvoloSourcePrinter
 					: "(" + string.Join(", ", attr.Arguments.Select((arg, i) =>
 					{
 						var argName = attr.ArgumentNames is { } names ? names.ElementAtOrDefault(i) : null;
-						return argName is null ? Print(arg) : $"{argName}: {Print(arg)}";
+						return argName is null ? PrintNode(arg) : $"{argName}: {PrintNode(arg)}";
 					})) + ")";
 				return $"{ind}[{attr.Name}{attrArgs}]";
 
 			case FunctionDeclarationSyntax f:
 				var fAttrs = PrintAttributes(f.Attributes, indent);
 				var fGenerics = f.GenericParameters.Count > 0 ? $"<{string.Join(", ", f.GenericParameters)}>" : "";
-				var fParms = string.Join(", ", f.Parameters.Select(Print));
-				var fBody = f.Body != null ? $" {Print(f.Body, indent)}" : ";\n";
+				var fParms = string.Join(", ", f.Parameters.Select(PrintNode));
+				var fBody = f.Body != null ? $" {PrintNode(f.Body, indent)}" : ";\n";
 				var fPrefix = f.CallingConvention is not null
 					? $"unsafe \"{f.CallingConvention}\" "
 					: f.Modifier is not null ? $"{f.Modifier.ToString()!.ToLowerInvariant()} " : "";
@@ -52,11 +79,11 @@ public sealed class CvoloSourcePrinter
 				return $"{fAttrs}\n{ind}{fBuiltin}{fPrefix}{f.ReturnType}{fDot}{f.Name}{fGenerics}({fParms}){fBody}";
 
 			case ExternDeclarationSyntax ed:
-				var edParms = string.Join(", ", ed.Parameters.Select(Print)) + (ed.IsVariadic ? ", ..." : "");
+				var edParms = string.Join(", ", ed.Parameters.Select(PrintNode)) + (ed.IsVariadic ? ", ..." : "");
 				return $"{ind}extern {ed.ReturnType} {ed.Name}({edParms});\n";
 
 			case ParameterSyntax p:
-				var parameterDefault = p.DefaultValue is null ? string.Empty : $" = {Print(p.DefaultValue)}";
+				var parameterDefault = p.DefaultValue is null ? string.Empty : $" = {PrintNode(p.DefaultValue)}";
 				return $"{p.Type} {p.Name}{parameterDefault}";
 
 			case StructFieldSyntax sf:
@@ -66,99 +93,99 @@ public sealed class CvoloSourcePrinter
 				var extGenerics = Generics(ext.GenericParameters);
 				var extConform = ext.ConformsTo != null ? $" : {ext.ConformsTo}" : "";
 				var extWhere = WhereClauses(ext.GenericParameterConstraints);
-				var extConstructors = string.Join("\n", ext.Constructors.Select(c => Print(c, indent + 1)));
-				var extDestructors = string.Join("\n", ext.Destructors.Select(d => Print(d, indent + 1)));
-				var extOperators = string.Join("\n", ext.Operators.Select(o => Print(o, indent + 1)));
-				var extMethods = string.Join("\n", ext.Methods.Select(m => Print(m, indent + 1)));
+				var extConstructors = string.Join("\n", ext.Constructors.Select(c => PrintNode(c, indent + 1)));
+				var extDestructors = string.Join("\n", ext.Destructors.Select(d => PrintNode(d, indent + 1)));
+				var extOperators = string.Join("\n", ext.Operators.Select(o => PrintNode(o, indent + 1)));
+				var extMethods = string.Join("\n", ext.Methods.Select(m => PrintNode(m, indent + 1)));
 				var extAll = string.Join("\n", new[] { extConstructors, extDestructors, extMethods, extOperators }.Where(s => s.Length > 0));
 				return $"\n{ind}extension {ext.ExtendedTypeName}{extGenerics}{extConform}{extWhere} {{\n{extAll}\n{ind}}}";
 
 			case StructDeclarationSyntax st:
-				var stFields = string.Join("", st.Fields.Select(f => $"{ind}    {Print(f)}"));
+				var stFields = string.Join("", st.Fields.Select(f => $"{ind}    {PrintNode(f)}"));
 				return $"{PrintAttributes(st.Attributes, indent)}\n{ind}{(st.IsBuiltin ? "builtin " : "")}struct {st.Name}{Generics(st.GenericParameters)}{(st.EmbeddedType != null ? $" : {st.EmbeddedType}" : "")} {{\n{stFields}{ind}}}\n";
 
 			case ProtocolDeclarationSyntax proto:
-				var protoMembers = string.Join("", proto.Members.Select(pm => $"{ind}    {pm.ReturnType} {pm.Name}({string.Join(", ", pm.Parameters.Select(Print))});\n"));
+				var protoMembers = string.Join("", proto.Members.Select(pm => $"{ind}    {pm.ReturnType} {pm.Name}({string.Join(", ", pm.Parameters.Select(PrintNode))});\n"));
 				var protoBases = proto.Bases is { Count: > 0 } ? $" : {string.Join(", ", proto.Bases)}" : "";
 				var protoFor = proto.Constraint is not null ? $" for {proto.Constraint}" : "";
 				return $"{PrintAttributes(proto.Attributes, indent)}\n{ind}protocol {proto.Name}{Generics(proto.GenericParameters)}{protoBases}{protoFor} {{\n{protoMembers}{ind}}}\n";
 
 			case InterfaceDeclarationSyntax ifc:
-				var ifcMembers = string.Join("", ifc.Members.Select(im => $"{ind}    {im.ReturnType} {im.Name}({string.Join(", ", im.Parameters.Select(Print))});\n"));
+				var ifcMembers = string.Join("", ifc.Members.Select(im => $"{ind}    {im.ReturnType} {im.Name}({string.Join(", ", im.Parameters.Select(PrintNode))});\n"));
 				var ifcBases = ifc.Bases is { Count: > 0 } ? $" : {string.Join(", ", ifc.Bases)}" : "";
 				var ifcFor = ifc.Constraint is not null ? $" for {ifc.Constraint}" : "";
 				return $"{PrintAttributes(ifc.Attributes, indent)}\n{ind}interface {ifc.Name}{Generics(ifc.GenericParameters)}{ifcBases}{ifcFor} {{\n{ifcMembers}{ind}}}\n";
 
 			case ProtocolMethodDeclarationSyntax pm:
-				return $"{pm.ReturnType} {pm.Name}({string.Join(", ", pm.Parameters.Select(Print))});\n";
+				return $"{pm.ReturnType} {pm.Name}({string.Join(", ", pm.Parameters.Select(PrintNode))});\n";
 
 			case InterfaceMethodDeclarationSyntax im:
-				return $"{im.ReturnType} {im.Name}({string.Join(", ", im.Parameters.Select(Print))});\n";
+				return $"{im.ReturnType} {im.Name}({string.Join(", ", im.Parameters.Select(PrintNode))});\n";
 
 			case ConstructorDeclarationSyntax ctor:
-				var ctorInit = ctor.ConstructorArguments is { } cargs && cargs.Count > 0
-					? $" : {ctor.StructName}({string.Join(", ", cargs.Select(Print))})"
+				var ctorInit = (_constructorArguments?.Invoke(ctor) ?? ctor.ConstructorArguments) is { } cargs && cargs.Count > 0
+					? $" : {ctor.StructName}({string.Join(", ", cargs.Select(PrintNode))})"
 					: "";
-				return $"{PrintAttributes(ctor.Attributes, indent)}\n{ind}{(ctor.IsBuiltin ? "builtin " : "")}{ctor.StructName}({string.Join(", ", ctor.Parameters.Select(Print))}){ctorInit}{(ctor.IsDeclarationOnly ? ";" : $" {Print(ctor.Body, indent)}")}";
+				return $"{PrintAttributes(ctor.Attributes, indent)}\n{ind}{(ctor.IsBuiltin ? "builtin " : "")}{ctor.StructName}({string.Join(", ", ctor.Parameters.Select(PrintNode))}){ctorInit}{(ctor.IsDeclarationOnly ? ";" : $" {PrintNode(ctor.Body, indent)}")}";
 
 			case DestructorDeclarationSyntax dtor:
-				return $"{PrintAttributes(dtor.Attributes, indent)}\n{ind}{(dtor.IsBuiltin ? "builtin " : "")}~{dtor.StructName}(){(dtor.IsDeclarationOnly ? ";" : $" {Print(dtor.Body, indent)}")}";
+				return $"{PrintAttributes(dtor.Attributes, indent)}\n{ind}{(dtor.IsBuiltin ? "builtin " : "")}~{dtor.StructName}(){(dtor.IsDeclarationOnly ? ";" : $" {PrintNode(dtor.Body, indent)}")}";
 
 			case OperatorDeclarationSyntax op:
 				var opVis = op.SyntacticVisibility is null ? "" : $"{op.Visibility.ToString().ToLowerInvariant()} ";
-				var opBody = op.Body != null ? $" {Print(op.Body, indent)}" : ";\n";
-				return $"{PrintAttributes(op.Attributes, indent)}\n{ind}{opVis}{op.ReturnType} operator {op.Operator}({string.Join(", ", op.Parameters.Select(Print))}){opBody}";
+				var opBody = op.Body != null ? $" {PrintNode(op.Body, indent)}" : ";\n";
+				return $"{PrintAttributes(op.Attributes, indent)}\n{ind}{opVis}{op.ReturnType} operator {op.Operator}({string.Join(", ", op.Parameters.Select(PrintNode))}){opBody}";
 
 
 			case BlockStatementSyntax b:
-				var stmts = string.Join("", b.Statements.Select(s => Print(s, indent + 1)));
+				var stmts = string.Join("", b.Statements.Select(s => PrintNode(s, indent + 1)));
 				return $"{{\n{stmts}{ind}}}\n";
 
 			case LabeledBlockStatementSyntax lb:
-				return $"{ind}{lb.Label}: {Print(lb.Body, indent)}";
+				return $"{ind}{lb.Label}: {PrintNode(lb.Body, indent)}";
 
 			case ExpressionStatementSyntax e:
-				return $"{ind}{Print(e.Expression)};\n";
+				return $"{ind}{PrintNode(e.Expression)};\n";
 
 			case ReturnStatementSyntax r:
-				return $"{ind}return{(r.Expression != null ? " " + Print(r.Expression) : "")};\n";
+				return $"{ind}return{(r.Expression != null ? " " + PrintNode(r.Expression) : "")};\n";
 
 			case VariableDeclarationSyntax v:
 				var declWord = v.IsMutable ? "var" : "val";
 				var typeStr = v.Type != null ? $" {v.Type}" : "";
-				var initStr = v.Initializer != null ? $" = {Print(v.Initializer)}" : "";
+				var initStr = v.Initializer != null ? $" = {PrintNode(v.Initializer)}" : "";
 				return $"{ind}{declWord}{typeStr} {v.Name}{initStr};\n";
 
 			case IfStatementSyntax ifSt:
-				var elsePart = ifSt.ElseClause is { } elseClause ? $"else {Print(elseClause.Body, indent)}" : "";
-				return $"{ind}if ({Print(ifSt.Condition)}) {Print(ifSt.ThenStatement, indent)}{elsePart}";
+				var elsePart = ifSt.ElseClause is { } elseClause ? $"else {PrintNode(elseClause.Body, indent)}" : "";
+				return $"{ind}if ({PrintNode(ifSt.Condition)}) {PrintNode(ifSt.ThenStatement, indent)}{elsePart}";
 
 			case ElseClauseSyntax elseCl:
-				return $"else {Print(elseCl.Body, indent)}";
+				return $"else {PrintNode(elseCl.Body, indent)}";
 
 			case WhileStatementSyntax w:
-				return $"{ind}{(w.Label is not null ? $"{w.Label}: " : "")}while ({Print(w.Condition)}) {Print(w.Body, indent)}";
+				return $"{ind}{(w.Label is not null ? $"{w.Label}: " : "")}while ({PrintNode(w.Condition)}) {PrintNode(w.Body, indent)}";
 
 			case ForStatementSyntax forSt:
 				var forInit = forSt.Initializer is { } initDecl
-					? $"{(initDecl.IsMutable ? "var" : "val")}{(initDecl.Type != null ? $" {initDecl.Type}" : "")} {initDecl.Name}{(initDecl.Initializer != null ? $" = {Print(initDecl.Initializer)}" : "")}"
+					? $"{(initDecl.IsMutable ? "var" : "val")}{(initDecl.Type != null ? $" {initDecl.Type}" : "")} {initDecl.Name}{(initDecl.Initializer != null ? $" = {PrintNode(initDecl.Initializer)}" : "")}"
 					: "";
-				return $"{ind}{(forSt.Label is not null ? $"{forSt.Label}: " : "")}for ({forInit}; {Print(forSt.Condition)}; {Print(forSt.Increment)}) {Print(forSt.Body, indent)}";
+				return $"{ind}{(forSt.Label is not null ? $"{forSt.Label}: " : "")}for ({forInit}; {PrintNode(forSt.Condition)}; {PrintNode(forSt.Increment)}) {PrintNode(forSt.Body, indent)}";
 
 			case ForEachStatementSyntax fe:
 				var feDecl = fe.BindingKind == ForEachVariableKind.Var ? "var" : fe.BindingKind == ForEachVariableKind.RefVar ? "refvar" : "val";
 				var feType = fe.ExplicitItemType != null ? $" {fe.ExplicitItemType}" : "";
-				return $"{ind}{(fe.Label is not null ? $"{fe.Label}: " : "")}foreach ({feDecl}{feType} {fe.ItemName} in {Print(fe.Collection)}) {Print(fe.Body, indent)}";
+				return $"{ind}{(fe.Label is not null ? $"{fe.Label}: " : "")}foreach ({feDecl}{feType} {fe.ItemName} in {PrintNode(fe.Collection)}) {PrintNode(fe.Body, indent)}";
 
 			case UnsafeBlockStatementSyntax ub:
-				return $"{ind}unsafe {Print(ub.Body, indent)}";
+				return $"{ind}unsafe {PrintNode(ub.Body, indent)}";
 
 			case DeferStatementSyntax df:
-				return $"{ind}defer {Print(df.Body, indent)}";
+				return $"{ind}defer {PrintNode(df.Body, indent)}";
 
 			case CallExpressionSyntax call:
 				var callGenerics = call.TypeArguments.Count > 0 ? $"<{string.Join(", ", call.TypeArguments)}>" : "";
-				var args = string.Join(", ", call.Arguments.Select(Print));
+				var args = string.Join(", ", (_callArguments?.Invoke(call) ?? call.Arguments).Select(PrintNode));
 				return $"{call.FunctionName}{callGenerics}({args})";
 
 			case StringLiteralExpressionSyntax str:
@@ -183,57 +210,57 @@ public sealed class CvoloSourcePrinter
 				return id.Name;
 
 			case MemberAccessExpressionSyntax m:
-				return $"{Print(m.Expression)}.{m.MemberName}";
+				return $"{PrintNode(m.Expression)}.{m.MemberName}";
 
 			case IndexExpressionSyntax idx:
-				return $"{Print(idx.Left)}[{Print(idx.Index)}]";
+				return $"{PrintNode(idx.Left)}[{PrintNode(idx.Index)}]";
 
 			case BorrowExpressionSyntax bw:
-				return $"ref {Print(bw.Expression)}";
+				return $"ref {PrintNode(bw.Expression)}";
 
 			case HeapAllocationExpressionSyntax hp:
-				return $"heap {Print(hp.Expression)}";
+				return $"heap {PrintNode(hp.Expression)}";
 
 			case HeapArrayAllocationExpressionSyntax hpa:
-				return $"heap {hpa.ElementTypeName}[{Print(hpa.CountExpression)}]";
+				return $"heap {hpa.ElementTypeName}[{PrintNode(hpa.CountExpression)}]";
 
 			case ArrayInitializationExpressionSyntax ai:
-				return $"[{string.Join(", ", ai.Elements.Select(Print))}]";
+				return $"[{string.Join(", ", ai.Elements.Select(PrintNode))}]";
 
 			case ArrayReplicationExpressionSyntax ar:
-				return $"[{Print(ar.Value)}; {Print(ar.Count)}]";
+				return $"[{PrintNode(ar.Value)}; {PrintNode(ar.Count)}]";
 
 			case MemberInitializerSyntax mi:
-				return $"{mi.MemberName}: {Print(mi.Expression)}";
+				return $"{mi.MemberName}: {PrintNode(mi.Expression)}";
 
 			case StructInitializationExpressionSyntax si:
 				// Both accepted braced spellings print canonically as field = value.
 				// Parenthesized contextual initializers remain colon-only.
-				var siInits = string.Join(", ", si.Initializers.Select(i => $"{i.MemberName} = {Print(i.Expression)}"));
+				var siInits = string.Join(", ", si.Initializers.Select(i => $"{i.MemberName} = {PrintNode(i.Expression)}"));
 				return $"{si.StructTypeName} {{ {siInits} }}";
 
 			case ParenthesizedStructInitializerExpressionSyntax psi:
-				var psiInits = string.Join(", ", psi.Initializers.Select(i => $"{i.MemberName}: {Print(i.Expression)}"));
+				var psiInits = string.Join(", ", psi.Initializers.Select(i => $"{i.MemberName}: {PrintNode(i.Expression)}"));
 				return $"({psiInits})";
 
 			case BinaryExpressionSyntax bin:
-				return $"{Print(bin.Left)} {bin.Operator} {Print(bin.Right)}";
+				return $"{PrintNode(bin.Left)} {bin.Operator} {PrintNode(bin.Right)}";
 
 			case UnaryExpressionSyntax un:
-				return $"{un.Operator}{Print(un.Operand)}";
+				return $"{un.Operator}{PrintNode(un.Operand)}";
 
 			case TernaryExpressionSyntax tn:
-				return $"{Print(tn.Condition)} ? {Print(tn.ThenExpression)} : {Print(tn.ElseExpression)}";
+				return $"{PrintNode(tn.Condition)} ? {PrintNode(tn.ThenExpression)} : {PrintNode(tn.ElseExpression)}";
 
 			case CoalesceExpressionSyntax co:
-				return $"{Print(co.Left)} ?? {Print(co.Right)}";
+				return $"{PrintNode(co.Left)} ?? {PrintNode(co.Right)}";
 
 			case OptionalChainExpressionSyntax oc:
-				var ocArguments = oc.Arguments is null ? "" : $"({string.Join(", ", oc.Arguments.Select(Print))})";
-				return $"{Print(oc.Receiver)}?.{oc.MemberName}{ocArguments}";
+				var ocArguments = oc.Arguments is null ? "" : $"({string.Join(", ", oc.Arguments.Select(PrintNode))})";
+				return $"{PrintNode(oc.Receiver)}?.{oc.MemberName}{ocArguments}";
 
 			case IsPatternExpressionSyntax ip:
-				return $"{Print(ip.Operand)} is {ip.VariantName}{(ip.BoundName != null ? $" {ip.BoundName}" : "")}";
+				return $"{PrintNode(ip.Operand)} is {ip.VariantName}{(ip.BoundName != null ? $" {ip.BoundName}" : "")}";
 
 			case VoidLiteralExpressionSyntax:
 				return "void";
@@ -242,7 +269,7 @@ public sealed class CvoloSourcePrinter
 				return dfl.TypeName is null ? "default" : $"default({dfl.TypeName})";
 
 			case NameofExpressionSyntax nf:
-				return $"nameof({Print(nf.Argument)})";
+				return $"nameof({PrintNode(nf.Argument)})";
 
 			case TypeofExpressionSyntax tf:
 				return $"typeof({tf.TypeName})";
@@ -261,11 +288,11 @@ public sealed class CvoloSourcePrinter
 
 			case GlobalVariableDeclarationSyntax g:
 				var gWord = g.IsMutable ? "global var" : "global";
-				var gInit = g.Initializer != null ? $" = {Print(g.Initializer)}" : "";
+				var gInit = g.Initializer != null ? $" = {PrintNode(g.Initializer)}" : "";
 				return $"{ind}{gWord} {g.Type} {g.Name}{gInit};\n";
 
 			case UnionDeclarationSyntax ud:
-				var udFields = string.Join("", ud.Fields.Select(uf => $"{ind}    {Print(uf)}"));
+				var udFields = string.Join("", ud.Fields.Select(uf => $"{ind}    {PrintNode(uf)}"));
 				return $"{PrintAttributes(ud.Attributes, indent)}\n{ind}{(ud.IsBuiltin ? "builtin " : "")}{(ud.IsUnsafe ? "unsafe " : "")}union {ud.Name}{Generics(ud.GenericParameters)} {{\n{udFields}{ind}}}\n";
 
 			case UnionFieldSyntax uf:
@@ -273,11 +300,11 @@ public sealed class CvoloSourcePrinter
 
 			case EnumDeclarationSyntax en:
 				var storage = en.StorageType != null ? $" : {en.StorageType}" : "";
-				var variants = string.Join(", ", en.Variants.Select(v => v.Value != null ? $"{v.Name} = {Print(v.Value)}" : v.Name));
+				var variants = string.Join(", ", en.Variants.Select(v => v.Value != null ? $"{v.Name} = {PrintNode(v.Value)}" : v.Name));
 				return $"\n{ind}{(en.IsBuiltin ? "builtin " : "")}enum {en.Name}{storage} {{ {variants} }}\n";
 
 			case EnumVariantDeclarationSyntax ev:
-				return ev.Value != null ? $"{ev.Name} = {Print(ev.Value)}" : ev.Name;
+				return ev.Value != null ? $"{ev.Name} = {PrintNode(ev.Value)}" : ev.Name;
 
 			case TypeAliasDeclarationSyntax ta:
 				return $"{ind}alias {ta.Name}{Generics(ta.GenericParameters)} = {ta.Type};\n";
@@ -285,29 +312,29 @@ public sealed class CvoloSourcePrinter
 			case DelegateDeclarationSyntax dd:
 				var ddNative = dd.IsNative ? $"unsafe \"{dd.CallingConvention}\" " : "";
 				var ddVisibility = dd.SyntacticVisibility is null ? "" : $"{dd.Visibility.ToString().ToLowerInvariant()} ";
-				var ddParms = string.Join(", ", dd.Parameters.Select(Print));
+				var ddParms = string.Join(", ", dd.Parameters.Select(PrintNode));
 				return $"{ind}{ddVisibility}{ddNative}delegate {dd.ReturnType} {dd.Name}{Generics(dd.GenericParameters)}({ddParms});\n";
 
 			case DelegateBlockDeclarationSyntax db:
 				var dbMembers = string.Join("", db.Delegates.Select(d =>
 				{
 					var visibility = d.SyntacticVisibility is null ? "" : $"{d.Visibility.ToString().ToLowerInvariant()} ";
-					var parms = string.Join(", ", d.Parameters.Select(Print));
+					var parms = string.Join(", ", d.Parameters.Select(PrintNode));
 					return $"{ind}    {visibility}delegate {d.ReturnType} {d.Name}{Generics(d.GenericParameters)}({parms});\n";
 				}));
 				return $"{ind}unsafe \"{db.CallingConvention}\" {{\n{dbMembers}{ind}}}\n";
 
 			case SwitchStatementSyntax sw:
-				var swCases = string.Join("", sw.Cases.Select(sc => $"{ind}    case {(sc.IsDefault ? "default" : sc.VariableName != null ? $"{sc.VariantName} {sc.VariableName}" : sc.VariantName)}:\n{string.Join("", sc.Body.Select(s => Print(s, indent + 2)))}"));
-				return $"{ind}switch ({Print(sw.Expression)}) {{\n{swCases}{ind}}}\n";
+				var swCases = string.Join("", sw.Cases.Select(sc => $"{ind}    case {(sc.IsDefault ? "default" : sc.VariableName != null ? $"{sc.VariantName} {sc.VariableName}" : sc.VariantName)}:\n{string.Join("", sc.Body.Select(s => PrintNode(s, indent + 2)))}"));
+				return $"{ind}switch ({PrintNode(sw.Expression)}) {{\n{swCases}{ind}}}\n";
 
 			case SwitchCaseSyntax swc:
-				return $"{ind}case {(swc.IsDefault ? "default" : swc.VariableName != null ? $"{swc.VariantName} {swc.VariableName}" : swc.VariantName)}:\n{string.Join("", swc.Body.Select(s => Print(s, indent + 1)))}";
+				return $"{ind}case {(swc.IsDefault ? "default" : swc.VariableName != null ? $"{swc.VariantName} {swc.VariableName}" : swc.VariantName)}:\n{string.Join("", swc.Body.Select(s => PrintNode(s, indent + 1)))}";
 
 			case TryStatementSyntax t:
 				var catchStr = string.Join("", t.CatchClauses.Select(c =>
 				{
-					var clausesBodyStr = string.Join("", c.Body.Statements.Select(s => Print(s, indent + 2)));
+					var clausesBodyStr = string.Join("", c.Body.Statements.Select(s => PrintNode(s, indent + 2)));
 					var patternStr = c.IsBare
 						? " {"
 						: c.VariantName != null
@@ -317,9 +344,9 @@ public sealed class CvoloSourcePrinter
 								: $"{c.ErrorTypeName}) {{";
 					return $"{ind}    catch ({patternStr}\n{clausesBodyStr}{ind}    }}\n";
 				}));
-				var tryBodyStr = string.Join("", t.Body.Statements.Select(s => Print(s, indent + 1)));
+				var tryBodyStr = string.Join("", t.Body.Statements.Select(s => PrintNode(s, indent + 1)));
 				var finallyStr = t.FinallyBody is { } finallyBody
-					? $"{ind}finally {{\n{string.Join("", finallyBody.Statements.Select(s => Print(s, indent + 1)))}{ind}}}\n"
+					? $"{ind}finally {{\n{string.Join("", finallyBody.Statements.Select(s => PrintNode(s, indent + 1)))}{ind}}}\n"
 					: "";
 				return $"{ind}try {{\n{tryBodyStr}{ind}}} {catchStr}{finallyStr}\n";
 
@@ -331,13 +358,13 @@ public sealed class CvoloSourcePrinter
 						: cc.BindingName != null
 							? $"{cc.ErrorTypeName} {cc.BindingName}"
 							: cc.ErrorTypeName ?? "";
-				return $"{ind}catch ({ccPattern}) {Print(cc.Body, indent)}";
+				return $"{ind}catch ({ccPattern}) {PrintNode(cc.Body, indent)}";
 
 			case CatchExpressionSyntax cExpr:
-				return $"{Print(cExpr.Operand)} catch {(cExpr.Lambda != null ? $"({cExpr.Lambda.ErrorName}) => {Print(cExpr.Lambda.Body, indent)}" : Print(cExpr.Fallback!))}";
+				return $"{PrintNode(cExpr.Operand)} catch {(cExpr.Lambda != null ? $"({cExpr.Lambda.ErrorName}) => {PrintNode(cExpr.Lambda.Body, indent)}" : PrintNode(cExpr.Fallback!))}";
 
 			case CatchLambdaExpressionSyntax clb:
-				return $"({clb.ErrorName}) => {Print(clb.Body)}";
+				return $"({clb.ErrorName}) => {PrintNode(clb.Body)}";
 
 			case LambdaExpressionSyntax lam:
 				var lamMode = lam.CaptureMode switch
@@ -347,8 +374,8 @@ public sealed class CvoloSourcePrinter
 					LambdaCaptureMode.RefVar => "refvar ",
 					_ => "",
 				};
-				var lamParms = string.Join(", ", lam.Parameters.Select(Print));
-				var lamBody = lam.BlockBody is not null ? Print(lam.BlockBody) : Print(lam.ExpressionBody!);
+				var lamParms = string.Join(", ", lam.Parameters.Select(PrintNode));
+				var lamBody = lam.BlockBody is not null ? PrintNode(lam.BlockBody) : PrintNode(lam.ExpressionBody!);
 				return $"{lamMode}({lamParms}) => {lamBody}";
 
 			case LambdaParameterSyntax lp:
@@ -363,23 +390,23 @@ public sealed class CvoloSourcePrinter
 			case ExternBlockSyntax exb:
 				var exbFns = string.Join("", exb.Functions.Select(fn =>
 				{
-					var fnParms = string.Join(", ", fn.Parameters.Select(Print)) + (fn.IsVariadic ? ", ..." : "");
+					var fnParms = string.Join(", ", fn.Parameters.Select(PrintNode)) + (fn.IsVariadic ? ", ..." : "");
 					var visibility = fn.SyntacticVisibility is null ? "" : $"{fn.Visibility.ToString().ToLowerInvariant()} ";
 					return $"{ind}    {visibility}{fn.ReturnType} {fn.Name}({fnParms});\n";
 				}));
 				return $"{PrintAttributes(exb.Attributes, indent)}\n{ind}extern {(exb.CallingConvention != null ? $"{exb.CallingConvention} " : "")}{{\n{exbFns}{ind}}}\n";
 
 			case ExternBlockFunctionSyntax exbf:
-				var exbfParms = string.Join(", ", exbf.Parameters.Select(Print)) + (exbf.IsVariadic ? ", ..." : "");
+				var exbfParms = string.Join(", ", exbf.Parameters.Select(PrintNode)) + (exbf.IsVariadic ? ", ..." : "");
 				var exbfVisibility = exbf.SyntacticVisibility is null ? "" : $"{exbf.Visibility.ToString().ToLowerInvariant()} ";
 				return $"{ind}{exbfVisibility}{exbf.ReturnType} {exbf.Name}({exbfParms});\n";
 
 			case ExposeExternBlockSyntax expeb:
-				var expebFns = string.Join("", expeb.Functions.Select(fn => Print(fn, indent + 1)));
+				var expebFns = string.Join("", expeb.Functions.Select(fn => PrintNode(fn, indent + 1)));
 				return $"{PrintAttributes(expeb.Attributes, indent)}\n{ind}expose extern {(expeb.CallingConvention != null ? $"{expeb.CallingConvention} " : "")}{{\n{expebFns}{ind}}}\n";
 
 			case AsmOperandSyntax aop:
-				return $"[{aop.Constraint}]({Print(aop.Expression)})";
+				return $"[{aop.Constraint}]({PrintNode(aop.Expression)})";
 
 			case AsmExpressionSyntax asm:
 				var asmFlags = new List<string>();
@@ -387,17 +414,17 @@ public sealed class CvoloSourcePrinter
 				if (asm.Options.HasFlag(AsmOptions.AlignStack)) asmFlags.Add("alignstack");
 				if (asm.Options.HasFlag(AsmOptions.Intel)) asmFlags.Add("intel");
 				var asmFlagsStr = asmFlags.Count > 0 ? string.Join(" ", asmFlags) + " " : "";
-				return $"asm {asmFlagsStr}\"{asm.Template}\"{(asm.Operands.Count > 0 ? $" {string.Join(" ", asm.Operands.Select(Print))}" : "")}";
+				return $"asm {asmFlagsStr}\"{asm.Template}\"{(asm.Operands.Count > 0 ? $" {string.Join(" ", asm.Operands.Select(PrintNode))}" : "")}";
 
 			default:
 				return node?.ToString() ?? "";
 		}
 	}
 
-	private static string PrintAttributes(IReadOnlyList<AttributeSyntax>? attributes, int indent)
+	private string PrintAttributes(IReadOnlyList<AttributeSyntax>? attributes, int indent)
 	{
 		if (attributes is null || attributes.Count == 0) return "";
-		return string.Join("\n", attributes.Select(x => Print(x, indent)));
+		return string.Join("\n", attributes.Select(x => PrintNode(x, indent)));
 	}
 
 	private static string Generics(IReadOnlyList<string>? parameters)

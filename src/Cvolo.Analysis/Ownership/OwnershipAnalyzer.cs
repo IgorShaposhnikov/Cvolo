@@ -733,9 +733,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		// Call arguments are checked while the caller's proof is still active. After the call,
 		// any non-query call may have mutated tracked state through aliases, so all proofs are
 		// conservatively dropped at the call edge.
-		for (var i = 0; i < call.Arguments.Count; i++)
+		var arguments = context.GetEffectiveCallArguments(call);
+		for (var i = 0; i < arguments.Count; i++)
 		{
-			var argument = call.Arguments[i];
+			var argument = arguments[i];
 
 			// Delegate parameter by-ref information is not exposed through the direct-call binding.
 			// A resource-owning dynamic element must not be assumed to transfer through a delegate

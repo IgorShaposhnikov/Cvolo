@@ -91,11 +91,12 @@ internal sealed class StructReferenceProvenanceTracker(
 		{
 			// Function call returning a struct: we can't track per-field origins without interprocedural analysis.
 			// Record the function parameters as potential ref targets (conservative).
-			for (var i = 0; i < call.Arguments.Count && i < callee.Parameters.Count; i++)
+			var arguments = context.GetEffectiveCallArguments(call);
+			for (var i = 0; i < arguments.Count && i < callee.Parameters.Count; i++)
 			{
 				if (callee.Parameters[i].Type is PointerTypeSymbol)
 				{
-					var argName = _getBaseIdentifierName(call.Arguments[i]);
+					var argName = _getBaseIdentifierName(arguments[i]);
 					if (argName != null)
 						targets.Add(argName);
 				}

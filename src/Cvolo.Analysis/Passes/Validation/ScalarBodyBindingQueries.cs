@@ -168,7 +168,7 @@ internal static class ScalarBodyBindingQueries
 		{
 			var (syntax, target) = calls.Targets[operation.Index];
 			var defaults = operation.Defaults.Items.Select(argument => argument.CreateExpression(syntax.ArgumentListSpan)).ToArray();
-			return (Syntax: syntax, Target: target, Defaults: defaults);
+			return (Syntax: syntax, Target: target, Defaults: operation.Defaults.Items, Expressions: defaults);
 		}).ToArray();
 
 		foreach (var local in locals)
@@ -183,8 +183,7 @@ internal static class ScalarBodyBindingQueries
 
 		foreach (var invocation in invocations)
 		{
-			invocation.Syntax.AppendDefaultArguments(invocation.Defaults);
-			context.ResolvedCalls[invocation.Syntax] = invocation.Target;
+			context.PublishSelectedCall(invocation.Syntax, invocation.Target, invocation.Defaults, invocation.Expressions);
 		}
 
 		foreach (var warning in result.Warnings.Items)
@@ -280,14 +279,17 @@ internal static class ScalarBodyBindingQueries
 		foreach (var fact in calls.Facts)
 		{
 			var (syntax, target) = calls.Targets[fact.Index];
+			var effectiveArguments = context.GetEffectiveCallArguments(syntax);
 			if (!context.ResolvedCalls.TryGetValue(syntax, out var bound) || !ReferenceEquals(bound, target)
-				|| syntax.Arguments.Count != syntax.WrittenArgumentCount + fact.Defaults.Items.Count)
+				|| syntax.Arguments.Count != syntax.WrittenArgumentCount
+				|| effectiveArguments.Count != syntax.WrittenArgumentCount + fact.Defaults.Items.Count
+				|| !context.GetSelectedCallDefaults(syntax).SequenceEqual(fact.Defaults.Items))
 				return null;
 
 			for (var index = 0; index < fact.Defaults.Items.Count; index++)
 			{
 				var expected = fact.Defaults.Items[index].CreateExpression(syntax.ArgumentListSpan);
-				var actual = syntax.Arguments[syntax.WrittenArgumentCount + index];
+				var actual = effectiveArguments[syntax.WrittenArgumentCount + index];
 				if (!SameDefault(expected, actual))
 					return null;
 			}

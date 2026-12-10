@@ -361,7 +361,8 @@ public sealed class SnapshotTests
 			var entry = Assert.Single(context.ResolvedCalls.Where(pair => pair.Key.FunctionName == "Read"));
 			Assert.Equal("Read", entry.Key.FunctionName);
 			Assert.Equal(0, entry.Key.WrittenArgumentCount);
-			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(entry.Key.Arguments)).Value);
+			Assert.Empty(entry.Key.Arguments);
+			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(entry.Key))).Value);
 			var function = Assert.Single(context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name == "main"));
 			var binding = context.GetBodyBindingReads(function);
 			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "body.bind.scalar" });
@@ -394,7 +395,8 @@ public sealed class SnapshotTests
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.flow.complete").Computations > 0);
 		}
 
-		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(oldCall.Arguments)).Value);
+		Assert.Empty(oldCall.Arguments);
+		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(original.GetAnalysis().BinderContext!.GetEffectiveCallArguments(oldCall))).Value);
 		GC.KeepAlive(original);
 	}
 
@@ -458,9 +460,11 @@ public sealed class SnapshotTests
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.call-plans" });
 			Assert.Equal(exact ? "int" : "long", entry.Value.Parameters[0].Type.Name);
-			Assert.Equal(exact ? 2 : 1, entry.Key.Arguments.Count);
+			Assert.Single(entry.Key.Arguments);
+			var effectiveArguments = context.GetEffectiveCallArguments(entry.Key);
+			Assert.Equal(exact ? 2 : 1, effectiveArguments.Count);
 			if (exact)
-				Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(entry.Key.Arguments[1]).Value);
+				Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(effectiveArguments[1]).Value);
 		}
 
 		AssertCall(original, false);
@@ -1207,7 +1211,11 @@ public sealed class SnapshotTests
 			var inner = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "Next");
 			Assert.Same(inner.Key, outer.Key.Arguments[0]);
 			Assert.Equal(1, outer.Key.WrittenArgumentCount);
-			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(outer.Key.Arguments[1]).Value);
+			Assert.Single(outer.Key.Arguments);
+			var effectiveArguments = context.GetEffectiveCallArguments(outer.Key);
+			Assert.Equal(2, effectiveArguments.Count);
+			Assert.Same(inner.Key, effectiveArguments[0]);
+			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(effectiveArguments[1]).Value);
 			var addition = Assert.IsType<BinaryExpressionSyntax>(Assert.Single(inner.Key.Arguments));
 			Assert.Equal(BuiltinBinaryOperatorKind.IntegerArithmetic, context.ResolvedBinaryExpressions[addition].BuiltinOperatorKind);
 			Assert.Same(context.Globals.Lookup(inner.Value.Name), inner.Value);
@@ -1929,7 +1937,8 @@ public sealed class SnapshotTests
 			var context = snapshot.GetAnalysis().BinderContext!;
 			var entry = Assert.Single(context.ResolvedCalls, pair => pair.Key.FunctionName == "QueryRead");
 			Assert.Equal("int", entry.Value.Parameters[0].Type.Name);
-			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(entry.Key.Arguments)).Value);
+			Assert.Empty(entry.Key.Arguments);
+			Assert.Equal(expected, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(entry.Key))).Value);
 			Assert.Equal(0, entry.Key.WrittenArgumentCount);
 			return entry.Key;
 		}
@@ -1945,7 +1954,8 @@ public sealed class SnapshotTests
 			Assert.NotSame(first, Verify(next, 7));
 			Assert.NotSame(original.CompilationInputs.Read(WorkspaceSemanticInputs.Package(0)).Stamp, next.CompilationInputs.Read(WorkspaceSemanticInputs.Package(0)).Stamp);
 			Assert.True(next.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
-			Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(first.Arguments)).Value);
+			Assert.Empty(first.Arguments);
+			Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(original.GetAnalysis().BinderContext!.GetEffectiveCallArguments(first))).Value);
 		}
 
 		GC.KeepAlive(original);

@@ -215,7 +215,7 @@ internal sealed class SafetyTraversal(
 						context.ResolveGlobalReference(receiverName, out _) is not null)
 						moves.VerifyReadable(new IdentifierExpressionSyntax(call.Span, receiverName), scope);
 				}
-				foreach (var arg in call.Arguments)
+				foreach (var arg in context.GetEffectiveCallArguments(call))
 				{
 					CheckExpressionSafety(arg, scope);
 					moves.HandleByValueArgument(arg, scope);

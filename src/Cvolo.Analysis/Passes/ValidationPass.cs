@@ -116,7 +116,6 @@ public sealed class ValidationPass(BindingContext context)
 	/// <summary>Constructor-specific validation service used by the single validation traversal.</summary>
 	private ConstructorValidator Constructors => _constructorValidator ??= new ConstructorValidator(
 		context,
-		_validation,
 		Overloads,
 		(extendedTypeName, method, forceMutableThis) => FunctionBodies.ValidateExtensionBody(extendedTypeName, method, forceMutableThis),
 		CheckExpression,

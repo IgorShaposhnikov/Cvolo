@@ -495,9 +495,6 @@ public sealed partial class BindingContext
 
 		files.Add(fileContext.FilePath);
 	}
-	// Delegating-constructor targets (this(...) initializer), keyed by the delegating
-	// constructor's overloaded name; used by the code generator to emit the chained call.
-	public Dictionary<string, FunctionSymbol> ConstructorDelegationTargets { get; } = [];
 	/// <summary>
 	/// Destructors bound to the exact owner declaration or concrete specialization.
 	/// The callable's linkage name is not a key for ownership facts.

@@ -7,7 +7,7 @@ namespace Cvolo.Core.AST.Declarations;
 
 public sealed class ConstructorDeclarationSyntax : SyntaxNode
 {
-	private readonly List<ExpressionSyntax>? _constructorArguments;
+	private readonly IReadOnlyList<ExpressionSyntax>? _constructorArguments;
 
 	public ConstructorDeclarationSyntax(
 		TextSpan span,
@@ -25,7 +25,7 @@ public sealed class ConstructorDeclarationSyntax : SyntaxNode
 		StructName = structName;
 		Parameters = parameters;
 		Body = body;
-		_constructorArguments = constructorArguments is null ? null : [.. constructorArguments];
+		_constructorArguments = constructorArguments is null ? null : Array.AsReadOnly(constructorArguments.ToArray());
 		ConstructorInitializerSpan = constructorInitializerSpan;
 		Attributes = attributes ?? [];
 		Visibility = visibility ?? Visibility.Internal;
@@ -56,7 +56,9 @@ public sealed class ConstructorDeclarationSyntax : SyntaxNode
 	public IReadOnlyList<ExpressionSyntax>? ConstructorArguments => _constructorArguments;
 	public TextSpan? ConstructorInitializerSpan { get; }
 
-	/// <summary>Number of initializer arguments written in source before canonical defaults were appended.</summary>
+	/// <summary>
+	/// Number of initializer arguments written in source.
+	/// </summary>
 	public int WrittenConstructorArgumentCount { get; }
 
 	/// <summary>True when this constructor delegates via <c>: this(...)</c>.</summary>
@@ -69,18 +71,6 @@ public sealed class ConstructorDeclarationSyntax : SyntaxNode
 	public bool IsBuiltin { get; set; }
 	public bool IsDeclarationOnly { get; set; }
 	public TextSpan? BuiltinSpan { get; set; }
-
-	/// <summary>Appends canonical defaults after the delegated constructor has been selected.</summary>
-	public void AppendConstructorDefaultArguments(IEnumerable<ExpressionSyntax> defaults)
-	{
-		if (_constructorArguments is null)
-			return;
-
-		foreach (var argument in defaults)
-		{
-			_constructorArguments.Add(argument);
-		}
-	}
 
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{

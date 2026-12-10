@@ -1,0 +1,61 @@
+using Cvolo.Analysis.Symbols;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
+
+namespace Cvolo.Analysis;
+
+public sealed partial class BindingContext
+{
+	private readonly Dictionary<string, CallExpressionSyntax> _constructorDelegationCalls = new(StringComparer.Ordinal);
+	private readonly Dictionary<ConstructorDeclarationSyntax, CallExpressionSyntax> _constructorDelegationOrigins = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Compatibility view of selected delegation targets. Both lookup and
+	/// emission use the same binding as an ordinary direct call.
+	/// </summary>
+	public IReadOnlyDictionary<string, FunctionSymbol> ConstructorDelegationTargets
+	{
+		get
+		{
+			return _constructorDelegationCalls.ToDictionary(pair => pair.Key, pair => ResolvedCalls[pair.Value], StringComparer.Ordinal);
+		}
+	}
+
+	internal void PublishConstructorDelegation(string callerName, ConstructorDeclarationSyntax constructor, CallExpressionSyntax call, FunctionSymbol target,
+		IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions)
+	{
+		PublishSelectedCall(call, target, defaults, expressions);
+		_constructorDelegationCalls[callerName] = call;
+		_constructorDelegationOrigins[constructor] = call;
+	}
+
+	/// <summary>
+	/// Returns the initializer already selected and materialized during binding;
+	/// the backend must not create a new semantic call.
+	/// </summary>
+	public CallExpressionSyntax? GetConstructorDelegationCall(string callerName)
+	{
+		return _constructorDelegationCalls.GetValueOrDefault(callerName);
+	}
+
+	/// <summary>
+	/// The post-binding foreach transformation rebuilds declaration containers
+	/// but leaves the initializer unchanged. Transfer only its inspection index.
+	/// </summary>
+	public void TransferLoweredConstructorBinding(ConstructorDeclarationSyntax original, ConstructorDeclarationSyntax lowered)
+	{
+		if (_constructorDelegationOrigins.TryGetValue(original, out var call))
+		{
+			_constructorDelegationOrigins[lowered] = call;
+		}
+	}
+
+	public IReadOnlyList<ExpressionSyntax>? GetEffectiveConstructorArguments(ConstructorDeclarationSyntax constructor)
+	{
+		if (_constructorDelegationOrigins.TryGetValue(constructor, out var call))
+			return GetEffectiveCallArguments(call);
+
+		return constructor.ConstructorArguments;
+	}
+}

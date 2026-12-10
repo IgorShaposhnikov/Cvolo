@@ -296,7 +296,7 @@ internal static class ClosedBodyFlowQueries
 				var effects = BodyFlowQueries.Capture(context, call);
 				calls.Add(effects);
 				var arguments = new List<PlanNode>();
-				foreach (var argument in call.Arguments)
+				foreach (var argument in context.GetEffectiveCallArguments(call))
 				{
 					var child = Capture(context, argument, names, calls, resolvedTypes);
 					if (child is null)

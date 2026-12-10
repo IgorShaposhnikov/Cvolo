@@ -1,3 +1,5 @@
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -85,6 +87,58 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("GenericLayoutDefaults", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// The lowered source view retains the effective initializer and ordinary
+	/// call arguments after default values stop mutating parser syntax.
+	/// </summary>
+	[Fact]
+	public void LoweredInspectionShowsBoundDefaults()
+	{
+		const string file = "DefaultFunctionParameters/DelegatingConstructorDefaultRanking.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, "--emit-lowered");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		Assert.Contains("Point(5, 7)", stdout, StringComparison.Ordinal);
+		Assert.Contains("Point() : Point(5, 7)", stdout, StringComparison.Ordinal);
+	}
+
+	/// <summary>
+	/// Delegation retains the source initializer and the selected float
+	/// parameter and default, just like the direct constructor call.
+	/// </summary>
+	[Fact]
+	public void DelegatingConstructorPublishesEffectiveArgumentsWithoutChangingSyntax()
+	{
+		const string file = "DefaultFunctionParameters/DelegatingConstructorConstantConversionParity.cvl";
+		var (asts, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(asts!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(),
+			declaration => declaration.ExtendedTypeName == "ValueBox");
+		var constructor = Assert.Single(extension.Constructors, declaration => declaration.HasConstructorInitializer);
+		Assert.Single(constructor.ConstructorArguments!);
+		Assert.Equal(1, constructor.WrittenConstructorArgumentCount);
+		var arguments = context.GetEffectiveConstructorArguments(constructor);
+		Assert.NotNull(arguments);
+		Assert.Equal(2, arguments.Count);
+
+		var binding = Assert.Single(context.ConstructorDelegationTargets, pair => pair.Key.StartsWith("ValueBox", StringComparison.Ordinal));
+		var chain = Assert.IsType<Cvolo.Core.AST.Expressions.CallExpressionSyntax>(context.GetConstructorDelegationCall(binding.Key));
+		Assert.Same(binding.Value, context.ResolvedCalls[chain]);
+		Assert.Equal(TypeSymbol.Float, binding.Value.DeclaredParameters[0].Type);
+		Assert.Equal("7", Assert.Single(context.GetSelectedCallDefaults(chain)).Value);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DelegatingConstructorConstantConversionMatchesDirectCall(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/DelegatingConstructorConstantConversionParity.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("DelegatingConstructorConstantConversionParity", "DefaultFunctionParameters");
 		Assert.Equal(0, runCode);
 	}
 

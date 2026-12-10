@@ -27,20 +27,21 @@ internal sealed class NoAliasAnalyzer
 	/// </summary>
 	public void RecordCall(BindingContext context, CallExpressionSyntax call, FunctionSymbol function, SymbolTable scope, FunctionDeclarationSyntax? caller)
 	{
-		if (function.DeclaredParameterStart != 0 || call.Arguments.Count != function.Parameters.Count)
+		var arguments = context.GetEffectiveCallArguments(call);
+		if (function.DeclaredParameterStart != 0 || arguments.Count != function.Parameters.Count)
 			return;
 
 		if (caller is not null && context.DeclaredFunctionSymbols.TryGetValue(caller, out var callerSymbol)
 			&& callerSymbol.SuppressedWarnings.Contains(DiagnosticIds.NoAliasContractViolation, StringComparer.OrdinalIgnoreCase))
 			return;
 
-		var roots = new VariableSymbol?[call.Arguments.Count];
-		for (var index = 0; index < call.Arguments.Count; index++)
+		var roots = new VariableSymbol?[arguments.Count];
+		for (var index = 0; index < arguments.Count; index++)
 		{
 			if (!IsIntegerReference(function.Parameters[index]))
 				continue;
 
-			if (call.Arguments[index] is BorrowExpressionSyntax { IsMutable: true, Expression: IdentifierExpressionSyntax identifier }
+			if (arguments[index] is BorrowExpressionSyntax { IsMutable: true, Expression: IdentifierExpressionSyntax identifier }
 				&& scope.Lookup(identifier.Name) is VariableSymbol { Origin: OriginKind.Local, IsGlobal: false } variable
 				&& ReferenceEquals(variable.Type, TypeSymbol.Int))
 			{
