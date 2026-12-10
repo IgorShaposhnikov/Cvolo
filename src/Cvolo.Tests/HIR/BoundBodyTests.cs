@@ -332,6 +332,14 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var projections = body.Operations.OfType<HirIndexPlace>().ToArray();
 		Assert.Contains(projections, projection => projection.Extent == 3 && projection.IsWritable);
 		Assert.Contains(projections, projection => projection.Extent == 2 && !projection.IsWritable);
+		var readonlyProjection = Assert.Single(projections, projection => projection.Extent == 2);
+		var readonlyReceiver = Assert.IsType<HirLocalPlace>(body.GetOperation(readonlyProjection.Receiver));
+		Assert.False(readonlyReceiver.IsWritable);
+		Assert.False(body.Locals[readonlyReceiver.Local.Ordinal].AllowsProjectionWrite);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(readonlyProjection.Id.Ordinal, readonlyProjection with { IsWritable = true })
+		}));
 		Assert.Contains(body.Operations.OfType<HirLoad>(), load => body.GetOperation(load.Place) is HirFieldPlace);
 		var fieldWrite = Assert.Single(body.Operations.OfType<HirAssignment>(), assignment => body.GetOperation(assignment.Place) is HirFieldPlace);
 		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(fieldWrite.Place));
