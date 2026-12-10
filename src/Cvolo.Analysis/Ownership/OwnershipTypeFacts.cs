@@ -1,6 +1,9 @@
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.Ownership;
 
@@ -15,6 +18,24 @@ internal static class OwnershipTypeFacts
 	public static bool HasUserDestructor(TypeSymbol type, BindingContext context)
 	{
 		return type is StructTypeSymbol && context.Destructors.ContainsKey(type.Identity);
+	}
+
+	/// <summary>
+	/// Identifies the two direct whole-resource sources of a conditional
+	/// transfer. Projected, aliased and heap-backed owners require different
+	/// state transport and cannot use this direct-local contract.
+	/// </summary>
+	internal static (VariableSymbol Then, VariableSymbol Else)? GetConditionalWholeOwners(
+		TernaryExpressionSyntax expression, SymbolTable scope, BindingContext context)
+	{
+		if (expression.ThenExpression is not IdentifierExpressionSyntax thenId
+			|| expression.ElseExpression is not IdentifierExpressionSyntax elseId
+			|| scope.Lookup(thenId.Name) is not VariableSymbol { IsGlobal: false, IsHeapAllocated: false, Origin: OriginKind.Local } thenOwner
+			|| scope.Lookup(elseId.Name) is not VariableSymbol { IsGlobal: false, IsHeapAllocated: false, Origin: OriginKind.Local } elseOwner
+			|| !thenOwner.Type.Equals(elseOwner.Type) || !HasUserDestructor(thenOwner.Type, context))
+			return null;
+
+		return (thenOwner, elseOwner);
 	}
 
 	/// <summary>True when the union owns a resource in at least one non-void variant.</summary>

@@ -1,0 +1,28 @@
+/// <summary>
+/// Feature: A conditional move makes each possible source unavailable
+/// for an unconditional later read, even though only one is moved at runtime.
+/// </summary>
+struct ConditionalMoveResource
+{
+    int Id;
+}
+
+extension ConditionalMoveResource
+{
+    ~ConditionalMoveResource()
+    {
+    }
+}
+
+int ReadMovedConditionalOwner(bool flag)
+{
+    ConditionalMoveResource first = ConditionalMoveResource { Id: 1 };
+    ConditionalMoveResource second = ConditionalMoveResource { Id: 2 };
+    ConditionalMoveResource selected = flag ? first : second;
+    return first.Id;
+}
+
+int main()
+{
+    return ReadMovedConditionalOwner(true);
+}

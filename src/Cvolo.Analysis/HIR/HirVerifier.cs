@@ -334,7 +334,7 @@ internal static class HirVerifier
 						|| Operand(conditional.Then) is not { } thenValue || !thenValue.Type.Equals(conditional.Type)
 						|| Operand(conditional.Else) is not { } elseValue || !elseValue.Type.Equals(conditional.Type)
 						|| !IsConditionalValue(body, conditional.Type)
-						|| IsOwned(body, conditional.Type) && (!IsFreshConditionalOwner(body, thenValue) || !IsFreshConditionalOwner(body, elseValue))
+						|| IsOwned(body, conditional.Type) && (!IsConditionalOwner(body, thenValue) || !IsConditionalOwner(body, elseValue))
 						|| conditional.Condition.Ordinal >= conditional.Then.Ordinal
 						|| conditional.Then.Ordinal >= conditional.Else.Ordinal)
 						return false;
@@ -956,6 +956,11 @@ internal static class HirVerifier
 						&& !AreDisjointOwnedPlaces(body, ownerPlace, (HirPlace)body.GetOperation(move.Place)))
 						return false;
 
+					if (ownedSource is HirConditional conditionalSource
+						&& new[] { conditionalSource.Then, conditionalSource.Else }.Any(arm => body.GetOperation(arm) is HirOwnedMove branchMove
+							&& !AreDisjointOwnedPlaces(body, ownerPlace, (HirPlace)body.GetOperation(branchMove.Place))))
+						return false;
+
 					var tagged = body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is HirOptionShape or HirResultShape or HirUnionShape;
 					if (ownerPlace is HirIndexPlace)
 					{
@@ -975,6 +980,12 @@ internal static class HirVerifier
 						if (ownedReplacement.PreviousState != DestinationOwnershipState.Conditional
 							|| ownedReplacement.Cleanup != DestinationCleanupPlan.ConditionalProjectionAware)
 							return false;
+					}
+					else if (ownedReplacement.PreviousState == DestinationOwnershipState.Conditional
+						&& ownedReplacement.Cleanup == DestinationCleanupPlan.ConditionalProjectionAware
+						&& ownerPlace is HirLocalPlace && body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is HirStructShape { Destructor: not null })
+					{
+						// The existing whole-live drop recipe guards the actual local flag.
 					}
 					else if ((ownedReplacement.PreviousState, ownedReplacement.Cleanup) is not
 						((DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive)
@@ -2232,7 +2243,7 @@ internal static class HirVerifier
 
 	/// <summary>
 	/// A conditional value uses the same finite logical storage on both
-	/// arms. Fresh whole resources may transfer through the join; partial
+	/// arms. Whole resources may transfer through the join; partial
 	/// owners and reference-slot joins require their own contracts.
 	/// </summary>
 	private static bool IsConditionalValue(HirBody body, TypeIdentity type)
@@ -2246,11 +2257,10 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// Only fresh whole owners can enter this conditional transport until
-	/// source ownership selection accounts for alternative branch states.
-	/// Scalar leaf operands cannot conceal another consuming expression.
+	/// Direct whole-local moves retain the selected place of each arm.
+	/// Fresh formation operands must not conceal other consuming expressions.
 	/// </summary>
-	private static bool IsFreshConditionalOwner(HirBody body, HirValue value)
+	private static bool IsConditionalOwner(HirBody body, HirValue value)
 	{
 		bool ScalarLeaf(HirOperationId id)
 		{
@@ -2263,6 +2273,7 @@ internal static class HirVerifier
 			HirCall { Selection: { IsNative: false, IsDelegate: false, Intrinsic: null, Receiver: null } } call
 				=> call.Arguments.All(ScalarLeaf),
 			HirStructValue structure => structure.Fields.All(field => ScalarLeaf(field.Value)),
+			HirOwnedMove move => body.GetOperation(move.Place) is HirLocalPlace local && !body.Locals[local.Local.Ordinal].IsParameter,
 			_ => false
 		};
 	}

@@ -145,6 +145,53 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Alternative direct moves preserve each source identity. The join
+	/// consumes only one staged owner, including the identical-source case.
+	/// </summary>
+	[Theory]
+	[InlineData("ChooseExistingConditionalOwner", false)]
+	[InlineData("ChooseSameConditionalOwner", true)]
+	public void ConditionalLocalMovesRetainDistinctEdgeSources(string name, bool sameSource)
+	{
+		var (hir, graph) = Lower("BoundConditionalLocalMoves", name);
+		var conditional = Assert.Single(hir.Operations.OfType<HirConditional>());
+		Assert.IsType<HirOwnedMove>(hir.GetOperation(conditional.Then));
+		Assert.IsType<HirOwnedMove>(hir.GetOperation(conditional.Else));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var first = Assert.Single(then.Instructions.OfType<MirStageMove>());
+		var second = Assert.Single(otherwise.Instructions.OfType<MirStageMove>());
+		var firstPlace = Assert.IsType<MirLocalAddress>(Place(graph, first.Source));
+		var secondPlace = Assert.IsType<MirLocalAddress>(Place(graph, second.Source));
+		Assert.Equal(sameSource, firstPlace.Local == secondPlace.Local);
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		Assert.Same(first, Value(graph, Assert.Single(thenEdge.Arguments)));
+		Assert.Same(second, Value(graph, Assert.Single(elseEdge.Arguments)));
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		Assert.Equal(conditional.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		Assert.Equal(new MirValueId(join.Id, 0), Assert.IsType<MirReturn>(join.Terminator).Value);
+	}
+
+	/// <summary>
+	/// Reinitializing an alternative source after a join must preserve the
+	/// actual guarded old-value disposition rather than assume it is live.
+	/// </summary>
+	[Fact]
+	public void ConditionalLocalReplacementRetainsGuardedCleanup()
+	{
+		var (hir, graph) = Lower("BoundConditionalLocalMoves", "RestoreConditionalOwner");
+		var source = Assert.Single(hir.Operations.OfType<HirOwnedReplace>());
+		Assert.Equal(DestinationOwnershipState.Conditional, source.PreviousState);
+		Assert.Equal(DestinationCleanupPlan.ConditionalProjectionAware, source.Cleanup);
+		var replacement = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>());
+		Assert.Equal(source.PreviousState, replacement.PreviousState);
+		Assert.Equal(source.Cleanup, replacement.Cleanup);
+	}
+
+	/// <summary>
 	/// A runtime-selected address uses the captured index on its guard.
 	/// The subsequent consuming read requires a live-slot edge on the
 	/// exact same place; the liveness query never reads a payload.

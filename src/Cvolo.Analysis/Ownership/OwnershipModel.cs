@@ -23,7 +23,12 @@ public enum OwnershipState
 	Disposed,
 
 	/// <summary>An aggregate whose owned children are a mix of live and unavailable.</summary>
-	Partial
+	Partial,
+
+	/// <summary>
+	/// A whole local may be live or unavailable depending on the selected predecessor.
+	/// </summary>
+	Conditional
 }
 
 /// <summary>

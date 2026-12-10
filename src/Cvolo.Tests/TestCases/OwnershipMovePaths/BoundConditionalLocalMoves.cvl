@@ -1,0 +1,53 @@
+/// <summary>
+/// Feature: Conditional whole-local moves transfer only the chosen source.
+/// Identical sources are consumed once; alternative sources keep their actual cleanup flags.
+/// </summary>
+using System;
+
+struct ConditionalMoveResource
+{
+    int Id;
+}
+
+extension ConditionalMoveResource
+{
+    ~ConditionalMoveResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+void ConsumeConditionalMoveResource(ConditionalMoveResource value)
+{
+}
+
+ConditionalMoveResource ChooseExistingConditionalOwner(bool flag)
+{
+    ConditionalMoveResource first = ConditionalMoveResource { Id: 1 };
+    ConditionalMoveResource second = ConditionalMoveResource { Id: 2 };
+    return flag ? first : second;
+}
+
+ConditionalMoveResource ChooseSameConditionalOwner(bool flag)
+{
+    ConditionalMoveResource value = ConditionalMoveResource { Id: 3 };
+    return flag ? value : value;
+}
+
+void RestoreConditionalOwner(bool flag)
+{
+    var ConditionalMoveResource first = ConditionalMoveResource { Id: 4 };
+    ConditionalMoveResource second = ConditionalMoveResource { Id: 5 };
+    ConditionalMoveResource selected = flag ? first : second;
+    first = ConditionalMoveResource { Id: 6 };
+}
+
+int main()
+{
+    ConsumeConditionalMoveResource(ChooseExistingConditionalOwner(true));
+    ConsumeConditionalMoveResource(ChooseExistingConditionalOwner(false));
+    ConsumeConditionalMoveResource(ChooseSameConditionalOwner(true));
+    RestoreConditionalOwner(true);
+    RestoreConditionalOwner(false);
+    return 0;
+}
