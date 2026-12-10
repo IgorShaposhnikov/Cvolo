@@ -37,6 +37,7 @@ public sealed class HirCoverageAuditTests(ITestOutputHelper output) : CompilerTe
 	[InlineData("ForEach/BoundForeachBody.cvl", false)]
 	[InlineData("ForEach/BoundStructuralForeach.cvl", false)]
 	[InlineData("ForEach/BoundOwnedEnumerator.cvl", false)]
+	[InlineData("ForEach/BoundProjectedForeach.cvl", false)]
 	[InlineData("ForEach/SliceParam.cvl", false)]
 	[InlineData("ForEach/ValRefCurrent.cvl", false)]
 	[InlineData("ForEach/VarRefCurrent.cvl", false)]

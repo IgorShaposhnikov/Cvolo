@@ -1182,7 +1182,7 @@ internal static class HirVerifier
 				{
 					var selection = loop.Selection;
 					if (selection.Origin != loop.Origin
-						|| Use(loop.Collection) is not HirLocalPlace collection || !collection.Type.Equals(selection.Collection)
+						|| Use(loop.Collection) is not HirPlace collection || !collection.Type.Equals(selection.Collection)
 						|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
 						|| !MatchesForeachIterator(body, loop)
 						|| Local(loop.Item) is not { IsParameter: false } item

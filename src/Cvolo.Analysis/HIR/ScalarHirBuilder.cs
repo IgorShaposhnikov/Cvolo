@@ -692,7 +692,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			var fields = ImmutableArray.CreateBuilder<HirStorageField>();
 			foreach (var field in structure.Fields)
 			{
-				if (field.IsCycleCut || !(nativeFields ? CaptureNativeObjectStorage(field.Type) : CaptureOptionPayload(field.Type)))
+				if (field.IsCycleCut || !(nativeFields ? CaptureNativeObjectStorage(field.Type)
+					: CaptureRawPointer(field.Type) || CaptureOptionPayload(field.Type)))
 					return false;
 
 				fields.Add(new HirStorageField(field.Name, field.Type.Identity));
@@ -1816,7 +1817,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirOperationId? BindForeach(ForEachStatementSyntax syntax)
 	{
 		if (!context.ResolvedForeachPlans.TryGetValue(syntax, out var plan) || plan.Origin != Origin(syntax)
-			|| BindPlace(syntax.Collection) is not HirLocalPlace collection
+			|| BindPlace(syntax.Collection) is not { } collection
 			|| !collection.Type.Equals(plan.Collection) || !CaptureForeachItem(plan))
 			return null;
 
