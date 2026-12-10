@@ -2290,13 +2290,13 @@ public sealed class BoundBodyTests : CompilerTestBase
 
 		var queries = body.Operations.OfType<HirIsLive>().ToArray();
 		Assert.Equal(3, queries.Length);
-		Assert.All(queries, query =>
+		Assert.All(queries, candidate =>
 		{
-			Assert.Equal(owner.Id, query.Array);
-			Assert.Equal(2, query.Extent);
+			Assert.Equal(owner.Id, candidate.Array);
+			Assert.Equal(2, candidate.Extent);
 		});
 
-		var move = Assert.Single(body.Operations.OfType<HirOwnedMove>(), move => move.RuntimeSelected);
+		var move = Assert.Single(body.Operations.OfType<HirOwnedMove>(), candidate => candidate.RuntimeSelected);
 		var indexed = Assert.IsType<HirIndexPlace>(body.GetOperation(move.Place));
 		Assert.Equal(owner.Id, Assert.IsType<HirLocalPlace>(body.GetOperation(indexed.Receiver)).Local);
 		Assert.False(HirVerifier.IsValid(body with
@@ -2315,6 +2315,17 @@ public sealed class BoundBodyTests : CompilerTestBase
 		{
 			Operations = body.Operations.SetItem(replacementToCorrupt.Id.Ordinal, replacementToCorrupt with { RuntimeSelected = false })
 		}));
+
+		var orderDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "CalculateOrder");
+		var orderBody = Assert.IsType<HirBody>(context.GetHirBody(orderDeclaration));
+		Assert.True(HirVerifier.IsValid(orderBody));
+		var orderedReplacement = Assert.Single(orderBody.Operations.OfType<HirOwnedReplace>());
+		var destination = Assert.IsType<HirIndexPlace>(orderBody.GetOperation(orderedReplacement.Place));
+		var formation = Assert.IsType<HirStructValue>(orderBody.GetOperation(orderedReplacement.Value));
+		var indexCall = Assert.IsType<HirCall>(orderBody.GetOperation(destination.Index));
+		var sourceCall = Assert.IsType<HirCall>(orderBody.GetOperation(Assert.Single(formation.Fields).Value));
+		Assert.Equal(2, orderBody.Operations.OfType<HirCall>().Count());
+		Assert.True(indexCall.Id.Ordinal < sourceCall.Id.Ordinal);
 	}
 
 	[Theory]
@@ -2327,6 +2338,6 @@ public sealed class BoundBodyTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary("BoundDynamicOwnedArray", "OwnershipMovePaths");
 		Assert.Equal(0, runCode);
-		Assert.Equal("1\n2", output.Trim().Replace("\r\n", "\n"));
+		Assert.Equal("1\n2\n10\n20\n3", output.Trim().Replace("\r\n", "\n"));
 	}
 }

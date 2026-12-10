@@ -46,7 +46,26 @@ int Calculate(int index)
 	return 0;
 }
 
+int SelectIndex()
+{
+	Console.WriteLine(10);
+	return 1;
+}
+
+int FormPayload()
+{
+	Console.WriteLine(20);
+	return 3;
+}
+
+int CalculateOrder()
+{
+	var Resource[2] values;
+	values[SelectIndex()] = Resource { Id: FormPayload() };
+	return 0;
+}
+
 int main()
 {
-	return Calculate(1);
+	return Calculate(1) + CalculateOrder();
 }

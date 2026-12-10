@@ -163,6 +163,7 @@ internal static class HirVerifier
 					break;
 
 				case HirIsLive query:
+				{
 					if (!query.Type.Equals(TypeSymbol.Bool.Identity)
 						|| Local(query.Array) is not { IsParameter: false, IsMutable: true } queriedArray
 						|| body.StorageShapes.GetValueOrDefault(queriedArray.Type) is not HirArrayShape array
@@ -171,6 +172,7 @@ internal static class HirVerifier
 						return false;
 
 					break;
+				}
 
 				case HirUnary unary:
 					if (Operand(unary.Operand) is not { } unaryOperand || unary.Selection.IsMutation
