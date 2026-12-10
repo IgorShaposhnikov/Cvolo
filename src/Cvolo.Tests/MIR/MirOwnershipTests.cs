@@ -409,6 +409,71 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { ExitCleanup = graph.ExitCleanup.Remove(early.Key) }));
 	}
 
+	/// <summary>
+	/// Nested owners preserve logical field order and exact selected
+	/// destructors. Every invocation is inside a whole-live guard.
+	/// </summary>
+	[Fact]
+	public void DropRecipePreservesNestedDeclarationOrder()
+	{
+		var (_, graph) = Lower("BoundNestedOwnedFields", "ReturnNested");
+		var local = Assert.Single(graph.Locals);
+		var recipe = graph.DropRecipes[local.Type];
+		Assert.Equal(MirDropStepKind.GuardAvailable, recipe[0].Kind);
+		Assert.Equal(new int?[] { 0, 0, 1, 1 }, recipe.Where(step => step.Kind == MirDropStepKind.SelectField).Select(step => step.Slot));
+		var calls = recipe.Where(step => step.Kind == MirDropStepKind.InvokeDestructor).ToArray();
+		Assert.Equal(3, calls.Length);
+		foreach (var call in calls)
+		{
+			Assert.Equal(MirDropStepKind.GuardWholeLive, recipe[call.Parent].Kind);
+			Assert.Equal(Assert.IsType<HirStructShape>(graph.StorageShapes[call.Type]).Destructor, call.Callable);
+		}
+		Assert.Equal(MirDropStepKind.Discharge, recipe[^1].Kind);
+	}
+
+	/// <summary>
+	/// An array recipe iterates logical slots in reverse; a tagged value
+	/// reads its active variant only under an availability guard.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundDynamicOwnedArray", "Calculate", true)]
+	[InlineData("BoundOwnedTagged", "CalculateUnion", false)]
+	[InlineData("BoundOwnedTagged", "CalculateOption", false)]
+	[InlineData("BoundOwnedTagged", "CalculateResult", false)]
+	public void DropRecipeGuardsAggregateProjection(string file, string function, bool array)
+	{
+		var projection = array ? MirDropStepKind.ReverseArraySlots : MirDropStepKind.SelectActiveVariant;
+		var (_, graph) = Lower(file, function);
+		var recipe = Assert.Single(graph.DropRecipes.Values, steps => steps.Any(step => step.Kind == projection));
+		var selected = Assert.Single(recipe, step => step.Kind == projection);
+		Assert.Equal(MirDropStepKind.GuardAvailable, recipe[selected.Parent].Kind);
+		Assert.Contains(recipe, step => step.Kind == MirDropStepKind.GuardWholeLive && step.Parent == recipe.IndexOf(selected));
+	}
+
+	/// <summary>
+	/// Altering a guard, selected call, or discharge invalidates the plan
+	/// even when the symbolic CFG is unchanged.
+	/// </summary>
+	[Theory]
+	[InlineData("guard")]
+	[InlineData("call")]
+	[InlineData("discharge")]
+	public void RejectsMalformedDropRecipe(string fault)
+	{
+		var (_, graph) = Lower("BoundNestedOwnedFields", "ReturnNested");
+		var type = Assert.Single(graph.Locals).Type;
+		var recipe = graph.DropRecipes[type];
+		var call = recipe.First(step => step.Kind == MirDropStepKind.InvokeDestructor);
+		var invalid = fault switch
+		{
+			"guard" => recipe.SetItem(call.Parent, recipe[call.Parent] with { Kind = MirDropStepKind.GuardAvailable }),
+			"call" => recipe.SetItem(recipe.IndexOf(call), call with { Callable = type }),
+			"discharge" => recipe.RemoveAt(recipe.Length - 1),
+			_ => throw new ArgumentOutOfRangeException(nameof(fault))
+		};
+		Assert.False(MirStructuralVerifier.IsValid(graph with { DropRecipes = graph.DropRecipes.SetItem(type, invalid) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");

@@ -508,6 +508,13 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 	/// </summary>
 	internal ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> ExitCleanup { get; init; }
 		= ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
+	/// <summary>
+	/// Selected logical destruction recipes shared by scope exits,
+	/// replacement and discarded owners. No physical layout or name lookup.
+	/// </summary>
+	internal ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> DropRecipes { get; init; }
+		= ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>>.Empty;
+
 	internal HirLocalId? Receiver { get; init; }
 	internal TypeIdentity? ConstructorOwner { get; init; }
 	internal TypeIdentity? DestructorOwner { get; init; }

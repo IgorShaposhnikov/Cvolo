@@ -20,6 +20,14 @@ internal static class MirCleanupActivationVerifier
 	private sealed record State(ImmutableArray<HirRegionId> Actions, ImmutableHashSet<MirValueId> Owners,
 		ImmutableHashSet<HirLocalId> Storage, MirArrayStateFlow.Snapshot Arrays);
 
+	/// <summary>
+	/// Checks activation independently of any published edge plan.
+	/// </summary>
+	internal static bool IsValid(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes)
+	{
+		return TryAnalyze(body, scopes, out _);
+	}
+
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup)
 	{

@@ -23,7 +23,8 @@ internal static class MirStructuralVerifier
 		return TryVerifySymbolic(body, out var expected) && body.ExitCleanup is not null
 			&& expected.Count == body.ExitCleanup.Count
 			&& expected.All(pair => body.ExitCleanup.TryGetValue(pair.Key, out var actual)
-				&& !actual.IsDefault && pair.Value.SequenceEqual(actual));
+				&& !actual.IsDefault && pair.Value.SequenceEqual(actual))
+			&& MirDropRecipes.Matches(body);
 	}
 
 	/// <summary>
