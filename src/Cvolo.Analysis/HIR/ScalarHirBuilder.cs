@@ -7,6 +7,7 @@ using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -128,7 +129,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		_shapes[structure.Identity] = new HirStructShape(structure.Identity,
 			[.. structure.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))])
 		{
-			Destructor = context.GetSelectedCallableIdentity(callable)
+			Destructor = context.GetSelectedCallableIdentity(callable),
+			IsSequentialLayout = structure.IsSequentialLayout
 		};
 		_shapes[reference.Identity] = new HirReferenceShape(reference.Identity, structure.Identity, reference.IsMutable);
 		return true;
@@ -167,7 +169,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_shapes.Add(type.Identity, new HirStructShape(type.Identity,
 				[.. structure.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))])
 			{
-				Destructor = destructor is null ? null : context.GetSelectedCallableIdentity(destructor)
+				Destructor = destructor is null ? null : context.GetSelectedCallableIdentity(destructor),
+				IsSequentialLayout = structure.IsSequentialLayout
 			});
 			return true;
 		}
@@ -682,7 +685,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				fields.Add(new HirStorageField(field.Name, field.Type.Identity));
 			}
 
-			_shapes.Add(type.Identity, new HirStructShape(type.Identity, fields.ToImmutable()));
+			_shapes.Add(type.Identity, new HirStructShape(type.Identity, fields.ToImmutable()) { IsSequentialLayout = structure.IsSequentialLayout });
 			return true;
 		}
 		finally
@@ -785,7 +788,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return false;
 
 		_shapes.Add(type.Identity, new HirEnumShape(type.Identity, storage,
-			[.. enumeration.Variants.Select(variant => variant.Value)]) { IsFlags = enumeration.IsFlags });
+			[.. enumeration.Variants.Select(variant => variant.Value)])
+		{
+			IsFlags = enumeration.IsFlags,
+			HasExplicitStorageType = enumeration.HasExplicitStorageType
+		});
 		return true;
 	}
 
@@ -2297,11 +2304,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Global lookup has already selected a declaration. Ordinary non-owning
-	/// storage and imported scalar, raw pointer or native delegate objects retain their distinct access contracts.
+	/// storage and imported native objects retain their distinct access contracts.
 	/// </summary>
 	private HirGlobalPlace? BindGlobalPlace(ExpressionSyntax expression, VariableSymbol symbol)
 	{
-		if (symbol.IsForeign && !IsScalar(symbol.Type) && symbol.Type is not (RawPointerTypeSymbol or DelegateTypeSymbol { IsNative: true })
+		if (symbol.IsForeign && !NativeAbiRepresentability.IsNativeAbiRepresentable(symbol.Type, NativeAbiPosition.ForeignGlobalStorage)
 			|| symbol.Type is PointerTypeSymbol or SliceTypeSymbol or UnionTypeSymbol { IsNpoEligible: true }
 			|| OwnershipTypeFacts.NeedsDestruction(symbol.Type, context) || !IsStorage(symbol.Type)
 			|| context.GetHirGlobalStorage(symbol) is not { } global)

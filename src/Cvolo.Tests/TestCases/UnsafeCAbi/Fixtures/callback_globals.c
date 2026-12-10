@@ -55,6 +55,10 @@ struct large_triple {
 	int64_t c;
 };
 
+struct small_pair native_pair = { 10, 20 };
+int32_t native_values[2] = { 0, 12 };
+int32_t native_state = 1;
+
 struct small_pair native_small_pair(struct small_pair v) {
 	v.a += 1;
 	v.b += 2;

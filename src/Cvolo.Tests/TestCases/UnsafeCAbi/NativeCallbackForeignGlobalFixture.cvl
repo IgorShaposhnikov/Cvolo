@@ -15,6 +15,11 @@ struct LargeTriple
     long C;
 }
 
+enum NativeState : int
+{
+    Ready = 1
+}
+
 unsafe union NativeNumber
 {
     long I;
@@ -31,6 +36,9 @@ extern "C"
  [ImportName("native_version")] global int Version;
  [ImportName("native_counter")] global var int Counter;
  [ImportName("native_callback")] global var NativeCallback CallbackSlot;
+ [ImportName("native_pair")] global SmallPair PairSlot;
+ [ImportName("native_values")] global int[2] ValuesSlot;
+ [ImportName("native_state")] global NativeState StateSlot;
 }
 unsafe "C" int AddTwo(int value){return value+2;}
 unsafe "C" bool Invert(bool value){return !value;}
@@ -55,6 +63,15 @@ int InvokeReturnedCallback()
     return callback(*pointer);
 }
 
+[UnsafeBody]
+int ReadNativeObjects()
+{
+    if (StateSlot != NativeState.Ready)
+        return 0;
+
+    return PairSlot.A + PairSlot.B + ValuesSlot[1];
+}
+
 [SuppressWarning("CVL1003")]
 [UnsafeBody]
 int main()
@@ -68,5 +85,6 @@ int main()
  LargeTriple l=LargeTriple { A:(long)10, B:(long)20, C:(long)30 }; var lo=native_large_triple(l); if(lo.A!=11||lo.B!=22||lo.C!=33)return 13;
  NativeNumber n=NativeNumber { I:(long)37 }; var no=native_union_add(n); if(no.I!=42)return 14;
  if(InvokeStoredCallback(40)!=42)return 15;
- if(InvokeReturnedCallback()!=24)return 16; return 0;
+ if(InvokeReturnedCallback()!=24)return 16;
+ if(ReadNativeObjects()!=42)return 17; return 0;
 }

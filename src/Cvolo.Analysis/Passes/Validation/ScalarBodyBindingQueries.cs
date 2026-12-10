@@ -355,7 +355,8 @@ internal static class ScalarBodyBindingQueries
 			if (!calls.CanRestore(storage))
 				return false;
 
-			var type = calls.Restore(storage).Identity;
+			var restored = calls.Restore(storage);
+			var type = restored.Identity;
 			if (shapes.ContainsKey(type) || storage.IsPrimitive)
 				return true;
 
@@ -389,7 +390,10 @@ internal static class ScalarBodyBindingQueries
 				fields.Add(new HirStorageField(field.Name, calls.Restore(field.Type).Identity));
 			}
 
-			shapes.Add(type, new HirStructShape(type, fields.ToImmutable()));
+			shapes.Add(type, new HirStructShape(type, fields.ToImmutable())
+			{
+				IsSequentialLayout = restored is StructTypeSymbol { IsSequentialLayout: true }
+			});
 			return true;
 		}
 	}

@@ -18,6 +18,11 @@ internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStora
 	/// without destructors may still own nested resource fields.
 	/// </summary>
 	internal TypeIdentity? Destructor { get; init; }
+
+	/// <summary>
+	/// Retains the source requirement that native object fields follow declaration order.
+	/// </summary>
+	internal bool IsSequentialLayout { get; init; }
 }
 internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
 
@@ -61,6 +66,11 @@ internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, Imm
 	/// from ordinary enums with the same underlying integer representation.
 	/// </summary>
 	internal bool IsFlags { get; init; }
+
+	/// <summary>
+	/// Native object storage requires an explicitly declared underlying type.
+	/// </summary>
+	internal bool HasExplicitStorageType { get; init; }
 }
 
 /// <summary>

@@ -1637,6 +1637,34 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(calls[0].Id.Ordinal, calls[0] with { NativeAbi = calls[1].NativeAbi }) }));
 	}
 
+	[Fact]
+	public void ForeignAggregatePlacesRetainNativeObjectShape()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadNativeObjects");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var pair = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "PairSlot");
+		var values = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "ValuesSlot");
+		var state = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "StateSlot");
+		Assert.All(body.GlobalStorage.Values, storage => Assert.True(storage.IsForeign));
+		var structure = Assert.IsType<HirStructShape>(body.StorageShapes[pair.Type]);
+		var array = Assert.IsType<HirArrayShape>(body.StorageShapes[values.Type]);
+		var enumeration = Assert.IsType<HirEnumShape>(body.StorageShapes[state.Type]);
+		Assert.True(structure.IsSequentialLayout);
+		Assert.Equal(new[] { "A", "B" }, structure.Fields.Select(field => field.Name));
+		Assert.Equal(2, array.Extent);
+		Assert.True(enumeration.HasExplicitStorageType);
+		Assert.Equal(TypeSymbol.Int.Identity, enumeration.Storage);
+		Assert.Equal(2, body.Operations.OfType<HirFieldPlace>().Count());
+		Assert.False(Assert.Single(body.Operations.OfType<HirIndexPlace>()).IsWritable);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(pair.Type, structure with { IsSequentialLayout = false }) }));
+		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(state.Type, enumeration with { HasExplicitStorageType = false }) }));
+	}
+
 	/// <summary>
 	/// Direct native calls retain their selected transport independently of
 	/// delegate formation and require an authorized unsafe region.
