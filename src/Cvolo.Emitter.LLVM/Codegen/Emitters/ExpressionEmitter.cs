@@ -1075,7 +1075,18 @@ internal sealed class ExpressionEmitter(
 			}
 		}
 
-		// 3. Evaluate right-hand side expression
+		// 3. Stage a selected runtime ownership destination before evaluating the source.
+		// Keep both the checked address and the original index for the later flag update.
+		LLVMValueRef? stagedIndex = null;
+		(LLVMValueRef ptr, TypeSymbol type, bool valueProvenance, LLVMValueRef? tbaa)? stagedElement = null;
+		if (bin.Left is IndexExpressionSyntax selectedIndex
+			&& BindingContext.ResolvedAssignments.TryGetValue(bin, out var selectedAssignment)
+			&& selectedAssignment.DestinationOwnershipRegion is { } selectedRegion)
+		{
+			stagedIndex = Emit(selectedRegion.IndexExpression);
+			stagedElement = aggregates.GetFieldPointer(selectedIndex, stagedIndex.Value);
+		}
+
 		var right = Emit(bin.Right);
 		var llvmTy = LowerType(rTy);
 
@@ -1299,12 +1310,12 @@ internal sealed class ExpressionEmitter(
 			{
 				dynamicArrayId = candidateDynamicId;
 				dynamicArrayType = candidateDynamicArray;
-				dynamicIndexValue = Emit(idx.Index);
+				dynamicIndexValue = stagedIndex ?? Emit(idx.Index);
 			}
 
-			var (elementPtr, elementType, _, tbaa) = dynamicIndexValue is not null
+			var (elementPtr, elementType, _, tbaa) = stagedElement ?? (dynamicIndexValue is not null
 				? aggregates.GetFieldPointer(idx, dynamicIndexValue.Value)
-				: aggregates.GetFieldPointer(idx);
+				: aggregates.GetFieldPointer(idx));
 
 			// Fixed-index elements of an owned array carry per-element liveness. The static analyzer
 			// reports such elements as Unavailable, so the runtime element flag is the authority for

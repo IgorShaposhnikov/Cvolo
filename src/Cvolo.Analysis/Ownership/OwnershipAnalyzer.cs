@@ -693,9 +693,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			&& destPath is { Depth: 1 } && destPath.Root == arrayRoot.Name
 			&& destPath.Steps[0].Kind == ProjectionStepKind.FixedIndex
 			&& scope.Lookup(arrayRoot.Name) is VariableSymbol { IsGlobal: false, Origin: OriginKind.Local, Type: ArrayTypeSymbol };
-		var destState = trackedFixedElement
+		var destState = trackedFixedElement || destinationRegion is not null
 			? DestinationOwnershipState.Conditional
-			: destinationRegion is not null ? DestinationOwnershipState.WholeLive : ComputeDestinationState(destPath);
+			: ComputeDestinationState(destPath);
 		var relation = MovePathRelation.None;
 
 		if (sourceIsMove && destPath is not null && sourcePath is not null)

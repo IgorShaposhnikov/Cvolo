@@ -156,8 +156,18 @@ internal static class HirVerifier
 
 				case HirOwnedMove move:
 					if (!IsOwned(body, move.Type) || Use(move.Place) is not HirPlace movedPlace
-						|| !movedPlace.Type.Equals(move.Type) || !MatchesOwnedSourcePlace(body, movedPlace)
+						|| !movedPlace.Type.Equals(move.Type) || !MatchesOwnedSourcePlace(body, movedPlace, move.RuntimeSelected)
 						|| move.Origin != movedPlace.Origin)
+						return false;
+
+					break;
+
+				case HirIsLive query:
+					if (!query.Type.Equals(TypeSymbol.Bool.Identity)
+						|| Local(query.Array) is not { IsParameter: false, IsMutable: true } queriedArray
+						|| body.StorageShapes.GetValueOrDefault(queriedArray.Type) is not HirArrayShape array
+						|| !IsOwned(body, array.Element) || query.Extent != array.Extent
+						|| Operand(query.Index) is not { } queriedIndex || !ScalarPrimitiveFacts.IsInteger(queriedIndex.Type))
 						return false;
 
 					break;
@@ -754,7 +764,7 @@ internal static class HirVerifier
 
 					if (ownerPlace is HirLocalPlace root)
 					{
-						if (Local(root.Local) is not { IsParameter: false }
+						if (ownedReplacement.RuntimeSelected || Local(root.Local) is not { IsParameter: false }
 							|| ownedSource is HirOwnedMove move && (body.GetOperation(move.Place) is not HirLocalPlace sourceRoot || sourceRoot.Local == root.Local)
 							|| !(ownedReplacement.PreviousState == DestinationOwnershipState.WholeLive && ownedReplacement.Cleanup == DestinationCleanupPlan.WholeLive
 								|| ownedReplacement.PreviousState == DestinationOwnershipState.Unavailable && ownedReplacement.Cleanup == DestinationCleanupPlan.None))
@@ -762,7 +772,7 @@ internal static class HirVerifier
 					}
 					else if (ownerPlace is HirIndexPlace indexed)
 					{
-						if (!MatchesOwnedSourcePlace(body, indexed) || body.GetOperation(indexed.Receiver) is not HirLocalPlace arrayRoot
+						if (!MatchesOwnedSourcePlace(body, indexed, ownedReplacement.RuntimeSelected) || body.GetOperation(indexed.Receiver) is not HirLocalPlace arrayRoot
 							|| Local(arrayRoot.Local) is not { IsParameter: false } || ownedSource is not HirStructValue
 							|| ownedReplacement.PreviousState != DestinationOwnershipState.Conditional
 							|| ownedReplacement.Cleanup != DestinationCleanupPlan.ConditionalProjectionAware)
@@ -1320,24 +1330,25 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// A projected move cannot extract a field from an owner that defines
-	/// its own destructor. These projections are stable local-field places;
-	/// nested or dynamically indexed paths remain outside this boundary.
-	/// Fixed resource-array indices are admitted only as in-range literals.
+	/// A projected move cannot extract a field from an owner with its own
+	/// destructor. A runtime selection must refer to a mutable local array
+	/// with per-element metadata; fixed slots must be in-range literals.
 	/// </summary>
-	private static bool MatchesOwnedSourcePlace(HirBody body, HirPlace place)
+	private static bool MatchesOwnedSourcePlace(HirBody body, HirPlace place, bool runtimeSelected = false)
 	{
 		return place switch
 		{
-			HirLocalPlace => true,
-			HirFieldPlace field => body.GetOperation(field.Receiver) is HirLocalPlace root
+			HirLocalPlace => !runtimeSelected,
+			HirFieldPlace field => !runtimeSelected && body.GetOperation(field.Receiver) is HirLocalPlace root
 				&& body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: null }
 				&& IsOwned(body, root.Type),
 			HirIndexPlace index => body.GetOperation(index.Receiver) is HirLocalPlace arrayRoot
 				&& body.StorageShapes.GetValueOrDefault(arrayRoot.Type) is HirArrayShape array
 				&& array.Element.Equals(index.Type) && IsOwned(body, arrayRoot.Type)
-				&& body.GetOperation(index.Index) is HirInteger subscript
-				&& subscript.Type.Equals(TypeSymbol.Int.Identity) && subscript.Value < (ulong)array.Extent,
+				&& (runtimeSelected
+					? arrayRoot.IsWritable && !body.Locals[arrayRoot.Local.Ordinal].IsParameter && body.GetOperation(index.Index) is not HirInteger
+					: body.GetOperation(index.Index) is HirInteger subscript
+						&& subscript.Type.Equals(TypeSymbol.Int.Identity) && subscript.Value < (ulong)array.Extent),
 			_ => false
 		};
 	}
@@ -1888,6 +1899,7 @@ internal static class HirVerifier
 				HirRawBinary rawBinary => Visit(rawBinary.Left) && Visit(rawBinary.Right),
 				HirLoad load => Visit(load.Place),
 				HirOwnedMove move => Visit(move.Place),
+				HirIsLive query => visible.Contains(query.Array) && Visit(query.Index),
 				HirBorrow borrow => Visit(borrow.Place),
 				HirReferenceQualification qualification => Visit(qualification.Operand),
 				HirDereferencePlace dereference => Visit(dereference.Reference),

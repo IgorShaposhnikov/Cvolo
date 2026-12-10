@@ -2262,4 +2262,71 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("1\n3\n2\n3\n2", output.Trim().Replace("\r\n", "\n"));
 	}
+
+	/// <summary>
+	/// The compiler-owned query, dynamic destination and consuming read
+	/// refer to the same lexical array and preserve the selected index.
+	/// </summary>
+	[Fact]
+	public void DynamicOwnedArrayBodyRetainsRuntimeSelections()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundDynamicOwnedArray.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var owner = Assert.Single(body.Locals, local => body.StorageShapes.GetValueOrDefault(local.Type) is HirArrayShape);
+		var replacements = body.Operations.OfType<HirOwnedReplace>().ToArray();
+		Assert.Equal(2, replacements.Length);
+		foreach (var replacement in replacements)
+		{
+			Assert.True(replacement.RuntimeSelected);
+			Assert.Equal(Cvolo.Analysis.Ownership.DestinationCleanupPlan.ConditionalProjectionAware, replacement.Cleanup);
+			var place = Assert.IsType<HirIndexPlace>(body.GetOperation(replacement.Place));
+			Assert.Equal(owner.Id, Assert.IsType<HirLocalPlace>(body.GetOperation(place.Receiver)).Local);
+			Assert.IsType<HirLocalReference>(body.GetOperation(place.Index));
+		}
+
+		var queries = body.Operations.OfType<HirIsLive>().ToArray();
+		Assert.Equal(3, queries.Length);
+		Assert.All(queries, query =>
+		{
+			Assert.Equal(owner.Id, query.Array);
+			Assert.Equal(2, query.Extent);
+		});
+
+		var move = Assert.Single(body.Operations.OfType<HirOwnedMove>(), move => move.RuntimeSelected);
+		var indexed = Assert.IsType<HirIndexPlace>(body.GetOperation(move.Place));
+		Assert.Equal(owner.Id, Assert.IsType<HirLocalPlace>(body.GetOperation(indexed.Receiver)).Local);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(move.Id.Ordinal, move with { RuntimeSelected = false })
+		}));
+
+		var query = queries[0];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(query.Id.Ordinal, query with { Extent = 3 })
+		}));
+
+		var replacementToCorrupt = replacements[0];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(replacementToCorrupt.Id.Ordinal, replacementToCorrupt with { RuntimeSelected = false })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DynamicOwnedArrayPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundDynamicOwnedArray.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundDynamicOwnedArray", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2", output.Trim().Replace("\r\n", "\n"));
+	}
 }

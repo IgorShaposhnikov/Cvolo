@@ -1409,15 +1409,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		if (!ownershipReady || _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: { } destructor }
 			|| !context.ResolvedAssignments.TryGetValue(syntax, out var plan) || !plan.DestinationType.Identity.Equals(type)
-			|| plan.DestinationMovePath is not { } path || plan.DestinationOwnershipRegion is not null
 			|| plan.ReplacementKind != ReplacementKind.Ordinary)
 			return null;
 
+		var path = plan.DestinationMovePath;
+		var runtimeSelected = plan.DestinationOwnershipRegion is not null;
 		switch (syntax.Left)
 		{
 			case IdentifierExpressionSyntax identifier:
 				if (FindLocal(identifier.Name) is not { IsMutable: true, IsParameter: false } local || !local.Type.Equals(type)
-					|| path.Depth != 0 || path.Root != identifier.Name
+					|| runtimeSelected || path is not { Depth: 0 } || path.Root != identifier.Name
 					|| !MatchesOwnedReplacementSource(syntax.Right, plan, identifier.Name)
 					|| !(plan.DestinationOwnershipState == DestinationOwnershipState.WholeLive && plan.DestinationCleanupPlan == DestinationCleanupPlan.WholeLive
 						|| plan.DestinationOwnershipState == DestinationOwnershipState.Unavailable && plan.DestinationCleanupPlan == DestinationCleanupPlan.None))
@@ -1428,9 +1429,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case IndexExpressionSyntax { Left: IdentifierExpressionSyntax arrayRoot } index:
 				if (FindLocal(arrayRoot.Name) is not { IsMutable: true, IsParameter: false } arrayLocal
 					|| _shapes.GetValueOrDefault(arrayLocal.Type) is not HirArrayShape array || !array.Element.Equals(type)
-					|| path.Depth != 1 || path.Root != arrayRoot.Name || path.Steps[0].Kind != ProjectionStepKind.FixedIndex
-					|| !MovePathBuilder.TryGetConstantIndex(index.Index, out var ordinal) || path.Steps[0].Index != ordinal
-					|| ordinal < 0 || ordinal >= array.Extent
+					|| !MatchesArrayDestination(index, arrayRoot.Name, array, plan)
 					|| plan.DestinationOwnershipState != DestinationOwnershipState.Conditional
 					|| plan.DestinationCleanupPlan != DestinationCleanupPlan.ConditionalProjectionAware
 					|| plan.SourceOwnershipAction != SourceOwnershipAction.Copy || plan.SourceMovePath is not null
@@ -1448,7 +1447,26 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return Add(new HirOwnedReplace(NextId(), Origin(syntax), place.Id, value.Id,
-			plan.DestinationOwnershipState, plan.DestinationCleanupPlan, destructor));
+			plan.DestinationOwnershipState, plan.DestinationCleanupPlan, destructor) { RuntimeSelected = runtimeSelected });
+	}
+
+	/// <summary>
+	/// Checks the fixed slot or runtime candidate region against the bound array.
+	/// Dynamic destinations share the selected index between addressing and cleanup.
+	/// </summary>
+	private static bool MatchesArrayDestination(IndexExpressionSyntax syntax, string root, HirArrayShape array, ResolvedAssignmentOperation plan)
+	{
+		if (plan.DestinationOwnershipRegion is { } region)
+		{
+			return plan.DestinationMovePath is null && region.ArrayPath.Depth == 0 && region.ArrayPath.Root == root
+				&& region.ElementCount == array.Extent && ReferenceEquals(region.IndexExpression, syntax.Index)
+				&& !MovePathBuilder.TryGetConstantIndex(syntax.Index, out _);
+		}
+
+		return plan.DestinationMovePath is { Depth: 1 } path && path.Root == root
+			&& path.Steps[0].Kind == ProjectionStepKind.FixedIndex
+			&& MovePathBuilder.TryGetConstantIndex(syntax.Index, out var ordinal) && path.Steps[0].Index == ordinal
+			&& ordinal >= 0 && ordinal < array.Extent;
 	}
 
 	/// <summary>
@@ -1859,6 +1877,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!ownershipReady)
 			return null;
 
+		var runtimeSelected = false;
 		switch (expression)
 		{
 			case IdentifierExpressionSyntax identifier:
@@ -1879,13 +1898,26 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				break;
 
 			case IndexExpressionSyntax { Left: IdentifierExpressionSyntax arrayRoot } index:
-				if (!context.ResolvedOwnedProjectionMoves.TryGetValue(index, out var element)
+				if (FindLocal(arrayRoot.Name) is not { } owner
+					|| _shapes.GetValueOrDefault(owner.Type) is not HirArrayShape array || !IsOwnedStorage(array.Element))
+					return null;
+
+				if (context.ResolvedDynamicMoves.TryGetValue(index, out var dynamicMove))
+				{
+					if (owner.IsParameter || !owner.IsMutable || dynamicMove.ArrayName != arrayRoot.Name
+						|| dynamicMove.ArraySize != array.Extent || !ReferenceEquals(dynamicMove.Index, index.Index)
+						|| MovePathBuilder.TryGetConstantIndex(index.Index, out _))
+						return null;
+
+					runtimeSelected = true;
+				}
+				else if (!context.ResolvedOwnedProjectionMoves.TryGetValue(index, out var element)
 					|| element.Depth != 1 || element.Root != arrayRoot.Name || element.Steps[0].Kind != ProjectionStepKind.FixedIndex
 					|| !MovePathBuilder.TryGetConstantIndex(index.Index, out var ordinal) || element.Steps[0].Index != ordinal
-					|| FindLocal(arrayRoot.Name) is not { } owner
-					|| _shapes.GetValueOrDefault(owner.Type) is not HirArrayShape array
-					|| ordinal < 0 || ordinal >= array.Extent || !IsOwnedStorage(array.Element))
+					|| ordinal < 0 || ordinal >= array.Extent)
+				{
 					return null;
+				}
 
 				break;
 
@@ -1898,7 +1930,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| expression is IndexExpressionSyntax && place is not HirIndexPlace)
 			return null;
 
-		return Add(new HirOwnedMove(NextId(), Origin(expression), place.Type, place.Id));
+		return Add(new HirOwnedMove(NextId(), Origin(expression), place.Type, place.Id) { RuntimeSelected = runtimeSelected });
 	}
 
 	/// <summary>
@@ -2051,7 +2083,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case MemberAccessExpressionSyntax member when ownershipReady && context.ResolvedOwnedProjectionMoves.ContainsKey(member):
 				return BindOwnedMove(member);
 
-			case IndexExpressionSyntax index when ownershipReady && context.ResolvedOwnedProjectionMoves.ContainsKey(index):
+			case IndexExpressionSyntax index when ownershipReady && (context.ResolvedOwnedProjectionMoves.ContainsKey(index)
+				|| context.ResolvedDynamicMoves.ContainsKey(index)):
 				return BindOwnedMove(index);
 
 			case MemberAccessExpressionSyntax or IndexExpressionSyntax:
@@ -2102,12 +2135,30 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return Add(new HirConditional(NextId(), Origin(conditional), thenValue.Type, condition.Id, thenValue.Id, elseValue.Id));
 			}
 
+			case CallExpressionSyntax call when context.ResolvedIsLiveQueries.TryGetValue(call, out var query):
+				return BindIsLive(call, query);
+
 			case CallExpressionSyntax call:
 				return BindCall(call);
 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Binds the compiler-selected liveness query, never a name-matched call.
+	/// It observes the local array's metadata rather than borrowing its payload.
+	/// </summary>
+	private HirIsLive? BindIsLive(CallExpressionSyntax syntax, IsLiveQuery query)
+	{
+		if (!ownershipReady || FindLocal(query.ArrayName) is not { IsParameter: false, IsMutable: true } local
+			|| _shapes.GetValueOrDefault(local.Type) is not HirArrayShape array || !IsOwnedStorage(array.Element)
+			|| syntax.Arguments.Count != 1 || !ReferenceEquals(syntax.Arguments[0], query.Index)
+			|| BindValue(query.Index) is not { } index || !ScalarPrimitiveFacts.IsInteger(index.Type))
+			return null;
+
+		return Add(new HirIsLive(NextId(), Origin(syntax), TypeSymbol.Bool.Identity, local.Id, index.Id, array.Extent));
 	}
 
 	/// <summary>
