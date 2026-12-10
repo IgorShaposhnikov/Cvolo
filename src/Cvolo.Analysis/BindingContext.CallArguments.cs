@@ -55,17 +55,18 @@ public sealed partial class BindingContext
 	/// Publishes a nominal delegate invocation without treating its hidden thunk
 	/// context as a source parameter or allowing declaration defaults.
 	/// </summary>
-	internal void PublishSelectedDelegateCall(CallExpressionSyntax call, DelegateTypeSymbol target, IReadOnlyList<TypeSymbol> argumentTypes)
+	internal void PublishSelectedDelegateCall(CallExpressionSyntax call, DelegateTypeSymbol target, IReadOnlyList<TypeSymbol> argumentTypes, VariableSymbol? global)
 	{
 		_selectedInvocations[call] = CreateSelectedInvocation(call, target, target.Identity, target.Name, target.ReturnType,
-			target.Parameters, 0, CallableKind.Free, true, target.IsNative, false, [], [], argumentTypes);
+			target.Parameters, 0, CallableKind.Free, true, target.IsNative, false, [], [], argumentTypes,
+			delegateGlobal: global is null ? null : GetHirGlobalStorage(global));
 		ResolvedDelegateCalls[call] = target;
 	}
 
 	private SelectedInvocation CreateSelectedInvocation(CallExpressionSyntax call, object target, TypeIdentity identity, string name,
 		TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters, int receiverCount, CallableKind kind, bool isDelegate, bool isNative,
 		bool isVariadic, IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions, IReadOnlyList<TypeSymbol> argumentTypes,
-		TypeSymbol? receiverParameter = null, HirReceiverSource? receiverSource = null)
+		TypeSymbol? receiverParameter = null, HirReceiverSource? receiverSource = null, HirGlobalStorage? delegateGlobal = null)
 	{
 		if (defaults.Count != expressions.Count)
 			throw new ArgumentException("Every omitted value must have a matching compatibility expression.", nameof(expressions));
@@ -95,6 +96,7 @@ public sealed partial class BindingContext
 				new HirOrigin(file.FilePath, call.Span), receiverSource ?? new HirReceiverSource(HirReceiverKind.Unclassified, null, null, null));
 			var candidate = new HirCallSelection(signature, kind, receiverCount, isDelegate, isNative, isVariadic, call.WrittenArgumentCount, operands.MoveToImmutable(), receiver)
 			{
+				DelegateGlobal = delegateGlobal,
 				Intrinsic = target is FunctionSymbol { IntrinsicName: { } operation } intrinsic
 					? new HirIntrinsicSelection(identity, operation, intrinsic.SafetyTier) : null
 			};

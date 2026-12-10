@@ -577,13 +577,25 @@ internal static class HirVerifier
 
 					if (call.DelegateValue is { } delegateId)
 					{
-						if (Operand(delegateId) is not HirLocalReference callable
+						if (Operand(delegateId) is not { } callable
 							|| callable.Origin != call.Origin || !callable.Type.Equals(call.Signature.Callable)
 							|| body.StorageShapes.GetValueOrDefault(callable.Type) is not HirDelegateShape delegateShape
 							|| !Equals(call.NativeAbi, delegateShape.NativeAbi)
 							|| !MatchesDelegateSignature(delegateShape, call.Signature)
 							|| call.Arguments.Any(argument => argument.Ordinal <= delegateId.Ordinal))
 							return false;
+
+						if (call.Selection.DelegateGlobal is { } global)
+						{
+							if (global.IsForeign || callable is not HirLoad load
+								|| body.GetOperation(load.Place) is not HirGlobalPlace place || !place.Global.Equals(global.Identity)
+								|| !Equals(body.GlobalStorage.GetValueOrDefault(global.Identity), global))
+								return false;
+						}
+						else if (callable is not HirLocalReference)
+						{
+							return false;
+						}
 					}
 
 					if (call.ReceiverPlace is { } receiverId)

@@ -3457,7 +3457,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Evaluates the already resolved local delegate before its arguments.
+	/// Evaluates the selected local or global delegate before its arguments.
 	/// Its nominal signature is distinct from the concrete function identity.
 	/// </summary>
 	private HirCall? BindDelegateCall(CallExpressionSyntax call, HirCallSelection selection)
@@ -3466,12 +3466,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| !context.ResolvedDelegateCalls.TryGetValue(call, out var target) || !CaptureDelegate(target)
 			|| selection.IsNative != target.IsNative
 			|| !context.ResolvedDelegateTargets.TryGetValue(call, out var path)
-			|| FindLocal(path) is not { } local || !local.Type.Equals(target.Identity)
 			|| !selection.Signature.Callable.Equals(target.Identity)
 			|| call.WrittenArgumentCount != target.Parameters.Count || selection.Arguments.Length != target.Parameters.Count)
 			return null;
 
-		var callable = Add(new HirLocalReference(NextId(), Origin(call), local.Type, local.Id));
+		HirValue callable;
+		if (selection.DelegateGlobal is { } global)
+		{
+			if (global.IsForeign || !global.Type.Equals(target.Identity))
+				return null;
+
+			_globals[global.Identity] = global;
+			var place = Add(new HirGlobalPlace(NextId(), Origin(call), global.Type, global.IsMutable, global.Identity));
+			callable = Add(new HirLoad(NextId(), Origin(call), global.Type, place.Id));
+		}
+		else
+		{
+			if (FindLocal(path) is not { } local || !local.Type.Equals(target.Identity))
+				return null;
+
+			callable = Add(new HirLocalReference(NextId(), Origin(call), local.Type, local.Id));
+		}
 		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
 		for (var index = 0; index < call.WrittenArgumentCount; index++)
 		{

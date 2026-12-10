@@ -1218,10 +1218,10 @@ internal sealed class ExpressionValidator(
 		IReadOnlyList<TypeSymbol> argumentTypes,
 		IReadOnlyList<(ExpressionSyntax Arg, int Index)> deferredGroupArgs)
 	{
-		if (!Calls.TryResolveDelegateInvocation(call, scope, out var delegateType) || delegateType is null)
+		if (!Calls.TryResolveDelegateInvocation(call, scope, out var delegateType, out var global) || delegateType is null)
 			return false;
 
-		context.PublishSelectedDelegateCall(call, delegateType, argumentTypes);
+		context.PublishSelectedDelegateCall(call, delegateType, argumentTypes, global);
 
 		// Delegate calls do not pass through ordinary function overload resolution, so validate
 		// their argument shape explicitly. Reuse the ordinary signature compatibility rules to
