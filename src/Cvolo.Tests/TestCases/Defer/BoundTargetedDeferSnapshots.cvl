@@ -17,12 +17,18 @@ int Run(int count)
                 return value;
             }
 
-            defer outer Console.WriteLine(value + i);
+            defer outer
+            {
+                Console.WriteLine(value + i);
+            }
 
             if (i != 1)
             {
                 int snapshot = 100 + i;
-                defer outer Console.WriteLine(snapshot);
+                defer outer
+                {
+                    Console.WriteLine(snapshot);
+                }
             }
 
             value += 10;
@@ -38,7 +44,10 @@ int Single(int count)
     {
         for (var int i = 0; i < count; i++)
         {
-            defer outer Console.WriteLine(i);
+            defer outer
+            {
+                Console.WriteLine(i);
+            }
         }
     }
 
