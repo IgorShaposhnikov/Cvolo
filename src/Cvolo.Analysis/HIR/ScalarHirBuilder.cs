@@ -1101,6 +1101,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
 			}
 
+			case ExpressionStatementSyntax { Expression: AsmExpressionSyntax asm }:
+			{
+				if (BindInlineAsm(asm) is not { } assembly)
+					return null;
+
+				return Add(new HirExpressionStatement(NextId(), Origin(statement), assembly.Id)).Id;
+			}
+
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when context.ResolvedFormatterInterpolations.TryGetValue(call, out var interpolation):
 				return BindFormatterInterpolation(call, interpolation);
 
@@ -2469,10 +2477,53 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 	}
 
+	/// <summary>
+	/// Captures the existing single-register-result assembly contract without
+	/// inventing a writeback to the output marker. Only scalar operands and
+	/// lexical output markers are admitted by this finite seam.
+	/// </summary>
+	private HirInlineAsm? BindInlineAsm(AsmExpressionSyntax asm)
+	{
+		if (!context.ResolvedInlineAsm.TryGetValue(asm, out var selected)
+			|| selected.Operands.Length != asm.Operands.Count
+			|| !(IsScalar(selected.Result) || selected.Result.Equals(TypeSymbol.Void)))
+			return null;
+
+		var operands = ImmutableArray.CreateBuilder<HirAsmOperand>();
+		for (var index = 0; index < asm.Operands.Count; index++)
+		{
+			var operand = asm.Operands[index];
+			var type = selected.Operands[index];
+			if (!IsScalar(type))
+				return null;
+
+			if (operand.IsOutput)
+			{
+				if (operand.Expression is not IdentifierExpressionSyntax identifier || FindLocal(identifier.Name) is not { } local
+					|| !local.Type.Equals(type.Identity) || !type.Equals(selected.Result))
+					return null;
+
+				operands.Add(new HirAsmOperand(operand.Name, operand.Constraint, type.Identity, null, local.Id));
+			}
+			else
+			{
+				if (BindValue(operand.Expression) is not { } value || !value.Type.Equals(type.Identity))
+					return null;
+
+				operands.Add(new HirAsmOperand(operand.Name, operand.Constraint, type.Identity, value.Id, null));
+			}
+		}
+
+		return Add(new HirInlineAsm(NextId(), Origin(asm), selected.Result.Identity, asm.Template, operands.ToImmutable(), [.. asm.Clobbers], asm.Options));
+	}
+
 	private HirValue? BindValue(ExpressionSyntax expression)
 	{
 		switch (expression)
 		{
+			case AsmExpressionSyntax asm:
+				return BindInlineAsm(asm);
+
 			case IntegerLiteralExpressionSyntax integer:
 			{
 				var type = TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType);

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -49,6 +50,8 @@ internal sealed class InlineAsmValidator(
 	/// </summary>
 	public void Validate(AsmExpressionSyntax asm, SymbolTable scope)
 	{
+		context.ResolvedInlineAsm.Remove(asm);
+		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
 		validation.RequireUnsafe(context, asm, UnsafeUsageKind.InlineAsm,
 			"`asm` can only be used inside `unsafe` contexts.", DiagnosticIds.AsmOutsideUnsafeContext);
 
@@ -60,9 +63,13 @@ internal sealed class InlineAsmValidator(
 				"`asm` with result type requires exactly one output operand.", DiagnosticIds.AsmResultRequiresOneOutput);
 		}
 
+		var operandTypes = ImmutableArray.CreateBuilder<TypeSymbol>();
 		foreach (var operand in asm.Operands)
 		{
 			validateExpression(operand.Expression, scope);
+			var operandType = getExpressionType(operand.Expression, scope);
+			if (operandType is not null)
+				operandTypes.Add(operandType);
 
 			if (operand.IsOutput && !IsAssignableLValue(operand.Expression, scope))
 			{
@@ -79,7 +86,6 @@ internal sealed class InlineAsmValidator(
 			}
 			else if (TryGetFixedRegister(operand.Constraint) is not null)
 			{
-				var operandType = getExpressionType(operand.Expression, scope);
 				if (operandType is not null && !IsAsmRegistrable(operandType))
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -91,13 +97,25 @@ internal sealed class InlineAsmValidator(
 
 		foreach (var clobber in asm.Clobbers)
 		{
-			if (!ValidClobberRegisters.Contains(clobber))
+			if (!IsValidClobber(clobber))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(currentFileContext, asm.Span,
 					$"Invalid clobber register `{clobber}`.", DiagnosticIds.InvalidAsmClobber);
 			}
 		}
+
+		if (context.Diagnostics.Diagnostics.Count == diagnosticCount && operandTypes.Count == asm.Operands.Count
+			&& GetResultType(asm, scope) is { } result)
+			context.ResolvedInlineAsm[asm] = (result, operandTypes.ToImmutable());
+	}
+
+	/// <summary>
+	/// Checks the existing clobber allow-list for both binding and HIR verification.
+	/// </summary>
+	internal static bool IsValidClobber(string clobber)
+	{
+		return ValidClobberRegisters.Contains(clobber);
 	}
 
 	/// <summary>
@@ -141,7 +159,7 @@ internal sealed class InlineAsmValidator(
 	/// <summary>
 	/// Returns whether an inline-assembly constraint string uses a supported shape.
 	/// </summary>
-	private static bool IsValidConstraint(string constraint)
+	internal static bool IsValidConstraint(string constraint)
 	{
 		if (string.IsNullOrWhiteSpace(constraint))
 			return false;

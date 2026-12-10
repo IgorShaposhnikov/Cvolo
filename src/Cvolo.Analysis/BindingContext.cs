@@ -318,6 +318,12 @@ public sealed partial class BindingContext
 	internal Dictionary<UnaryExpressionSyntax, (TypeSymbol Operand, TypeSymbol Result)> ResolvedRawUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Selected inline assembly result and operand types in written order.
+	/// Only successful validation publishes this revision-local descriptor.
+	/// </summary>
+	internal Dictionary<AsmExpressionSyntax, (TypeSymbol Result, ImmutableArray<TypeSymbol> Operands)> ResolvedInlineAsm { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Selected logical field slots reached through the enclosing receiver.
 	/// Both lifted identifiers and explicit this accesses retain the same slot.
 	/// </summary>

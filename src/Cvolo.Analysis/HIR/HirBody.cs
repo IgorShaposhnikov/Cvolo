@@ -5,6 +5,7 @@ using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Ownership;
 
@@ -256,6 +257,21 @@ internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity
 	/// </summary>
 	internal ImmutableArray<AbiScalarConversion> VariadicConversions { get; init; } = [];
 }
+
+/// <summary>
+/// A written assembly operand. A register output identifies a lexical slot
+/// used for typing only; the existing backend returns the register value
+/// rather than evaluating the slot or storing into it implicitly.
+/// </summary>
+internal sealed record HirAsmOperand(string? Name, string Constraint, TypeIdentity Type, HirOperationId? Input, HirLocalId? Output);
+
+/// <summary>
+/// Selected inline assembly with source-ordered operands. Lowering orders
+/// output constraints before input constraints. Memory effects are conservative;
+/// a missing memory clobber does not establish purity or safe access.
+/// </summary>
+internal sealed record HirInlineAsm(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, string Template,
+	ImmutableArray<HirAsmOperand> Operands, ImmutableArray<string> Clobbers, AsmOptions Options) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// Creates a safe callable value from the selected receiverless function.

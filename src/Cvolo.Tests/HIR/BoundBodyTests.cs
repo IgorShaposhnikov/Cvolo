@@ -1,4 +1,5 @@
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
@@ -1400,6 +1401,52 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, output) = ExecuteBinary("BoundVariadicCalls", "UnsafeCAbi");
 		Assert.Equal(0, runCode);
 		Assert.Equal("1 A 7!", output.Trim());
+	}
+
+	/// <summary>
+	/// Inline assembly retains a register result, evaluated inputs and
+	/// machine-state constraints without introducing an implicit store.
+	/// </summary>
+	[Fact]
+	public void InlineAssemblyRetainsOperandsAndUnsafeAuthority()
+	{
+		var (_, context) = AnalyzeProject("Asm/BoundInlineAsm.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var assembly = Assert.Single(body.Operations.OfType<HirInlineAsm>());
+		Assert.Equal(TypeSymbol.Int.Identity, assembly.Type);
+		Assert.Equal("mov $1, $0", assembly.Template);
+		Assert.Equal(AsmOptions.Volatile, assembly.Options);
+		Assert.Equal(new[] { "memory" }, assembly.Clobbers.ToArray());
+		Assert.Equal(2, assembly.Operands.Length);
+		var output = assembly.Operands[0];
+		Assert.Equal("=r", output.Constraint);
+		Assert.NotNull(output.Output);
+		Assert.Null(output.Input);
+		var input = assembly.Operands[1];
+		Assert.Equal("r", input.Constraint);
+		Assert.Null(input.Output);
+		Assert.NotNull(input.Input);
+		Assert.IsType<HirLocalReference>(body.GetOperation(input.Input!.Value));
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		var invalid = assembly with { Operands = [output, input with { Constraint = "=r" }] };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(assembly.Id.Ordinal, invalid) }));
+		var badClobber = assembly with { Clobbers = ["not_a_register"] };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(assembly.Id.Ordinal, badClobber) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InlineAssemblyPreservesExecution(string optimization)
+	{
+		const string file = "Asm/BoundInlineAsm.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundInlineAsm", "Asm");
+		Assert.Equal(0, runCode);
 	}
 
 	[Theory]

@@ -3,6 +3,8 @@ using System.Numerics;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Formatting;
+using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -479,6 +481,43 @@ internal static class HirVerifier
 							return false;
 						}
 					}
+
+					break;
+				}
+
+				case HirInlineAsm assembly:
+				{
+					if (assembly.Template is null || assembly.Operands.IsDefault || assembly.Clobbers.IsDefault
+						|| (assembly.Options & ~(AsmOptions.Volatile | AsmOptions.AlignStack | AsmOptions.Intel)) != 0
+						|| !assembly.Clobbers.All(InlineAsmValidator.IsValidClobber))
+						return false;
+
+					var outputCount = 0;
+					var previousInput = -1;
+					foreach (var operand in assembly.Operands)
+					{
+						if (!IsScalar(operand.Type) || !InlineAsmValidator.IsValidConstraint(operand.Constraint))
+							return false;
+
+						if (operand.Constraint.StartsWith('='))
+						{
+							if (operand.Input is not null || operand.Output is not { } output
+								|| Local(output) is not { } slot || slot.IsHeapAllocated || !slot.Type.Equals(operand.Type)
+								|| !assembly.Type.Equals(operand.Type) || ++outputCount != 1)
+								return false;
+						}
+						else
+						{
+							if (operand.Output is not null || operand.Input is not { } input || input.Ordinal <= previousInput
+								|| Operand(input) is not { } value || !value.Type.Equals(operand.Type))
+								return false;
+
+							previousInput = input.Ordinal;
+						}
+					}
+
+					if ((outputCount == 0) != assembly.Type.Equals(TypeSymbol.Void.Identity))
+						return false;
 
 					break;
 				}
@@ -1182,7 +1221,7 @@ internal static class HirVerifier
 						|| initializer.Selection.Receiver?.Source.Kind != HirReceiverKind.DelegatingDestination))
 						return false;
 
-					if (discarded is not HirMutation
+					if (discarded is not (HirMutation or HirInlineAsm)
 						&& !(discarded is HirCall callValue && (IsScalar(callValue.Type) || callValue.Type.Equals(TypeSymbol.Void.Identity) || callValue.Type.Equals(TypeSymbol.String.Identity)))
 						&& !(discarded is HirOptionalChain chainValue && chainValue.Type.Equals(TypeSymbol.Void.Identity)))
 						return false;
@@ -2238,6 +2277,8 @@ internal static class HirVerifier
 				HirBoundMethodDelegate method => Visit(method.ReceiverBorrow),
 				HirLambda lambda => lambda.Captures.All(Visit),
 				HirNativeFunctionAddress => unsafeDepth > 0,
+				HirInlineAsm assembly => unsafeDepth > 0 && assembly.Operands.All(operand => operand.Input is { } input
+					? Visit(input) : operand.Output is { } output && visible.Contains(output)),
 				HirCall call => (!call.Selection.IsNative || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
