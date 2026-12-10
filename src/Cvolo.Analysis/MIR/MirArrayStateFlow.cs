@@ -6,8 +6,8 @@ using Cvolo.Analysis.Symbols.Base;
 namespace Cvolo.Analysis.MIR;
 
 /// <summary>
-/// Tracks definite availability facts for direct fixed-array owners within
-/// the existing cleanup activation traversal. A transfer preserves holes;
+/// Tracks definite availability facts for direct fixed-array and finite
+/// struct owners within the cleanup activation traversal. A transfer preserves holes;
 /// joins retain only common facts. Unknown facts are not liveness proofs.
 /// This is not the final effect, borrow or runtime state analysis.
 /// </summary>
@@ -15,6 +15,10 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 {
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> _recipes =
 		elaborated ? body.DropRecipes : MirDropRecipes.Create(body);
+	private readonly Dictionary<TypeIdentity, ImmutableArray<OwnershipStructStatePlan.FieldSlot>> _fieldPlans = body.StorageShapes
+		.Where(pair => pair.Value is HirStructShape).ToDictionary(pair => pair.Key,
+			pair => OwnershipStructStatePlan.Create(pair.Key, body.StorageShapes));
+
 	internal enum Availability
 	{
 		Unknown,
@@ -151,7 +155,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		var instruction = block.Instructions[ordinal];
 		switch (instruction)
 		{
-			case MirStorageBegin begin when IsArray(body.Locals[begin.Local.Ordinal].Type):
+			case MirStorageBegin begin when TracksState(body.Locals[begin.Local.Ordinal].Type):
 				locals = locals.SetItem(begin.Local, Mask.Unavailable);
 				exposed = exposed.Remove(begin.Local);
 				break;
@@ -159,6 +163,43 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			case MirArrayValue array when IsArray(array.Type):
 				values = values.SetItem(id, Mask.Live);
 				break;
+
+			case MirStructValue structure when HasFieldState(structure.Type):
+				values = values.SetItem(id, FormStructMask(structure, values));
+				break;
+
+			case MirStageMove move when DirectStruct(move.Source) is { } field:
+			{
+				var mask = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+				if (validate && (mask.RootMoved || field.Slot >= 0 && IsUnavailable(mask, field)))
+					return false;
+
+				if (field.Slot < 0)
+				{
+					values = values.SetItem(id, mask with { RootMoved = false });
+					locals = locals.SetItem(field.Local, Mask.Moved);
+					break;
+				}
+
+				if (HasFieldState(move.Type))
+				{
+					var staged = Mask.Unknown;
+					for (var index = field.Slot + 1; index < field.End; index++)
+					{
+						staged = staged.Set(index - field.Slot - 1, mask.At(index));
+					}
+
+					values = values.SetItem(id, staged);
+				}
+
+				for (var index = field.Slot; index < field.End; index++)
+				{
+					mask = mask.Set(index, Availability.Unavailable);
+				}
+
+				locals = locals.SetItem(field.Local, mask);
+				break;
+			}
 
 			case MirStageMove move:
 			{
@@ -190,7 +231,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			case MirDeferRegister registration:
 				foreach (var capture in registration.Snapshots)
 				{
-					if (!capture.Destination.HasValue || !IsArray(body.Locals[capture.Local.Ordinal].Type))
+					if (!capture.Destination.HasValue || !TracksState(body.Locals[capture.Local.Ordinal].Type))
 						continue;
 
 					var mask = values.GetValueOrDefault(capture.Value, Mask.Unknown);
@@ -198,13 +239,34 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				}
 				break;
 
-			case MirTakeDeferOwner take when IsArray(take.Type):
+			case MirTakeDeferOwner take when TracksState(take.Type):
 				values = values.SetItem(id, pending.GetValueOrDefault(take.Source, Mask.Unknown));
 				break;
 
-			case MirInitialize initialize when IsArray(body.Locals[initialize.Local.Ordinal].Type):
+			case MirInitialize initialize when TracksState(body.Locals[initialize.Local.Ordinal].Type):
 				locals = locals.SetItem(initialize.Local, values.GetValueOrDefault(initialize.Value, Mask.Unknown));
 				break;
+
+			case MirInstallReplacement install when DirectStruct(install.Destination) is { } field:
+			{
+				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+				if (validate && field.Slot >= 0 && previous.RootMoved)
+					return false;
+
+				var staged = values.GetValueOrDefault(install.Staged, Mask.Unknown);
+				locals = locals.SetItem(field.Local, InstallFieldState(previous, field, staged));
+				break;
+			}
+
+			case MirConstructInto construct when DirectStruct(construct.Destination) is { } field:
+			{
+				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+				if (validate && field.Slot >= 0 && previous.RootMoved)
+					return false;
+
+				locals = locals.SetItem(field.Local, InstallFieldState(previous, field, Mask.Unknown));
+				break;
+			}
 
 			case MirInstallReplacement install when DirectArray(install.Destination) is { } destination:
 			{
@@ -223,6 +285,14 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 			}
 
+			case MirBorrow { IsMutable: true } borrow when DirectStruct(borrow.Place) is { } field:
+				Expose(field.Local);
+				break;
+
+			case MirRawAddress address when DirectStruct(address.Place) is { } field:
+				Expose(field.Local);
+				break;
+
 			case MirBorrow { IsMutable: true } borrow when DirectArray(borrow.Place) is { } borrowed:
 				Expose(borrowed.Local);
 				break;
@@ -235,7 +305,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				Expose(slice.Local);
 				break;
 
-			case MirCleanupValue resumed when IsArray(resumed.Type):
+			case MirCleanupValue resumed when TracksState(resumed.Type):
 			{
 				var enter = (MirEnterCleanup)body.Blocks[resumed.Invocation.Ordinal].Terminator;
 				if (enter.Staged is { } staged)
@@ -249,7 +319,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			case MirBlockParameter:
 				break;
 
-			case MirValueInstruction value when IsArray(value.Type):
+			case MirValueInstruction value when TracksState(value.Type):
 				values = values.Remove(id);
 				break;
 		}
@@ -314,7 +384,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		for (var index = 0; index < edge.Arguments.Length; index++)
 		{
 			var parameter = new MirValueId(edge.Target, index);
-			if (Instruction(parameter) is MirBlockParameter value && IsArray(value.Type))
+			if (Instruction(parameter) is MirBlockParameter value && TracksState(value.Type))
 				values = values.SetItem(parameter, state.Values.GetValueOrDefault(edge.Arguments[index], Mask.Unknown));
 		}
 
@@ -417,6 +487,136 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	private static bool HasCleanupEffect(ImmutableArray<MirBoundCleanupStep> operations)
 	{
 		return !operations.IsDefault && operations.Any(operation => operation?.Step?.Kind is MirDropStepKind.InvokeDestructor or MirDropStepKind.ReleaseBacking);
+	}
+
+	/// <summary>
+	/// The two mask domains share the same transfer and join machinery.
+	/// Struct slots are frozen declaration paths, not physical field offsets.
+	/// </summary>
+	private bool TracksState(TypeIdentity type)
+	{
+		return IsArray(type) || HasFieldState(type);
+	}
+
+	private bool HasFieldState(TypeIdentity type)
+	{
+		return _fieldPlans.TryGetValue(type, out var plan) && !plan.IsEmpty;
+	}
+
+	private readonly record struct StructPlace(HirLocalId Local, ImmutableArray<OwnershipStructStatePlan.FieldSlot> Plan, int Slot, int End);
+
+	/// <summary>
+	/// Resolves a direct local and its owned field path to the contiguous
+	/// preorder interval of its subtree. Different field ordinals never
+	/// become equal merely because their types or physical layouts match.
+	/// </summary>
+	private StructPlace? DirectStruct(MirPlaceId place)
+	{
+		var path = new List<int>();
+		while (Instruction(place) is MirFieldAddress field)
+		{
+			path.Add(field.FieldOrdinal);
+			place = field.Receiver;
+		}
+
+		if (Instruction(place) is not MirLocalAddress root || !HasFieldState(root.Type))
+			return null;
+
+		var plan = _fieldPlans[root.Type];
+		var slot = -1;
+		for (var index = path.Count - 1; index >= 0; index--)
+		{
+			var child = -1;
+			for (var candidate = slot + 1; candidate < plan.Length; candidate++)
+			{
+				if (plan[candidate].Parent == slot && plan[candidate].FieldOrdinal == path[index])
+				{
+					child = candidate;
+					break;
+				}
+			}
+
+			if (child < 0)
+				return null;
+
+			slot = child;
+		}
+
+		return new StructPlace(root.Local, plan, slot, slot < 0 ? plan.Length : SubtreeEnd(plan, slot));
+	}
+
+	/// <summary>
+	/// Returns the exclusive end of a preorder subtree.
+	/// </summary>
+	private static int SubtreeEnd(ImmutableArray<OwnershipStructStatePlan.FieldSlot> plan, int slot)
+	{
+		var end = slot + 1;
+		while (end < plan.Length && plan[end].Parent >= slot)
+		{
+			end++;
+		}
+
+		return end;
+	}
+
+	/// <summary>
+	/// A moved ancestor makes its entire projected subtree unavailable.
+	/// </summary>
+	private static bool IsUnavailable(Mask mask, StructPlace field)
+	{
+		for (var slot = field.Slot; slot >= 0; slot = field.Plan[slot].Parent)
+		{
+			if (mask.At(slot) == Availability.Unavailable)
+				return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Aggregate formation preserves the actual state of each staged child;
+	/// a partially transferred child is not promoted to a fully live tree.
+	/// </summary>
+	private Mask FormStructMask(MirStructValue structure, ImmutableDictionary<MirValueId, Mask> values)
+	{
+		var plan = _fieldPlans[structure.Type];
+		var result = Mask.Live;
+		for (var slot = 0; slot < plan.Length;)
+		{
+			var end = SubtreeEnd(plan, slot);
+			var operand = structure.Fields.Single(field => field.FieldOrdinal == plan[slot].FieldOrdinal).Value;
+			var mask = values.GetValueOrDefault(operand, Mask.Unknown);
+			for (var child = slot + 1; child < end; child++)
+			{
+				result = result.Set(child, mask.At(child - slot - 1));
+			}
+
+			slot = end;
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Installs a staged root or subtree and only updates the corresponding
+	/// logical slots. Ancestors become available for projection cleanup.
+	/// </summary>
+	private static Mask InstallFieldState(Mask previous, StructPlace field, Mask staged)
+	{
+		if (field.Slot < 0)
+			return staged with { RootMoved = false };
+
+		for (var slot = field.Slot; slot >= 0; slot = field.Plan[slot].Parent)
+		{
+			previous = previous.Set(slot, Availability.Live);
+		}
+
+		for (var slot = field.Slot + 1; slot < field.End; slot++)
+		{
+			previous = previous.Set(slot, staged.At(slot - field.Slot - 1));
+		}
+
+		return previous;
 	}
 
 	private bool IsArray(TypeIdentity type)

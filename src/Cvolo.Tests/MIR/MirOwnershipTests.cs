@@ -579,6 +579,54 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.True(flow.Follow(edge, state, obligations).Locals[exposed].RootMoved);
 	}
 
+	/// <summary>
+	/// Logical nested field slots retain distinct declaration identities.
+	/// Moving a partial root into another owner transports its unavailable
+	/// child, and moving a different sibling remains legal.
+	/// </summary>
+	[Theory]
+	[InlineData(0, false)]
+	[InlineData(1, true)]
+	public void NestedFieldStateFollowsTransferredOwner(int lastField, bool valid)
+	{
+		var (_, graph) = Lower("BoundNestedOwnerStateTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var moves = block.Instructions.OfType<MirStageMove>().ToArray();
+		Assert.Equal(4, moves.Length);
+		var removed = Assert.IsType<MirFieldAddress>(Place(graph, moves[0].Source));
+		var removedParent = Assert.IsType<MirFieldAddress>(Place(graph, removed.Receiver));
+		var partial = Assert.IsType<MirLocalAddress>(Place(graph, removedParent.Receiver));
+		var whole = Assert.IsType<MirLocalAddress>(Place(graph, moves[1].Source));
+		var last = Assert.IsType<MirFieldAddress>(Place(graph, moves[3].Source));
+		var plan = OwnershipStructStatePlan.Create(whole.Type, graph.StorageShapes);
+		Assert.Equal(new[] { -1, 0, 0, -1 }, plan.Select(slot => slot.Parent).ToArray());
+		Assert.Equal(new[] { 0, 0, 1, 1 }, plan.Select(slot => slot.FieldOrdinal).ToArray());
+		block = block with
+		{
+			Instructions = block.Instructions.SetItem(moves[1].Source.Ordinal, whole with { Local = partial.Local })
+				.SetItem(moves[3].Source.Ordinal, last with { FieldOrdinal = lastField })
+		};
+		Assert.Equal(valid, MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// A second move from the old root cannot consume a different
+	/// resource identity after the whole owner has been transferred.
+	/// </summary>
+	[Fact]
+	public void RejectsNestedFieldMoveFromTransferredRoot()
+	{
+		var (_, graph) = Lower("BoundNestedOwnerStateTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var moves = block.Instructions.OfType<MirStageMove>().ToArray();
+		var whole = Assert.IsType<MirLocalAddress>(Place(graph, moves[1].Source));
+		var last = Assert.IsType<MirFieldAddress>(Place(graph, moves[3].Source));
+		var parent = Assert.IsType<MirFieldAddress>(Place(graph, last.Receiver));
+		var receiver = Assert.IsType<MirLocalAddress>(Place(graph, parent.Receiver));
+		block = block with { Instructions = block.Instructions.SetItem(parent.Receiver.Ordinal, receiver with { Local = whole.Local }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");
