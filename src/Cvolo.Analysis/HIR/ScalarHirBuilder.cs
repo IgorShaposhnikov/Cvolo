@@ -1521,9 +1521,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirLocal? FindFormatterReceiver(CallExpressionSyntax call)
 	{
-		const string suffix = ".Write";
-		if (!call.FunctionName.EndsWith(suffix, StringComparison.Ordinal)
-			|| FindLocal(call.FunctionName[..^suffix.Length]) is not { } receiver)
+		if (!context.ResolvedFormatterReceivers.TryGetValue(call, out var selected) || selected.IsGlobal || selected.ReceiverField is not null
+			|| FindLocal(selected.Name) is not { } receiver || !receiver.Type.Equals(selected.Type.Identity))
 			return null;
 
 		return _shapes.GetValueOrDefault(receiver.Type) switch

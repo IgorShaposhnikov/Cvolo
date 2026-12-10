@@ -287,6 +287,23 @@ public sealed partial class BindingContext
 	public Dictionary<CallExpressionSyntax, Formatting.ResolvedFormatterInterpolationOperation> ResolvedFormatterInterpolations { get; } = [];
 
 	/// <summary>
+	/// Exact receiver selected during canonical formatter classification.
+	/// The legacy adapter consumes the selected storage instead of resolving a dotted name.
+	/// </summary>
+	internal Dictionary<CallExpressionSyntax, VariableSymbol> ResolvedFormatterReceivers { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Projects the selected receiver into the existing physical storage adapter.
+	/// </summary>
+	public (string Name, TypeSymbol Type, bool IsGlobal, bool IsReceiverField) RequireFormatterReceiver(CallExpressionSyntax call)
+	{
+		if (!ResolvedFormatterReceivers.TryGetValue(call, out var receiver))
+			throw new InvalidOperationException("Missing selected formatter receiver.");
+
+		return (receiver.IsGlobal ? receiver.QualifiedGlobalName : receiver.Name, receiver.Type, receiver.IsGlobal, receiver.ReceiverField is not null);
+	}
+
+	/// <summary>
 	/// Final canonical binary-expression bindings for this semantic binding context. Source entries are
 	/// populated by validation after declaration/header registration is complete; post-binding compiler
 	/// synthesized nodes are registered explicitly. Successful and failed source bindings are retained

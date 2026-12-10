@@ -52,14 +52,14 @@ internal sealed class FormattingResolver(
 
 		// (i) A value receiver whose unwrapped type is the canonical Base Formatter struct selects the
 		// formatter-interpolation/format-context dispatch, regardless of the source spelling used.
-		if (overloads.TrySplitDottedReceiver(functionName, scope, out var isValue, out var receiverType, out var splitMember)
-			&& isValue
-			&& splitMember == memberName)
+		if (overloads.TryGetValueReceiver(functionName, scope, out var variable, out var splitMember)
+			&& variable is not null && splitMember == memberName)
 		{
-			var unwrapped = receiverType is PointerTypeSymbol pointer ? pointer.ReferencedType : receiverType;
+			var unwrapped = variable.Type is PointerTypeSymbol pointer ? pointer.ReferencedType : variable.Type;
 			if (memberName == "Write" && unwrapped is StructTypeSymbol { IsCanonicalFormatter: true })
 			{
 				kind = FormattingContextKind.FormatterWrite;
+				context.ResolvedFormatterReceivers[call] = variable;
 				return true;
 			}
 		}

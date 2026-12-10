@@ -16,6 +16,12 @@ extension Point : IFormattable
     }
 }
 
+void WriteThroughReference(refvar Formatter sink, int value)
+{
+    sink.Write(value);
+    sink.Write($"value={value}");
+}
+
 int main()
 {
     Formatter f;
@@ -23,5 +29,6 @@ int main()
     f.Write(p);
     f.Write(42);
     f.Write($"x={3}");
+    WriteThroughReference(refvar f, 7);
     return 0;
 }
