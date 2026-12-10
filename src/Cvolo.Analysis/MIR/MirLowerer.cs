@@ -729,10 +729,13 @@ internal sealed class MirLowerer
 		if (!MirTypeContracts.SupportsValue(step.Selection.Shape.Type, _source.StorageShapes))
 			throw Unsupported(step);
 
+		// The destination recipe is captured before the selected invocation.
+		// On Err its storage remains unchanged; no replacement is begun.
+		MirPlaceId? destination = step.Place is { } place ? LowerPlace(place) : null;
 		var result = LowerValue(step.Call);
 		if (step.Selection.Disposition == HirResultDisposition.Raw)
 		{
-			InstallStep(step, result);
+			InstallStep(step, result, destination);
 			return;
 		}
 
@@ -756,7 +759,7 @@ internal sealed class MirLowerer
 		if (step.Selection.Disposition == HirResultDisposition.CheckedValue)
 		{
 			var payload = _builder.AppendValue(new MirResultPayload(step.Origin, shape.Ok.Payload, result, shape.Ok.Ordinal));
-			InstallStep(step, payload);
+			InstallStep(step, payload, destination);
 		}
 		else if (IsOwned(shape.Type))
 		{
@@ -764,17 +767,16 @@ internal sealed class MirLowerer
 		}
 	}
 
-	private void InstallStep(HirTryStep step, MirValueId value)
+	private void InstallStep(HirTryStep step, MirValueId value, MirPlaceId? captured)
 	{
 		if (step.Local is { } local)
 		{
 			_builder.Append(new MirStorageBegin(step.Origin, local));
 			_builder.Append(new MirInitialize(step.Origin, local, value));
 		}
-		else if (step.Place is { } destination)
+		else if (step.Place is { } destination && captured is { } place)
 		{
 			var target = (HirPlace)_source.GetOperation(destination);
-			var place = LowerPlace(destination);
 			if (IsOwned(target.Type))
 			{
 				var shape = _source.StorageShapes.GetValueOrDefault(target.Type);

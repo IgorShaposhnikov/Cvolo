@@ -641,7 +641,7 @@ internal static class MirStructuralVerifier
 					|| block.Instructions[use + 3] is not MirPublishReplacement publish || publish.Destination != begin.Destination || publish.Origin != begin.Origin)
 					return false;
 
-				if (begin.PreviousState is not null && !Before(new MirValueId(begin.Destination.Block, begin.Destination.Ordinal), begin.Staged))
+				if (!Before(new MirValueId(begin.Destination.Block, begin.Destination.Ordinal), begin.Staged))
 					return false;
 
 				if (staged is MirStageMove move && !Disjoint(begin.Destination, move.Source, use))
