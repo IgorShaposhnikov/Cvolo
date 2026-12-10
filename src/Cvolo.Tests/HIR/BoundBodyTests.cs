@@ -2210,4 +2210,56 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("2\n1", output.Trim().Replace("\r\n", "\n"));
 	}
+
+	/// <summary>
+	/// Fixed array initialization and replacement retain the runtime liveness
+	/// obligation instead of treating a preceding branch as unconditional.
+	/// </summary>
+	[Fact]
+	public void ConditionalOwnedArrayBodyRetainsCleanupObligation()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundConditionalOwnedArray.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var owner = Assert.Single(body.Operations.OfType<HirDeclaration>());
+		Assert.Null(owner.Initializer);
+		Assert.Equal(owner.Local, Assert.Single(body.Root.OwnedCleanup));
+
+		var replacements = body.Operations.OfType<HirOwnedReplace>().ToArray();
+		Assert.Equal(3, replacements.Length);
+		foreach (var replacement in replacements)
+		{
+			var place = Assert.IsType<HirIndexPlace>(body.GetOperation(replacement.Place));
+			Assert.Equal(owner.Local, Assert.IsType<HirLocalPlace>(body.GetOperation(place.Receiver)).Local);
+			Assert.True(replacement.Place.Ordinal < replacement.Value.Ordinal);
+			Assert.Equal(Cvolo.Analysis.Ownership.DestinationOwnershipState.Conditional, replacement.PreviousState);
+			Assert.Equal(Cvolo.Analysis.Ownership.DestinationCleanupPlan.ConditionalProjectionAware, replacement.Cleanup);
+		}
+
+		var selected = replacements[1];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(selected.Id.Ordinal, selected with
+			{
+				PreviousState = Cvolo.Analysis.Ownership.DestinationOwnershipState.Unavailable,
+				Cleanup = Cvolo.Analysis.Ownership.DestinationCleanupPlan.None
+			})
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConditionalOwnedArrayPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundConditionalOwnedArray.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundConditionalOwnedArray", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n3\n2\n3\n2", output.Trim().Replace("\r\n", "\n"));
+	}
 }

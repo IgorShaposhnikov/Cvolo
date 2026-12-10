@@ -686,9 +686,16 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			MarkDynamicSlotLive(dynamicIndex, scope);
 		}
 
-		var destState = destinationRegion is not null
-			? DestinationOwnershipState.WholeLive
-			: ComputeDestinationState(destPath);
+		// Direct fixed-array elements already use frame-local liveness flags in the
+		// backend. A sequential state cannot prove which incoming branch initialized
+		// the slot, so preserve that conditional cleanup obligation in binding.
+		var trackedFixedElement = bin.Left is IndexExpressionSyntax { Left: IdentifierExpressionSyntax arrayRoot }
+			&& destPath is { Depth: 1 } && destPath.Root == arrayRoot.Name
+			&& destPath.Steps[0].Kind == ProjectionStepKind.FixedIndex
+			&& scope.Lookup(arrayRoot.Name) is VariableSymbol { IsGlobal: false, Origin: OriginKind.Local, Type: ArrayTypeSymbol };
+		var destState = trackedFixedElement
+			? DestinationOwnershipState.Conditional
+			: destinationRegion is not null ? DestinationOwnershipState.WholeLive : ComputeDestinationState(destPath);
 		var relation = MovePathRelation.None;
 
 		if (sourceIsMove && destPath is not null && sourcePath is not null)
@@ -937,6 +944,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		{
 			DestinationOwnershipState.WholeLive => DestinationCleanupPlan.WholeLive,
 			DestinationOwnershipState.Partial => DestinationCleanupPlan.ProjectionAware,
+			DestinationOwnershipState.Conditional => DestinationCleanupPlan.ConditionalProjectionAware,
 			_ => DestinationCleanupPlan.None
 		};
 	}

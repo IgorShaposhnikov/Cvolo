@@ -83,7 +83,7 @@ internal static class HirVerifier
 
 		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
 			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
-			|| pair.Value.IsForeign || !IsStorage(body, pair.Value.Type)
+			|| pair.Value.IsForeign || !IsStorage(body, pair.Value.Type) || IsOwned(body, pair.Value.Type)
 			|| body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape or HirSliceShape or HirRawPointerShape))
 			return false;
 
@@ -744,19 +744,37 @@ internal static class HirVerifier
 					break;
 
 				case HirOwnedReplace ownedReplacement:
-					if (Use(ownedReplacement.Place) is not HirLocalPlace { IsWritable: true } ownerPlace
-						|| Local(ownerPlace.Local) is not { IsParameter: false }
+				{
+					if (Use(ownedReplacement.Place) is not HirPlace { IsWritable: true } ownerPlace
 						|| Operand(ownedReplacement.Value) is not { } ownedSource || !ownedSource.Type.Equals(ownerPlace.Type)
-						|| ownedSource is HirOwnedMove sourceMove && body.GetOperation(sourceMove.Place) is HirLocalPlace movedSourcePlace
-							&& movedSourcePlace.Local.Equals(ownerPlace.Local)
-						|| ownedReplacement.Value.Ordinal >= ownedReplacement.Place.Ordinal
+						|| ownedReplacement.Place.Ordinal >= ownedReplacement.Value.Ordinal
 						|| body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: { } drop }
-						|| !drop.Equals(ownedReplacement.Destructor)
-						|| !(ownedReplacement.PreviousState == DestinationOwnershipState.WholeLive && ownedReplacement.Cleanup == DestinationCleanupPlan.WholeLive
-							|| ownedReplacement.PreviousState == DestinationOwnershipState.Unavailable && ownedReplacement.Cleanup == DestinationCleanupPlan.None))
+						|| !drop.Equals(ownedReplacement.Destructor))
 						return false;
 
+					if (ownerPlace is HirLocalPlace root)
+					{
+						if (Local(root.Local) is not { IsParameter: false }
+							|| ownedSource is HirOwnedMove move && (body.GetOperation(move.Place) is not HirLocalPlace sourceRoot || sourceRoot.Local == root.Local)
+							|| !(ownedReplacement.PreviousState == DestinationOwnershipState.WholeLive && ownedReplacement.Cleanup == DestinationCleanupPlan.WholeLive
+								|| ownedReplacement.PreviousState == DestinationOwnershipState.Unavailable && ownedReplacement.Cleanup == DestinationCleanupPlan.None))
+							return false;
+					}
+					else if (ownerPlace is HirIndexPlace indexed)
+					{
+						if (!MatchesOwnedSourcePlace(body, indexed) || body.GetOperation(indexed.Receiver) is not HirLocalPlace arrayRoot
+							|| Local(arrayRoot.Local) is not { IsParameter: false } || ownedSource is not HirStructValue
+							|| ownedReplacement.PreviousState != DestinationOwnershipState.Conditional
+							|| ownedReplacement.Cleanup != DestinationCleanupPlan.ConditionalProjectionAware)
+							return false;
+					}
+					else
+					{
+						return false;
+					}
+
 					break;
+				}
 
 				case HirAssignment assignment:
 				{
@@ -983,7 +1001,8 @@ internal static class HirVerifier
 				case HirDeclaration declaration:
 				{
 					var local = Local(declaration.Local);
-					if (local is null || local.IsParameter || IsOwned(body, local.Type) && declaration.Initializer is null)
+					if (local is null || local.IsParameter || IsOwned(body, local.Type) && declaration.Initializer is null
+						&& body.StorageShapes.GetValueOrDefault(local.Type) is not HirArrayShape)
 						return false;
 
 					if (declaration.Initializer is { } initializer)
@@ -1900,7 +1919,7 @@ internal static class HirVerifier
 				HirCall call => (!call.Selection.IsNative || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
-				HirOwnedReplace replacement => Visit(replacement.Value) && Visit(replacement.Place),
+				HirOwnedReplace replacement => Visit(replacement.Place) && Visit(replacement.Value),
 				HirUnionStore store => Visit(store.Value) && Visit(store.Place),
 				HirCompoundAssignment compound => Visit(compound.Place) && Visit(compound.Right),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),

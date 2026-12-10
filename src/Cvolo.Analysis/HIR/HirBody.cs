@@ -443,8 +443,9 @@ internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Bod
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>
-/// Installs an owned value into a whole local. The existing ownership
-/// analysis selects whether the previous value requires destruction.
+/// Installs an owned value into a stable local or fixed array element.
+/// The destination is evaluated first, then the new value is materialized.
+/// The selected cleanup obligation applies before installing that value.
 /// </summary>
 internal sealed record HirOwnedReplace(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value,
 	DestinationOwnershipState PreviousState, DestinationCleanupPlan Cleanup, TypeIdentity Destructor) : HirOperation(Id, Origin);
