@@ -151,6 +151,9 @@ internal sealed class StatementEmitter(
 			case VariableDeclarationSyntax varDecl:
 				EmitVariableDeclaration(varDecl);
 				break;
+			case BlockStatementSyntax { DeferredAction: { IsCounted: true } site } counted:
+				EmitCountedDefer(counted, site);
+				break;
 			case BlockStatementSyntax block:
 				EmitBlock(block);
 				break;
@@ -184,6 +187,57 @@ internal sealed class StatementEmitter(
 				EmitContinueStatement(cont);
 				break;
 		}
+	}
+
+	/// <summary>
+	/// Executes the actual marked registration or drains a legacy exit
+	/// copy of the selected single capture-free site. Counts cannot wrap;
+	/// a failed increment is abort-only. Action effects run once per pop.
+	/// </summary>
+	private void EmitCountedDefer(BlockStatementSyntax block, DeferSite site)
+	{
+		var countType = LLVMTypeRef.Int64;
+		var zero = LLVMValueRef.CreateConstInt(countType, 0);
+		var one = LLVMValueRef.CreateConstInt(countType, 1);
+		if (!Function.CountedDefers.TryGetValue(site, out var storage))
+		{
+			storage = memory.BuildEntryAlloca(countType, "defer_count");
+			memory.BuildEntryStore(zero, storage);
+			Function.CountedDefers.Add(site, storage);
+		}
+
+		var function = Builder.InsertBlock.Parent;
+		if (block.IsDeferRegistration)
+		{
+			var count = Builder.BuildLoad2(countType, storage, "defer_registered");
+			var maximum = LLVMValueRef.CreateConstInt(countType, ulong.MaxValue);
+			var full = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, count, maximum, "defer_count_full");
+			var overflow = function.AppendBasicBlock("defer_count_overflow");
+			var register = function.AppendBasicBlock("defer_register");
+			Builder.BuildCondBr(full, overflow, register);
+			Builder.PositionAtEnd(overflow);
+			emitTrapDefault();
+			Builder.PositionAtEnd(register);
+			Builder.BuildStore(Builder.BuildAdd(count, one, "defer_count_next"), storage);
+			return;
+		}
+
+		var check = function.AppendBasicBlock("defer_pending");
+		var action = function.AppendBasicBlock("defer_pop");
+		var done = function.AppendBasicBlock("defer_drained");
+		Builder.BuildBr(check);
+		Builder.PositionAtEnd(check);
+		var pending = Builder.BuildLoad2(countType, storage, "defer_pending_count");
+		var hasAction = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, pending, zero, "defer_has_action");
+		Builder.BuildCondBr(hasAction, action, done);
+
+		Builder.PositionAtEnd(action);
+		Builder.BuildStore(Builder.BuildSub(pending, one, "defer_count_remaining"), storage);
+		EmitBlock(block);
+		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
+			Builder.BuildBr(check);
+
+		Builder.PositionAtEnd(done);
 	}
 
 	/// <summary>

@@ -62,6 +62,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		public bool IsSelectedFinally { get; init; }
 
 		public List<SyntaxNode> Defers { get; } = [];
+		public (DeferStatementSyntax Source, DeferSite Site)? CountedRegistration { get; set; }
 	}
 
 	private sealed class LoopContext(string? label, int bodyRegistryIndex)
@@ -261,6 +262,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			IsLoopBody = isLoopBody,
 		};
 		_registryStack.Add(registry);
+		PrepareCountedRegistration(block, registry);
 		var result = new List<SyntaxNode>();
 
 		try
@@ -339,6 +341,66 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	}
 
 	/// <summary>
+	/// Prepares the single capture-free targeted site before rewriting any
+	/// exit from its owner, including an exit lexically before the site.
+	/// A previous iteration may already have registered that action.
+	/// More than one site needs an ordered activation stack, not counters.
+	/// </summary>
+	private void PrepareCountedRegistration(BlockStatementSyntax block, ScopeRegistry registry)
+	{
+		if (registry.Label is not { } label || block.Statements.OfType<DeferStatementSyntax>().Any(defer => defer.TargetLabel is null))
+			return;
+
+		var candidates = new List<(DeferStatementSyntax Source, bool Variable)>();
+		foreach (var statement in block.Statements)
+		{
+			Visit(statement, false);
+		}
+
+		if (candidates.Count != 1 || !candidates[0].Variable || candidates[0].Source.IsLexicalCapture)
+			return;
+
+		var source = candidates[0].Source;
+		var capture = new CaptureRewriter(CollectDeclaredNames(source.Body), () => $"__defer_cap_{_tempCounter++}", []);
+		var body = capture.Rewrite(source.Body);
+		if (capture.CaptureDeclarations.Count != 0)
+			return;
+
+		var site = new DeferSite([], label) { IsCounted = true };
+		registry.CountedRegistration = (source, site);
+		registry.Defers.Add(body is BlockStatementSyntax action
+			? new BlockStatementSyntax(action.Span, action.Statements) { DeferredAction = site }
+			: new BlockStatementSyntax(body.Span, [body]) { DeferredAction = site });
+
+		void Visit(SyntaxNode node, bool variable)
+		{
+			if (node is LambdaExpressionSyntax or FunctionDeclarationSyntax)
+				return;
+
+			if (node is DeferStatementSyntax defer)
+			{
+				if (defer.TargetLabel == label)
+					candidates.Add((defer, variable));
+
+				return;
+			}
+
+			if (node is LabeledBlockStatementSyntax labeled && labeled.Label == label
+				|| node is WhileStatementSyntax whileLoop && whileLoop.Label == label
+				|| node is ForStatementSyntax forLoop && forLoop.Label == label
+				|| node is ForEachStatementSyntax foreachLoop && foreachLoop.Label == label)
+				return;
+
+			variable |= node is IfStatementSyntax or WhileStatementSyntax or ForStatementSyntax
+				or ForEachStatementSyntax or SwitchStatementSyntax or TryStatementSyntax;
+			foreach (var child in node.GetChildren())
+			{
+				Visit(child, variable);
+			}
+		}
+	}
+
+	/// <summary>
 	/// Registers the body of a debugger <c>defer</c> statement: validates the allowed body
 	/// forms, captures free variables by value, and anchors the result to the current block
 	/// (unlabeled) or the nearest block/loop carrying the target label.
@@ -367,6 +429,12 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		// restrictions were already validated against the raw source body by TryCatchRewriter.
 		if (!defer.IsLexicalCapture)
 			ValidateDeferBody(defer.Body);
+
+		if (_registryStack[anchorIndex].CountedRegistration is { } counted && ReferenceEquals(counted.Source, defer))
+		{
+			result.Add(new BlockStatementSyntax(defer.Span, []) { DeferredAction = counted.Site, IsDeferRegistration = true });
+			return;
+		}
 
 		// Capture free variables by value. The `val __defer_cap_N = x;` bindings are emitted
 		// at the defer's original position (they run at registration time); the body reads

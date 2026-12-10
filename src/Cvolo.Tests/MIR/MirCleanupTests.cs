@@ -401,6 +401,20 @@ public sealed class MirCleanupTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A return before the registration in source order still drains prior
+	/// iterations. Both return paths use the same selected action identity.
+	/// </summary>
+	[Fact]
+	public void EarlierExitDrainsPriorTargetedRegistrations()
+	{
+		var (_, graph) = Lower("Defer/BoundCountedTargetedDefer.cvl", "ExitBeforeRegistration");
+		var action = Assert.Single(graph.CleanupActions);
+		var checks = graph.Blocks.Select(block => block.Terminator).OfType<MirDeferPending>().ToArray();
+		Assert.Equal(2, checks.Length);
+		Assert.All(checks, check => Assert.Equal(action.Scope, check.Action));
+	}
+
+	/// <summary>
 	/// A dynamic action cannot be invoked without its own pending test.
 	/// </summary>
 	[Fact]

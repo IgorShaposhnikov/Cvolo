@@ -1,5 +1,6 @@
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Statements;
 using Cvolo.Emitter.LLVM.Codegen.ControlFlow;
 using LLVMSharp.Interop;
 
@@ -67,6 +68,12 @@ internal sealed class FunctionCodegenContext
 	/// admitted loan declarations. Never re-read a mutable index variable.
 	/// </summary>
 	public Dictionary<BorrowExpressionSyntax, LLVMValueRef> CapturedLoanIndices { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Entry-initialized registration counts for the legacy capture-free
+	/// targeted defer adapter. Each normal owner exit drains to zero.
+	/// </summary>
+	public Dictionary<DeferSite, LLVMValueRef> CountedDefers { get; } = new(ReferenceEqualityComparer.Instance);
 	/// <summary>
 	/// Current nesting depth of unsafe emission regions. A value greater than zero means the
 	/// current emission point is allowed to perform operations guarded by unsafe semantics.

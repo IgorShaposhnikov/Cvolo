@@ -36,4 +36,12 @@ public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode
 /// Identity shared by one source defer and its legacy splices. Capture
 /// names designate the snapshots produced at the registration position.
 /// </summary>
-public sealed record DeferSite(IReadOnlyList<string> Captures, string? TargetLabel);
+public sealed record DeferSite(IReadOnlyList<string> Captures, string? TargetLabel)
+{
+	/// <summary>
+	/// Legacy execution must drain actual registrations rather than run
+	/// one unconditional exit copy. This adapter is restricted to the sole
+	/// capture-free targeted registration of a lexical owner.
+	/// </summary>
+	public bool IsCounted { get; init; }
+}

@@ -37,7 +37,38 @@ int Repeated(int count)
     }
 }
 
+int ExitBeforeRegistration(int count)
+{
+    outer:
+    {
+        for (var int i = 0; i < count; i++)
+        {
+            if (i == 2)
+            {
+                return 9;
+            }
+
+            defer outer
+            {
+                Console.WriteLine(3);
+            }
+        }
+
+        return 10;
+    }
+}
+
 int main()
 {
+    int disabled = Conditional(false);
+    Console.WriteLine(disabled);
+    int enabled = Conditional(true);
+    Console.WriteLine(enabled);
+    int empty = Repeated(0);
+    Console.WriteLine(empty);
+    int repeated = Repeated(3);
+    Console.WriteLine(repeated);
+    int early = ExitBeforeRegistration(4);
+    Console.WriteLine(early);
     return 0;
 }

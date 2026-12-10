@@ -31,6 +31,24 @@ public sealed class DeferTests : CompilerTestBase
 		Assert.Contains(expected, runStdout);
 	}
 
+	/// <summary>
+	/// Registration count is activation-local and zero on entry. Earlier
+	/// iterations remain pending on an exit before the next registration.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CountedTargetedDeferUsesActualRegistrations(string optimization)
+	{
+		const string name = "BoundCountedTargetedDefer";
+		var file = $"Defer/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("7\n1\n7\n8\n2\n2\n2\n8\n3\n3\n9", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("DeferLabelNotFound", "CVL1061", "`defer Nope { ... }` refers to a label `Nope` not in scope")]
 	[InlineData("BreakLabelNotFound", "CVL1061", "`break Nope;` refers to a label `Nope` not in scope")]
