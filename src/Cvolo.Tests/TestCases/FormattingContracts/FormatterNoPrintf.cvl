@@ -24,7 +24,7 @@ void WriteThroughReference(refvar Formatter sink, int value)
 
 int main()
 {
-    Formatter f;
+    var Formatter f;
     Point p = Point { X: 1, Y: 2 };
     f.Write(p);
     f.Write(42);

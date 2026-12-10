@@ -45,7 +45,7 @@ internal sealed class CallEmitter(
 	private FunctionCodegenContext Function => getFunction();
 	private BindingContext BindingContext => codegen.BindingContext ?? throw new InvalidOperationException("Call emission requires an active binding context.");
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, lowerFfiType);
-	private readonly FormattingEmitter _formatting = new(codegen, aggregates, getFunction, emitExpression, expressionTypes, values);
+	private readonly FormattingEmitter _formatting = new(codegen, aggregates, getFunction, emitExpression, expressionTypes);
 
 	/// <summary>
 	/// Emits a call expression using the currently active function frame.

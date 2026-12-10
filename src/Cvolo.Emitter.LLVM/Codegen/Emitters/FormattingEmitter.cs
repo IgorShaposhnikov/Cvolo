@@ -28,8 +28,7 @@ internal sealed class FormattingEmitter(
 	AggregateEmitter aggregates,
 	Func<FunctionCodegenContext> getFunction,
 	Func<ExpressionSyntax, LLVMValueRef> emitExpression,
-	ExpressionTypeResolver expressionTypes,
-	ValueLoader values)
+	ExpressionTypeResolver expressionTypes)
 {
 	private static readonly LLVMTypeRef VoidTy = LLVMTypeRef.Void;
 	private static readonly LLVMTypeRef Int8Ty = LLVMTypeRef.Int8;
