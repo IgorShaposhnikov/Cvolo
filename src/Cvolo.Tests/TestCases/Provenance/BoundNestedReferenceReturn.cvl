@@ -21,6 +21,13 @@ void DiscardNested(ref Outer source)
     SelectNested(source);
 }
 
+int ReadNested(ref Outer source)
+{
+    ref Outer selected = SelectNested(source);
+    ref Outer alias = selected;
+    return alias.Item.Value;
+}
+
 int main()
 {
     return 0;

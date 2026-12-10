@@ -1240,7 +1240,9 @@ internal static class HirVerifier
 					if (declaration.Initializer is { } initializer)
 					{
 						if (Operand(initializer) is not { } initialValue || !local.Type.Equals(initialValue.Type)
-							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape && initialValue is not HirBorrow)
+							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape
+								&& initialValue is not (HirBorrow or HirLocalReference or HirReferenceQualification
+									or HirCall { Selection: { IsNative: false, IsDelegate: false } }))
 							return false;
 					}
 					else if (!local.IsMutable && !local.AllowsProjectionWrite || local.Type.Equals(TypeSymbol.String.Identity)

@@ -1236,7 +1236,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					|| _shapes.GetValueOrDefault(symbol.Type.Identity) is HirDelegateShape))
 					return null;
 
-				if (_shapes.GetValueOrDefault(symbol.Type.Identity) is HirReferenceShape && value is not HirBorrow)
+				if (_shapes.GetValueOrDefault(symbol.Type.Identity) is HirReferenceShape
+					&& value is not (HirBorrow or HirLocalReference or HirReferenceQualification
+						or HirCall { Selection: { IsNative: false, IsDelegate: false } }))
 					return null;
 
 				if (!AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var local))

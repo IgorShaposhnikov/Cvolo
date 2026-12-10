@@ -81,6 +81,27 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(call.Id, Assert.Single(caller.Operations.OfType<HirExpressionStatement>()).Value);
 	}
 
+	/// <summary>
+	/// Reference-valued initializers retain the selected call or existing
+	/// reference slot instead of constructing an unrelated borrow.
+	/// </summary>
+	[Fact]
+	public void ReferenceLocalInitializersRetainSelectedValues()
+	{
+		var (_, context) = AnalyzeProject("Provenance/BoundNestedReferenceReturn.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "ReadNested");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var locals = body.Operations.OfType<HirDeclaration>().ToArray();
+		Assert.Equal(2, locals.Length);
+		var call = Assert.IsType<HirCall>(body.GetOperation(locals[0].Initializer!.Value));
+		var alias = Assert.IsType<HirLocalReference>(body.GetOperation(locals[1].Initializer!.Value));
+		Assert.Equal(locals[0].Local, alias.Local);
+		Assert.Equal(call.Type, alias.Type);
+		Assert.IsType<HirReferenceShape>(body.StorageShapes[alias.Type]);
+	}
+
 	[Fact]
 	public void ScalarBodyPublishesSelectedOperationsAndDefaultOrigins()
 	{
