@@ -172,7 +172,7 @@ internal static class HirVerifier
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
 					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }
-						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue))
+						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirTryStep))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -1034,6 +1034,15 @@ internal static class HirVerifier
 						|| resultCall.Origin != step.Selection.Origin
 						|| step.Selection.Disposition == HirResultDisposition.Raw && (!step.ErrorDefers.IsEmpty || !step.Selection.ErrorCleanup.IsEmpty)
 						|| body.StorageShapes.GetValueOrDefault(resultCall.Type) is not HirResultShape resultShape || resultShape != step.Selection.Shape)
+						return false;
+
+					// The finite checked-owner seam consumes a whole Result. Raw
+					// storage keeps its active payload; checked discard releases
+					// it. Checked extraction needs a selected payload-transfer
+					// contract in the compatibility execution view as well.
+					if (IsOwned(body, resultShape.Type)
+						&& (step.Selection.Disposition == HirResultDisposition.CheckedValue
+							|| !IsWholeFallbackPayload(body, resultShape.Ok.Payload) || IsOwned(body, resultShape.Err.Payload)))
 						return false;
 
 					var consumed = step.Selection.Disposition == HirResultDisposition.Raw ? resultShape.Type : resultShape.Ok.Payload;

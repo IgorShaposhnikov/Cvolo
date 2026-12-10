@@ -772,6 +772,13 @@ public sealed class TryCatchRewriter(
 				MemberField(resName, "Ok", operand.Span), declaration.IsExplicitVal));
 		}
 
+		// Keep a discarded owning Result in its own full-expression
+		// scope. On Ok it is destroyed before the next step; on Err the
+		// existing labeled exit still reaches the selected dispatch.
+		if (operand is CallExpressionSyntax discardedCall && _selected is not null
+			&& _selected.Steps.TryGetValue(discardedCall, out var discardedStep) && discardedStep.DiscardOwnedResult)
+			return [new BlockStatementSyntax(span, statements)];
+
 		return statements;
 	}
 

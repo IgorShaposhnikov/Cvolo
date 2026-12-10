@@ -1041,6 +1041,47 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(failure.Id.Ordinal, failure) }, out _));
 	}
 
+	/// <summary>
+	/// P03 keeps raw owning Result values intact. Only the checked
+	/// discard branches, releasing its successful owner before the
+	/// next statement and dispatching the actual Err on failure.
+	/// </summary>
+	[Fact]
+	public void CheckedDiscardAndRawResultRetainSeparateOwnership()
+	{
+		var (hir, graph) = Lower("BoundCheckedOwnerDiscard", "RunCheckedOwner", prepareExecution: true);
+		var steps = hir.Operations.OfType<HirTryStep>().ToArray();
+		Assert.Equal(3, steps.Length);
+		Assert.NotNull(steps[0].Local);
+		Assert.NotNull(steps[1].Local);
+		Assert.Null(steps[2].Local);
+		Assert.Null(steps[2].Place);
+
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var invocation = Assert.IsType<MirInvoke>(Value(graph, branch.Result));
+		var rawCalls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>())
+			.Where(call => call.Selection.Signature.Callable.Equals(invocation.Selection.Signature.Callable) && !ReferenceEquals(call, invocation)).ToArray();
+		Assert.Equal(2, rawCalls.Length);
+		foreach (var call in rawCalls)
+		{
+			var source = Assert.Single(graph.Blocks, block => block.Instructions.Contains(call));
+			var id = new MirValueId(source.Id, source.Instructions.IndexOf(call));
+			Assert.Single(source.Instructions.OfType<MirInitialize>(), initialize => initialize.Value == id);
+		}
+
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var discarded = Assert.Single(ok.Instructions.OfType<MirDiscardOwner>());
+		Assert.Equal(branch.Result, discarded.Value);
+		Assert.Equal(branch.Result, Assert.Single(err.Instructions.OfType<MirResultPayload>()).Result);
+		Assert.Empty(err.Instructions.OfType<MirDiscardOwner>());
+
+		// A missing discard would leave the temporary owner live beyond
+		// the full-expression boundary, including at function exit.
+		ok = ok with { Instructions = ok.Instructions.RemoveAt(ok.Instructions.IndexOf(discarded)) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, ok) }, out _));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
