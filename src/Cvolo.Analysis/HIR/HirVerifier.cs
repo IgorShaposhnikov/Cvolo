@@ -490,10 +490,10 @@ internal static class HirVerifier
 							return false;
 
 						var previous = chain.Receiver.Ordinal;
-						for (var index = 0; index < chain.Arguments.Length; index++)
+						for (var argumentIndex = 0; argumentIndex < chain.Arguments.Length; argumentIndex++)
 						{
-							var id = chain.Arguments[index];
-							var selected = selection.Arguments[index];
+							var id = chain.Arguments[argumentIndex];
+							var selected = selection.Arguments[argumentIndex];
 							if (id.Ordinal <= previous || Operand(id) is not { } argument
 								|| !argument.Type.Equals(selected.ParameterType) || argument.Origin != selected.Origin
 								|| selected.Conversion is not { Kind: CallArgumentConversionKind.Identity })
