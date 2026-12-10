@@ -2,6 +2,8 @@ using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Tests.Core;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Tests.MIR;
 
@@ -18,7 +20,9 @@ public sealed class MirFormattingTests : CompilerTestBase
 		var instructions = graph.Blocks.SelectMany(block => block.Instructions).ToArray();
 		Assert.Equal(hir.Operations.OfType<HirConsoleFormat>().Count(), instructions.OfType<MirFormatSink>().Count());
 		Assert.Equal(4, graph.Blocks.Count(block => block.Terminator is MirOptionBranch));
-		Assert.Equal(4, instructions.OfType<MirFormatPart>().Count());
+		Assert.Equal(3, instructions.OfType<MirFormatPart>().Count());
+		var primitive = Assert.Single(hir.Operations.OfType<HirCall>());
+		Assert.Same(primitive.Selection, Assert.Single(instructions.OfType<MirInvoke>()).Selection);
 		Assert.All(instructions.OfType<MirFormatPart>(), part => Assert.IsType<HirPrimitiveFormatting>(part.Selection));
 		Assert.Equal(3, instructions.OfType<MirFormatText>().Count(text => text.Text == "\n"));
 		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirOptionBranch))
@@ -45,7 +49,9 @@ public sealed class MirFormattingTests : CompilerTestBase
 		var parts = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirFormatPart>()).ToArray();
 		Assert.Equal(selected, parts.Select(part => part.Selection).ToArray());
 		Assert.All(parts, part => Assert.IsType<HirMemberFormatting>(part.Selection));
-		var (_, formatter) = Lower("FormattingContracts/BoundMemberFormatting.cvl", "Format");
+		var member = Assert.Single(parts.Select(part => part.Selection).OfType<HirMemberFormatting>(), candidate => candidate.Kind == FormattingOperationKind.IFormattable);
+		var (_, formatter) = Lower("FormattingContracts/BoundMemberFormatting.cvl", "Format", member.Target.Callable);
+		Assert.Equal(member.Target.Callable, formatter.Signature.Callable);
 		var sinks = formatter.Blocks.SelectMany(block => block.Instructions.OfType<MirFormatSink>()).ToArray();
 		Assert.Equal(2, sinks.Length);
 		Assert.All(sinks, sink =>
@@ -98,11 +104,20 @@ public sealed class MirFormattingTests : CompilerTestBase
 		Assert.Equal(selected.Select(value => (value.Subject, value.Name, value.NameId)), descriptors.Select(value => (value.Subject, value.Name, value.NameId)));
 	}
 
-	private (HirBody Hir, MirBody Mir) Lower(string file, string function)
+	private (HirBody Hir, MirBody Mir) Lower(string file, string function, TypeIdentity? callable = null)
 	{
-		var (_, context) = AnalyzeProject(file);
+		var (ast, context) = AnalyzeProject(file);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var declarations = context.DeclaredFunctionSymbols.Keys.AsEnumerable();
+		if (callable is not null)
+		{
+			declarations = declarations.Concat(ast!.SelectMany(unit => unit.Members.OfType<ExtensionDeclarationSyntax>())
+				.SelectMany(extension => extension.Methods));
+		}
+
+		var declaration = Assert.Single(declarations.Distinct(), candidate => candidate.Name == function
+			&& (callable is null || context.FindDeclaredExtensionSymbol(candidate) is { } symbol
+				&& context.GetSelectedCallableIdentity(symbol).Equals(callable)));
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		var result = MirLowerer.Lower(input);
 		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");

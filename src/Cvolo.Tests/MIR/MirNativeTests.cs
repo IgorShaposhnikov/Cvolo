@@ -64,8 +64,11 @@ public sealed class MirNativeTests : CompilerTestBase
 
 		var scope = Assert.Single(graph.Scopes, candidate => candidate.IsUnsafe);
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Scopes = graph.Scopes.SetItem(graph.Scopes.IndexOf(scope), scope with { IsUnsafe = false }) }));
-		var (exportHir, exported) = Lower("UnsafeCAbi/BoundNativeCalls.cvl", "Flip");
+		var (_, nativeBody) = Lower("UnsafeCAbi/BoundNativeCalls.cvl", "Flip");
+		Assert.Null(nativeBody.NativeExport);
+		var (exportHir, exported) = Lower("ExposeExtern/ExposeBoolParams.cvl", "CheckFlag");
 		Assert.NotNull(exported.NativeExport);
+		Assert.Equal("native_check_flag", exported.NativeExport.LinkageName);
 		Assert.Equal(exportHir.NativeExport, exported.NativeExport);
 	}
 

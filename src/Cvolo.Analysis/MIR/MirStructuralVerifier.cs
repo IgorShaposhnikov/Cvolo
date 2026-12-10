@@ -1590,6 +1590,8 @@ internal static class MirStructuralVerifier
 				};
 			}
 
+			// Signature parameter arrays are independently frozen in the parent and generated body.
+			// Compare their semantic contents, not the backing ImmutableArray identity.
 			bool VerifyThunk(TypeIdentity type, HirSignature target, MirBody thunk, HirOrigin origin, bool bound)
 			{
 				if (body.StorageShapes.GetValueOrDefault(type) is not HirDelegateShape { NativeAbi: null } shape
@@ -1597,7 +1599,8 @@ internal static class MirStructuralVerifier
 					|| ReferenceEquals(thunk.Revision, body.Revision) || ReferenceEquals(thunk.SourceRevision, body.SourceRevision)
 					|| !ReferenceEquals(thunk.Signature.Callable.Universe, body.Signature.Callable.Universe)
 					|| thunk.ForwardingThunk is not { } forwarding || !forwarding.DelegateType.Equals(type)
-					|| forwarding.Target != target || forwarding.ContextReceiver.HasValue != bound
+					|| !forwarding.Target.Callable.Equals(target.Callable) || !forwarding.Target.ReturnType.Equals(target.ReturnType)
+					|| !forwarding.Target.Parameters.SequenceEqual(target.Parameters) || forwarding.ContextReceiver.HasValue != bound
 					|| thunk.Scopes.IsDefaultOrEmpty || thunk.Scopes[0].Origin != origin || !IsValid(thunk))
 					return false;
 

@@ -125,6 +125,22 @@ public sealed class MirDelegateTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
 	}
 
+	/// <summary>
+	/// The forwarding target must retain the complete selected signature,
+	/// even when the callable identity itself has not changed.
+	/// </summary>
+	[Fact]
+	public void RejectsMismatchedForwardingSignature()
+	{
+		var (_, graph) = Lower("BoundDelegateCalls", "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirFunctionDelegate>().Any());
+		var formation = Assert.Single(block.Instructions.OfType<MirFunctionDelegate>());
+		Assert.NotEmpty(formation.Target.Parameters);
+		var invalid = formation with { Target = formation.Target with { Parameters = [] } };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(formation), invalid) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string function)
 	{
 		var (_, context) = AnalyzeProject($"Delegates/{file}.cvl");
