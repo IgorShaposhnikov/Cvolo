@@ -100,11 +100,6 @@ public sealed class GlobalsTests : CompilerTestBase
 		Assert.Contains("Beta.Value", ambiguousCandidates);
 	}
 	/// <summary>
-	/// The static plan is already formed in analysis, before LLVM can
-	/// consume any initializer. Arithmetic and destination conversion
-	/// have independent expected bit patterns.
-	/// </summary>
-	/// <summary>
 	/// Static HIR and the legacy emitter share the same selected destination
 	/// plan; no second constant evaluation occurs at the consumer boundary.
 	/// </summary>
@@ -133,8 +128,9 @@ public sealed class GlobalsTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("Delegates/StaticDelegateRelocation.cvl");
 		Assert.False(context.Diagnostics.HasErrors);
-		var selected = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.ReturnType.Equals(TypeSymbol.Int)
-			&& function.Parameters.Count == 1 && function.Parameters[0].Type.Equals(TypeSymbol.Int));
+		var selected = Assert.Single(context.DeclaredFunctionSymbols, entry => entry.Key.Name == "Add"
+			&& entry.Value.ReturnType.Equals(TypeSymbol.Int) && entry.Value.Parameters.Count == 1
+			&& entry.Value.Parameters[0].Type.Equals(TypeSymbol.Int)).Value;
 		var entries = context.GlobalVariables.Where(entry => entry.Symbol.QualifiedGlobalName is "First" or "Second").ToArray();
 		Assert.Equal(2, entries.Length);
 		foreach (var (declaration, symbol) in entries)
@@ -162,6 +158,11 @@ public sealed class GlobalsTests : CompilerTestBase
 		Assert.True(initializer.MatchesStorage(symbol.Type, context.Target.PointerBytes * 8));
 	}
 
+	/// <summary>
+	/// The static plan is already formed in analysis, before LLVM can
+	/// consume any initializer. Arithmetic and destination conversion
+	/// have independent expected bit patterns.
+	/// </summary>
 	[Fact]
 	public void GlobalInitializerPlanContainsDestinationBits()
 	{
