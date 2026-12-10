@@ -69,6 +69,12 @@ internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, Imm
 internal sealed record HirDelegateShape(TypeIdentity Type, TypeIdentity ReturnType,
 	ImmutableArray<TypeIdentity> Parameters, AbiSignatureIdentity? NativeAbi = null) : HirStorageShape(Type);
 
+/// <summary>
+/// Opaque compiler-owned formatting sink. It has no source-visible fields
+/// and cannot be transported as an ordinary aggregate value.
+/// </summary>
+internal sealed record HirFormatterShape(TypeIdentity Type) : HirStorageShape(Type);
+
 internal sealed record HirReferenceShape(TypeIdentity Type, TypeIdentity Referent, bool IsMutable) : HirStorageShape(Type);
 internal readonly record struct HirStorageField(string Name, TypeIdentity Type);
 

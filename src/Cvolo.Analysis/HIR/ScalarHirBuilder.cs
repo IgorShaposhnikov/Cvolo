@@ -294,11 +294,25 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		if (type is not PointerTypeSymbol reference
 			|| !(CaptureEnum(reference.ReferencedType) || CaptureFixedArray(reference.ReferencedType)
-				|| CaptureOption(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)))
+				|| CaptureOption(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)
+				|| CaptureFormatter(reference.ReferencedType)))
 			return false;
 
 		_shapes.Add(type.Identity, new HirReferenceShape(type.Identity, reference.ReferencedType.Identity, reference.IsMutable));
 		return true;
+	}
+
+	/// <summary>
+	/// Captures the canonical sink without exposing its runtime layout.
+	/// Only a reference parameter or a default local may supply a receiver.
+	/// </summary>
+	private bool CaptureFormatter(TypeSymbol type)
+	{
+		if (type is not StructTypeSymbol { IsCanonicalFormatter: true } || !type.Identity.IsNominalDeclaration)
+			return false;
+
+		_shapes.TryAdd(type.Identity, new HirFormatterShape(type.Identity));
+		return _shapes[type.Identity] is HirFormatterShape;
 	}
 
 	/// <summary>
@@ -929,6 +943,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					|| symbol.IsHeapAllocated || symbol.Type is SliceTypeSymbol)
 					return null;
 
+				if (symbol.Type is StructTypeSymbol { IsCanonicalFormatter: true })
+				{
+					if (declaration.Initializer is not null || !CaptureFormatter(symbol.Type)
+						|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var sink))
+						return null;
+
+					return Add(new HirDeclaration(NextId(), Origin(statement), sink.Id, null)).Id;
+				}
+
 				if (OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
 				{
 					if (!CaptureOwnedStorage(symbol.Type))
@@ -1067,8 +1090,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
 			}
 
+			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when context.ResolvedFormatterInterpolations.TryGetValue(call, out var interpolation):
+				return BindFormatterInterpolation(call, interpolation);
+
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when context.ResolvedFormattingOperations.TryGetValue(call, out var formatting):
-				return BindConsoleFormat(call, formatting);
+				return formatting.Context == FormattingContextKind.FormatterWrite
+					? BindFormatterValue(call, formatting) : BindConsoleFormat(call, formatting);
 
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
@@ -1235,6 +1262,74 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Resolves only the lexical receiver of an already selected formatter
+	/// call. Dotted projections and globals are not admitted by this seam.
+	/// </summary>
+	private HirLocal? FindFormatterReceiver(CallExpressionSyntax call)
+	{
+		const string suffix = ".Write";
+		if (!call.FunctionName.EndsWith(suffix, StringComparison.Ordinal)
+			|| FindLocal(call.FunctionName[..^suffix.Length]) is not { } receiver)
+			return null;
+
+		return _shapes.GetValueOrDefault(receiver.Type) switch
+		{
+			HirFormatterShape => receiver,
+			HirReferenceShape reference when _shapes.GetValueOrDefault(reference.Referent) is HirFormatterShape => receiver,
+			_ => null
+		};
+	}
+
+	private HirFormatterValue? BindFormatterSegment(ExpressionSyntax expression, ResolvedFormattingOperation operation)
+	{
+		if (CaptureFormatting(operation) is not { } selection || IsOwnedStorage(selection.Type)
+			|| BindValue(expression) is not { } value || !value.Type.Equals(selection.Type))
+			return null;
+
+		return new HirFormatterValue(value.Id, selection);
+	}
+
+	private HirOperationId? BindFormatterValue(CallExpressionSyntax call, ResolvedFormattingOperation operation)
+	{
+		if (FindFormatterReceiver(call) is not { } receiver || call.Arguments.Count != 1
+			|| BindFormatterSegment(call.Arguments[0], operation) is not { } value)
+			return null;
+
+		return Add(new HirFormatterWrite(NextId(), Origin(call), receiver.Id, [value])).Id;
+	}
+
+	/// <summary>
+	/// Preserves the selected segment order rather than evaluating every
+	/// expression before the first sink write.
+	/// </summary>
+	private HirOperationId? BindFormatterInterpolation(CallExpressionSyntax call, ResolvedFormatterInterpolationOperation interpolation)
+	{
+		if (FindFormatterReceiver(call) is not { } receiver || interpolation.Segments.Count == 0)
+			return null;
+
+		var segments = ImmutableArray.CreateBuilder<HirFormatterSegment>();
+		foreach (var segment in interpolation.Segments)
+		{
+			if (!segment.IsExpression)
+			{
+				if (segment.Expression is not null || segment.Operation is not null)
+					return null;
+
+				segments.Add(new HirFormatterText(segment.Text));
+				continue;
+			}
+
+			if (segment.Expression is not { } expression || segment.Operation is not { } operation
+				|| BindFormatterSegment(expression, operation) is not { } value)
+				return null;
+
+			segments.Add(value);
+		}
+
+		return Add(new HirFormatterWrite(NextId(), Origin(call), receiver.Id, segments.ToImmutable())).Id;
+	}
+
+	/// <summary>
 	/// Copies the resolver's recursive formatting selection, including the
 	/// exact nominal payload and delimiters, without checking conformance again.
 	/// </summary>
@@ -1254,7 +1349,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			if (operation.Kind == FormattingOperationKind.IFormattable && method.Parameters.Count == 2
 				&& method.ReturnType.Equals(TypeSymbol.Void)
-				&& method.Parameters[1].Type is PointerTypeSymbol { IsMutable: true, ReferencedType: StructTypeSymbol { IsCanonicalFormatter: true } formatter })
+				&& method.Parameters[1].Type is PointerTypeSymbol { IsMutable: true, ReferencedType: StructTypeSymbol { IsCanonicalFormatter: true } formatter }
+				&& CaptureFormatter(formatter))
 				return new HirMemberFormatting(type.Identity, operation.Kind, Signature(method), formatter.Identity);
 
 			return null;

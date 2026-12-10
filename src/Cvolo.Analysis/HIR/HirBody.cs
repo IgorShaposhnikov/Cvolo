@@ -568,6 +568,18 @@ internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperati
 internal sealed record HirConsoleFormat(HirOperationId Id, HirOrigin Origin, HirOperationId Value,
 	FormattingContextKind Context, HirFormattingPlan Selection) : HirOperation(Id, Origin);
 
+internal abstract record HirFormatterSegment;
+internal sealed record HirFormatterText(string Text) : HirFormatterSegment;
+internal sealed record HirFormatterValue(HirOperationId Value, HirFormattingPlan Selection) : HirFormatterSegment;
+
+/// <summary>
+/// Writes directly to the selected lexical formatter. Resolve the receiver
+/// once, then evaluate and write each segment in source order. No aggregate
+/// load of the sink or intermediate interpolated string is implied.
+/// </summary>
+internal sealed record HirFormatterWrite(HirOperationId Id, HirOrigin Origin, HirLocalId Receiver,
+	ImmutableArray<HirFormatterSegment> Segments) : HirOperation(Id, Origin);
+
 internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>

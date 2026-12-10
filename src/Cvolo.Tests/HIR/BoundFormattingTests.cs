@@ -105,4 +105,35 @@ public sealed class BoundFormattingTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("number\n23", output.Replace("\r\n", "\n").Trim());
 	}
+
+	/// <summary>
+	/// A default formatter local is opaque. Its interpolated write retains
+	/// literal and expression segments without synthesizing a string value.
+	/// </summary>
+	[Fact]
+	public void FormatterWriteRetainsReceiverAndSegments()
+	{
+		var (_, context) = AnalyzeProject("FormattingContracts/FormatterNoPrintf.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var writes = body.Operations.OfType<HirFormatterWrite>().ToArray();
+		Assert.Equal(3, writes.Length);
+		var receiver = body.Locals[writes[0].Receiver.Ordinal];
+		Assert.IsType<HirFormatterShape>(body.StorageShapes[receiver.Type]);
+		Assert.All(writes, write => Assert.Equal(receiver.Id, write.Receiver));
+		Assert.IsType<HirMemberFormatting>(Assert.IsType<HirFormatterValue>(Assert.Single(writes[0].Segments)).Selection);
+		var interpolation = writes[2];
+		Assert.Equal(2, interpolation.Segments.Length);
+		Assert.Equal("x=", Assert.IsType<HirFormatterText>(interpolation.Segments[0]).Text);
+		var segment = Assert.IsType<HirFormatterValue>(interpolation.Segments[1]);
+		Assert.Equal(3UL, Assert.IsType<HirInteger>(body.GetOperation(segment.Value)).Value);
+		var point = Assert.Single(body.Locals, local => local.Id != receiver.Id);
+		var invalidReceiver = interpolation with { Receiver = point.Id };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(interpolation.Id.Ordinal, invalidReceiver) }));
+		var repeated = interpolation with { Segments = [segment, segment] };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(interpolation.Id.Ordinal, repeated) }));
+	}
 }

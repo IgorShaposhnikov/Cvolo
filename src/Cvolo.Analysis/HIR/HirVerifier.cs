@@ -97,6 +97,10 @@ internal static class HirVerifier
 				|| (operation is HirDefault) != operation.Origin.DefaultParameter.HasValue)
 				return false;
 
+			if (operation is HirPlace sinkPlace && IsFormatterStorage(body, sinkPlace.Type)
+				|| operation is HirValue sinkValue && IsFormatterStorage(body, sinkValue.Type))
+				return false;
+
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
 				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)))
@@ -1054,6 +1058,14 @@ internal static class HirVerifier
 						&& body.StorageShapes.GetValueOrDefault(local.Type) is not HirArrayShape)
 						return false;
 
+					if (body.StorageShapes.GetValueOrDefault(local.Type) is HirFormatterShape)
+					{
+						if (declaration.Initializer is not null)
+							return false;
+
+						break;
+					}
+
 					if (declaration.Initializer is { } initializer)
 					{
 						if (Operand(initializer) is not { } initialValue || !local.Type.Equals(initialValue.Type)
@@ -1081,6 +1093,29 @@ internal static class HirVerifier
 					}
 
 					break;
+
+				case HirFormatterWrite write:
+				{
+					if (Local(write.Receiver) is not { } receiver || !IsFormatterStorage(body, receiver.Type)
+						|| write.Segments.IsDefaultOrEmpty)
+						return false;
+
+					var previous = -1;
+					foreach (var segment in write.Segments)
+					{
+						if (segment is HirFormatterText { Text: not null })
+							continue;
+
+						if (segment is not HirFormatterValue formattedValue || formattedValue.Value.Ordinal <= previous
+							|| Operand(formattedValue.Value) is not { } operand || !operand.Type.Equals(formattedValue.Selection.Type)
+							|| !IsValidFormatting(body, formattedValue.Selection))
+							return false;
+
+						previous = formattedValue.Value.Ordinal;
+					}
+
+					break;
+				}
 
 				case HirConsoleFormat formatting:
 					if (formatting.Context is not (FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine)
@@ -1246,6 +1281,7 @@ internal static class HirVerifier
 					&& (IsScalar(callable.ReturnType) || callable.ReturnType.Equals(TypeSymbol.Void.Identity))
 					&& callable.Parameters.All(IsScalar)
 					&& (callable.NativeAbi is null || callable.NativeAbi.MatchesNativeSourceSignature(callable.ReturnType, callable.Parameters)),
+				HirFormatterShape => type.IsNominalDeclaration && ReferenceEquals(type.Universe, body.Signature.Callable.Universe),
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
 					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
 				_ => false
@@ -1257,6 +1293,17 @@ internal static class HirVerifier
 
 			return valid;
 		}
+	}
+
+	/// <summary>
+	/// A formatter receiver is a sink local or a reference to that sink,
+	/// not an ordinary materializable value or place.
+	/// </summary>
+	private static bool IsFormatterStorage(HirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirFormatterShape
+			|| body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape reference
+				&& body.StorageShapes.GetValueOrDefault(reference.Referent) is HirFormatterShape;
 	}
 
 	/// <summary>
@@ -1306,6 +1353,7 @@ internal static class HirVerifier
 		return member.Kind == FormattingOperationKind.IFormattable && signature.Parameters.Length == 2
 			&& signature.ReturnType.Equals(TypeSymbol.Void.Identity) && member.Formatter is { IsNominalDeclaration: true } formatter
 			&& ReferenceEquals(formatter.Universe, body.Signature.Callable.Universe)
+			&& body.StorageShapes.GetValueOrDefault(formatter) is HirFormatterShape
 			&& signature.Parameters[1] is { PassingMode: HirPassingMode.MutableReference } sink
 			&& sink.Type.MatchesReference(formatter, true);
 	}
@@ -2150,6 +2198,8 @@ internal static class HirVerifier
 				HirReturn { Value: { } value } => Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),
+				HirFormatterWrite write => visible.Contains(write.Receiver)
+					&& write.Segments.OfType<HirFormatterValue>().All(segment => Visit(segment.Value)),
 				HirBlock block => VisitBlock(block),
 				HirDefer defer => VisitDefer(defer),
 				HirIf branch => VisitIf(branch),
