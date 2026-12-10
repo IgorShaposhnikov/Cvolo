@@ -522,33 +522,40 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Returns the concrete binding product or its explicit non-executable
-	/// status. A rejected generated body cannot reuse an earlier publication.
-	/// No recovery or dependent type is invented.
+	/// Finalizes generated availability before any consumer can observe the
+	/// completed binding snapshot. Failed instances discard their invocation
+	/// indexes even when no consumer requests their body. Definition spans
+	/// shared by different instances do not identify instance diagnostics.
 	/// </summary>
-	internal HirBodyResult? GetHirBodyResult(SyntaxNode declaration)
+	internal void FinalizeGeneratedHir()
 	{
-		if (FindGeneratedFunctionSymbol(declaration) is { } generated)
+		foreach (var (declaration, symbol) in _generatedFunctionSymbols)
 		{
-			var state = GetMonomorphizationState(generated);
+			var state = GetMonomorphizationState(symbol);
 			if (state is MonomorphizationState.Rejected or MonomorphizationState.Invalidated)
 			{
 				RemoveHirPublication(declaration);
-				if (!_unavailableHirBodies.TryGetValue(declaration, out var unavailable)
-					&& generated.DeclaringUnit is { } unit && FileContexts.TryGetValue(unit, out var file))
+				if (symbol.DeclaringUnit is { } unit && FileContexts.TryGetValue(unit, out var file))
 				{
-					unavailable = new HirUnavailableBody(new HirBodyRevision(), new HirOrigin(file.FilePath, declaration.Span),
-						HirUnavailableBodyKind.RejectedSpecialization, []);
-					_unavailableHirBodies[declaration] = unavailable;
+					_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
+						new HirOrigin(file.FilePath, declaration.Span), HirUnavailableBodyKind.RejectedSpecialization, []);
 				}
-
-				return unavailable;
 			}
-
-			if (state != MonomorphizationState.Ready)
-				return null;
+			else if (state == MonomorphizationState.Ready && !_hirBodies.ContainsKey(declaration)
+				&& symbol.DeclaringUnit is { } readyUnit && FileContexts.TryGetValue(readyUnit, out var readyFile))
+			{
+				_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
+					new HirOrigin(readyFile.FilePath, declaration.Span), HirUnavailableBodyKind.Unrepresented, []);
+			}
 		}
+	}
 
+	/// <summary>
+	/// Reads the completed binding product without changing its publication
+	/// or invocation index. Non-executable results never contain typed operations.
+	/// </summary>
+	internal HirBodyResult? GetHirBodyResult(SyntaxNode declaration)
+	{
 		if (_hirBodies.TryGetValue(declaration, out var publication))
 			return new HirConcreteBody(publication.Body);
 

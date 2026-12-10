@@ -94,6 +94,7 @@ public sealed class Binder
 			_context.PublishOwnedLocalHir();
 			_context.PublishReadyGeneratedHir(ownershipReady: true);
 			_context.FinalizeSourceHir(units);
+			_context.FinalizeGeneratedHir();
 		});
 	}
 }
