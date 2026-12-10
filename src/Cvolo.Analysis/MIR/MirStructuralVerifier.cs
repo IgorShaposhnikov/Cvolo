@@ -66,6 +66,9 @@ internal static class MirStructuralVerifier
 		var declarationSites = new Dictionary<HirLocalId, (MirBlockId Block, int Ordinal)>();
 		var initializationSites = new HashSet<HirLocalId>();
 		var delegations = 0;
+		var heapReservations = new Dictionary<HirLocalId, MirPlaceId>();
+		var heapPublications = new Dictionary<MirPlaceId, MirValueId>();
+		var heapFields = new Dictionary<MirPlaceId, List<(MirValueId Id, MirHeapInitializeField Field)>>();
 		var freshPlaces = new HashSet<MirPlaceId>();
 		var constructedPlaces = new HashSet<MirPlaceId>();
 		for (var index = 0; index < body.Locals.Length; index++)
@@ -73,7 +76,7 @@ internal static class MirStructuralVerifier
 			var local = body.Locals[index];
 			var isParameter = index < body.Signature.Parameters.Length;
 			if (local.Id != new HirLocalId(body.SourceRevision, index) || !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes)
-				|| local.IsHeapAllocated || local.IsParameter != isParameter || !OriginIsValid(local.Origin)
+				|| local.IsHeapAllocated && isParameter || local.IsParameter != isParameter || !OriginIsValid(local.Origin)
 				|| isParameter && (local.IsMutable || !local.Type.Equals(body.Signature.Parameters[index].Type)))
 			{
 				return false;
@@ -104,6 +107,23 @@ internal static class MirStructuralVerifier
 				if (instruction is MirInvoke { Selection.Receiver.Source.Kind: HirReceiverKind.DelegatingDestination })
 					delegations++;
 
+				if (instruction is MirHeapReserve reserve && !heapReservations.TryAdd(reserve.Local, new MirPlaceId(block.Id, ordinal)))
+					return false;
+
+				if (instruction is MirHeapPublish publish && !heapPublications.TryAdd(publish.Allocation, new MirValueId(block.Id, ordinal)))
+					return false;
+
+				if (instruction is MirHeapInitializeField field)
+				{
+					if (!heapFields.TryGetValue(field.Allocation, out var fields))
+					{
+						fields = [];
+						heapFields.Add(field.Allocation, fields);
+					}
+
+					fields.Add((new MirValueId(block.Id, ordinal), field));
+				}
+
 				if (instruction is MirConstructionAddress)
 					freshPlaces.Add(new MirPlaceId(block.Id, ordinal));
 
@@ -116,6 +136,11 @@ internal static class MirStructuralVerifier
 			}
 		}
 
+		if (!heapReservations.Keys.ToHashSet().SetEquals(body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id))
+			|| !heapReservations.Values.ToHashSet().SetEquals(heapPublications.Keys)
+			|| heapFields.Keys.Any(key => !heapPublications.ContainsKey(key)))
+			return false;
+
 		if (delegations != (body.HasDelegation ? 1 : 0) || body.HasDelegation && body.ConstructorOwner is null
 			|| !freshPlaces.SetEquals(constructedPlaces) || declarations.Count != body.Locals.Length
 			|| scopes.Values.Any(scope => !OriginIsValid(scope.Origin) || scope.OwnedCleanup.IsDefault))
@@ -123,7 +148,7 @@ internal static class MirStructuralVerifier
 
 		foreach (var scope in scopes.Values)
 		{
-			var expected = body.Locals.Where(local => declarations[local.Id] == scope.Id && IsOwned(local.Type))
+			var expected = body.Locals.Where(local => declarations[local.Id] == scope.Id && (local.IsHeapAllocated || IsOwned(local.Type)))
 				.Reverse().Select(local => local.Id);
 			if (!scope.OwnedCleanup.SequenceEqual(expected))
 				return false;
@@ -183,12 +208,12 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirInitialize initialize when LocalAvailable(initialize.Local, index)
-						&& GetLocal(initialize.Local) is { IsParameter: false } local && Value(initialize.Value, index) is { } initial
+						&& GetLocal(initialize.Local) is { IsParameter: false, IsHeapAllocated: false } local && Value(initialize.Value, index) is { } initial
 						&& initial.Type.Equals(local.Type):
 						break;
 
 					case MirLocalAddress address when GetLocal(address.Local) is { } addressed && LocalAvailable(address.Local, index)
-						&& addressed.Type.Equals(address.Type) && addressed.IsMutable == address.IsWritable:
+						&& HeapAvailable(address.Local, index) && addressed.Type.Equals(address.Type) && addressed.IsMutable == address.IsWritable:
 						break;
 
 					case MirGlobalAddress address when ValidGlobal(address):
@@ -223,6 +248,29 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirFieldAddress field when VerifyField(field, index):
+						break;
+
+					case MirHeapReserve reserve when VerifyHeapReserve(reserve, index):
+						break;
+
+					case MirHeapInitializeField field when VerifyHeapField(field, index):
+						break;
+
+					case MirHeapPublish publish when VerifyHeapPublish(publish, index):
+						break;
+
+					case MirSliceView view when Place(view.Array, index) is { } backing
+						&& body.StorageShapes.GetValueOrDefault(backing.Type) is HirArrayShape backingShape
+						&& body.StorageShapes.GetValueOrDefault(view.Type) is HirSliceShape sliceShape
+						&& backingShape.Extent == view.Extent && backingShape.Element.Equals(sliceShape.Element)
+						&& backing.Origin == view.Origin:
+						break;
+
+					case MirSliceLength length when Value(length.Slice, index) is { } slice
+						&& body.StorageShapes.GetValueOrDefault(slice.Type) is HirSliceShape:
+						break;
+
+					case MirSliceAddress sliceAddress when VerifySliceAddress(sliceAddress, index):
 						break;
 
 					case MirPayloadAddress payloadAddress when Place(payloadAddress.Receiver, index) is { } container
@@ -402,6 +450,14 @@ internal static class MirStructuralVerifier
 						&& guardedCast.Operand == cast.Operand && guardedCast.Type.Equals(cast.Target)
 						&& guardedCast.Selection.Kind == ScalarUnaryKind.NumericCast;
 
+				case MirSliceBoundsBranch sliceBounds:
+					return ValidSliceIndex(sliceBounds.Slice, sliceBounds.Index, sliceBounds.Length, block.Instructions.Length)
+						&& VerifyGuard(sliceBounds.Valid, sliceBounds.Invalid, MirTrapKind.Bounds);
+
+				case MirSliceIterationBranch sliceIteration:
+					return ValidSliceIndex(sliceIteration.Slice, sliceIteration.Index, sliceIteration.Length, block.Instructions.Length)
+						&& VerifyInduction(sliceIteration.Index, sliceIteration.InRange, sliceIteration.Exhausted);
+
 				case MirArrayIterationBranch iteration:
 					return VerifyArrayIteration(iteration);
 
@@ -418,6 +474,7 @@ internal static class MirStructuralVerifier
 						&& (body.Blocks[sources[0].Ordinal].Terminator switch
 						{
 							MirBoundsBranch guard => trap.Kind == MirTrapKind.Bounds && guard.Invalid.Target == block.Id,
+							MirSliceBoundsBranch guard => trap.Kind == MirTrapKind.Bounds && guard.Invalid.Target == block.Id,
 							MirLiveBranch guard => trap.Kind == MirTrapKind.UnavailableOwner && guard.Unavailable.Target == block.Id,
 							MirIntegerBranch guard => trap.Kind == MirTrapKind.IntegerDomain && guard.Invalid.Target == block.Id,
 							MirFloatCastBranch guard => trap.Kind == MirTrapKind.FloatingIntegerRange && guard.Invalid.Target == block.Id,
@@ -501,14 +558,97 @@ internal static class MirStructuralVerifier
 
 				return body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] switch
 				{
-					MirLocalAddress address when LocalAvailable(address.Local, use) => address,
+					MirLocalAddress address when LocalAvailable(address.Local, use) && HeapAvailable(address.Local, use) => address,
 					MirGlobalAddress address when ValidGlobal(address) => address,
 					MirFieldAddress field when BeforePlace(field.Receiver, id) && Place(field.Receiver, use) is not null => field,
 					MirIndexAddress projection when BeforePlace(projection.Receiver, id) && Place(projection.Receiver, use) is not null => projection,
 					MirPayloadAddress payload when BeforePlace(payload.Receiver, id) && Place(payload.Receiver, use) is not null => payload,
+					MirSliceAddress slice when Value(slice.Slice, use) is not null && Value(slice.Index, use) is not null && Value(slice.Length, use) is not null => slice,
 					MirDereferenceAddress dereference when Value(dereference.Reference, use) is not null => dereference,
 					_ => null
 				};
+			}
+
+			bool HeapAvailable(HirLocalId local, int use)
+			{
+				return !heapReservations.TryGetValue(local, out var reservation)
+					|| heapPublications.TryGetValue(reservation, out var publication) && Available(publication.Block, publication.Ordinal, use);
+			}
+
+			MirHeapReserve? Allocation(MirPlaceId id, int use)
+			{
+				return Available(id.Block, id.Ordinal, use)
+					&& body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] is MirHeapReserve reserve
+					&& LocalAvailable(reserve.Local, use) ? reserve : null;
+			}
+
+			bool VerifyHeapReserve(MirHeapReserve reserve, int use)
+			{
+				if (GetLocal(reserve.Local) is not { IsHeapAllocated: true, IsParameter: false } local
+					|| !LocalAvailable(local.Id, use) || !local.Type.Equals(reserve.Type))
+					return false;
+
+				return reserve.Kind switch
+				{
+					HirHeapKind.Object => reserve.Count is null && reserve.Type.Equals(reserve.AllocatedType)
+						&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape { Destructor: null } structure
+						&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
+					HirHeapKind.Array => reserve.Count is { } count && Value(count, use) is { } operand
+						&& operand.Type.Equals(TypeSymbol.Int.Identity)
+						&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice
+						&& slice.Element.Equals(reserve.AllocatedType),
+					_ => false
+				};
+			}
+
+			bool VerifyHeapField(MirHeapInitializeField field, int use)
+			{
+				return Allocation(field.Allocation, use) is { Kind: HirHeapKind.Object } allocation
+					&& body.StorageShapes.GetValueOrDefault(allocation.Type) is HirStructShape shape
+					&& field.FieldOrdinal >= 0 && field.FieldOrdinal < shape.Fields.Length
+					&& Value(field.Value, use) is { } value && value.Type.Equals(shape.Fields[field.FieldOrdinal].Type)
+					&& Before(new MirValueId(field.Allocation.Block, field.Allocation.Ordinal), field.Value)
+					&& field.Origin == allocation.Origin;
+			}
+
+			bool VerifyHeapPublish(MirHeapPublish publish, int use)
+			{
+				if (Allocation(publish.Allocation, use) is not { } reserve || reserve.Origin != publish.Origin)
+					return false;
+
+				var fields = heapFields.GetValueOrDefault(publish.Allocation);
+				if (reserve.Kind == HirHeapKind.Array)
+					return fields is null;
+
+				if (body.StorageShapes.GetValueOrDefault(reserve.Type) is not HirStructShape structure
+					|| (fields?.Count ?? 0) != structure.Fields.Length)
+					return false;
+
+				return fields is null || fields.Select(field => field.Field.FieldOrdinal).Distinct().Count() == fields.Count
+					&& fields.All(field => Available(field.Id.Block, field.Id.Ordinal, use));
+			}
+
+			bool ValidSliceIndex(MirValueId slice, MirValueId index, MirValueId length, int use)
+			{
+				return Value(slice, use) is { } descriptor && body.StorageShapes.GetValueOrDefault(descriptor.Type) is HirSliceShape
+					&& Value(index, use) is { } subscript && ScalarPrimitiveFacts.IsInteger(subscript.Type)
+					&& Value(length, use) is MirSliceLength captured && captured.Slice == slice;
+			}
+
+			bool VerifySliceAddress(MirSliceAddress address, int use)
+			{
+				return ValidSliceIndex(address.Slice, address.Index, address.Length, use)
+					&& Value(address.Slice, use) is { } descriptor
+					&& body.StorageShapes.GetValueOrDefault(descriptor.Type) is HirSliceShape shape
+					&& address.Type.Equals(shape.Element) && flow!.Predecessors(block.Id) is { Count: 1 } predecessors
+					&& (body.Blocks[predecessors[0].Ordinal].Terminator switch
+					{
+						MirSliceBoundsBranch guard => guard.Valid.Target == block.Id && guard.Slice == address.Slice
+							&& guard.Index == address.Index && guard.Length == address.Length,
+						MirSliceIterationBranch iteration => iteration.InRange.Target == block.Id && iteration.Slice == address.Slice
+							&& iteration.Index == address.Index && iteration.Length == address.Length,
+						_ => false
+					});
 			}
 
 			bool VerifyBorrow(MirBorrow borrow, int use)
@@ -851,12 +991,17 @@ internal static class MirStructuralVerifier
 			bool VerifyArrayIteration(MirArrayIterationBranch iteration)
 			{
 				var use = block.Instructions.Length;
-				if (Place(iteration.Array, use) is not { } array
-					|| body.StorageShapes.GetValueOrDefault(array.Type) is not HirArrayShape shape
-					|| shape.Extent != iteration.Extent || IsOwned(shape.Element)
-					|| Value(iteration.Index, use) is not MirBlockParameter index || !index.Type.Equals(TypeSymbol.Int.Identity)
-					|| iteration.Index.Block != block.Id || iteration.InRange.Target == iteration.Exhausted.Target
-					|| !VerifyEdge(iteration.InRange) || !VerifyEdge(iteration.Exhausted))
+				return Place(iteration.Array, use) is { } array
+					&& body.StorageShapes.GetValueOrDefault(array.Type) is HirArrayShape shape
+					&& shape.Extent == iteration.Extent && !IsOwned(shape.Element)
+					&& VerifyInduction(iteration.Index, iteration.InRange, iteration.Exhausted);
+			}
+
+			bool VerifyInduction(MirValueId indexId, MirEdge inRange, MirEdge exhausted)
+			{
+				if (Value(indexId, block.Instructions.Length) is not MirBlockParameter index || !index.Type.Equals(TypeSymbol.Int.Identity)
+					|| indexId.Block != block.Id || inRange.Target == exhausted.Target
+					|| !VerifyEdge(inRange) || !VerifyEdge(exhausted))
 					return false;
 
 				// Every incoming edge supplies either the initial zero or
@@ -866,7 +1011,7 @@ internal static class MirStructuralVerifier
 				{
 					var source = body.Blocks[predecessor.Ordinal];
 					if (source.Terminator is not MirGoto jump || jump.Edge.Target != block.Id
-						|| jump.Edge.Arguments.Length != 1 || iteration.Index.Ordinal != 0)
+						|| jump.Edge.Arguments.Length != 1 || indexId.Ordinal != 0)
 						return false;
 
 					var argument = jump.Edge.Arguments[0];
@@ -881,7 +1026,7 @@ internal static class MirStructuralVerifier
 					}
 
 					if (instruction is not MirScalarBinary { Operator: "+", Builtin: BuiltinBinaryOperatorKind.IntegerArithmetic } increment
-						|| increment.Left != iteration.Index || !flow.Dominates(iteration.InRange.Target, source.Id)
+						|| increment.Left != indexId || !flow.Dominates(inRange.Target, source.Id)
 						|| !IsBlock(increment.Right.Block) || increment.Right.Ordinal < 0
 						|| increment.Right.Ordinal >= body.Blocks[increment.Right.Block.Ordinal].Instructions.Length
 						|| body.Blocks[increment.Right.Block.Ordinal].Instructions[increment.Right.Ordinal] is not MirIntegerConstant { Value: 1 })

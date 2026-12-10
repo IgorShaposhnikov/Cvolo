@@ -241,6 +241,26 @@ internal sealed record MirPublishReplacement(HirOrigin Origin, MirPlaceId Destin
 /// </summary>
 internal sealed record MirDiscardOwner(HirOrigin Origin, MirValueId Value) : MirInstruction(Origin);
 
+/// <summary>
+/// A view carries existing backing storage and length, not an owning
+/// array copy. Its provenance remains attached to the captured place.
+/// </summary>
+internal sealed record MirSliceView(HirOrigin Origin, TypeIdentity Type, MirPlaceId Array, int Extent) : MirValueInstruction(Origin, Type);
+internal sealed record MirSliceLength(HirOrigin Origin, MirValueId Slice) : MirValueInstruction(Origin, TypeSymbol.Int.Identity);
+internal sealed record MirSliceAddress(HirOrigin Origin, TypeIdentity Type, MirValueId Slice, MirValueId Index, MirValueId Length)
+	: MirPlaceInstruction(Origin, Type, true);
+
+/// <summary>
+/// Reserves backing storage under the existing heap policy. Object fields
+/// are initialized in place after reservation; array counts are evaluated
+/// once before allocation. This is not an ordinary usable address until
+/// the declaration publishes the backing owner.
+/// </summary>
+internal sealed record MirHeapReserve(HirOrigin Origin, TypeIdentity Type, HirLocalId Local, HirHeapKind Kind,
+	TypeIdentity AllocatedType, MirValueId? Count) : MirPlaceInstruction(Origin, Type, true);
+internal sealed record MirHeapInitializeField(HirOrigin Origin, MirPlaceId Allocation, int FieldOrdinal, MirValueId Value) : MirInstruction(Origin);
+internal sealed record MirHeapPublish(HirOrigin Origin, MirPlaceId Allocation) : MirInstruction(Origin);
+
 internal sealed record MirRead(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place) : MirValueInstruction(Origin, Type);
 internal sealed record MirStorageBegin(HirOrigin Origin, HirLocalId Local) : MirInstruction(Origin);
 internal sealed record MirInitialize(HirOrigin Origin, HirLocalId Local, MirValueId Value) : MirInstruction(Origin);
@@ -304,6 +324,15 @@ internal sealed record MirFloatCastBranch(HirOrigin Origin, MirValueId Operand, 
 /// Exhaustion exits normally; the true edge establishes the exact bounds
 /// fact used by the element projection, without an extra trap.
 /// </summary>
+/// <summary>
+/// Checks the original-width subscript against the captured descriptor's
+/// length before forming a safe slice address.
+/// </summary>
+internal sealed record MirSliceBoundsBranch(HirOrigin Origin, MirValueId Slice, MirValueId Index, MirValueId Length,
+	MirEdge Valid, MirEdge Invalid) : MirTerminator(Origin);
+internal sealed record MirSliceIterationBranch(HirOrigin Origin, MirValueId Slice, MirValueId Index, MirValueId Length,
+	MirEdge InRange, MirEdge Exhausted) : MirTerminator(Origin);
+
 internal sealed record MirArrayIterationBranch(HirOrigin Origin, MirPlaceId Array, MirValueId Index, int Extent,
 	MirEdge InRange, MirEdge Exhausted) : MirTerminator(Origin);
 

@@ -73,7 +73,7 @@ internal sealed class MirLowerer
 			return new MirUnavailableBody(MirUnavailableKind.InvalidHir, body.Root.Origin, "Invalid concrete HIR.");
 
 		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes)
-			|| body.Locals.Any(local => local.IsHeapAllocated || !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes))
+			|| body.Locals.Any(local => !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes))
 			|| body.NativeExport is not null || body.LambdaOrigin is not null
 			|| body.ForwardingThunk is not null || body.AllowsUnsafe)
 		{
@@ -126,6 +126,10 @@ internal sealed class MirLowerer
 			{
 				case HirDeclaration declaration:
 					LowerDeclaration(declaration);
+					break;
+
+				case HirHeapDeclaration allocation:
+					LowerHeapDeclaration(allocation);
 					break;
 
 				case HirAssignment assignment:
@@ -431,6 +435,30 @@ internal sealed class MirLowerer
 			var value = LowerValue(initializer);
 			_builder.Append(new MirInitialize(declaration.Origin, declaration.Local, value));
 		}
+	}
+
+	/// <summary>
+	/// Heap object formation reserves the actual backing allocation before
+	/// evaluating fields, then initializes those fields in source order.
+	/// A heap array evaluates its count first and leaves elements uninitialized.
+	/// </summary>
+	private void LowerHeapDeclaration(HirHeapDeclaration allocation)
+	{
+		var local = _source.Locals[allocation.Local.Ordinal];
+		_builder.Append(new MirStorageBegin(allocation.Origin, local.Id));
+		MirValueId? count = allocation.Kind == HirHeapKind.Array ? LowerValue(allocation.Operand) : null;
+		var place = _builder.AppendPlace(new MirHeapReserve(allocation.Origin, local.Type, local.Id, allocation.Kind, allocation.AllocatedType, count));
+		if (allocation.Kind == HirHeapKind.Object)
+		{
+			var structure = (HirStructValue)_source.GetOperation(allocation.Operand);
+			foreach (var field in structure.Fields)
+			{
+				var value = LowerValue(field.Value);
+				_builder.Append(new MirHeapInitializeField(allocation.Origin, place, field.FieldOrdinal, value));
+			}
+		}
+
+		_builder.Append(new MirHeapPublish(allocation.Origin, place));
 	}
 
 	private bool IsOwned(TypeIdentity type)
@@ -846,6 +874,13 @@ internal sealed class MirLowerer
 			return;
 		}
 
+		if (_source.StorageShapes.GetValueOrDefault(collectionType) is HirSliceShape slice)
+		{
+			var value = _builder.AppendValue(new MirRead(loop.Origin, collectionType, collection));
+			LowerSliceForeach(loop, parent, value, slice);
+			return;
+		}
+
 		if (_source.StorageShapes.GetValueOrDefault(collectionType) is not HirArrayShape array
 			|| loop.Selection.Extent != array.Extent || IsOwned(array.Element))
 			throw Unsupported(loop);
@@ -875,6 +910,44 @@ internal sealed class MirLowerer
 		_builder.Append(new MirInitialize(loop.Origin, loop.Item, item));
 		LowerIterationBody(loop, target);
 
+		if (target.Continue is { } advance)
+		{
+			_builder.SelectBlock(advance);
+			var one = _builder.AppendValue(new MirIntegerConstant(loop.Origin, TypeSymbol.Int.Identity, 1));
+			var next = _builder.AppendValue(new MirScalarBinary(loop.Origin, TypeSymbol.Int.Identity, TypeSymbol.Int.Identity,
+				"+", BuiltinBinaryOperatorKind.IntegerArithmetic, index, one, false));
+			Goto(loop.Origin, test, next);
+		}
+
+		_builder.SelectBlock(target.Break!.Value);
+	}
+
+	/// <summary>
+	/// Captures the slice descriptor and its dynamic extent once, then
+	/// advances the same induction value on every normal or continue edge.
+	/// </summary>
+	private void LowerSliceForeach(HirForeach loop, HirRegionId parent, MirValueId slice, HirSliceShape shape)
+	{
+		var length = _builder.AppendValue(new MirSliceLength(loop.Origin, slice));
+		var test = _builder.CreateBlock(loop.LoopScope);
+		var body = _builder.CreateBlock(loop.Body.Id);
+		var target = new JumpTarget(_exitFrames.Count, parent, loop.LoopScope);
+		var zero = _builder.AppendValue(new MirIntegerConstant(loop.Origin, TypeSymbol.Int.Identity, 0));
+		Goto(loop.Origin, test, zero);
+
+		_builder.SelectBlock(test);
+		var index = _builder.AppendValue(new MirBlockParameter(loop.Origin, TypeSymbol.Int.Identity));
+		_builder.Terminate(new MirSliceIterationBranch(loop.Origin, slice, index, length,
+			_builder.Edge(body), _builder.Edge(BreakDestination(target))));
+
+		_builder.SelectBlock(body);
+		_builder.Append(new MirStorageBegin(loop.Origin, loop.Item));
+		var element = _builder.AppendPlace(new MirSliceAddress(loop.Origin, shape.Element, slice, index, length));
+		var item = loop.Selection.IsReferenceBinding
+			? _builder.AppendValue(new MirBorrow(loop.Origin, loop.Selection.Binding, element, true))
+			: _builder.AppendValue(new MirRead(loop.Origin, shape.Element, element));
+		_builder.Append(new MirInitialize(loop.Origin, loop.Item, item));
+		LowerIterationBody(loop, target);
 		if (target.Continue is { } advance)
 		{
 			_builder.SelectBlock(advance);
@@ -1227,6 +1300,21 @@ internal sealed class MirLowerer
 			return _builder.AppendPlace(new MirIndexAddress(index.Origin, index.Type, index.IsWritable, receiver, subscript, index.Extent));
 		}
 
+		if (operation is HirSliceIndexPlace sliceIndex)
+		{
+			var slice = LowerValue(sliceIndex.Slice);
+			var index = LowerValue(sliceIndex.Index);
+			var length = _builder.AppendValue(new MirSliceLength(sliceIndex.Origin, slice));
+			var scope = _builder.CurrentScope;
+			var valid = _builder.CreateBlock(scope);
+			var invalid = _builder.CreateBlock(scope);
+			_builder.Terminate(new MirSliceBoundsBranch(sliceIndex.Origin, slice, index, length, _builder.Edge(valid), _builder.Edge(invalid)));
+			_builder.SelectBlock(invalid);
+			_builder.Terminate(new MirTrap(sliceIndex.Origin, MirTrapKind.Bounds));
+			_builder.SelectBlock(valid);
+			return _builder.AppendPlace(new MirSliceAddress(sliceIndex.Origin, sliceIndex.Type, slice, index, length));
+		}
+
 		if (operation is HirGlobalPlace global && _source.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false }
 			&& MirTypeContracts.SupportsValue(global.Type, _source.StorageShapes))
 			return _builder.AppendPlace(new MirGlobalAddress(global.Origin, global.Type, global.IsWritable, global.Global));
@@ -1295,6 +1383,12 @@ internal sealed class MirLowerer
 
 			case HirLoad load:
 				return _builder.AppendValue(new MirRead(load.Origin, load.Type, LowerPlace(load.Place)));
+
+			case HirSliceFromArray view:
+				return _builder.AppendValue(new MirSliceView(view.Origin, view.Type, LowerPlace(view.Array), view.Extent));
+
+			case HirSliceLength length:
+				return _builder.AppendValue(new MirSliceLength(length.Origin, LowerValue(length.Slice)));
 
 			case HirBorrow borrow:
 			{

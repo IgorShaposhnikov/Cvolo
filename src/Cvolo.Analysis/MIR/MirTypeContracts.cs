@@ -44,6 +44,7 @@ internal static class MirTypeContracts
 					&& structure.Fields.All(field => shapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && candidate.MatchesArray(array.Element, array.Extent)
 					&& shapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
+				HirSliceShape slice => candidate.MatchesSlice(slice.Element) && ScalarPrimitiveFacts.IsScalar(slice.Element),
 				HirReferenceShape reference => candidate.MatchesReference(reference.Referent, reference.IsMutable)
 					&& shapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
 				HirOptionShape option => candidate.MatchesSingleTypeArgument(option.Payload)
