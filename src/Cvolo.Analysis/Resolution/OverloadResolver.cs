@@ -1,3 +1,4 @@
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -145,6 +146,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		string? memberName = null;
 		List<FunctionSymbol>? implicitThisCandidates = null;
 		VariableSymbol? receiverVariable = null;
+		HirReceiverSource? receiverSource = null;
 
 		if (name.Contains('.') && TrySplitDottedReceiver(name, scope, out var receiver))
 		{
@@ -165,6 +167,7 @@ internal sealed class OverloadResolver(BindingContext context)
 					receiverVariable = receiver.Variable;
 					baseName = $"{receiverType.Name}.{receiver.MemberName}";
 					adjustedArgumentTypes.Insert(0, new PointerTypeSymbol(receiverType, isMutable: receiver.IsMutable));
+					receiverSource = CaptureValueReceiver(name, receiver);
 				}
 			}
 			else
@@ -200,7 +203,10 @@ internal sealed class OverloadResolver(BindingContext context)
 				baseName = context.Constructors.ContainsKey(constructorName) ? constructorName : shortConstructorName;
 				var constructorType = context.ResolveType(baseName);
 				if (constructorType is not null)
+				{
 					adjustedArgumentTypes.Insert(0, new PointerTypeSymbol(constructorType, isMutable: true));
+					receiverSource = new HirReceiverSource(HirReceiverKind.ConstructorDestination, constructorType.Identity, true, null);
+				}
 			}
 			else if (scope.Lookup("this") is VariableSymbol enclosingThis
 					 && enclosingThis.Type is PointerTypeSymbol thisPointer
@@ -227,7 +233,10 @@ internal sealed class OverloadResolver(BindingContext context)
 				AddRangeUnique(implicitThisCandidates, GetOpenGenericSiblingCandidates(enclosingType, name));
 
 				if (implicitThisCandidates.Count > 0)
+				{
 					adjustedArgumentTypes.Insert(0, new PointerTypeSymbol(enclosingType, isMutable: thisPointer.IsMutable));
+					receiverSource = new HirReceiverSource(HirReceiverKind.ImplicitThis, enclosingThis.Type.Identity, thisPointer.IsMutable, "this");
+				}
 			}
 		}
 
@@ -306,7 +315,11 @@ internal sealed class OverloadResolver(BindingContext context)
 		candidates.RemoveAll(candidate => (candidate.IsInstanceExtension || candidate.IsAssociated)
 			&& context.MonomorphizedFunctions.TryGetValue(candidate.Name, out var instance)
 			&& ReferenceEquals(instance, candidate));
-		return SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
+		var selected = SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
+		if (call is not null && selected is { DeclaredParameterStart: 1, IsAssociated: false } && receiverSource is not null)
+			context.RecordSelectedReceiver(call, selected, receiverSource);
+
+		return selected;
 	}
 
 	/// <summary>Ranks already discovered callables using only source-written arguments.</summary>
@@ -340,7 +353,11 @@ internal sealed class OverloadResolver(BindingContext context)
 			writtenCount++;
 		}
 
-		return SelectBestCandidate(candidates, adjusted, writtenCount, call, out ambiguous);
+		var selected = SelectBestCandidate(candidates, adjusted, writtenCount, call, out ambiguous);
+		if (selected is { DeclaredParameterStart: 1, IsAssociated: false } && receiver.IsValue)
+			context.RecordSelectedReceiver(call, selected, CaptureValueReceiver(call.FunctionName, receiver));
+
+		return selected;
 	}
 
 	private FunctionSymbol? SelectBestCandidateCore(IReadOnlyList<FunctionSymbol> candidates, IReadOnlyList<TypeSymbol> adjustedArgumentTypes, int writtenParameterCount, CallExpressionSyntax? call, LookupShape? lookup, out bool ambiguous)
@@ -712,6 +729,16 @@ internal sealed class OverloadResolver(BindingContext context)
 		return true;
 	}
 
+	/// <summary>
+	/// Freezes the same value receiver used to build the adjusted argument
+	/// vector, including its original storage type and available mutability.
+	/// </summary>
+	private static HirReceiverSource CaptureValueReceiver(string name, DottedReceiver receiver)
+	{
+		var path = name[..(name.Length - receiver.MemberName.Length - 1)];
+		return new HirReceiverSource(HirReceiverKind.ExplicitValue, receiver.ValueType!.Identity, receiver.IsMutable, path);
+	}
+
 	private readonly record struct DottedReceiver(bool IsValue, TypeSymbol? ValueType, string MemberName, bool IsMutable, VariableSymbol? Variable);
 
 	/// <summary>
@@ -957,81 +984,11 @@ internal sealed class OverloadResolver(BindingContext context)
 				? call.Arguments[i - expressionOffset]
 				: null;
 
-			if (argument == UnresolvedArgument)
+			var conversion = CallArgumentSemantics.Classify(parameter, argument, argumentExpression, context);
+			if (conversion is null)
 				return null;
 
-			if (argument == DeferredCallableArgument)
-			{
-				if (parameter is not DelegateTypeSymbol)
-					return null;
-
-				ranks.Add(4);
-				continue;
-			}
-
-			int rank;
-			if (parameter.Equals(argument))
-			{
-				rank = 4;
-			}
-			else if (argument.Equals(TypeSymbol.Null)
-					 && (parameter is RawPointerTypeSymbol
-						 || parameter is UnionTypeSymbol { IsOption: true }
-						 || parameter is DelegateTypeSymbol { IsNative: true }))
-			{
-				rank = 3;
-			}
-			else if (parameter is PointerTypeSymbol parameterPointer
-					 && argument is PointerTypeSymbol argumentPointer
-					 && parameterPointer.ReferencedType is SliceTypeSymbol sliceType
-					 && argumentPointer.ReferencedType is ArrayTypeSymbol arrayType
-					 && sliceType.ElementType.Equals(arrayType.ElementType))
-			{
-				if (parameterPointer.IsMutable && !argumentPointer.IsMutable)
-					return null;
-				rank = parameterPointer.IsMutable == argumentPointer.IsMutable ? 3 : 2;
-			}
-			else if (parameter is PointerTypeSymbol pointerParameter
-					 && argument is PointerTypeSymbol pointerArgument
-					 && pointerParameter.ReferencedType.Equals(pointerArgument.ReferencedType))
-			{
-				if (pointerParameter.IsMutable && !pointerArgument.IsMutable)
-					return null;
-				rank = pointerParameter.IsMutable == pointerArgument.IsMutable ? 3 : 2;
-			}
-			else if (parameter is SliceTypeSymbol slice && argument is ArrayTypeSymbol array
-					 && slice.ElementType.Equals(array.ElementType))
-			{
-				rank = 3;
-			}
-			else if (parameter is PointerTypeSymbol pointer && pointer.ReferencedType.Equals(argument))
-			{
-				rank = 2;
-			}
-			else if (argument is PointerTypeSymbol dereferencedArgumentPointer && parameter.Equals(dereferencedArgumentPointer.ReferencedType))
-			{
-				rank = 2;
-			}
-			else if (NumericConversionSemantics.IsImplicitConversionAllowed(parameter, argument, argumentExpression, context))
-			{
-				rank = 1;
-			}
-			else if (TypeSymbol.IsNumericIntegerType(parameter) && TypeSymbol.IsNumericIntegerType(argument) && !parameter.Equals(argument))
-			{
-				rank = 1;
-			}
-			else if (parameter.Name == "string"
-					 && ((argument is ArrayTypeSymbol charArray && charArray.ElementType.Name == "char")
-						 || (argument is SliceTypeSymbol charSlice && charSlice.ElementType.Name == "char")))
-			{
-				rank = 1;
-			}
-			else
-			{
-				return null;
-			}
-
-			ranks.Add(rank);
+			ranks.Add(conversion.Value.Rank);
 		}
 
 		if (isVariadic && explicitCount >= parameterTypes.Count)

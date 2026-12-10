@@ -39,6 +39,14 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Single(syntax.GetChildren());
 		Assert.Equal(2, context.GetEffectiveCallArguments(syntax).Count);
 		Assert.Equal(omitted.Value, Assert.Single(context.GetSelectedCallDefaults(syntax)));
+		Assert.Same(context.GetCallSelection(syntax), call.Selection);
+		Assert.Equal(CallArgumentConversionKind.Identity, call.Selection.Arguments[0].Conversion!.Kind);
+		Assert.Equal(TypeSymbol.Int.Identity, call.Selection.Arguments[0].Conversion!.Source);
+		Assert.Equal(CallArgumentConversionKind.DefaultMaterialization, call.Selection.Arguments[1].Conversion!.Kind);
+		Assert.Null(call.Selection.Arguments[1].Conversion!.Source);
+		Assert.Equal(0, call.Selection.ReceiverParameterCount);
+		Assert.Equal(1, call.Selection.Arguments[1].ParameterOrdinal);
+		Assert.Equal(omitted.Origin, call.Selection.Arguments[1].Origin);
 	}
 
 	[Fact]
@@ -55,6 +63,15 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var omitted = Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1]));
 		var wrongDefault = omitted with { Origin = omitted.Origin with { DefaultParameter = null } };
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(omitted.Id.Ordinal, wrongDefault) }));
+		var wrongSelection = call.Selection with
+		{
+			Arguments = call.Selection.Arguments.SetItem(1, call.Selection.Arguments[1] with { ParameterOrdinal = 2 })
+		};
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { Selection = wrongSelection }) }));
+		var wrongConversion = call.Selection.Arguments[0].Conversion! with { Target = TypeSymbol.Bool.Identity };
+		var invalidArgument = call.Selection.Arguments[0] with { Conversion = wrongConversion };
+		var invalidSelection = call.Selection with { Arguments = call.Selection.Arguments.SetItem(0, invalidArgument) };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { Selection = invalidSelection }) }));
 		Assert.True(HirVerifier.IsValid(body));
 	}
 
@@ -68,4 +85,29 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("ScalarBoundBody", "DefaultFunctionParameters");
 		Assert.Equal(0, runCode);
 	}
+	/// <summary>
+	/// The value receiver carries its selected storage capability, whereas an
+	/// associated call through the same nominal owner has no receiver slot.
+	/// </summary>
+	[Fact]
+	public void SelectionDistinguishesValueAndAssociatedReceivers()
+	{
+		var (_, context) = AnalyzeProject("Objects/AssociatedOverloadSeparation.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var valueCall = Assert.Single(context.ResolvedCalls.Keys, call => call.FunctionName == "block.Scaled");
+		var typeCall = Assert.Single(context.ResolvedCalls.Keys, call => call.FunctionName == "MemBlock.Scaled");
+		var valueSelection = Assert.IsType<HirCallSelection>(context.GetCallSelection(valueCall));
+		var typeSelection = Assert.IsType<HirCallSelection>(context.GetCallSelection(typeCall));
+		var receiver = Assert.IsType<HirReceiver>(valueSelection.Receiver);
+		Assert.Equal(HirReceiverKind.ExplicitValue, receiver.Source.Kind);
+		Assert.Equal("block", receiver.Source.StoragePath);
+		Assert.False(receiver.Source.IsMutable);
+		Assert.Equal(HirPassingMode.ReadOnlyReference, receiver.PassingMode);
+		Assert.Equal(context.ResolvedCalls[valueCall].Parameters[0].Type.Identity, receiver.ParameterType);
+		Assert.True(valueSelection.IsValid());
+		Assert.Equal(0, typeSelection.ReceiverParameterCount);
+		Assert.Null(typeSelection.Receiver);
+		Assert.True(typeSelection.IsValid());
+	}
+
 }

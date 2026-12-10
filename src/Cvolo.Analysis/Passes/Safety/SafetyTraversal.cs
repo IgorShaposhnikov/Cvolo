@@ -33,6 +33,7 @@ internal sealed class SafetyTraversal(
 		if (block is null)
 			return;
 
+		block = context.GetExecutableBody(block);
 		var borrowState = borrows.CaptureBlockState();
 		var stmts = block.Statements;
 		for (var i = 0; i < stmts.Count; i++)
@@ -107,6 +108,10 @@ internal sealed class SafetyTraversal(
 
 			case BlockStatementSyntax b:
 				CheckBlockSafety(b, new SymbolTable(scope), func);
+				break;
+
+			case TryStatementSyntax attempt when context.GetExecutableTry(attempt) is { } lowered:
+				CheckBlockSafety(lowered, new SymbolTable(scope), func);
 				break;
 
 			case LabeledBlockStatementSyntax lb:

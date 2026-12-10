@@ -10,6 +10,7 @@ using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis.Passes;
 
@@ -165,6 +166,20 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private State? AnalyzeStatement(SyntaxNode stmt, SymbolTable scope, State state)
 	{
 		_closedQuery?.CheckCancellation();
+		if (context?.GetExecutableCatchStatements(stmt) is { } operations)
+		{
+			State? current = state;
+			foreach (var operation in operations)
+			{
+				if (current is null)
+					break;
+
+				current = AnalyzeStatement(operation, scope, current);
+			}
+
+			return current;
+		}
+
 		switch (stmt)
 		{
 			case VariableDeclarationSyntax v:
@@ -190,6 +205,9 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 			case BlockStatementSyntax b:
 				return AnalyzeBlock(b, new SymbolTable(scope), state);
+
+			case TryStatementSyntax attempt when context?.GetExecutableTryPlan(attempt) is { } plan:
+				return AnalyzeSelectedTry(plan, scope, state);
 
 			case LabeledBlockStatementSyntax lb:
 				return AnalyzeBlock(lb.Body, new SymbolTable(scope), state);
@@ -219,6 +237,99 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			default:
 				return state;
 		}
+	}
+
+	/// <summary>
+	/// Walks the actual generated declarations, guards and handler bodies.
+	/// Error edges leave the success sequence immediately; each nominal
+	/// error domain reaches only its applicable handlers. Keeping these
+	/// edges separate avoids losing the fail/tag/payload correlation at a
+	/// generic labeled-block join. Unmatched error values remain outgoing
+	/// predecessors, even though type coverage was checked during binding.
+	/// </summary>
+	private State? AnalyzeSelectedTry(SelectedTryExecution plan, SymbolTable scope, State entry)
+	{
+		var dispatchScope = new SymbolTable(scope);
+		State? success = entry;
+		foreach (var declaration in plan.Entry)
+		{
+			if (success is null)
+				return null;
+
+			success = AnalyzeStatement(declaration, dispatchScope, success);
+		}
+
+		var stepScope = new SymbolTable(dispatchScope);
+		var errors = new Dictionary<string, State>(StringComparer.Ordinal);
+		foreach (var step in plan.Steps.Statements)
+		{
+			if (success is null)
+				break;
+
+			if (step is not IfStatementSyntax { Condition: IsPatternExpressionSyntax guard, ThenStatement: BlockStatementSyntax failure }
+				|| !plan.ResultGuards.TryGetValue(guard, out var errorKey))
+			{
+				success = AnalyzeStatement(step, stepScope, success);
+				continue;
+			}
+
+			var branch = (IfStatementSyntax)step;
+			var (errorState, okState) = AnalyzeCondition(guard, stepScope, success);
+			if (failure.Statements.LastOrDefault() is not BreakStatementSyntax)
+				throw new InvalidOperationException("A selected Result failure must terminate its success region.");
+
+			// The terminal generated break is the transition represented by
+			// this edge, not an unlabeled loop exit. All preceding stores
+			// and reads still use the ordinary flow solver.
+			var failureScope = new SymbolTable(stepScope);
+			foreach (var action in failure.Statements.Take(failure.Statements.Count - 1))
+			{
+				if (errorState is null)
+					break;
+
+				errorState = AnalyzeStatement(action, failureScope, errorState);
+			}
+
+			if (errorState is not null)
+				errors[errorKey] = Join(errors.GetValueOrDefault(errorKey), errorState)!;
+
+			success = okState is not null && branch.ElseClause is { } alternative
+				? AnalyzeBlock(alternative.Body, new SymbolTable(stepScope), okState)
+				: okState;
+		}
+
+		var outgoing = success;
+		foreach (var handler in plan.Handlers)
+		{
+			if (handler.ErrorKey is null)
+			{
+				var remaining = JoinAll(errors.Values);
+				if (remaining is not null)
+					outgoing = Join(outgoing, AnalyzeBlock(handler.Body, new SymbolTable(dispatchScope), remaining));
+
+				errors.Clear();
+				continue;
+			}
+
+			if (!errors.TryGetValue(handler.ErrorKey, out var incoming))
+				continue;
+
+			// The selected domain guarantees the slot and tag. Analyze the
+			// real condition for reads and its Some refinement, while only
+			// the bound coverage contract can remove the unmatched edge.
+			var (matched, _) = AnalyzeCondition(handler.Condition!, dispatchScope, incoming);
+			if (matched is not null)
+				outgoing = Join(outgoing, AnalyzeBlock(handler.Body, new SymbolTable(dispatchScope), matched));
+
+			if (handler.CoversError)
+				errors.Remove(handler.ErrorKey);
+		}
+
+		outgoing = Join(outgoing, JoinAll(errors.Values));
+		if (outgoing is not null && plan.FinallyBody is { } cleanup)
+			outgoing = AnalyzeBlock(cleanup, new SymbolTable(scope), outgoing);
+
+		return outgoing;
 	}
 
 	private State? AnalyzeDeclaration(VariableDeclarationSyntax v, SymbolTable scope, State state)
@@ -749,6 +860,13 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 						// leaving an already-known different variant intact.
 						var trueState = SetActiveVariant(evaluated, testedPath, ip.VariantName);
 						var falseState = ExcludeActiveVariant(evaluated, testedPath, ip.VariantName);
+						if (context?.IsExecutableResultGuard(ip) == true && testedUnion is { IsDeclaredResult: true, IsUnsafe: false }
+							&& testedUnion.Fields.Count == 2 && ip.VariantName == "Err")
+						{
+							// The selected Result shape proves exactly one alternative on
+							// the false edge, so generated Ok reads need no span exemption.
+							falseState = SetActiveVariant(falseState, testedPath, "Ok");
+						}
 						if (ip.BoundName != null)
 							trueState = AddAssigned(trueState, new MovePath(ip.BoundName));
 						return (trueState, falseState);

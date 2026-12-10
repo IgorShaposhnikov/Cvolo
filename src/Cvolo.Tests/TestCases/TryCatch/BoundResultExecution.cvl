@@ -1,0 +1,75 @@
+/// <summary>
+/// Feature: Executable checked Result uses the selected overload and defaults.
+/// Explicit full Result storage stays raw, and an error skips later steps.
+/// </summary>
+[Error]
+enum SelectedError : int
+{
+    Failed = 1,
+    Other = 2
+}
+
+[Error]
+enum RawError : int
+{
+    Failed = 3
+}
+
+[Error]
+enum WrongError : int
+{
+    Failed = 4
+}
+
+alias Whole = Result<int, RawError>;
+
+global var int calls = 0;
+
+Result<long, WrongError> Read(long value)
+{
+    calls = calls + 1000;
+    return Result<long, WrongError> { Err: WrongError.Failed };
+}
+
+Result<int, SelectedError> Read(int value, int mode = 5)
+{
+    calls = calls + 1;
+    return Result<int, SelectedError> { Ok: value + mode };
+}
+
+Result<int, RawError> Raw()
+{
+    calls = calls + 100;
+    return Result<int, RawError> { Err: RawError.Failed };
+}
+
+Result<int, SelectedError> Fail()
+{
+    calls = calls + 10;
+    return Result<int, SelectedError> { Err: SelectedError.Failed };
+}
+
+int main()
+{
+    var int assigned = 0;
+    try
+    {
+        var Whole raw = Raw();
+        val inferred = Read(1);
+        assigned = Read(inferred);
+        raw = Raw();
+        _ = Fail();
+        assigned = Read(99);
+    }
+    catch (SelectedError.Failed)
+    {
+        assigned = assigned + 1;
+    }
+
+    if (assigned != 12 || calls != 212)
+    {
+        return 1;
+    }
+
+    return 0;
+}

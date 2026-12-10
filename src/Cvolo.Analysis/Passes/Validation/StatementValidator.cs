@@ -1,3 +1,4 @@
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -10,6 +11,7 @@ using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis.Passes.Validation;
 
@@ -28,6 +30,7 @@ internal sealed class StatementValidator(
 	OverloadResolver overloads,
 	CallResolver calls,
 	Action<ExpressionSyntax, SymbolTable, TypeSymbol?> validateExpression,
+	Action<BinaryExpressionSyntax, SymbolTable, TypeSymbol?> validatePreboundAssignment,
 	Func<ExpressionSyntax, SymbolTable, TypeSymbol?, TypeSymbol?> getExpressionType,
 	Action<LambdaExpressionSyntax, DelegateTypeSymbol, SymbolTable> validateTargetTypedLambda,
 	Action<ExpressionSyntax, DelegateTypeSymbol, SymbolTable> validateFunctionGroupConversion,
@@ -101,6 +104,11 @@ internal sealed class StatementValidator(
 	/// </summary>
 	public void CheckBlock(BlockStatementSyntax? block, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
 	{
+		CheckBlock(block, scope, currentFunc, null);
+	}
+
+	private void CheckBlock(BlockStatementSyntax? block, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding)
+	{
 		if (block is null)
 			return;
 
@@ -114,7 +122,8 @@ internal sealed class StatementValidator(
 		{
 			foreach (var stmt in block.Statements)
 			{
-				CheckStatement(stmt, scope, currentFunc);
+				tryBinding?.BeginStatement();
+				CheckStatement(stmt, scope, currentFunc, tryBinding);
 			}
 
 			if (reads is not null)
@@ -132,19 +141,51 @@ internal sealed class StatementValidator(
 	/// <summary>
 	/// Dispatches validation for one statement without starting a second AST traversal.
 	/// </summary>
-	private void CheckStatement(SyntaxNode stmt, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
+	private void CheckStatement(SyntaxNode stmt, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding = null)
 	{
+		if (_validation.ReusedTryStatements?.Contains(stmt) == true)
+		{
+			if (stmt is VariableDeclarationSyntax local && context.VariableSymbols.TryGetValue(local, out var symbol))
+				scope.Declare(symbol);
+
+			return;
+		}
+
+		if (TryCatchRewriter.GetCatchSeam(stmt) is { } catcher)
+		{
+			BindCatchExpression(stmt, catcher, scope, currentFunc);
+			return;
+		}
+
 		switch (stmt)
 		{
 			case ReturnStatementSyntax ret:
 				CheckReturnStatement(ret, scope, currentFunc);
 				break;
+			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when tryBinding is not null:
+				{
+					CheckExpression(call, scope);
+					tryBinding.Project(call, GetExpressionType(call, scope), null, discard: true, out var checkedCall);
+					if (!checkedCall)
+						CheckMustUseDiscard(call, scope);
+
+					break;
+				}
+			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CallExpressionSyntax call } assignment } when tryBinding is not null:
+				{
+					CheckExpression(call, scope);
+					var discard = assignment.Left is IdentifierExpressionSyntax { Name: "_" };
+					var destination = discard ? null : GetExpressionType(assignment.Left, scope);
+					var projected = tryBinding.Project(call, GetExpressionType(call, scope), destination, discard, out _);
+					validatePreboundAssignment(assignment, scope, projected);
+					break;
+				}
 			case ExpressionStatementSyntax exprStmt:
 				CheckExpression(exprStmt.Expression, scope);
 				CheckMustUseDiscard(exprStmt.Expression, scope);
 				break;
 			case VariableDeclarationSyntax varDecl:
-				CheckVariableDeclaration(varDecl, scope, currentFunc);
+				CheckVariableDeclaration(varDecl, scope, currentFunc, tryBinding);
 				break;
 			case BlockStatementSyntax block:
 				CheckBlock(block, new SymbolTable(scope), currentFunc);
@@ -209,14 +250,14 @@ internal sealed class StatementValidator(
 				break;
 			case TryStatementSyntax tryStmt:
 				{
-					// The compiler driver lowers try/catch/finally before binding, so this case is
-					// only reached by the language-server tooling, which binds the original AST.
-					CheckBlock(tryStmt.Body, new SymbolTable(scope), currentFunc);
+					context.PublishTryPlan(tryStmt, null);
+					var binding = new ResultTryBinder(context, tryStmt);
+					CheckBlock(tryStmt.Body, new SymbolTable(scope), currentFunc, binding);
 					foreach (var clause in tryStmt.CatchClauses)
 					{
 						var clauseScope = new SymbolTable(scope);
-						if (clause.BindingName is not null && clause.ErrorTypeName is not null &&
-							context.ResolveType(clause.ErrorTypeName) is { } bindingType)
+						var bindingType = binding.BindCatch(clause);
+						if (clause.BindingName is not null && bindingType is not null)
 						{
 							clauseScope.Declare(new VariableSymbol(clause.BindingName, bindingType, isMutable: false)
 							{
@@ -230,6 +271,11 @@ internal sealed class StatementValidator(
 
 					if (tryStmt.FinallyBody is not null)
 						CheckBlock(tryStmt.FinallyBody, new SymbolTable(scope), currentFunc);
+
+					var selected = binding.Complete();
+					if (context.EnableBoundTryExecution && selected is not null)
+						BindTryExecution(tryStmt, selected, scope, currentFunc);
+
 					break;
 				}
 			case BreakStatementSyntax brk:
@@ -579,9 +625,94 @@ internal sealed class StatementValidator(
 	}
 
 	/// <summary>
+	/// Selects the actual operand once through ordinary local initialization,
+	/// validates the resulting shape, then checks the existing dispatch in
+	/// the same lexical scope. No default payload is manufactured.
+	/// </summary>
+	private void BindCatchExpression(SyntaxNode statement, CatchExpressionSyntax catcher, SymbolTable scope, FunctionDeclarationSyntax function)
+	{
+		context.PublishCatchExpression(statement, catcher, null, null);
+		var file = context.FileContexts[context.CurrentUnit!];
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+		var execution = new TryCatchRewriter(context.Diagnostics, file, declarationIndex: null).LowerSelectedCatch(statement, catcher);
+		CheckVariableDeclaration(execution.Temporary, scope, function);
+		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore)
+			return;
+
+		var temporary = context.VariableSymbols.GetValueOrDefault(execution.Temporary);
+		var shape = temporary?.Type is UnionTypeSymbol result ? HirResultShape.Capture(result) : null;
+		var selection = catcher.Operand is CallExpressionSyntax call ? context.GetCallSelection(call) : null;
+		if (shape is null || catcher.Operand is CallExpressionSyntax && (selection is null || !selection.Signature.ReturnType.Equals(shape.Type)))
+		{
+			ReportDiagnostics(catcher.Span, "The `catch` operator requires a valid left-hand expression yielding a Result shape.", DiagnosticIds.CatchRequiresResult);
+			return;
+		}
+
+		foreach (var operation in execution.Statements.Skip(1))
+			CheckStatement(operation, scope, function);
+
+		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) > errorsBefore)
+			return;
+
+		var seam = statement switch
+		{
+			VariableDeclarationSyntax => HirCatchSeam.Declaration,
+			ReturnStatementSyntax => HirCatchSeam.Return,
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: not "_" } } } => HirCatchSeam.Assignment,
+			_ => HirCatchSeam.Discard
+		};
+		var plan = new HirCatchExpressionPlan(new HirOrigin(file.FilePath, catcher.Span), shape, selection, seam, catcher.Lambda is not null);
+		context.PublishCatchExpression(statement, catcher, plan, execution);
+	}
+
+	/// <summary>
+	/// Binds only nodes introduced by the shared lowering. Every original
+	/// statement and selected invocation was already checked in source order.
+	/// The original callable body remains available for inspection and queries.
+	/// </summary>
+	private void BindTryExecution(TryStatementSyntax statement, SelectedTryLowering selected, SymbolTable scope, FunctionDeclarationSyntax function)
+	{
+		var file = context.FileContexts[context.CurrentUnit!];
+		var lowered = new TryCatchRewriter(context.Diagnostics, file, declarationIndex: null).LowerSelectedTry(statement, selected);
+		var oldStatements = _validation.ReusedTryStatements;
+		var oldCalls = _validation.ReusedTryCalls;
+		_validation.ReusedTryStatements = new HashSet<SyntaxNode>(statement.Body.Statements.Concat(
+			statement.CatchClauses.SelectMany(clause => clause.Body.Statements)).Concat(
+			statement.FinallyBody?.Statements ?? []), ReferenceEqualityComparer.Instance);
+		var reusedCalls = new HashSet<CallExpressionSyntax>(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(statement);
+		while (pending.TryPop(out var node))
+		{
+			if (node is CallExpressionSyntax call)
+				reusedCalls.Add(call);
+
+			foreach (var child in node.GetChildren())
+				pending.Push(child);
+		}
+
+		_validation.ReusedTryCalls = reusedCalls;
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+		try
+		{
+			CheckBlock(lowered.Body, new SymbolTable(scope), function);
+		}
+		finally
+		{
+			_validation.ReusedTryStatements = oldStatements;
+			_validation.ReusedTryCalls = oldCalls;
+		}
+
+		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) == errorsBefore)
+			context.PublishExecutableTry(statement, lowered);
+		else
+			context.PublishTryPlan(statement, null);
+	}
+
+	/// <summary>
 	/// Validates a local declaration and records its semantic variable symbol.
 	/// </summary>
-	private void CheckVariableDeclaration(VariableDeclarationSyntax varDecl, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
+	private void CheckVariableDeclaration(VariableDeclarationSyntax varDecl, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding = null)
 	{
 		var existing = scope.Lookup(varDecl.Name);
 		if (existing is not null)
@@ -631,7 +762,19 @@ internal sealed class StatementValidator(
 		// delegate type a lambda has no standalone type and is rejected.
 		var declaredDelegateType = declaredType as DelegateTypeSymbol;
 
-		if (declaredDelegateType is not null)
+		var isTryCall = tryBinding is not null && varDecl.Initializer is CallExpressionSyntax;
+		TypeSymbol? projectedInitializerType = null;
+		if (isTryCall)
+		{
+			var call = (CallExpressionSyntax)varDecl.Initializer!;
+			CheckExpression(call, scope);
+			projectedInitializerType = tryBinding!.Project(call, GetExpressionType(call, scope), declaredType, discard: false, out _);
+			if (projectedInitializerType is null)
+				return;
+
+			resolvedType = projectedInitializerType;
+		}
+		else if (declaredDelegateType is not null)
 		{
 			if (varDecl.Initializer is null)
 			{
@@ -695,7 +838,8 @@ internal sealed class StatementValidator(
 				context.Diagnostics.Report(currentFileContext, varDecl.Span, $"Cannot resolve type '{varDecl.Type}'.", DiagnosticIds.CannotResolveType);
 			}
 
-			var initializerType = declaredDelegateType is null && varDecl.Initializer != null ? GetExpressionType(varDecl.Initializer, scope, declaredType) : null;
+			var initializerType = isTryCall ? projectedInitializerType
+				: declaredDelegateType is null && varDecl.Initializer != null ? GetExpressionType(varDecl.Initializer, scope, declaredType) : null;
 
 			// Implicit Dereference: If target is value but initializer is a pointer, unwrap it
 			if (initializerType is PointerTypeSymbol ptr && resolvedType is not PointerTypeSymbol)

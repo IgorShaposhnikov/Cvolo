@@ -1,5 +1,10 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Resolution;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 
@@ -8,54 +13,218 @@ namespace Cvolo.Analysis;
 public sealed partial class BindingContext
 {
 	/// <summary>
-	/// The declaration-bound omitted values and their compatibility expressions
-	/// belong to this binding revision, never to the parser-published call.
-	/// The latter are required only until the executable consumers use HIR.
+	/// Syntax and symbol references are confined to this revision-local adapter.
+	/// The immutable selection can be shared by HIR operations without them.
 	/// </summary>
-	private sealed record EffectiveCallArguments(ImmutableArray<BoundDefaultArgument> Defaults, ImmutableArray<ExpressionSyntax> Arguments);
+	private sealed record SelectedInvocation(object Target, HirCallSelection? Selection, ImmutableArray<BoundDefaultArgument> Defaults,
+		ImmutableArray<ExpressionSyntax> Arguments, ImmutableArray<TypeSymbol> ParameterTypes);
 
-	private readonly Dictionary<CallExpressionSyntax, EffectiveCallArguments> _effectiveCallArguments = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<CallExpressionSyntax, SelectedInvocation> _selectedInvocations = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<CallExpressionSyntax, (FunctionSymbol Target, HirReceiverSource Source)> _selectedReceiverInputs = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
-	/// Publishes the already selected callable together with exactly the defaults
-	/// materialized by validation or by its checked query replay. Rebinding replaces
-	/// the occurrence's plan instead of appending operands to source syntax.
+	/// Records the receiver that participated in selection, not a second
+	/// lookup based on the chosen function's name. Publication consumes the
+	/// input only for the same selected symbol and source occurrence.
 	/// </summary>
-	internal void PublishSelectedCall(CallExpressionSyntax call, FunctionSymbol target, IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions)
+	internal void RecordSelectedReceiver(CallExpressionSyntax call, FunctionSymbol target, HirReceiverSource source)
 	{
-		if (defaults.Count != expressions.Count)
-			throw new ArgumentException("Every omitted value must have a matching compatibility expression.", nameof(expressions));
+		_selectedReceiverInputs[call] = (target, source);
+	}
 
-		if (defaults.Count == 0)
-		{
-			_effectiveCallArguments.Remove(call);
-		}
-		else
-		{
-			_effectiveCallArguments[call] = new EffectiveCallArguments([.. defaults], [.. call.Arguments.Take(call.WrittenArgumentCount), .. expressions]);
-		}
+	/// <summary>
+	/// Publishes the selected direct callable and its effective arguments.
+	/// The same entry is constructed by checked query replay and constructor
+	/// delegation. Source syntax is never extended by omitted operands.
+	/// </summary>
+	internal void PublishSelectedCall(CallExpressionSyntax call, FunctionSymbol target, IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions, IReadOnlyList<TypeSymbol> argumentTypes, HirReceiverSource? receiverSource = null)
+	{
+		var receiverCount = target.IsAssociated ? 0 : target.DeclaredParameterStart;
+		var parameters = target.Parameters.Skip(receiverCount).ToArray();
+		if (_selectedReceiverInputs.Remove(call, out var captured) && ReferenceEquals(captured.Target, target))
+			receiverSource ??= captured.Source;
 
+		var receiverParameter = receiverCount == 1 ? target.Parameters[0].Type : null;
+		var selected = CreateSelectedInvocation(call, target, GetSelectedCallableIdentity(target), target.Name, target.ReturnType,
+			parameters, receiverCount, target.CallableKind, false, target.IsNativeAbi || target.IsExtern || target.IsExported, target.IsVariadic, defaults, expressions, argumentTypes, receiverParameter, receiverSource);
+		_selectedInvocations[call] = selected;
 		ResolvedCalls[call] = target;
 	}
 
 	/// <summary>
-	/// Returns the full ordered argument list selected during binding. Source
-	/// arguments remain unchanged; delegate calls and legacy synthesized calls
-	/// without omitted arguments already have their full operand list.
+	/// Publishes a nominal delegate invocation without treating its hidden thunk
+	/// context as a source parameter or allowing declaration defaults.
+	/// </summary>
+	internal void PublishSelectedDelegateCall(CallExpressionSyntax call, DelegateTypeSymbol target, IReadOnlyList<TypeSymbol> argumentTypes)
+	{
+		_selectedInvocations[call] = CreateSelectedInvocation(call, target, target.Identity, target.Name, target.ReturnType,
+			target.Parameters, 0, CallableKind.Free, true, target.IsNative, false, [], [], argumentTypes);
+		ResolvedDelegateCalls[call] = target;
+	}
+
+	private SelectedInvocation CreateSelectedInvocation(CallExpressionSyntax call, object target, TypeIdentity identity, string name,
+		TypeSymbol returnType, IReadOnlyList<ParameterSymbol> parameters, int receiverCount, CallableKind kind, bool isDelegate, bool isNative,
+		bool isVariadic, IReadOnlyList<BoundDefaultArgument> defaults, IReadOnlyList<ExpressionSyntax> expressions, IReadOnlyList<TypeSymbol> argumentTypes,
+		TypeSymbol? receiverParameter = null, HirReceiverSource? receiverSource = null)
+	{
+		if (defaults.Count != expressions.Count)
+			throw new ArgumentException("Every omitted value must have a matching compatibility expression.", nameof(expressions));
+
+		ImmutableArray<ExpressionSyntax> arguments = defaults.Count == 0
+			? call.Arguments.ToImmutableArray()
+			: [.. call.Arguments.Take(call.WrittenArgumentCount), .. expressions];
+		var signature = new HirSignature(identity, name, returnType.Identity,
+			[.. parameters.Select(parameter => new HirParameter(parameter.Type.Identity, parameter.DefaultArgument, PassingMode(parameter.Type)))]);
+		HirCallSelection? selection = null;
+		if (CurrentUnit is not null && FileContexts.TryGetValue(CurrentUnit, out var file)
+			&& call.Arguments.Count == call.WrittenArgumentCount)
+		{
+			var operands = ImmutableArray.CreateBuilder<HirCallArgument>(arguments.Length);
+			for (var index = 0; index < arguments.Length; index++)
+			{
+				var parameter = index < signature.Parameters.Length ? signature.Parameters[index] : null;
+				var omitted = index >= call.WrittenArgumentCount;
+				int? parameterOrdinal = parameter is null ? null : receiverCount + index;
+				var origin = new HirOrigin(file.FilePath, omitted ? call.ArgumentListSpan : arguments[index].Span, omitted ? parameterOrdinal : null);
+				var defaultArgument = omitted ? defaults[index - call.WrittenArgumentCount] : null;
+				var conversion = CaptureArgumentConversion(index, arguments[index], parameter is null ? null : parameters[index].Type, defaultArgument, argumentTypes);
+				operands.Add(new HirCallArgument(parameterOrdinal, parameter?.Type, parameter?.PassingMode ?? HirPassingMode.Variadic, origin, defaultArgument, conversion));
+			}
+
+			var receiver = receiverParameter is null ? null : new HirReceiver(receiverParameter.Identity, PassingMode(receiverParameter),
+				new HirOrigin(file.FilePath, call.Span), receiverSource ?? new HirReceiverSource(HirReceiverKind.Unclassified, null, null, null));
+			var candidate = new HirCallSelection(signature, kind, receiverCount, isDelegate, isNative, isVariadic, call.WrittenArgumentCount, operands.MoveToImmutable(), receiver);
+			if (candidate.IsValid())
+				selection = candidate;
+		}
+
+		return new SelectedInvocation(target, selection, [.. defaults], arguments, [.. parameters.Select(parameter => parameter.Type)]);
+	}
+
+	/// <summary>
+	/// Captures adjustment of the selected argument using the types already
+	/// supplied to overload resolution. This does not perform candidate lookup.
+	/// Unsupported or erroneous legacy operands carry no conversion fact.
+	/// </summary>
+	private HirArgumentConversion? CaptureArgumentConversion(int index, ExpressionSyntax expression, TypeSymbol? target,
+		BoundDefaultArgument? defaultArgument, IReadOnlyList<TypeSymbol> argumentTypes)
+	{
+		if (defaultArgument is not null)
+			return new HirArgumentConversion(CallArgumentConversionKind.DefaultMaterialization, null, target?.Identity);
+
+		if (index >= argumentTypes.Count)
+			return null;
+
+		var source = argumentTypes[index];
+		if (target is null)
+			return new HirArgumentConversion(CallArgumentConversionKind.Variadic, source.Identity, null);
+
+		var conversion = CallArgumentSemantics.Classify(target, source, expression, this);
+		if (conversion is null)
+			return null;
+
+		var sourceIdentity = source == OverloadResolver.DeferredCallableArgument ? null : source.Identity;
+		return new HirArgumentConversion(conversion.Value.Kind, sourceIdentity, target.Identity);
+	}
+
+	/// <summary>
+	/// Returns the selected semantic conversion for an effective argument.
+	/// Backend ABI packing remains separate from this source-level contract.
+	/// </summary>
+	public CallArgumentConversionKind? GetSelectedCallConversion(CallExpressionSyntax call, int index, TypeSymbol source, TypeSymbol target)
+	{
+		var selection = GetCallSelection(call);
+		if (selection is null || index < 0 || index >= selection.Arguments.Length)
+			return null;
+
+		var conversion = selection.Arguments[index].Conversion;
+		// The legacy emitter may still materialize declaration defaults or
+		// contextual delegate values through a different representation.
+		// Only consume a source conversion for its exact semantic operands.
+		if (conversion is null || !source.Identity.Equals(conversion.Source) || !target.Identity.Equals(conversion.Target))
+			return null;
+
+		return conversion.Kind;
+	}
+
+	private static HirPassingMode PassingMode(TypeSymbol type)
+	{
+		return type switch
+		{
+			PointerTypeSymbol { IsMutable: true } => HirPassingMode.MutableReference,
+			PointerTypeSymbol => HirPassingMode.ReadOnlyReference,
+			RawPointerTypeSymbol => HirPassingMode.RawPointer,
+			_ => HirPassingMode.Value
+		};
+	}
+
+	private SelectedInvocation? GetSelectedInvocation(CallExpressionSyntax call)
+	{
+		if (!_selectedInvocations.TryGetValue(call, out var invocation))
+			return null;
+
+		// Some not-yet-migrated generated operations still publish directly to
+		// the compatibility tables. They must not inherit an obsolete selection.
+		if (invocation.Target is FunctionSymbol function && ResolvedCalls.TryGetValue(call, out var currentFunction)
+			&& ReferenceEquals(function, currentFunction))
+			return invocation;
+
+		if (invocation.Target is DelegateTypeSymbol delegateType && ResolvedDelegateCalls.TryGetValue(call, out var currentDelegate)
+			&& ReferenceEquals(delegateType, currentDelegate))
+			return invocation;
+
+		return null;
+	}
+
+	/// <summary>
+	/// Returns the full ordered arguments selected during binding, or the
+	/// existing syntax operands of a legacy generated call.
 	/// </summary>
 	public IReadOnlyList<ExpressionSyntax> GetEffectiveCallArguments(CallExpressionSyntax call)
 	{
-		if (_effectiveCallArguments.TryGetValue(call, out var bound))
-			return bound.Arguments;
+		if (GetSelectedInvocation(call) is { } invocation)
+			return invocation.Arguments;
 
 		return call.Arguments;
 	}
 
 	internal IReadOnlyList<BoundDefaultArgument> GetSelectedCallDefaults(CallExpressionSyntax call)
 	{
-		if (_effectiveCallArguments.TryGetValue(call, out var bound))
-			return bound.Defaults;
+		return GetSelectedInvocation(call)?.Defaults ?? ImmutableArray<BoundDefaultArgument>.Empty;
+	}
 
-		return [];
+	internal HirCallSelection? GetCallSelection(CallExpressionSyntax call)
+	{
+		return GetSelectedInvocation(call)?.Selection;
+	}
+
+	/// <summary>
+	/// Supplies the selected ordinary parameter types in effective argument order
+	/// to the compatibility emitter. No ABI receiver or hidden context is included.
+	/// A null result denotes an invocation not yet migrated to this adapter.
+	/// </summary>
+	public IReadOnlyList<TypeSymbol>? GetSelectedCallParameterTypes(CallExpressionSyntax call)
+	{
+		var invocation = GetSelectedInvocation(call);
+		return invocation?.Selection is not null ? invocation.ParameterTypes : null;
+	}
+
+	/// <summary>
+	/// Returns the selected source signature's receiver slot count, independently
+	/// of whether the caller supplies that slot through constructor storage.
+	/// </summary>
+	public int? GetSelectedCallReceiverCount(CallExpressionSyntax call)
+	{
+		return GetCallSelection(call)?.ReceiverParameterCount;
+	}
+
+	/// <summary>
+	/// Compatibility storage spelling of the receiver actually selected by
+	/// binding. A null value retains the legacy route for unclassified calls.
+	/// </summary>
+	public string? GetSelectedExplicitReceiverPath(CallExpressionSyntax call)
+	{
+		var receiver = GetCallSelection(call)?.Receiver;
+		return receiver?.Source.Kind == HirReceiverKind.ExplicitValue ? receiver.Source.StoragePath : null;
 	}
 }

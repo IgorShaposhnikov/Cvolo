@@ -73,7 +73,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				_state[new MovePath(param.Name)] = OwnershipState.Live;
 		}
 
-		AnalyzeBlock(func.Body, scope);
+		AnalyzeBlock(context.GetExecutableBody(func.Body), scope);
 	}
 
 	private void AnalyzeBlock(BlockStatementSyntax? block, SymbolTable scope)
@@ -81,7 +81,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (block is null)
 			return;
 
-		foreach (var stmt in block.Statements)
+		foreach (var stmt in context.GetExecutableBody(block).Statements)
 			AnalyzeStatement(stmt, scope);
 	}
 
@@ -151,6 +151,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 			case BlockStatementSyntax b:
 				AnalyzeBlock(b, new SymbolTable(scope));
+				break;
+
+			case TryStatementSyntax attempt when context.GetExecutableTry(attempt) is { } lowered:
+				AnalyzeBlock(lowered, new SymbolTable(scope));
 				break;
 
 			case LabeledBlockStatementSyntax lb:

@@ -304,6 +304,7 @@ internal static class PackCompilation
 		}
 
 		// 3. Cross-file declaration index + source-level lowering rewrites.
+		binder.Context.EnableBoundTryExecution = true;
 		var declarationIndex = DeclarationIndex.Build(asts);
 		var effectiveStrictOption = manifest.StrictOption;
 		var loweredAsts = new List<CompilationUnitSyntax>();
@@ -320,7 +321,7 @@ internal static class PackCompilation
 				var currentAst = ast;
 				if (binder.Context.FileContexts.TryGetValue(ast, out var rewriteContext))
 				{
-					currentAst = (CompilationUnitSyntax)new TryCatchRewriter(binder.Diagnostics, rewriteContext, declarationIndex).Rewrite(currentAst);
+					currentAst = (CompilationUnitSyntax)new TryCatchRewriter(binder.Diagnostics, rewriteContext, declarationIndex, preserveBoundTry: true).Rewrite(currentAst);
 					currentAst = (CompilationUnitSyntax)new DeferRewriter(binder.Diagnostics, rewriteContext).Rewrite(currentAst);
 				}
 
@@ -393,7 +394,7 @@ internal static class PackCompilation
 			var expandedAsts = new List<CompilationUnitSyntax>();
 			var foreachLoweringRewriter = new ForeachLoweringRewriter(binary =>
 			binder.Context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding);
+			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding, binder.Context.GetExecutableTry, binder.Context.GetExecutableCatchStatements);
 			foreach (var ast in asts)
 			{
 				if (binder.Context.ExternalPackageUnits.Contains(ast))

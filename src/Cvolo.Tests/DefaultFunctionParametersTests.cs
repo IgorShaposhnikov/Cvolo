@@ -1,3 +1,4 @@
+using Cvolo.Analysis.HIR;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
@@ -128,6 +129,35 @@ public sealed class DefaultFunctionParametersTests : CompilerTestBase
 		Assert.Same(binding.Value, context.ResolvedCalls[chain]);
 		Assert.Equal(TypeSymbol.Float, binding.Value.DeclaredParameters[0].Type);
 		Assert.Equal("7", Assert.Single(context.GetSelectedCallDefaults(chain)).Value);
+		var selection = Assert.IsType<HirCallSelection>(context.GetCallSelection(chain));
+		Assert.True(selection.IsValid());
+		Assert.Equal(1, selection.ReceiverParameterCount);
+		var receiver = Assert.IsType<HirReceiver>(selection.Receiver);
+		Assert.Equal(HirReceiverKind.DelegatingDestination, receiver.Source.Kind);
+		Assert.Equal(HirPassingMode.MutableReference, receiver.PassingMode);
+		Assert.True(receiver.Source.IsMutable);
+		Assert.Equal(binding.Value.Parameters[0].Type.Identity, receiver.ParameterType);
+		Assert.Equal(1, selection.Arguments[0].ParameterOrdinal);
+		Assert.Equal(2, selection.Arguments[1].ParameterOrdinal);
+		Assert.Equal(2, selection.Arguments[1].Origin.DefaultParameter);
+		Assert.Equal(TypeSymbol.Float.Identity, selection.Arguments[0].ParameterType);
+		var conversion = Assert.IsType<HirArgumentConversion>(selection.Arguments[0].Conversion);
+		Assert.Equal(Cvolo.Analysis.Semantics.CallArgumentConversionKind.IntegerToFloating, conversion.Kind);
+		Assert.Equal(TypeSymbol.Int.Identity, conversion.Source);
+		Assert.Equal(TypeSymbol.Float.Identity, conversion.Target);
+		Assert.Equal(Cvolo.Analysis.Semantics.CallArgumentConversionKind.DefaultMaterialization, selection.Arguments[1].Conversion!.Kind);
+		Assert.Equal(TypeSymbol.Int.Identity, selection.Arguments[1].ParameterType);
+		Assert.Equal("7", selection.Arguments[1].Default!.Value);
+
+		var direct = Assert.Single(context.ResolvedCalls.Keys, call => !ReferenceEquals(call, chain)
+			&& context.ResolvedCalls[call] == binding.Value && call.WrittenArgumentCount == 1);
+		var directSelection = Assert.IsType<HirCallSelection>(context.GetCallSelection(direct));
+		Assert.Equal(selection.Signature.Callable, directSelection.Signature.Callable);
+		Assert.Equal(selection.ReceiverParameterCount, directSelection.ReceiverParameterCount);
+		Assert.Equal(HirReceiverKind.ConstructorDestination, directSelection.Receiver!.Source.Kind);
+		Assert.Equal(receiver.ParameterType, directSelection.Receiver.ParameterType);
+		Assert.False((directSelection with { Receiver = null }).IsValid());
+		Assert.Equal(selection.Arguments.Select(argument => argument.ParameterOrdinal), directSelection.Arguments.Select(argument => argument.ParameterOrdinal));
 	}
 
 	[Theory]

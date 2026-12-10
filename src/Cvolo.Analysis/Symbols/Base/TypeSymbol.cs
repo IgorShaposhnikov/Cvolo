@@ -17,6 +17,11 @@ public class TypeSymbol(string name, TypeIdentity? identity = null) : IEquatable
 	/// </summary>
 	public OpenGenericApplication? OpenApplication { get; internal init; }
 
+	/// <summary>
+	/// Declaration-bound Error attribute, propagated to applications of that declaration.
+	/// </summary>
+	internal bool IsDeclaredError { get; set; }
+
 	private Visibility _visibility = Visibility.Internal;
 	/// <summary>
 	/// Effective declaration visibility. Shared primitive descriptors have

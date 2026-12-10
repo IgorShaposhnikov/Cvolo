@@ -208,6 +208,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 
 		// Cross-file declaration index feeding the try/catch lowering (function
 		// Result error types, [Error] marks, declared type kinds).
+		binder.Context.EnableBoundTryExecution = true;
 		var declarationIndex = DeclarationIndex.Build(asts);
 		var rewriters = new List<AstRewriterBase> {
 			new StringInterpolationRewriter(parser)
@@ -228,7 +229,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 				var currentAst = ast;
 				if (binder.Context.FileContexts.TryGetValue(ast, out var deferContext))
 				{
-					var tryCatchRewriter = new TryCatchRewriter(binder.Diagnostics, deferContext, declarationIndex);
+					var tryCatchRewriter = new TryCatchRewriter(binder.Diagnostics, deferContext, declarationIndex, preserveBoundTry: true);
 					currentAst = (CompilationUnitSyntax)tryCatchRewriter.Rewrite(currentAst);
 
 					var deferRewriter = new DeferRewriter(binder.Diagnostics, deferContext);
@@ -302,7 +303,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// populated; enumerator-based foreach is left for the emitter to expand.
 		var foreachLoweringRewriter = new ForeachLoweringRewriter(binary =>
 			binder.Context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding);
+			binder.Context.TransferLoweredCallableBinding, binder.Context.TransferLoweredConstructorBinding, binder.Context.GetExecutableTry, binder.Context.GetExecutableCatchStatements);
 		{
 			var expandedAsts = new List<CompilationUnitSyntax>();
 			foreach (var ast in asts)

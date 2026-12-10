@@ -52,12 +52,14 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	private readonly CompilationContext _fileContext = fileContext;
 
 	private int _tempCounter;
+	private string? _returnType;
 
 	private sealed class ScopeRegistry
 	{
 		public string? Label { get; set; }
 
 		public bool IsLoopBody { get; set; }
+		public bool IsSelectedFinally { get; init; }
 
 		public List<SyntaxNode> Defers { get; } = [];
 	}
@@ -73,6 +75,23 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 
 	public override SyntaxNode Rewrite(SyntaxNode node)
 	{
+		if (node is FunctionDeclarationSyntax function)
+		{
+			var previous = _returnType;
+			_returnType = function.ReturnType;
+			try
+			{
+				return base.Rewrite(function);
+			}
+			finally
+			{
+				_returnType = previous;
+			}
+		}
+
+		if (node is TryStatementSyntax attempt)
+			return RewriteSelectedTry(attempt);
+
 		if (node is LabeledBlockStatementSyntax labeledBlock)
 			return new LabeledBlockStatementSyntax(labeledBlock.Span, labeledBlock.Label, RewriteBlock(labeledBlock.Body, labeledBlock.Label));
 
@@ -172,6 +191,37 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	}
 
 	/// <summary>
+	/// A source try surviving the first rewriter is awaiting semantic Result
+	/// selection. Register its lexical finally only while rewriting explicit
+	/// exits from the body and handlers. The original cleanup remains the
+	/// single fallthrough site; checked steps themselves are not transformed.
+	/// </summary>
+	private TryStatementSyntax RewriteSelectedTry(TryStatementSyntax attempt)
+	{
+		var registry = new ScopeRegistry { IsSelectedFinally = attempt.FinallyBody is not null };
+		if (attempt.FinallyBody is { } cleanup)
+			registry.Defers.Add(cleanup);
+
+		BlockStatementSyntax body;
+		List<CatchClauseSyntax> catches;
+		var errorExitCleanups = new Dictionary<int, BlockStatementSyntax>();
+		_registryStack.Add(registry);
+		try
+		{
+			body = RewriteBlock(attempt.Body, preserveTryStepBoundaries: true, errorExitCleanups: errorExitCleanups);
+			catches = attempt.CatchClauses.Select(clause => new CatchClauseSyntax(clause.Span,
+				clause.ErrorTypeName, clause.VariantName, clause.BindingName, clause.IsBare, RewriteBlock(clause.Body))).ToList();
+		}
+		finally
+		{
+			_registryStack.RemoveAt(_registryStack.Count - 1);
+		}
+
+		var finallyBody = attempt.FinallyBody is { } original ? RewriteBlock(original) : null;
+		return new TryStatementSyntax(attempt.Span, body, catches, finallyBody, errorExitCleanups);
+	}
+
+	/// <summary>
 	/// Produces a block statement carrying a multi-node splice (e.g. capture bindings or
 	/// deferred clones followed by a terminator) so a single-statement position can hold it.
 	/// </summary>
@@ -202,7 +252,8 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		return RewriteBlock(new BlockStatementSyntax(body.Span, [body]), label, isLoopBody);
 	}
 
-	private BlockStatementSyntax RewriteBlock(BlockStatementSyntax block, string? label = null, bool isLoopBody = false)
+	private BlockStatementSyntax RewriteBlock(BlockStatementSyntax block, string? label = null, bool isLoopBody = false, bool preserveTryStepBoundaries = false,
+		Dictionary<int, BlockStatementSyntax>? errorExitCleanups = null)
 	{
 		var registry = new ScopeRegistry
 		{
@@ -229,14 +280,35 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 				// keep seeing the terminator as the block's last statement.
 				if (rawStmt is ReturnStatementSyntax ret)
 				{
-					result.AddRange(SpliceReturn(ret));
+					var spliced = SpliceReturn(ret);
+					if (preserveTryStepBoundaries && spliced.Count > 1)
+						result.Add(WrapSpliced(ret.Span, spliced));
+					else
+						result.AddRange(spliced);
+
 					continue;
 				}
 
 				if (rawStmt is BreakStatementSyntax or ContinueStatementSyntax)
 				{
-					result.AddRange(SpliceControlExit(rawStmt));
+					var spliced = SpliceControlExit(rawStmt);
+					if (preserveTryStepBoundaries && spliced.Count > 1)
+						result.Add(WrapSpliced(rawStmt.Span, spliced));
+					else
+						result.AddRange(spliced);
+
 					continue;
+				}
+
+				// A checked Err exits this success region, not its enclosing
+				// callable, catch dispatch or finally scope. Capture only actions
+				// registered here before this possible step. The binder later
+				// decides whether the call is checked, raw, or not a Result.
+				if (errorExitCleanups is not null && registry.Defers.Count > 0
+					&& TryCatchRewriter.TryGetStepCall(rawStmt, out _))
+				{
+					var actions = registry.Defers.AsEnumerable().Reverse().Select(CloneNode).ToArray();
+					errorExitCleanups.Add(result.Count, new BlockStatementSyntax(rawStmt.Span, actions));
 				}
 
 				var stmt = Rewrite(rawStmt);
@@ -510,14 +582,18 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		var preDecls = new List<SyntaxNode>();
 		ReturnStatementSyntax exit = ret;
 
+		var hasSelectedFinally = _registryStack.Any(registry => registry.IsSelectedFinally);
 		if (ret.Expression is not null
-			&& ret.Expression is not IdentifierExpressionSyntax
+			&& (hasSelectedFinally || ret.Expression is not IdentifierExpressionSyntax)
 			&& ret.Expression is not NullLiteralExpressionSyntax
 			&& ret.Expression is not VoidLiteralExpressionSyntax)
 		{
 			var exprSpan = ret.Expression.Span;
 			var tempName = $"__defer_ret_{_tempCounter++}";
-			preDecls.Add(new VariableDeclarationSyntax(exprSpan, false, null, tempName, ret.Expression));
+			// A lexical finally may mutate the returned identifier. Capture its
+			// value before cleanup and preserve the declared scalar return type
+			// for contextual numeric conversion of literal expressions.
+			preDecls.Add(new VariableDeclarationSyntax(exprSpan, false, hasSelectedFinally ? _returnType : null, tempName, ret.Expression));
 			exit = new ReturnStatementSyntax(ret.Span, new IdentifierExpressionSyntax(exprSpan, tempName));
 		}
 

@@ -1,0 +1,64 @@
+/// <summary>
+/// Feature: Checked Result success and failure storage do not require a
+/// default value of a tagged union payload.
+/// </summary>
+union Payload
+{
+    int Value;
+    bool Empty;
+}
+
+[Error]
+union Failure
+{
+    int Code;
+    bool Other;
+}
+
+Result<Payload, Failure> Read()
+{
+    return Result<Payload, Failure> { Ok: Payload { Value: 5 } };
+}
+
+Result<int, Failure> Fail()
+{
+    return Result<int, Failure> { Err: Failure { Code: 7 } };
+}
+
+int ReadValue(Payload value)
+{
+    if (value is Value actual)
+    {
+        return actual;
+    }
+
+    return 0;
+}
+
+int ReadCode(Failure failure)
+{
+    if (failure is Code code)
+    {
+        return code;
+    }
+
+    return 0;
+}
+
+int main()
+{
+    var int total = 0;
+    try
+    {
+        val payload = Read();
+        total = ReadValue(payload);
+        Fail();
+        total = 99;
+    }
+    catch (Failure failure)
+    {
+        total = total + ReadCode(failure);
+    }
+
+    return total - 12;
+}

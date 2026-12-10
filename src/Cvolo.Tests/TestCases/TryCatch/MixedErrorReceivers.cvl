@@ -39,6 +39,10 @@ int main()
 	{
 		x = 1;
 	}
+	catch (ErrorCodes.NetworkTimeout)
+	{
+		x = 3;
+	}
 	catch (OtherErrors.Bad)
 	{
 		x = 2;
