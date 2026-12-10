@@ -89,9 +89,15 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 	/// </summary>
 	internal HirIntrinsicSelection? Intrinsic { get; init; }
 
+	/// <summary>
+	/// The exact declaration selected for a delegate stored in a global slot.
+	/// </summary>
+	internal HirGlobalStorage? DelegateGlobal { get; init; }
+
 	internal bool IsValid()
 	{
 		if (ReceiverParameterCount is < 0 or > 1 || IsDelegate && ReceiverParameterCount != 0
+			|| DelegateGlobal is { } global && (!IsDelegate || !global.Type.Equals(Signature.Callable))
 			|| Kind == CallableKind.Associated && ReceiverParameterCount != 0
 			|| (ReceiverParameterCount == 1) != (Receiver is not null)
 			|| WrittenArgumentCount < 0 || WrittenArgumentCount > Arguments.Length

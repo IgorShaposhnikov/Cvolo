@@ -4,6 +4,9 @@
 /// </summary>
 using System;
 
+global var int GlobalValue;
+global var int* GlobalPointer;
+
 [UnsafeBody]
 int Calculate()
 {
@@ -25,7 +28,19 @@ int Calculate()
     return 2;
 }
 
+[UnsafeBody]
+int CalculateGlobal()
+{
+    GlobalValue = 17;
+    GlobalPointer = &GlobalValue;
+    GlobalPointer[0] = 42;
+    return *GlobalPointer;
+}
+
 int main()
 {
+    if (CalculateGlobal() != 42)
+        return 3;
+
     return Calculate();
 }

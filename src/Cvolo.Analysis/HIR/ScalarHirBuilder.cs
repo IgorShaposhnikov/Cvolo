@@ -7,6 +7,7 @@ using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -128,7 +129,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		_shapes[structure.Identity] = new HirStructShape(structure.Identity,
 			[.. structure.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))])
 		{
-			Destructor = context.GetSelectedCallableIdentity(callable)
+			Destructor = context.GetSelectedCallableIdentity(callable),
+			IsSequentialLayout = structure.IsSequentialLayout
 		};
 		_shapes[reference.Identity] = new HirReferenceShape(reference.Identity, structure.Identity, reference.IsMutable);
 		return true;
@@ -167,7 +169,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_shapes.Add(type.Identity, new HirStructShape(type.Identity,
 				[.. structure.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))])
 			{
-				Destructor = destructor is null ? null : context.GetSelectedCallableIdentity(destructor)
+				Destructor = destructor is null ? null : context.GetSelectedCallableIdentity(destructor),
+				IsSequentialLayout = structure.IsSequentialLayout
 			});
 			return true;
 		}
@@ -226,7 +229,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.String) || _shapes.ContainsKey(type.Identity) || CaptureFixedArray(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
 			|| type is StructTypeSymbol && CaptureOptionPayload(type) || CaptureTaggedUnion(type)
-			|| CaptureDelegate(type) || CaptureReference(type) || CaptureRawPointer(type);
+			|| CaptureDelegate(type) || CaptureReference(type) || CaptureRawPointer(type) || CaptureRawUnion(type);
 	}
 
 	/// <summary>
@@ -252,7 +255,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.String) || CaptureReference(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
 			|| CaptureDelegate(type) || CaptureSlice(type) || CaptureRawPointer(type)
-			|| CaptureTaggedUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
+			|| CaptureTaggedUnion(type) || CaptureRawUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
 
 	/// <summary>
@@ -587,13 +590,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return null;
 	}
 
+	/// <summary>
+	/// Native calls can produce unmanaged pointer words without granting a
+	/// safe reference lifetime or admitting general delegate return transport.
+	/// </summary>
+	private bool IsCallReturnStorage(TypeSymbol type, bool isNative)
+	{
+		return IsReturnStorage(type) || isNative && (CaptureRawPointer(type)
+			|| type is DelegateTypeSymbol { IsNative: true } && CaptureDelegate(type));
+	}
+
 	private bool IsReturnStorage(TypeSymbol type)
 	{
 		if (type is UnionTypeSymbol { IsNpoEligible: true })
 			return false;
 
 		return type == TypeSymbol.Void || IsScalar(type) || type.Equals(TypeSymbol.String) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
-			|| CaptureTaggedUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
+			|| CaptureTaggedUnion(type) || CaptureRawUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
 
 	/// <summary>
@@ -654,7 +667,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (type is UnionTypeSymbol union)
 			return !union.IsNpoEligible && (CaptureOption(type) || CaptureResult(type) || CaptureTaggedUnion(type));
 
+		return CaptureNonOwningStruct(type, nativeFields: false);
+	}
+
+	/// <summary>
+	/// Shares the logical field capture for ordinary aggregates and native objects.
+	/// Native members have a separate representation contract.
+	/// </summary>
+	private bool CaptureNonOwningStruct(TypeSymbol type, bool nativeFields)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirStructShape { Destructor: null };
+
 		if (type is not StructTypeSymbol { IsLayoutComplete: true } structure
+			|| nativeFields && !structure.IsSequentialLayout
 			|| !type.Identity.IsNominalDeclaration || structure.IsCanonicalFormatter || structure.RequiresProducerLayout
 			|| structure.ProjectOpenFields is not null || structure.EmbeddedType is not null || structure.HasDestructor
 			|| OwnershipTypeFacts.NeedsDestruction(structure, context) || context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
@@ -666,13 +692,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			var fields = ImmutableArray.CreateBuilder<HirStorageField>();
 			foreach (var field in structure.Fields)
 			{
-				if (field.IsCycleCut || !CaptureOptionPayload(field.Type))
+				if (field.IsCycleCut || !(nativeFields ? CaptureNativeObjectStorage(field.Type) : CaptureOptionPayload(field.Type)))
 					return false;
 
 				fields.Add(new HirStorageField(field.Name, field.Type.Identity));
 			}
 
-			_shapes.Add(type.Identity, new HirStructShape(type.Identity, fields.ToImmutable()));
+			_shapes.Add(type.Identity, new HirStructShape(type.Identity, fields.ToImmutable()) { IsSequentialLayout = structure.IsSequentialLayout });
 			return true;
 		}
 		finally
@@ -722,6 +748,69 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private bool CaptureResultPayload(TypeSymbol type)
 	{
 		return CaptureEnum(type) || CaptureTaggedPayload(type);
+	}
+
+	/// <summary>
+	/// Captures finite native-compatible overlapping fields without inventing a tag.
+	/// Members must have a supported native object representation.
+	/// </summary>
+	private bool CaptureRawUnion(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirRawUnionShape;
+
+		if (type is not UnionTypeSymbol { IsUnsafe: true, IsLayoutComplete: true } union
+			|| !type.Identity.IsNominalDeclaration || union.ProjectOpenFields is not null
+			|| union.Fields.Count == 0 || context.HasInvalidAggregateMembers(union.Name, isUnion: true)
+			|| !NativeAbiRepresentability.IsNativeAbiRepresentable(type, NativeAbiPosition.ForeignGlobalStorage)
+			|| !_activeShapes.Add(type.Identity))
+			return false;
+
+		try
+		{
+			foreach (var field in union.Fields)
+			{
+				if (field.IsVoidVariant || !CaptureNativeObjectStorage(field.Type))
+					return false;
+			}
+
+			_shapes.Add(type.Identity, new HirRawUnionShape(type.Identity,
+				[.. union.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))]));
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
+	}
+
+	/// <summary>
+	/// Captures the supported logical members of an already checked native object.
+	/// Physical offsets and transport classification remain outside HIR.
+	/// </summary>
+	private bool CaptureNativeObjectStorage(TypeSymbol type)
+	{
+		if (IsScalar(type))
+			return true;
+
+		if (type is ArrayTypeSymbol { Size: > 0 } array)
+		{
+			if (!CaptureNativeObjectStorage(array.ElementType))
+				return false;
+
+			_shapes.TryAdd(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
+			return true;
+		}
+
+		return type switch
+		{
+			EnumTypeSymbol { HasExplicitStorageType: true } => CaptureEnum(type),
+			RawPointerTypeSymbol => CaptureRawPointer(type),
+			DelegateTypeSymbol { IsNative: true } => CaptureDelegate(type),
+			StructTypeSymbol { IsSequentialLayout: true } => CaptureNonOwningStruct(type, nativeFields: true),
+			UnionTypeSymbol { IsUnsafe: true } => CaptureRawUnion(type),
+			_ => false
+		};
 	}
 
 	/// <summary>
@@ -775,7 +864,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return false;
 
 		_shapes.Add(type.Identity, new HirEnumShape(type.Identity, storage,
-			[.. enumeration.Variants.Select(variant => variant.Value)]) { IsFlags = enumeration.IsFlags });
+			[.. enumeration.Variants.Select(variant => variant.Value)])
+		{
+			IsFlags = enumeration.IsFlags,
+			HasExplicitStorageType = enumeration.HasExplicitStorageType
+		});
 		return true;
 	}
 
@@ -807,7 +900,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			IsHeapAllocated = isHeapAllocated,
 			AllowsProjectionWrite = !isParameter && !isMutable && !isHeapAllocated
 				&& syntax is VariableDeclarationSyntax { Type: not null, IsExplicitVal: false }
-				&& _shapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } or HirArrayShape
+				&& _shapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } or HirArrayShape or HirRawUnionShape
 				&& !IsOwnedStorage(type)
 		};
 		if (!_scopes.Peek().TryAdd(name, local))
@@ -1088,7 +1181,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				if (value is null && (!symbol.IsMutable && !(declaration.Type is not null && !declaration.IsExplicitVal
-					&& _shapes.GetValueOrDefault(symbol.Type.Identity) is HirStructShape { Destructor: null } or HirArrayShape)
+					&& _shapes.GetValueOrDefault(symbol.Type.Identity) is HirStructShape { Destructor: null } or HirArrayShape or HirRawUnionShape)
 					|| symbol.Type.Equals(TypeSymbol.String)
 					|| _shapes.GetValueOrDefault(symbol.Type.Identity) is HirDelegateShape))
 					return null;
@@ -2230,6 +2323,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				receiver = referent;
 			}
 
+			if (context.ResolvedRawUnionPlaces.TryGetValue(member, out var rawField))
+			{
+				if (!receiver.Type.Equals(rawField.Owner) || _shapes.GetValueOrDefault(rawField.Owner) is not HirRawUnionShape rawUnion
+					|| rawField.Ordinal < 0 || rawField.Ordinal >= rawUnion.Fields.Length || !rawUnion.Fields[rawField.Ordinal].Type.Equals(rawField.Type))
+					return null;
+
+				return Add(new HirRawUnionFieldPlace(NextId(), Origin(member), rawField.Type, IsProjectionWritable(receiver), receiver.Id, rawField.Owner, rawField.Ordinal));
+			}
+
 			if (context.ResolvedUnionPlaces.TryGetValue(member, out var payload))
 			{
 				if (!receiver.Type.Equals(payload.Owner) || payload.Type.Equals(TypeSymbol.Void.Identity)
@@ -2286,13 +2388,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Global lookup has already selected a declaration. Restrict this
-	/// initial domain to non-owning storage without foreign access effects.
+	/// Global lookup has already selected a declaration. Ordinary non-owning
+	/// storage and imported native objects retain their distinct access contracts.
 	/// </summary>
 	private HirGlobalPlace? BindGlobalPlace(ExpressionSyntax expression, VariableSymbol symbol)
 	{
-		if (symbol.IsForeign || symbol.Type is PointerTypeSymbol or SliceTypeSymbol or RawPointerTypeSymbol or UnionTypeSymbol { IsNpoEligible: true }
-			|| OwnershipTypeFacts.NeedsDestruction(symbol.Type, context) || !IsStorage(symbol.Type)
+		if (symbol.IsForeign && !NativeAbiRepresentability.IsNativeAbiRepresentable(symbol.Type, NativeAbiPosition.ForeignGlobalStorage)
+			|| symbol.Type is PointerTypeSymbol or SliceTypeSymbol or UnionTypeSymbol { IsNpoEligible: true }
+			|| OwnershipTypeFacts.NeedsDestruction(symbol.Type, context)
+			|| !(symbol.IsForeign ? CaptureNativeObjectStorage(symbol.Type) : IsStorage(symbol.Type))
 			|| context.GetHirGlobalStorage(symbol) is not { } global)
 			return null;
 
@@ -2739,6 +2843,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return CaptureOwnedLocal(owned.Type) ? BindOwnedInitializer(initializer, owned.Type.Identity) : null;
 
 			case StructInitializationExpressionSyntax initializer when initializer.Initializers.Count == 1
+				&& context.ResolvedRawUnionInitializers.ContainsKey(initializer.Initializers[0]):
+				return BindRawUnionInitializer(initializer, initializer.Initializers[0]);
+
+			case ParenthesizedStructInitializerExpressionSyntax initializer when initializer.Initializers.Count == 1
+				&& context.ResolvedRawUnionInitializers.ContainsKey(initializer.Initializers[0]):
+				return BindRawUnionInitializer(initializer, initializer.Initializers[0]);
+
+			case StructInitializationExpressionSyntax initializer when initializer.Initializers.Count == 1
 				&& context.ResolvedTaggedInitializers.ContainsKey(initializer.Initializers[0]):
 				return BindTaggedInitializer(initializer, initializer.Initializers[0]);
 
@@ -2858,6 +2970,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Consumes the exact variant selected by union validation. No field
 	/// lookup, contextual lifting or implicit payload conversion is repeated.
+	/// </summary>
+	private HirValue? BindRawUnionInitializer(ExpressionSyntax syntax, MemberInitializerSyntax initializer)
+	{
+		if (!context.ResolvedRawUnionInitializers.TryGetValue(initializer, out var selected)
+			|| !CaptureRawUnion(selected.Type) || _shapes[selected.Type.Identity] is not HirRawUnionShape shape
+			|| selected.Ordinal < 0 || selected.Ordinal >= shape.Fields.Length
+			|| BindValue(initializer.Expression) is not { } value || !shape.Fields[selected.Ordinal].Type.Equals(value.Type))
+			return null;
+
+		return Add(new HirRawUnionValue(NextId(), Origin(syntax), shape.Type, selected.Ordinal, value.Id));
+	}
+
+	/// <summary>
+	/// Constructs the selected tagged variant from the checked binding fact.
 	/// </summary>
 	private HirValue? BindTaggedInitializer(ExpressionSyntax syntax, MemberInitializerSyntax initializer)
 	{
@@ -3258,7 +3384,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| (constructs || delegates) && selected.CallableKind != CallableKind.Free
 			|| selected.IsUnsafeBody && selection is not { IsNative: true } || selected.RequiresNoAliasPrecondition
 			|| selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType) : IsReturnStorage(selected.ReturnType))
+			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType) : IsCallReturnStorage(selected.ReturnType, selection is { IsNative: true }))
 			|| context.GetEffectiveCallArguments(call).Count != selection?.Arguments.Length)
 			return null;
 
@@ -3456,7 +3582,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Evaluates the already resolved local delegate before its arguments.
+	/// Evaluates the selected local or global delegate before its arguments.
 	/// Its nominal signature is distinct from the concrete function identity.
 	/// </summary>
 	private HirCall? BindDelegateCall(CallExpressionSyntax call, HirCallSelection selection)
@@ -3465,12 +3591,28 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| !context.ResolvedDelegateCalls.TryGetValue(call, out var target) || !CaptureDelegate(target)
 			|| selection.IsNative != target.IsNative
 			|| !context.ResolvedDelegateTargets.TryGetValue(call, out var path)
-			|| FindLocal(path) is not { } local || !local.Type.Equals(target.Identity)
 			|| !selection.Signature.Callable.Equals(target.Identity)
 			|| call.WrittenArgumentCount != target.Parameters.Count || selection.Arguments.Length != target.Parameters.Count)
 			return null;
 
-		var callable = Add(new HirLocalReference(NextId(), Origin(call), local.Type, local.Id));
+		HirValue callable;
+		if (selection.DelegateGlobal is { } global)
+		{
+			if (global.IsForeign && !target.IsNative || !global.Type.Equals(target.Identity))
+				return null;
+
+			_globals[global.Identity] = global;
+			var place = Add(new HirGlobalPlace(NextId(), Origin(call), global.Type, global.IsMutable, global.Identity));
+			callable = Add(new HirLoad(NextId(), Origin(call), global.Type, place.Id));
+		}
+		else
+		{
+			if (FindLocal(path) is not { } local || !local.Type.Equals(target.Identity))
+				return null;
+
+			callable = Add(new HirLocalReference(NextId(), Origin(call), local.Type, local.Id));
+		}
+
 		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
 		for (var index = 0; index < call.WrittenArgumentCount; index++)
 		{

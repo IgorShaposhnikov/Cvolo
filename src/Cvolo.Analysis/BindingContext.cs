@@ -356,6 +356,10 @@ public sealed partial class BindingContext
 	/// The use of the projection determines its active-variant obligation.
 	/// </summary>
 	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedUnionPlaces { get; } = new(ReferenceEqualityComparer.Instance);
+	/// <summary>
+	/// Selected overlapping field slots; these carry no active-variant obligation.
+	/// </summary>
+	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedRawUnionPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Array, TypeIdentity Element, int Extent)> ResolvedArrayPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Slice, TypeIdentity Element, TypeIdentity Index)> ResolvedSlicePlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Pointer, TypeIdentity Element, TypeIdentity Index)> ResolvedRawPointerPlaces { get; } = new(ReferenceEqualityComparer.Instance);
@@ -366,6 +370,11 @@ public sealed partial class BindingContext
 	/// attributed Result literal. This adapter is revision-local.
 	/// </summary>
 	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedTaggedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Selected initialization field of untagged storage.
+	/// </summary>
+	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedRawUnionInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Fully selected non-owning struct literal slots from ordinary binding,

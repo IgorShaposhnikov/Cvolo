@@ -144,6 +144,34 @@ public sealed class GlobalsTests : CompilerTestBase
 	}
 
 	[Fact]
+	public void StaticDelegateCallsRetainSelectedGlobalStorage()
+	{
+		var (_, context) = AnalyzeProject("Delegates/StaticDelegateRelocation.cvl");
+		Assert.False(context.Diagnostics.HasErrors);
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		for (var index = 0; index < calls.Length; index++)
+		{
+			var call = calls[index];
+			var global = Assert.IsType<HirGlobalStorage>(call.Selection.DelegateGlobal);
+			Assert.Equal(index == 0 ? "First" : "Second", global.QualifiedName);
+			Assert.Equal(context.GetHirGlobalStorage(context.GlobalsByQualifiedName[global.QualifiedName]), global);
+			var load = Assert.IsType<HirLoad>(body.GetOperation(call.DelegateValue!.Value));
+			var place = Assert.IsType<HirGlobalPlace>(body.GetOperation(load.Place));
+			Assert.Equal(global.Identity, place.Global);
+			Assert.True(load.Id.Ordinal < call.Arguments[0].Ordinal);
+
+			var wrongGlobal = calls[1 - index].Selection.DelegateGlobal;
+			var invalid = call with { Selection = call.Selection with { DelegateGlobal = wrongGlobal } };
+			Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, invalid) }));
+		}
+	}
+
+	[Fact]
 	public void StaticDefaultHirRetainsNestedRecipe()
 	{
 		var (_, context) = AnalyzeProject("ContextualDefault/GlobalTaggedDefaults.cvl");

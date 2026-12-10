@@ -332,6 +332,14 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var projections = body.Operations.OfType<HirIndexPlace>().ToArray();
 		Assert.Contains(projections, projection => projection.Extent == 3 && projection.IsWritable);
 		Assert.Contains(projections, projection => projection.Extent == 2 && !projection.IsWritable);
+		var readonlyProjection = Assert.Single(projections, projection => projection.Extent == 2);
+		var readonlyReceiver = Assert.IsType<HirLocalPlace>(body.GetOperation(readonlyProjection.Receiver));
+		Assert.False(readonlyReceiver.IsWritable);
+		Assert.False(body.Locals[readonlyReceiver.Local.Ordinal].AllowsProjectionWrite);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(readonlyProjection.Id.Ordinal, readonlyProjection with { IsWritable = true })
+		}));
 		Assert.Contains(body.Operations.OfType<HirLoad>(), load => body.GetOperation(load.Place) is HirFieldPlace);
 		var fieldWrite = Assert.Single(body.Operations.OfType<HirAssignment>(), assignment => body.GetOperation(assignment.Place) is HirFieldPlace);
 		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(fieldWrite.Place));
@@ -1565,6 +1573,157 @@ public sealed class BoundBodyTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Imported native delegates retain the exact storage slot and ABI for
+	/// indirect invocation, including the original unsafe access authority.
+	/// </summary>
+	[Fact]
+	public void ForeignNativeDelegateRetainsStorageAndTransport()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "InvokeStoredCallback");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var global = Assert.Single(body.GlobalStorage.Values);
+		Assert.True(global.IsForeign);
+		Assert.True(global.IsMutable);
+		Assert.Equal("CallbackSlot", global.QualifiedName);
+		Assert.Equal("native_callback", global.ForeignLinkage!.Symbol);
+		var shape = Assert.IsType<HirDelegateShape>(body.StorageShapes[global.Type]);
+		Assert.NotNull(shape.NativeAbi);
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		Assert.True(call.Selection.IsNative);
+		Assert.Equal(global, call.Selection.DelegateGlobal);
+		Assert.Equal(shape.NativeAbi, call.NativeAbi);
+		var load = Assert.IsType<HirLoad>(body.GetOperation(call.DelegateValue!.Value));
+		var place = Assert.IsType<HirGlobalPlace>(body.GetOperation(load.Place));
+		Assert.Equal(global.Identity, place.Global);
+		Assert.True(load.Id.Ordinal < call.Arguments[0].Ordinal);
+		Assert.Equal(2, body.Operations.OfType<HirGlobalPlace>().Count());
+
+		var region = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.IsUnsafe);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(region.Id.Ordinal, region with { IsUnsafe = false }) }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { NativeAbi = null }) }));
+	}
+
+	/// <summary>
+	/// Native call results retain their pointer or callable representation
+	/// without recovering their type from the receiving local declaration.
+	/// </summary>
+	[Fact]
+	public void NativeCallRetainsPointerAndDelegateResults()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "InvokeReturnedCallback");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(3, calls.Length);
+		Assert.All(calls, call =>
+		{
+			Assert.True(call.Selection.IsNative);
+			Assert.NotNull(call.NativeAbi);
+		});
+		var callback = Assert.IsType<HirDelegateShape>(body.StorageShapes[calls[0].Type]);
+		var pointer = Assert.IsType<HirRawPointerShape>(body.StorageShapes[calls[1].Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, pointer.Element);
+		Assert.Equal(callback.Type, calls[2].Signature.Callable);
+		Assert.Equal(callback.NativeAbi, calls[2].NativeAbi);
+		Assert.NotNull(calls[2].DelegateValue);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(calls[0].Id.Ordinal, calls[0] with { NativeAbi = calls[1].NativeAbi }) }));
+	}
+
+	[Fact]
+	public void ForeignAggregatePlacesRetainNativeObjectShape()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadNativeObjects");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var pair = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "PairSlot");
+		var values = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "ValuesSlot");
+		var state = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "StateSlot");
+		Assert.All(body.GlobalStorage.Values, storage => Assert.True(storage.IsForeign));
+		var structure = Assert.IsType<HirStructShape>(body.StorageShapes[pair.Type]);
+		var array = Assert.IsType<HirArrayShape>(body.StorageShapes[values.Type]);
+		var enumeration = Assert.IsType<HirEnumShape>(body.StorageShapes[state.Type]);
+		Assert.True(structure.IsSequentialLayout);
+		Assert.Equal(new[] { "A", "B" }, structure.Fields.Select(field => field.Name));
+		Assert.Equal(2, array.Extent);
+		Assert.True(enumeration.HasExplicitStorageType);
+		Assert.Equal(TypeSymbol.Int.Identity, enumeration.Storage);
+		Assert.Equal(2, body.Operations.OfType<HirFieldPlace>().Count());
+		Assert.False(Assert.Single(body.Operations.OfType<HirIndexPlace>()).IsWritable);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(pair.Type, structure with { IsSequentialLayout = false }) }));
+		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(state.Type, enumeration with { HasExplicitStorageType = false }) }));
+	}
+
+	/// <summary>
+	/// Native overlapping storage retains nested object shapes, not tagged variants.
+	/// </summary>
+	[Fact]
+	public void NativeRawUnionRetainsMixedFieldShapes()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadMixedNativeObject");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var storage = Assert.Single(body.GlobalStorage.Values);
+		var shape = Assert.IsType<HirRawUnionShape>(body.StorageShapes[storage.Type]);
+		Assert.Equal(new[] { "PayloadValue", "Pointer", "Proc", "Values", "State", "Number" }, shape.Fields.Select(field => field.Name));
+		var payload = Assert.IsType<HirStructShape>(body.StorageShapes[shape.Fields[0].Type]);
+		Assert.True(payload.IsSequentialLayout);
+		Assert.Equal(payload.Fields[1].Type, shape.Fields[1].Type);
+		Assert.IsType<HirRawPointerShape>(body.StorageShapes[shape.Fields[1].Type]);
+		Assert.NotNull(Assert.IsType<HirDelegateShape>(body.StorageShapes[shape.Fields[2].Type]).NativeAbi);
+		Assert.Equal(2, Assert.IsType<HirArrayShape>(body.StorageShapes[shape.Fields[3].Type]).Extent);
+		Assert.True(Assert.IsType<HirEnumShape>(body.StorageShapes[shape.Fields[4].Type]).HasExplicitStorageType);
+		Assert.IsType<HirRawUnionShape>(body.StorageShapes[shape.Fields[5].Type]);
+		Assert.Equal(2, body.Operations.OfType<HirRawUnionFieldPlace>().Count());
+		Assert.Equal(2, body.Operations.OfType<HirFieldPlace>().Count());
+		Assert.Single(body.Operations.OfType<HirRawDereferencePlace>());
+		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(payload.Type, payload with { IsSequentialLayout = false }) }));
+	}
+
+	[Fact]
+	public void NativeRawUnionRetainsOverlappingFieldsAndTransport()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadNativeUnion");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var shape = Assert.Single(body.StorageShapes.Values.OfType<HirRawUnionShape>());
+		Assert.Equal(new[] { "I", "D" }, shape.Fields.Select(field => field.Name));
+		var initializer = Assert.Single(body.Operations.OfType<HirRawUnionValue>());
+		Assert.Equal(0, initializer.FieldOrdinal);
+		var storage = Assert.Single(body.GlobalStorage.Values);
+		Assert.True(storage.IsForeign);
+		Assert.Equal(shape.Type, storage.Type);
+		var fields = body.Operations.OfType<HirRawUnionFieldPlace>().ToArray();
+		Assert.Equal(3, fields.Length);
+		Assert.All(fields, field => Assert.Equal(0, field.FieldOrdinal));
+		Assert.Single(body.Operations.OfType<HirAssignment>());
+		Assert.Empty(body.Operations.OfType<HirUnionStore>());
+		Assert.Empty(body.Operations.OfType<HirUnionPayloadPlace>());
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		Assert.Equal(shape.Type, call.Type);
+		Assert.NotNull(call.NativeAbi);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(initializer.Id.Ordinal, initializer with { FieldOrdinal = 1 }) }));
+	}
+
+	/// <summary>
 	/// Direct native calls retain their selected transport independently of
 	/// delegate formation and require an authorized unsafe region.
 	/// </summary>
@@ -1779,6 +1938,46 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid with { IsWritable = false }) }));
 		Assert.False(HirVerifier.IsValid(body with { GlobalStorage = body.GlobalStorage.Clear() }));
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(index.Id.Ordinal, index with { Extent = 4 }) }));
+	}
+
+	/// <summary>
+	/// Foreign scalar storage preserves the selected import and requires the
+	/// original unsafe authority for both reads and writes.
+	/// </summary>
+	[Fact]
+	public void ForeignScalarPlacesRetainLinkageAndUnsafeAuthority()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/ForeignGlobalStandalone.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadWrite");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.True(body.AllowsUnsafe);
+		var version = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "Version");
+		var error = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "Error");
+		Assert.True(version.IsForeign);
+		Assert.False(version.IsMutable);
+		Assert.True(error.IsMutable);
+		var linkage = Assert.IsType<HirForeignGlobalLinkage>(version.ForeignLinkage);
+		Assert.Equal("native", linkage.Library);
+		Assert.Equal("native_version", linkage.Symbol);
+		Assert.Equal("C", linkage.CallingConvention);
+		Assert.False(linkage.IsByteBoolean);
+		Assert.Equal("native_error", error.ForeignLinkage!.Symbol);
+		Assert.Equal(3, body.Operations.OfType<HirGlobalPlace>().Count());
+
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			GlobalStorage = body.GlobalStorage.SetItem(version.Identity, version with { ForeignLinkage = null })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			GlobalStorage = body.GlobalStorage.SetItem(version.Identity, version with
+			{
+				ForeignLinkage = linkage with { IsByteBoolean = true }
+			})
+		}));
 	}
 
 	[Theory]
@@ -2005,6 +2204,54 @@ public sealed class BoundBodyTests : CompilerTestBase
 		{
 			Operations = body.Operations.SetItem(address.Id.Ordinal, address with { Type = TypeSymbol.Int.Identity })
 		}));
+	}
+
+	/// <summary>
+	/// Raw pointer globals use the selected storage identity before indexing
+	/// or dereferencing, independently of the origin of the pointer value.
+	/// </summary>
+	[Fact]
+	public void RawPointerGlobalRetainsStorageAndPointee()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Builtins/BoundRawPointerBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "CalculateGlobal");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var storage = Assert.Single(body.GlobalStorage.Values, global => global.QualifiedName == "GlobalPointer");
+		var shape = Assert.IsType<HirRawPointerShape>(body.StorageShapes[storage.Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, shape.Element);
+		Assert.True(storage.IsMutable);
+		var index = Assert.Single(body.Operations.OfType<HirRawIndexPlace>());
+		var dereference = Assert.Single(body.Operations.OfType<HirRawDereferencePlace>());
+		foreach (var operand in new[] { index.Pointer, dereference.Pointer })
+		{
+			var load = Assert.IsType<HirLoad>(body.GetOperation(operand));
+			var place = Assert.IsType<HirGlobalPlace>(body.GetOperation(load.Place));
+			Assert.Equal(storage.Identity, place.Global);
+		}
+
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+	}
+
+	[Fact]
+	public void ForeignRawPointerGlobalRetainsLinkageAndUnsafeAuthority()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/BoundForeignRawPointer.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Read");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var storage = Assert.Single(body.GlobalStorage.Values);
+		Assert.True(storage.IsForeign);
+		Assert.Equal("native_pointer", storage.ForeignLinkage!.Symbol);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.IsType<HirRawPointerShape>(body.StorageShapes[storage.Type]).Element);
+		var dereference = Assert.Single(body.Operations.OfType<HirRawDereferencePlace>());
+		var load = Assert.IsType<HirLoad>(body.GetOperation(dereference.Pointer));
+		Assert.Equal(storage.Identity, Assert.IsType<HirGlobalPlace>(body.GetOperation(load.Place)).Global);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with { GlobalStorage = body.GlobalStorage.SetItem(storage.Identity, storage with { ForeignLinkage = null }) }));
 	}
 
 	[Theory]
