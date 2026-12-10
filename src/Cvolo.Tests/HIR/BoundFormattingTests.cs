@@ -58,4 +58,51 @@ public sealed class BoundFormattingTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("1Some(42)\nNone\nSome(Some(42))", output.Replace("\r\n", "\n").Trim());
 	}
+
+	/// <summary>
+	/// User formatting retains exact callable identity and distinguishes
+	/// string conversion from the compiler-owned sink contract.
+	/// </summary>
+	[Fact]
+	public void ConsoleFormattingRetainsSelectedConformanceMembers()
+	{
+		var (_, context) = AnalyzeProject("FormattingContracts/BoundMemberFormatting.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var operations = body.Operations.OfType<HirConsoleFormat>().ToArray();
+		Assert.Equal(2, operations.Length);
+		var conversion = Assert.IsType<HirMemberFormatting>(operations[0].Selection);
+		var formatting = Assert.IsType<HirMemberFormatting>(operations[1].Selection);
+		Assert.Equal(FormattingOperationKind.IStringable, conversion.Kind);
+		Assert.Null(conversion.Formatter);
+		Assert.Equal(FormattingOperationKind.IFormattable, formatting.Kind);
+		Assert.NotNull(formatting.Formatter);
+		foreach (var member in new[] { conversion, formatting })
+		{
+			var selected = Assert.Single(context.ResolvedFormattingOperations.Values.Where(operation => operation.ValueType.Identity.Equals(member.Type)
+				&& operation.TargetMethod is not null).Select(operation => operation.TargetMethod!).Distinct());
+			Assert.Equal(context.GetSelectedCallableIdentity(selected), member.Target.Callable);
+		}
+
+		var wrong = operations[1] with { Selection = formatting with { Formatter = null } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(wrong.Id.Ordinal, wrong) }));
+		var wrongReceiver = operations[0] with { Selection = conversion with { Target = formatting.Target } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(wrongReceiver.Id.Ordinal, wrongReceiver) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void MemberFormattingPreservesNativeOutput(string optimization)
+	{
+		const string file = "FormattingContracts/BoundMemberFormatting.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundMemberFormatting", "FormattingContracts");
+		Assert.Equal(0, runCode);
+		Assert.Equal("number\n23", output.Replace("\r\n", "\n").Trim());
+	}
 }

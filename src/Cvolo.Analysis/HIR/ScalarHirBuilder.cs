@@ -1240,10 +1240,26 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirFormattingPlan? CaptureFormatting(ResolvedFormattingOperation operation)
 	{
-		if (operation.TargetMethod is not null)
-			return null;
-
 		var type = operation.ValueType;
+		if (operation.TargetMethod is { } method)
+		{
+			if (!method.IsInstanceExtension || !IsStorage(type) || IsOwnedStorage(type.Identity)
+				|| method.Parameters.Count == 0 || method.Parameters[0].Type is not PointerTypeSymbol receiver
+				|| !receiver.ReferencedType.Identity.Equals(type.Identity) || method.Parameters.Any(parameter => parameter.HasDefault))
+				return null;
+
+			if (operation.Kind == FormattingOperationKind.IStringable && method.Parameters.Count == 1
+				&& method.ReturnType.Equals(TypeSymbol.String))
+				return new HirMemberFormatting(type.Identity, operation.Kind, Signature(method), null);
+
+			if (operation.Kind == FormattingOperationKind.IFormattable && method.Parameters.Count == 2
+				&& method.ReturnType.Equals(TypeSymbol.Void)
+				&& method.Parameters[1].Type is PointerTypeSymbol { IsMutable: true, ReferencedType: StructTypeSymbol { IsCanonicalFormatter: true } formatter })
+				return new HirMemberFormatting(type.Identity, operation.Kind, Signature(method), formatter.Identity);
+
+			return null;
+		}
+
 		if (operation.Kind == FormattingOperationKind.Primitive && IsScalar(type))
 			return new HirPrimitiveFormatting(type.Identity);
 
@@ -1489,7 +1505,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				&& plan.Binding.Equals(plan.Element) && !IsOwnedStorage(plan.Element);
 
 		if (plan.BindingKind != ForEachVariableKind.RefVar || !plan.Binding.MatchesReference(plan.Element, true)
-			|| !IsScalar(plan.Element))
+			|| !ScalarPrimitiveFacts.IsScalar(plan.Element))
 			return false;
 
 		if (_shapes.TryGetValue(plan.Binding, out var existing))

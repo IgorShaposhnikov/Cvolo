@@ -1269,6 +1269,7 @@ internal static class HirVerifier
 		{
 			HirPrimitiveFormatting primitive => IsScalar(primitive.Type),
 			HirStringFormatting text => text.Type.Equals(TypeSymbol.String.Identity),
+			HirMemberFormatting member => IsValidMemberFormatting(body, member),
 			HirOptionFormatting option => body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape shape
 				&& option.SomeOrdinal == shape.SomeOrdinal && option.NoneOrdinal == shape.NoneOrdinal
 				&& option.Payload.Type.Equals(shape.Payload) && option.Open == "Some(" && option.Close == ")" && option.NoneText == "None"
@@ -1280,6 +1281,33 @@ internal static class HirVerifier
 				&& IsValidFormatting(body, result.Success) && IsValidFormatting(body, result.Error),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Checks the frozen member's actual receiver, result and implicit sink
+	/// signature. The selection is already bound; no conformance lookup occurs.
+	/// </summary>
+	private static bool IsValidMemberFormatting(HirBody body, HirMemberFormatting member)
+	{
+		var signature = member.Target;
+		if (signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
+			|| signature.Parameters.IsEmpty || signature.Parameters.Any(parameter => parameter.Default is not null)
+			|| IsOwned(body, member.Type) || !IsStorage(body, member.Type))
+			return false;
+
+		var receiver = signature.Parameters[0];
+		if (receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+			|| !receiver.Type.MatchesReference(member.Type, receiver.PassingMode == HirPassingMode.MutableReference))
+			return false;
+
+		if (member.Kind == FormattingOperationKind.IStringable)
+			return member.Formatter is null && signature.Parameters.Length == 1 && signature.ReturnType.Equals(TypeSymbol.String.Identity);
+
+		return member.Kind == FormattingOperationKind.IFormattable && signature.Parameters.Length == 2
+			&& signature.ReturnType.Equals(TypeSymbol.Void.Identity) && member.Formatter is { IsNominalDeclaration: true } formatter
+			&& ReferenceEquals(formatter.Universe, body.Signature.Callable.Universe)
+			&& signature.Parameters[1] is { PassingMode: HirPassingMode.MutableReference } sink
+			&& sink.Type.MatchesReference(formatter, true);
 	}
 
 	/// <summary>
