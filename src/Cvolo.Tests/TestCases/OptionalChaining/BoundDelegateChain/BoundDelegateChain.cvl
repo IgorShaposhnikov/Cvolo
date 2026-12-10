@@ -1,6 +1,7 @@
 /// <summary>
 /// Feature: Optional safe delegate calls project the guarded callable,
 /// evaluate arguments once in source order and lift nonvoid results only.
+/// Keep the large Option<Delegate> storage local rather than passing it by value.
 /// </summary>
 using System;
 
@@ -23,28 +24,35 @@ int Argument(int value)
     return value;
 }
 
-Option<int> Read(Option<Handler> handler)
+Option<int> ReadOptionalHandler(bool present)
 {
+    var Option<Handler> handler = Option.None;
+    if (present)
+    {
+        Handler callable = Add;
+        handler = Option<Handler> { Some: callable };
+    }
+
     return handler?.Invoke(Argument(1), Argument(2));
 }
 
-void Observe(Option<Observer> observer)
+void ObserveOptionalHandler(bool present)
 {
+    var Option<Observer> observer = Option.None;
+    if (present)
+    {
+        Observer callable = Print;
+        observer = Option<Observer> { Some: callable };
+    }
+
     observer?.Invoke(Argument(3), Argument(4));
 }
 
 int main()
 {
-    Handler handler = Add;
-    Option<Handler> present = Option<Handler> { Some: handler };
-    Option<Handler> absent = Option.None;
-    Console.WriteLine(Read(present) ?? 0);
-    Console.WriteLine(Read(absent) ?? 0);
-
-    Observer observer = Print;
-    Option<Observer> active = Option<Observer> { Some: observer };
-    Option<Observer> inactive = Option.None;
-    Observe(active);
-    Observe(inactive);
+    Console.WriteLine(ReadOptionalHandler(true) ?? 0);
+    Console.WriteLine(ReadOptionalHandler(false) ?? 0);
+    ObserveOptionalHandler(true);
+    ObserveOptionalHandler(false);
     return 0;
 }

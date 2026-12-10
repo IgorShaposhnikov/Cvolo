@@ -234,7 +234,7 @@ public sealed class MirScalarControlTests : CompilerTestBase
 	[Fact]
 	public void OptionalAggregateArgumentsRemainOnSomeEdge()
 	{
-		var (hir, graph) = Lower("OptionalChaining/BoundAggregateChain/BoundAggregateChain.cvl", "Read");
+		var (hir, graph) = Lower("OptionalChaining/BoundAggregateChain/BoundAggregateChain.cvl", "ReadOptionalBox");
 		var source = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
 		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
 		var some = graph.Blocks[branch.Some.Target.Ordinal];
@@ -261,8 +261,8 @@ public sealed class MirScalarControlTests : CompilerTestBase
 	/// Void invocations do not form an Option result.
 	/// </summary>
 	[Theory]
-	[InlineData("Read", false)]
-	[InlineData("Observe", true)]
+	[InlineData("ReadOptionalHandler", false)]
+	[InlineData("ObserveOptionalHandler", true)]
 	public void OptionalDelegateUsesGuardedCallable(string name, bool returnsVoid)
 	{
 		var (hir, graph) = Lower("OptionalChaining/BoundDelegateChain/BoundDelegateChain.cvl", name);

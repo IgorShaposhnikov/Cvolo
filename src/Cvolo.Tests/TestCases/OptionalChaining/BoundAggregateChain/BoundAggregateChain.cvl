@@ -28,7 +28,7 @@ Amount Make(int value)
     return Amount { Value: value };
 }
 
-Option<int> Read(Option<Box> box)
+Option<int> ReadOptionalBox(Option<Box> box)
 {
     return box?.Sum(Make(1), Make(2));
 }
@@ -37,7 +37,7 @@ int main()
 {
     Option<Box> present = Option<Box> { Some: Box { Value: 12 } };
     Option<Box> absent = Option.None;
-    Console.WriteLine(Read(present) ?? 0);
-    Console.WriteLine(Read(absent) ?? 0);
+    Console.WriteLine(ReadOptionalBox(present) ?? 0);
+    Console.WriteLine(ReadOptionalBox(absent) ?? 0);
     return 0;
 }
