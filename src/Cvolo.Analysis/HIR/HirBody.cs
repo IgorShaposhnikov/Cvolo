@@ -8,6 +8,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Passes.Validation;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -86,6 +87,14 @@ internal sealed record HirStringView(HirOperationId Id, HirOrigin Origin, TypeId
 /// </summary>
 internal sealed record HirLayoutConstant(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, ulong Value) : HirValue(Id, Origin, Type);
 internal sealed record HirDefault(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Forms an explicitly requested semantic default. The frozen storage graph
+/// determines scalar zero, canonical None and recursive aggregate formation;
+/// this is not an omitted call argument or an arbitrary zero-byte image.
+/// </summary>
+internal sealed record HirFormDefault(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	FormationContextKind Formation) : HirValue(Id, Origin, Type);
 internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirValue(Id, Origin, Type);
 
 /// <summary>

@@ -3,6 +3,7 @@ using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -2526,10 +2527,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return Add(new HirInlineAsm(NextId(), Origin(asm), selected.Result.Identity, asm.Template, operands.ToImmutable(), [.. asm.Clobbers], asm.Options));
 	}
 
+	/// <summary>
+	/// Consumes the successful formation verdict without querying defaultability
+	/// again. The finite storage contract supplies the logical default recipe.
+	/// </summary>
+	private HirFormDefault? BindDefault(DefaultExpressionSyntax syntax)
+	{
+		if (!context.ResolvedDefaultPlans.TryGetValue(syntax, out var plan) || !plan.IsEligible
+			|| plan.State != DefaultabilityState.Eligible || !IsStorage(plan.Type)
+			|| !HirDefaultRecipe.IsSupported(plan.Type.Identity, _shapes))
+			return null;
+
+		return Add(new HirFormDefault(NextId(), Origin(syntax), plan.Type.Identity, plan.Context.Kind));
+	}
+
 	private HirValue? BindValue(ExpressionSyntax expression)
 	{
 		switch (expression)
 		{
+			case DefaultExpressionSyntax formation:
+				return BindDefault(formation);
+
 			case AsmExpressionSyntax asm:
 				return BindInlineAsm(asm);
 

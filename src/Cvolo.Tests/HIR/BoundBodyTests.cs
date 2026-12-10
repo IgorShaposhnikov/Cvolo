@@ -2,6 +2,7 @@ using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -1019,6 +1020,44 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("BoundContextualInitializers", "NamedFieldSeparators");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Written defaults are not omitted call arguments and preserve the
+	/// formation context and concrete aggregate storage recipe.
+	/// </summary>
+	[Fact]
+	public void DefaultExpressionsRetainFormation()
+	{
+		var (_, context) = AnalyzeProject("ContextualDefault/BoundDefaultFormation.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var formations = body.Operations.OfType<HirFormDefault>().ToArray();
+		Assert.Equal(4, formations.Length);
+		Assert.Equal(FormationContextKind.General, formations[0].Formation);
+		Assert.Equal(TypeSymbol.Int.Identity, formations[0].Type);
+		Assert.Equal(FormationContextKind.Embedded, formations[1].Formation);
+		Assert.Equal(FormationContextKind.General, formations[2].Formation);
+		Assert.Equal(FormationContextKind.General, formations[3].Formation);
+		Assert.IsType<HirStructShape>(body.StorageShapes[formations[2].Type]);
+		Assert.IsType<HirArrayShape>(body.StorageShapes[formations[3].Type]);
+		Assert.Empty(body.Operations.OfType<HirDefault>());
+		var invalid = formations[0] with { Formation = FormationContextKind.Embedded };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DefaultFormationPreservesNativeExecution(string optimization)
+	{
+		const string file = "ContextualDefault/BoundDefaultFormation.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundDefaultFormation", "ContextualDefault");
 		Assert.Equal(0, runCode);
 	}
 

@@ -125,6 +125,9 @@ internal static class HirVerifier
 					&& operation is not (HirSliceIndexPlace or HirSliceLength))
 					return null;
 
+				if (used is HirFormDefault { Formation: FormationContextKind.Embedded } && operation is not HirStructValue)
+					return null;
+
 				if (used is HirConstructionPlace && (operation is not HirCall constructor
 					|| constructor.ReceiverPlace != id || constructor.Selection.Receiver?.Source.Kind != HirReceiverKind.ConstructorDestination))
 					return null;
@@ -167,6 +170,10 @@ internal static class HirVerifier
 					break;
 
 				case HirDefault argument when IsValidDefault(body, argument):
+					break;
+
+				case HirFormDefault formation when formation.Formation is FormationContextKind.General or FormationContextKind.Embedded
+					&& HirDefaultRecipe.IsSupported(formation.Type, body.StorageShapes):
 					break;
 
 				case HirLocalReference reference when Local(reference.Local) is { } local && local.Type.Equals(reference.Type):

@@ -948,6 +948,12 @@ public sealed partial class BindingContext
 	public Dictionary<DefaultExpressionSyntax, TypeSymbol> ContextualDefaultTypes { get; } = [];
 
 	/// <summary>
+	/// Successful defaultability verdicts for concrete source expressions.
+	/// The formation context belongs to this exact occurrence.
+	/// </summary>
+	internal Dictionary<DefaultExpressionSyntax, DefaultPlan> ResolvedDefaultPlans { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// The package that owns each packaged unit. A package contributes two kinds of unit - the API
 	/// stub that declares its public types and the template source that carries their bodies - and
 	/// both belong to the same package, which is what lets a rule such as operator ownership

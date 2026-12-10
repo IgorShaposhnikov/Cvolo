@@ -999,6 +999,7 @@ internal sealed class ExpressionValidator(
 				break;
 			case DefaultExpressionSyntax defaultExpr:
 				{
+					context.ResolvedDefaultPlans.Remove(defaultExpr);
 					if (defaultExpr.TypeName is null)
 					{
 						// Bare 'default' is only target-typed inside a typed declaration or a bound
@@ -2184,7 +2185,11 @@ internal sealed class ExpressionValidator(
 				var plan = analyzer.GetDefaultPlan(defaultTy, formation, CurrentDefaultTier,
 					type => !ReferenceEquals(type, localRoot) && IsImportedDefaultType(type), Classification.Classify);
 				if (plan.IsEligible)
+				{
+					context.ResolvedDefaultPlans[defaultExpr] = plan;
 					return;
+				}
+
 				ReportDefaultPlanFailure(defaultExpr, defaultTy, plan, currentFileContext);
 				return;
 			}
@@ -2197,7 +2202,11 @@ internal sealed class ExpressionValidator(
 
 		var planFallback = analyzer.GetDefaultPlan(defaultTy, formation, CurrentDefaultTier, IsImportedDefaultType, Classification.Classify);
 		if (planFallback.IsEligible)
+		{
+			context.ResolvedDefaultPlans[defaultExpr] = planFallback;
 			return;
+		}
+
 		ReportDefaultPlanFailure(defaultExpr, defaultTy, planFallback, currentFileContext);
 	}
 
@@ -2240,6 +2249,7 @@ internal sealed class ExpressionValidator(
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 		// Struct-field slots are Embedded; union variant slots are NOT struct fields and
 		// keep General semantics, so a raw-pointer variant payload does not get the embedded privilege.
+		context.ResolvedDefaultPlans.Remove(defaultExpr);
 		var formation = slotFormation ?? new EmbeddedFormationContext($"{ownerTypeName}.{memberName}");
 		var analyzer = context.Defaultability;
 
@@ -2660,7 +2670,9 @@ internal sealed class ExpressionValidator(
 			// group/lambda check above already verified assignability. Defaults were
 			// checked against the field type inside BindFieldSlotDefault.
 			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
-			if (initType is null || !field.Type.Equals(initType))
+			var selectedType = init.Expression is DefaultExpressionSyntax writtenDefault
+				? context.ResolvedDefaultPlans.GetValueOrDefault(writtenDefault)?.Type : initType;
+			if (selectedType is null || !field.Type.Equals(selectedType))
 				exact = false;
 
 			selectedOrdinals.Add(structType.Fields.IndexOf(field));
@@ -4035,7 +4047,9 @@ internal sealed class ExpressionValidator(
 			}
 
 			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
-			if (initType is null || !field.Type.Equals(initType))
+			var selectedType = init.Expression is DefaultExpressionSyntax writtenDefault
+				? context.ResolvedDefaultPlans.GetValueOrDefault(writtenDefault)?.Type : initType;
+			if (selectedType is null || !field.Type.Equals(selectedType))
 				exact = false;
 
 			selectedOrdinals.Add(structType.Fields.IndexOf(field));
