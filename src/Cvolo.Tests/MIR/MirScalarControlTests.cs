@@ -292,6 +292,37 @@ public sealed class MirScalarControlTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(some.Id.Ordinal, some) }));
 	}
 
+	/// <summary>
+	/// Each selected arm passes its actual nominal value to the typed
+	/// join. The other arm's invocation is neither eager nor duplicated.
+	/// </summary>
+	[Theory]
+	[InlineData("ChoosePoint")]
+	[InlineData("ChooseColor")]
+	[InlineData("ChooseOption")]
+	public void ConditionalAggregateJoinsActualBranchValues(string function)
+	{
+		var (hir, graph) = Lower("Flow/BoundConditionalValues.cvl", function);
+		var source = Assert.Single(hir.Operations.OfType<HirConditional>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var thenCall = Assert.Single(then.Instructions.OfType<MirInvoke>());
+		var elseCall = Assert.Single(otherwise.Instructions.OfType<MirInvoke>());
+		Assert.Equal(source.Type, thenCall.Type);
+		Assert.Equal(source.Type, elseCall.Type);
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		Assert.Same(thenCall, Value(graph, Assert.Single(thenEdge.Arguments)));
+		Assert.Same(elseCall, Value(graph, Assert.Single(elseEdge.Arguments)));
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		Assert.Equal(source.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		Assert.DoesNotContain(graph.Blocks.SelectMany(block => block.Instructions), instruction => instruction is MirFormDefault);
+		var invalid = then with { Terminator = new MirGoto(then.Terminator.Origin, thenEdge with { Arguments = [] }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(then.Id.Ordinal, invalid) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);

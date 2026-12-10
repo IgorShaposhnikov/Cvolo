@@ -333,7 +333,7 @@ internal static class HirVerifier
 					if (Operand(conditional.Condition) is not { } testValue || !testValue.Type.Equals(TypeSymbol.Bool.Identity)
 						|| Operand(conditional.Then) is not { } thenValue || !thenValue.Type.Equals(conditional.Type)
 						|| Operand(conditional.Else) is not { } elseValue || !elseValue.Type.Equals(conditional.Type)
-						|| !(IsScalar(conditional.Type) || conditional.Type.Equals(TypeSymbol.String.Identity))
+						|| !IsConditionalValue(body, conditional.Type)
 						|| conditional.Condition.Ordinal >= conditional.Then.Ordinal
 						|| conditional.Then.Ordinal >= conditional.Else.Ordinal)
 						return false;
@@ -2227,6 +2227,21 @@ internal static class HirVerifier
 		return body.StorageShapes.GetValueOrDefault(type) is HirArrayShape && IsOwned(body, type)
 			|| IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
 			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape or HirRawUnionShape or HirEnumShape or HirStructShape;
+	}
+
+	/// <summary>
+	/// A conditional value uses the same finite logical storage on both
+	/// arms. Ownership transfer and reference-slot joins require their own
+	/// contracts; no default or physical layout is selected at this join.
+	/// </summary>
+	private static bool IsConditionalValue(HirBody body, TypeIdentity type)
+	{
+		if (IsOwned(body, type))
+			return false;
+
+		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity)
+			|| body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirEnumShape or HirArrayShape
+				or HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape;
 	}
 
 	/// <summary>
