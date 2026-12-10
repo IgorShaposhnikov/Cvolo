@@ -30,6 +30,7 @@ internal sealed class MirBuilder(HirBody source)
 	internal void AddScope(HirRegion region, HirRegionId? parent)
 	{
 		AddScope(region.Id, region.Origin, parent);
+		_scopes[region.Id] = _scopes[region.Id] with { OwnedCleanup = region.OwnedCleanup };
 	}
 
 	internal void AddScope(HirRegionId id, HirOrigin origin, HirRegionId? parent)

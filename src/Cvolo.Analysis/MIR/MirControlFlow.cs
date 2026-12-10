@@ -98,6 +98,8 @@ internal sealed class MirControlFlow
 			MirGoto jump => [jump.Edge],
 			MirBranch branch => [branch.WhenTrue, branch.WhenFalse],
 			MirResultBranch result => [result.Ok, result.Err],
+			MirBoundsBranch bounds => [bounds.Valid, bounds.Invalid],
+			MirLiveBranch live => [live.Live, live.Unavailable],
 			MirEnterCleanup cleanup => [cleanup.Entry],
 			MirResumeCleanup resume when !resume.Routes.IsDefault => resume.Routes.Select(route => route is null ? null! : route.Continuation),
 			_ => []

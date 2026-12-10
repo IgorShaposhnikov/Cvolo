@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -22,7 +23,14 @@ internal readonly record struct MirPlaceId(MirBlockId Block, int Ordinal);
 /// Lexical identities are retained from HIR; graph operands and edges
 /// instead belong to the exact MIR revision.
 /// </summary>
-internal sealed record MirScope(HirRegionId Id, HirRegionId? Parent, HirOrigin Origin);
+internal sealed record MirScope(HirRegionId Id, HirRegionId? Parent, HirOrigin Origin)
+{
+	/// <summary>
+	/// Ordered symbolic destruction obligations. Actual live children and
+	/// flags must be determined on the incoming edge by ownership analysis.
+	/// </summary>
+	internal ImmutableArray<HirLocalId> OwnedCleanup { get; init; } = [];
+}
 
 /// <summary>
 /// One normalized cleanup body shared by its actual invocation routes.
@@ -75,7 +83,8 @@ internal sealed record MirResultValue(HirOrigin Origin, TypeIdentity Type, int V
 
 /// <summary>
 /// Reads only the active alternative established by the incoming Result
-/// branch for this exact value. Owning extraction is a separate contract.
+/// branch for this exact value. If the Result owns resources, extracting
+/// its active payload consumes the container and transfers responsibility.
 /// </summary>
 internal sealed record MirResultPayload(HirOrigin Origin, TypeIdentity Type, MirValueId Result, int VariantOrdinal) : MirValueInstruction(Origin, Type);
 
@@ -104,6 +113,45 @@ internal sealed record MirLocalAddress(HirOrigin Origin, TypeIdentity Type, bool
 /// source name or copying the current value.
 /// </summary>
 internal sealed record MirGlobalAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, TypeIdentity Global) : MirPlaceInstruction(Origin, Type, IsWritable);
+internal sealed record MirFieldAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirPlaceId Receiver, int FieldOrdinal) : MirPlaceInstruction(Origin, Type, IsWritable);
+internal sealed record MirIndexAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirPlaceId Receiver, MirValueId Index, int Extent) : MirPlaceInstruction(Origin, Type, IsWritable);
+
+internal readonly record struct MirFieldValue(int FieldOrdinal, MirValueId Value);
+internal sealed record MirStructValue(HirOrigin Origin, TypeIdentity Type, ImmutableArray<MirFieldValue> Fields) : MirValueInstruction(Origin, Type);
+internal sealed record MirArrayValue(HirOrigin Origin, TypeIdentity Type, ImmutableArray<MirValueId> Elements) : MirValueInstruction(Origin, Type);
+internal sealed record MirTaggedValue(HirOrigin Origin, TypeIdentity Type, int VariantOrdinal, MirValueId? Payload) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Atomically transfers the exact source responsibility into a temporary
+/// and invalidates source availability and drop state at extraction.
+/// Runtime-selected moves consume the same guarded index as the address.
+/// </summary>
+internal sealed record MirStageMove(HirOrigin Origin, TypeIdentity Type, MirPlaceId Source, bool RuntimeSelected) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// A nontrapping liveness query; an out-of-range index returns false.
+/// It never reads the selected payload.
+/// </summary>
+internal sealed record MirIsLive(HirOrigin Origin, MirPlaceId Array, MirValueId Index, int Extent) : MirValueInstruction(Origin, TypeSymbol.Bool.Identity);
+
+/// <summary>
+/// Symbolic replacement transaction. The staged operand already owns its
+/// value when BeginReplacement executes. DestroyOld carries the actual
+/// selected cleanup contract for later analysis and elaboration, not an
+/// unconditional destructor invocation or a proof of old liveness.
+/// </summary>
+internal sealed record MirBeginReplacement(HirOrigin Origin, MirPlaceId Destination, MirValueId Staged,
+	DestinationOwnershipState? PreviousState, DestinationCleanupPlan Cleanup, TypeIdentity? Destructor) : MirInstruction(Origin);
+internal sealed record MirDestroyOld(HirOrigin Origin, MirPlaceId Destination) : MirInstruction(Origin);
+internal sealed record MirInstallReplacement(HirOrigin Origin, MirPlaceId Destination, MirValueId Staged) : MirInstruction(Origin);
+internal sealed record MirPublishReplacement(HirOrigin Origin, MirPlaceId Destination) : MirInstruction(Origin);
+
+/// <summary>
+/// Discharges a discarded temporary's actual remaining ownership. The
+/// concrete drop sequence is determined by the later cleanup analysis.
+/// </summary>
+internal sealed record MirDiscardOwner(HirOrigin Origin, MirValueId Value) : MirInstruction(Origin);
+
 internal sealed record MirRead(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place) : MirValueInstruction(Origin, Type);
 internal sealed record MirStorageBegin(HirOrigin Origin, HirLocalId Local) : MirInstruction(Origin);
 internal sealed record MirInitialize(HirOrigin Origin, HirLocalId Local, MirValueId Value) : MirInstruction(Origin);
@@ -142,6 +190,21 @@ internal sealed record MirCleanupRoute(MirBlockId Invocation, MirEdge Continuati
 /// any staged value through MirCleanupValue.
 /// </summary>
 internal sealed record MirResumeCleanup(HirOrigin Origin, HirRegionId Action, ImmutableArray<MirCleanupRoute> Routes) : MirTerminator(Origin);
+
+/// <summary>
+/// The successful successor authorizes only this captured index and extent.
+/// The failure successor terminates without implicit unwinding.
+/// </summary>
+internal sealed record MirBoundsBranch(HirOrigin Origin, MirValueId Index, int Extent, MirEdge Valid, MirEdge Invalid) : MirTerminator(Origin);
+internal sealed record MirLiveBranch(HirOrigin Origin, MirPlaceId Place, MirEdge Live, MirEdge Unavailable) : MirTerminator(Origin);
+
+internal enum MirTrapKind
+{
+	Bounds,
+	UnavailableOwner
+}
+
+internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminator(Origin);
 
 internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin);
 

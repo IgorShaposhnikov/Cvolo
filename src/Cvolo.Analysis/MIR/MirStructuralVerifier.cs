@@ -1,4 +1,5 @@
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 
@@ -23,7 +24,8 @@ internal static class MirStructuralVerifier
 
 		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
 			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
-			|| pair.Value.IsForeign || pair.Value.ForeignLinkage is not null || !MirTypeContracts.SupportsValue(pair.Value.Type, body.StorageShapes)))
+			|| pair.Value.IsForeign || pair.Value.ForeignLinkage is not null || !MirTypeContracts.SupportsValue(pair.Value.Type, body.StorageShapes)
+			|| IsOwned(pair.Value.Type)))
 			return false;
 
 		var scopes = new Dictionary<HirRegionId, MirScope>();
@@ -82,8 +84,16 @@ internal static class MirStructuralVerifier
 			}
 		}
 
-		if (declarations.Count != body.Locals.Length || scopes.Values.Any(scope => !OriginIsValid(scope.Origin)))
+		if (declarations.Count != body.Locals.Length || scopes.Values.Any(scope => !OriginIsValid(scope.Origin) || scope.OwnedCleanup.IsDefault))
 			return false;
+
+		foreach (var scope in scopes.Values)
+		{
+			var expected = body.Locals.Where(local => declarations[local.Id] == scope.Id && IsOwned(local.Type))
+				.Reverse().Select(local => local.Id);
+			if (!scope.OwnedCleanup.SequenceEqual(expected))
+				return false;
+		}
 
 		var flow = MirControlFlow.Create(body);
 		if (flow is null)
@@ -91,6 +101,11 @@ internal static class MirStructuralVerifier
 
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && MirCleanupActivationVerifier.IsValid(body, scopes);
+
+		bool IsOwned(TypeIdentity type)
+		{
+			return MirTypeContracts.IsOwned(type, body.StorageShapes);
+		}
 
 		bool OriginIsValid(HirOrigin origin)
 		{
@@ -145,11 +160,44 @@ internal static class MirStructuralVerifier
 					case MirGlobalAddress address when ValidGlobal(address):
 						break;
 
-					case MirRead read when Place(read.Place, index) is { } readPlace && readPlace.Type.Equals(read.Type):
+					case MirFieldAddress field when VerifyField(field, index):
+						break;
+
+					case MirIndexAddress projection when VerifyIndex(projection, index):
+						break;
+
+					case MirStageMove move when VerifyMove(move, index):
+						break;
+
+					case MirIsLive query when Place(query.Array, index) is MirLocalAddress { IsWritable: true } arrayAddress
+						&& GetLocal(arrayAddress.Local) is { IsParameter: false }
+						&& body.StorageShapes.GetValueOrDefault(arrayAddress.Type) is HirArrayShape arrayShape
+						&& IsOwned(arrayShape.Element) && query.Extent == arrayShape.Extent
+						&& Value(query.Index, index) is { } subscript && ScalarPrimitiveFacts.IsInteger(subscript.Type)
+						&& query.Type.Equals(TypeSymbol.Bool.Identity):
+						break;
+
+					case MirStructValue structure when VerifyStruct(structure, index):
+						break;
+
+					case MirArrayValue array when VerifyArray(array, index):
+						break;
+
+					case MirTaggedValue tagged when VerifyTagged(tagged, index):
+						break;
+
+					case MirDiscardOwner discard when Value(discard.Value, index) is { } discarded && IsOwned(discarded.Type):
+						break;
+
+					case MirBeginReplacement begin when VerifyReplacement(begin, index):
+						index += 3;
+						break;
+
+					case MirRead read when Place(read.Place, index) is { } readPlace && readPlace.Type.Equals(read.Type) && !IsOwned(read.Type):
 						break;
 
 					case MirStore store when Place(store.Place, index) is { IsWritable: true } target
-						&& Value(store.Value, index) is { } stored && target.Type.Equals(stored.Type):
+						&& Value(store.Value, index) is { } stored && target.Type.Equals(stored.Type) && !IsOwned(stored.Type):
 						break;
 
 					case MirIntegerConstant literal when IsIntegerConstant(literal):
@@ -225,6 +273,23 @@ internal static class MirStructuralVerifier
 						&& body.StorageShapes.GetValueOrDefault(tagged.Type) is HirResultShape
 						&& resultBranch.Ok.Target != resultBranch.Err.Target && VerifyEdge(resultBranch.Ok) && VerifyEdge(resultBranch.Err);
 
+				case MirBoundsBranch bounds:
+					return bounds.Extent > 0 && Value(bounds.Index, block.Instructions.Length) is { } captured
+						&& captured.Type.Equals(TypeSymbol.Int.Identity) && VerifyGuard(bounds.Valid, bounds.Invalid, MirTrapKind.Bounds);
+
+				case MirLiveBranch live:
+					return Place(live.Place, block.Instructions.Length) is MirIndexAddress selected
+						&& IsOwned(selected.Type) && VerifyGuard(live.Live, live.Unavailable, MirTrapKind.UnavailableOwner);
+
+				case MirTrap trap:
+					return block.Instructions.IsEmpty && flow!.Predecessors(block.Id) is { Count: 1 } sources
+						&& (body.Blocks[sources[0].Ordinal].Terminator switch
+						{
+							MirBoundsBranch guard => trap.Kind == MirTrapKind.Bounds && guard.Invalid.Target == block.Id,
+							MirLiveBranch guard => trap.Kind == MirTrapKind.UnavailableOwner && guard.Unavailable.Target == block.Id,
+							_ => false
+						});
+
 				case MirEnterCleanup enter:
 					return (enter.Staged is not { } staged || Value(staged, block.Instructions.Length) is not null)
 						&& VerifyEdge(enter.Entry);
@@ -240,6 +305,14 @@ internal static class MirStructuralVerifier
 
 				default:
 					return false;
+			}
+
+			bool VerifyGuard(MirEdge valid, MirEdge invalid, MirTrapKind kind)
+			{
+				return valid.Target != invalid.Target && VerifyEdge(valid) && VerifyEdge(invalid)
+					&& valid.ExitedScopes.IsEmpty && valid.EnteredScopes.IsEmpty
+					&& invalid.ExitedScopes.IsEmpty && invalid.EnteredScopes.IsEmpty
+					&& body.Blocks[invalid.Target.Ordinal].Terminator is MirTrap trap && trap.Kind == kind;
 			}
 
 			bool VerifyEdge(MirEdge edge)
@@ -295,8 +368,231 @@ internal static class MirStructuralVerifier
 				{
 					MirLocalAddress address when LocalAvailable(address.Local, use) => address,
 					MirGlobalAddress address when ValidGlobal(address) => address,
+					MirFieldAddress field when BeforePlace(field.Receiver, id) && Place(field.Receiver, use) is not null => field,
+					MirIndexAddress projection when BeforePlace(projection.Receiver, id) && Place(projection.Receiver, use) is not null => projection,
 					_ => null
 				};
+			}
+
+			bool BeforePlace(MirPlaceId earlier, MirPlaceId later)
+			{
+				return IsBlock(earlier.Block) && (earlier.Block == later.Block
+					? earlier.Ordinal < later.Ordinal : flow!.Dominates(earlier.Block, later.Block));
+			}
+
+			bool ProjectionWritable(MirPlaceInstruction receiver)
+			{
+				return receiver.IsWritable || receiver is MirLocalAddress local && GetLocal(local.Local) is { AllowsProjectionWrite: true };
+			}
+
+			bool VerifyField(MirFieldAddress field, int use)
+			{
+				return Place(field.Receiver, use) is { } receiver
+					&& body.StorageShapes.GetValueOrDefault(receiver.Type) is HirStructShape shape
+					&& field.FieldOrdinal >= 0 && field.FieldOrdinal < shape.Fields.Length
+					&& field.Type.Equals(shape.Fields[field.FieldOrdinal].Type)
+					&& field.IsWritable == ProjectionWritable(receiver);
+			}
+
+			bool VerifyIndex(MirIndexAddress projection, int use)
+			{
+				if (Place(projection.Receiver, use) is not { } receiver
+					|| body.StorageShapes.GetValueOrDefault(receiver.Type) is not HirArrayShape shape
+					|| !projection.Type.Equals(shape.Element) || projection.Extent != shape.Extent
+					|| projection.IsWritable != ProjectionWritable(receiver)
+					|| Value(projection.Index, use) is not { } index || !index.Type.Equals(TypeSymbol.Int.Identity))
+					return false;
+
+				if (index is MirIntegerConstant literal && literal.Value < (ulong)shape.Extent)
+					return true;
+
+				return flow!.Predecessors(block.Id) is { Count: 1 } predecessors
+					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirBoundsBranch guard
+					&& guard.Valid.Target == block.Id && guard.Index == projection.Index && guard.Extent == shape.Extent;
+			}
+
+			bool OwnedSource(MirPlaceInstruction place, int use, bool runtime)
+			{
+				switch (place)
+				{
+					case MirLocalAddress:
+						return !runtime;
+
+					case MirFieldAddress field:
+						return !runtime && Place(field.Receiver, use) is { } receiver
+							&& receiver is MirLocalAddress or MirFieldAddress
+							&& body.StorageShapes.GetValueOrDefault(receiver.Type) is HirStructShape { Destructor: null }
+							&& IsOwned(receiver.Type) && OwnedSource(receiver, use, false);
+
+					case MirIndexAddress projection:
+						return Place(projection.Receiver, use) is MirLocalAddress array
+							&& IsOwned(array.Type) && (runtime
+								? array.IsWritable && GetLocal(array.Local) is { IsParameter: false }
+									&& Value(projection.Index, use) is not MirIntegerConstant
+								: Value(projection.Index, use) is MirIntegerConstant literal && literal.Value < (ulong)projection.Extent);
+
+					default:
+						return false;
+				}
+			}
+
+			bool VerifyMove(MirStageMove move, int use)
+			{
+				if (Place(move.Source, use) is not { } source || !source.Type.Equals(move.Type) || !IsOwned(move.Type)
+					|| source.Origin != move.Origin || !OwnedSource(source, use, move.RuntimeSelected))
+					return false;
+
+				return !move.RuntimeSelected || flow!.Predecessors(block.Id) is { Count: 1 } predecessors
+					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirLiveBranch guard
+					&& guard.Live.Target == block.Id && guard.Place == move.Source;
+			}
+
+			bool VerifyStruct(MirStructValue structure, int use)
+			{
+				if (!MirTypeContracts.SupportsValue(structure.Type, body.StorageShapes)
+					|| body.StorageShapes.GetValueOrDefault(structure.Type) is not HirStructShape shape
+					|| structure.Fields.IsDefault || structure.Fields.Length != shape.Fields.Length)
+					return false;
+
+				var initialized = new HashSet<int>();
+				MirValueId? previous = null;
+				foreach (var field in structure.Fields)
+				{
+					if (field.FieldOrdinal < 0 || field.FieldOrdinal >= shape.Fields.Length || !initialized.Add(field.FieldOrdinal)
+						|| Value(field.Value, use) is not { } value || !value.Type.Equals(shape.Fields[field.FieldOrdinal].Type)
+						|| previous is { } earlier && !Before(earlier, field.Value))
+						return false;
+
+					previous = field.Value;
+				}
+
+				return true;
+			}
+
+			bool VerifyArray(MirArrayValue array, int use)
+			{
+				if (!MirTypeContracts.SupportsValue(array.Type, body.StorageShapes)
+					|| body.StorageShapes.GetValueOrDefault(array.Type) is not HirArrayShape shape
+					|| array.Elements.IsDefault || array.Elements.Length != shape.Extent)
+					return false;
+
+				MirValueId? previous = null;
+				foreach (var element in array.Elements)
+				{
+					if (Value(element, use) is not { } value || !value.Type.Equals(shape.Element)
+						|| previous is { } earlier && !Before(earlier, element))
+						return false;
+
+					previous = element;
+				}
+
+				return true;
+			}
+
+			bool VerifyTagged(MirTaggedValue tagged, int use)
+			{
+				if (!MirTypeContracts.SupportsValue(tagged.Type, body.StorageShapes)
+					|| body.StorageShapes.GetValueOrDefault(tagged.Type) is not (HirOptionShape or HirUnionShape)
+					|| MirTypeContracts.VariantPayload(tagged.Type, tagged.VariantOrdinal, body.StorageShapes) is not { } type)
+					return false;
+
+				return tagged.Payload is { } operand
+					? Value(operand, use) is { } payload && payload.Type.Equals(type)
+					: type.Equals(TypeSymbol.Void.Identity);
+			}
+
+			bool VerifyReplacement(MirBeginReplacement begin, int use)
+			{
+				if (Place(begin.Destination, use) is not { IsWritable: true } destination
+					|| Value(begin.Staged, use) is not { } staged || !destination.Type.Equals(staged.Type)
+					|| !IsOwned(destination.Type) || !OwnedSource(destination, use,
+						destination is MirIndexAddress index && Value(index.Index, use) is not MirIntegerConstant)
+					|| use + 3 >= block.Instructions.Length
+					|| block.Instructions[use + 1] is not MirDestroyOld destroy || destroy.Destination != begin.Destination || destroy.Origin != begin.Origin
+					|| block.Instructions[use + 2] is not MirInstallReplacement install || install.Destination != begin.Destination
+					|| install.Staged != begin.Staged || install.Origin != begin.Origin
+					|| block.Instructions[use + 3] is not MirPublishReplacement publish || publish.Destination != begin.Destination || publish.Origin != begin.Origin)
+					return false;
+
+				if (begin.PreviousState is not null && !Before(new MirValueId(begin.Destination.Block, begin.Destination.Ordinal), begin.Staged))
+					return false;
+
+				if (staged is MirStageMove move && !Disjoint(begin.Destination, move.Source, use))
+					return false;
+
+				var shape = body.StorageShapes.GetValueOrDefault(destination.Type);
+				if (!Equals(begin.Destructor, (shape as HirStructShape)?.Destructor))
+					return false;
+
+				if (shape is HirOptionShape or HirResultShape or HirUnionShape)
+					return begin.Cleanup == (begin.PreviousState == DestinationOwnershipState.Unavailable
+						? DestinationCleanupPlan.None : DestinationCleanupPlan.TagAwareUnionCleanup);
+
+				return (begin.PreviousState, begin.Cleanup) switch
+				{
+					(DestinationOwnershipState.Unavailable, DestinationCleanupPlan.None) => true,
+					(DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive) => true,
+					(DestinationOwnershipState.Partial, DestinationCleanupPlan.ProjectionAware) => shape is HirStructShape { Destructor: null },
+					(DestinationOwnershipState.Conditional, DestinationCleanupPlan.ConditionalProjectionAware) => destination is MirIndexAddress,
+					(null, DestinationCleanupPlan.ConditionalProjectionAware) => true,
+					_ => false
+				};
+			}
+
+			/// <summary>
+			/// Checks a direct sibling move independently of its selected HIR
+			/// transaction. Runtime overlap of other staged values is a later
+			/// ownership/provenance proof, not an address comparison.
+			/// </summary>
+			bool Disjoint(MirPlaceId destination, MirPlaceId source, int use)
+			{
+				var left = new List<(bool Index, int Slot)>();
+				var right = new List<(bool Index, int Slot)>();
+				if (!GetPath(destination, left, out var leftRoot) || !GetPath(source, right, out var rightRoot))
+					return false;
+
+				if (leftRoot != rightRoot)
+					return true;
+
+				for (var index = 1; index <= Math.Min(left.Count, right.Count); index++)
+				{
+					var l = left[^index];
+					var r = right[^index];
+					if (l.Index != r.Index)
+						return false;
+					if (l.Slot != r.Slot)
+						return true;
+				}
+
+				return false;
+
+				bool GetPath(MirPlaceId id, List<(bool Index, int Slot)> path, out HirLocalId root)
+				{
+					while (true)
+					{
+						switch (Place(id, use))
+						{
+							case MirLocalAddress local:
+								root = local.Local;
+								return true;
+
+							case MirFieldAddress field:
+								path.Add((false, field.FieldOrdinal));
+								id = field.Receiver;
+								break;
+
+							case MirIndexAddress projection when Value(projection.Index, use) is MirIntegerConstant literal
+								&& literal.Value < (ulong)projection.Extent:
+								path.Add((true, (int)literal.Value));
+								id = projection.Receiver;
+								break;
+
+							default:
+								root = default;
+								return false;
+						}
+					}
+				}
 			}
 
 			bool ValidGlobal(MirGlobalAddress address)
