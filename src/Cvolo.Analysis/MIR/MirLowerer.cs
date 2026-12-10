@@ -184,6 +184,10 @@ internal sealed class MirLowerer
 					LowerFor(loop, region.Id);
 					break;
 
+				case HirForeach loop:
+					LowerForeach(loop, region.Id);
+					break;
+
 				case HirJump jump:
 					LowerJump(jump);
 					break;
@@ -807,6 +811,130 @@ internal sealed class MirLowerer
 			Goto(loop.Origin, test);
 		}
 		_builder.SelectBlock(target.Break!.Value);
+	}
+
+	/// <summary>
+	/// Captures the selected collection place before entering the loop.
+	/// The iterator, when present, has a separate lifetime from each item.
+	/// Neither the collection nor the selected receiver is re-evaluated
+	/// on a continue or a backedge.
+	/// </summary>
+	private void LowerForeach(HirForeach loop, HirRegionId parent)
+	{
+		var source = (HirPlace)_source.GetOperation(loop.Collection);
+		var collection = LowerPlace(loop.Collection);
+		var collectionType = source.Type;
+		var writable = source.IsWritable || source is HirLocalPlace local && _source.Locals[local.Local.Ordinal].AllowsProjectionWrite;
+		if (_source.StorageShapes.GetValueOrDefault(collectionType) is HirReferenceShape reference)
+		{
+			var value = _builder.AppendValue(new MirRead(source.Origin, collectionType, collection));
+			collection = _builder.AppendPlace(new MirDereferenceAddress(source.Origin, reference.Referent, reference.IsMutable, value));
+			collectionType = reference.Referent;
+			writable = reference.IsMutable;
+		}
+
+		var cleanup = loop.RequiresIteratorCleanup ? ImmutableArray.Create(loop.Iterator!.Value) : ImmutableArray<HirLocalId>.Empty;
+		_builder.AddScope(new HirRegion(loop.LoopScope, loop.Origin, []) { OwnedCleanup = cleanup }, parent);
+		_builder.AddScope(loop.Body, loop.LoopScope);
+		var entry = _builder.CreateBlock(loop.LoopScope);
+		Goto(loop.Origin, entry);
+		_builder.SelectBlock(entry);
+
+		if (loop.Selection.Enumerator is { } enumerator)
+		{
+			LowerStructuralForeach(loop, parent, collection, enumerator);
+			return;
+		}
+
+		if (_source.StorageShapes.GetValueOrDefault(collectionType) is not HirArrayShape array
+			|| loop.Selection.Extent != array.Extent || IsOwned(array.Element))
+			throw Unsupported(loop);
+
+		LowerArrayForeach(loop, parent, collection, writable, array);
+	}
+
+	private void LowerArrayForeach(HirForeach loop, HirRegionId parent, MirPlaceId collection, bool writable, HirArrayShape array)
+	{
+		var test = _builder.CreateBlock(loop.LoopScope);
+		var body = _builder.CreateBlock(loop.Body.Id);
+		var target = new JumpTarget(_exitFrames.Count, parent, loop.LoopScope);
+		var zero = _builder.AppendValue(new MirIntegerConstant(loop.Origin, TypeSymbol.Int.Identity, 0));
+		Goto(loop.Origin, test, zero);
+
+		_builder.SelectBlock(test);
+		var index = _builder.AppendValue(new MirBlockParameter(loop.Origin, TypeSymbol.Int.Identity));
+		_builder.Terminate(new MirArrayIterationBranch(loop.Origin, collection, index, array.Extent,
+			_builder.Edge(body), _builder.Edge(BreakDestination(target))));
+
+		_builder.SelectBlock(body);
+		_builder.Append(new MirStorageBegin(loop.Origin, loop.Item));
+		var element = _builder.AppendPlace(new MirIndexAddress(loop.Origin, array.Element, writable, collection, index, array.Extent));
+		var item = loop.Selection.IsReferenceBinding
+			? _builder.AppendValue(new MirBorrow(loop.Origin, loop.Selection.Binding, element, true))
+			: _builder.AppendValue(new MirRead(loop.Origin, array.Element, element));
+		_builder.Append(new MirInitialize(loop.Origin, loop.Item, item));
+		LowerIterationBody(loop, target);
+
+		if (target.Continue is { } advance)
+		{
+			_builder.SelectBlock(advance);
+			var one = _builder.AppendValue(new MirIntegerConstant(loop.Origin, TypeSymbol.Int.Identity, 1));
+			var next = _builder.AppendValue(new MirScalarBinary(loop.Origin, TypeSymbol.Int.Identity, TypeSymbol.Int.Identity,
+				"+", BuiltinBinaryOperatorKind.IntegerArithmetic, index, one, false));
+			Goto(loop.Origin, test, next);
+		}
+
+		_builder.SelectBlock(target.Break!.Value);
+	}
+
+	private void LowerStructuralForeach(HirForeach loop, HirRegionId parent, MirPlaceId collection, HirEnumeratorSelection selection)
+	{
+		var iterator = loop.Iterator!.Value;
+		_builder.Append(new MirStorageBegin(loop.Origin, iterator));
+		var value = _builder.AppendValue(new MirIteratorInvoke(loop.Origin, selection.GetEnumerator.ReturnType, selection,
+			MirIteratorPhase.GetEnumerator, collection, iterator));
+		_builder.Append(new MirInitialize(loop.Origin, iterator, value));
+		var receiver = _builder.AppendPlace(new MirLocalAddress(loop.Origin, selection.GetEnumerator.ReturnType, true, iterator));
+		var test = _builder.CreateBlock(loop.LoopScope);
+		var body = _builder.CreateBlock(loop.Body.Id);
+		var target = new JumpTarget(_exitFrames.Count, parent, loop.LoopScope) { Continue = test };
+
+		Goto(loop.Origin, test);
+		_builder.SelectBlock(test);
+		var condition = _builder.AppendValue(new MirIteratorInvoke(loop.Origin, TypeSymbol.Bool.Identity, selection,
+			MirIteratorPhase.MoveNext, receiver, iterator));
+		_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+
+		_builder.SelectBlock(body);
+		_builder.Append(new MirStorageBegin(loop.Origin, loop.Item));
+		var item = _builder.AppendValue(new MirIteratorInvoke(loop.Origin, selection.Current.ReturnType, selection,
+			MirIteratorPhase.Current, receiver, iterator));
+		if (loop.Selection.CurrentReturnsReference)
+		{
+			var reference = (HirReferenceShape)_source.StorageShapes[selection.Current.ReturnType];
+			if (!loop.Selection.IsReferenceBinding)
+			{
+				var address = _builder.AppendPlace(new MirDereferenceAddress(loop.Origin, reference.Referent, reference.IsMutable, item));
+				item = _builder.AppendValue(new MirRead(loop.Origin, reference.Referent, address));
+			}
+			else if (!selection.Current.ReturnType.Equals(loop.Selection.Binding))
+			{
+				item = _builder.AppendValue(new MirQualifyReference(loop.Origin, loop.Selection.Binding, selection.Current.ReturnType, item));
+			}
+		}
+
+		_builder.Append(new MirInitialize(loop.Origin, loop.Item, item));
+		LowerIterationBody(loop, target);
+		_builder.SelectBlock(target.Break!.Value);
+	}
+
+	private void LowerIterationBody(HirForeach loop, JumpTarget target)
+	{
+		_jumpTargets.Add(loop.Body.Id, target);
+		LowerRegion(loop.Body);
+		_jumpTargets.Remove(loop.Body.Id);
+		if (_builder.Current is not null)
+			Goto(loop.Origin, ContinueDestination(target));
 	}
 
 	private void LowerJump(HirJump jump)

@@ -134,6 +134,21 @@ internal sealed record MirValueField(HirOrigin Origin, TypeIdentity Type, MirVal
 internal sealed record MirOptionalInvoke(HirOrigin Origin, TypeIdentity Type, HirSignature Signature,
 	MirValueId Receiver, ImmutableArray<MirValueId> Arguments) : MirValueInstruction(Origin, Type);
 
+internal enum MirIteratorPhase
+{
+	GetEnumerator,
+	MoveNext,
+	Current
+}
+
+/// <summary>
+/// Invokes one of the three selected structural iterator members with
+/// its actual captured receiver. The full selection ties Current and
+/// MoveNext to the same hidden loop-lifetime iterator slot.
+/// </summary>
+internal sealed record MirIteratorInvoke(HirOrigin Origin, TypeIdentity Type, HirEnumeratorSelection Selection,
+	MirIteratorPhase Phase, MirPlaceId Receiver, HirLocalId Iterator) : MirValueInstruction(Origin, Type);
+
 /// <summary>
 /// Invocation retains the exact selected target and effective argument
 /// contract. Operands are evaluated values, not source expressions.
@@ -284,6 +299,14 @@ internal sealed record MirIntegerBranch(HirOrigin Origin, MirValueId Left, MirVa
 /// the corresponding integer conversion is permitted.
 /// </summary>
 internal sealed record MirFloatCastBranch(HirOrigin Origin, MirValueId Operand, TypeIdentity Target, MirEdge Valid, MirEdge Invalid) : MirTerminator(Origin);
+/// <summary>
+/// Tests the captured fixed-array index for the current iteration.
+/// Exhaustion exits normally; the true edge establishes the exact bounds
+/// fact used by the element projection, without an extra trap.
+/// </summary>
+internal sealed record MirArrayIterationBranch(HirOrigin Origin, MirPlaceId Array, MirValueId Index, int Extent,
+	MirEdge InRange, MirEdge Exhausted) : MirTerminator(Origin);
+
 internal sealed record MirSwitchCase(int VariantOrdinal, MirEdge Edge);
 
 /// <summary>

@@ -339,6 +339,9 @@ internal static class MirStructuralVerifier
 					case MirOptionalInvoke optionalCall when VerifyOptionalInvoke(optionalCall, index):
 						break;
 
+					case MirIteratorInvoke iteration when VerifyIteratorInvoke(iteration, index):
+						break;
+
 					case MirVariantTest test when Value(test.Operand, index) is { } testedVariant
 						&& MirTypeContracts.PatternOwner(testedVariant.Type, body.StorageShapes) is { } owner
 						&& MirTypeContracts.VariantPayload(owner, test.VariantOrdinal, body.StorageShapes) is not null
@@ -398,6 +401,9 @@ internal static class MirStructuralVerifier
 						&& body.Blocks[cast.Valid.Target.Ordinal].Instructions.FirstOrDefault() is MirScalarUnary guardedCast
 						&& guardedCast.Operand == cast.Operand && guardedCast.Type.Equals(cast.Target)
 						&& guardedCast.Selection.Kind == ScalarUnaryKind.NumericCast;
+
+				case MirArrayIterationBranch iteration:
+					return VerifyArrayIteration(iteration);
 
 				case MirSwitch dispatch:
 					return VerifySwitch(dispatch);
@@ -560,8 +566,13 @@ internal static class MirStructuralVerifier
 					return true;
 
 				return flow!.Predecessors(block.Id) is { Count: 1 } predecessors
-					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirBoundsBranch guard
-					&& guard.Valid.Target == block.Id && guard.Index == projection.Index && guard.Extent == shape.Extent;
+					&& (body.Blocks[predecessors[0].Ordinal].Terminator switch
+					{
+						MirBoundsBranch guard => guard.Valid.Target == block.Id && guard.Index == projection.Index && guard.Extent == shape.Extent,
+						MirArrayIterationBranch iteration => iteration.InRange.Target == block.Id && iteration.Array == projection.Receiver
+							&& iteration.Index == projection.Index && iteration.Extent == shape.Extent,
+						_ => false
+					});
 			}
 
 			bool OwnedSource(MirPlaceInstruction place, int use, bool runtime)
@@ -835,6 +846,103 @@ internal static class MirStructuralVerifier
 				return flow!.Predecessors(block.Id) is { Count: 1 } predecessors
 					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirFloatCastBranch guard
 					&& guard.Valid.Target == block.Id && guard.Operand == unary.Operand && guard.Target.Equals(unary.Type);
+			}
+
+			bool VerifyArrayIteration(MirArrayIterationBranch iteration)
+			{
+				var use = block.Instructions.Length;
+				if (Place(iteration.Array, use) is not { } array
+					|| body.StorageShapes.GetValueOrDefault(array.Type) is not HirArrayShape shape
+					|| shape.Extent != iteration.Extent || IsOwned(shape.Element)
+					|| Value(iteration.Index, use) is not MirBlockParameter index || !index.Type.Equals(TypeSymbol.Int.Identity)
+					|| iteration.Index.Block != block.Id || iteration.InRange.Target == iteration.Exhausted.Target
+					|| !VerifyEdge(iteration.InRange) || !VerifyEdge(iteration.Exhausted))
+					return false;
+
+				// Every incoming edge supplies either the initial zero or
+				// the exact increment of this induction value.
+				var initial = 0;
+				foreach (var predecessor in flow!.Predecessors(block.Id))
+				{
+					var source = body.Blocks[predecessor.Ordinal];
+					if (source.Terminator is not MirGoto jump || jump.Edge.Target != block.Id
+						|| jump.Edge.Arguments.Length != 1 || iteration.Index.Ordinal != 0)
+						return false;
+
+					var argument = jump.Edge.Arguments[0];
+					if (!IsBlock(argument.Block) || argument.Ordinal < 0 || argument.Ordinal >= body.Blocks[argument.Block.Ordinal].Instructions.Length)
+						return false;
+
+					var instruction = body.Blocks[argument.Block.Ordinal].Instructions[argument.Ordinal];
+					if (instruction is MirIntegerConstant { Value: 0 } && !flow.Dominates(block.Id, source.Id))
+					{
+						initial++;
+						continue;
+					}
+
+					if (instruction is not MirScalarBinary { Operator: "+", Builtin: BuiltinBinaryOperatorKind.IntegerArithmetic } increment
+						|| increment.Left != iteration.Index || !flow.Dominates(iteration.InRange.Target, source.Id)
+						|| !IsBlock(increment.Right.Block) || increment.Right.Ordinal < 0
+						|| increment.Right.Ordinal >= body.Blocks[increment.Right.Block.Ordinal].Instructions.Length
+						|| body.Blocks[increment.Right.Block.Ordinal].Instructions[increment.Right.Ordinal] is not MirIntegerConstant { Value: 1 })
+						return false;
+				}
+
+				return initial == 1;
+			}
+
+			bool VerifyIteratorInvoke(MirIteratorInvoke iteration, int use)
+			{
+				var selection = iteration.Selection;
+				if (GetLocal(iteration.Iterator) is not { IsParameter: false, IsMutable: true } iterator
+					|| !iterator.Type.Equals(selection.GetEnumerator.ReturnType)
+					|| body.StorageShapes.GetValueOrDefault(iterator.Type) is not HirStructShape
+					|| !selection.MoveNext.ReturnType.Equals(TypeSymbol.Bool.Identity)
+					|| Place(iteration.Receiver, use) is not { } receiver)
+					return false;
+
+				var signature = iteration.Phase switch
+				{
+					MirIteratorPhase.GetEnumerator => selection.GetEnumerator,
+					MirIteratorPhase.MoveNext => selection.MoveNext,
+					MirIteratorPhase.Current => selection.Current,
+					_ => null
+				};
+				if (signature is null || !signature.ReturnType.Equals(iteration.Type)
+					|| !MirTypeContracts.SupportsSignature(signature, body.StorageShapes) || signature.Parameters.Length != 1
+					|| !signature.Callable.IsNominalDeclaration || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
+					|| body.StorageShapes.GetValueOrDefault(signature.Parameters[0].Type) is not HirReferenceShape reference
+					|| !reference.Referent.Equals(receiver.Type) || reference.IsMutable && !receiver.IsWritable)
+					return false;
+
+				var identity = new MirValueId(block.Id, use);
+				if (iteration.Phase == MirIteratorPhase.GetEnumerator)
+				{
+					return LocalAvailable(iterator.Id, use) && !IsOwned(receiver.Type)
+						&& body.StorageShapes.GetValueOrDefault(receiver.Type) is HirStructShape
+						&& use + 1 < block.Instructions.Length
+						&& block.Instructions[use + 1] is MirInitialize initialize && initialize.Local == iterator.Id && initialize.Value == identity;
+				}
+
+				if (receiver is not MirLocalAddress slot || slot.Local != iterator.Id)
+					return false;
+
+				var definitions = body.Blocks.SelectMany(candidate => candidate.Instructions.OfType<MirIteratorInvoke>())
+					.Where(candidate => candidate.Iterator == iterator.Id && candidate.Phase == MirIteratorPhase.GetEnumerator).ToArray();
+				if (definitions.Length != 1 || definitions[0].Selection != selection)
+					return false;
+
+				if (iteration.Phase == MirIteratorPhase.MoveNext)
+					return block.Terminator is MirBranch branch && branch.Condition == identity;
+
+				if (flow!.Predecessors(block.Id) is not { Count: 1 } incoming
+					|| body.Blocks[incoming[0].Ordinal].Terminator is not MirBranch guard
+					|| guard.WhenTrue.Target != block.Id || guard.WhenFalse.Target == block.Id
+					|| Value(guard.Condition, use) is not MirIteratorInvoke moveNext)
+					return false;
+
+				return moveNext.Phase == MirIteratorPhase.MoveNext && moveNext.Receiver == iteration.Receiver
+					&& moveNext.Iterator == iteration.Iterator && moveNext.Selection == selection;
 			}
 
 			bool VerifySwitch(MirSwitch dispatch)

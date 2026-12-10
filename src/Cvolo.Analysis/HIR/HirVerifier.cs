@@ -1205,7 +1205,8 @@ internal static class HirVerifier
 				case HirForeach loop:
 				{
 					var selection = loop.Selection;
-					if (selection.Origin != loop.Origin
+					if (!ReferenceEquals(loop.LoopScope.Revision, body.Revision) || loop.LoopScope.Ordinal < 0
+						|| !regionIds.Add(loop.LoopScope) || selection.Origin != loop.Origin
 						|| Use(loop.Collection) is not HirPlace collection || !collection.Type.Equals(selection.Collection)
 						|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
 						|| !MatchesForeachIterator(body, loop)
