@@ -301,6 +301,14 @@ public sealed partial class BindingContext
 	internal Dictionary<SyntaxNode, BinaryOperandConversion> ResolvedValueConversions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Returns the numeric conversion selected during binding for the given value boundary.
+	/// </summary>
+	public bool TryGetResolvedValueConversion(SyntaxNode boundary, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out BinaryOperandConversion? conversion)
+	{
+		return ResolvedValueConversions.TryGetValue(boundary, out conversion);
+	}
+
+	/// <summary>
 	/// Selected builtin scalar unary operations from ordinary validation.
 	/// Unsupported forms and user-defined operators have no scalar entry.
 	/// </summary>

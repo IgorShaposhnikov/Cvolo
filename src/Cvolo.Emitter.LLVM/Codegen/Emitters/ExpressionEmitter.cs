@@ -1107,7 +1107,7 @@ internal sealed class ExpressionEmitter(
 		}
 
 		var right = Emit(bin.Right);
-		if (BindingContext.ResolvedValueConversions.TryGetValue(bin, out var selectedConversion))
+		if (BindingContext.TryGetResolvedValueConversion(bin, out var selectedConversion))
 		{
 			right = ApplyBinaryConversion(right, selectedConversion, "store");
 			rTy = selectedConversion.TargetType;

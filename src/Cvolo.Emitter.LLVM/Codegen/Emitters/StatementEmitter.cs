@@ -279,7 +279,7 @@ internal sealed class StatementEmitter(
 
 			if (materialized is null && type is not null)
 			{
-				if (BindingContext.ResolvedValueConversions.TryGetValue(ret, out var selectedConversion))
+				if (BindingContext.TryGetResolvedValueConversion(ret, out var selectedConversion))
 				{
 					value = coercion.CoerceIntegerWidth(value, selectedConversion.SourceType, selectedConversion.TargetType);
 					value = coercion.CoerceIntegerToFloating(value, selectedConversion.SourceType, selectedConversion.TargetType, "ret_int_to_fp");
