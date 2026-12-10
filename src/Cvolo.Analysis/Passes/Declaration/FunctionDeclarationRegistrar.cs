@@ -712,19 +712,13 @@ internal sealed class FunctionDeclarationRegistrar(BindingContext context)
 		var clone = new FunctionDeclarationSyntax(func.Span, func.ReturnType, func.Name, func.GenericParameters, func.Parameters, func.Body!, filteredAttributes, func.Modifier, func.Receiver, func.Visibility, callingConvention: func.CallingConvention, bindingKind: func.BindingKind, genericParameterConstraints: func.GenericParameterConstraints, genericParameterDefaults: func.GenericParameterDefaults);
 		DeclareFunction(clone);
 
-		// Locate the symbol the normal path just registered to tag it for export.
-		var mangledName = func.Name is "main" or "Main" ? "main" : context.GetMangledName(func.Name, context.CurrentNamespace);
-		var paramTypes = new List<TypeSymbol>();
-		foreach (var p in func.Parameters)
-		{
-			if (context.ResolveType(p.Type) is { } paramType)
-				paramTypes.Add(paramType);
-		}
-
-		var overloadedMangledName = context.GetOverloadedMangledName(mangledName, paramTypes);
-		if (context.Globals.Lookup(overloadedMangledName) is not FunctionSymbol fnSym)
+		// The filtered declaration is an attribute-validation adapter, not a
+		// second callable. Publish the selected symbol under the written
+		// declaration used by body binding, HIR and source navigation.
+		if (!context.DeclaredFunctionSymbols.Remove(clone, out var fnSym))
 			return;
 
+		context.DeclaredFunctionSymbols.Add(func, fnSym);
 		fnSym.IsExported = true;
 		fnSym.ExposeName = exportName;
 		fnSym.CallingConvention = convention;

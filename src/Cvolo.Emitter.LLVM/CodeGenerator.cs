@@ -243,16 +243,10 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 							|| bindingContext.ProtocolFunctionTemplates.ContainsKey(exportIfaceTemplateName))
 							continue;
 
-						var exportedMangledName = (exportFunc.Name == "main" || exportFunc.Name == "Main")
-							? "main"
-							: bindingContext.GetMangledName(exportFunc.Name, ns);
-
-						var exportedParamTypes = exportFunc.Parameters.Select(p => bindingContext.ResolveType(p.Type)!).ToList();
-						var exportedOverloadedName = bindingContext.GetOverloadedMangledName(exportedMangledName, exportedParamTypes);
-
-						if (emittedFunctionNames.Add(exportedOverloadedName))
+						if (bindingContext.DeclaredFunctionSymbols.TryGetValue(exportFunc, out var symbol)
+							&& symbol.IsExported && emittedFunctionNames.Add(symbol.Name))
 						{
-							_functions.EmitBody(exportFunc, exportedOverloadedName);
+							_functions.EmitBody(exportFunc, symbol.Name);
 						}
 					}
 				}
