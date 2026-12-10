@@ -34,8 +34,9 @@ internal sealed class MirLowerer
 		internal List<(MirBlockId Invocation, MirBlockId Continuation)> Routes { get; } = [];
 	}
 
-	private sealed class ExitFrame
+	private sealed class ExitFrame(HirRegionId scope)
 	{
+		internal HirRegionId Scope { get; } = scope;
 		internal List<CleanupAction> Actions { get; } = [];
 	}
 
@@ -113,7 +114,7 @@ internal sealed class MirLowerer
 
 	private void LowerRegion(HirRegion region, TryFrame? attempt = null)
 	{
-		var frame = new ExitFrame();
+		var frame = new ExitFrame(region.Id);
 		_exitFrames.Add(frame);
 		foreach (var id in region.Statements)
 		{
@@ -168,7 +169,7 @@ internal sealed class MirLowerer
 					break;
 
 				case HirDefer defer:
-					RegisterDefer(defer, region.Id, frame);
+					RegisterDefer(defer, region.Id);
 					break;
 
 				case HirTry attemptRegion:
@@ -238,12 +239,22 @@ internal sealed class MirLowerer
 		_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()));
 	}
 
-	private void RegisterDefer(HirDefer defer, HirRegionId scope, ExitFrame frame)
+	/// <summary>
+	/// A targeted action belongs to the selected enclosing activation.
+	/// Cross-scope captures remain unsupported until their lifetime is
+	/// represented. The graph verifier rejects non-dominating or repeated
+	/// registrations rather than making them unconditional.
+	/// </summary>
+	private void RegisterDefer(HirDefer defer, HirRegionId scope)
 	{
-		if (_cleanupDepth != 0 || defer.Scope != scope)
+		if (_cleanupDepth != 0 || defer.Scope != scope && (!defer.IsTargeted || !defer.Captures.IsEmpty))
 			throw Unsupported(defer);
 
-		var action = CreateCleanup(defer.Action, scope, defer.Id, defer.Origin);
+		var frame = _exitFrames.LastOrDefault(candidate => candidate.Scope == defer.Scope);
+		if (frame is null)
+			throw Unsupported(defer);
+
+		var action = CreateCleanup(defer.Action, defer.Scope, defer.Id, defer.Origin);
 		frame.Actions.Add(action);
 		_builder.Append(new MirDeferRegister(defer.Origin, defer.Id, action.Plan.Scope, defer.Captures));
 	}
@@ -1274,7 +1285,7 @@ internal sealed class MirLowerer
 		}
 
 		var exits = new List<MirBlockId>();
-		var finallyFrame = new ExitFrame();
+		var finallyFrame = new ExitFrame(control);
 		if (attempt.Finally is { } finallyRegion)
 			finallyFrame.Actions.Add(CreateCleanup(finallyRegion, control, null, finallyRegion.Origin));
 

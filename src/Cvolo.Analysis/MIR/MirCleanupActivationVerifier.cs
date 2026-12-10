@@ -8,8 +8,8 @@ namespace Cvolo.Analysis.MIR;
 /// Checks activation and discharge for lexical defer and finally, including
 /// repeated loop activations. Shared cleanup bodies are
 /// traversed with the actual invocation context; a resume never branches
-/// to another invocation's continuation. Ownership and dynamic targeted
-/// registration require the later resource/effect proof.
+/// to another invocation's continuation. Targeted actions are ordered within
+/// their owning activation, not within the registering child scope.
 /// </summary>
 internal static class MirCleanupActivationVerifier
 {
@@ -81,10 +81,17 @@ internal static class MirCleanupActivationVerifier
 							return false;
 					}
 
-					if (active.IsEmpty || active[^1] != enter.Action)
+					var owner = scopes[enter.Action].Parent;
+					var last = active.Length - 1;
+					while (last >= 0 && scopes[active[last]].Parent != owner)
+					{
+						last--;
+					}
+
+					if (last < 0 || active[last] != enter.Action)
 						return false;
 
-					active = active.RemoveAt(active.Length - 1);
+					active = active.RemoveAt(last);
 
 					if (enter.Staged is { } staged && !Consume(staged, ref owners))
 						return false;
