@@ -105,8 +105,11 @@ public sealed partial class BindingContext
 		// Both ordinary validation and replay provide selected descriptors.
 		// The adapter publishes only completely represented, verified bodies;
 		// this does not turn ordinary validation into a reusable query result.
-		if (hasNewErrors || CurrentUnit is null
-			|| !DeclaredFunctionSymbols.TryGetValue(declaration, out var callable))
+		if (hasNewErrors || CurrentUnit is null)
+			return;
+
+		var callable = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
+		if (callable is null)
 			return;
 
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath, aggregateInputs);

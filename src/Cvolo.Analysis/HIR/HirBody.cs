@@ -133,8 +133,12 @@ internal sealed record HirResultValue(HirOperationId Id, HirOrigin Origin, TypeI
 internal sealed record HirCatchValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Operand, HirOperationId Fallback) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// A selected call evaluates its receiver place before the written arguments.
+/// The receiver is separate from declared argument ordinals and default origins.
+/// </summary>
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
-	ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type)
+	ImmutableArray<HirOperationId> Arguments, HirOperationId? ReceiverPlace = null) : HirValue(Id, Origin, Type)
 {
 	internal HirSignature Signature => Selection.Signature;
 	internal int WrittenArgumentCount => Selection.WrittenArgumentCount;
@@ -286,6 +290,12 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// </summary>
 	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } =
 		ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
+
+	/// <summary>
+	/// The synthetic receiver parameter of an instance body, if present.
+	/// It is reference storage, not a copied owner value.
+	/// </summary>
+	internal HirLocalId? Receiver { get; init; }
 
 	internal HirOperation GetOperation(HirOperationId id)
 	{

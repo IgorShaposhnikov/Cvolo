@@ -1,6 +1,8 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.HIR;
@@ -593,4 +595,311 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+
+	/// <summary>
+	/// Discarding a scalar result retains the selected call and its effective
+	/// arguments without treating the expression as a void-returning call.
+	/// </summary>
+	[Fact]
+	public void DiscardedScalarCallRetainsSelectedReturnType()
+	{
+		var (_, context) = AnalyzeProject("DefaultFunctionParameters/DiscardedBoundCall.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var statement = Assert.Single(body.Operations.OfType<HirExpressionStatement>());
+		var call = Assert.IsType<HirCall>(body.GetOperation(statement.Value));
+		Assert.Equal(TypeSymbol.Int.Identity, call.Type);
+		Assert.Equal(TypeSymbol.Int.Identity, call.Signature.ReturnType);
+		Assert.IsType<HirDefault>(body.GetOperation(Assert.Single(call.Arguments)));
+
+		var invalid = call with { Type = TypeSymbol.Void.Identity };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DiscardedScalarCallPreservesNativeExecution(string optimization)
+	{
+		const string file = "DefaultFunctionParameters/DiscardedBoundCall.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("DiscardedBoundCall", "DefaultFunctionParameters");
+		Assert.Equal(0, runCode);
+		Assert.Equal("7", output.Trim());
+	}
+
+	/// <summary>
+	/// Associated calls retain the concrete selected declaration and declared
+	/// arguments without inventing an instance receiver for the owner type.
+	/// </summary>
+	[Fact]
+	public void AssociatedCallsPublishReceiverlessBoundOperations()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundAssociatedCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		foreach (var call in calls)
+		{
+			Assert.Equal(CallableKind.Associated, call.Selection.Kind);
+			Assert.Equal(0, call.Selection.ReceiverParameterCount);
+			Assert.Null(call.Selection.Receiver);
+			Assert.Equal(TypeSymbol.Int.Identity, call.Type);
+			var syntax = Assert.Single(context.ResolvedCalls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), call));
+			Assert.Equal(context.GetSelectedCallableIdentity(context.ResolvedCalls[syntax]), call.Signature.Callable);
+			Assert.All(call.Signature.Parameters, parameter => Assert.Equal(TypeSymbol.Int.Identity, parameter.Type));
+		}
+
+		Assert.Equal(2, calls[0].Arguments.Length);
+		Assert.IsType<HirDefault>(body.GetOperation(calls[0].Arguments[1]));
+		Assert.Single(calls[1].Arguments);
+		var invalid = calls[0] with { Selection = calls[0].Selection with { ReceiverParameterCount = 1 } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void AssociatedCallsPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundAssociatedCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundAssociatedCalls", "Objects");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// A direct local receiver is an addressable place evaluated before the
+	/// declared operands. Omitted arguments retain receiver-adjusted ordinals.
+	/// </summary>
+	[Fact]
+	public void InstanceCallsRetainLocalReceiverAndDefaultOrigin()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundInstanceCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		foreach (var call in calls)
+		{
+			Assert.Equal(CallableKind.InstanceExtension, call.Selection.Kind);
+			var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+			Assert.Equal(HirPassingMode.ReadOnlyReference, receiver.PassingMode);
+			var place = Assert.IsType<HirLocalPlace>(body.GetOperation(call.ReceiverPlace!.Value));
+			Assert.Equal(place.Type, receiver.Source.Type);
+			Assert.True(place.Id.Ordinal < Assert.Single(call.Arguments).Ordinal);
+		}
+
+		var first = calls[0];
+		var omitted = Assert.IsType<HirDefault>(body.GetOperation(Assert.Single(first.Arguments)));
+		Assert.Equal(1, omitted.Origin.DefaultParameter);
+		var invalid = first with { ReceiverPlace = null };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(first.Id.Ordinal, invalid) }));
+		var receiverPlace = Assert.IsType<HirLocalPlace>(body.GetOperation(first.ReceiverPlace!.Value));
+		var forged = receiverPlace with { IsWritable = !receiverPlace.IsWritable };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(forged.Id.Ordinal, forged) }));
+	}
+
+	/// <summary>
+	/// Reference receivers load the reference slot, then use its referent
+	/// place. A writable referent does not make the parameter slot writable.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadThrough", false)]
+	[InlineData("ReadThroughMutable", true)]
+	public void InstanceCallsRetainBorrowedReceiverPlace(string name, bool isMutable)
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundInstanceCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+		var place = Assert.IsType<HirDereferencePlace>(body.GetOperation(call.ReceiverPlace!.Value));
+		var load = Assert.IsType<HirLoad>(body.GetOperation(place.Reference));
+		var local = Assert.IsType<HirLocalPlace>(body.GetOperation(load.Place));
+		Assert.Equal(body.Locals[0].Id, local.Local);
+		Assert.False(local.IsWritable);
+		Assert.Equal(isMutable, place.IsWritable);
+		Assert.Equal(local.Type, receiver.Source.Type);
+		Assert.Equal(HirPassingMode.ReadOnlyReference, receiver.PassingMode);
+		Assert.True(place.Id.Ordinal < Assert.Single(call.Arguments).Ordinal);
+
+		var invalid = call with { ReceiverPlace = local.Id };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InstanceCallsPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundInstanceCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundInstanceCalls", "Objects");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Concrete extension bodies use the registered callable and the exact
+	/// enclosing receiver parameter, preserving its distinct access mode.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadViaSibling", false)]
+	[InlineData("UpdateViaSibling", true)]
+	public void ExtensionBodiesRetainImplicitThis(string name, bool isMutable)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Counter");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == name);
+		var symbol = Assert.IsType<FunctionSymbol>(context.FindDeclaredExtensionSymbol(declaration));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Equal(body.Locals[0].Id, body.Receiver);
+		Assert.False(body.Locals[0].IsMutable);
+
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+		Assert.Equal(HirReceiverKind.ImplicitThis, receiver.Source.Kind);
+		Assert.Equal(isMutable, receiver.Source.IsMutable);
+		var place = Assert.IsType<HirDereferencePlace>(body.GetOperation(call.ReceiverPlace!.Value));
+		Assert.Equal(isMutable, place.IsWritable);
+		var reference = Assert.IsType<HirLoad>(body.GetOperation(place.Reference));
+		var local = Assert.IsType<HirLocalPlace>(body.GetOperation(reference.Place));
+		Assert.Equal(body.Receiver, local.Local);
+		Assert.False(HirVerifier.IsValid(body with { Receiver = null }));
+	}
+
+	[Fact]
+	public void AssociatedBodyRetainsItsRegisteredCallableWithoutReceiver()
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Counter");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == "Twice");
+		var symbol = Assert.IsType<FunctionSymbol>(context.FindDeclaredExtensionSymbol(declaration));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Null(body.Receiver);
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Single(body.Signature.Parameters);
+		Assert.Single(body.Operations.OfType<HirBinary>());
+	}
+
+	/// <summary>
+	/// Lifted and explicitly qualified receiver fields denote the same logical
+	/// slot, with the access mode of the enclosing receiver reference.
+	/// </summary>
+	[Theory]
+	[InlineData("Read", false)]
+	[InlineData("ReadExplicit", false)]
+	[InlineData("Update", true)]
+	[InlineData("UpdateExplicit", true)]
+	public void ExtensionFieldsRetainSelectedReceiverSlot(string name, bool isWrite)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Counter");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var field = Assert.Single(body.Operations.OfType<HirFieldPlace>());
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[field.Owner]);
+		Assert.Equal("Value", shape.Fields[field.FieldOrdinal].Name);
+		Assert.Equal(TypeSymbol.Int.Identity, field.Type);
+		Assert.Equal(isWrite, field.IsWritable);
+		var receiver = Assert.IsType<HirDereferencePlace>(body.GetOperation(field.Receiver));
+		var reference = Assert.IsType<HirLoad>(body.GetOperation(receiver.Reference));
+		var slot = Assert.IsType<HirLocalPlace>(body.GetOperation(reference.Place));
+		Assert.Equal(body.Receiver, slot.Local);
+		if (isWrite)
+		{
+			Assert.Equal(field.Id, Assert.Single(body.Operations.OfType<HirAssignment>()).Place);
+		}
+		else
+		{
+			Assert.Contains(body.Operations.OfType<HirLoad>(), load => load.Place == field.Id);
+		}
+
+		var invalid = field with { FieldOrdinal = shape.Fields.Length };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(field.Id.Ordinal, invalid) }));
+	}
+
+	/// <summary>
+	/// Nested field projections preserve each declaration slot and the
+	/// enclosing receiver's access capability.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadNested", false)]
+	[InlineData("UpdateNested", true)]
+	public void NestedExtensionFieldsRetainProjectionChain(string name, bool isMutable)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Holder");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var fields = body.Operations.OfType<HirFieldPlace>().ToArray();
+		Assert.Equal(2, fields.Length);
+		Assert.Equal(fields[0].Id, fields[1].Receiver);
+		Assert.Equal("Item", Assert.IsType<HirStructShape>(body.StorageShapes[fields[0].Owner]).Fields[fields[0].FieldOrdinal].Name);
+		Assert.Equal("Value", Assert.IsType<HirStructShape>(body.StorageShapes[fields[1].Owner]).Fields[fields[1].FieldOrdinal].Name);
+		Assert.All(fields, field => Assert.Equal(isMutable, field.IsWritable));
+	}
+
+	[Theory]
+	[InlineData("ReadItem", false)]
+	[InlineData("UpdateItem", true)]
+	public void LiftedFieldCallsRetainSelectedReceiverProjection(string name, bool isMutable)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundExtensionBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Holder");
+		var declaration = Assert.Single(extension.Methods, method => method.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		var source = Assert.IsType<HirReceiver>(call.Selection.Receiver).Source;
+		Assert.NotNull(source.ReceiverField);
+		var projection = Assert.IsType<HirFieldPlace>(body.GetOperation(call.ReceiverPlace!.Value));
+		Assert.Equal(source.ReceiverField!.Value.Ordinal, projection.FieldOrdinal);
+		Assert.Equal(isMutable, projection.IsWritable);
+		Assert.Equal("Item", Assert.IsType<HirStructShape>(body.StorageShapes[projection.Owner]).Fields[projection.FieldOrdinal].Name);
+
+		var invalid = call with { Selection = call.Selection with { Receiver = call.Selection.Receiver! with { Source = source with { ReceiverField = null } } } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ExtensionBodiesPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundExtensionBodies.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundExtensionBodies", "Objects");
+		Assert.Equal(0, runCode);
+	}
 }

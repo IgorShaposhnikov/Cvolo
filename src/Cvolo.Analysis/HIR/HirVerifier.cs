@@ -31,6 +31,10 @@ internal static class HirVerifier
 				return false;
 		}
 
+		if (body.Receiver is { } receiverLocal && (body.Signature.Parameters.IsEmpty
+			|| receiverLocal != body.Locals[0].Id || body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape))
+			return false;
+
 		var uses = new int[body.Operations.Length];
 		var regionIds = new HashSet<HirRegionId>();
 		for (var index = 0; index < body.Operations.Length; index++)
@@ -233,12 +237,27 @@ internal static class HirVerifier
 
 				case HirCall call:
 				{
-					if (!call.Selection.IsValid() || call.Selection.ReceiverParameterCount != 0 || call.Selection.IsDelegate
+					if (!call.Selection.IsValid() || call.Selection.IsDelegate
+						|| call.Selection.Kind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
+						|| call.Selection.ReceiverParameterCount != (call.Selection.Kind == CallableKind.InstanceExtension ? 1 : 0)
+						|| (call.ReceiverPlace is not null) != (call.Selection.ReceiverParameterCount == 1)
 						|| call.Selection.IsVariadic || call.Signature.Callable.IsDependent || !call.Type.Equals(call.Signature.ReturnType)
 						|| !IsReturnStorage(body, call.Type)
 						|| call.Arguments.Length != call.Signature.Parameters.Length
 						|| call.WrittenArgumentCount < 0 || call.WrittenArgumentCount > call.Arguments.Length)
 						return false;
+
+					if (call.ReceiverPlace is { } receiverId)
+					{
+						if (Use(receiverId) is not HirPlace receiverPlace || call.Selection.Receiver is not { } receiver
+							|| !MatchesReceiverSource(body, receiverPlace, receiver.Source)
+							|| receiver.Origin != call.Origin || receiverPlace.Origin != receiver.Origin
+							|| receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+							|| !receiver.ParameterType.MatchesReference(receiverPlace.Type, receiver.PassingMode == HirPassingMode.MutableReference)
+							|| receiver.PassingMode == HirPassingMode.MutableReference && !receiverPlace.IsWritable
+							|| call.Arguments.Any(argument => argument.Ordinal <= receiverId.Ordinal))
+							return false;
+					}
 
 					for (var argumentIndex = 0; argumentIndex < call.Arguments.Length; argumentIndex++)
 					{
@@ -258,7 +277,7 @@ internal static class HirVerifier
 								return false;
 						}
 						else if (argument is not HirDefault omitted || omitted.Value != parameter.Default
-							|| omitted.Origin.DefaultParameter != argumentIndex || selected?.Kind != CallArgumentConversionKind.DefaultMaterialization)
+							|| omitted.Origin.DefaultParameter != argumentIndex + call.Selection.ReceiverParameterCount || selected?.Kind != CallArgumentConversionKind.DefaultMaterialization)
 						{
 							return false;
 						}
@@ -564,7 +583,9 @@ internal static class HirVerifier
 				case HirExpressionStatement statement:
 				{
 					var discarded = Operand(statement.Value);
-					if (discarded is not HirMutation && (discarded is not (HirCall or HirOptionalChain) || !discarded.Type.Equals(TypeSymbol.Void.Identity)))
+					if (discarded is not HirMutation
+						&& !(discarded is HirCall callValue && (IsScalar(callValue.Type) || callValue.Type.Equals(TypeSymbol.Void.Identity)))
+						&& !(discarded is HirOptionalChain chainValue && chainValue.Type.Equals(TypeSymbol.Void.Identity)))
 						return false;
 
 					break;
@@ -770,6 +791,44 @@ internal static class HirVerifier
 		};
 	}
 
+	/// <summary>
+	/// A selected local receiver is either the original place or a single
+	/// dereference of a load from that place. Implicit this uses the enclosing
+	/// receiver parameter's referent capability, not its slot mutability.
+	/// </summary>
+	private static bool MatchesReceiverSource(HirBody body, HirPlace place, HirReceiverSource source)
+	{
+		if (source.ReceiverField is { } field)
+		{
+			return source.Kind == HirReceiverKind.ExplicitValue && place is HirFieldPlace projection
+				&& projection.Owner.Equals(field.Owner) && projection.Type.Equals(field.Type) && projection.FieldOrdinal == field.Ordinal
+				&& body.GetOperation(projection.Receiver) is HirDereferencePlace owner
+				&& body.GetOperation(owner.Reference) is HirLoad ownerLoad
+				&& body.GetOperation(ownerLoad.Place) is HirLocalPlace ownerSlot && body.Receiver == ownerSlot.Local
+				&& owner.Origin == place.Origin && ownerLoad.Origin == place.Origin && ownerSlot.Origin == place.Origin;
+		}
+
+		HirLocalPlace? local = place as HirLocalPlace;
+		if (place is HirDereferencePlace dereference
+			&& body.GetOperation(dereference.Reference) is HirLoad load
+			&& body.GetOperation(load.Place) is HirLocalPlace reference
+			&& reference.Origin == place.Origin && load.Origin == place.Origin)
+		{
+			local = reference;
+		}
+
+		if (local is null || !local.Type.Equals(source.Type))
+			return false;
+
+		return source.Kind switch
+		{
+			HirReceiverKind.ExplicitValue => local.IsWritable == source.IsMutable,
+			HirReceiverKind.ImplicitThis => source.StoragePath == "this" && body.Receiver == local.Local
+				&& place is HirDereferencePlace && place.IsWritable == source.IsMutable,
+			_ => false
+		};
+	}
+
 	private static bool MatchesCallConversion(HirValue argument, HirArgumentConversion selected)
 	{
 		if (!argument.Type.Equals(selected.Target))
@@ -932,7 +991,7 @@ internal static class HirVerifier
 				HirOptionValue { Payload: { } payload } => Visit(payload),
 				HirResultValue { Payload: { } payload } => Visit(payload),
 				HirCatchValue catcher => Visit(catcher.Operand) && Visit(catcher.Fallback),
-				HirCall call => call.Arguments.All(Visit),
+				HirCall call => (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
 				HirTry attempt => VisitTry(attempt),

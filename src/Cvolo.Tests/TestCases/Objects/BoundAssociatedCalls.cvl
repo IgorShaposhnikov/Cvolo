@@ -1,0 +1,40 @@
+/// <summary>
+/// Feature: Bound associated calls retain concrete callable identity,
+/// default arguments and substituted generic owner parameter types.
+/// </summary>
+struct Calculator
+{
+    int Value;
+}
+
+extension Calculator
+{
+    int .Add(int value, int offset = 2)
+    {
+        return value + offset;
+    }
+}
+
+struct Box<T>
+{
+    T Value;
+}
+
+extension Box<T>
+{
+    T .Echo(T value)
+    {
+        return value;
+    }
+}
+
+int Calculate()
+{
+    int first = Calculator.Add(5);
+    return first + Box<int>.Echo(9);
+}
+
+int main()
+{
+    return Calculate() - 16;
+}

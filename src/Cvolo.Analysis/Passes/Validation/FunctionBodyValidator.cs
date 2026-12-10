@@ -355,9 +355,15 @@ internal sealed class FunctionBodyValidator(
 
 		if (extendedType is StructTypeSymbol st)
 		{
-			foreach (var field in st.Fields)
+			var fields = st.Fields;
+			for (var index = 0; index < fields.Count; index++)
 			{
-				localScope.Declare(new VariableSymbol(field.Name, field.Type, isMutable: true) { IsInitialized = true });
+				var field = fields[index];
+				localScope.Declare(new VariableSymbol(field.Name, field.Type, isMutable: true)
+				{
+					IsInitialized = true,
+					ReceiverField = (st.Identity, field.Type.Identity, index)
+				});
 			}
 		}
 		else if (extendedType is UnionTypeSymbol ut)

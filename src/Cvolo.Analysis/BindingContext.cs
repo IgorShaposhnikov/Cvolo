@@ -301,6 +301,12 @@ public sealed partial class BindingContext
 	internal Dictionary<UnaryExpressionSyntax, ResolvedScalarUnary> ResolvedScalarUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Selected logical field slots reached through the enclosing receiver.
+	/// Both lifted identifiers and explicit this accesses retain the same slot.
+	/// </summary>
+	internal Dictionary<ExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedReceiverFields { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Exact variant selected during validation of a canonical Option or
 	/// attributed Result literal. This adapter is revision-local.
 	/// </summary>
