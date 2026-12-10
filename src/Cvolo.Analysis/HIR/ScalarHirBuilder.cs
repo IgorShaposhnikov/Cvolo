@@ -58,7 +58,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		var receiverCount = callable.IsInstanceExtension || isConstructor ? 1 : 0;
 		if (!isConstructor && callable.ReturnType is PointerTypeSymbol reference
-			&& IsScalar(reference.ReferencedType) && CaptureReference(reference))
+			&& CaptureReference(reference)
+			&& (IsScalar(reference.ReferencedType) || _shapes.GetValueOrDefault(reference.ReferencedType.Identity) is HirStructShape { Destructor: null } structure
+				&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))))
 		{
 			_referenceReturn = reference.Identity;
 		}

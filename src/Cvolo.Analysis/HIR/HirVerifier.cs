@@ -25,7 +25,9 @@ internal static class HirVerifier
 			|| !(IsReturnStorage(body, body.Signature.ReturnType)
 				|| body.LambdaOrigin is null && body.ForwardingThunk is null
 					&& body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirReferenceShape returnedReference
-					&& IsScalar(returnedReference.Referent))
+					&& (IsScalar(returnedReference.Referent)
+						|| body.StorageShapes.GetValueOrDefault(returnedReference.Referent) is HirStructShape { Destructor: null } returnedStructure
+							&& returnedStructure.Fields.All(field => IsScalar(field.Type))))
 			|| body.Locals.Length < body.Signature.Parameters.Length
 			|| body.Specialization is { } specialization && (specialization.IsDependent
 				|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))

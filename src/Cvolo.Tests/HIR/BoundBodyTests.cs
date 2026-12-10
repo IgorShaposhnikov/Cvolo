@@ -15,6 +15,31 @@ public sealed class BoundBodyTests : CompilerTestBase
 {
 	private const string File = "DefaultFunctionParameters/ScalarBoundBody.cvl";
 
+	/// <summary>
+	/// A returned aggregate reference retains the exact parameter identity
+	/// on each branch rather than copying the selected aggregate.
+	/// </summary>
+	[Fact]
+	public void AggregateReferenceReturnRetainsParameterProvenance()
+	{
+		var (_, context) = AnalyzeProject("Provenance/ReassignedRefParamReturn.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "ChooseMax");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var reference = Assert.IsType<HirReferenceShape>(body.StorageShapes[body.Signature.ReturnType]);
+		Assert.False(reference.IsMutable);
+		var referent = Assert.IsType<HirStructShape>(body.StorageShapes[reference.Referent]);
+		Assert.Equal(new[] { "X", "Y" }, referent.Fields.Select(field => field.Name));
+		var returns = body.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(2, returns.Length);
+
+		var selected = returns.Select(ret => Assert.IsType<HirLocalReference>(body.GetOperation(ret.Value!.Value))).ToArray();
+		Assert.Equal(new[] { body.Locals[0].Id, body.Locals[1].Id }, selected.Select(value => value.Local));
+		Assert.All(selected, value => Assert.Equal(reference.Type, value.Type));
+	}
+
 	[Fact]
 	public void ScalarBodyPublishesSelectedOperationsAndDefaultOrigins()
 	{
