@@ -16,7 +16,7 @@ public sealed class BoundRecoveryTests : CompilerTestBase
 	{
 		var (units, context) = AnalyzeProject("Generics/BoundRecoveryBodies.cvl");
 		Assert.True(context.Diagnostics.HasErrors);
-		var unit = Assert.Single(units, candidate => Path.GetFileName(candidate.Context.FilePath) == "BoundRecoveryBodies.cvl");
+		var unit = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<Cvolo.Core.AST.Base.CompilationUnitSyntax>>(units), candidate => Path.GetFileName(candidate.Context.FilePath) == "BoundRecoveryBodies.cvl");
 		var declarations = unit.Members.OfType<FunctionDeclarationSyntax>().ToDictionary(function => function.Name);
 
 		foreach (var name in new[] { "InvalidBoundBody", "UninitializedBoundBody" })

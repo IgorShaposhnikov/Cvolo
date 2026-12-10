@@ -14,7 +14,7 @@ public sealed class BoundFormattingTests : CompilerTestBase
 	[Fact]
 	public void ConsoleInterpolationRetainsOrderedSelectedCalls()
 	{
-		var (_, context) = AnalyzeProject("FormattingContracts/BoundConsoleInterpolation.cvl");
+		var (_, context) = AnalyzeProject("FormattingContracts/BoundConsoleInterpolation.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
 		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
@@ -172,6 +172,11 @@ public sealed class BoundFormattingTests : CompilerTestBase
 		var receiver = body.Locals[writes[0].Receiver.Ordinal];
 		Assert.IsType<HirFormatterShape>(body.StorageShapes[receiver.Type]);
 		Assert.All(writes, write => Assert.Equal(receiver.Id, write.Receiver));
+		var borrow = Assert.Single(body.Operations.OfType<HirBorrow>());
+		Assert.Equal(receiver.Id, Assert.IsType<HirLocalPlace>(body.GetOperation(borrow.Place)).Local);
+		Assert.True(borrow.IsMutable);
+		var call = Assert.Single(body.Operations.OfType<HirCall>(), invocation => invocation.Arguments.Contains(borrow.Id));
+		Assert.Equal(borrow.Type, call.Signature.Parameters[0].Type);
 		Assert.IsType<HirMemberFormatting>(Assert.IsType<HirFormatterValue>(Assert.Single(writes[0].Segments)).Selection);
 		var interpolation = writes[2];
 		Assert.Equal(2, interpolation.Segments.Length);
