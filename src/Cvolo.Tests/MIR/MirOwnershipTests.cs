@@ -524,6 +524,61 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
 	}
 
+	/// <summary>
+	/// A selected destructor effect invalidates exposed local slot facts,
+	/// but preserves unrelated private local state and transferred roots.
+	/// Both symbolic and actual elaborated edge operations are analyzed.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void CleanupEffectsInvalidateOnlyExposedArrayFacts(bool elaborated)
+	{
+		var (_, graph) = Lower("BoundCleanupArrayEffects", "Calculate");
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		var arrays = graph.Locals.Where(local => graph.StorageShapes.GetValueOrDefault(local.Type) is HirArrayShape).ToArray();
+		Assert.Equal(2, arrays.Length);
+		var edge = Assert.Single(graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)),
+			candidate => candidate.CleanupOperations.Any(operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor));
+		var source = Assert.Single(graph.Blocks, block => MirControlFlow.Successors(block.Terminator).Contains(edge));
+		var obligations = graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)];
+		var flow = new MirArrayStateFlow(graph, scopes, elaborated);
+		var exposed = arrays[0].Id;
+		var privateOwner = arrays[1].Id;
+		var initial = MirArrayStateFlow.Snapshot.Empty;
+		var state = initial with
+		{
+			Locals = initial.Locals.Add(exposed, MirArrayStateFlow.Mask.Live).Add(privateOwner, MirArrayStateFlow.Mask.Live)
+		};
+		var borrowBlock = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirBorrow>().Any());
+		var borrow = Assert.Single(borrowBlock.Instructions.OfType<MirBorrow>());
+		Assert.True(flow.Apply(borrowBlock, borrowBlock.Instructions.IndexOf(borrow), [], ref state, true));
+		Assert.Contains(exposed, state.Exposed);
+		Assert.DoesNotContain(privateOwner, state.Exposed);
+
+		// Inject a subsequently established slot fact to isolate the effect
+		// transfer from the independent source-level alias checker.
+		state = state with { Locals = state.Locals.SetItem(exposed, MirArrayStateFlow.Mask.Live) };
+		foreach (var instructionBlock in graph.Blocks)
+		{
+			foreach (var instruction in instructionBlock.Instructions.Where(instruction => instruction is MirDestroyOld or MirDiscardOwner))
+			{
+				var effectState = state;
+				Assert.True(flow.Apply(instructionBlock, instructionBlock.Instructions.IndexOf(instruction), [], ref effectState, true));
+				Assert.Equal(MirArrayStateFlow.Availability.Unknown, effectState.Locals[exposed].At(0));
+				Assert.Equal(MirArrayStateFlow.Availability.Live, effectState.Locals[privateOwner].At(0));
+			}
+		}
+		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDestroyOld>()));
+		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()));
+
+		var after = flow.Follow(edge, state, obligations);
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, after.Locals[exposed].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, after.Locals[privateOwner].At(0));
+		state = state with { Locals = state.Locals.SetItem(exposed, MirArrayStateFlow.Mask.Moved) };
+		Assert.True(flow.Follow(edge, state, obligations).Locals[exposed].RootMoved);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");

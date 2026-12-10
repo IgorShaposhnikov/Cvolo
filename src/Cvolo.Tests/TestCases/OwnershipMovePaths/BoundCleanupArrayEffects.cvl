@@ -1,0 +1,44 @@
+/// <summary>
+/// Feature: Inner scope cleanup runs before continuation with two
+/// independent outer array owners.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+Resource Make(int id)
+{
+	return Resource { Id: id };
+}
+
+int Calculate()
+{
+	var Resource[2] exposed = { Resource { Id: 1 }, Resource { Id: 2 } };
+	var Resource[2] independent = { Resource { Id: 3 }, Resource { Id: 4 } };
+	{
+		refvar Resource alias = refvar exposed[0];
+		Console.WriteLine(alias.Id);
+	}
+	{
+		var Resource inner = Resource { Id: 5 };
+		inner = Resource { Id: 6 };
+		Make(7);
+	}
+	return 0;
+}
+
+int main()
+{
+	return Calculate();
+}

@@ -29,7 +29,7 @@ internal static class MirCleanupActivationVerifier
 	}
 
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
-		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup)
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		var exits = new Dictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>();
@@ -42,7 +42,7 @@ internal static class MirCleanupActivationVerifier
 		var states = new Dictionary<Position, State>();
 		var pending = new Queue<Position>();
 		var visited = new HashSet<MirBlockId>();
-		var arrayFlow = new MirArrayStateFlow(body, scopes);
+		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated);
 		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, ImmutableHashSet<HirRegionId>.Empty, MirArrayStateFlow.Snapshot.Empty))
 			return false;
 
@@ -316,10 +316,11 @@ internal static class MirCleanupActivationVerifier
 					return false;
 			}
 
-			if (!RecordExit(new MirExitSite(source, edge.Target), edge.ExitedScopes, ref storage))
+			var site = new MirExitSite(source, edge.Target);
+			if (!RecordExit(site, edge.ExitedScopes, ref storage))
 				return false;
 
-			return Enqueue(new Position(edge.Target, invocation), active, owners, storage, registrations, arrayFlow.Follow(edge, arrays));
+			return Enqueue(new Position(edge.Target, invocation), active, owners, storage, registrations, arrayFlow.Follow(edge, arrays, exits[site]));
 		}
 
 		bool Enqueue(Position position, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners,
