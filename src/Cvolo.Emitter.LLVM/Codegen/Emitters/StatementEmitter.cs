@@ -278,7 +278,18 @@ internal sealed class StatementEmitter(
 			}
 
 			if (materialized is null && type is not null)
-				value = coercion.CoerceIntegerToFloating(value, type, expectedType, "ret_int_to_fp");
+			{
+				if (BindingContext.ResolvedValueConversions.TryGetValue(ret, out var selectedConversion))
+				{
+					value = coercion.CoerceIntegerWidth(value, selectedConversion.SourceType, selectedConversion.TargetType);
+					value = coercion.CoerceIntegerToFloating(value, selectedConversion.SourceType, selectedConversion.TargetType, "ret_int_to_fp");
+					value = coercion.CoerceFloatWidth(value, selectedConversion.SourceType, selectedConversion.TargetType);
+				}
+				else
+				{
+					value = coercion.CoerceIntegerToFloating(value, type, expectedType, "ret_int_to_fp");
+				}
+			}
 
 			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
 

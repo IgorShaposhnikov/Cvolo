@@ -804,7 +804,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), isParameter, isMutable)
 		{
-			IsHeapAllocated = isHeapAllocated
+			IsHeapAllocated = isHeapAllocated,
+			AllowsProjectionWrite = !isParameter && !isMutable && !isHeapAllocated
+				&& syntax is VariableDeclarationSyntax { Type: not null, IsExplicitVal: false }
+				&& _shapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } or HirArrayShape
+				&& !IsOwnedStorage(type)
 		};
 		if (!_scopes.Peek().TryAdd(name, local))
 			return false;
@@ -1083,7 +1087,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (declaration.Initializer is not null && (value is null || !value.Type.Equals(symbol.Type.Identity)))
 					return null;
 
-				if (value is null && (!symbol.IsMutable || symbol.Type.Equals(TypeSymbol.String)
+				if (value is null && (!symbol.IsMutable && !(declaration.Type is not null && !declaration.IsExplicitVal
+					&& _shapes.GetValueOrDefault(symbol.Type.Identity) is HirStructShape { Destructor: null } or HirArrayShape)
+					|| symbol.Type.Equals(TypeSymbol.String)
 					|| _shapes.GetValueOrDefault(symbol.Type.Identity) is HirDelegateShape))
 					return null;
 
@@ -2273,7 +2279,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			if (!selected || BindValue(index.Index) is not { } subscript || !subscript.Type.Equals(TypeSymbol.Int.Identity))
 				return null;
 
-			return Add(new HirIndexPlace(NextId(), Origin(index), shape.Element, array.IsWritable, array.Id, subscript.Id, shape.Extent));
+			return Add(new HirIndexPlace(NextId(), Origin(index), shape.Element, IsProjectionWritable(array), array.Id, subscript.Id, shape.Extent));
 		}
 
 		return null;
@@ -2345,13 +2351,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		};
 	}
 
+	private bool IsProjectionWritable(HirPlace receiver)
+	{
+		return receiver.IsWritable || receiver is HirLocalPlace local && _locals[local.Local.Ordinal].AllowsProjectionWrite;
+	}
+
 	private HirFieldPlace? ProjectReceiverField(HirOrigin origin, HirPlace receiver, (TypeIdentity Owner, TypeIdentity Type, int Ordinal) field)
 	{
 		if (!receiver.Type.Equals(field.Owner) || _shapes.GetValueOrDefault(field.Owner) is not HirStructShape structure
 			|| field.Ordinal < 0 || field.Ordinal >= structure.Fields.Length || !structure.Fields[field.Ordinal].Type.Equals(field.Type))
 			return null;
 
-		return Add(new HirFieldPlace(NextId(), origin, field.Type, receiver.IsWritable, receiver.Id, field.Owner, field.Ordinal));
+		return Add(new HirFieldPlace(NextId(), origin, field.Type, IsProjectionWritable(receiver), receiver.Id, field.Owner, field.Ordinal));
 	}
 
 	/// <summary>

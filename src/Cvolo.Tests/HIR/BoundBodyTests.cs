@@ -1080,6 +1080,12 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.IsType<HirFieldPlace>(body.GetOperation(mutations[0].Place));
 		Assert.Equal(ScalarUnaryKind.PrefixIncrement, mutations[1].Selection.Kind);
 		var index = Assert.IsType<HirIndexPlace>(body.GetOperation(mutations[1].Place));
+		var array = Assert.IsType<HirLocalPlace>(body.GetOperation(index.Receiver));
+		Assert.False(array.IsWritable);
+		Assert.True(index.IsWritable);
+		var arrayLocal = body.Locals[array.Local.Ordinal];
+		Assert.True(arrayLocal.AllowsProjectionWrite);
+		Assert.False(HirVerifier.IsValid(body with { Locals = body.Locals.SetItem(array.Local.Ordinal, arrayLocal with { AllowsProjectionWrite = false }) }));
 		Assert.IsType<HirCall>(body.GetOperation(index.Index));
 		var discard = Assert.Single(body.Operations.OfType<HirDiscard>());
 		var discarded = Assert.IsType<HirCall>(body.GetOperation(discard.Value));

@@ -41,6 +41,12 @@ internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Orig
 	/// independently of whether the stored value has a destructor.
 	/// </summary>
 	internal bool IsHeapAllocated { get; init; }
+
+	/// <summary>
+	/// Legacy bare typed aggregate storage permits member and element writes
+	/// without permitting reassignment of the complete local binding.
+	/// </summary>
+	internal bool AllowsProjectionWrite { get; init; }
 }
 
 /// <summary>

@@ -49,6 +49,10 @@ internal static class HirVerifier
 				|| local.Origin.FilePath != body.Root.Origin.FilePath || local.Origin.DefaultParameter is not null)
 				return false;
 
+			if (local.AllowsProjectionWrite && (local.IsParameter || local.IsMutable || local.IsHeapAllocated || IsOwned(body, local.Type)
+				|| body.StorageShapes.GetValueOrDefault(local.Type) is not (HirStructShape { Destructor: null } or HirArrayShape)))
+				return false;
+
 			var parameter = index < body.Signature.Parameters.Length;
 			var captureIndex = index - body.Signature.Parameters.Length;
 			var capture = captureIndex >= 0 && captureIndex < body.CaptureSlots.Length;
@@ -651,7 +655,7 @@ internal static class HirVerifier
 
 				case HirFieldPlace field:
 					if (Use(field.Receiver) is not HirPlace fieldReceiver || !fieldReceiver.Type.Equals(field.Owner)
-						|| field.IsWritable != fieldReceiver.IsWritable
+						|| field.IsWritable != IsProjectionWritable(body, fieldReceiver)
 						|| body.StorageShapes.GetValueOrDefault(field.Owner) is not HirStructShape structure
 						|| field.FieldOrdinal < 0 || field.FieldOrdinal >= structure.Fields.Length
 						|| !field.Type.Equals(structure.Fields[field.FieldOrdinal].Type))
@@ -672,7 +676,7 @@ internal static class HirVerifier
 					if (Use(projection.Receiver) is not HirPlace arrayReceiver
 						|| body.StorageShapes.GetValueOrDefault(arrayReceiver.Type) is not HirArrayShape arrayShape
 						|| !projection.Type.Equals(arrayShape.Element) || projection.Extent != arrayShape.Extent
-						|| projection.IsWritable != arrayReceiver.IsWritable
+						|| projection.IsWritable != IsProjectionWritable(body, arrayReceiver)
 						|| Operand(projection.Index) is not { } subscript || !subscript.Type.Equals(TypeSymbol.Int.Identity)
 						|| projection.Receiver.Ordinal >= projection.Index.Ordinal)
 						return false;
@@ -1182,7 +1186,7 @@ internal static class HirVerifier
 							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape && initialValue is not HirBorrow)
 							return false;
 					}
-					else if (!local.IsMutable || local.Type.Equals(TypeSymbol.String.Identity)
+					else if (!local.IsMutable && !local.AllowsProjectionWrite || local.Type.Equals(TypeSymbol.String.Identity)
 						|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape or HirDelegateShape)
 					{
 						return false;
@@ -1419,6 +1423,11 @@ internal static class HirVerifier
 	/// A formatter receiver is a sink local or a reference to that sink,
 	/// not an ordinary materializable value or place.
 	/// </summary>
+	private static bool IsProjectionWritable(HirBody body, HirPlace receiver)
+	{
+		return receiver.IsWritable || receiver is HirLocalPlace local && body.Locals[local.Local.Ordinal].AllowsProjectionWrite;
+	}
+
 	private static bool IsFormatterStorage(HirBody body, TypeIdentity type)
 	{
 		return body.StorageShapes.GetValueOrDefault(type) is HirFormatterShape
