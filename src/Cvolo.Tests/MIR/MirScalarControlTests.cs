@@ -1,0 +1,189 @@
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Tests.Core;
+
+namespace Cvolo.Tests.MIR;
+
+public sealed class MirScalarControlTests : CompilerTestBase
+{
+	/// <summary>
+	/// The selected shift guard uses the original value width, even
+	/// though the actual arithmetic operands have been widened.
+	/// </summary>
+	[Fact]
+	public void ShiftGuardRetainsOriginalWidthAndOperands()
+	{
+		var (hir, graph) = Lower("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", "Shift");
+		var source = Assert.Single(hir.Operations.OfType<HirBinary>());
+		var guard = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirIntegerBranch>());
+		Assert.Equal(source.EdgeChecks, guard.Checks);
+		Assert.Equal(32, guard.Checks.ValueBitWidth);
+		var left = Assert.IsType<MirIntegerConvert>(Value(graph, guard.Left));
+		Assert.Equal(TypeSymbol.Int.Identity, left.SourceType);
+		Assert.Equal(TypeSymbol.Long.Identity, left.Type);
+		var operation = Assert.IsType<MirScalarBinary>(graph.Blocks[guard.Valid.Target.Ordinal].Instructions[0]);
+		Assert.Equal(guard.Left, operation.Left);
+		Assert.Equal(guard.Right, operation.Right);
+		Assert.Equal(guard.Checks, operation.EdgeChecks);
+		Assert.Equal(MirTrapKind.IntegerDomain, Assert.IsType<MirTrap>(graph.Blocks[guard.Invalid.Target.Ordinal].Terminator).Kind);
+	}
+
+	/// <summary>
+	/// The divide and float-to-integer conversion retain explicit
+	/// terminating failure paths before the arithmetic or cast.
+	/// </summary>
+	[Fact]
+	public void FloatingAndIntegerDomainsAreGuarded()
+	{
+		var (_, graph) = Lower("NumericConversions/BoundNumericBoundaries.cvl", "Calculate");
+		var guards = graph.Blocks.Select(block => block.Terminator).OfType<MirIntegerBranch>().ToArray();
+		Assert.Equal(2, guards.Length);
+		var division = Assert.Single(guards, guard => guard.Checks.DivisorNonZero);
+		Assert.False(division.Checks.SignedMinMinusOne);
+		var cast = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirFloatCastBranch>());
+		Assert.Equal(TypeSymbol.Int.Identity, cast.Target);
+		var converted = Assert.IsType<MirScalarUnary>(graph.Blocks[cast.Valid.Target.Ordinal].Instructions[0]);
+		Assert.Equal(cast.Operand, converted.Operand);
+		Assert.Equal(ScalarUnaryKind.NumericCast, converted.Selection.Kind);
+		Assert.Equal(MirTrapKind.FloatingIntegerRange, Assert.IsType<MirTrap>(graph.Blocks[cast.Invalid.Target.Ordinal].Terminator).Kind);
+		Assert.NotEmpty(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirFloatingConvert>()));
+	}
+
+	/// <summary>
+	/// Short-circuit paths carry the actual evaluated LHS directly to
+	/// a boolean join. Only the other path contains the RHS call.
+	/// </summary>
+	[Fact]
+	public void LogicalAndSkipsRightInvocation()
+	{
+		var (hir, graph) = Lower("BinaryBinding/Builtins/BoundNumericBody.cvl", "main");
+		var logical = Assert.Single(hir.Operations.OfType<HirBinary>(), binary => binary.Builtin == BuiltinBinaryOperatorKind.BooleanLogicalAnd);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>(), branch => branch.Origin == logical.Origin);
+		Assert.Equal(branch.Condition, Assert.Single(branch.WhenFalse.Arguments));
+		var right = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		Assert.Single(right.Instructions.OfType<MirInvoke>());
+		var join = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		Assert.Equal(TypeSymbol.Bool.Identity, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		Assert.Equal(join.Id, Assert.IsType<MirGoto>(right.Terminator).Edge.Target);
+	}
+
+	/// <summary>
+	/// The selected Option result mode determines the actual value
+	/// forwarded on Some and the lazy fallback on None.
+	/// </summary>
+	[Theory]
+	[InlineData("ExtractBound", true, false)]
+	[InlineData("PreserveBound", false, false)]
+	[InlineData("WrapBound", false, true)]
+	public void CoalesceKeepsSelectedResultMode(string name, bool extract, bool wrap)
+	{
+		var (hir, graph) = Lower("Coalesce/BoundFallback/BoundFallback.cvl", name);
+		var source = Assert.Single(hir.Operations.OfType<HirCoalesce>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var none = graph.Blocks[branch.None.Target.Ordinal];
+		var someEdge = Assert.IsType<MirGoto>(some.Terminator).Edge;
+		var noneEdge = Assert.IsType<MirGoto>(none.Terminator).Edge;
+		Assert.Equal(someEdge.Target, noneEdge.Target);
+		if (extract)
+			Assert.Equal(branch.Option, Assert.IsType<MirOptionPayload>(Value(graph, Assert.Single(someEdge.Arguments))).Option);
+		else
+			Assert.Equal(branch.Option, Assert.Single(someEdge.Arguments));
+
+		if (wrap)
+			Assert.IsType<MirTaggedValue>(Value(graph, Assert.Single(noneEdge.Arguments)));
+
+		if (extract)
+		{
+			Assert.Empty(some.Instructions.OfType<MirInvoke>());
+			Assert.Single(none.Instructions.OfType<MirInvoke>());
+		}
+
+		var join = graph.Blocks[someEdge.Target.Ordinal];
+		Assert.Equal(source.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+	}
+
+	/// <summary>
+	/// Projected mutations retain a single place for the old read and
+	/// store, and the side-effecting array index is invoked only once.
+	/// </summary>
+	[Fact]
+	public void MutationReusesEvaluatedFieldAndIndex()
+	{
+		var (hir, graph) = Lower("IncrementDecrement/BoundProjectedMutation.cvl", "Calculate");
+		foreach (var mutation in hir.Operations.OfType<HirMutation>())
+		{
+			var instructions = graph.Blocks.SelectMany(block => block.Instructions).ToArray();
+			var read = Assert.Single(instructions.OfType<MirRead>(), instruction => instruction.Origin == mutation.Origin);
+			var store = Assert.Single(instructions.OfType<MirStore>(), instruction => instruction.Origin == mutation.Origin);
+			Assert.Equal(read.Place, store.Place);
+		}
+
+		var index = Assert.Single(hir.Operations.OfType<HirIndexPlace>(), projection => hir.GetOperation(projection.Index) is HirCall);
+		var selected = Assert.IsType<HirCall>(hir.GetOperation(index.Index));
+		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()),
+			call => ReferenceEquals(call.Selection, selected.Selection));
+	}
+
+	/// <summary>
+	/// Neither a missing guard nor a guard for a different width can
+	/// authorize a potentially undefined primitive operation.
+	/// </summary>
+	[Theory]
+	[InlineData("missing-checks")]
+	[InlineData("wrong-shift-width")]
+	[InlineData("different-operand")]
+	public void RejectsMalformedIntegerGuard(string fault)
+	{
+		var (_, graph) = Lower("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", "Shift");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirIntegerBranch);
+		var guard = Assert.IsType<MirIntegerBranch>(block.Terminator);
+		var success = graph.Blocks[guard.Valid.Target.Ordinal];
+		var operation = Assert.IsType<MirScalarBinary>(success.Instructions[0]);
+		switch (fault)
+		{
+			case "missing-checks":
+				success = success with { Instructions = success.Instructions.SetItem(0, operation with { EdgeChecks = default }) };
+				break;
+
+			case "wrong-shift-width":
+			{
+				var checks = guard.Checks with { ValueBitWidth = 64 };
+				block = block with { Terminator = guard with { Checks = checks } };
+				success = success with { Instructions = success.Instructions.SetItem(0, operation with { EdgeChecks = checks }) };
+				break;
+			}
+
+			case "different-operand":
+				block = block with { Terminator = guard with { Right = guard.Left } };
+				break;
+
+			default:
+				throw new ArgumentOutOfRangeException(nameof(fault));
+		}
+
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block).SetItem(success.Id.Ordinal, success) };
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
+	{
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var result = MirLowerer.Lower(input);
+		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+		var graph = Assert.IsType<MirLoweredBody>(result).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph));
+		return (input.Body, graph);
+	}
+
+	private static MirInstruction Value(MirBody graph, MirValueId id)
+	{
+		Assert.Same(graph.Revision, id.Block.Revision);
+		return graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal];
+	}
+}

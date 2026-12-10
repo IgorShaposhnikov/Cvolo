@@ -1,5 +1,6 @@
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 
@@ -235,14 +236,29 @@ internal static class MirStructuralVerifier
 					case MirDefaultConstant literal when HirVerifier.IsValidScalarDefault(body.NativeIntegerBits, literal.Type, literal.Value):
 						break;
 
+					case MirFormDefault formation when formation.Formation is FormationContextKind.General or FormationContextKind.Embedded
+						&& MirTypeContracts.SupportsValue(formation.Type, body.StorageShapes)
+						&& HirDefaultRecipe.IsSupported(formation.Type, body.StorageShapes):
+						break;
+
 					case MirIntegerConvert conversion when Value(conversion.Operand, index) is { } original
 						&& original.Type.Equals(conversion.SourceType) && ScalarPrimitiveFacts.IsInteger(conversion.SourceType)
 						&& ScalarPrimitiveFacts.IsInteger(conversion.Type) && !conversion.SourceType.Equals(conversion.Type):
 						break;
 
-					case MirScalarUnary unary when Value(unary.Operand, index) is { } operand && unary.Selection.IsValid()
-						&& !unary.Selection.IsMutation && unary.Selection.Kind != ScalarUnaryKind.NumericCast
-						&& operand.Type.Equals(unary.Selection.OperandType) && unary.Type.Equals(unary.Selection.ResultType):
+					case MirFloatingConvert conversion when Value(conversion.Operand, index) is { } floating
+						&& floating.Type.Equals(conversion.SourceType) && ValidFloatingConversion(conversion):
+						break;
+
+					case MirOptionPayload payload when VerifyOptionPayload(payload, index):
+						break;
+
+					case MirVariantTest test when Value(test.Operand, index) is { } testedVariant && !IsOwned(testedVariant.Type)
+						&& MirTypeContracts.VariantPayload(testedVariant.Type, test.VariantOrdinal, body.StorageShapes) is not null
+						&& test.Type.Equals(TypeSymbol.Bool.Identity):
+						break;
+
+					case MirScalarUnary unary when VerifyUnary(unary, index):
 						break;
 
 					case MirScalarBinary binary when VerifyBinary(binary, index):
@@ -281,12 +297,34 @@ internal static class MirStructuralVerifier
 					return Place(live.Place, block.Instructions.Length) is MirIndexAddress selected
 						&& IsOwned(selected.Type) && VerifyGuard(live.Live, live.Unavailable, MirTrapKind.UnavailableOwner);
 
+				case MirIntegerBranch integer:
+					return integer.Checks != default && Value(integer.Left, block.Instructions.Length) is { } left
+						&& Value(integer.Right, block.Instructions.Length) is { } right
+						&& ScalarPrimitiveFacts.IsInteger(left.Type) && left.Type.Equals(right.Type)
+						&& VerifyGuard(integer.Valid, integer.Invalid, MirTrapKind.IntegerDomain)
+						&& body.Blocks[integer.Valid.Target.Ordinal].Instructions.FirstOrDefault() is MirScalarBinary guardedBinary
+						&& guardedBinary.Left == integer.Left && guardedBinary.Right == integer.Right && guardedBinary.EdgeChecks == integer.Checks;
+
+				case MirFloatCastBranch cast:
+					return Value(cast.Operand, block.Instructions.Length) is { } floatingSource && ScalarPrimitiveFacts.IsFloating(floatingSource.Type)
+						&& ScalarPrimitiveFacts.IsInteger(cast.Target) && VerifyGuard(cast.Valid, cast.Invalid, MirTrapKind.FloatingIntegerRange)
+						&& body.Blocks[cast.Valid.Target.Ordinal].Instructions.FirstOrDefault() is MirScalarUnary guardedCast
+						&& guardedCast.Operand == cast.Operand && guardedCast.Type.Equals(cast.Target)
+						&& guardedCast.Selection.Kind == ScalarUnaryKind.NumericCast;
+
+				case MirOptionBranch optional:
+					return Value(optional.Option, block.Instructions.Length) is { } option
+						&& body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape { IsNpo: false }
+						&& optional.Some.Target != optional.None.Target && VerifyEdge(optional.Some) && VerifyEdge(optional.None);
+
 				case MirTrap trap:
 					return block.Instructions.IsEmpty && flow!.Predecessors(block.Id) is { Count: 1 } sources
 						&& (body.Blocks[sources[0].Ordinal].Terminator switch
 						{
 							MirBoundsBranch guard => trap.Kind == MirTrapKind.Bounds && guard.Invalid.Target == block.Id,
 							MirLiveBranch guard => trap.Kind == MirTrapKind.UnavailableOwner && guard.Unavailable.Target == block.Id,
+							MirIntegerBranch guard => trap.Kind == MirTrapKind.IntegerDomain && guard.Invalid.Target == block.Id,
+							MirFloatCastBranch guard => trap.Kind == MirTrapKind.FloatingIntegerRange && guard.Invalid.Target == block.Id,
 							_ => false
 						});
 
@@ -633,6 +671,42 @@ internal static class MirStructuralVerifier
 					&& payload.Type.Equals(variant.Payload) && !payload.Type.Equals(TypeSymbol.Void.Identity);
 			}
 
+			bool ValidFloatingConversion(MirFloatingConvert conversion)
+			{
+				return conversion.Kind switch
+				{
+					BinaryNumericConversionKind.IntegerToFloating => ScalarPrimitiveFacts.IsInteger(conversion.SourceType)
+						&& ScalarPrimitiveFacts.IsFloating(conversion.Type),
+					BinaryNumericConversionKind.FloatToDouble => conversion.SourceType.Equals(TypeSymbol.Float.Identity)
+						&& conversion.Type.Equals(TypeSymbol.Double.Identity),
+					_ => false
+				};
+			}
+
+			bool VerifyUnary(MirScalarUnary unary, int use)
+			{
+				if (Value(unary.Operand, use) is not { } operand || !unary.Selection.IsValid() || unary.Selection.IsMutation
+					|| !operand.Type.Equals(unary.Selection.OperandType) || !unary.Type.Equals(unary.Selection.ResultType))
+					return false;
+
+				if (unary.Selection.Kind != ScalarUnaryKind.NumericCast || !ScalarPrimitiveFacts.IsFloating(operand.Type)
+					|| !ScalarPrimitiveFacts.IsInteger(unary.Type))
+					return true;
+
+				return flow!.Predecessors(block.Id) is { Count: 1 } predecessors
+					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirFloatCastBranch guard
+					&& guard.Valid.Target == block.Id && guard.Operand == unary.Operand && guard.Target.Equals(unary.Type);
+			}
+
+			bool VerifyOptionPayload(MirOptionPayload payload, int use)
+			{
+				return Value(payload.Option, use) is { } operand
+					&& body.StorageShapes.GetValueOrDefault(operand.Type) is HirOptionShape { IsNpo: false } shape
+					&& shape.Payload.Equals(payload.Type) && flow!.Predecessors(block.Id) is { Count: 1 } predecessors
+					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirOptionBranch guard
+					&& guard.Some.Target == block.Id && guard.Option == payload.Option;
+			}
+
 			bool VerifyBinary(MirScalarBinary binary, int use)
 			{
 				var left = Value(binary.Left, use);
@@ -646,8 +720,14 @@ internal static class MirStructuralVerifier
 
 				var leftType = left is MirIntegerConvert leftConversion ? leftConversion.SourceType : left.Type;
 				var rightType = right is MirIntegerConvert rightConversion ? rightConversion.SourceType : right.Type;
-				return HirVerifier.IsValidPrimitiveBinary(body.NativeIntegerBits, binary.OperationType, binary.Type, binary.Operator,
-					binary.Builtin, default, binary.UseUnsignedIntegerSemantics, leftType, rightType);
+				if (!HirVerifier.IsValidPrimitiveBinary(body.NativeIntegerBits, binary.OperationType, binary.Type, binary.Operator,
+					binary.Builtin, binary.EdgeChecks, binary.UseUnsignedIntegerSemantics, leftType, rightType))
+					return false;
+
+				return binary.EdgeChecks == default || flow!.Predecessors(block.Id) is { Count: 1 } predecessors
+					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirIntegerBranch guard
+					&& guard.Valid.Target == block.Id && guard.Left == binary.Left && guard.Right == binary.Right
+					&& guard.Checks == binary.EdgeChecks;
 			}
 
 			bool VerifyCall(MirInvoke call, int use)

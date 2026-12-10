@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -91,10 +92,28 @@ internal sealed record MirResultPayload(HirOrigin Origin, TypeIdentity Type, Mir
 internal sealed record MirCharacterConstant(HirOrigin Origin, TypeIdentity Type, char Value) : MirValueInstruction(Origin, Type);
 internal sealed record MirDefaultConstant(HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : MirValueInstruction(Origin, Type);
 
+/// <summary>
+/// A source-selected logical default recipe, never an invented value at
+/// a CFG join or an arbitrary zeroed storage image.
+/// </summary>
+internal sealed record MirFormDefault(HirOrigin Origin, TypeIdentity Type, FormationContextKind Formation) : MirValueInstruction(Origin, Type);
+
 internal sealed record MirIntegerConvert(HirOrigin Origin, TypeIdentity Type, TypeIdentity SourceType, MirValueId Operand) : MirValueInstruction(Origin, Type);
+internal sealed record MirFloatingConvert(HirOrigin Origin, TypeIdentity Type, TypeIdentity SourceType, MirValueId Operand,
+	BinaryNumericConversionKind Kind) : MirValueInstruction(Origin, Type);
 internal sealed record MirScalarUnary(HirOrigin Origin, TypeIdentity Type, ResolvedScalarUnary Selection, MirValueId Operand) : MirValueInstruction(Origin, Type);
 internal sealed record MirScalarBinary(HirOrigin Origin, TypeIdentity Type, TypeIdentity OperationType, string Operator,
-	BuiltinBinaryOperatorKind Builtin, MirValueId Left, MirValueId Right, bool UseUnsignedIntegerSemantics) : MirValueInstruction(Origin, Type);
+	BuiltinBinaryOperatorKind Builtin, MirValueId Left, MirValueId Right, bool UseUnsignedIntegerSemantics) : MirValueInstruction(Origin, Type)
+{
+	internal HirIntegerEdgeChecks EdgeChecks { get; init; }
+}
+
+/// <summary>
+/// Active Some extraction is distinct from copying or reading an
+/// inactive tagged payload. For an owning Option it consumes the holder.
+/// </summary>
+internal sealed record MirOptionPayload(HirOrigin Origin, TypeIdentity Type, MirValueId Option) : MirValueInstruction(Origin, Type);
+internal sealed record MirVariantTest(HirOrigin Origin, MirValueId Operand, int VariantOrdinal) : MirValueInstruction(Origin, TypeSymbol.Bool.Identity);
 
 /// <summary>
 /// Invocation retains the exact selected target and effective argument
@@ -198,10 +217,26 @@ internal sealed record MirResumeCleanup(HirOrigin Origin, HirRegionId Action, Im
 internal sealed record MirBoundsBranch(HirOrigin Origin, MirValueId Index, int Extent, MirEdge Valid, MirEdge Invalid) : MirTerminator(Origin);
 internal sealed record MirLiveBranch(HirOrigin Origin, MirPlaceId Place, MirEdge Live, MirEdge Unavailable) : MirTerminator(Origin);
 
+/// <summary>
+/// Integer edge conditions are the selected primitive contract, including
+/// the original value width for a shift. Failure has no normal successor.
+/// </summary>
+internal sealed record MirIntegerBranch(HirOrigin Origin, MirValueId Left, MirValueId Right, HirIntegerEdgeChecks Checks,
+	MirEdge Valid, MirEdge Invalid) : MirTerminator(Origin);
+
+/// <summary>
+/// Rejects unordered, infinite or out-of-range floating operands before
+/// the corresponding integer conversion is permitted.
+/// </summary>
+internal sealed record MirFloatCastBranch(HirOrigin Origin, MirValueId Operand, TypeIdentity Target, MirEdge Valid, MirEdge Invalid) : MirTerminator(Origin);
+internal sealed record MirOptionBranch(HirOrigin Origin, MirValueId Option, MirEdge Some, MirEdge None) : MirTerminator(Origin);
+
 internal enum MirTrapKind
 {
 	Bounds,
-	UnavailableOwner
+	UnavailableOwner,
+	IntegerDomain,
+	FloatingIntegerRange
 }
 
 internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminator(Origin);

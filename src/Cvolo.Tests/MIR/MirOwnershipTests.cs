@@ -106,7 +106,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		var moveBlock = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirStageMove>().Any(move => move.RuntimeSelected));
 		var move = Assert.Single(moveBlock.Instructions.OfType<MirStageMove>(), item => item.RuntimeSelected);
 		var place = Assert.IsType<MirIndexAddress>(Place(graph, move.Source));
-		var liveBlock = Assert.Single(graph.Blocks, block => block.Terminator is MirLiveBranch live && live.Live.Target == moveBlock.Id);
+		var liveBlock = Assert.Single(graph.Blocks, block => block.Terminator is MirLiveBranch candidate && candidate.Live.Target == moveBlock.Id);
 		var live = Assert.IsType<MirLiveBranch>(liveBlock.Terminator);
 		Assert.Equal(move.Source, live.Place);
 		Assert.Equal(MirTrapKind.UnavailableOwner, Assert.IsType<MirTrap>(graph.Blocks[live.Unavailable.Target.Ordinal].Terminator).Kind);

@@ -122,7 +122,8 @@ internal static class MirCleanupActivationVerifier
 					break;
 
 				default:
-					if (block.Terminator is MirResultBranch branch && !AvailableOwner(branch.Result, owners))
+					if (block.Terminator is MirResultBranch branch && !AvailableOwner(branch.Result, owners)
+						|| block.Terminator is MirOptionBranch option && !AvailableOwner(option.Option, owners))
 						return false;
 
 					foreach (var edge in MirControlFlow.Successors(block.Terminator))
@@ -207,6 +208,7 @@ internal static class MirCleanupActivationVerifier
 			MirTaggedValue { Payload: { } payload } => [payload],
 			MirResultValue { Payload: { } payload } => [payload],
 			MirResultPayload payload => [payload.Result],
+			MirOptionPayload payload => [payload.Option],
 			MirInvoke invoke => invoke.Arguments,
 			_ => []
 		};
