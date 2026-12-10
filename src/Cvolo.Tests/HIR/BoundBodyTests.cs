@@ -940,6 +940,54 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.NotEqual(bodies[0].Specialization, bodies[1].Specialization);
 	}
 
+	/// <summary>
+	/// A ready generated body may require ownership facts that become
+	/// available only after specialization validation has completed.
+	/// </summary>
+	[Fact]
+	public void ReadyGenericBodiesRetainOwnershipAndCleanup()
+	{
+		var (_, context) = AnalyzeProject("Generics/BoundGenericOwnership.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var calls = caller.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		var bodies = new List<HirBody>();
+		foreach (var call in calls)
+		{
+			var generated = Assert.Single(context.MonomorphizedFunctionDecls, function =>
+				context.GetSelectedCallableIdentity(context.GetGeneratedFunctionSymbol(function)).Equals(call.Signature.Callable));
+			var body = Assert.IsType<HirBody>(context.GetHirBody(generated));
+			Assert.True(HirVerifier.IsValid(body));
+			Assert.Equal(call.Signature.Callable, body.Signature.Callable);
+			Assert.NotNull(body.Specialization);
+			var shape = Assert.Single(body.StorageShapes.Values.OfType<HirStructShape>());
+			Assert.NotNull(shape.Destructor);
+			var locals = body.Operations.OfType<HirDeclaration>().ToArray();
+			Assert.Equal(2, locals.Length);
+			Assert.IsType<HirOwnedMove>(body.GetOperation(locals[1].Initializer!.Value));
+			Assert.Equal(new[] { locals[1].Local, locals[0].Local }, body.Root.OwnedCleanup.ToArray());
+			bodies.Add(body);
+		}
+
+		Assert.NotEqual(bodies[0].Specialization, bodies[1].Specialization);
+		Assert.NotSame(bodies[0].Revision, bodies[1].Revision);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GeneratedOwnershipPreservesNativeExecution(string optimization)
+	{
+		const string file = "Generics/BoundGenericOwnership.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundGenericOwnership", "Generics");
+		Assert.Equal(0, runCode);
+		Assert.Equal("7\n7", output.Trim().Replace("\r\n", "\n"));
+	}
+
 	[Fact]
 	public void GeneratedAssociatedBodyRetainsSelectedIdentity()
 	{

@@ -211,9 +211,14 @@ public sealed partial class BindingContext
 	/// Generated bodies are eligible only after deferred validation and closure
 	/// of rejected specialization dependencies. Reuse their registered symbol
 	/// and canonical specialization key; do not bind their syntax a second time.
+	/// After ownership analysis, retry only unpublished ready bodies that
+	/// require the newly available ownership facts.
 	/// </summary>
-	internal void PublishReadyGeneratedHir()
+	internal void PublishReadyGeneratedHir(bool ownershipReady = false)
 	{
+		if (ownershipReady && Diagnostics.HasErrors)
+			return;
+
 		var keys = new Dictionary<FunctionSymbol, TypeIdentity>(ReferenceEqualityComparer.Instance);
 		foreach (var (key, symbol) in _functionSpecializations)
 		{
@@ -234,7 +239,7 @@ public sealed partial class BindingContext
 
 				CurrentUnit = unit;
 				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol));
+				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol), ownershipReady);
 			}
 		}
 		finally
