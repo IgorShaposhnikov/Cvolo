@@ -2,8 +2,13 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches-ignore: ["backup/**"]
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -48,8 +53,12 @@ jobs:
           if-no-files-found: ignore
 
   compiler-and-package-tests:
-    name: Compiler + package tests
+    name: Compiler tests (${{ matrix.shard }}/4)
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -75,11 +84,32 @@ jobs:
       - name: Build solution (Release)
         run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
 
-      - name: Run Cvolo.Tests
-        run: dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=compiler.trx" --results-directory "${{ github.workspace }}/TestResults/compiler" -- RunConfiguration.TestSessionTimeout=1800000
+      - name: Run Cvolo.Tests shard
+        shell: pwsh
+        env:
+          COMPILER_SHARD: ${{ matrix.shard }}
+        run: |
+          $groups = Get-Content .github/compiler-shards.json -Raw | ConvertFrom-Json -AsHashtable
+          $classes = @($groups.Values | ForEach-Object { $_ })
+          if ($classes.Count -ne @($classes | Sort-Object -Unique).Count) {
+            throw "Compiler shard class assignments overlap."
+          }
+          if ($env:COMPILER_SHARD -eq "4") {
+            # The complement includes every unassigned class, including future tests.
+            $filter = ($classes | ForEach-Object { "FullyQualifiedName!~$_." }) -join "&"
+          } else {
+            $filter = ($groups[$env:COMPILER_SHARD] | ForEach-Object { "FullyQualifiedName~$_." }) -join "|"
+          }
+          if ([string]::IsNullOrWhiteSpace($filter)) { throw "Empty compiler shard filter." }
+          dotnet test src/Cvolo.Tests/Cvolo.Tests.csproj -c Release --no-build --nologo --filter $filter --logger "console;verbosity=minimal" --logger "trx;LogFileName=compiler.trx" --results-directory "${{ github.workspace }}/TestResults/compiler" -- RunConfiguration.TestSessionTimeout=1800000
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$results = Get-Content "${{ github.workspace }}/TestResults/compiler/compiler.trx" -Raw
+          $counters = $results.SelectSingleNode("//*[local-name()='Counters']")
+          if ($null -eq $counters -or [int]$counters.total -eq 0) { throw "No compiler tests executed in shard." }
+          "Compiler shard $env:COMPILER_SHARD : $($counters.total) tests" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Report HIR coverage audit
-        if: always()
+        if: always() && matrix.shard == 2
         shell: pwsh
         run: |
           $path = Join-Path $env:GITHUB_WORKSPACE 'TestResults/compiler/compiler.trx'
@@ -106,19 +136,22 @@ jobs:
           }
 
       - name: Run Cvolo.Tests.Std
+        if: matrix.shard == 4
         run: dotnet test src/Cvolo.Tests.Std/Cvolo.Tests.Std.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Run Cvolo.Tests.Packaging
+        if: matrix.shard == 4
         run: dotnet test src/Cvolo.Tests.Packaging/Cvolo.Tests.Packaging.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Run Cvolo.Tests.Packages
+        if: matrix.shard == 4
         run: dotnet test src/Cvolo.Tests.Packages/Cvolo.Tests.Packages.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Upload compiler test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: compiler-test-results
+          name: compiler-test-results-${{ matrix.shard }}
           path: |
             **/TestResults/**
             **/*.trx
