@@ -626,13 +626,28 @@ internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationI
 	HirRegion Body, HirOperationId Increment) : HirOperation(Id, Origin);
 
 /// <summary>
-/// Iterates a fixed array or slice place without copying the collection.
-/// Each iteration introduces the selected detached value or current-element
-/// reference. The item is visible only in the iteration body; continue
-/// advances the index. A slice supplies its dynamic extent.
+/// Iterates collection storage without copying it. Arrays and slices advance
+/// an index; structural iteration creates the selected iterator once, calls
+/// MoveNext before Current, and evaluates Current only on a successful step.
+/// Each iteration introduces a detached value or selected reference visible
+/// only in the body. Continue returns to the appropriate next step.
 /// </summary>
 internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirForeachPlan Selection,
-	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin);
+	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// Hidden loop-lifetime storage initialized by GetEnumerator exactly once.
+	/// It is not a source-visible local or a per-iteration item.
+	/// </summary>
+	internal HirLocalId? Iterator { get; init; }
+
+	/// <summary>
+	/// The iterator owner must be cleaned up on leaving the loop, including
+	/// outward control exits, but not on a continue of this loop.
+	/// MIR supplies the actual cleanup edges using the captured storage shape.
+	/// </summary>
+	internal bool RequiresIteratorCleanup { get; init; }
+}
 
 /// <summary>
 /// A control exit names the enclosing region identity, never a source label.

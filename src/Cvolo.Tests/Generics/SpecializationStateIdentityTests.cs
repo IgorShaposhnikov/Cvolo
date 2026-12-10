@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
@@ -93,6 +94,17 @@ public sealed class SpecializationStateIdentityTests : CompilerTestBase
 		Assert.Equal(MonomorphizationState.Rejected, context.MonomorphizationStates["InvokeExpand<int>"]);
 		Assert.Equal(MonomorphizationState.Ready, context.MonomorphizationStates["Identity<int>"]);
 		Assert.DoesNotContain(context.MonomorphizationStates.Values, state => state == MonomorphizationState.Pending);
+
+		foreach (var declaration in context.MonomorphizedFunctionDecls.Cast<Cvolo.Core.AST.Base.SyntaxNode>().Concat(context.MonomorphizedExtensionDecls))
+		{
+			var symbol = context.GetGeneratedFunctionSymbol(declaration);
+			if (context.GetMonomorphizationState(symbol) != MonomorphizationState.Rejected)
+				continue;
+
+			Assert.Null(context.GetHirBody(declaration));
+			var rejected = Assert.IsType<HirUnavailableBody>(context.GetHirBodyResult(declaration));
+			Assert.Equal(HirUnavailableBodyKind.RejectedSpecialization, rejected.Kind);
+		}
 	}
 
 	/// <summary>

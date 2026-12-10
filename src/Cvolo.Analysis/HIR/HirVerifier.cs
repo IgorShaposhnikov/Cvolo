@@ -118,7 +118,9 @@ internal static class HirVerifier
 				return false;
 
 			if (operation is HirPlace sinkPlace && IsFormatterStorage(body, sinkPlace.Type)
-				|| operation is HirValue sinkValue && IsFormatterStorage(body, sinkValue.Type))
+				&& (sinkPlace is not HirLocalPlace || body.StorageShapes.GetValueOrDefault(sinkPlace.Type) is not HirFormatterShape)
+				|| operation is HirValue sinkValue && IsFormatterStorage(body, sinkValue.Type)
+				&& (sinkValue is not HirBorrow || body.StorageShapes.GetValueOrDefault(sinkValue.Type) is not HirReferenceShape))
 				return false;
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
@@ -132,6 +134,14 @@ internal static class HirVerifier
 					return null;
 
 				var used = body.Operations[id.Ordinal];
+				// Opaque sinks can only supply an explicit borrow to an ordinary
+				// call. Their value representation is never materialized.
+				if (used is HirPlace sink && IsFormatterStorage(body, sink.Type) && operation is not HirBorrow
+					|| used is HirValue borrowedSink && IsFormatterStorage(body, borrowedSink.Type)
+						&& (operation is not HirCall sinkCall || sinkCall.Selection.IsNative || sinkCall.Selection.IsDelegate
+							|| !sinkCall.Arguments.Contains(id)))
+					return null;
+
 				// Heap backing is unique in this finite seam. Only access to
 				// scalar fields or slice elements/length is represented.
 				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }
@@ -1171,9 +1181,10 @@ internal static class HirVerifier
 				case HirForeach loop:
 				{
 					var selection = loop.Selection;
-					if (selection.Origin != loop.Origin || selection.Enumerator is not null || selection.CurrentReturnsReference
+					if (selection.Origin != loop.Origin
 						|| Use(loop.Collection) is not HirLocalPlace collection || !collection.Type.Equals(selection.Collection)
 						|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
+						|| !MatchesForeachIterator(body, loop)
 						|| Local(loop.Item) is not { IsParameter: false } item
 						|| !item.Type.Equals(selection.Binding) || item.Origin != loop.Origin
 						|| item.IsMutable != (selection.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar)
@@ -1642,10 +1653,35 @@ internal static class HirVerifier
 
 	/// <summary>
 	/// Fixed arrays and dynamic slices have distinct extent contracts.
-	/// Neither can substitute for a structural enumerator selection.
+	/// Structural iteration instead retains three selected receiver signatures.
 	/// </summary>
 	private static bool MatchesForeachCollection(HirBody body, TypeIdentity collection, HirForeachPlan selection)
 	{
+		if (body.StorageShapes.GetValueOrDefault(collection) is HirReferenceShape reference)
+			collection = reference.Referent;
+
+		if (selection.Enumerator is { } enumerator)
+		{
+			var iterator = enumerator.GetEnumerator.ReturnType;
+			if (selection.Extent is not null || body.StorageShapes.GetValueOrDefault(collection) is not HirStructShape
+				|| IsOwned(body, collection) || body.StorageShapes.GetValueOrDefault(iterator) is not HirStructShape
+				|| !MatchesForeachReceiver(body, enumerator.GetEnumerator, collection)
+				|| !MatchesForeachReceiver(body, enumerator.MoveNext, iterator)
+				|| !MatchesForeachReceiver(body, enumerator.Current, iterator)
+				|| !enumerator.MoveNext.ReturnType.Equals(TypeSymbol.Bool.Identity))
+				return false;
+
+			if (!selection.CurrentReturnsReference)
+				return enumerator.Current.ReturnType.Equals(selection.Element);
+
+			return body.StorageShapes.GetValueOrDefault(enumerator.Current.ReturnType) is HirReferenceShape current
+				&& current.Referent.Equals(selection.Element)
+				&& (selection.BindingKind != ForEachVariableKind.RefVar || current.IsMutable);
+		}
+
+		if (selection.CurrentReturnsReference)
+			return false;
+
 		return body.StorageShapes.GetValueOrDefault(collection) switch
 		{
 			HirArrayShape array => array.Extent == selection.Extent && array.Element.Equals(selection.Element),
@@ -1655,19 +1691,55 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
+	/// The hidden iterator slot is distinct from the item and has exactly
+	/// the lifetime obligation implied by its selected return storage.
+	/// </summary>
+	private static bool MatchesForeachIterator(HirBody body, HirForeach loop)
+	{
+		if (loop.Selection.Enumerator is not { } selection)
+			return loop.Iterator is null && !loop.RequiresIteratorCleanup;
+
+		if (loop.Iterator is not { } iterator || iterator == loop.Item
+			|| !ReferenceEquals(iterator.Revision, body.Revision) || iterator.Ordinal < 0 || iterator.Ordinal >= body.Locals.Length)
+			return false;
+
+		var local = body.Locals[iterator.Ordinal];
+		return !local.IsParameter && local.IsMutable && !local.IsHeapAllocated && !local.AllowsProjectionWrite
+			&& local.Origin == loop.Origin && local.Type.Equals(selection.GetEnumerator.ReturnType)
+			&& loop.RequiresIteratorCleanup == IsOwned(body, local.Type);
+	}
+
+	/// <summary>
+	/// Verifies a selected structural invocation's receiver, including its
+	/// passing mode and compilation universe, without consulting a symbol table.
+	/// </summary>
+	private static bool MatchesForeachReceiver(HirBody body, HirSignature signature, TypeIdentity owner)
+	{
+		return signature.Callable.IsNominalDeclaration && ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
+			&& signature.Parameters.Length == 1 && IsValidParameter(body, signature.Parameters[0])
+			&& body.StorageShapes.GetValueOrDefault(signature.Parameters[0].Type) is HirReferenceShape reference
+			&& reference.Referent.Equals(owner);
+	}
+
+	/// <summary>
 	/// Verifies the selected per-iteration element contract independently
 	/// of the local's name or the underlying collection representation.
 	/// </summary>
 	private static bool MatchesForeachItem(HirBody body, HirForeachPlan selection)
 	{
 		if (!selection.IsReferenceBinding)
-			return selection.BindingKind is ForEachVariableKind.Val or ForEachVariableKind.Var
+			return (selection.BindingKind == ForEachVariableKind.Var
+				|| selection.BindingKind == ForEachVariableKind.Val && !selection.CurrentReturnsReference)
 				&& selection.Binding.Equals(selection.Element) && !IsOwned(body, selection.Element);
 
-		return selection.BindingKind == ForEachVariableKind.RefVar && IsScalar(selection.Element)
-			&& selection.Binding.MatchesReference(selection.Element, true)
-			&& body.StorageShapes.GetValueOrDefault(selection.Binding) is HirReferenceShape { IsMutable: true } reference
-			&& reference.Referent.Equals(selection.Element);
+		var mutable = selection.BindingKind == ForEachVariableKind.RefVar;
+		if (!mutable && (selection.BindingKind != ForEachVariableKind.Val || !selection.CurrentReturnsReference)
+			|| mutable && selection.Enumerator is not null && !selection.CurrentReturnsReference)
+			return false;
+
+		return IsScalar(selection.Element) && selection.Binding.MatchesReference(selection.Element, mutable)
+			&& body.StorageShapes.GetValueOrDefault(selection.Binding) is HirReferenceShape reference
+			&& reference.IsMutable == mutable && reference.Referent.Equals(selection.Element);
 	}
 
 	/// <summary>
@@ -2377,7 +2449,8 @@ internal static class HirVerifier
 
 		bool VisitForeach(HirForeach loop)
 		{
-			if (!Visit(loop.Collection) || !declared.Add(loop.Item) || !visible.Add(loop.Item))
+			if (!Visit(loop.Collection) || loop.Iterator is { } iterator && !declared.Add(iterator)
+				|| !declared.Add(loop.Item) || !visible.Add(loop.Item))
 				return false;
 
 			var valid = VisitRegion(loop.Body, true);

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
@@ -8,6 +9,7 @@ using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Diagnostics;
 
 namespace Cvolo.Analysis;
 
@@ -58,7 +60,30 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<OperatorDeclarationSyntax, FunctionSymbol> _declaredOperatorSymbols = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Retains the selected associated callable under its written operator declaration.
+	/// The temporary function adapter is never the declaration identity.
+	/// </summary>
+	internal void RegisterDeclaredOperator(OperatorDeclarationSyntax declaration, FunctionSymbol symbol)
+	{
+		_declaredOperatorSymbols.Add(declaration, symbol);
+	}
+
+	internal void PublishOperatorHir(OperatorDeclarationSyntax declaration, FunctionDeclarationSyntax wrapper)
+	{
+		if (CurrentUnit is null || GetBodyBindingObservation(wrapper) is not { HasNewErrors: false }
+			|| !_declaredOperatorSymbols.TryGetValue(declaration, out var callable)
+			|| !ReferenceEquals(callable.DeclaringUnit, CurrentUnit))
+			return;
+
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
+		if (builder.Build(wrapper, callable) is { } publication)
+			RegisterHirPublication(declaration, publication);
+	}
 
 	/// <summary>
 	/// Records the original destructor declaration rather than its temporary
@@ -412,9 +437,134 @@ public sealed partial class BindingContext
 		}
 	}
 
+	/// <summary>
+	/// Finalizes source body availability against the completed diagnostics,
+	/// including flow and ownership findings that follow initial HIR construction.
+	/// A migration gap is neither a source error nor a dependent definition.
+	/// </summary>
+	internal void FinalizeSourceHir(IReadOnlyList<CompilationUnitSyntax> units)
+	{
+		var errors = Diagnostics.Diagnostics.Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+			.ToLookup(diagnostic => diagnostic.Context.FilePath, StringComparer.Ordinal);
+		var templates = new HashSet<FunctionDeclarationSyntax>(GenericFunctionTemplates.Values, ReferenceEqualityComparer.Instance);
+		templates.UnionWith(InterfaceFunctionTemplates.Values);
+		templates.UnionWith(ProtocolFunctionTemplates.Values);
+
+		foreach (var unit in units)
+		{
+			if (ExternalPackageUnits.Contains(unit) || !FileContexts.TryGetValue(unit, out var file))
+				continue;
+
+			var members = unit.NamespaceDeclaration?.Members ?? unit.Members;
+			foreach (var member in members)
+			{
+				switch (member)
+				{
+					case FunctionDeclarationSyntax function when function.HasBody:
+						Finalize(function, function.GenericParameters.Count != 0 || templates.Contains(function));
+						break;
+
+					case ExposeExternBlockSyntax exports:
+						foreach (var exported in exports.Functions.Where(function => function.HasBody))
+						{
+							Finalize(exported, exported.GenericParameters.Count != 0 || templates.Contains(exported));
+						}
+						break;
+
+					case ExtensionDeclarationSyntax extension:
+						var dependent = extension.GenericParameters.Count != 0;
+						foreach (var method in extension.Methods.Where(function => function.HasBody))
+						{
+							Finalize(method, dependent || method.GenericParameters.Count != 0);
+						}
+
+						foreach (var declaredOperator in extension.Operators.Where(declaration => declaration.HasBody))
+						{
+							Finalize(declaredOperator, dependent);
+						}
+
+						foreach (var constructor in extension.Constructors.Where(constructor => !constructor.IsDeclarationOnly))
+						{
+							Finalize(constructor, dependent);
+						}
+
+						foreach (var destructor in extension.Destructors.Where(destructor => !destructor.IsDeclarationOnly))
+						{
+							Finalize(destructor, dependent);
+						}
+						break;
+				}
+			}
+
+			void Finalize(SyntaxNode declaration, bool dependent)
+			{
+				var diagnostics = errors[file.FilePath]
+					.Where(diagnostic => diagnostic.Span.Start >= declaration.Span.Start && diagnostic.Span.End <= declaration.Span.End)
+					.Select(diagnostic => new HirRecoveryDiagnostic(new HirOrigin(file.FilePath, diagnostic.Span), diagnostic.Id, diagnostic.Message))
+					.ToImmutableArray();
+
+				if (!diagnostics.IsEmpty)
+				{
+					RemoveHirPublication(declaration);
+				}
+				else if (_hirBodies.ContainsKey(declaration))
+				{
+					_unavailableHirBodies.Remove(declaration);
+					return;
+				}
+
+				var status = !diagnostics.IsEmpty ? HirUnavailableBodyKind.Recovery
+					: dependent ? HirUnavailableBodyKind.Dependent : HirUnavailableBodyKind.Unrepresented;
+				_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
+					new HirOrigin(file.FilePath, declaration.Span), status, diagnostics);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Finalizes generated availability before any consumer can observe the
+	/// completed binding snapshot. Failed instances discard their invocation
+	/// indexes even when no consumer requests their body. Definition spans
+	/// shared by different instances do not identify instance diagnostics.
+	/// </summary>
+	internal void FinalizeGeneratedHir()
+	{
+		foreach (var (declaration, symbol) in _generatedFunctionSymbols)
+		{
+			var state = GetMonomorphizationState(symbol);
+			if (state is MonomorphizationState.Rejected or MonomorphizationState.Invalidated)
+			{
+				RemoveHirPublication(declaration);
+				if (symbol.DeclaringUnit is { } unit && FileContexts.TryGetValue(unit, out var file))
+				{
+					_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
+						new HirOrigin(file.FilePath, declaration.Span), HirUnavailableBodyKind.RejectedSpecialization, []);
+				}
+			}
+			else if (state == MonomorphizationState.Ready && !_hirBodies.ContainsKey(declaration)
+				&& symbol.DeclaringUnit is { } readyUnit && FileContexts.TryGetValue(readyUnit, out var readyFile))
+			{
+				_unavailableHirBodies[declaration] = new HirUnavailableBody(new HirBodyRevision(),
+					new HirOrigin(readyFile.FilePath, declaration.Span), HirUnavailableBodyKind.Unrepresented, []);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Reads the completed binding product without changing its publication
+	/// or invocation index. Non-executable results never contain typed operations.
+	/// </summary>
+	internal HirBodyResult? GetHirBodyResult(SyntaxNode declaration)
+	{
+		if (_hirBodies.TryGetValue(declaration, out var publication))
+			return new HirConcreteBody(publication.Body);
+
+		return _unavailableHirBodies.GetValueOrDefault(declaration);
+	}
+
 	internal HirBody? GetHirBody(SyntaxNode declaration)
 	{
-		return _hirBodies.GetValueOrDefault(declaration)?.Body;
+		return (GetHirBodyResult(declaration) as HirConcreteBody)?.Body;
 	}
 
 	internal HirCall? GetHirCall(CallExpressionSyntax call)

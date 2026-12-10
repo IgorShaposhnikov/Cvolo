@@ -1,0 +1,79 @@
+/// <summary>
+/// Feature: A resource enumerator is destroyed once on loop exit, never on continue.
+/// </summary>
+global var int IteratorDrops = 0;
+
+struct OwnedRange
+{
+    int End;
+}
+
+struct OwnedRangeIterator
+{
+    int Value;
+    int End;
+}
+
+extension OwnedRange
+{
+    OwnedRangeIterator GetEnumerator()
+    {
+        return OwnedRangeIterator { Value = 0, End = End };
+    }
+}
+
+extension OwnedRangeIterator
+{
+    ~OwnedRangeIterator()
+    {
+        IteratorDrops = IteratorDrops + 1;
+    }
+
+    bool MoveNext()
+    {
+        Value = Value + 1;
+        return Value <= End;
+    }
+
+    int Current()
+    {
+        return Value;
+    }
+}
+
+int SumOwnedEnumerator(int end)
+{
+    var OwnedRange range(End: end);
+    var total = 0;
+    foreach (val item in range)
+    {
+        if (item == 2)
+        {
+            continue;
+        }
+
+        if (item == 4)
+        {
+            break;
+        }
+
+        total = total + item;
+    }
+
+    return total;
+}
+
+int Main()
+{
+    if (SumOwnedEnumerator(5) != 4 || IteratorDrops != 1)
+    {
+        return 1;
+    }
+
+    if (SumOwnedEnumerator(1) != 1 || IteratorDrops != 2)
+    {
+        return 2;
+    }
+
+    return 0;
+}

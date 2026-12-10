@@ -1810,26 +1810,39 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Lifts the selected array and slice iteration contract. Reference
-	/// items are per-iteration loans, not detached copies of the element.
-	/// Structural enumerators still require their selected receiver operations.
+	/// Lifts the selected array, slice or structural iteration contract.
+	/// Reference items are per-iteration loans, not detached copies.
 	/// </summary>
 	private HirOperationId? BindForeach(ForEachStatementSyntax syntax)
 	{
 		if (!context.ResolvedForeachPlans.TryGetValue(syntax, out var plan) || plan.Origin != Origin(syntax)
-			|| plan.Enumerator is not null || plan.CurrentReturnsReference
 			|| BindPlace(syntax.Collection) is not HirLocalPlace collection
 			|| !collection.Type.Equals(plan.Collection) || !CaptureForeachItem(plan))
 			return null;
 
-		var matches = _shapes.GetValueOrDefault(collection.Type) switch
-		{
-			HirArrayShape array => array.Extent == plan.Extent && array.Element.Equals(plan.Element),
-			HirSliceShape slice => plan.Extent is null && slice.Element.Equals(plan.Element),
-			_ => false
-		};
+		var collectionType = _shapes.GetValueOrDefault(collection.Type) is HirReferenceShape reference
+			? reference.Referent : collection.Type;
+		var matches = plan.Enumerator is not null
+			? CaptureForeachEnumerator(plan, collectionType)
+			: !plan.CurrentReturnsReference && (_shapes.GetValueOrDefault(collectionType) switch
+			{
+				HirArrayShape array => array.Extent == plan.Extent && array.Element.Equals(plan.Element),
+				HirSliceShape slice => plan.Extent is null && slice.Element.Equals(plan.Element),
+				_ => false
+			});
 		if (!matches)
 			return null;
+
+		HirLocalId? iterator = null;
+		var requiresCleanup = false;
+		if (plan.Enumerator is { } selection)
+		{
+			var type = selection.GetEnumerator.ReturnType;
+			var storage = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), false, true);
+			_locals.Add(storage);
+			iterator = storage.Id;
+			requiresCleanup = IsOwnedStorage(type);
+		}
 
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		try
@@ -1838,12 +1851,70 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
 				return null;
 
-			return Add(new HirForeach(NextId(), Origin(syntax), plan, collection.Id, item.Id, body)).Id;
+			return Add(new HirForeach(NextId(), Origin(syntax), plan, collection.Id, item.Id, body)
+			{
+				Iterator = iterator,
+				RequiresIteratorCleanup = requiresCleanup
+			}).Id;
 		}
 		finally
 		{
 			_scopes.Pop();
 		}
+	}
+
+	/// <summary>
+	/// Captures the registered iterator storage by the already selected return
+	/// identity. No member lookup or overload selection is repeated. Resource
+	/// iterators are admitted only after the existing ownership analysis.
+	/// </summary>
+	private bool CaptureForeachEnumerator(HirForeachPlan plan, TypeIdentity collection)
+	{
+		if (plan.Enumerator is not { } selection || plan.Extent is not null
+			|| _shapes.GetValueOrDefault(collection) is not HirStructShape || IsOwnedStorage(collection))
+			return false;
+
+		var iterator = selection.GetEnumerator.ReturnType;
+		if (!_shapes.ContainsKey(iterator))
+		{
+			var registered = context.StructTypes.Values.FirstOrDefault(type => type.Identity.Equals(iterator));
+			if (registered is null || !(OwnershipTypeFacts.NeedsDestruction(registered, context)
+				? CaptureOwnedLocal(registered) : CaptureOptionPayload(registered)))
+				return false;
+		}
+
+		if (_shapes.GetValueOrDefault(iterator) is not HirStructShape || IsOwnedStorage(iterator) && !ownershipReady
+			|| !CaptureForeachReceiver(selection.GetEnumerator, collection)
+			|| !CaptureForeachReceiver(selection.MoveNext, iterator)
+			|| !CaptureForeachReceiver(selection.Current, iterator))
+			return false;
+
+		if (!plan.CurrentReturnsReference)
+			return selection.Current.ReturnType.Equals(plan.Element);
+
+		return CaptureForeachReference(selection.Current.ReturnType, plan.Element);
+	}
+
+	private bool CaptureForeachReceiver(HirSignature signature, TypeIdentity owner)
+	{
+		return signature.Parameters.Length == 1 && CaptureForeachReference(signature.Parameters[0].Type, owner);
+	}
+
+	/// <summary>
+	/// Captures the capability encoded in a selected reference identity.
+	/// A readonly result cannot be upgraded to a mutable binding.
+	/// </summary>
+	private bool CaptureForeachReference(TypeIdentity type, TypeIdentity referent)
+	{
+		var mutable = type.MatchesReference(referent, true);
+		if (!mutable && !type.MatchesReference(referent, false))
+			return false;
+
+		if (_shapes.TryGetValue(type, out var existing))
+			return existing is HirReferenceShape reference && reference.IsMutable == mutable && reference.Referent.Equals(referent);
+
+		_shapes.Add(type, new HirReferenceShape(type, referent, mutable));
+		return true;
 	}
 
 	/// <summary>
@@ -1857,15 +1928,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return plan.BindingKind is ForEachVariableKind.Val or ForEachVariableKind.Var
 				&& plan.Binding.Equals(plan.Element) && !IsOwnedStorage(plan.Element);
 
-		if (plan.BindingKind != ForEachVariableKind.RefVar || !plan.Binding.MatchesReference(plan.Element, true)
-			|| !ScalarPrimitiveFacts.IsScalar(plan.Element))
+		if (!ScalarPrimitiveFacts.IsScalar(plan.Element))
 			return false;
 
-		if (_shapes.TryGetValue(plan.Binding, out var existing))
-			return existing is HirReferenceShape { IsMutable: true } reference && reference.Referent.Equals(plan.Element);
+		var mutable = plan.BindingKind == ForEachVariableKind.RefVar;
+		if (!mutable && (plan.BindingKind != ForEachVariableKind.Val || !plan.CurrentReturnsReference))
+			return false;
 
-		_shapes.Add(plan.Binding, new HirReferenceShape(plan.Binding, plan.Element, true));
-		return true;
+		return plan.Binding.MatchesReference(plan.Element, mutable) && CaptureForeachReference(plan.Binding, plan.Element);
 	}
 
 	/// <summary>
