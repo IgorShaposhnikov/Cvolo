@@ -39,6 +39,7 @@ extern "C"
  [ImportName("native_pair")] global SmallPair PairSlot;
  [ImportName("native_values")] global int[2] ValuesSlot;
  [ImportName("native_state")] global NativeState StateSlot;
+ [ImportName("native_number_slot")] global NativeNumber NumberSlot;
 }
 unsafe "C" int AddTwo(int value){return value+2;}
 unsafe "C" bool Invert(bool value){return !value;}
@@ -72,6 +73,15 @@ int ReadNativeObjects()
     return PairSlot.A + PairSlot.B + ValuesSlot[1];
 }
 
+[UnsafeBody]
+long ReadNativeUnion()
+{
+    var number = NativeNumber { I: (long)37 };
+    number.I = NumberSlot.I;
+    var result = native_union_add(number);
+    return result.I;
+}
+
 [SuppressWarning("CVL1003")]
 [UnsafeBody]
 int main()
@@ -86,5 +96,6 @@ int main()
  NativeNumber n=NativeNumber { I:(long)37 }; var no=native_union_add(n); if(no.I!=42)return 14;
  if(InvokeStoredCallback(40)!=42)return 15;
  if(InvokeReturnedCallback()!=24)return 16;
- if(ReadNativeObjects()!=42)return 17; return 0;
+ if(ReadNativeObjects()!=42)return 17;
+ if(ReadNativeUnion()!=42)return 18; return 0;
 }

@@ -77,6 +77,8 @@ union native_number {
 	double d;
 };
 
+union native_number native_number_slot = { .i = 37 };
+
 union native_number native_union_add(union native_number v) {
 	v.i += 5;
 	return v;

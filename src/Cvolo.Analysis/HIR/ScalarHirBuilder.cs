@@ -229,7 +229,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.String) || _shapes.ContainsKey(type.Identity) || CaptureFixedArray(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
 			|| type is StructTypeSymbol && CaptureOptionPayload(type) || CaptureTaggedUnion(type)
-			|| CaptureDelegate(type) || CaptureReference(type) || CaptureRawPointer(type);
+			|| CaptureDelegate(type) || CaptureReference(type) || CaptureRawPointer(type) || CaptureRawUnion(type);
 	}
 
 	/// <summary>
@@ -255,7 +255,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.String) || CaptureReference(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
 			|| CaptureDelegate(type) || CaptureSlice(type) || CaptureRawPointer(type)
-			|| CaptureTaggedUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
+			|| CaptureTaggedUnion(type) || CaptureRawUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
 
 	/// <summary>
@@ -606,7 +606,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return false;
 
 		return type == TypeSymbol.Void || IsScalar(type) || type.Equals(TypeSymbol.String) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type)
-			|| CaptureTaggedUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
+			|| CaptureTaggedUnion(type) || CaptureRawUnion(type) || CaptureOwnedLocal(type) || type is StructTypeSymbol && CaptureOptionPayload(type);
 	}
 
 	/// <summary>
@@ -738,6 +738,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Captures finite native-compatible overlapping fields without inventing a tag.
+	/// This slice admits scalar members only; unsupported member shapes fail closed.
+	/// </summary>
+	private bool CaptureRawUnion(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirRawUnionShape;
+
+		if (type is not UnionTypeSymbol { IsUnsafe: true, IsLayoutComplete: true } union
+			|| !type.Identity.IsNominalDeclaration || union.ProjectOpenFields is not null
+			|| union.Fields.Count == 0 || context.HasInvalidAggregateMembers(union.Name, isUnion: true)
+			|| union.Fields.Any(field => field.IsVoidVariant || !IsScalar(field.Type))
+			|| !NativeAbiRepresentability.IsNativeAbiRepresentable(type, NativeAbiPosition.ForeignGlobalStorage))
+			return false;
+
+		_shapes.Add(type.Identity, new HirRawUnionShape(type.Identity,
+			[.. union.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity))]));
+		return true;
+	}
+
+	/// <summary>
 	/// Captures safe tagged storage and its selected logical variants.
 	/// Raw unions and nullable references remain distinct representations.
 	/// </summary>
@@ -824,7 +845,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			IsHeapAllocated = isHeapAllocated,
 			AllowsProjectionWrite = !isParameter && !isMutable && !isHeapAllocated
 				&& syntax is VariableDeclarationSyntax { Type: not null, IsExplicitVal: false }
-				&& _shapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } or HirArrayShape
+				&& _shapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } or HirArrayShape or HirRawUnionShape
 				&& !IsOwnedStorage(type)
 		};
 		if (!_scopes.Peek().TryAdd(name, local))
@@ -1105,7 +1126,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				if (value is null && (!symbol.IsMutable && !(declaration.Type is not null && !declaration.IsExplicitVal
-					&& _shapes.GetValueOrDefault(symbol.Type.Identity) is HirStructShape { Destructor: null } or HirArrayShape)
+					&& _shapes.GetValueOrDefault(symbol.Type.Identity) is HirStructShape { Destructor: null } or HirArrayShape or HirRawUnionShape)
 					|| symbol.Type.Equals(TypeSymbol.String)
 					|| _shapes.GetValueOrDefault(symbol.Type.Identity) is HirDelegateShape))
 					return null;
@@ -2247,6 +2268,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				receiver = referent;
 			}
 
+			if (context.ResolvedRawUnionPlaces.TryGetValue(member, out var rawField))
+			{
+				if (!receiver.Type.Equals(rawField.Owner) || _shapes.GetValueOrDefault(rawField.Owner) is not HirRawUnionShape rawUnion
+					|| rawField.Ordinal < 0 || rawField.Ordinal >= rawUnion.Fields.Length || !rawUnion.Fields[rawField.Ordinal].Type.Equals(rawField.Type))
+					return null;
+
+				return Add(new HirRawUnionFieldPlace(NextId(), Origin(member), rawField.Type, IsProjectionWritable(receiver), receiver.Id, rawField.Owner, rawField.Ordinal));
+			}
+
 			if (context.ResolvedUnionPlaces.TryGetValue(member, out var payload))
 			{
 				if (!receiver.Type.Equals(payload.Owner) || payload.Type.Equals(TypeSymbol.Void.Identity)
@@ -2757,6 +2787,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return CaptureOwnedLocal(owned.Type) ? BindOwnedInitializer(initializer, owned.Type.Identity) : null;
 
 			case StructInitializationExpressionSyntax initializer when initializer.Initializers.Count == 1
+				&& context.ResolvedRawUnionInitializers.ContainsKey(initializer.Initializers[0]):
+				return BindRawUnionInitializer(initializer, initializer.Initializers[0]);
+
+			case ParenthesizedStructInitializerExpressionSyntax initializer when initializer.Initializers.Count == 1
+				&& context.ResolvedRawUnionInitializers.ContainsKey(initializer.Initializers[0]):
+				return BindRawUnionInitializer(initializer, initializer.Initializers[0]);
+
+			case StructInitializationExpressionSyntax initializer when initializer.Initializers.Count == 1
 				&& context.ResolvedTaggedInitializers.ContainsKey(initializer.Initializers[0]):
 				return BindTaggedInitializer(initializer, initializer.Initializers[0]);
 
@@ -2876,6 +2914,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Consumes the exact variant selected by union validation. No field
 	/// lookup, contextual lifting or implicit payload conversion is repeated.
+	/// </summary>
+	private HirValue? BindRawUnionInitializer(ExpressionSyntax syntax, MemberInitializerSyntax initializer)
+	{
+		if (!context.ResolvedRawUnionInitializers.TryGetValue(initializer, out var selected)
+			|| !CaptureRawUnion(selected.Type) || _shapes[selected.Type.Identity] is not HirRawUnionShape shape
+			|| selected.Ordinal < 0 || selected.Ordinal >= shape.Fields.Length
+			|| BindValue(initializer.Expression) is not { } value || !shape.Fields[selected.Ordinal].Type.Equals(value.Type))
+			return null;
+
+		return Add(new HirRawUnionValue(NextId(), Origin(syntax), shape.Type, selected.Ordinal, value.Id));
+	}
+
+	/// <summary>
+	/// Constructs the selected tagged variant from the checked binding fact.
 	/// </summary>
 	private HirValue? BindTaggedInitializer(ExpressionSyntax syntax, MemberInitializerSyntax initializer)
 	{

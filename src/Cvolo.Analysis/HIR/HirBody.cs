@@ -237,6 +237,12 @@ internal sealed record HirUnionValue(HirOperationId Id, HirOrigin Origin, TypeId
 	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Initializes the overlapping storage through one selected field, without a tag.
+/// </summary>
+internal sealed record HirRawUnionValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	int FieldOrdinal, HirOperationId Value) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// Tests the active variant of a tagged value or reference, without
 /// introducing a payload binding or reading an inactive alternative.
 /// </summary>
@@ -369,6 +375,12 @@ internal sealed record HirFieldPlace(HirOperationId Id, HirOrigin Origin, TypeId
 /// </summary>
 internal sealed record HirUnionPayloadPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
 	HirOperationId Receiver, TypeIdentity Owner, int VariantOrdinal) : HirPlace(Id, Origin, Type, IsWritable);
+
+/// <summary>
+/// Projects an overlapping field under unsafe authority. No active-variant check is implied.
+/// </summary>
+internal sealed record HirRawUnionFieldPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
+	HirOperationId Receiver, TypeIdentity Owner, int FieldOrdinal) : HirPlace(Id, Origin, Type, IsWritable);
 
 /// <summary>
 /// Evaluates the receiver and index once. The fixed extent is the bound

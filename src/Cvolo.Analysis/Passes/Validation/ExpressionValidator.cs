@@ -1886,6 +1886,7 @@ internal sealed class ExpressionValidator(
 		context.ResolvedReceiverFields.Remove(expr);
 		context.ResolvedFieldPlaces.Remove(expr);
 		context.ResolvedUnionPlaces.Remove(expr);
+		context.ResolvedRawUnionPlaces.Remove(expr);
 		context.ResolvedGlobalPlaces.Remove(expr);
 		context.ResolvedSliceLengths.Remove(expr);
 
@@ -1996,11 +1997,14 @@ internal sealed class ExpressionValidator(
 				return variantField.Type;
 			}
 
-			if (!unionType.IsUnsafe && !unionType.IsNpoEligible && !variantField.IsVoidVariant)
+			if (!unionType.IsNpoEligible && !variantField.IsVoidVariant)
 			{
 				var ordinal = Array.IndexOf(unionType.Fields.ToArray(), variantField);
 				if (ordinal >= 0)
-					context.ResolvedUnionPlaces[expr] = (unionType.Identity, variantField.Type.Identity, ordinal);
+				{
+					var places = unionType.IsUnsafe ? context.ResolvedRawUnionPlaces : context.ResolvedUnionPlaces;
+					places[expr] = (unionType.Identity, variantField.Type.Identity, ordinal);
+				}
 			}
 
 			return variantField.Type;
@@ -3912,6 +3916,7 @@ internal sealed class ExpressionValidator(
 
 		var init = initializers[0];
 		context.ResolvedTaggedInitializers.Remove(init);
+		context.ResolvedRawUnionInitializers.Remove(init);
 		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
 		var field = unionType.FindField(init.MemberName);
 		if (field is null)
@@ -3976,12 +3981,15 @@ internal sealed class ExpressionValidator(
 		if (context.HasInvalidAggregateMembers(unionType.Name, isUnion: true))
 			return null;
 
-		if (!unionType.IsUnsafe && !unionType.Identity.IsDependent
+		if (!unionType.Identity.IsDependent
 			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && initType is not null && field.Type.Equals(initType))
 		{
 			var ordinal = Array.IndexOf(unionType.Fields.ToArray(), field);
 			if (ordinal >= 0)
-				context.ResolvedTaggedInitializers[init] = (unionType, ordinal);
+			{
+				var bindings = unionType.IsUnsafe ? context.ResolvedRawUnionInitializers : context.ResolvedTaggedInitializers;
+				bindings[init] = (unionType, ordinal);
+			}
 		}
 
 		return unionType;

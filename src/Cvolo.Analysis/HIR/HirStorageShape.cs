@@ -56,6 +56,12 @@ internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, i
 internal sealed record HirUnionShape(TypeIdentity Type, ImmutableArray<HirStorageField> Variants) : HirStorageShape(Type);
 
 /// <summary>
+/// Untagged overlapping storage. Field ordinals identify declaration slots,
+/// not active variants or distinct memory ranges.
+/// </summary>
+internal sealed record HirRawUnionShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type);
+
+/// <summary>
 /// Enum constants retain the selected declaration ordinal and the exact
 /// numeric representation, without resolving a variant name again.
 /// </summary>

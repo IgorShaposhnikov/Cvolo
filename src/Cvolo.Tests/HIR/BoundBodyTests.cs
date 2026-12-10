@@ -1665,6 +1665,35 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(state.Type, enumeration with { HasExplicitStorageType = false }) }));
 	}
 
+	[Fact]
+	public void NativeRawUnionRetainsOverlappingFieldsAndTransport()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadNativeUnion");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var shape = Assert.Single(body.StorageShapes.Values.OfType<HirRawUnionShape>());
+		Assert.Equal(new[] { "I", "D" }, shape.Fields.Select(field => field.Name));
+		var initializer = Assert.Single(body.Operations.OfType<HirRawUnionValue>());
+		Assert.Equal(0, initializer.FieldOrdinal);
+		var storage = Assert.Single(body.GlobalStorage.Values);
+		Assert.True(storage.IsForeign);
+		Assert.Equal(shape.Type, storage.Type);
+		var fields = body.Operations.OfType<HirRawUnionFieldPlace>().ToArray();
+		Assert.Equal(3, fields.Length);
+		Assert.All(fields, field => Assert.Equal(0, field.FieldOrdinal));
+		Assert.Single(body.Operations.OfType<HirAssignment>());
+		Assert.Empty(body.Operations.OfType<HirUnionStore>());
+		Assert.Empty(body.Operations.OfType<HirUnionPayloadPlace>());
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		Assert.Equal(shape.Type, call.Type);
+		Assert.NotNull(call.NativeAbi);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(initializer.Id.Ordinal, initializer with { FieldOrdinal = 1 }) }));
+	}
+
 	/// <summary>
 	/// Direct native calls retain their selected transport independently of
 	/// delegate formation and require an authorized unsafe region.
