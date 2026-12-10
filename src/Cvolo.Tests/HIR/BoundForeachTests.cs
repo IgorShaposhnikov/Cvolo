@@ -91,6 +91,9 @@ public sealed class BoundForeachTests : CompilerTestBase
 		var loop = Assert.Single(body.Operations.OfType<HirForeach>());
 		var selection = Assert.IsType<HirEnumeratorSelection>(loop.Selection.Enumerator);
 		Assert.IsType<HirStructShape>(body.StorageShapes[selection.GetEnumerator.ReturnType]);
+		Assert.NotNull(loop.Iterator);
+		Assert.Equal(selection.GetEnumerator.ReturnType, body.Locals[loop.Iterator!.Value.Ordinal].Type);
+		Assert.False(loop.RequiresIteratorCleanup);
 		Assert.Equal(TypeSymbol.Bool.Identity, selection.MoveNext.ReturnType);
 		Assert.Equal(TypeSymbol.Int.Identity, selection.Current.ReturnType);
 		Assert.Contains(body.Operations.OfType<HirJump>(), jump => jump.IsContinue && jump.Target == loop.Body.Id);
@@ -114,6 +117,49 @@ public sealed class BoundForeachTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("BoundStructuralForeach", "ForEach");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// A resource iterator has one hidden owner for the complete loop.
+	/// It must not be registered as a per-iteration or outer-scope cleanup.
+	/// </summary>
+	[Fact]
+	public void OwnedEnumeratorRetainsLoopLifetimeCleanup()
+	{
+		var (_, context) = AnalyzeProject("ForEach/BoundOwnedEnumerator.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "SumOwnedEnumerator");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var loop = Assert.Single(body.Operations.OfType<HirForeach>());
+		Assert.NotNull(loop.Iterator);
+		var iterator = loop.Iterator!.Value;
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[body.Locals[iterator.Ordinal].Type]);
+		Assert.NotNull(shape.Destructor);
+		Assert.Equal(context.GetSelectedCallableIdentity(context.Destructors[shape.Type]), shape.Destructor);
+		Assert.True(loop.RequiresIteratorCleanup);
+		Assert.DoesNotContain(iterator, loop.Body.OwnedCleanup);
+		Assert.DoesNotContain(iterator, body.Root.OwnedCleanup);
+		Assert.Contains(body.Operations.OfType<HirJump>(), jump => jump.IsContinue && jump.Target == loop.Body.Id);
+		Assert.Contains(body.Operations.OfType<HirJump>(), jump => !jump.IsContinue && jump.Target == loop.Body.Id);
+
+		foreach (var invalid in new[] { loop with { RequiresIteratorCleanup = false }, loop with { Iterator = null }, loop with { Iterator = loop.Item } })
+		{
+			Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(loop.Id.Ordinal, invalid) }));
+		}
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwnedEnumeratorPreservesNativeCleanup(string optimization)
+	{
+		const string file = "ForEach/BoundOwnedEnumerator.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundOwnedEnumerator", "ForEach");
 		Assert.Equal(0, runCode);
 	}
 

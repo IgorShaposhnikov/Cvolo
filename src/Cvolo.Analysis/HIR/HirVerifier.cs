@@ -1174,6 +1174,7 @@ internal static class HirVerifier
 					if (selection.Origin != loop.Origin
 						|| Use(loop.Collection) is not HirLocalPlace collection || !collection.Type.Equals(selection.Collection)
 						|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
+						|| !MatchesForeachIterator(body, loop)
 						|| Local(loop.Item) is not { IsParameter: false } item
 						|| !item.Type.Equals(selection.Binding) || item.Origin != loop.Origin
 						|| item.IsMutable != (selection.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar)
@@ -1654,7 +1655,7 @@ internal static class HirVerifier
 			var iterator = enumerator.GetEnumerator.ReturnType;
 			if (selection.Extent is not null || body.StorageShapes.GetValueOrDefault(collection) is not HirStructShape
 				|| IsOwned(body, collection) || body.StorageShapes.GetValueOrDefault(iterator) is not HirStructShape
-				|| IsOwned(body, iterator) || !MatchesForeachReceiver(body, enumerator.GetEnumerator, collection)
+				|| !MatchesForeachReceiver(body, enumerator.GetEnumerator, collection)
 				|| !MatchesForeachReceiver(body, enumerator.MoveNext, iterator)
 				|| !MatchesForeachReceiver(body, enumerator.Current, iterator)
 				|| !enumerator.MoveNext.ReturnType.Equals(TypeSymbol.Bool.Identity))
@@ -1677,6 +1678,25 @@ internal static class HirVerifier
 			HirSliceShape slice => selection.Extent is null && slice.Element.Equals(selection.Element),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// The hidden iterator slot is distinct from the item and has exactly
+	/// the lifetime obligation implied by its selected return storage.
+	/// </summary>
+	private static bool MatchesForeachIterator(HirBody body, HirForeach loop)
+	{
+		if (loop.Selection.Enumerator is not { } selection)
+			return loop.Iterator is null && !loop.RequiresIteratorCleanup;
+
+		if (loop.Iterator is not { } iterator || iterator == loop.Item
+			|| !ReferenceEquals(iterator.Revision, body.Revision) || iterator.Ordinal < 0 || iterator.Ordinal >= body.Locals.Length)
+			return false;
+
+		var local = body.Locals[iterator.Ordinal];
+		return !local.IsParameter && local.IsMutable && !local.IsHeapAllocated && !local.AllowsProjectionWrite
+			&& local.Origin == loop.Origin && local.Type.Equals(selection.GetEnumerator.ReturnType)
+			&& loop.RequiresIteratorCleanup == IsOwned(body, local.Type);
 	}
 
 	/// <summary>
@@ -2419,7 +2439,8 @@ internal static class HirVerifier
 
 		bool VisitForeach(HirForeach loop)
 		{
-			if (!Visit(loop.Collection) || !declared.Add(loop.Item) || !visible.Add(loop.Item))
+			if (!Visit(loop.Collection) || loop.Iterator is { } iterator && !declared.Add(iterator)
+				|| !declared.Add(loop.Item) || !visible.Add(loop.Item))
 				return false;
 
 			var valid = VisitRegion(loop.Body, true);

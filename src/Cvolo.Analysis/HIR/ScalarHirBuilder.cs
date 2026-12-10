@@ -1833,6 +1833,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!matches)
 			return null;
 
+		HirLocalId? iterator = null;
+		var requiresCleanup = false;
+		if (plan.Enumerator is { } selection)
+		{
+			var type = selection.GetEnumerator.ReturnType;
+			var storage = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), false, true);
+			_locals.Add(storage);
+			iterator = storage.Id;
+			requiresCleanup = IsOwnedStorage(type);
+		}
+
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		try
 		{
@@ -1840,7 +1851,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
 				return null;
 
-			return Add(new HirForeach(NextId(), Origin(syntax), plan, collection.Id, item.Id, body)).Id;
+			return Add(new HirForeach(NextId(), Origin(syntax), plan, collection.Id, item.Id, body)
+			{
+				Iterator = iterator,
+				RequiresIteratorCleanup = requiresCleanup
+			}).Id;
 		}
 		finally
 		{
@@ -1851,7 +1866,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Captures the registered iterator storage by the already selected return
 	/// identity. No member lookup or overload selection is repeated. Resource
-	/// iterators require a separate ownership and cleanup contract.
+	/// iterators are admitted only after the existing ownership analysis.
 	/// </summary>
 	private bool CaptureForeachEnumerator(HirForeachPlan plan, TypeIdentity collection)
 	{
@@ -1863,11 +1878,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!_shapes.ContainsKey(iterator))
 		{
 			var registered = context.StructTypes.Values.FirstOrDefault(type => type.Identity.Equals(iterator));
-			if (registered is null || !CaptureOptionPayload(registered))
+			if (registered is null || !(OwnershipTypeFacts.NeedsDestruction(registered, context)
+				? CaptureOwnedLocal(registered) : CaptureOptionPayload(registered)))
 				return false;
 		}
 
-		if (_shapes.GetValueOrDefault(iterator) is not HirStructShape || IsOwnedStorage(iterator)
+		if (_shapes.GetValueOrDefault(iterator) is not HirStructShape || IsOwnedStorage(iterator) && !ownershipReady
 			|| !CaptureForeachReceiver(selection.GetEnumerator, collection)
 			|| !CaptureForeachReceiver(selection.MoveNext, iterator)
 			|| !CaptureForeachReceiver(selection.Current, iterator))

@@ -633,7 +633,21 @@ internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationI
 /// only in the body. Continue returns to the appropriate next step.
 /// </summary>
 internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirForeachPlan Selection,
-	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin);
+	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// Hidden loop-lifetime storage initialized by GetEnumerator exactly once.
+	/// It is not a source-visible local or a per-iteration item.
+	/// </summary>
+	internal HirLocalId? Iterator { get; init; }
+
+	/// <summary>
+	/// The iterator owner must be cleaned up on leaving the loop, including
+	/// outward control exits, but not on a continue of this loop.
+	/// MIR supplies the actual cleanup edges using the captured storage shape.
+	/// </summary>
+	internal bool RequiresIteratorCleanup { get; init; }
+}
 
 /// <summary>
 /// A control exit names the enclosing region identity, never a source label.
