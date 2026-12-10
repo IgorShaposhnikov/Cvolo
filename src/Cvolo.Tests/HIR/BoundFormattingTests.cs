@@ -7,6 +7,54 @@ namespace Cvolo.Tests.HIR;
 
 public sealed class BoundFormattingTests : CompilerTestBase
 {
+	/// <summary>
+	/// Streaming console interpolation retains ordinary overload selection and
+	/// evaluates each segment only when its ordered output step is reached.
+	/// </summary>
+	[Fact]
+	public void ConsoleInterpolationRetainsOrderedSelectedCalls()
+	{
+		var (_, context) = AnalyzeProject("FormattingContracts/BoundConsoleInterpolation.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var stream = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.StreamInterpolationSegmentCount is not null);
+		Assert.Equal(4, stream.StreamInterpolationSegmentCount);
+		var calls = stream.Body.Statements.Select(body.GetOperation).Select(statement =>
+			Assert.IsType<HirCall>(body.GetOperation(Assert.IsType<HirExpressionStatement>(statement).Value))).ToArray();
+		Assert.Equal(4, calls.Length);
+		Assert.Equal("a=", Assert.IsType<HirString>(body.GetOperation(Assert.Single(calls[0].Arguments))).Value);
+		Assert.Equal(",b=", Assert.IsType<HirString>(body.GetOperation(Assert.Single(calls[2].Arguments))).Value);
+		var first = Assert.IsType<HirCall>(body.GetOperation(Assert.Single(calls[1].Arguments)));
+		var second = Assert.IsType<HirCall>(body.GetOperation(Assert.Single(calls[3].Arguments)));
+		Assert.Equal(first.Signature.Callable, second.Signature.Callable);
+		Assert.True(calls[0].Id.Ordinal < first.Id.Ordinal && calls[2].Id.Ordinal < second.Id.Ordinal);
+		Assert.Equal(2, body.Operations.OfType<HirCall>().Count(call => call.Signature.Callable.Equals(first.Signature.Callable)));
+		foreach (var call in calls)
+		{
+			var syntax = Assert.Single(context.ResolvedCalls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), call));
+			Assert.Equal(context.GetSelectedCallableIdentity(context.ResolvedCalls[syntax]), call.Signature.Callable);
+			Assert.Equal(call == calls[^1] ? "Console.WriteLine" : "Console.Write", syntax.FunctionName);
+		}
+
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(stream.Id.Ordinal, stream with { StreamInterpolationSegmentCount = 3 }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConsoleInterpolationPreservesObservableOrder(string optimization)
+	{
+		const string file = "FormattingContracts/BoundConsoleInterpolation.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundConsoleInterpolation", "FormattingContracts");
+		Assert.Equal(0, runCode);
+		Assert.Equal("a=[1]1,b=[2]2", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Fact]
 	public void ConsoleFormattingRetainsNestedPayloadSelectionAndNewline()
 	{
@@ -136,4 +184,36 @@ public sealed class BoundFormattingTests : CompilerTestBase
 		var repeated = interpolation with { Segments = [segment, segment] };
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(interpolation.Id.Ordinal, repeated) }));
 	}
+	/// <summary>
+	/// Formatter writes through a reference retain the selected parameter storage
+	/// and ordered expression segments, not a newly inferred sink.
+	/// </summary>
+	[Fact]
+	public void FormatterInterpolationRetainsSelectedReferenceReceiver()
+	{
+		var (_, context) = AnalyzeProject("FormattingContracts/FormatterNoPrintf.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "WriteThroughReference");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var writes = body.Operations.OfType<HirFormatterWrite>().ToArray();
+		Assert.Equal(2, writes.Length);
+		var receiver = body.Locals[0];
+		Assert.True(receiver.IsParameter);
+		var reference = Assert.IsType<HirReferenceShape>(body.StorageShapes[receiver.Type]);
+		Assert.IsType<HirFormatterShape>(body.StorageShapes[reference.Referent]);
+		Assert.All(writes, write => Assert.Equal(receiver.Id, write.Receiver));
+		var syntax = Assert.Single(context.ResolvedFormatterInterpolations.Keys, call => call.FunctionName == "sink.Write");
+		var selected = context.RequireFormatterReceiver(syntax);
+		Assert.Equal("sink", selected.Name);
+		Assert.Equal(receiver.Type, selected.Type.Identity);
+		Assert.False(selected.IsGlobal);
+		Assert.False(selected.IsReceiverField);
+		var interpolation = writes[1];
+		Assert.Equal("value=", Assert.IsType<HirFormatterText>(interpolation.Segments[0]).Text);
+		var segment = Assert.IsType<HirFormatterValue>(interpolation.Segments[1]);
+		Assert.Equal(body.Locals[1].Id, Assert.IsType<HirLocalReference>(body.GetOperation(segment.Value)).Local);
+	}
+
 }

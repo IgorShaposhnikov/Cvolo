@@ -1,0 +1,26 @@
+/// <summary>
+/// Feature: Streaming interpolation writes each selected segment before
+/// evaluating the next expression, preserving ordinary Console overloads.
+/// </summary>
+using System;
+
+global var int Count = 0;
+
+int Next()
+{
+    Count = Count + 1;
+    Console.Write("[");
+    Console.Write(Count);
+    Console.Write("]");
+    return Count;
+}
+
+int main()
+{
+    Console.WriteLine($"a={Next()},b={Next()}");
+
+    if (Count == 2)
+        return 0;
+
+    return 1;
+}

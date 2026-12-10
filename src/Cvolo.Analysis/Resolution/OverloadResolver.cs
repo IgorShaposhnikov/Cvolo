@@ -744,6 +744,22 @@ internal sealed class OverloadResolver(BindingContext context)
 	}
 
 	/// <summary>
+	/// Returns the exact variable selected by the ordinary dotted receiver resolver.
+	/// Compiler-owned sink operations consume this selection instead of repeating lookup.
+	/// </summary>
+	internal bool TryGetValueReceiver(string dottedName, SymbolTable scope, out VariableSymbol? variable, out string memberName)
+	{
+		variable = null;
+		memberName = "";
+		if (!TrySplitDottedReceiver(dottedName, scope, out var receiver) || !receiver.IsValue)
+			return false;
+
+		variable = receiver.Variable;
+		memberName = receiver.MemberName;
+		return variable is not null;
+	}
+
+	/// <summary>
 	/// Freezes the same value receiver used to build the adjusted argument
 	/// vector, including its original storage type and available mutability.
 	/// </summary>

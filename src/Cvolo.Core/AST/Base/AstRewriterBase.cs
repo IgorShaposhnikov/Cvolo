@@ -151,7 +151,8 @@ public abstract class AstRewriterBase
 			{
 				DeferredAction = block.DeferredAction,
 				IsDeferRegistration = block.IsDeferRegistration,
-				IsFinallyExitCopy = block.IsFinallyExitCopy
+				IsFinallyExitCopy = block.IsFinallyExitCopy,
+				StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 			};
 		}
 

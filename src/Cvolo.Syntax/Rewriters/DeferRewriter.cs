@@ -333,7 +333,8 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		{
 			DeferredAction = block.DeferredAction,
 			IsDeferRegistration = block.IsDeferRegistration,
-				IsFinallyExitCopy = block.IsFinallyExitCopy
+				IsFinallyExitCopy = block.IsFinallyExitCopy,
+				StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 		};
 	}
 
@@ -729,7 +730,8 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			{
 				DeferredAction = block.DeferredAction,
 				IsDeferRegistration = block.IsDeferRegistration,
-				IsFinallyExitCopy = block.IsFinallyExitCopy
+				IsFinallyExitCopy = block.IsFinallyExitCopy,
+				StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 			},
 			IfStatementSyntax ifStmt => CloneIf(ifStmt),
 			WhileStatementSyntax whileStmt => new WhileStatementSyntax(whileStmt.Span, CloneExpression(whileStmt.Condition), CloneNode(whileStmt.Body), whileStmt.Label),

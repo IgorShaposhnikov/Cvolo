@@ -28,8 +28,7 @@ internal sealed class FormattingEmitter(
 	AggregateEmitter aggregates,
 	Func<FunctionCodegenContext> getFunction,
 	Func<ExpressionSyntax, LLVMValueRef> emitExpression,
-	ExpressionTypeResolver expressionTypes,
-	ValueLoader values)
+	ExpressionTypeResolver expressionTypes)
 {
 	private static readonly LLVMTypeRef VoidTy = LLVMTypeRef.Void;
 	private static readonly LLVMTypeRef Int8Ty = LLVMTypeRef.Int8;
@@ -102,35 +101,27 @@ internal sealed class FormattingEmitter(
 		if (kind != FormattingContextKind.FormatterWrite)
 			return CreateConsoleFormatter();
 
-		var lastDot = call.FunctionName.LastIndexOf('.');
-		if (lastDot <= 0)
-			throw new InvalidOperationException("A Formatter.Write call must have a dotted receiver.");
+		var (receiverName, receiverType, isGlobal, isReceiverField) = BindingContext.RequireFormatterReceiver(call);
 
-		var receiverName = call.FunctionName[..lastDot];
-		TypeSymbol receiverType = TypeSymbol.Null;
-
-		if (Function.Locals.TryGetValue(receiverName, out var localPtr))
+		if (!isGlobal && !isReceiverField && Function.Locals.TryGetValue(receiverName, out var localPtr))
 		{
-			receiverType = Function.VariableTypes[receiverName];
 			if (receiverType is PointerTypeSymbol)
 				return Builder.BuildLoad2(I8PtrTy, localPtr, "formatter_ref_ptr");
+
 			return localPtr;
 		}
 
-		if ((codegen.GlobalVariables.ContainsKey(receiverName) ? receiverName : values.ResolveGlobalKey(receiverName)) is { } recvKey
-			&& codegen.GlobalVariables.TryGetValue(recvKey, out var globalPtr))
+		if (isGlobal && codegen.GlobalVariables.TryGetValue(receiverName, out var globalPtr))
 		{
-			receiverType = codegen.GlobalVariableTypes[recvKey];
 			if (receiverType is PointerTypeSymbol)
 				return Builder.BuildLoad2(I8PtrTy, globalPtr, "formatter_global_ptr");
+
 			return globalPtr;
 		}
 
-		if (Function.Locals.TryGetValue("this", out var thisPtr)
+		if (isReceiverField && Function.Locals.TryGetValue("this", out var thisPtr)
 			&& Function.VariableTypes.TryGetValue("this", out var thisType)
-			&& thisType is PointerTypeSymbol thisPointer
-			&& thisPointer.ReferencedType is StructTypeSymbol thisStruct
-			&& thisStruct.FindField(receiverName) is { } field)
+			&& thisType is PointerTypeSymbol { ReferencedType: StructTypeSymbol thisStruct })
 		{
 			var actualThisPtr = Builder.BuildLoad2(I8PtrTy, thisPtr, "loaded_this_ptr");
 			var fieldIndex = codegen.AggregateLayout.GetFieldIndex(thisStruct, receiverName);
@@ -140,8 +131,9 @@ internal sealed class FormattingEmitter(
 				actualThisPtr,
 				new LLVMValueRef[] { LLVMValueRef.CreateConstInt(Int32Ty, 0), LLVMValueRef.CreateConstInt(Int32Ty, (ulong)fieldIndex) },
 				"formatter_field_ptr");
-			if (field.Type is PointerTypeSymbol)
+			if (receiverType is PointerTypeSymbol)
 				return Builder.BuildLoad2(I8PtrTy, receiverPtr, "formatter_field_ref_ptr");
+
 			return receiverPtr;
 		}
 

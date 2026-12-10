@@ -1207,7 +1207,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case BlockStatementSyntax block:
 			{
 				var region = BindRegion(block, NewRegion());
-				return region is null ? null : Add(new HirBlock(NextId(), Origin(block), region, false)).Id;
+				return region is null ? null : Add(new HirBlock(NextId(), Origin(block), region, false)
+				{
+					StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
+				}).Id;
 			}
 
 			case LabeledBlockStatementSyntax labeled:
@@ -1521,9 +1524,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirLocal? FindFormatterReceiver(CallExpressionSyntax call)
 	{
-		const string suffix = ".Write";
-		if (!call.FunctionName.EndsWith(suffix, StringComparison.Ordinal)
-			|| FindLocal(call.FunctionName[..^suffix.Length]) is not { } receiver)
+		if (!context.ResolvedFormatterReceivers.TryGetValue(call, out var selected) || selected.IsGlobal || selected.ReceiverField is not null
+			|| FindLocal(selected.Name) is not { } receiver || !receiver.Type.Equals(selected.Type.Identity))
 			return null;
 
 		return _shapes.GetValueOrDefault(receiver.Type) switch
@@ -2792,6 +2794,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case NameofExpressionSyntax name when context.ResolvedNameofValues.TryGetValue(name, out var foldedName):
 				return Add(new HirString(NextId(), Origin(name), TypeSymbol.String.Identity, foldedName));
+
+			case TypeofExpressionSyntax descriptor:
+				return context.ResolvedTypeofConstants.TryGetValue(descriptor, out var constant)
+					&& !constant.Subject.IsDependent && CaptureOptionPayload(constant.Descriptor)
+					? Add(new HirTypeDescriptor(NextId(), Origin(descriptor), constant.Descriptor.Identity, constant.Subject, constant.Name, constant.Id))
+					: null;
 
 			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
 				return context.ResolvedLayoutConstants.TryGetValue(expression, out var layout) && layout >= 0

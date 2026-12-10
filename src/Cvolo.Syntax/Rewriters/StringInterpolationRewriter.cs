@@ -47,7 +47,10 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 
 	private SyntaxNode LowerInterpolatedConsoleCall(CallExpressionSyntax originalCall, InterpolatedStringExpressionSyntax interpolated)
 	{
-		var segments = ParseInterpolatedString(interpolated.RawText);
+		if (interpolated.Segments.Count == 0)
+			PopulateSegments(interpolated);
+
+		var segments = interpolated.Segments;
 		var statementList = new List<SyntaxNode>();
 		var isWriteLine = originalCall.FunctionName.EndsWith("WriteLine");
 
@@ -56,17 +59,10 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 
 		for (var i = 0; i < segments.Count; i++)
 		{
-			var (text, isExpression) = segments[i];
-			ExpressionSyntax elementExpr;
-
-			if (isExpression)
-			{
-				elementExpr = ParseExpressionSegment(text);
-			}
-			else
-			{
-				elementExpr = new StringLiteralExpressionSyntax(originalCall.Span, text);
-			}
+			var segment = segments[i];
+			var elementExpr = segment.IsExpression
+				? segment.Expression ?? throw new InvalidOperationException("Missing parsed interpolation expression.")
+				: new StringLiteralExpressionSyntax(originalCall.Span, segment.Text);
 
 			var targetFunc = (i == segments.Count - 1 && isWriteLine) ? writeLineTarget : writeTarget;
 			var callNode = new CallExpressionSyntax(originalCall.Span, targetFunc, [], [elementExpr]);
@@ -74,7 +70,10 @@ public sealed class StringInterpolationRewriter(ISyntaxParser parser) : AstRewri
 			statementList.Add(new ExpressionStatementSyntax(originalCall.Span, callNode));
 		}
 
-		return new BlockStatementSyntax(originalCall.Span, statementList);
+		return new BlockStatementSyntax(originalCall.Span, statementList)
+		{
+			StreamInterpolationSegmentCount = segments.Count
+		};
 	}
 
 	private List<(string text, bool isExpression)> ParseInterpolatedString(string raw)
