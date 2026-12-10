@@ -1063,20 +1063,20 @@ internal static class HirVerifier
 
 				case HirHeapDeclaration allocation:
 				{
-					if (Local(allocation.Local) is not { IsHeapAllocated: true, IsParameter: false } owner
-						|| owner.Origin != allocation.Origin || Operand(allocation.Operand) is not { } operand)
+					if (Local(allocation.Local) is not { IsHeapAllocated: true, IsParameter: false } heapOwner
+						|| heapOwner.Origin != allocation.Origin || Operand(allocation.Operand) is not { } operand)
 						return false;
 
 					if (allocation.Kind == HirHeapKind.Object)
 					{
-						if (!owner.Type.Equals(allocation.AllocatedType) || operand is not HirStructValue
-							|| !operand.Type.Equals(owner.Type)
-							|| body.StorageShapes.GetValueOrDefault(owner.Type) is not HirStructShape { Destructor: null } structure
-							|| !structure.Fields.All(field => IsScalar(field.Type)))
+						if (!heapOwner.Type.Equals(allocation.AllocatedType) || operand is not HirStructValue
+							|| !operand.Type.Equals(heapOwner.Type)
+							|| body.StorageShapes.GetValueOrDefault(heapOwner.Type) is not HirStructShape { Destructor: null } heapStructure
+							|| !heapStructure.Fields.All(field => IsScalar(field.Type)))
 							return false;
 					}
 					else if (allocation.Kind != HirHeapKind.Array || !operand.Type.Equals(TypeSymbol.Int.Identity)
-						|| body.StorageShapes.GetValueOrDefault(owner.Type) is not HirSliceShape slice
+						|| body.StorageShapes.GetValueOrDefault(heapOwner.Type) is not HirSliceShape slice
 						|| !slice.Element.Equals(allocation.AllocatedType))
 						return false;
 
