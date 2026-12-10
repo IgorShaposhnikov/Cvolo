@@ -4,7 +4,7 @@
 unsafe int Calculate(int value)
 {
     var result = 0;
-    return asm<int> volatile("mov $1, $0", "=r" : result, "r" : value, "memory");
+    return asm volatile<int>("mov $1, $0", "=r" : result, "r" : value, "memory");
 }
 
 int main()
