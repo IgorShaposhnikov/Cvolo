@@ -74,6 +74,12 @@ internal sealed class FunctionCodegenContext
 	/// targeted defer adapter. Each normal owner exit drains to zero.
 	/// </summary>
 	public Dictionary<DeferSite, LLVMValueRef> CountedDefers { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Entry-initialized head slots of ordered legacy defer registrations.
+	/// Each actual activation owns its nodes until the corresponding exit drains them.
+	/// </summary>
+	public Dictionary<DeferStack, LLVMValueRef> DeferStacks { get; } = new(ReferenceEqualityComparer.Instance);
 	/// <summary>
 	/// Current nesting depth of unsafe emission regions. A value greater than zero means the
 	/// current emission point is allowed to perform operations guarded by unsafe semantics.

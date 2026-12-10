@@ -11,7 +11,7 @@ int Interleaved(int count)
     {
         for (var int i = 0; i < count; i++)
         {
-            if (i == 2)
+            if (i == 3)
             {
                 return 9;
             }
@@ -21,7 +21,7 @@ int Interleaved(int count)
                 Console.WriteLine(1);
             }
 
-            if (i == 0)
+            if (i != 1)
             {
                 defer outer
                 {
@@ -34,7 +34,65 @@ int Interleaved(int count)
     }
 }
 
+int Mixed(int count)
+{
+    outer:
+    {
+        defer
+        {
+            Console.WriteLine(4);
+        }
+
+        for (var int i = 0; i < count; i++)
+        {
+            defer outer
+            {
+                Console.WriteLine(1);
+            }
+        }
+
+        defer outer
+        {
+            Console.WriteLine(5);
+        }
+
+        return 6;
+    }
+}
+
+int ExitByBreak(bool stop)
+{
+    outer:
+    {
+        if (stop)
+        {
+            defer outer
+            {
+                Console.WriteLine(7);
+            }
+
+            break outer;
+        }
+
+        defer outer
+        {
+            Console.WriteLine(8);
+        }
+    }
+
+    return 9;
+}
+
 int main()
 {
+    Console.WriteLine(Interleaved(0));
+    Console.WriteLine(Interleaved(1));
+    Console.WriteLine(Interleaved(2));
+    Console.WriteLine(Interleaved(3));
+    Console.WriteLine(Interleaved(4));
+    Console.WriteLine(Mixed(0));
+    Console.WriteLine(Mixed(2));
+    Console.WriteLine(ExitByBreak(true));
+    Console.WriteLine(ExitByBreak(false));
     return 0;
 }

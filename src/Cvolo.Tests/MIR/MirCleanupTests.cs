@@ -489,6 +489,29 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(check.Id.Ordinal, check) }));
 	}
 
+	/// <summary>
+	/// Local and directly targeted registrations must participate in the
+	/// same stack as targeted registrations from a repeating child scope.
+	/// </summary>
+	[Theory]
+	[InlineData("Mixed", 3)]
+	[InlineData("ExitByBreak", 2)]
+	public void StackedDeferIncludesEveryOwnerSite(string function, int count)
+	{
+		var (hir, graph) = Lower("Defer/BoundStackedTargetedDefer.cvl", function);
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(count, defers.Length);
+		Assert.Equal(count, graph.CleanupActions.Length);
+		Assert.All(graph.CleanupActions, action => Assert.True(action.IsStacked));
+		var checks = graph.Blocks.Select(block => block.Terminator).OfType<MirDeferDispatch>().ToArray();
+		Assert.NotEmpty(checks);
+		Assert.All(checks, check =>
+		{
+			Assert.Equal(count, check.Arms.Length);
+			Assert.All(defers, defer => Assert.Single(check.Arms, arm => arm.Action == defer.Action.Id));
+		});
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

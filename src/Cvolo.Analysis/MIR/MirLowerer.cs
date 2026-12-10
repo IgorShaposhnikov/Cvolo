@@ -113,7 +113,7 @@ internal sealed class MirLowerer
 	}
 
 	/// <summary>
-	/// Collects capture-free targeted actions by lexical owner before
+	/// Collects capture-free actions by lexical owner before
 	/// lowering any exit. A sole variable site can use a count; multiple
 	/// sites require one ordered stack, including unconditional sites.
 	/// </summary>
@@ -124,7 +124,7 @@ internal sealed class MirLowerer
 		{
 			switch (_source.GetOperation(id))
 			{
-				case HirDefer { IsTargeted: true } defer when defer.Scope != region.Id && defer.Captures.IsEmpty:
+				case HirDefer defer when defer.Captures.IsEmpty:
 					var owner = ancestors.FindIndex(frame => frame.Scope == defer.Scope);
 					if (owner >= 0)
 					{

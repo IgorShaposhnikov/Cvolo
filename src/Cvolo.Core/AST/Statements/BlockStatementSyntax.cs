@@ -44,4 +44,19 @@ public sealed record DeferSite(IReadOnlyList<string> Captures, string? TargetLab
 	/// capture-free targeted registration of a lexical owner.
 	/// </summary>
 	public bool IsCounted { get; init; }
+
+	/// <summary>
+	/// Identity of the owner stack shared by these legacy registration sites.
+	/// The ordinal selects the matching exit copy after popping a registration.
+	/// </summary>
+	public DeferStack? Stack { get; init; }
+	public int StackIndex { get; init; }
+}
+
+/// <summary>
+/// Lexical identity of one ordered legacy defer stack, independent of labels
+/// and of the individual activations of its owning scope.
+/// </summary>
+public sealed class DeferStack
+{
 }

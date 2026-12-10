@@ -62,7 +62,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		public bool IsSelectedFinally { get; init; }
 
 		public List<SyntaxNode> Defers { get; } = [];
-		public (DeferStatementSyntax Source, DeferSite Site)? CountedRegistration { get; set; }
+		public Dictionary<DeferStatementSyntax, DeferSite> DynamicRegistrations { get; } = new(ReferenceEqualityComparer.Instance);
 	}
 
 	private sealed class LoopContext(string? label, int bodyRegistryIndex)
@@ -262,7 +262,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			IsLoopBody = isLoopBody,
 		};
 		_registryStack.Add(registry);
-		PrepareCountedRegistration(block, registry);
+		PrepareDynamicRegistrations(block, registry);
 		var result = new List<SyntaxNode>();
 
 		try
@@ -328,7 +328,10 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		{
 			var defers = registry.Defers.ToList();
 			defers.Reverse();
-			result.Add(new BlockStatementSyntax(block.Span, defers.Select(CloneNode).ToList()));
+			if (registry.DynamicRegistrations.Count > 1)
+				result.Add(CloneNode(defers.Single()));
+			else
+				result.Add(new BlockStatementSyntax(block.Span, defers.Select(CloneNode).ToList()));
 		}
 
 		return new BlockStatementSyntax(block.Span, result)
@@ -341,45 +344,61 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	}
 
 	/// <summary>
-	/// Prepares the single capture-free targeted site before rewriting any
-	/// exit from its owner, including an exit lexically before the site.
-	/// A previous iteration may already have registered that action.
-	/// More than one site needs an ordered activation stack, not counters.
+	/// Prepares the capture-free sites belonging to one labeled owner before
+	/// rewriting its exits. A sole repeating site needs only a count; multiple
+	/// sites share one ordered stack and one complete exit group.
 	/// </summary>
-	private void PrepareCountedRegistration(BlockStatementSyntax block, ScopeRegistry registry)
+	private void PrepareDynamicRegistrations(BlockStatementSyntax block, ScopeRegistry registry)
 	{
-		if (registry.Label is not { } label || block.Statements.OfType<DeferStatementSyntax>().Any(defer => defer.TargetLabel is null))
+		if (registry.Label is not { } label)
 			return;
 
 		var candidates = new List<(DeferStatementSyntax Source, bool Variable)>();
 		foreach (var statement in block.Statements)
 		{
-			Visit(statement, false);
+			Visit(statement, false, true);
 		}
 
-		if (candidates.Count != 1 || !candidates[0].Variable || candidates[0].Source.IsLexicalCapture)
+		if (!candidates.Any(candidate => candidate.Variable) || candidates.Any(candidate => candidate.Source.IsLexicalCapture))
 			return;
 
-		var source = candidates[0].Source;
-		var capture = new CaptureRewriter(CollectDeclaredNames(source.Body), () => $"__defer_cap_{_tempCounter++}", []);
-		var body = capture.Rewrite(source.Body);
-		if (capture.CaptureDeclarations.Count != 0)
-			return;
+		var actions = new List<(DeferStatementSyntax Source, SyntaxNode Body)>();
+		foreach (var (source, _) in candidates)
+		{
+			var capture = new CaptureRewriter(CollectDeclaredNames(source.Body), () => $"__defer_cap_{_tempCounter++}", []);
+			var body = capture.Rewrite(source.Body);
+			if (capture.CaptureDeclarations.Count != 0)
+				return;
 
-		var site = new DeferSite([], label) { IsCounted = true };
-		registry.CountedRegistration = (source, site);
-		registry.Defers.Add(body is BlockStatementSyntax action
-			? new BlockStatementSyntax(action.Span, action.Statements) { DeferredAction = site }
-			: new BlockStatementSyntax(body.Span, [body]) { DeferredAction = site });
+			actions.Add((source, body));
+		}
 
-		void Visit(SyntaxNode node, bool variable)
+		var stack = actions.Count > 1 ? new DeferStack() : null;
+		var copies = new List<SyntaxNode>();
+		foreach (var (source, body) in actions)
+		{
+			var site = new DeferSite([], source.TargetLabel)
+			{
+				IsCounted = stack is null,
+				Stack = stack,
+				StackIndex = copies.Count
+			};
+			registry.DynamicRegistrations.Add(source, site);
+			copies.Add(body is BlockStatementSyntax action
+				? new BlockStatementSyntax(action.Span, action.Statements) { DeferredAction = site }
+				: new BlockStatementSyntax(body.Span, [body]) { DeferredAction = site });
+		}
+
+		registry.Defers.Add(stack is null ? copies.Single() : new BlockStatementSyntax(block.Span, copies));
+
+		void Visit(SyntaxNode node, bool variable, bool direct = false)
 		{
 			if (node is LambdaExpressionSyntax or FunctionDeclarationSyntax)
 				return;
 
 			if (node is DeferStatementSyntax defer)
 			{
-				if (defer.TargetLabel == label)
+				if (defer.TargetLabel == label || direct && defer.TargetLabel is null)
 					candidates.Add((defer, variable));
 
 				return;
@@ -430,9 +449,9 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		if (!defer.IsLexicalCapture)
 			ValidateDeferBody(defer.Body);
 
-		if (_registryStack[anchorIndex].CountedRegistration is { } counted && ReferenceEquals(counted.Source, defer))
+		if (_registryStack[anchorIndex].DynamicRegistrations.TryGetValue(defer, out var dynamicSite))
 		{
-			result.Add(new BlockStatementSyntax(defer.Span, []) { DeferredAction = counted.Site, IsDeferRegistration = true });
+			result.Add(new BlockStatementSyntax(defer.Span, []) { DeferredAction = dynamicSite, IsDeferRegistration = true });
 			return;
 		}
 

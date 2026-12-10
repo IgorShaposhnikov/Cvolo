@@ -96,7 +96,7 @@ internal sealed class MirCleanupRouting
 					|| !MirScopeTransitions.ExitPath(scopes, block.Scope).Contains(owner)
 					|| register.Captures.IsDefault || register.Captures.Distinct().Count() != register.Captures.Length
 					|| (owner != block.Scope || action.IsCounted || action.IsStacked) && !register.Captures.IsEmpty
-					|| (action.IsCounted || action.IsStacked) && owner == block.Scope
+					|| action.IsCounted && owner == block.Scope
 					|| !registrations.TryAdd(register.Action, (block.Id, register)))
 					return null;
 			}
