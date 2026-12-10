@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -99,12 +100,20 @@ internal sealed class IntrinsicValidator(
 	/// </summary>
 	public void ValidateTypeof(TypeofExpressionSyntax typeofExpression)
 	{
-		if (context.ResolveType(typeofExpression.TypeName) is null)
+		context.ResolvedTypeofConstants.Remove(typeofExpression);
+		if (context.ResolveType(typeofExpression.TypeName) is not { } subject)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
 			context.Diagnostics.Report(currentFileContext, typeofExpression.Span,
 				$"Type {typeofExpression.TypeName} could not be found. Cannot evaluate `typeof`.",
 				DiagnosticIds.TypeofInvalidTypeError);
+			return;
+		}
+
+		if (context.ResolveType("Type") is { } descriptor)
+		{
+			var name = typeofExpression.TypeName;
+			context.ResolvedTypeofConstants[typeofExpression] = new TypeofConstant(descriptor, subject.Identity, name, TypeofConstant.ComputeId(name));
 		}
 	}
 

@@ -54,7 +54,7 @@ public sealed class HirSyntaxInventoryTests
 			new(SyntaxCoverage.Partial, "BindLambda / BuildLambdaBody / HirLambda", [SyntaxKind.LambdaExpression]),
 			new(SyntaxCoverage.Partial, "BindConsoleFormat / BindFormatterInterpolation; general producing expression not established", [SyntaxKind.InterpolatedStringExpression]),
 			new(SyntaxCoverage.Partial, "BindValue / HirString / HirLayoutConstant", [SyntaxKind.NameOfExpression, SyntaxKind.SizeOfExpression, SyntaxKind.AlignOfExpression, SyntaxKind.OffsetOfExpression]),
-			new(SyntaxCoverage.Gap, "No TypeOf descriptor value operation in BindValue", [SyntaxKind.TypeOfExpression]),
+			new(SyntaxCoverage.Partial, "BindValue / HirTypeDescriptor / RequireTypeofConstant", [SyntaxKind.TypeOfExpression]),
 			new(SyntaxCoverage.Partial, "BindInlineAsm / HirInlineAsm", [SyntaxKind.AsmExpression]),
 			new(SyntaxCoverage.Partial, "BindStatement / HirDeclaration", [SyntaxKind.VariableDeclaration]),
 			new(SyntaxCoverage.Partial, "BindRegion / HirBlock", [SyntaxKind.BlockStatement, SyntaxKind.UnsafeBlockStatement, SyntaxKind.LabeledBlockStatement]),

@@ -1,0 +1,24 @@
+/// <summary>
+/// Feature: Typeof retains the selected subject and historical descriptor data.
+/// </summary>
+using System;
+
+struct Point
+{
+    int X;
+}
+
+uint Read()
+{
+    Type point = typeof(Point);
+    Type number = typeof(int);
+    return point.id ^ number.id;
+}
+
+int main()
+{
+    if (Read() == (3936939825U ^ 2515107422U))
+        return 0;
+
+    return 1;
+}

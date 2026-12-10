@@ -100,6 +100,42 @@ public sealed class BoundBodyTests : CompilerTestBase
 
 	private sealed record UnknownOperation(HirOperationId Id, HirOrigin Origin) : HirOperation(Id, Origin);
 
+	/// <summary>
+	/// Type descriptors keep the selected nominal subject and historical name/hash payload.
+	/// </summary>
+	[Fact]
+	public void TypeofRetainsSelectedSubjectAndDescriptor()
+	{
+		var (_, context) = AnalyzeProject("Typeof/BoundTypeof.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Read");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var descriptors = body.Operations.OfType<HirTypeDescriptor>().ToArray();
+		Assert.Equal(2, descriptors.Length);
+		Assert.Equal("Point", descriptors[0].Name);
+		Assert.Equal(3936939825U, descriptors[0].NameId);
+		Assert.True(descriptors[0].Subject.IsNominalDeclaration);
+		Assert.Equal("int", descriptors[1].Name);
+		Assert.Equal(2515107422U, descriptors[1].NameId);
+		Assert.Equal(TypeSymbol.Int.Identity, descriptors[1].Subject);
+		Assert.Equal(descriptors[0].Type, descriptors[1].Type);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(descriptors[0].Id.Ordinal, descriptors[0] with { NameId = 0 }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TypeofRetainsNativeExecution(string optimization)
+	{
+		const string file = "Typeof/BoundTypeof.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundTypeof", "Typeof");
+		Assert.Equal(0, runCode);
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]

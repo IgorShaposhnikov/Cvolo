@@ -2793,6 +2793,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case NameofExpressionSyntax name when context.ResolvedNameofValues.TryGetValue(name, out var foldedName):
 				return Add(new HirString(NextId(), Origin(name), TypeSymbol.String.Identity, foldedName));
 
+			case TypeofExpressionSyntax descriptor:
+				return context.ResolvedTypeofConstants.TryGetValue(descriptor, out var constant)
+					&& !constant.Subject.IsDependent && CaptureOptionPayload(constant.Descriptor)
+					? Add(new HirTypeDescriptor(NextId(), Origin(descriptor), constant.Descriptor.Identity, constant.Subject, constant.Name, constant.Id))
+					: null;
+
 			case SizeofExpressionSyntax or AlignofExpressionSyntax or OffsetofExpressionSyntax:
 				return context.ResolvedLayoutConstants.TryGetValue(expression, out var layout) && layout >= 0
 					? Add(new HirLayoutConstant(NextId(), Origin(expression), TypeSymbol.NUInt.Identity, (ulong)layout))

@@ -40,7 +40,7 @@ internal sealed class ExpressionEmitter(
 	ValueLoader values,
 	Action emitRuntimeTrap)
 {
-	private readonly Dictionary<string, LLVMValueRef> _typeofGlobals = [];
+	private readonly Dictionary<(TypeSymbol Descriptor, string Name), LLVMValueRef> _typeofGlobals = [];
 	private int _typeofCounter;
 
 	/// <summary>
@@ -416,25 +416,7 @@ internal sealed class ExpressionEmitter(
 	};
 
 	/// <summary>
-	/// Computes the stable 32-bit FNV-1a hash used by synthesized System.Type values.
-	/// </summary>
-	private static uint Fnv1a32(string value)
-	{
-		unchecked
-		{
-			var hash = 2166136261;
-			foreach (var c in value)
-			{
-				hash ^= c;
-				hash *= 16777619;
-			}
-
-			return hash;
-		}
-	}
-
-	/// <summary>
-	/// Materializes and caches the constant System.Type value produced by a typeof expression.
+	/// Lowers a previously validated layout constant.
 	/// </summary>
 	private LLVMValueRef EmitLayoutConstant(ExpressionSyntax expr)
 	{
@@ -442,15 +424,17 @@ internal sealed class ExpressionEmitter(
 		return LLVMValueRef.CreateConstInt(LowerType(TypeSymbol.NUInt), (ulong)value);
 	}
 
+	/// <summary>
+	/// Materializes the selected System.Type constant without resolving source types.
+	/// </summary>
 	private LLVMValueRef EmitTypeof(TypeofExpressionSyntax typeofExpr)
 	{
-		var typeName = typeofExpr.TypeName;
-		if (_typeofGlobals.TryGetValue(typeName, out var cached))
+		var (descriptor, typeName, nameId) = BindingContext.RequireTypeofConstant(typeofExpr);
+		var key = (descriptor, typeName);
+		if (_typeofGlobals.TryGetValue(key, out var cached))
 			return cached;
 
-		var systemType = BindingContext.ResolveType("Type")
-			?? throw new InvalidOperationException($"typeof requires System.Type to be available for '{typeName}'.");
-		var systemLlvmType = LowerType(systemType);
+		var systemLlvmType = LowerType(descriptor);
 
 		// @type_name.<name>.<n> = private unnamed_addr constant [N x i8] c"<name>\00"
 		var bytes = typeName.Select(c => (byte)c).Append((byte)0).ToArray();
@@ -467,10 +451,10 @@ internal sealed class ExpressionEmitter(
 
 		var value = LLVMValueRef.CreateConstNamedStruct(systemLlvmType,
 		[
-			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, Fnv1a32(typeName)),
+			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, nameId),
 			namePtr,
 		]);
-		_typeofGlobals[typeName] = value;
+		_typeofGlobals[key] = value;
 		return value;
 	}
 

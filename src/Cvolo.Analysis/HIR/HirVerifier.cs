@@ -180,6 +180,12 @@ internal static class HirVerifier
 				case HirFloating wideFloat when wideFloat.Type.Equals(TypeSymbol.Double.Identity):
 				case HirCharacter character when character.Type.Equals(TypeSymbol.Char.Identity):
 				case HirString text when text.Type.Equals(TypeSymbol.String.Identity) && text.Value is not null:
+				case HirTypeDescriptor descriptor when !descriptor.Subject.IsDependent && !string.IsNullOrWhiteSpace(descriptor.Name)
+					&& descriptor.NameId == TypeofConstant.ComputeId(descriptor.Name)
+					&& body.StorageShapes.GetValueOrDefault(descriptor.Type) is HirStructShape { Destructor: null } descriptorShape
+					&& descriptorShape.Fields.Length == 2 && descriptorShape.Fields[0].Name == "id"
+					&& descriptorShape.Fields[0].Type.Equals(TypeSymbol.UInt.Identity) && descriptorShape.Fields[1].Name == "name"
+					&& descriptorShape.Fields[1].Type.Equals(TypeSymbol.String.Identity):
 				case HirLayoutConstant layout when layout.Type.Equals(TypeSymbol.NUInt.Identity)
 					&& (body.NativeIntegerBits == 64 || layout.Value <= uint.MaxValue):
 					break;

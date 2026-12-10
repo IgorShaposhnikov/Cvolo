@@ -519,6 +519,23 @@ public sealed partial class BindingContext
 	internal Dictionary<NameofExpressionSyntax, string> ResolvedNameofValues { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// The selected descriptor, subject and constant payload of each checked typeof.
+	/// </summary>
+	internal Dictionary<TypeofExpressionSyntax, TypeofConstant> ResolvedTypeofConstants { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Supplies the immutable bound descriptor payload to physical lowering.
+	/// Missing binding cannot be repaired by resolving source names in the emitter.
+	/// </summary>
+	public (TypeSymbol Descriptor, string Name, uint Id) RequireTypeofConstant(TypeofExpressionSyntax expression)
+	{
+		if (!ResolvedTypeofConstants.TryGetValue(expression, out var constant))
+			throw new InvalidOperationException("Missing bound typeof constant.");
+
+		return (constant.Descriptor, constant.Name, constant.Id);
+	}
+
+	/// <summary>
 	/// Pre-bind target spelling. After target publication this is a read-only projection.
 	/// </summary>
 	public string NativeTargetDisplay
