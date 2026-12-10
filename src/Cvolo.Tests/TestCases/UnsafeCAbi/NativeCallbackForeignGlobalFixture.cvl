@@ -34,6 +34,19 @@ extern "C"
 }
 unsafe "C" int AddTwo(int value){return value+2;}
 unsafe "C" bool Invert(bool value){return !value;}
+int InvokeStoredCallback(int value)
+{
+    var result = 0;
+    unsafe
+    {
+        NativeCallback callback = &AddTwo;
+        CallbackSlot = callback;
+        result = CallbackSlot(value);
+    }
+
+    return result;
+}
+
 [SuppressWarning("CVL1003")]
 [UnsafeBody]
 int main()
@@ -45,5 +58,6 @@ int main()
  if(!native_bool_identity(true)||native_bool_identity(false))return 9; NativeBoolCallback b=&Invert; if(call_bool_callback(b,true))return 10; if(!call_bool_callback(b,false))return 11;
  SmallPair s=SmallPair { A:10, B:20 }; var so=native_small_pair(s); if(so.A!=11||so.B!=22)return 12;
  LargeTriple l=LargeTriple { A:(long)10, B:(long)20, C:(long)30 }; var lo=native_large_triple(l); if(lo.A!=11||lo.B!=22||lo.C!=33)return 13;
- NativeNumber n=NativeNumber { I:(long)37 }; var no=native_union_add(n); if(no.I!=42)return 14; return 0;
+ NativeNumber n=NativeNumber { I:(long)37 }; var no=native_union_add(n); if(no.I!=42)return 14;
+ if(InvokeStoredCallback(40)!=42)return 15; return 0;
 }

@@ -103,7 +103,7 @@ internal static class HirVerifier
 
 		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
 			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
-			|| !IsValidGlobalLinkage(pair.Value) || !IsStorage(body, pair.Value.Type) || IsOwned(body, pair.Value.Type)
+			|| !IsValidGlobalLinkage(body, pair.Value) || !IsStorage(body, pair.Value.Type) || IsOwned(body, pair.Value.Type)
 			|| body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape or HirSliceShape or HirRawPointerShape))
 			return false;
 
@@ -587,7 +587,7 @@ internal static class HirVerifier
 
 						if (call.Selection.DelegateGlobal is { } global)
 						{
-							if (global.IsForeign || callable is not HirLoad load
+							if (global.IsForeign && !call.Selection.IsNative || callable is not HirLoad load
 								|| body.GetOperation(load.Place) is not HirGlobalPlace place || !place.Global.Equals(global.Identity)
 								|| !Equals(body.GlobalStorage.GetValueOrDefault(global.Identity), global))
 								return false;
@@ -1431,15 +1431,16 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// Checks the imported scalar object contract without resolving a native
+	/// Checks the imported scalar or native delegate object contract without resolving a native
 	/// name or treating source read-only access as immutable external storage.
 	/// </summary>
-	private static bool IsValidGlobalLinkage(HirGlobalStorage storage)
+	private static bool IsValidGlobalLinkage(HirBody body, HirGlobalStorage storage)
 	{
 		if (!storage.IsForeign)
 			return storage.ForeignLinkage is null;
 
-		return IsScalar(storage.Type) && storage.ForeignLinkage is { } linkage
+		return (IsScalar(storage.Type) || body.StorageShapes.GetValueOrDefault(storage.Type) is HirDelegateShape { NativeAbi: not null })
+			&& storage.ForeignLinkage is { } linkage
 			&& !string.IsNullOrWhiteSpace(linkage.Library) && !string.IsNullOrWhiteSpace(linkage.Symbol)
 			&& linkage.CallingConvention is "C" or "system"
 			&& linkage.IsByteBoolean == storage.Type.Equals(TypeSymbol.Bool.Identity);

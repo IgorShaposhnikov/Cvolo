@@ -2287,11 +2287,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Global lookup has already selected a declaration. Ordinary non-owning
-	/// storage and imported scalar objects retain their distinct access contracts.
+	/// storage and imported scalar or native delegate objects retain their distinct access contracts.
 	/// </summary>
 	private HirGlobalPlace? BindGlobalPlace(ExpressionSyntax expression, VariableSymbol symbol)
 	{
-		if (symbol.IsForeign && !IsScalar(symbol.Type)
+		if (symbol.IsForeign && !IsScalar(symbol.Type) && symbol.Type is not DelegateTypeSymbol { IsNative: true }
 			|| symbol.Type is PointerTypeSymbol or SliceTypeSymbol or RawPointerTypeSymbol or UnionTypeSymbol { IsNpoEligible: true }
 			|| OwnershipTypeFacts.NeedsDestruction(symbol.Type, context) || !IsStorage(symbol.Type)
 			|| context.GetHirGlobalStorage(symbol) is not { } global)
@@ -3473,7 +3473,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		HirValue callable;
 		if (selection.DelegateGlobal is { } global)
 		{
-			if (global.IsForeign || !global.Type.Equals(target.Identity))
+			if (global.IsForeign && !target.IsNative || !global.Type.Equals(target.Identity))
 				return null;
 
 			_globals[global.Identity] = global;
@@ -3487,6 +3487,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			callable = Add(new HirLocalReference(NextId(), Origin(call), local.Type, local.Id));
 		}
+
 		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
 		for (var index = 0; index < call.WrittenArgumentCount; index++)
 		{

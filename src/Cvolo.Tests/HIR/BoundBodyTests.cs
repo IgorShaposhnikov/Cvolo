@@ -1573,6 +1573,41 @@ public sealed class BoundBodyTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Imported native delegates retain the exact storage slot and ABI for
+	/// indirect invocation, including the original unsafe access authority.
+	/// </summary>
+	[Fact]
+	public void ForeignNativeDelegateRetainsStorageAndTransport()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/NativeCallbackForeignGlobalFixture.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "InvokeStoredCallback");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var global = Assert.Single(body.GlobalStorage.Values);
+		Assert.True(global.IsForeign);
+		Assert.True(global.IsMutable);
+		Assert.Equal("CallbackSlot", global.QualifiedName);
+		Assert.Equal("native_callback", global.ForeignLinkage!.Symbol);
+		var shape = Assert.IsType<HirDelegateShape>(body.StorageShapes[global.Type]);
+		Assert.NotNull(shape.NativeAbi);
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		Assert.True(call.Selection.IsNative);
+		Assert.Equal(global, call.Selection.DelegateGlobal);
+		Assert.Equal(shape.NativeAbi, call.NativeAbi);
+		var load = Assert.IsType<HirLoad>(body.GetOperation(call.DelegateValue!.Value));
+		var place = Assert.IsType<HirGlobalPlace>(body.GetOperation(load.Place));
+		Assert.Equal(global.Identity, place.Global);
+		Assert.True(load.Id.Ordinal < call.Arguments[0].Ordinal);
+		Assert.Equal(2, body.Operations.OfType<HirGlobalPlace>().Count());
+
+		var region = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.IsUnsafe);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(region.Id.Ordinal, region with { IsUnsafe = false }) }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { NativeAbi = null }) }));
+	}
+
+	/// <summary>
 	/// Direct native calls retain their selected transport independently of
 	/// delegate formation and require an authorized unsafe region.
 	/// </summary>
