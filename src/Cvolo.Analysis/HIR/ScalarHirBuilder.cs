@@ -1207,7 +1207,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case BlockStatementSyntax block:
 			{
 				var region = BindRegion(block, NewRegion());
-				return region is null ? null : Add(new HirBlock(NextId(), Origin(block), region, false)).Id;
+				return region is null ? null : Add(new HirBlock(NextId(), Origin(block), region, false)
+				{
+					StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
+				}).Id;
 			}
 
 			case LabeledBlockStatementSyntax labeled:

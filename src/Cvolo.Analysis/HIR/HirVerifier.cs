@@ -1075,6 +1075,11 @@ internal static class HirVerifier
 					if (block.IsUnsafe && block.IsBreakTarget || !CheckRegion(block.Body, index))
 						return false;
 
+					if (block.StreamInterpolationSegmentCount is { } count
+						&& (block.IsUnsafe || block.IsBreakTarget || count != block.Body.Statements.Length
+							|| !block.Body.OwnedCleanup.IsEmpty || !block.Body.Statements.All(IsStreamSegment)))
+						return false;
+
 					break;
 
 				case HirIf branch:
@@ -1309,6 +1314,16 @@ internal static class HirVerifier
 			return false;
 
 		return VerifyLexicalScope(body) && VerifyForwardingBody(body);
+
+		bool IsStreamSegment(HirOperationId id)
+		{
+			return body.GetOperation(id) switch
+			{
+				HirExpressionStatement statement => body.GetOperation(statement.Value) is HirCall,
+				HirConsoleFormat or HirFormatterWrite => true,
+				_ => false
+			};
+		}
 
 		bool IsLoopIncrement(HirOperation? operation)
 		{

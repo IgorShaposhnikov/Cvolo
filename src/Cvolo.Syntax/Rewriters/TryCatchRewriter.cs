@@ -243,7 +243,10 @@ public sealed class TryCatchRewriter(
 		var rewrittenStatements = new List<SyntaxNode>();
 		foreach (var stmt in block.Statements)
 			rewrittenStatements.AddRange(RewriteStatements(stmt));
-		return new BlockStatementSyntax(block.Span, rewrittenStatements);
+		return new BlockStatementSyntax(block.Span, rewrittenStatements)
+		{
+			StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
+		};
 	}
 
 	/// <summary>

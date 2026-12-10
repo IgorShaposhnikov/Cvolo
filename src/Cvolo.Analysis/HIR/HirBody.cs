@@ -568,7 +568,14 @@ internal sealed record HirUnionStore(HirOperationId Id, HirOrigin Origin, HirOpe
 internal sealed record HirCompoundAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Right,
 	TypeIdentity OperationType, string Operator, BuiltinBinaryOperatorKind Builtin, BinaryNumericConversionKind LeftConversion,
 	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics) : HirOperation(Id, Origin);
-internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin);
+internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// A streaming interpolation retains an ordered region of individually selected
+	/// calls or formatter writes. No intermediate string is formed by this region.
+	/// </summary>
+	internal int? StreamInterpolationSegmentCount { get; init; }
+}
 
 /// <summary>
 /// Registers a deferred action on the executed path. Captures identify

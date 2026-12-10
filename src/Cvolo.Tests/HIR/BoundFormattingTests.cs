@@ -7,6 +7,54 @@ namespace Cvolo.Tests.HIR;
 
 public sealed class BoundFormattingTests : CompilerTestBase
 {
+	/// <summary>
+	/// Streaming console interpolation retains ordinary overload selection and
+	/// evaluates each segment only when its ordered output step is reached.
+	/// </summary>
+	[Fact]
+	public void ConsoleInterpolationRetainsOrderedSelectedCalls()
+	{
+		var (_, context) = AnalyzeProject("FormattingContracts/BoundConsoleInterpolation.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var stream = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.StreamInterpolationSegmentCount is not null);
+		Assert.Equal(4, stream.StreamInterpolationSegmentCount);
+		var calls = stream.Body.Statements.Select(body.GetOperation).Select(statement =>
+			Assert.IsType<HirCall>(body.GetOperation(Assert.IsType<HirExpressionStatement>(statement).Value))).ToArray();
+		Assert.Equal(4, calls.Length);
+		Assert.Equal("a=", Assert.IsType<HirString>(body.GetOperation(Assert.Single(calls[0].Arguments))).Value);
+		Assert.Equal(",b=", Assert.IsType<HirString>(body.GetOperation(Assert.Single(calls[2].Arguments))).Value);
+		var first = Assert.IsType<HirCall>(body.GetOperation(Assert.Single(calls[1].Arguments)));
+		var second = Assert.IsType<HirCall>(body.GetOperation(Assert.Single(calls[3].Arguments)));
+		Assert.Equal(first.Signature.Callable, second.Signature.Callable);
+		Assert.True(calls[0].Id.Ordinal < first.Id.Ordinal && calls[2].Id.Ordinal < second.Id.Ordinal);
+		Assert.Equal(2, body.Operations.OfType<HirCall>().Count(call => call.Signature.Callable.Equals(first.Signature.Callable)));
+		foreach (var call in calls)
+		{
+			var syntax = Assert.Single(context.ResolvedCalls.Keys, candidate => ReferenceEquals(context.GetHirCall(candidate), call));
+			Assert.Equal(context.GetSelectedCallableIdentity(context.ResolvedCalls[syntax]), call.Signature.Callable);
+			Assert.Equal(call == calls[^1] ? "Console.WriteLine" : "Console.Write", syntax.FunctionName);
+		}
+
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(stream.Id.Ordinal, stream with { StreamInterpolationSegmentCount = 3 }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConsoleInterpolationPreservesObservableOrder(string optimization)
+	{
+		const string file = "FormattingContracts/BoundConsoleInterpolation.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundConsoleInterpolation", "FormattingContracts");
+		Assert.Equal(0, runCode);
+		Assert.Equal("a=[1]1,b=[2]2", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Fact]
 	public void ConsoleFormattingRetainsNestedPayloadSelectionAndNewline()
 	{

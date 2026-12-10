@@ -23,6 +23,12 @@ public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode
 	/// </summary>
 	public bool IsFinallyExitCopy { get; init; }
 
+	/// <summary>
+	/// Number of source segments in a syntactically expanded streaming interpolation.
+	/// Null denotes an ordinary block; no overload or formatting decision is encoded here.
+	/// </summary>
+	public int? StreamInterpolationSegmentCount { get; init; }
+
 	public override IEnumerable<SyntaxNode> GetChildren() => Statements;
 }
 

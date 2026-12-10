@@ -130,7 +130,10 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 			case BlockStatementSyntax block:
 				{
 					var statements = block.Statements.SelectMany(statement => (_getExecutableCatchStatements?.Invoke(statement) ?? [statement]).Select(Rewrite)).ToList();
-					return new BlockStatementSyntax(block.Span, statements);
+					return new BlockStatementSyntax(block.Span, statements)
+					{
+						StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
+					};
 				}
 
 			case LabeledBlockStatementSyntax labeled:
