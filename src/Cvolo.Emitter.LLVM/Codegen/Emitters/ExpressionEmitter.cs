@@ -985,8 +985,7 @@ internal sealed class ExpressionEmitter(
 			&& variantPlan.ReplacementKind == ReplacementKind.TagAwareUnionReplace
 			&& variantPlan.DestinationMovePath is { Depth: 0 } variantPath && variantPath.Root == receiver.Name
 			&& variantPlan.DestinationType is UnionTypeSymbol taggedOwner
-			&& Function.Locals.TryGetValue(receiver.Name, out var ownerPtr)
-			&& !(bin.Right is CallExpressionSyntax variantCall && expressionTypes.IsConstructorCall(variantCall, rTy)))
+			&& Function.Locals.TryGetValue(receiver.Name, out var ownerPtr))
 		{
 			return EmitOwnedVariantStore(bin, variant, taggedOwner, ownerPtr, rTy);
 		}
