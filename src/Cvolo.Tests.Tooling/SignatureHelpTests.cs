@@ -149,6 +149,30 @@ public sealed class SignatureHelpTests
 		Assert.DoesNotContain(document.GetDiagnostics(), diagnostic => diagnostic.Severity == Cvolo.Compiler.Tooling.DiagnosticSeverity.Error);
 	}
 
+	/// <summary>
+	/// The selected overload retains its canonical default and its own
+	/// documentation, independently of the other candidate's signature.
+	/// </summary>
+	[Fact]
+	public void SelectedOverloadRetainsDefaultAndDeclarationDocumentation()
+	{
+		const string source = "/// Integer overload.\nint Add(int left, int right = 2) { return left + right; }\n"
+			+ "/// Floating overload.\nfloat Add(float left, float right = 3.0f) { return left + right; }\n"
+			+ "int main() { return Add(1); }\n";
+		using var fixture = TempProject.Create(("Main.cvl", source));
+		var project = CvoloWorkspace.Create().OpenProject(fixture.ProjectFilePath);
+		var document = project.InitialSnapshot.GetDocument(project.GetDocumentId("Main.cvl"));
+
+		var help = document.GetSignatureHelp(At(source, "Add(1)", "Add(1".Length));
+
+		Assert.NotNull(help);
+		var signature = help!.Signatures[help.ActiveSignature];
+		Assert.Equal("int Add(int left, int right = 2)", signature.Label);
+		Assert.Equal("Integer overload.", signature.Documentation);
+		Assert.Equal("2", signature.Parameters[1].DefaultDisplay);
+		Assert.Contains(help.Signatures, candidate => candidate.Documentation == "Floating overload.");
+	}
+
 	[Fact]
 	public void NonCallableKeywordOpener_StillHasNoSignatureHelp()
 	{
