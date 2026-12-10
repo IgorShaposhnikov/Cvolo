@@ -168,6 +168,65 @@ public sealed class MirScalarControlTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 	}
 
+	/// <summary>
+	/// User operators retain the exact selected signatures and reuse
+	/// ordinary invocation after each operand has been evaluated once.
+	/// </summary>
+	[Theory]
+	[InlineData("Calculate", 3)]
+	[InlineData("Compound", 1)]
+	public void UserOperatorsLowerToSelectedInvocations(string function, int operatorCount)
+	{
+		var (hir, graph) = Lower("OperatorOverloads/BoundMirOperatorOrder.cvl", function);
+		var operators = hir.Operations.Where(operation => operation is HirUserBinary or HirUserUnary).ToArray();
+		Assert.Equal(operatorCount, operators.Length);
+		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
+		foreach (var operation in operators)
+		{
+			var signature = operation switch
+			{
+				HirUserBinary binary => binary.Signature,
+				HirUserUnary unary => unary.Signature,
+				_ => throw new InvalidOperationException()
+			};
+			var call = Assert.Single(calls, candidate => candidate.Origin == operation.Origin
+				&& candidate.Selection.Signature.Callable.Equals(signature.Callable));
+			Assert.Same(signature, call.Selection.Signature);
+			Assert.Null(call.Receiver);
+			Assert.Equal(signature.Parameters.Length, call.Arguments.Length);
+			Assert.Equal(signature.Parameters.Select(parameter => parameter.Type),
+				call.Arguments.Select(argument => Assert.IsAssignableFrom<MirValueInstruction>(Value(graph, argument)).Type));
+		}
+
+		foreach (var source in hir.Operations.OfType<HirCall>())
+		{
+			Assert.Single(calls, call => ReferenceEquals(call.Selection, source.Selection));
+		}
+	}
+
+	/// <summary>
+	/// The overload's float parameter receives the already selected
+	/// conversion. Reversing operands of an otherwise well-typed binary
+	/// overload must fail the same evaluation-order check as a direct call.
+	/// </summary>
+	[Fact]
+	public void OperatorInvocationPreservesConversionAndOrder()
+	{
+		var (hir, graph) = Lower("BinaryBinding/Operators/BoundOperatorBody.cvl", "Calculate");
+		var multiply = Assert.Single(hir.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "*");
+		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
+		var selected = Assert.Single(calls, call => ReferenceEquals(call.Selection.Signature, multiply.Signature));
+		var conversion = Assert.IsType<MirFloatingConvert>(Value(graph, selected.Arguments[1]));
+		Assert.Equal(TypeSymbol.Float.Identity, conversion.Type);
+
+		var add = Assert.Single(hir.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "+");
+		var invocation = Assert.Single(calls, call => ReferenceEquals(call.Selection.Signature, add.Signature));
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(invocation));
+		var invalid = invocation with { Arguments = [invocation.Arguments[1], invocation.Arguments[0]] };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(invocation), invalid) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);

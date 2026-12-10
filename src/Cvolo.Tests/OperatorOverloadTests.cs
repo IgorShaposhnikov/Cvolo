@@ -40,6 +40,24 @@ public sealed class OperatorOverloadTests : CompilerTestBase
 		Assert.Contains(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Eager operator operands execute once in source order, including
+	/// the right operand of a stable local compound assignment.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BoundOperatorsPreserveEvaluationOrder(string optimization)
+	{
+		const string name = "BoundMirOperatorOrder";
+		var file = $"OperatorOverloads/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "OperatorOverloads");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n3\n4\n5\n-10\n1\n2\n3\n5", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("AssignmentNotOverloadableFail", "Assignment operator '=' cannot be overloaded")]
 	[InlineData("InvalidOwnerFail", "'Helpers' is not an operand of operator '+'")]
