@@ -1632,7 +1632,7 @@ internal static class HirVerifier
 	/// Validates the declared storage domain. The ulong high half is stored
 	/// as an exact signed 64-bit bit carrier, not a negative enum constant.
 	/// </summary>
-	private static bool IsValidEnumStorage(HirEnumShape enumeration)
+	internal static bool IsValidEnumStorage(HirEnumShape enumeration)
 	{
 		if (enumeration.Values.IsEmpty || enumeration.IsFlags && ScalarPrimitiveFacts.IsSignedInteger(enumeration.Storage))
 			return false;

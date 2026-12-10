@@ -7,7 +7,7 @@ using Cvolo.Analysis.Symbols.Base;
 namespace Cvolo.Analysis.MIR;
 
 /// <summary>
-/// Lowers the controlled scalar vertical slice from already selected HIR.
+/// Lowers normalized scalar and non-owning Result control from selected HIR.
 /// No lookup, syntax rewriting or source type inference is performed.
 /// Unimplemented operation families cannot publish a partial graph.
 /// </summary>
@@ -20,6 +20,9 @@ internal sealed class MirLowerer
 
 	private readonly HirBody _source;
 	private readonly MirBuilder _builder;
+	private int _pendingFinally;
+
+	private sealed record TryFrame(IReadOnlyDictionary<TypeIdentity, MirBlockId> Dispatch);
 
 	private MirLowerer(HirBody source)
 	{
@@ -39,11 +42,12 @@ internal sealed class MirLowerer
 		if (!HirVerifier.IsValid(body))
 			return new MirUnavailableBody(MirUnavailableKind.InvalidHir, body.Root.Origin, "Invalid concrete HIR.");
 
-		if (!SupportsSignature(body.Signature) || body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type))
+		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes)
+			|| body.Locals.Any(local => local.IsHeapAllocated || !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes))
 			|| body.Receiver is not null || body.NativeExport is not null || body.LambdaOrigin is not null
 			|| body.ForwardingThunk is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null || body.AllowsUnsafe)
 		{
-			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, body.Root.Origin, "Non-scalar body contract.");
+			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, body.Root.Origin, "Unsupported storage or callable contract.");
 		}
 
 		try
@@ -58,19 +62,6 @@ internal sealed class MirLowerer
 		{
 			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, error.Origin, error.Message);
 		}
-	}
-
-	internal static bool SupportsSignature(HirSignature signature)
-	{
-		return !signature.Parameters.IsDefault && (ScalarPrimitiveFacts.IsScalar(signature.ReturnType) || signature.ReturnType.Equals(TypeSymbol.Void.Identity))
-			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type));
-	}
-
-	internal static bool SupportsCall(HirCallSelection selection)
-	{
-		return !selection.Arguments.IsDefault && SupportsSignature(selection.Signature) && selection.IsValid()
-			&& selection.Kind is (CallableKind.Free or CallableKind.Associated) && selection.ReceiverParameterCount == 0 && !selection.IsDelegate
-			&& !selection.IsNative && !selection.IsVariadic && selection.Intrinsic is null;
 	}
 
 	private MirBody Build()
@@ -91,7 +82,7 @@ internal sealed class MirLowerer
 		return _builder.Freeze(entry);
 	}
 
-	private void LowerRegion(HirRegion region)
+	private void LowerRegion(HirRegion region, TryFrame? attempt = null)
 	{
 		if (!region.OwnedCleanup.IsEmpty)
 			throw new UnsupportedOperation(region.Origin, "Owning scope requires cleanup elaboration.");
@@ -132,10 +123,21 @@ internal sealed class MirLowerer
 
 				case HirReturn returned:
 				{
+					if (_pendingFinally != 0)
+						throw new UnsupportedOperation(returned.Origin, "Return across finally requires exit elaboration.");
+
 					MirValueId? value = returned.Value is { } operand ? LowerValue(operand) : null;
 					_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()));
 					break;
 				}
+
+				case HirTry attemptRegion:
+					LowerTry(attemptRegion, region.Id);
+					break;
+
+				case HirTryStep step when attempt is not null:
+					LowerTryStep(step, attempt);
+					break;
 
 				case HirIf conditional when conditional.PatternBinding is null:
 					LowerIf(conditional, region.Id);
@@ -216,6 +218,214 @@ internal sealed class MirLowerer
 		_builder.SelectBlock(continuation);
 	}
 
+	/// <summary>
+	/// The operand is evaluated once. Only the Err successor evaluates the
+	/// fallback, and the continuation receives one explicit typed value.
+	/// </summary>
+	private MirValueId LowerCatchValue(HirCatchValue catcher)
+	{
+		if (_source.GetOperation(catcher.Operand) is not HirValue operand
+			|| _source.StorageShapes.GetValueOrDefault(operand.Type) is not HirResultShape shape
+			|| !MirTypeContracts.SupportsValue(shape.Type, _source.StorageShapes))
+			throw Unsupported(catcher);
+
+		var result = LowerValue(catcher.Operand);
+		var scope = _builder.CurrentScope;
+		var ok = _builder.CreateBlock(scope);
+		var err = _builder.CreateBlock(scope);
+		var join = _builder.CreateBlock(scope);
+		_builder.Terminate(new MirResultBranch(catcher.Origin, result, _builder.Edge(ok), _builder.Edge(err)));
+
+		_builder.SelectBlock(ok);
+		var payload = _builder.AppendValue(new MirResultPayload(catcher.Origin, catcher.Type, result, shape.Ok.Ordinal));
+		Goto(catcher.Origin, join, payload);
+
+		_builder.SelectBlock(err);
+		var fallback = LowerValue(catcher.Fallback);
+		Goto(catcher.Origin, join, fallback);
+
+		_builder.SelectBlock(join);
+		return _builder.AppendValue(new MirBlockParameter(catcher.Origin, catcher.Type));
+	}
+
+	/// <summary>
+	/// Checked failures leave the success scope before nominal catch
+	/// dispatch. Raw steps transport the complete Result without a branch.
+	/// </summary>
+	private void LowerTryStep(HirTryStep step, TryFrame attempt)
+	{
+		if (!step.ErrorDefers.IsEmpty || !step.Selection.ErrorCleanup.IsEmpty
+			|| !MirTypeContracts.SupportsValue(step.Selection.Shape.Type, _source.StorageShapes))
+			throw Unsupported(step);
+
+		var result = LowerValue(step.Call);
+		if (step.Selection.Disposition == HirResultDisposition.Raw)
+		{
+			InstallStep(step, result);
+			return;
+		}
+
+		var shape = step.Selection.Shape;
+		var scope = _builder.CurrentScope;
+		var ok = _builder.CreateBlock(scope);
+		var err = _builder.CreateBlock(scope);
+		_builder.Terminate(new MirResultBranch(step.Origin, result, _builder.Edge(ok), _builder.Edge(err)));
+
+		_builder.SelectBlock(err);
+		var error = _builder.AppendValue(new MirResultPayload(step.Origin, shape.Err.Payload, result, shape.Err.Ordinal));
+		Goto(step.Origin, attempt.Dispatch[shape.Err.Payload], error);
+
+		_builder.SelectBlock(ok);
+		if (step.Selection.Disposition == HirResultDisposition.CheckedValue)
+		{
+			var payload = _builder.AppendValue(new MirResultPayload(step.Origin, shape.Ok.Payload, result, shape.Ok.Ordinal));
+			InstallStep(step, payload);
+		}
+	}
+
+	private void InstallStep(HirTryStep step, MirValueId value)
+	{
+		if (step.Local is { } local)
+		{
+			_builder.Append(new MirStorageBegin(step.Origin, local));
+			_builder.Append(new MirInitialize(step.Origin, local, value));
+		}
+		else if (step.Place is { } destination)
+		{
+			var place = LowerPlace(destination);
+			_builder.Append(new MirStore(step.Origin, place, value));
+		}
+		else
+		{
+			throw Unsupported(step);
+		}
+	}
+
+	/// <summary>
+	/// One dispatch block per nominal error type receives the actual Err
+	/// payload from any checked step of that type. Handlers are lowered
+	/// once in their own scopes; unmatched enum values continue normally.
+	/// </summary>
+	private void LowerTry(HirTry attempt, HirRegionId scope)
+	{
+		if (attempt.ErrorAlternatives.IsEmpty)
+			throw Unsupported(attempt);
+
+		_builder.AddScope(attempt.Body, scope);
+		var entry = _builder.CreateBlock(attempt.Body.Id);
+		var dispatch = attempt.ErrorAlternatives.ToDictionary(error => error, _ => _builder.CreateBlock(scope));
+		var handlers = new Dictionary<HirRegionId, MirBlockId>();
+		foreach (var handler in attempt.Catches)
+		{
+			_builder.AddScope(handler.Body, scope);
+			handlers.Add(handler.Body.Id, _builder.CreateBlock(handler.Body.Id));
+		}
+
+		var exits = new List<MirBlockId>();
+		if (attempt.Finally is not null)
+			_pendingFinally++;
+
+		Goto(attempt.Origin, entry);
+		_builder.SelectBlock(entry);
+		LowerRegion(attempt.Body, new TryFrame(dispatch));
+		RecordExit();
+
+		foreach (var errorType in attempt.ErrorAlternatives)
+		{
+			_builder.SelectBlock(dispatch[errorType]);
+			var error = _builder.AppendValue(new MirBlockParameter(attempt.Origin, errorType));
+			foreach (var handler in attempt.Catches)
+			{
+				var pattern = handler.Pattern;
+				if (pattern.Error is not null && !pattern.Error.Equals(errorType))
+					continue;
+
+				var target = handlers[handler.Body.Id];
+				var edge = _builder.Edge(target);
+				if (handler.Binding is not null)
+					edge = edge with { Arguments = [error] };
+
+				if (pattern.VariantOrdinal is { } variant)
+				{
+					var test = _builder.AppendValue(new MirEnumTest(pattern.Origin, error, variant));
+					var next = _builder.CreateBlock(scope);
+					_builder.Terminate(new MirBranch(pattern.Origin, test, edge, _builder.Edge(next)));
+					_builder.SelectBlock(next);
+				}
+				else
+				{
+					_builder.Terminate(new MirGoto(pattern.Origin, edge));
+					break;
+				}
+			}
+
+			RecordExit();
+		}
+
+		foreach (var handler in attempt.Catches)
+		{
+			_builder.SelectBlock(handlers[handler.Body.Id]);
+			if (handler.Binding is { } binding)
+			{
+				var value = _builder.AppendValue(new MirBlockParameter(handler.Pattern.Origin, _source.Locals[binding.Ordinal].Type));
+				_builder.Append(new MirStorageBegin(handler.Pattern.Origin, binding));
+				_builder.Append(new MirInitialize(handler.Pattern.Origin, binding, value));
+			}
+
+			LowerRegion(handler.Body);
+			RecordExit();
+		}
+
+		if (attempt.Finally is not null)
+			_pendingFinally--;
+
+		if (exits.Count == 0)
+			return;
+
+		if (attempt.Finally is { } cleanup)
+		{
+			_builder.AddScope(cleanup, scope);
+			var cleanupEntry = _builder.CreateBlock(cleanup.Id);
+			foreach (var exit in exits)
+			{
+				_builder.SelectBlock(exit);
+				Goto(attempt.Origin, cleanupEntry);
+			}
+
+			_builder.SelectBlock(cleanupEntry);
+			LowerRegion(cleanup);
+			exits.Clear();
+			RecordExit();
+		}
+
+		if (exits.Count == 0)
+			return;
+
+		var join = _builder.CreateBlock(scope);
+		foreach (var exit in exits)
+		{
+			_builder.SelectBlock(exit);
+			Goto(attempt.Origin, join);
+		}
+
+		_builder.SelectBlock(join);
+
+		void RecordExit()
+		{
+			if (_builder.Current is { } block)
+				exits.Add(block);
+		}
+	}
+
+	private void Goto(HirOrigin origin, MirBlockId target, MirValueId? value = null)
+	{
+		var edge = _builder.Edge(target);
+		if (value is { } argument)
+			edge = edge with { Arguments = [argument] };
+
+		_builder.Terminate(new MirGoto(origin, edge));
+	}
+
 	private MirPlaceId LowerPlace(HirOperationId id)
 	{
 		var operation = _source.GetOperation(id);
@@ -273,7 +483,22 @@ internal sealed class MirLowerer
 					binary.Builtin, left, right, binary.UseUnsignedIntegerSemantics));
 			}
 
-			case HirCall call when SupportsCall(call.Selection):
+			case HirEnumValue enumeration:
+				return _builder.AppendValue(new MirEnumConstant(enumeration.Origin, enumeration.Type, enumeration.VariantOrdinal));
+
+			case HirResultValue result:
+			{
+				if (!MirTypeContracts.SupportsValue(result.Type, _source.StorageShapes))
+					throw Unsupported(result);
+
+				MirValueId? payload = result.Payload is { } operand ? LowerValue(operand) : null;
+				return _builder.AppendValue(new MirResultValue(result.Origin, result.Type, result.VariantOrdinal, payload));
+			}
+
+			case HirCatchValue catcher:
+				return LowerCatchValue(catcher);
+
+			case HirCall call when MirTypeContracts.SupportsCall(call.Selection, _source.StorageShapes):
 			{
 				var arguments = ImmutableArray.CreateBuilder<MirValueId>(call.Arguments.Length);
 				foreach (var argument in call.Arguments)

@@ -24,6 +24,7 @@ internal sealed class MirBuilder(HirBody source)
 	private bool _frozen;
 
 	internal MirBlockId? Current => _current?.Id;
+	internal HirRegionId CurrentScope => RequireCurrent().Scope;
 
 	internal void AddScope(HirRegion region, HirRegionId? parent)
 	{
@@ -111,7 +112,10 @@ internal sealed class MirBuilder(HirBody source)
 
 		_frozen = true;
 		return new MirBody(_revision, source.Revision, source.Signature, source.NativeIntegerBits, source.Locals,
-			source.Root.Id, _scopes.Values.ToImmutableArray(), entry, blocks.MoveToImmutable());
+			source.Root.Id, _scopes.Values.ToImmutableArray(), entry, blocks.MoveToImmutable())
+		{
+			StorageShapes = source.StorageShapes
+		};
 	}
 
 	private Draft RequireCurrent()
