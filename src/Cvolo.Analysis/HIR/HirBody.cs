@@ -243,6 +243,12 @@ internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity
 {
 	internal HirSignature Signature => Selection.Signature;
 	internal int WrittenArgumentCount => Selection.WrittenArgumentCount;
+
+	/// <summary>
+	/// Frozen native transport for the selected invocation, independent of
+	/// source argument ordinals and backend-only physical parameters.
+	/// </summary>
+	internal AbiSignatureIdentity? NativeAbi { get; init; }
 }
 
 /// <summary>

@@ -488,6 +488,10 @@ internal static class HirVerifier
 					var delegates = call.Selection.Receiver?.Source.Kind == HirReceiverKind.DelegatingDestination;
 					if (!call.Selection.IsValid()
 						|| call.Selection.Intrinsic is { } intrinsic && !intrinsic.Matches(call.Selection)
+						|| call.Selection.IsNative != (call.NativeAbi is not null)
+						|| call.NativeAbi is { } callAbi && (call.Selection.ReceiverParameterCount != 0
+							|| call.Selection.Intrinsic is not null
+							|| !callAbi.MatchesNativeSourceSignature(call.Signature.ReturnType, call.Signature.Parameters.Select(parameter => parameter.Type)))
 						|| call.Selection.IsDelegate != call.DelegateValue.HasValue
 						|| call.Selection.IsDelegate && (call.Selection.Kind != CallableKind.Free
 							|| call.Selection.ReceiverParameterCount != 0 || call.WrittenArgumentCount != call.Arguments.Length)
@@ -509,7 +513,7 @@ internal static class HirVerifier
 						if (Operand(delegateId) is not HirLocalReference callable
 							|| callable.Origin != call.Origin || !callable.Type.Equals(call.Signature.Callable)
 							|| body.StorageShapes.GetValueOrDefault(callable.Type) is not HirDelegateShape delegateShape
-							|| call.Selection.IsNative != (delegateShape.NativeAbi is not null)
+							|| !Equals(call.NativeAbi, delegateShape.NativeAbi)
 							|| !MatchesDelegateSignature(delegateShape, call.Signature)
 							|| call.Arguments.Any(argument => argument.Ordinal <= delegateId.Ordinal))
 							return false;

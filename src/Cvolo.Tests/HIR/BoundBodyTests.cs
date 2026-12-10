@@ -1316,9 +1316,50 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var call = Assert.Single(body.Operations.OfType<HirCall>());
 		Assert.True(call.Selection.IsNative);
 		Assert.Equal(shape.Type, call.Signature.Callable);
+		Assert.Equal(shape.NativeAbi, call.NativeAbi);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { NativeAbi = null }) }));
 		Assert.NotNull(call.DelegateValue);
 		var region = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.IsUnsafe);
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(region.Id.Ordinal, region with { IsUnsafe = false }) }));
+	}
+
+	/// <summary>
+	/// Direct native calls retain their selected transport independently of
+	/// delegate formation and require an authorized unsafe region.
+	/// </summary>
+	[Fact]
+	public void DirectNativeCallsRetainTransport()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/BoundNativeCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		Assert.All(calls, call =>
+		{
+			Assert.True(call.Selection.IsNative);
+			Assert.Null(call.DelegateValue);
+			Assert.NotNull(call.NativeAbi);
+			Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { NativeAbi = null }) }));
+		});
+
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(calls[0].Id.Ordinal, calls[0] with { NativeAbi = calls[1].NativeAbi }) }));
+		var region = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.IsUnsafe);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(region.Id.Ordinal, region with { IsUnsafe = false }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DirectNativeCallsPreserveExecution(string optimization)
+	{
+		const string file = "UnsafeCAbi/BoundNativeCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundNativeCalls", "UnsafeCAbi");
+		Assert.Equal(0, runCode);
 	}
 
 	[Theory]

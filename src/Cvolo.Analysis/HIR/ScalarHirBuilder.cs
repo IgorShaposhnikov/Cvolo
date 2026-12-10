@@ -3042,9 +3042,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 		if (!context.ResolvedCalls.TryGetValue(call, out var selected)
 			|| selected.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
-			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension || constructs || delegates ? 1 : 0) || selected.IsVariadic || selected.IsExtern
+			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension || constructs || delegates ? 1 : 0) || selected.IsVariadic
 			|| (constructs || delegates) && selected.CallableKind != CallableKind.Free
-			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
+			|| selected.IsUnsafeBody && selection is not { IsNative: true } || selected.RequiresNoAliasPrecondition
 			|| selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
 			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType) : IsReturnStorage(selected.ReturnType))
 			|| context.GetEffectiveCallArguments(call).Count != selected.TotalDeclaredParameterCount)
@@ -3055,6 +3055,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| selection.Intrinsic is { } intrinsic && !intrinsic.Matches(selection)
 			|| selection.Arguments.Length != selected.TotalDeclaredParameterCount || selection.ReceiverParameterCount != selected.DeclaredParameterStart)
 			return null;
+
+		AbiSignatureIdentity? nativeAbi = null;
+		if (selection.IsNative)
+		{
+			if (!(selected.IsExtern || selected.IsNativeAbi) || constructs || delegates || selected.DeclaredParameterStart != 0
+				|| selected.IntrinsicName is not null || (selected.CallingConvention ?? "C") != "C"
+				|| !context.AbiPlans.TryGetSignature(selected.ReturnType, selected.Parameters.Select(parameter => parameter.Type).ToArray(),
+					AbiSignatureKind.Native, selected.CallingConvention, false, out var nativePlan))
+				return null;
+
+			nativeAbi = nativePlan.Identity;
+		}
 
 		var defaults = context.GetSelectedCallDefaults(call);
 		if (call.WrittenArgumentCount + defaults.Count != selected.TotalDeclaredParameterCount)
@@ -3125,7 +3137,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		var result = delegates ? TypeSymbol.Void.Identity : selected.ReturnType.Identity;
-		var operation = Add(new HirCall(NextId(), Origin(call), result, selection, arguments.ToImmutable(), receiverPlace));
+		var operation = Add(new HirCall(NextId(), Origin(call), result, selection, arguments.ToImmutable(), receiverPlace) { NativeAbi = nativeAbi });
 		if (!_calls.TryAdd(call, operation.Id))
 			return null;
 
@@ -3243,7 +3255,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		var operation = Add(new HirCall(NextId(), Origin(call), target.ReturnType.Identity, selection, arguments.ToImmutable(),
-			DelegateValue: callable.Id));
+			DelegateValue: callable.Id) { NativeAbi = ((HirDelegateShape)_shapes[target.Identity]).NativeAbi });
 		return _calls.TryAdd(call, operation.Id) ? operation : null;
 	}
 }
