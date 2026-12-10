@@ -825,7 +825,7 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private bool SupportsStackedOwnerCapture(TypeSymbol type)
 	{
-		if (IsWholeResource(type))
+		if (IsWholeResource(type) || OwnershipStructStatePlan.GetFieldStateCount(type, context) > 0)
 			return true;
 
 		if (type is ArrayTypeSymbol { Size: > 0 } array)

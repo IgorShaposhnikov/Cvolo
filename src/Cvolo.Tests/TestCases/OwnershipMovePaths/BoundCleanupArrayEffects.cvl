@@ -27,8 +27,8 @@ int Calculate()
 	var Resource[2] exposed = { Resource { Id: 1 }, Resource { Id: 2 } };
 	var Resource[2] independent = { Resource { Id: 3 }, Resource { Id: 4 } };
 	{
-		refvar Resource alias = refvar exposed[0];
-		Console.WriteLine(alias.Id);
+		refvar Resource held = refvar exposed[0];
+		Console.WriteLine(held.Id);
 	}
 	{
 		var Resource inner = Resource { Id: 5 };

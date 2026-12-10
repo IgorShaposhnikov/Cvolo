@@ -676,32 +676,7 @@ internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destin
 	/// </summary>
 	internal static int GetFieldStateCount(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		return Count(type) ?? 0;
-
-		int? Count(TypeIdentity candidate)
-		{
-			if (ScalarPrimitiveFacts.IsScalar(candidate))
-				return 0;
-
-			if (shapes.GetValueOrDefault(candidate) is not HirStructShape structure)
-				return null;
-
-			if (structure.Destructor is not null)
-				return structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)) ? 0 : null;
-
-			var count = 0;
-			foreach (var field in structure.Fields)
-			{
-				var childCount = Count(field.Type);
-				if (childCount is null)
-					return null;
-
-				if (childCount.Value > 0 || shapes.GetValueOrDefault(field.Type) is HirStructShape { Destructor: not null })
-					count += 1 + childCount.Value;
-			}
-
-			return count;
-		}
+		return OwnershipStructStatePlan.Create(type, shapes).Length;
 	}
 }
 

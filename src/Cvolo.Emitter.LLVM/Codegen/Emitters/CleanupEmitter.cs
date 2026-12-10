@@ -1,5 +1,5 @@
 using Cvolo.Analysis;
-using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -645,24 +645,7 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// </summary>
 	public int GetStructFieldStateCount(TypeSymbol type)
 	{
-		if (type is not StructTypeSymbol structure || !SupportsTransport(structure))
-			return 0;
-
-		return GetFieldOwnershipPaths("", structure).Count();
-
-		bool SupportsTransport(TypeSymbol candidate)
-		{
-			if (ScalarPrimitiveFacts.IsScalar(candidate.Identity))
-				return true;
-
-			if (candidate is not StructTypeSymbol nested)
-				return false;
-
-			if (BindingContext.Destructors.ContainsKey(nested.Identity))
-				return nested.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity));
-
-			return nested.Fields.All(field => SupportsTransport(field.Type));
-		}
+		return OwnershipStructStatePlan.GetFieldStateCount(type, BindingContext);
 	}
 
 	/// <summary>
