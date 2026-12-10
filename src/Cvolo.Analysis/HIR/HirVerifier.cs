@@ -1499,6 +1499,12 @@ internal static class HirVerifier
 			return false;
 		}
 
+		bool DelegateValue(TypeIdentity value, HirDelegateShape callable)
+		{
+			return callable.NativeAbi is not null ? IsScalar(value)
+				: HirDelegateShape.SupportsValueType(value, body.StorageShapes) && Visit(value);
+		}
+
 		bool Visit(TypeIdentity type)
 		{
 			if (IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || verified.Contains(type))
@@ -1543,8 +1549,8 @@ internal static class HirVerifier
 					&& body.StorageShapes.GetValueOrDefault(result.Err.Payload) is not HirReferenceShape
 					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload)) && Visit(result.Err.Payload),
 				HirDelegateShape callable => (type.IsNominalDeclaration || type.ConstructedArity > 0)
-					&& (IsScalar(callable.ReturnType) || callable.ReturnType.Equals(TypeSymbol.Void.Identity))
-					&& callable.Parameters.All(IsScalar)
+					&& (callable.ReturnType.Equals(TypeSymbol.Void.Identity) || DelegateValue(callable.ReturnType, callable))
+					&& callable.Parameters.All(parameter => DelegateValue(parameter, callable))
 					&& (callable.NativeAbi is null || callable.NativeAbi.MatchesNativeSourceSignature(callable.ReturnType, callable.Parameters)),
 				HirFormatterShape => type.IsNominalDeclaration && ReferenceEquals(type.Universe, body.Signature.Callable.Universe),
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)

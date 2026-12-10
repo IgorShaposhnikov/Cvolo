@@ -363,8 +363,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Freezes the selected nominal safe delegate signature. Only scalar
-	/// parameters and scalar or void results are admitted in this slice.
+	/// Freezes the nominal delegate signature. Safe delegates transport
+	/// finite copyable values; native delegates retain their scalar ABI.
 	/// </summary>
 	private bool CaptureDelegate(TypeSymbol type)
 	{
@@ -373,8 +373,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		if (type is not DelegateTypeSymbol callable || type.Identity.IsDependent
 			|| callable.IsTemplate && !callable.IsInstantiation || callable.OpenApplication is not null
-			|| callable.ReturnType != TypeSymbol.Void && !IsScalar(callable.ReturnType)
-			|| callable.Parameters.Any(parameter => !IsScalar(parameter.Type) || parameter.HasDefault))
+			|| callable.ReturnType != TypeSymbol.Void && !CaptureDelegateValue(callable.ReturnType, callable.IsNative)
+			|| callable.Parameters.Any(parameter => parameter.HasDefault || !CaptureDelegateValue(parameter.Type, callable.IsNative)))
 			return false;
 
 		AbiSignatureIdentity? nativeAbi = null;
@@ -390,6 +390,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		_shapes.Add(type.Identity, new HirDelegateShape(type.Identity, callable.ReturnType.Identity,
 			[.. callable.Parameters.Select(parameter => parameter.Type.Identity)], nativeAbi));
 		return true;
+	}
+
+	/// <summary>
+	/// Captures only the finite value domain selected for this callable
+	/// representation. No new native or partial-owner ABI is inferred.
+	/// </summary>
+	private bool CaptureDelegateValue(TypeSymbol type, bool native)
+	{
+		return native ? IsScalar(type) : CaptureOptionPayload(type) && HirDelegateShape.SupportsValueType(type.Identity, _shapes);
 	}
 
 	/// <summary>
@@ -576,7 +585,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			var parameter = lambda.Parameters[index];
 			var type = binding.ParameterTypes[index];
-			if (!IsScalar(type) || !AddLocal(parameter.Name, type, parameter, true, false, out _))
+			if (!CaptureDelegateValue(type, native: false) || !AddLocal(parameter.Name, type, parameter, true, false, out _))
 				return null;
 
 			parameters.Add(new HirParameter(type.Identity, null));

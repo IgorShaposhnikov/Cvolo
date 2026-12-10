@@ -1,0 +1,62 @@
+/// <summary>
+/// Feature: Safe delegates transport finite non-owning structs and enums
+/// by value through a selected forwarding thunk or lambda body.
+/// </summary>
+using System;
+
+struct Point
+{
+    int X;
+    int Y;
+}
+
+enum Color
+{
+    Red,
+    Blue
+}
+
+delegate Point Transform(Point value);
+delegate Color SelectColor(Color value);
+
+Point Advance(Point value)
+{
+    Point result = Point { X: value.X + 2, Y: value.Y };
+    return result;
+}
+
+Color Select(Color value)
+{
+    return value;
+}
+
+int FromGroup()
+{
+    Transform operation = Advance;
+    Point input = Point { X: 2, Y: 3 };
+    Point result = operation(input);
+    return result.X + result.Y;
+}
+
+int FromLambda()
+{
+    Transform operation = (value) => value;
+    Point input = Point { X: 2, Y: 3 };
+    Point result = operation(input);
+    return result.X + result.Y;
+}
+
+int FromEnum()
+{
+    SelectColor operation = Select;
+    Color result = operation(Color.Blue);
+    return result == Color.Blue ? 1 : 0;
+}
+
+int main()
+{
+    Console.WriteLine(FromGroup());
+    Console.WriteLine(FromLambda());
+    Console.WriteLine(FromEnum());
+    return 0;
+}

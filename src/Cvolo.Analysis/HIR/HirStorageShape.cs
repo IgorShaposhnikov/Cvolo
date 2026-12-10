@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 
@@ -83,7 +84,46 @@ internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, Imm
 /// Nominal safe delegate signature, without hidden thunk parameters.
 /// </summary>
 internal sealed record HirDelegateShape(TypeIdentity Type, TypeIdentity ReturnType,
-	ImmutableArray<TypeIdentity> Parameters, AbiSignatureIdentity? NativeAbi = null) : HirStorageShape(Type);
+	ImmutableArray<TypeIdentity> Parameters, AbiSignatureIdentity? NativeAbi = null) : HirStorageShape(Type)
+{
+	/// <summary>
+	/// The safe delegate value ABI admits finite copyable structs and
+	/// enums. Owners, references and pointer-bearing aggregates require
+	/// separate transport and lifetime contracts.
+	/// </summary>
+	internal static bool SupportsValueType(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		var active = new HashSet<TypeIdentity>();
+		var verified = new HashSet<TypeIdentity>();
+		return Visit(type);
+
+		bool Visit(TypeIdentity candidate)
+		{
+			if (candidate.IsDependent)
+				return false;
+
+			if (ScalarPrimitiveFacts.IsScalar(candidate) || verified.Contains(candidate))
+				return true;
+
+			if (!active.Add(candidate))
+				return false;
+
+			var valid = shapes.GetValueOrDefault(candidate) switch
+			{
+				HirEnumShape enumeration => enumeration.Type.Equals(candidate),
+				HirStructShape { Destructor: null } structure => structure.Type.Equals(candidate)
+					&& !structure.Fields.IsDefault && structure.Fields.All(field => Visit(field.Type)),
+				_ => false
+			};
+
+			active.Remove(candidate);
+			if (valid)
+				verified.Add(candidate);
+
+			return valid;
+		}
+	}
+}
 
 /// <summary>
 /// Opaque compiler-owned formatting sink. It has no source-visible fields

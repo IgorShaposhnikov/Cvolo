@@ -23,6 +23,12 @@ internal static class MirTypeContracts
 		var verified = new HashSet<TypeIdentity>();
 		return Visit(type);
 
+		bool DelegateValue(TypeIdentity value, HirDelegateShape callable)
+		{
+			return callable.NativeAbi is not null ? ScalarPrimitiveFacts.IsScalar(value)
+				: HirDelegateShape.SupportsValueType(value, shapes) && Visit(value);
+		}
+
 		bool Visit(TypeIdentity candidate)
 		{
 			if (candidate.IsDependent)
@@ -39,8 +45,8 @@ internal static class MirTypeContracts
 			{
 				HirFormatterShape => candidate.IsNominalDeclaration,
 				HirDelegateShape callable => nominal && !callable.Parameters.IsDefault
-					&& (ScalarPrimitiveFacts.IsScalar(callable.ReturnType) || callable.ReturnType.Equals(TypeSymbol.Void.Identity))
-					&& callable.Parameters.All(ScalarPrimitiveFacts.IsScalar)
+					&& (callable.ReturnType.Equals(TypeSymbol.Void.Identity) || DelegateValue(callable.ReturnType, callable))
+					&& callable.Parameters.All(parameter => DelegateValue(parameter, callable))
 					&& (callable.NativeAbi is null || callable.NativeAbi.MatchesNativeSourceSignature(callable.ReturnType, callable.Parameters)),
 				HirEnumShape enumeration => candidate.IsNominalDeclaration && HirVerifier.IsValidEnumStorage(enumeration),
 				HirStructShape structure => nominal && !structure.Fields.IsDefault
