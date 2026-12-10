@@ -368,12 +368,16 @@ internal sealed class StatementEmitter(
 		var slots = action.Statements.Take(site.Captures.Count).Cast<VariableDeclarationSyntax>().ToArray();
 		var types = slots.Select(slot => BindingContext.VariableSymbols[slot].Type).ToArray();
 		var nodeType = LLVMTypeRef.CreateStruct(new[] { pointerType, LLVMTypeRef.Int32 }.Concat(types.Select(codegen.Types.Lower)).ToArray(), false);
-		var previous = new List<(string Name, LLVMValueRef? Storage, TypeSymbol? Type)>();
+		var previous = new List<(string Name, bool HadStorage, LLVMValueRef Storage, TypeSymbol? Type)>();
 		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
 		for (var index = 0; index < slots.Length; index++)
 		{
 			var name = slots[index].Name;
-			previous.Add((name, Function.Locals.TryGetValue(name, out var storage) ? storage : null, Function.VariableTypes.GetValueOrDefault(name)));
+			// LLVMValueRef has interop conversions from null handles. Track
+			// presence separately so an absent slot is never restored as a
+			// default LLVM address without a corresponding semantic type.
+			var hadStorage = Function.Locals.TryGetValue(name, out var storage);
+			previous.Add((name, hadStorage, storage, Function.VariableTypes.GetValueOrDefault(name)));
 			var field = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero,
 				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)(index + 2)) }, "defer_snapshot");
 			Function.Locals[name] = field;
@@ -386,10 +390,10 @@ internal sealed class StatementEmitter(
 		}
 		finally
 		{
-			foreach (var (name, storage, type) in previous)
+			foreach (var (name, hadStorage, storage, type) in previous)
 			{
-				if (storage is { } address)
-					Function.Locals[name] = address;
+				if (hadStorage)
+					Function.Locals[name] = storage;
 				else
 					Function.Locals.Remove(name);
 
