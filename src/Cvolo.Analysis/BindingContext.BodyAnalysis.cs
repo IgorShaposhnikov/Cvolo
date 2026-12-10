@@ -151,7 +151,12 @@ public sealed partial class BindingContext
 			if (ReferenceEquals(registered, symbol))
 			{
 				return new HirGlobalStorage(GetGenericOwner(declaration), symbol.QualifiedGlobalName,
-					symbol.Type.Identity, symbol.IsMutable, symbol.IsForeign);
+					symbol.Type.Identity, symbol.IsMutable, symbol.IsForeign)
+				{
+					ForeignLinkage = symbol.IsForeign && symbol.LibraryName is { } library && symbol.CallingConvention is { } convention
+						? new HirForeignGlobalLinkage(library, symbol.ImportName ?? symbol.Name, convention, symbol.Type.Equals(TypeSymbol.Bool))
+						: null
+				};
 			}
 		}
 

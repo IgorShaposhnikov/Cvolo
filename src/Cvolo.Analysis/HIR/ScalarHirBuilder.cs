@@ -2286,12 +2286,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Global lookup has already selected a declaration. Restrict this
-	/// initial domain to non-owning storage without foreign access effects.
+	/// Global lookup has already selected a declaration. Ordinary non-owning
+	/// storage and imported scalar objects retain their distinct access contracts.
 	/// </summary>
 	private HirGlobalPlace? BindGlobalPlace(ExpressionSyntax expression, VariableSymbol symbol)
 	{
-		if (symbol.IsForeign || symbol.Type is PointerTypeSymbol or SliceTypeSymbol or RawPointerTypeSymbol or UnionTypeSymbol { IsNpoEligible: true }
+		if (symbol.IsForeign && !IsScalar(symbol.Type)
+			|| symbol.Type is PointerTypeSymbol or SliceTypeSymbol or RawPointerTypeSymbol or UnionTypeSymbol { IsNpoEligible: true }
 			|| OwnershipTypeFacts.NeedsDestruction(symbol.Type, context) || !IsStorage(symbol.Type)
 			|| context.GetHirGlobalStorage(symbol) is not { } global)
 			return null;

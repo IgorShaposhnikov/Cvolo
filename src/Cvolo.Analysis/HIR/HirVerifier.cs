@@ -103,7 +103,7 @@ internal static class HirVerifier
 
 		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
 			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
-			|| pair.Value.IsForeign || !IsStorage(body, pair.Value.Type) || IsOwned(body, pair.Value.Type)
+			|| !IsValidGlobalLinkage(pair.Value) || !IsStorage(body, pair.Value.Type) || IsOwned(body, pair.Value.Type)
 			|| body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape or HirSliceShape or HirRawPointerShape))
 			return false;
 
@@ -1419,6 +1419,21 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
+	/// Checks the imported scalar object contract without resolving a native
+	/// name or treating source read-only access as immutable external storage.
+	/// </summary>
+	private static bool IsValidGlobalLinkage(HirGlobalStorage storage)
+	{
+		if (!storage.IsForeign)
+			return storage.ForeignLinkage is null;
+
+		return IsScalar(storage.Type) && storage.ForeignLinkage is { } linkage
+			&& !string.IsNullOrWhiteSpace(linkage.Library) && !string.IsNullOrWhiteSpace(linkage.Symbol)
+			&& linkage.CallingConvention is "C" or "system"
+			&& linkage.IsByteBoolean == storage.Type.Equals(TypeSymbol.Bool.Identity);
+	}
+
+	/// <summary>
 	/// A discarded value must have a supported representation without cleanup obligations.
 	/// </summary>
 	private static bool IsDiscardableResult(HirBody body, TypeIdentity type)
@@ -2351,6 +2366,7 @@ internal static class HirVerifier
 			{
 				HirLocalReference reference => visible.Contains(reference.Local),
 				HirLocalPlace place => visible.Contains(place.Local),
+				HirGlobalPlace global => !body.GlobalStorage[global.Global].IsForeign || unsafeDepth > 0,
 				HirFieldPlace field => Visit(field.Receiver),
 				HirUnionPayloadPlace payload => Visit(payload.Receiver),
 				HirIndexPlace index => Visit(index.Receiver) && Visit(index.Index),

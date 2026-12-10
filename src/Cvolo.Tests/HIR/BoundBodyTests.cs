@@ -1781,6 +1781,46 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(index.Id.Ordinal, index with { Extent = 4 }) }));
 	}
 
+	/// <summary>
+	/// Foreign scalar storage preserves the selected import and requires the
+	/// original unsafe authority for both reads and writes.
+	/// </summary>
+	[Fact]
+	public void ForeignScalarPlacesRetainLinkageAndUnsafeAuthority()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/ForeignGlobalStandalone.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadWrite");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.True(body.AllowsUnsafe);
+		var version = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "Version");
+		var error = Assert.Single(body.GlobalStorage.Values, storage => storage.QualifiedName == "Error");
+		Assert.True(version.IsForeign);
+		Assert.False(version.IsMutable);
+		Assert.True(error.IsMutable);
+		var linkage = Assert.IsType<HirForeignGlobalLinkage>(version.ForeignLinkage);
+		Assert.Equal("native", linkage.Library);
+		Assert.Equal("native_version", linkage.Symbol);
+		Assert.Equal("C", linkage.CallingConvention);
+		Assert.False(linkage.IsByteBoolean);
+		Assert.Equal("native_error", error.ForeignLinkage!.Symbol);
+		Assert.Equal(3, body.Operations.OfType<HirGlobalPlace>().Count());
+
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			GlobalStorage = body.GlobalStorage.SetItem(version.Identity, version with { ForeignLinkage = null })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			GlobalStorage = body.GlobalStorage.SetItem(version.Identity, version with
+			{
+				ForeignLinkage = linkage with { IsByteBoolean = true }
+			})
+		}));
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]

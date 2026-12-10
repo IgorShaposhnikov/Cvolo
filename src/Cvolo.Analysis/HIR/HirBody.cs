@@ -335,7 +335,16 @@ internal sealed record HirLocalPlace(HirOperationId Id, HirOrigin Origin, TypeId
 /// A global declaration has a single storage identity within the binding
 /// universe. Neither the qualified name nor an address is its identity.
 /// </summary>
-internal sealed record HirGlobalStorage(TypeIdentity Identity, string QualifiedName, TypeIdentity Type, bool IsMutable, bool IsForeign);
+internal sealed record HirGlobalStorage(TypeIdentity Identity, string QualifiedName, TypeIdentity Type, bool IsMutable, bool IsForeign)
+{
+	/// <summary>
+	/// Imported object linkage, independent of the source declaration identity.
+	/// Foreign bool objects occupy a byte rather than an internal boolean register.
+	/// </summary>
+	internal HirForeignGlobalLinkage? ForeignLinkage { get; init; }
+}
+
+internal sealed record HirForeignGlobalLinkage(string Library, string Symbol, string CallingConvention, bool IsByteBoolean);
 internal sealed record HirGlobalPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
 	TypeIdentity Global) : HirPlace(Id, Origin, Type, IsWritable);
 
