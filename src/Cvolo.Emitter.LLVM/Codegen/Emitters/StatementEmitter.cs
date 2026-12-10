@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -670,15 +671,19 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
-		// A direct struct move into a registration snapshot must retain its
-		// field state before the snapshot is itself moved into the activation.
+		// Direct local struct moves, including invocation snapshots, must
+		// retain field state rather than copy unavailable subobject bytes.
 		if (BindingContext.ResolvedDeclarationMoves.TryGetValue(varDecl, out var structMove)
-			&& structMove.Depth == 0 && Function.VariableTypes.TryGetValue(structMove.Root, out var structSource)
-			&& structSource is StructTypeSymbol structure && cleanup.GetStructFieldStateCount(structure) > 0
-			&& !Function.HeapAllocatedVars.Contains(structMove.Root) && cleanup.HasStructFieldState(Function, structMove.Root, structure)
-			&& BindingContext.VariableSymbols.TryGetValue(varDecl, out var destination) && destination.Type.Equals(structure))
+			&& varDecl.Initializer is IdentifierExpressionSyntax or MemberAccessExpressionSyntax
+			&& structMove.Equals(MovePathBuilder.TryBuild(varDecl.Initializer))
+			&& structMove.ToFieldPathString() is { } structPath
+			&& Function.VariableTypes.TryGetValue(structMove.Root, out var structSource) && structSource is StructTypeSymbol
+			&& !Function.HeapAllocatedVars.Contains(structMove.Root)
+			&& BindingContext.VariableSymbols.TryGetValue(varDecl, out var destination) && destination.Type is StructTypeSymbol structure
+			&& cleanup.GetStructFieldStateCount(structure) > 0 && cleanup.HasStructFieldState(Function, structPath, structure))
 		{
-			var (payload, state) = cleanup.StageStructOwner(Function, structMove.Root, structure);
+			var address = aggregates.GetFieldPointer(varDecl.Initializer).ptr;
+			var (payload, state) = cleanup.StageStructOwner(Function, structPath, structure, address);
 			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(structure), varDecl.Name);
 			Function.VariableTypes[varDecl.Name] = structure;
 			cleanup.InstallStructOwner(Function, varDecl.Name, structure, payload, state);

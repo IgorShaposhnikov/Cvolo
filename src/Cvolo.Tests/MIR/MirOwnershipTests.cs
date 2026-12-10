@@ -627,6 +627,24 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
 	}
 
+	/// <summary>
+	/// A partial old destination retains at least one live child. Changing
+	/// its selected plan to no cleanup cannot pass symbolic verification.
+	/// </summary>
+	[Theory]
+	[InlineData("ReplaceRoot")]
+	[InlineData("ReplaceField")]
+	public void RejectsMissingPartialStructReplacementCleanup(string function)
+	{
+		var (_, graph) = Lower("BoundNestedOwnerReplacement", function);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var begin = Assert.Single(block.Instructions.OfType<MirBeginReplacement>());
+		Assert.Equal(DestinationCleanupPlan.ProjectionAware, begin.Cleanup);
+		var altered = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(begin), altered) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }, out _));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");

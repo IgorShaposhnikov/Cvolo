@@ -247,6 +247,24 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				locals = locals.SetItem(initialize.Local, values.GetValueOrDefault(initialize.Value, Mask.Unknown));
 				break;
 
+			case MirBeginReplacement begin when DirectStruct(begin.Destination) is { } field:
+			{
+				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+				if (validate && begin.Cleanup == DestinationCleanupPlan.None && HasLiveField(previous, field))
+					return false;
+
+				break;
+			}
+
+			case MirBeginConstructorReplacement begin when DirectStruct(begin.Destination) is { } field:
+			{
+				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+				if (validate && begin.Cleanup == DestinationCleanupPlan.None && HasLiveField(previous, field))
+					return false;
+
+				break;
+			}
+
 			case MirInstallReplacement install when DirectStruct(install.Destination) is { } field:
 			{
 				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);
@@ -567,6 +585,24 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		for (var slot = field.Slot; slot >= 0; slot = field.Plan[slot].Parent)
 		{
 			if (mask.At(slot) == Availability.Unavailable)
+				return true;
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// A definite live obligation cannot be overwritten by a transaction
+	/// that claims no old owner. Unknown facts do not prove absence.
+	/// </summary>
+	private static bool HasLiveField(Mask mask, StructPlace field)
+	{
+		if (mask.RootMoved || IsUnavailable(mask, field))
+			return false;
+
+		for (var slot = Math.Max(0, field.Slot); slot < field.End; slot++)
+		{
+			if (mask.At(slot) == Availability.Live)
 				return true;
 		}
 

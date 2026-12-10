@@ -664,6 +664,15 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// </summary>
 	public (LLVMValueRef Payload, LLVMValueRef State) StageStructOwner(FunctionCodegenContext function, string root, StructTypeSymbol type)
 	{
+		return StageStructOwner(function, root, type, function.Locals[root]);
+	}
+
+	/// <summary>
+	/// Stages a previously evaluated direct struct place, including a
+	/// tracked field subtree. The path selects its logical state only.
+	/// </summary>
+	public (LLVMValueRef Payload, LLVMValueRef State) StageStructOwner(FunctionCodegenContext function, string root, StructTypeSymbol type, LLVMValueRef address)
+	{
 		var paths = GetFieldOwnershipPaths(root, type).ToArray();
 		var stateType = LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)paths.Length);
 		var state = memory.BuildEntryAlloca(stateType, "struct_move_state");
@@ -678,7 +687,7 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 			Builder.BuildStore(flag, slot);
 		}
 
-		CopyLiveStructFields(function, root, type, function.Locals[root], staged);
+		CopyLiveStructFields(function, root, type, address, staged);
 		foreach (var path in paths)
 			SetLiveFlag(function, path, false);
 
@@ -692,11 +701,22 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// </summary>
 	public void InstallStructOwner(FunctionCodegenContext function, string root, StructTypeSymbol type, LLVMValueRef payload, LLVMValueRef state)
 	{
+		InstallStructOwner(function, root, type, function.Locals[root], payload, state);
+	}
+
+	/// <summary>
+	/// Installs staged responsibility into the same evaluated place used
+	/// for old-value cleanup; neither payload nor path is re-evaluated.
+	/// </summary>
+	public void InstallStructOwner(FunctionCodegenContext function, string root, StructTypeSymbol type, LLVMValueRef address, LLVMValueRef payload, LLVMValueRef state)
+	{
 		var paths = GetFieldOwnershipPaths(root, type).ToArray();
 		var stateType = LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)paths.Length);
 		var stateStorage = memory.BuildEntryAlloca(stateType, "struct_install_state");
 		Builder.BuildStore(state, stateStorage);
-		Builder.BuildStore(payload, function.Locals[root]);
+		Builder.BuildStore(payload, address);
+		var prefix = root + ".";
+		function.MovedFieldPaths.RemoveWhere(candidate => candidate == root || candidate.StartsWith(prefix, StringComparison.Ordinal));
 		for (var index = 0; index < paths.Length; index++)
 		{
 			var slot = GetStructStateSlot(stateType, stateStorage, index);
