@@ -104,7 +104,7 @@ internal static class HirVerifier
 		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
 			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
 			|| !IsValidGlobalLinkage(body, pair.Value) || !IsStorage(body, pair.Value.Type) || IsOwned(body, pair.Value.Type)
-			|| body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape or HirSliceShape or HirRawPointerShape))
+			|| body.StorageShapes.GetValueOrDefault(pair.Value.Type) is HirReferenceShape or HirSliceShape))
 			return false;
 
 		var uses = new int[body.Operations.Length];
@@ -1431,7 +1431,7 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// Checks the imported scalar or native delegate object contract without resolving a native
+	/// Checks the imported scalar, raw pointer or native delegate object contract without resolving a native
 	/// name or treating source read-only access as immutable external storage.
 	/// </summary>
 	private static bool IsValidGlobalLinkage(HirBody body, HirGlobalStorage storage)
@@ -1439,7 +1439,7 @@ internal static class HirVerifier
 		if (!storage.IsForeign)
 			return storage.ForeignLinkage is null;
 
-		return (IsScalar(storage.Type) || body.StorageShapes.GetValueOrDefault(storage.Type) is HirDelegateShape { NativeAbi: not null })
+		return (IsScalar(storage.Type) || body.StorageShapes.GetValueOrDefault(storage.Type) is HirRawPointerShape or HirDelegateShape { NativeAbi: not null })
 			&& storage.ForeignLinkage is { } linkage
 			&& !string.IsNullOrWhiteSpace(linkage.Library) && !string.IsNullOrWhiteSpace(linkage.Symbol)
 			&& linkage.CallingConvention is "C" or "system"

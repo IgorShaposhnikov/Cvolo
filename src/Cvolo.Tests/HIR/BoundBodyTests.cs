@@ -2090,6 +2090,54 @@ public sealed class BoundBodyTests : CompilerTestBase
 		}));
 	}
 
+	/// <summary>
+	/// Raw pointer globals use the selected storage identity before indexing
+	/// or dereferencing, independently of the origin of the pointer value.
+	/// </summary>
+	[Fact]
+	public void RawPointerGlobalRetainsStorageAndPointee()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Builtins/BoundRawPointerBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "CalculateGlobal");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var storage = Assert.Single(body.GlobalStorage.Values, global => global.QualifiedName == "GlobalPointer");
+		var shape = Assert.IsType<HirRawPointerShape>(body.StorageShapes[storage.Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, shape.Element);
+		Assert.True(storage.IsMutable);
+		var index = Assert.Single(body.Operations.OfType<HirRawIndexPlace>());
+		var dereference = Assert.Single(body.Operations.OfType<HirRawDereferencePlace>());
+		foreach (var operand in new[] { index.Pointer, dereference.Pointer })
+		{
+			var load = Assert.IsType<HirLoad>(body.GetOperation(operand));
+			var place = Assert.IsType<HirGlobalPlace>(body.GetOperation(load.Place));
+			Assert.Equal(storage.Identity, place.Global);
+		}
+
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+	}
+
+	[Fact]
+	public void ForeignRawPointerGlobalRetainsLinkageAndUnsafeAuthority()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/BoundForeignRawPointer.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Read");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var storage = Assert.Single(body.GlobalStorage.Values);
+		Assert.True(storage.IsForeign);
+		Assert.Equal("native_pointer", storage.ForeignLinkage!.Symbol);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.IsType<HirRawPointerShape>(body.StorageShapes[storage.Type]).Element);
+		var dereference = Assert.Single(body.Operations.OfType<HirRawDereferencePlace>());
+		var load = Assert.IsType<HirLoad>(body.GetOperation(dereference.Pointer));
+		Assert.Equal(storage.Identity, Assert.IsType<HirGlobalPlace>(body.GetOperation(load.Place)).Global);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with { GlobalStorage = body.GlobalStorage.SetItem(storage.Identity, storage with { ForeignLinkage = null }) }));
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]
