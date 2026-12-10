@@ -1241,8 +1241,7 @@ internal static class HirVerifier
 
 				case HirDiscard discard:
 					if (Operand(discard.Value) is not { } discardedValue
-						|| !(IsScalar(discardedValue.Type) || discardedValue.Type.Equals(TypeSymbol.String.Identity)
-							|| discardedValue.Type.Equals(TypeSymbol.Void.Identity)))
+						|| !IsDiscardableResult(body, discardedValue.Type))
 						return false;
 
 					break;
@@ -1255,7 +1254,7 @@ internal static class HirVerifier
 						return false;
 
 					if (discarded is not (HirMutation or HirInlineAsm)
-						&& !(discarded is HirCall callValue && (IsScalar(callValue.Type) || callValue.Type.Equals(TypeSymbol.Void.Identity) || callValue.Type.Equals(TypeSymbol.String.Identity)))
+						&& !(discarded is HirCall callValue && IsDiscardableResult(body, callValue.Type))
 						&& !(discarded is HirOptionalChain chainValue && chainValue.Type.Equals(TypeSymbol.Void.Identity)))
 						return false;
 
@@ -1420,14 +1419,26 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// A formatter receiver is a sink local or a reference to that sink,
-	/// not an ordinary materializable value or place.
+	/// A discarded value must have a supported representation without cleanup obligations.
+	/// </summary>
+	private static bool IsDiscardableResult(HirBody body, TypeIdentity type)
+	{
+		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
+			|| body.StorageShapes.GetValueOrDefault(type) is HirEnumShape;
+	}
+
+	/// <summary>
+	/// A bare typed aggregate may permit projection writes without whole-binding reassignment.
 	/// </summary>
 	private static bool IsProjectionWritable(HirBody body, HirPlace receiver)
 	{
 		return receiver.IsWritable || receiver is HirLocalPlace local && body.Locals[local.Local.Ordinal].AllowsProjectionWrite;
 	}
 
+	/// <summary>
+	/// A formatter receiver is a sink local or a reference to that sink,
+	/// not an ordinary materializable value or place.
+	/// </summary>
 	private static bool IsFormatterStorage(HirBody body, TypeIdentity type)
 	{
 		return body.StorageShapes.GetValueOrDefault(type) is HirFormatterShape

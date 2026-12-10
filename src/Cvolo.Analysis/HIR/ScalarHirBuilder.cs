@@ -1825,8 +1825,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		if (!context.ResolvedBinaryExpressions.TryGetValue(syntax, out var selected) || !selected.IsSuccess
 			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment || selected.LeftType is not null
-			|| selected.RightType is not { } type || !IsDiscardableCallResult(type.Identity)
-			|| BindValue(syntax.Right) is not { } value || !value.Type.Equals(type.Identity))
+			|| selected.RightType is not { } type || BindValue(syntax.Right) is not { } value
+			|| !value.Type.Equals(type.Identity) || !IsDiscardableCallResult(value.Type))
 			return null;
 
 		return Add(new HirDiscard(NextId(), Origin(statement), value.Id)).Id;
@@ -3139,12 +3139,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Ordinary binding already checked the discarded result. Only the
-	/// finite scalar domain and void need no additional cleanup plan.
+	/// Ordinary binding already checked the discarded result. Primitive values,
+	/// strings, nominal enums and void need no additional cleanup plan.
 	/// </summary>
-	private static bool IsDiscardableCallResult(TypeIdentity type)
+	private bool IsDiscardableCallResult(TypeIdentity type)
 	{
-		return type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity) || ScalarPrimitiveFacts.IsScalar(type);
+		return type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
+			|| ScalarPrimitiveFacts.IsScalar(type) || _shapes.GetValueOrDefault(type) is HirEnumShape;
 	}
 
 	/// <summary>

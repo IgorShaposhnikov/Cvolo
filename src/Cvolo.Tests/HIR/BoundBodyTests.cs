@@ -1841,6 +1841,15 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(TypeSymbol.Byte.Identity, shape.Storage);
 		Assert.Equal(shape.Type, flags.Type);
 		Assert.Equal(2, body.Operations.OfType<HirBinary>().Count(operation => operation.Builtin == BuiltinBinaryOperatorKind.EnumComparison));
+
+		var discard = Assert.Single(body.Operations.OfType<HirDiscard>());
+		var discardedCall = Assert.IsType<HirCall>(body.GetOperation(discard.Value));
+		var statement = Assert.Single(body.Operations.OfType<HirExpressionStatement>());
+		var statementCall = Assert.IsType<HirCall>(body.GetOperation(statement.Value));
+		Assert.IsType<HirEnumShape>(body.StorageShapes[discardedCall.Type]);
+		Assert.Equal(discardedCall.Type, statementCall.Type);
+		Assert.Equal(discardedCall.Signature.Callable, statementCall.Signature.Callable);
+		Assert.NotEqual(discardedCall.Id, statementCall.Id);
 		Assert.False(HirVerifier.IsValid(body with
 		{
 			Operations = body.Operations.SetItem(flags.Id.Ordinal, flags with { Operator = "+" })
