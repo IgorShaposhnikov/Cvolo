@@ -204,7 +204,7 @@ public sealed class BoundForeachTests : CompilerTestBase
 		var loop = Assert.Single(body.Operations.OfType<HirForeach>());
 		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(loop.Collection));
 		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[field.Owner]);
-		Assert.Equal("Range", shape.Fields[field.Ordinal].Name);
+		Assert.Equal("Range", shape.Fields[field.FieldOrdinal].Name);
 		Assert.Equal(loop.Selection.Collection, field.Type);
 		Assert.IsType<HirLocalPlace>(body.GetOperation(field.Receiver));
 		Assert.NotNull(loop.Selection.Enumerator);
