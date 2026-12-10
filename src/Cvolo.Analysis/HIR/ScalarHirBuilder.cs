@@ -724,9 +724,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return AddLocal(name, type.Identity, syntax, isParameter, isMutable, out local);
 	}
 
-	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local)
+	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local, bool isHeapAllocated = false)
 	{
-		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), isParameter, isMutable);
+		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), isParameter, isMutable)
+		{
+			IsHeapAllocated = isHeapAllocated
+		};
 		if (!_scopes.Peek().TryAdd(name, local))
 			return false;
 
@@ -876,9 +879,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				statements.Add(operation);
 			}
 
-			var cleanup = statements.Select(statement => _operations[statement.Ordinal]).OfType<HirDeclaration>()
-				.Where(declaration => IsOwnedStorage(_locals[declaration.Local.Ordinal].Type))
-				.Select(declaration => declaration.Local).Reverse();
+			var cleanup = statements.Select(statement => _operations[statement.Ordinal]).Select(operation => operation switch
+			{
+				HirDeclaration declaration => (HirLocalId?)declaration.Local,
+				HirHeapDeclaration allocation => allocation.Local,
+				_ => null
+			}).OfType<HirLocalId>().Where(IsCleanupLocal).Reverse();
 
 			if (id.Ordinal == 0)
 				cleanup = cleanup.Concat(_locals.Where(local => local.IsParameter
@@ -939,8 +945,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			case VariableDeclarationSyntax declaration:
 			{
-				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol)
-					|| symbol.IsHeapAllocated || symbol.Type is SliceTypeSymbol)
+				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol))
+					return null;
+
+				if (symbol.IsHeapAllocated)
+					return BindHeapDeclaration(declaration, symbol);
+
+				if (symbol.Type is SliceTypeSymbol)
 					return null;
 
 				if (symbol.Type is StructTypeSymbol { IsCanonicalFormatter: true })
@@ -1111,9 +1122,60 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Lifts the already bound console operation. Explicit formatter
-	/// receivers, string storage and user conformance calls require their
-	/// own complete typed operands before publication.
+	/// Keeps heap backing ownership distinct from nominal value ownership.
+	/// The initial finite seam admits scalar-field objects and scalar arrays;
+	/// resource-containing heap values and ownership transfer are separate.
+	/// </summary>
+	private HirOperationId? BindHeapDeclaration(VariableDeclarationSyntax declaration, VariableSymbol symbol)
+	{
+		HirValue? operand;
+		HirHeapKind kind;
+		TypeIdentity allocated;
+		if (declaration.Initializer is HeapAllocationExpressionSyntax { Expression: StructInitializationExpressionSyntax initializer }
+			&& symbol.Type is StructTypeSymbol structure && CaptureOptionPayload(structure)
+			&& _shapes.GetValueOrDefault(structure.Identity) is HirStructShape { Destructor: null } shape
+			&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+		{
+			operand = BindValue(initializer);
+			if (operand is not HirStructValue || !operand.Type.Equals(structure.Identity))
+				return null;
+
+			kind = HirHeapKind.Object;
+			allocated = structure.Identity;
+		}
+		else if (declaration.Initializer is HeapArrayAllocationExpressionSyntax array
+			&& symbol.Type is SliceTypeSymbol slice && CaptureSlice(slice))
+		{
+			operand = BindValue(array.CountExpression);
+			if (operand is null || !operand.Type.Equals(TypeSymbol.Int.Identity))
+				return null;
+
+			kind = HirHeapKind.Array;
+			allocated = slice.ElementType.Identity;
+		}
+		else
+		{
+			return null;
+		}
+
+		if (!AddLocal(symbol.Name, symbol.Type.Identity, declaration, false, symbol.IsMutable, out var local, isHeapAllocated: true))
+			return null;
+
+		return Add(new HirHeapDeclaration(NextId(), Origin(declaration), local.Id, kind, allocated, operand.Id)).Id;
+	}
+
+	/// <summary>
+	/// Both value ownership and owning heap backing contribute to the same
+	/// reverse lexical cleanup order.
+	/// </summary>
+	private bool IsCleanupLocal(HirLocalId id)
+	{
+		var local = _locals[id.Ordinal];
+		return local.IsHeapAllocated || IsOwnedStorage(local.Type);
+	}
+
+	/// <summary>
+	/// Binds a statement branch with its actual lexical declaration boundary.
 	/// </summary>
 	private HirRegion? BindBranch(SyntaxNode statement)
 	{
@@ -1451,9 +1513,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var ownedCleanup = statements.Select(id => _operations[id.Ordinal]).Select(operation => operation switch
 		{
 			HirDeclaration declaration => declaration.Local,
+			HirHeapDeclaration allocation => allocation.Local,
 			HirTryStep step => step.Local,
 			_ => null
-		}).OfType<HirLocalId>().Where(local => IsOwnedStorage(_locals[local.Ordinal].Type)).Reverse().ToImmutableArray();
+		}).OfType<HirLocalId>().Where(IsCleanupLocal).Reverse().ToImmutableArray();
 		var body = new HirRegion(bodyId, Origin(syntax.Body), statements.ToImmutable()) { OwnedCleanup = ownedCleanup };
 		var catches = ImmutableArray.CreateBuilder<HirCatchRegion>();
 		for (var index = 0; index < syntax.CatchClauses.Count; index++)

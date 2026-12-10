@@ -31,6 +31,7 @@ internal static class HirVerifier
 			|| body.Locals.Length < body.Signature.Parameters.Length + body.CaptureSlots.Length)
 			return false;
 
+		var heapLocals = body.Operations.OfType<HirHeapDeclaration>().Select(allocation => allocation.Local).ToHashSet();
 		for (var index = 0; index < body.Locals.Length; index++)
 		{
 			var local = body.Locals[index];
@@ -41,7 +42,8 @@ internal static class HirVerifier
 			var parameter = index < body.Signature.Parameters.Length;
 			var captureIndex = index - body.Signature.Parameters.Length;
 			var capture = captureIndex >= 0 && captureIndex < body.CaptureSlots.Length;
-			if (!parameter && body.StorageShapes.GetValueOrDefault(local.Type) is HirSliceShape)
+			if (local.IsHeapAllocated != heapLocals.Contains(local.Id) || local.IsHeapAllocated && local.IsParameter
+				|| !parameter && !local.IsHeapAllocated && body.StorageShapes.GetValueOrDefault(local.Type) is HirSliceShape)
 				return false;
 
 			if (local.IsParameter != (parameter || capture) || (parameter && (!local.Type.Equals(body.Signature.Parameters[index].Type)
@@ -112,6 +114,14 @@ internal static class HirVerifier
 					return null;
 
 				var used = body.Operations[id.Ordinal];
+				// Heap backing is unique in this finite seam. Only access to
+				// scalar fields or slice elements/length is represented.
+				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }
+					&& operation is not HirFieldPlace
+					|| used is HirLocalReference heapValue && Local(heapValue.Local) is { IsHeapAllocated: true }
+					&& operation is not (HirSliceIndexPlace or HirSliceLength))
+					return null;
+
 				if (used is HirConstructionPlace && (operation is not HirCall constructor
 					|| constructor.ReceiverPlace != id || constructor.Selection.Receiver?.Source.Kind != HirReceiverKind.ConstructorDestination))
 					return null;
@@ -1051,10 +1061,32 @@ internal static class HirVerifier
 				case HirJump jump when ReferenceEquals(jump.Target.Revision, body.Revision) && jump.Target.Ordinal >= 0:
 					break;
 
+				case HirHeapDeclaration allocation:
+				{
+					if (Local(allocation.Local) is not { IsHeapAllocated: true, IsParameter: false } owner
+						|| owner.Origin != allocation.Origin || Operand(allocation.Operand) is not { } operand)
+						return false;
+
+					if (allocation.Kind == HirHeapKind.Object)
+					{
+						if (!owner.Type.Equals(allocation.AllocatedType) || operand is not HirStructValue
+							|| !operand.Type.Equals(owner.Type)
+							|| body.StorageShapes.GetValueOrDefault(owner.Type) is not HirStructShape { Destructor: null } structure
+							|| !structure.Fields.All(field => IsScalar(field.Type)))
+							return false;
+					}
+					else if (allocation.Kind != HirHeapKind.Array || !operand.Type.Equals(TypeSymbol.Int.Identity)
+						|| body.StorageShapes.GetValueOrDefault(owner.Type) is not HirSliceShape slice
+						|| !slice.Element.Equals(allocation.AllocatedType))
+						return false;
+
+					break;
+				}
+
 				case HirDeclaration declaration:
 				{
 					var local = Local(declaration.Local);
-					if (local is null || local.IsParameter || IsOwned(body, local.Type) && declaration.Initializer is null
+					if (local is null || local.IsParameter || local.IsHeapAllocated || IsOwned(body, local.Type) && declaration.Initializer is null
 						&& body.StorageShapes.GetValueOrDefault(local.Type) is not HirArrayShape)
 						return false;
 
@@ -1188,9 +1220,11 @@ internal static class HirVerifier
 			var cleanup = region.Statements.Select(body.GetOperation).Select(operation => operation switch
 			{
 				HirDeclaration declaration => declaration.Local,
+				HirHeapDeclaration allocation => allocation.Local,
 				HirTryStep step => step.Local,
 				_ => null
-			}).OfType<HirLocalId>().Where(local => IsOwned(body, body.Locals[local.Ordinal].Type)).Reverse();
+			}).OfType<HirLocalId>().Where(local => body.Locals[local.Ordinal].IsHeapAllocated
+				|| IsOwned(body, body.Locals[local.Ordinal].Type)).Reverse();
 
 			if (region.Id == body.Root.Id)
 				cleanup = cleanup.Concat(body.Locals.Where(local => local.IsParameter && IsOwned(body, local.Type)).Reverse().Select(local => local.Id));
@@ -1987,6 +2021,7 @@ internal static class HirVerifier
 				var local = operation switch
 				{
 					HirDeclaration declaration => declaration.Local,
+					HirHeapDeclaration allocation => allocation.Local,
 					HirTryStep step => step.Local,
 					_ => null
 				};
@@ -2193,6 +2228,7 @@ internal static class HirVerifier
 				HirCompoundAssignment compound => Visit(compound.Place) && Visit(compound.Right),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
 				HirTry attempt => VisitTry(attempt),
+				HirHeapDeclaration allocation => Visit(allocation.Operand),
 				HirDeclaration declaration => (body.StorageShapes.GetValueOrDefault(body.Locals[declaration.Local.Ordinal].Type) is not HirRawPointerShape || unsafeDepth > 0)
 					&& (declaration.Initializer is null || Visit(declaration.Initializer.Value)),
 				HirReturn { Value: { } value } => Visit(value),

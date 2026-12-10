@@ -2639,4 +2639,50 @@ public sealed class BoundBodyTests : CompilerTestBase
 			Operations = body.Operations.SetItem(steps[1].Id.Ordinal, steps[1] with { ErrorDefers = steps[0].ErrorDefers })
 		}));
 	}
+
+	/// <summary>
+	/// Heap backing owners register cleanup in reverse lexical order,
+	/// independent of the stored scalar-field object's destructor shape.
+	/// </summary>
+	[Fact]
+	public void HeapBodyRetainsAllocationAndBackingOwners()
+	{
+		var (_, context) = AnalyzeProject("Memory/BoundHeapBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var allocations = body.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, allocations.Length);
+		var instance = allocations[0];
+		var array = allocations[1];
+		Assert.Equal(HirHeapKind.Object, instance.Kind);
+		Assert.IsType<HirStructValue>(body.GetOperation(instance.Operand));
+		Assert.Equal(HirHeapKind.Array, array.Kind);
+		Assert.Equal(TypeSymbol.Int.Identity, array.AllocatedType);
+		Assert.IsType<HirCall>(body.GetOperation(array.Operand));
+		Assert.All(allocations, allocation => Assert.True(body.Locals[allocation.Local.Ordinal].IsHeapAllocated));
+		Assert.Equal(new[] { array.Local, instance.Local }, body.Root.OwnedCleanup.ToArray());
+
+		Assert.False(HirVerifier.IsValid(body with { Root = body.Root with { OwnedCleanup = [instance.Local, array.Local] } }));
+		var wrong = array with { AllocatedType = TypeSymbol.Long.Identity };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(array.Id.Ordinal, wrong) }));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Locals = body.Locals.SetItem(array.Local.Ordinal, body.Locals[array.Local.Ordinal] with { IsHeapAllocated = false })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void HeapBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Memory/BoundHeapBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundHeapBody", "Memory");
+		Assert.Equal(0, runCode);
+	}
 }
