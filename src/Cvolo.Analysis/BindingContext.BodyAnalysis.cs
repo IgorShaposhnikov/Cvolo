@@ -1,5 +1,8 @@
 using System.Text.Json;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Analysis.Queries;
@@ -53,7 +56,44 @@ internal sealed record SourceBodyIdentity(string FilePath, string CallableName)
 public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Records the original destructor declaration rather than its temporary
+	/// function-shaped validation adapter.
+	/// </summary>
+	internal void RegisterDeclaredDestructor(DestructorDeclarationSyntax declaration, FunctionSymbol symbol)
+	{
+		_declaredDestructorSymbols.Add(declaration, symbol);
+	}
+
+	internal FunctionSymbol? FindDeclaredDestructor(DestructorDeclarationSyntax declaration)
+	{
+		return _declaredDestructorSymbols.GetValueOrDefault(declaration);
+	}
+
+	/// <summary>
+	/// Publishes the checked destructor body under its original declaration.
+	/// The registered lifecycle symbol, not a spelling such as ~T, identifies it.
+	/// </summary>
+	internal void PublishDestructorHir(DestructorDeclarationSyntax declaration, FunctionDeclarationSyntax wrapper)
+	{
+		if (CurrentUnit is null || GetBodyBindingObservation(wrapper) is not { HasNewErrors: false }
+			|| FindDeclaredDestructor(declaration) is not { } callable
+			|| !ReferenceEquals(callable.DeclaringUnit, CurrentUnit))
+			return;
+
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
+		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)
+			return;
+
+		_hirBodies.Add(declaration, publication);
+		foreach (var (syntax, id) in publication.Calls)
+		{
+			_hirCalls[syntax] = (HirCall)publication.Body.GetOperation(id);
+		}
+	}
 	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<ForEachStatementSyntax, HirForeachPlan> ResolvedForeachPlans { get; } = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<CallExpressionSyntax, HirCall> _hirCalls = new(ReferenceEqualityComparer.Instance);
@@ -112,9 +152,65 @@ public sealed partial class BindingContext
 		if (callable is null)
 			return;
 
-		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath, aggregateInputs);
+		PublishHirBody(declaration, callable, aggregateInputs);
+	}
+
+	/// <summary>
+	/// Generated bodies are eligible only after deferred validation and closure
+	/// of rejected specialization dependencies. Reuse their registered symbol
+	/// and canonical specialization key; do not bind their syntax a second time.
+	/// </summary>
+	internal void PublishReadyGeneratedHir()
+	{
+		var keys = new Dictionary<FunctionSymbol, TypeIdentity>(ReferenceEqualityComparer.Instance);
+		foreach (var (key, symbol) in _functionSpecializations)
+		{
+			keys.Add(symbol, key);
+		}
+
+		var previousUnit = CurrentUnit;
+		var previousNamespace = CurrentNamespace;
+		try
+		{
+			foreach (var (syntax, symbol) in _generatedFunctionSymbols)
+			{
+				if (syntax is not FunctionDeclarationSyntax declaration
+					|| GetMonomorphizationState(symbol) != MonomorphizationState.Ready
+					|| symbol.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
+					|| _hirBodies.ContainsKey(declaration))
+					continue;
+
+				CurrentUnit = unit;
+				CurrentNamespace = unit.NamespaceDeclaration?.Name;
+				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol));
+			}
+		}
+		finally
+		{
+			CurrentUnit = previousUnit;
+			CurrentNamespace = previousNamespace;
+		}
+	}
+
+	/// <summary>
+	/// Publishes only a fully represented body and its exact invocation index.
+	/// The specialization identity is already canonical, including any selected
+	/// constraint evidence incorporated by the generic kernel.
+	/// </summary>
+	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null)
+	{
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs);
 		if (builder.Build(declaration, callable) is not { } publication)
 			return;
+
+		if (specialization is not null)
+		{
+			var body = publication.Body with { Specialization = specialization };
+			if (!HirVerifier.IsValid(body))
+				return;
+
+			publication = publication with { Body = body };
+		}
 
 		_hirBodies.Add(declaration, publication);
 		foreach (var (syntax, id) in publication.Calls)
@@ -123,7 +219,68 @@ public sealed partial class BindingContext
 		}
 	}
 
-	internal HirBody? GetHirBody(FunctionDeclarationSyntax declaration)
+	/// <summary>
+	/// Constructors have a void body signature and a caller-owned destination.
+	/// Verify the complete delegation chain before publishing any such body.
+	/// No synthetic wrapper becomes the public declaration identity.
+	/// </summary>
+	internal void PublishValidatedConstructorHir()
+	{
+		var declarations = new Dictionary<FunctionSymbol, ConstructorDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+		foreach (var (declaration, symbol) in _validatedConstructors)
+		{
+			declarations.Add(symbol, declaration);
+		}
+
+		foreach (var (declaration, symbol) in _validatedConstructors)
+		{
+			if (symbol.DeclaringUnit is not { } unit || !FileContexts.TryGetValue(unit, out var file)
+				|| !HasValidDelegationChain(declaration, symbol, declarations) || _hirBodies.ContainsKey(declaration))
+				continue;
+
+			var builder = new ScalarHirBuilder(this, file.FilePath);
+			var delegation = GetConstructorDelegationCall(declaration);
+			if (builder.Build(declaration.ToFunctionDeclaration(), symbol, isConstructor: true, delegation: delegation) is not { } publication)
+				continue;
+
+			_hirBodies.Add(declaration, publication);
+			foreach (var (syntax, id) in publication.Calls)
+			{
+				_hirCalls[syntax] = (HirCall)publication.Body.GetOperation(id);
+			}
+		}
+	}
+
+	/// <summary>
+	/// Every selected target must have completed constructor validation.
+	/// Generated targets must also remain ready after dependency closure.
+	/// A missing or cyclic edge cannot publish an initialized destination.
+	/// </summary>
+	private bool HasValidDelegationChain(ConstructorDeclarationSyntax declaration, FunctionSymbol symbol,
+		IReadOnlyDictionary<FunctionSymbol, ConstructorDeclarationSyntax> declarations)
+	{
+		var visited = new HashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+		while (visited.Add(symbol))
+		{
+			if (FindGeneratedFunctionSymbol(declaration) is not null && GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
+				return false;
+
+			if (!declaration.HasConstructorInitializer)
+				return true;
+
+			var call = GetConstructorDelegationCall(declaration);
+			if (call is null || !ResolvedCalls.TryGetValue(call, out var target)
+				|| !declarations.TryGetValue(target, out var targetDeclaration))
+				return false;
+
+			symbol = target;
+			declaration = targetDeclaration;
+		}
+
+		return false;
+	}
+
+	internal HirBody? GetHirBody(SyntaxNode declaration)
 	{
 		return _hirBodies.GetValueOrDefault(declaration)?.Body;
 	}

@@ -147,6 +147,7 @@ internal sealed class OverloadResolver(BindingContext context)
 		List<FunctionSymbol>? implicitThisCandidates = null;
 		VariableSymbol? receiverVariable = null;
 		HirReceiverSource? receiverSource = null;
+		List<FunctionSymbol>? witnessCandidates = null;
 
 		if (name.Contains('.') && TrySplitDottedReceiver(name, scope, out var receiver))
 		{
@@ -256,6 +257,7 @@ internal sealed class OverloadResolver(BindingContext context)
 
 				if (selectedWitnesses is { Count: > 0 })
 				{
+					witnessCandidates = selectedWitnesses;
 					candidates.AddRange(selectedWitnesses);
 				}
 				else
@@ -317,7 +319,19 @@ internal sealed class OverloadResolver(BindingContext context)
 			&& ReferenceEquals(instance, candidate));
 		var selected = SelectBestCandidateCore(candidates, adjustedArgumentTypes, writtenParameterCount, call, lookup, out ambiguous);
 		if (call is not null && selected is { DeclaredParameterStart: 1, IsAssociated: false } && receiverSource is not null)
+		{
+			if (receiverVariable is not null && ownerType is not null
+				&& witnessCandidates?.Any(witness => ReferenceEquals(witness, selected)) == true)
+			{
+				receiverSource = receiverSource with
+				{
+					UsesConstraintWitness = true,
+					ConstraintWitnesses = context.CaptureSelectedReceiverEvidence(receiverVariable, ownerType, selected)
+				};
+			}
+
 			context.RecordSelectedReceiver(call, selected, receiverSource);
+		}
 
 		return selected;
 	}

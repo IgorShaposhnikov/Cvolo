@@ -154,6 +154,13 @@ internal sealed record HirLocalPlace(HirOperationId Id, HirOrigin Origin, TypeId
 	bool IsWritable = true) : HirPlace(Id, Origin, Type, IsWritable);
 
 /// <summary>
+/// Fresh, uninitialized logical storage owned by a constructor invocation.
+/// Only that invocation may consume the destination; no load or borrow is
+/// permitted before initialization. Physical allocation belongs to MIR.
+/// </summary>
+internal sealed record HirConstructionPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type) : HirPlace(Id, Origin, Type, true);
+
+/// <summary>
 /// A field is identified by its nominal owner and logical declaration slot,
 /// not its physical layout offset or source spelling.
 /// </summary>
@@ -296,6 +303,25 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// It is reference storage, not a copied owner value.
 	/// </summary>
 	internal HirLocalId? Receiver { get; init; }
+
+	/// <summary>
+	/// Constructor bodies write caller-owned storage and return void.
+	/// A delegating body begins with the recorded initializer statement.
+	/// </summary>
+	internal TypeIdentity? ConstructorOwner { get; init; }
+
+	/// <summary>
+	/// Existing resource consumed by the registered destructor lifecycle entry.
+	/// This does not establish cleanup scheduling or prove ownership at a call site.
+	/// </summary>
+	internal TypeIdentity? DestructorOwner { get; init; }
+	internal HirOperationId? Delegation { get; init; }
+
+	/// <summary>
+	/// Canonical generic-kernel specialization key, including constraint
+	/// evidence when part of that key. Ordinary bodies have no such key.
+	/// </summary>
+	internal TypeIdentity? Specialization { get; init; }
 
 	internal HirOperation GetOperation(HirOperationId id)
 	{

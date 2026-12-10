@@ -902,4 +902,262 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundExtensionBodies", "Objects");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// Closed specializations publish the exact registered callable and
+	/// concrete body, independently of the open template's syntax.
+	/// </summary>
+	[Fact]
+	public void ReadyGenericBodiesRetainConcreteIdentity()
+	{
+		var (_, context) = AnalyzeProject("Generics/BoundGenericBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var calls = caller.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		Assert.NotEqual(calls[0].Signature.Callable, calls[1].Signature.Callable);
+
+		var bodies = new List<HirBody>();
+		foreach (var call in calls)
+		{
+			var generated = Assert.Single(context.MonomorphizedFunctionDecls, function =>
+				context.GetSelectedCallableIdentity(context.GetGeneratedFunctionSymbol(function)).Equals(call.Signature.Callable));
+			var symbol = context.GetGeneratedFunctionSymbol(generated);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(generated));
+			Assert.True(HirVerifier.IsValid(body));
+			Assert.Equal(call.Signature.Callable, body.Signature.Callable);
+			Assert.Equal(call.Type, body.Signature.ReturnType);
+			Assert.Equal(call.Type, Assert.Single(body.Signature.Parameters).Type);
+			Assert.NotNull(body.Specialization);
+			Assert.False(body.Specialization!.IsDependent);
+			bodies.Add(body);
+		}
+
+		Assert.NotEqual(bodies[0].Specialization, bodies[1].Specialization);
+	}
+
+	[Fact]
+	public void GeneratedAssociatedBodyRetainsSelectedIdentity()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundAssociatedCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var call = caller.Operations.OfType<HirCall>().Last();
+		var generated = Assert.Single(context.MonomorphizedExtensionDecls.OfType<FunctionDeclarationSyntax>(), method =>
+			context.GetSelectedCallableIdentity(context.GetGeneratedFunctionSymbol(method)).Equals(call.Signature.Callable));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(generated));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(call.Signature.Callable, body.Signature.Callable);
+		Assert.Null(body.Receiver);
+		Assert.Equal(TypeSymbol.Int.Identity, body.Signature.ReturnType);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GenericBodiesPreserveNativeExecution(string optimization)
+	{
+		const string file = "Generics/BoundGenericBodies.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundGenericBodies", "Generics");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// The constrained body retains the exact selected requirement and
+	/// callable, including the default declaration when dispatch uses one.
+	/// </summary>
+	[Theory]
+	[InlineData("Read", false)]
+	[InlineData("Fallback", true)]
+	public void GenericReceiverCallsRetainConstraintWitness(string memberName, bool usesDefault)
+	{
+		var (_, context) = AnalyzeProject("Generics/BoundConstraintWitness.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.MonomorphizedFunctionDecls, function =>
+			context.GetGeneratedFunctionSymbol(function).Parameters.Any(parameter => parameter.ProtocolProofs.Count != 0));
+		var symbol = context.GetGeneratedFunctionSymbol(declaration);
+		var parameter = Assert.Single(symbol.Parameters);
+		var proof = Assert.Single(parameter.ProtocolProofs);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		var selected = Assert.Single(parameter.ProtocolWitnesses, witness => witness.Member == memberName);
+		var call = Assert.Single(calls, candidate => candidate.Signature.Callable.Equals(context.GetSelectedCallableIdentity(selected.Implementation)));
+		var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+		Assert.True(receiver.Source.UsesConstraintWitness);
+		var evidence = Assert.Single(receiver.Source.ConstraintWitnesses);
+		Assert.Equal(proof.Subject, evidence.Subject);
+		Assert.Equal(proof.Requirement, evidence.Protocol);
+		Assert.Equal(call.Signature.Callable, evidence.Implementation);
+		Assert.Equal(usesDefault, evidence.DefaultDeclaration is not null);
+
+		var missing = call with { Selection = call.Selection with { Receiver = receiver with { Source = receiver.Source with { ConstraintWitnesses = [] } } } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, missing) }));
+		var wrong = call with { Selection = call.Selection with { Receiver = receiver with { Source = receiver.Source with
+			{ ConstraintWitnesses = [evidence with { Implementation = body.Signature.Callable }] } } } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, wrong) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConstraintWitnessPreservesNativeExecution(string optimization)
+	{
+		const string file = "Generics/BoundConstraintWitness.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundConstraintWitness", "Generics");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// A constructor owns a fresh destination and retains its selected
+	/// default operands, rather than reading uninitialized receiver storage.
+	/// </summary>
+	[Fact]
+	public void ConstructorCallsRetainFreshDestination()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundConstructorCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var calls = body.Operations.OfType<HirCall>().Where(call => call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination).ToArray();
+		Assert.Equal(2, calls.Length);
+		foreach (var call in calls)
+		{
+			var receiver = Assert.IsType<HirReceiver>(call.Selection.Receiver);
+			var destination = Assert.IsType<HirConstructionPlace>(body.GetOperation(call.ReceiverPlace!.Value));
+			Assert.Equal(call.Type, destination.Type);
+			Assert.Equal(HirPassingMode.MutableReference, receiver.PassingMode);
+			Assert.All(call.Arguments, argument => Assert.True(destination.Id.Ordinal < argument.Ordinal));
+			Assert.Contains(body.Operations.OfType<HirDeclaration>(), local => local.Initializer == call.Id);
+			var invalid = call with { ReceiverPlace = null };
+			Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, invalid) }));
+		}
+
+		var omitted = Assert.IsType<HirDefault>(body.GetOperation(calls[0].Arguments[1]));
+		Assert.Equal(2, omitted.Origin.DefaultParameter);
+		Assert.IsType<HirStructShape>(body.StorageShapes[calls[0].Type]);
+		Assert.IsType<HirOptionShape>(body.StorageShapes[calls[1].Type]);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConstructorCallsPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundConstructorCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundConstructorCalls", "Objects");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// A constructor body retains its source declaration, writes the caller's
+	/// destination and runs the selected delegation before ordinary statements.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ConstructorBodiesRetainDestinationAndDelegation(bool delegates)
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundConstructorCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Counter");
+		var declaration = Assert.Single(extension.Constructors, candidate => candidate.HasConstructorInitializer == delegates);
+		var symbol = Assert.IsType<FunctionSymbol>(context.FindConstructorSymbol(declaration));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Equal(TypeSymbol.Void.Identity, body.Signature.ReturnType);
+		Assert.Equal(symbol.ReturnType.Identity, body.ConstructorOwner);
+		Assert.Equal(body.Locals[0].Id, body.Receiver);
+		Assert.Empty(body.Operations.OfType<HirConstructionPlace>());
+
+		if (delegates)
+		{
+			Assert.Equal(body.Root.Statements[0], body.Delegation);
+			var statement = Assert.IsType<HirExpressionStatement>(body.GetOperation(body.Delegation!.Value));
+			var call = Assert.IsType<HirCall>(body.GetOperation(statement.Value));
+			Assert.Equal(HirReceiverKind.DelegatingDestination, call.Selection.Receiver!.Source.Kind);
+			Assert.Equal(TypeSymbol.Void.Identity, call.Type);
+			Assert.Equal(body.ConstructorOwner, call.Signature.ReturnType);
+			var place = Assert.IsType<HirDereferencePlace>(body.GetOperation(call.ReceiverPlace!.Value));
+			var load = Assert.IsType<HirLoad>(body.GetOperation(place.Reference));
+			Assert.Equal(body.Receiver, Assert.IsType<HirLocalPlace>(body.GetOperation(load.Place)).Local);
+			Assert.Equal(2, Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1])).Origin.DefaultParameter);
+			Assert.False(HirVerifier.IsValid(body with { Delegation = null }));
+		}
+		else
+		{
+			Assert.Null(body.Delegation);
+			Assert.Empty(body.Operations.OfType<HirCall>());
+		}
+
+		Assert.Single(body.Operations.OfType<HirAssignment>());
+	}
+
+	[Fact]
+	public void CyclicConstructorDelegationDoesNotPublishBodies()
+	{
+		var (units, context) = AnalyzeProject("Generics/ConstructorChainingCycleFail.cvl");
+		Assert.True(context.Diagnostics.HasErrors);
+		var constructors = units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>()
+			.SelectMany(extension => extension.Constructors).Where(constructor => constructor.HasConstructorInitializer).ToArray();
+		Assert.NotEmpty(constructors);
+		Assert.All(constructors, constructor => Assert.Null(context.GetHirBody(constructor)));
+	}
+
+	/// <summary>
+	/// The destructor body uses the registered lifecycle identity and an
+	/// existing resource receiver, without admitting copies of that owner.
+	/// </summary>
+	[Fact]
+	public void DestructorBodyRetainsRegisteredResourceReceiver()
+	{
+		var (units, context) = AnalyzeProject("Lifecycle/BoundDestructorBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Resource");
+		var declaration = Assert.Single(extension.Destructors);
+		var symbol = Assert.IsType<FunctionSymbol>(context.FindDeclaredDestructor(declaration));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Equal(TypeSymbol.Void.Identity, body.Signature.ReturnType);
+		Assert.NotNull(body.DestructorOwner);
+		Assert.Same(symbol, context.Destructors[body.DestructorOwner!]);
+		Assert.Null(body.ConstructorOwner);
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[body.DestructorOwner!]);
+		Assert.Equal(body.Signature.Callable, shape.Destructor);
+		var field = Assert.Single(body.Operations.OfType<HirFieldPlace>());
+		Assert.Equal("Handle", shape.Fields[field.FieldOrdinal].Name);
+		var receiver = Assert.IsType<HirDereferencePlace>(body.GetOperation(field.Receiver));
+		var reference = Assert.IsType<HirLoad>(body.GetOperation(receiver.Reference));
+		Assert.Equal(body.Receiver, Assert.IsType<HirLocalPlace>(body.GetOperation(reference.Place)).Local);
+		Assert.Empty(body.Operations.OfType<HirConstructionPlace>());
+		Assert.False(HirVerifier.IsValid(body with { DestructorOwner = null }));
+		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(shape.Type, shape with { Destructor = null }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DestructorBodyPreservesNativeCleanup(string optimization)
+	{
+		const string file = "Lifecycle/BoundDestructorBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundDestructorBody", "Lifecycle");
+		Assert.Equal(0, runCode);
+		Assert.Equal("7", output.Trim());
+	}
 }
