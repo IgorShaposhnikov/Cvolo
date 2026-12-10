@@ -287,7 +287,7 @@ internal sealed record HirInlineAsm(HirOperationId Id, HirOrigin Origin, TypeIde
 /// No closure environment or physical thunk address is part of HIR.
 /// </summary>
 internal sealed record HirFunctionDelegate(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
-	HirSignature Target) : HirValue(Id, Origin, Type);
+	HirSignature Target, HirBody Thunk) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// Captures a read-only borrow of the selected instance method's receiver.
@@ -295,7 +295,7 @@ internal sealed record HirFunctionDelegate(HirOperationId Id, HirOrigin Origin, 
 /// that obligation belongs to lifetime and escape analysis, not HIR binding.
 /// </summary>
 internal sealed record HirBoundMethodDelegate(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
-	HirSignature Target, HirOperationId ReceiverBorrow) : HirValue(Id, Origin, Type);
+	HirSignature Target, HirOperationId ReceiverBorrow, HirBody Thunk) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// A native function pointer has no captured context or safe thunk.
@@ -313,6 +313,8 @@ internal sealed record HirLambda(HirOperationId Id, HirOrigin Origin, TypeIdenti
 	HirBody Implementation, ImmutableArray<HirOperationId> Captures) : HirValue(Id, Origin, Type);
 
 internal sealed record HirCaptureSlot(HirLocalId Local, TypeIdentity Type, LambdaCaptureMode Mode);
+
+internal sealed record HirForwardingThunk(TypeIdentity DelegateType, HirSignature Target, HirLocalId? ContextReceiver);
 
 /// <summary>
 /// An addressable local is distinct from reading its value. The assignment
@@ -697,6 +699,13 @@ internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature,
 	/// </summary>
 	internal HirOrigin? LambdaOrigin { get; init; }
 	internal ImmutableArray<HirCaptureSlot> CaptureSlots { get; init; } = [];
+
+	/// <summary>
+	/// A generated forwarding body consumes the uniform delegate context.
+	/// A bound method has one read-only reference slot after the source
+	/// parameters; a free function ignores its null context.
+	/// </summary>
+	internal HirForwardingThunk? ForwardingThunk { get; init; }
 
 	/// <summary>
 	/// Body-wide permission comes from the checked callable modifier or

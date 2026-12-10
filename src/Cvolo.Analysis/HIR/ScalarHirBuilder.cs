@@ -363,7 +363,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		if (target.DeclaredParameterStart == 0)
-			return Add(new HirFunctionDelegate(NextId(), Origin(expression), type, Signature(target)));
+		{
+			var thunk = new ScalarHirBuilder(context, filePath).BuildForwardingThunk(expression, type, target);
+			return thunk is null ? null : Add(new HirFunctionDelegate(NextId(), Origin(expression), type, Signature(target), thunk));
+		}
 
 		if (expression is not MemberAccessExpressionSyntax member || !target.IsInstanceExtension
 			|| target.DeclaredParameterStart != 1 || target.Parameters[0].Type is not PointerTypeSymbol { IsMutable: false } receiver
@@ -383,7 +386,79 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var borrow = Add(new HirBorrow(NextId(), Origin(member.Expression), receiver.Identity, place.Id, false));
-		return Add(new HirBoundMethodDelegate(NextId(), Origin(expression), type, Signature(target), borrow.Id));
+		var methodThunk = new ScalarHirBuilder(context, filePath).BuildForwardingThunk(expression, type, target);
+		return methodThunk is null ? null : Add(new HirBoundMethodDelegate(NextId(), Origin(expression), type, Signature(target), borrow.Id, methodThunk));
+	}
+
+	/// <summary>
+	/// Materializes the selected forwarding call as an independent generated
+	/// body. The hidden context is a logical slot, never a source argument
+	/// or a physical pointer type invented by HIR.
+	/// </summary>
+	private HirBody? BuildForwardingThunk(ExpressionSyntax expression, TypeIdentity delegateType, FunctionSymbol target)
+	{
+		if (target.DeclaredParameterStart is < 0 or > 1 || !IsReturnStorage(target.ReturnType)
+			|| OwnershipTypeFacts.NeedsDestruction(target.ReturnType, context)
+			|| target.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type)
+				|| OwnershipTypeFacts.NeedsDestruction(parameter.Type, context)))
+			return null;
+
+		var origin = Origin(expression);
+		var targetSignature = Signature(target);
+		var parameters = targetSignature.Parameters.RemoveRange(0, target.DeclaredParameterStart);
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		for (var index = 0; index < parameters.Length; index++)
+		{
+			if (!AddLocal($"arg{index}", parameters[index].Type, expression, true, false, out _))
+				return null;
+		}
+
+		HirLocalId? contextReceiver = null;
+		HirReceiver? receiver = null;
+		HirOperationId? receiverPlace = null;
+		if (target.DeclaredParameterStart == 1)
+		{
+			if (target.Parameters[0].Type is not PointerTypeSymbol { IsMutable: false } reference
+				|| !CaptureReference(reference) || !AddLocal("context", reference, expression, true, false, out var slot))
+				return null;
+
+			contextReceiver = slot.Id;
+			var place = Add(new HirLocalPlace(NextId(), origin, slot.Type, slot.Id, false));
+			var load = Add(new HirLoad(NextId(), origin, slot.Type, place.Id));
+			if (Dereference(load) is not { } referent)
+				return null;
+
+			receiverPlace = referent.Id;
+			receiver = new HirReceiver(reference.Identity, HirPassingMode.ReadOnlyReference, origin,
+				new HirReceiverSource(HirReceiverKind.ExplicitValue, reference.Identity, false, "context"));
+		}
+
+		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
+		var selected = ImmutableArray.CreateBuilder<HirCallArgument>();
+		for (var index = 0; index < parameters.Length; index++)
+		{
+			var parameter = parameters[index];
+			var operand = Add(new HirLocalReference(NextId(), origin, parameter.Type, _locals[index].Id));
+			arguments.Add(operand.Id);
+			selected.Add(new HirCallArgument(index + target.DeclaredParameterStart, parameter.Type, parameter.PassingMode, origin,
+				null, new HirArgumentConversion(CallArgumentConversionKind.Identity, parameter.Type, parameter.Type)));
+		}
+
+		var selection = new HirCallSelection(targetSignature with { Parameters = parameters }, target.CallableKind,
+			target.DeclaredParameterStart, false, false, false, parameters.Length, selected.ToImmutable(), receiver);
+		var call = Add(new HirCall(NextId(), origin, targetSignature.ReturnType, selection, arguments.ToImmutable(), receiverPlace));
+		var statement = target.ReturnType.Equals(TypeSymbol.Void)
+			? (HirOperation)Add(new HirExpressionStatement(NextId(), origin, call.Id))
+			: Add(new HirReturn(NextId(), origin, call.Id));
+		var signature = new HirSignature(context.AllocateThunkIdentity(), "delegate forwarder", targetSignature.ReturnType, parameters);
+		var root = new HirRegion(NewRegion(), origin, [statement.Id]);
+		var body = new HirBody(_revision, signature, [.. _locals], root, [.. _operations])
+		{
+			StorageShapes = _shapes.ToImmutable(),
+			ForwardingThunk = new HirForwardingThunk(delegateType, targetSignature, contextReceiver),
+			NativeIntegerBits = context.Target.PointerBytes * 8
+		};
+		return HirVerifier.IsValid(body) ? body : null;
 	}
 
 	/// <summary>

@@ -130,6 +130,11 @@ public sealed partial class BindingContext
 	/// Uses the current semantic universe's declaration identity for a lambda,
 	/// independent of its target delegate type or display name.
 	/// </summary>
+	internal TypeIdentity AllocateThunkIdentity()
+	{
+		return _typeUniverse.AllocateDeclaration();
+	}
+
 	internal TypeIdentity GetLambdaIdentity(LambdaExpressionSyntax lambda)
 	{
 		return GetGenericOwner(lambda);

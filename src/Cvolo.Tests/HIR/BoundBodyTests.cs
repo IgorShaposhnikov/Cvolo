@@ -1383,6 +1383,15 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var creation = Assert.Single(body.Operations.OfType<HirFunctionDelegate>());
 		var target = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Increment").Value;
 		Assert.Equal(context.GetSelectedCallableIdentity(target), creation.Target.Callable);
+		Assert.True(HirVerifier.IsValid(creation.Thunk));
+		Assert.NotSame(body.Revision, creation.Thunk.Revision);
+		Assert.NotEqual(creation.Target.Callable, creation.Thunk.Signature.Callable);
+		Assert.Null(creation.Thunk.ForwardingThunk!.ContextReceiver);
+		var forward = Assert.Single(creation.Thunk.Operations.OfType<HirCall>());
+		Assert.Equal(creation.Target.Callable, forward.Signature.Callable);
+		Assert.Equal(creation.Thunk.Locals[0].Id, Assert.IsType<HirLocalReference>(creation.Thunk.GetOperation(Assert.Single(forward.Arguments))).Local);
+		var malformed = creation.Thunk with { ForwardingThunk = creation.Thunk.ForwardingThunk with { Target = creation.Target with { ReturnType = TypeSymbol.Bool.Identity } } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(creation.Id.Ordinal, creation with { Thunk = malformed }) }));
 		var call = Assert.Single(body.Operations.OfType<HirCall>(), candidate => candidate.Selection.IsDelegate);
 		Assert.Equal(creation.Type, call.Signature.Callable);
 		Assert.NotEqual(creation.Target.Callable, call.Signature.Callable);
@@ -1434,6 +1443,18 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(borrow.IsMutable);
 		Assert.Equal(formation.Target.Parameters[0].Type, borrow.Type);
 		Assert.Equal(HirPassingMode.ReadOnlyReference, formation.Target.Parameters[0].PassingMode);
+		Assert.True(HirVerifier.IsValid(formation.Thunk));
+		Assert.NotSame(body.Revision, formation.Thunk.Revision);
+		var contextReceiver = formation.Thunk.ForwardingThunk!.ContextReceiver;
+		Assert.NotNull(contextReceiver);
+		Assert.Equal(formation.Target.Parameters.Length - 1, formation.Thunk.Signature.Parameters.Length);
+		var forwarded = Assert.Single(formation.Thunk.Operations.OfType<HirCall>());
+		Assert.Equal(formation.Target.Callable, forwarded.Signature.Callable);
+		var forwardedPlace = Assert.IsType<HirDereferencePlace>(formation.Thunk.GetOperation(forwarded.ReceiverPlace!.Value));
+		var contextLoad = Assert.IsType<HirLoad>(formation.Thunk.GetOperation(forwardedPlace.Reference));
+		Assert.Equal(contextReceiver, Assert.IsType<HirLocalPlace>(formation.Thunk.GetOperation(contextLoad.Place)).Local);
+		var missingContext = formation.Thunk with { ForwardingThunk = formation.Thunk.ForwardingThunk with { ContextReceiver = null } };
+		Assert.False(HirVerifier.IsValid(missingContext));
 		if (throughReference)
 		{
 			var referent = Assert.IsType<HirDereferencePlace>(body.GetOperation(borrow.Place));
