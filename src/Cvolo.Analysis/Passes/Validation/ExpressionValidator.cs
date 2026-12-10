@@ -870,6 +870,7 @@ internal sealed class ExpressionValidator(
 				ValidateOffsetof(offsetofExpr);
 				break;
 			case UnaryExpressionSyntax unary:
+				context.ResolvedScalarUnaryExpressions.Remove(unary);
 				// Conditional writeback through an increment/decrement is deferred, exactly as the
 				// assignment form is (see the binary `=` case).
 				if (unary.Operator is "++_postfix" or "--_postfix" or "++_prefix" or "--_prefix"
@@ -911,6 +912,7 @@ internal sealed class ExpressionValidator(
 				CheckUnaryCast(unary, scope);
 				CheckUnaryEnumTilde(unary, scope);
 				ReportMissingOperatorOverload(unary.Operator, unaryOperandType, null, unary: true, unary.Span);
+				CaptureScalarUnary(unary, unaryOperandType, scope);
 				break;
 			case IsPatternExpressionSyntax isPat:
 				CheckIsPatternExpression(isPat, scope);
@@ -4079,6 +4081,56 @@ internal sealed class ExpressionValidator(
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 		context.Diagnostics.Report(currentFileContext, unary.Span,
 			$"Operator '~' cannot be applied to non-[Flags] enum '{enumType.Name}'.", DiagnosticIds.OperatorCannotBeAppliedToNonFlagsEnum);
+	}
+
+	/// <summary>
+	/// Records the builtin scalar operation after the ordinary overload and
+	/// cast checks. HIR consumes this decision without looking up operators
+	/// or resolving a cast's type spelling again.
+	/// </summary>
+	private void CaptureScalarUnary(UnaryExpressionSyntax unary, TypeSymbol? operand, SymbolTable scope)
+	{
+		if (operand is null)
+			return;
+
+		var integer = operand == TypeSymbol.Int || operand == TypeSymbol.Long;
+		var result = operand;
+		ScalarUnaryKind? kind = unary.Operator switch
+		{
+			"+" when integer => ScalarUnaryKind.Plus,
+			"-" when integer => ScalarUnaryKind.Negate,
+			"~" when integer => ScalarUnaryKind.BitwiseNot,
+			"!" when operand == TypeSymbol.Bool => ScalarUnaryKind.LogicalNot,
+			"++_prefix" when integer => ScalarUnaryKind.PrefixIncrement,
+			"--_prefix" when integer => ScalarUnaryKind.PrefixDecrement,
+			"++_postfix" when integer => ScalarUnaryKind.PostfixIncrement,
+			"--_postfix" when integer => ScalarUnaryKind.PostfixDecrement,
+			_ => null
+		};
+
+		if (kind is null && integer && unary.Operator.Length >= 3
+			&& unary.Operator.StartsWith('(') && unary.Operator.EndsWith(')'))
+		{
+			var target = context.ResolveType(unary.Operator[1..^1]);
+			if (target is not null && (target == TypeSymbol.Int || target == TypeSymbol.Long))
+			{
+				result = target;
+				kind = ScalarUnaryKind.IntegerCast;
+			}
+		}
+
+		if (kind is not { } selected)
+			return;
+
+		if (selected is ScalarUnaryKind.PrefixIncrement or ScalarUnaryKind.PrefixDecrement
+			or ScalarUnaryKind.PostfixIncrement or ScalarUnaryKind.PostfixDecrement)
+		{
+			if (unary.Operand is not IdentifierExpressionSyntax identifier
+				|| scope.Lookup(identifier.Name) is not VariableSymbol { IsMutable: true, IsGlobal: false })
+				return;
+		}
+
+		context.ResolvedScalarUnaryExpressions[unary] = new ResolvedScalarUnary(selected, operand.Identity, result.Identity);
 	}
 
 	/// <summary>

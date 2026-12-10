@@ -1,0 +1,41 @@
+/// <summary>
+/// Feature: Bound scalar expressions preserve selected integer conversions,
+/// lazy conditional branches, canonical defaults and integer edge obligations.
+/// </summary>
+long Add(long value, long extra = 2L)
+{
+    return value + extra;
+}
+
+long Calculate(int input, bool useDivision)
+{
+    val sum = Add(input);
+    val mixed = sum + input;
+    val selected = useDivision ? mixed / input : mixed + 1L;
+    return selected << 1;
+}
+
+long Shift(int value, long count)
+{
+    return value << count;
+}
+
+int main()
+{
+    if (Calculate(4, true) != 4L)
+    {
+        return 1;
+    }
+
+    if (Calculate(0, false) != 6L)
+    {
+        return 2;
+    }
+
+    if (Shift(1, 3L) != 8L)
+    {
+        return 3;
+    }
+
+    return 0;
+}

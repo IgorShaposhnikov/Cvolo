@@ -97,9 +97,10 @@ public sealed partial class BindingContext
 			}
 		}
 
-		// The finite scalar binding query has already checked that all replayed
-		// facts match the current declaration. Only publish a complete HIR slice.
-		if (hasNewErrors || mode == BodyBindingMode.Ordinary || CurrentUnit is null
+		// Both ordinary validation and replay provide selected descriptors.
+		// The adapter publishes only completely represented, verified bodies;
+		// this does not turn ordinary validation into a reusable query result.
+		if (hasNewErrors || CurrentUnit is null
 			|| !DeclaredFunctionSymbols.TryGetValue(declaration, out var callable))
 			return;
 

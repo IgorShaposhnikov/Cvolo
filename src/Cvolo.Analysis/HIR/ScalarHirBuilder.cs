@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -18,18 +19,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 	private readonly HirBodyRevision _revision = new();
 	private readonly List<HirOperation> _operations = [];
 	private readonly List<HirLocal> _locals = [];
-	private readonly Dictionary<string, HirLocal> _scope = new(StringComparer.Ordinal);
+	private readonly Stack<Dictionary<string, HirLocal>> _scopes = new();
+	private readonly Stack<(HirRegionId Region, string? Label, bool IsLoop)> _targets = new();
+	private int _regionCount;
 	private readonly Dictionary<CallExpressionSyntax, HirOperationId> _calls = new(ReferenceEqualityComparer.Instance);
 
 	internal sealed record Publication(HirBody Body, ImmutableDictionary<CallExpressionSyntax, HirOperationId> Calls);
 
 	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable)
 	{
-		if (callable.DeclaredParameterStart != 0 || callable.Parameters.Count != declaration.Parameters.Count
+		if (declaration.Body is null || declaration.GenericParameters.Count != 0 || callable.DeclaredParameterStart != 0 || callable.Parameters.Count != declaration.Parameters.Count
 			|| callable.Parameters.Any(parameter => !IsScalar(parameter.Type))
 			|| (!IsScalar(callable.ReturnType) && callable.ReturnType != TypeSymbol.Void))
 			return null;
 
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		for (var index = 0; index < callable.Parameters.Count; index++)
 		{
 			var parameter = callable.Parameters[index];
@@ -37,17 +41,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 				return null;
 		}
 
-		var statements = ImmutableArray.CreateBuilder<HirOperationId>();
-		foreach (var statement in declaration.Body.Statements)
-		{
-			if (BindStatement(statement) is not { } operation)
-				return null;
+		var root = BindRegion(declaration.Body, NewRegion(), nested: false);
+		if (root is null)
+			return null;
 
-			statements.Add(operation);
-		}
-
-		var body = new HirBody(_revision, Signature(callable), [.. _locals],
-			new HirRegion(Origin(declaration.Body), statements.ToImmutable()), [.. _operations]);
+		var body = new HirBody(_revision, Signature(callable), [.. _locals], root, [.. _operations]);
 		if (!HirVerifier.IsValid(body))
 			return null;
 
@@ -56,7 +54,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 
 	private static bool IsScalar(TypeSymbol type)
 	{
-		return type == TypeSymbol.Int || type == TypeSymbol.Bool;
+		return type == TypeSymbol.Int || type == TypeSymbol.Long || type == TypeSymbol.Bool;
 	}
 
 	private HirOrigin Origin(SyntaxNode syntax)
@@ -78,11 +76,90 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 	private bool AddLocal(string name, TypeSymbol type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local)
 	{
 		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type.Identity, Origin(syntax), isParameter, isMutable);
-		if (!_scope.TryAdd(name, local))
+		if (!_scopes.Peek().TryAdd(name, local))
 			return false;
 
 		_locals.Add(local);
 		return true;
+	}
+
+	/// <summary>
+	/// Only lexical locals in the admitted scalar slice are supported. A
+	/// global, member or unresolved name cannot become a local operation.
+	/// </summary>
+	private HirLocal? FindLocal(string name)
+	{
+		foreach (var scope in _scopes)
+		{
+			if (scope.TryGetValue(name, out var local))
+				return local;
+		}
+
+		return null;
+	}
+
+	private HirRegionId NewRegion()
+	{
+		return new HirRegionId(_revision, _regionCount++);
+	}
+
+	/// <summary>
+	/// Binds a lexical region using already selected child operations. Branch
+	/// bodies must be blocks, matching the scope boundaries of validation.
+	/// </summary>
+	private HirRegion? BindRegion(BlockStatementSyntax block, HirRegionId id, bool nested = true)
+	{
+		if (nested)
+			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+
+		try
+		{
+			var statements = ImmutableArray.CreateBuilder<HirOperationId>();
+			foreach (var statement in block.Statements)
+			{
+				if (BindStatement(statement) is not { } operation)
+					return null;
+
+				statements.Add(operation);
+			}
+
+			return new HirRegion(id, Origin(block), statements.ToImmutable());
+		}
+		finally
+		{
+			if (nested)
+				_scopes.Pop();
+		}
+	}
+
+	private HirRegion? BindTarget(BlockStatementSyntax block, string? label, bool isLoop)
+	{
+		var id = NewRegion();
+		_targets.Push((id, label, isLoop));
+		try
+		{
+			return BindRegion(block, id);
+		}
+		finally
+		{
+			_targets.Pop();
+		}
+	}
+
+	private HirOperationId? BindJump(SyntaxNode syntax, string? label, bool isContinue)
+	{
+		foreach (var target in _targets)
+		{
+			if ((isContinue || label is null) && !target.IsLoop)
+				continue;
+
+			if (label is not null && target.Label != label)
+				continue;
+
+			return Add(new HirJump(NextId(), Origin(syntax), target.Region, isContinue)).Id;
+		}
+
+		return null;
 	}
 
 	private HirSignature Signature(FunctionSymbol callable)
@@ -95,15 +172,69 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 	{
 		switch (statement)
 		{
-			case VariableDeclarationSyntax { Initializer: { } initializer } declaration:
+			case VariableDeclarationSyntax declaration:
 			{
-				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || !IsScalar(symbol.Type)
-					|| BindValue(initializer) is not { } value || !value.Type.Equals(symbol.Type.Identity)
-					|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var local))
+				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || !IsScalar(symbol.Type))
 					return null;
 
-				return Add(new HirDeclaration(NextId(), Origin(statement), local.Id, value.Id)).Id;
+				var value = declaration.Initializer is { } initializer ? BindValue(initializer) : null;
+				if (declaration.Initializer is not null && (value is null || !value.Type.Equals(symbol.Type.Identity)))
+					return null;
+
+				if (value is null && !symbol.IsMutable)
+					return null;
+
+				if (!AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var local))
+					return null;
+
+				return Add(new HirDeclaration(NextId(), Origin(statement), local.Id, value?.Id)).Id;
 			}
+
+			case BlockStatementSyntax block:
+			{
+				var region = BindRegion(block, NewRegion());
+				return region is null ? null : Add(new HirBlock(NextId(), Origin(block), region, false)).Id;
+			}
+
+			case LabeledBlockStatementSyntax labeled:
+			{
+				var region = BindTarget(labeled.Body, labeled.Label, false);
+				return region is null ? null : Add(new HirBlock(NextId(), Origin(labeled), region, true)).Id;
+			}
+
+			case IfStatementSyntax { ThenStatement: BlockStatementSyntax thenBlock } branch:
+			{
+				if (BindValue(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+					|| BindRegion(thenBlock, NewRegion()) is not { } thenRegion)
+					return null;
+
+				var elseRegion = branch.ElseClause is null ? null : BindRegion(branch.ElseClause.Body, NewRegion());
+				if (branch.ElseClause is not null && elseRegion is null)
+					return null;
+
+				return Add(new HirIf(NextId(), Origin(branch), condition.Id, thenRegion, elseRegion)).Id;
+			}
+
+			case WhileStatementSyntax { Body: BlockStatementSyntax loopBlock } loop:
+			{
+				if (BindValue(loop.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+					|| BindTarget(loopBlock, loop.Label, true) is not { } region)
+					return null;
+
+				return Add(new HirWhile(NextId(), Origin(loop), condition.Id, region)).Id;
+			}
+
+			case ForStatementSyntax { Body: BlockStatementSyntax loopBlock } loop:
+				return BindFor(loop, loopBlock);
+
+			case BreakStatementSyntax jump:
+				return BindJump(jump, jump.TargetLabel, false);
+
+			case ContinueStatementSyntax jump:
+				return BindJump(jump, jump.Label, true);
+
+			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=" } assignment }:
+				return BindAssignment(assignment)?.Id;
 
 			case ReturnStatementSyntax ret:
 			{
@@ -113,6 +244,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 
 				return Add(new HirReturn(NextId(), Origin(ret), value?.Id)).Id;
 			}
+
+			case ExpressionStatementSyntax { Expression: UnaryExpressionSyntax unary }:
+				return BindMutationStatement(unary, statement);
 
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
@@ -127,21 +261,127 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 		}
 	}
 
+	/// <summary>
+	/// The initializer is visible in the condition, body and increment,
+	/// but the body has its own lexical scope and cannot leak locals.
+	/// </summary>
+	private HirOperationId? BindFor(ForStatementSyntax loop, BlockStatementSyntax block)
+	{
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		try
+		{
+			if (BindStatement(loop.Initializer) is not { } initializer
+				|| BindValue(loop.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+				|| BindTarget(block, loop.Label, true) is not { } body
+				|| BindForIncrement(loop.Increment) is not { } step)
+				return null;
+
+			return Add(new HirFor(NextId(), Origin(loop), initializer, condition.Id, body, step)).Id;
+		}
+		finally
+		{
+			_scopes.Pop();
+		}
+	}
+
+	/// <summary>
+	/// Both expression statements and for increments consume the selected
+	/// assignment without introducing a read of the destination local.
+	/// </summary>
+	private HirAssignment? BindAssignment(BinaryExpressionSyntax assignment)
+	{
+		if (assignment.Left is not IdentifierExpressionSyntax destination
+			|| FindLocal(destination.Name) is not { IsMutable: true } local
+			|| !context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
+			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
+			|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
+			|| selected.LeftType is not { } leftType || !leftType.Identity.Equals(local.Type)
+			|| BindValue(assignment.Right) is not { } value || !value.Type.Equals(local.Type))
+			return null;
+
+		var place = Add(new HirLocalPlace(NextId(), Origin(destination), local.Type, local.Id));
+		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id));
+	}
+
+	/// <summary>
+	/// The loop step may be an assignment or a selected local mutation
+	/// whose expression result is discarded.
+	/// </summary>
+	private HirOperationId? BindForIncrement(ExpressionSyntax expression)
+	{
+		return expression switch
+		{
+			BinaryExpressionSyntax assignment => BindAssignment(assignment)?.Id,
+			UnaryExpressionSyntax unary => BindMutationStatement(unary, unary),
+			_ => null
+		};
+	}
+
+	private HirOperationId? BindMutationStatement(UnaryExpressionSyntax unary, SyntaxNode statement)
+	{
+		if (BindUnary(unary) is not HirMutation mutation)
+			return null;
+
+		return Add(new HirExpressionStatement(NextId(), Origin(statement), mutation.Id)).Id;
+	}
+
+	private HirValue? BindUnary(UnaryExpressionSyntax unary)
+	{
+		if (!context.ResolvedScalarUnaryExpressions.TryGetValue(unary, out var selected))
+			return null;
+
+		if (selected.IsMutation)
+		{
+			if (unary.Operand is not IdentifierExpressionSyntax identifier
+				|| FindLocal(identifier.Name) is not { IsMutable: true } local
+				|| !local.Type.Equals(selected.OperandType))
+				return null;
+
+			var place = Add(new HirLocalPlace(NextId(), Origin(identifier), local.Type, local.Id));
+			return Add(new HirMutation(NextId(), Origin(unary), selected.ResultType, selected, place.Id));
+		}
+
+		if (BindValue(unary.Operand) is not { } operand || !operand.Type.Equals(selected.OperandType))
+			return null;
+
+		return Add(new HirUnary(NextId(), Origin(unary), selected.ResultType, selected, operand.Id));
+	}
+
 	private HirValue? BindValue(ExpressionSyntax expression)
 	{
 		switch (expression)
 		{
-			case IntegerLiteralExpressionSyntax integer when TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType) == TypeSymbol.Int:
-				return Add(new HirInteger(NextId(), Origin(integer), TypeSymbol.Int.Identity, integer.Value));
+			case IntegerLiteralExpressionSyntax integer:
+			{
+				var type = TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType);
+				if (!IsScalar(type))
+					return null;
+
+				return Add(new HirInteger(NextId(), Origin(integer), type.Identity, integer.Value));
+			}
 
 			case BooleanLiteralExpressionSyntax boolean:
 				return Add(new HirBoolean(NextId(), Origin(boolean), TypeSymbol.Bool.Identity, boolean.Value));
 
-			case IdentifierExpressionSyntax identifier when _scope.TryGetValue(identifier.Name, out var local):
+			case IdentifierExpressionSyntax identifier when FindLocal(identifier.Name) is { } local:
 				return Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));
+
+			case UnaryExpressionSyntax unary:
+				return BindUnary(unary);
 
 			case BinaryExpressionSyntax binary:
 				return BindBinary(binary);
+
+			case TernaryExpressionSyntax conditional:
+			{
+				if (BindValue(conditional.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+					|| BindValue(conditional.ThenExpression) is not { } thenValue
+					|| BindValue(conditional.ElseExpression) is not { } elseValue
+					|| !thenValue.Type.Equals(elseValue.Type) || thenValue.Type.Equals(TypeSymbol.Void.Identity))
+					return null;
+
+				return Add(new HirConditional(NextId(), Origin(conditional), thenValue.Type, condition.Id, thenValue.Id, elseValue.Id));
+			}
 
 			case CallExpressionSyntax call:
 				return BindCall(call);
@@ -151,18 +391,55 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 		}
 	}
 
+	/// <summary>
+	/// Materializes a conversion already selected by binding. This adapter
+	/// admits only identity and fixed signed integer width adjustments.
+	/// </summary>
+	private HirValue? ConvertValue(HirValue value, TypeIdentity source, TypeIdentity target, bool integerWidth)
+	{
+		if (!value.Type.Equals(source))
+			return null;
+
+		if (!integerWidth)
+			return source.Equals(target) ? value : null;
+
+		if (source.Equals(target) || !IsSignedInteger(source) || !IsSignedInteger(target))
+			return null;
+
+		return Add(new HirIntegerConversion(NextId(), value.Origin, target, source, value.Id));
+	}
+
+	private static bool IsSignedInteger(TypeIdentity type)
+	{
+		return type.Equals(TypeSymbol.Int.Identity) || type.Equals(TypeSymbol.Long.Identity);
+	}
+
+	private HirValue? BindBinaryOperand(ExpressionSyntax expression, BinaryOperandConversion conversion)
+	{
+		if (conversion.Dereference || !conversion.SourceType.Equals(conversion.ValueType)
+			|| conversion.NumericKind is not (BinaryNumericConversionKind.None or BinaryNumericConversionKind.IntegerWidth)
+			|| BindValue(expression) is not { } value)
+			return null;
+
+		return ConvertValue(value, conversion.SourceType.Identity, conversion.TargetType.Identity,
+			conversion.NumericKind == BinaryNumericConversionKind.IntegerWidth);
+	}
+
 	private HirValue? BindBinary(BinaryExpressionSyntax binary)
 	{
 		if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var selected) || !selected.IsSuccess
-			|| selected.IsUserDefined || selected.HasIntegerEdgeGuards
-			|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
+			|| selected.IsUserDefined || selected.UseUnsignedIntegerSemantics
+			|| selected.LeftConversion is not { } leftConversion || selected.RightConversion is not { } rightConversion
 			|| selected.ResultType is not { } result || !IsScalar(result)
 			|| selected.OperationType is not { } operation || !IsScalar(operation)
-			|| BindValue(binary.Left) is not { } left || BindValue(binary.Right) is not { } right)
+			|| BindBinaryOperand(binary.Left, leftConversion) is not { } left
+			|| BindBinaryOperand(binary.Right, rightConversion) is not { } right)
 			return null;
 
+		var checks = new HirIntegerEdgeChecks(selected.IntegerEdgeCheckDivisorNonZero, selected.IntegerEdgeCheckSignedMinMinusOne,
+			selected.IntegerEdgeCheckShiftCountDomain, selected.GetIntegerEdgeValueBitWidth(context.Target));
 		return Add(new HirBinary(NextId(), Origin(binary), result.Identity, operation.Identity,
-			selected.Operator, selected.BuiltinOperatorKind, left.Id, right.Id));
+			selected.Operator, selected.BuiltinOperatorKind, left.Id, right.Id, checks));
 	}
 
 	private HirCall? BindCall(CallExpressionSyntax call)
@@ -190,7 +467,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath)
 			HirValue? argument;
 			if (index < call.WrittenArgumentCount)
 			{
-				argument = BindValue(call.Arguments[index]);
+				var conversion = selection.Arguments[index].Conversion;
+				if (conversion is not { Source: { } source, Target: { } target }
+					|| conversion.Kind is not (CallArgumentConversionKind.Identity or CallArgumentConversionKind.IntegerWidth)
+					|| BindValue(call.Arguments[index]) is not { } written)
+					return null;
+
+				argument = ConvertValue(written, source, target, conversion.Kind == CallArgumentConversionKind.IntegerWidth);
 			}
 			else
 			{

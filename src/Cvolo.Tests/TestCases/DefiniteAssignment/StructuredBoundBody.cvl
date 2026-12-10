@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: Structured scalar HIR preserves local places, lexical regions,
+/// conditional execution and loop exits.
+/// </summary>
+int Calculate(int limit)
+{
+    var count = 0;
+    var total = 0;
+
+    while (count < limit)
+    {
+        count = count + 1;
+        if (count == 2)
+        {
+            continue;
+        }
+        else
+        {
+            val amount = count;
+            total = total + amount;
+        }
+
+        if (total > 5)
+        {
+            break;
+        }
+    }
+
+    return total;
+}
+
+int main()
+{
+    return Calculate(5) - 8;
+}

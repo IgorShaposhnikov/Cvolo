@@ -1,24 +1,25 @@
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.HIR;
 
 /// <summary>
-/// Verifies the initial scalar vocabulary without consulting syntax or resolving
+/// Verifies typed operations and lexical regions without consulting syntax or resolving
 /// a callable again. Later operation families extend this exhaustive boundary.
 /// </summary>
 internal static class HirVerifier
 {
 	internal static bool IsValid(HirBody body)
 	{
-		if (body.Signature.Callable.IsDependent || body.Signature.ReturnType.IsDependent
+		if (body.Signature.Callable.IsDependent || !IsScalarOrVoid(body.Signature.ReturnType)
 			|| body.Locals.Length < body.Signature.Parameters.Length)
 			return false;
 
 		for (var index = 0; index < body.Locals.Length; index++)
 		{
 			var local = body.Locals[index];
-			if (local.Id != new HirLocalId(body.Revision, index) || local.Type.IsDependent
+			if (local.Id != new HirLocalId(body.Revision, index) || !IsScalar(local.Type)
 				|| local.Origin.FilePath != body.Root.Origin.FilePath || local.Origin.DefaultParameter is not null)
 				return false;
 
@@ -28,6 +29,7 @@ internal static class HirVerifier
 		}
 
 		var uses = new int[body.Operations.Length];
+		var regionIds = new HashSet<HirRegionId>();
 		for (var index = 0; index < body.Operations.Length; index++)
 		{
 			var operation = body.Operations[index];
@@ -36,16 +38,21 @@ internal static class HirVerifier
 				|| (operation is HirDefault) != operation.Origin.DefaultParameter.HasValue)
 				return false;
 
-			if (operation is HirValue value && value.Type.IsDependent)
+			if (operation is HirValue value && !IsScalarOrVoid(value.Type))
 				return false;
 
-			HirValue? Operand(HirOperationId id)
+			HirOperation? Use(HirOperationId id)
 			{
 				if (!ReferenceEquals(id.Revision, body.Revision) || id.Ordinal < 0 || id.Ordinal >= index)
 					return null;
 
 				uses[id.Ordinal]++;
-				return body.Operations[id.Ordinal] as HirValue;
+				return body.Operations[id.Ordinal];
+			}
+
+			HirValue? Operand(HirOperationId id)
+			{
+				return Use(id) as HirValue;
 			}
 
 			HirLocal? Local(HirLocalId id)
@@ -58,14 +65,39 @@ internal static class HirVerifier
 
 			switch (operation)
 			{
-				case HirInteger integer when integer.Type.Equals(TypeSymbol.Int.Identity):
+				case HirInteger integer when integer.Type.Equals(TypeSymbol.Int.Identity) && integer.Value <= int.MaxValue:
+				case HirInteger wideInteger when wideInteger.Type.Equals(TypeSymbol.Long.Identity) && wideInteger.Value <= long.MaxValue:
 				case HirBoolean boolean when boolean.Type.Equals(TypeSymbol.Bool.Identity):
 					break;
 
-				case HirDefault argument when argument.Value.HasValidPayload():
+				case HirDefault argument when IsValidDefault(argument):
 					break;
 
 				case HirLocalReference reference when Local(reference.Local) is { } local && local.Type.Equals(reference.Type):
+					break;
+
+				case HirUnary unary:
+					if (Operand(unary.Operand) is not { } unaryOperand || unary.Selection.IsMutation
+						|| !unary.Selection.IsValid() || !unaryOperand.Type.Equals(unary.Selection.OperandType)
+						|| !unary.Type.Equals(unary.Selection.ResultType))
+						return false;
+
+					break;
+
+				case HirMutation mutation:
+					if (Use(mutation.Place) is not HirLocalPlace mutationPlace || !mutation.Selection.IsMutation
+						|| !mutation.Selection.IsValid() || !mutationPlace.Type.Equals(mutation.Selection.OperandType)
+						|| !mutation.Type.Equals(mutation.Selection.ResultType))
+						return false;
+
+					break;
+
+				case HirIntegerConversion conversion:
+					if (Operand(conversion.Operand) is not { } original || !original.Type.Equals(conversion.SourceType)
+						|| !IsSignedInteger(conversion.SourceType) || !IsSignedInteger(conversion.Type)
+						|| conversion.SourceType.Equals(conversion.Type) || original.Origin != conversion.Origin)
+						return false;
+
 					break;
 
 				case HirBinary binary:
@@ -73,11 +105,21 @@ internal static class HirVerifier
 					var left = Operand(binary.Left);
 					var right = Operand(binary.Right);
 					if (left is null || right is null || !left.Type.Equals(binary.OperationType) || !right.Type.Equals(binary.OperationType)
-						|| binary.Builtin is BuiltinBinaryOperatorKind.None or BuiltinBinaryOperatorKind.Assignment)
+						|| binary.Left.Ordinal >= binary.Right.Ordinal || !IsValidScalarBinary(binary, left))
 						return false;
 
 					break;
 				}
+
+				case HirConditional conditional:
+					if (Operand(conditional.Condition) is not { } testValue || !testValue.Type.Equals(TypeSymbol.Bool.Identity)
+						|| Operand(conditional.Then) is not { } thenValue || !thenValue.Type.Equals(conditional.Type)
+						|| Operand(conditional.Else) is not { } elseValue || !elseValue.Type.Equals(conditional.Type)
+						|| !IsScalar(conditional.Type) || conditional.Condition.Ordinal >= conditional.Then.Ordinal
+						|| conditional.Then.Ordinal >= conditional.Else.Ordinal)
+						return false;
+
+					break;
 
 				case HirCall call:
 				{
@@ -95,13 +137,17 @@ internal static class HirVerifier
 							|| argument.Origin != call.Selection.Arguments[argumentIndex].Origin)
 							return false;
 
+						if (argumentIndex > 0 && call.Arguments[argumentIndex - 1].Ordinal >= call.Arguments[argumentIndex].Ordinal)
+							return false;
+
+						var selected = call.Selection.Arguments[argumentIndex].Conversion;
 						if (argumentIndex < call.WrittenArgumentCount)
 						{
-							if (argument is HirDefault)
+							if (argument is HirDefault || selected is null || !MatchesCallConversion(argument, selected))
 								return false;
 						}
 						else if (argument is not HirDefault omitted || omitted.Value != parameter.Default
-							|| omitted.Origin.DefaultParameter != argumentIndex)
+							|| omitted.Origin.DefaultParameter != argumentIndex || selected?.Kind != CallArgumentConversionKind.DefaultMaterialization)
 						{
 							return false;
 						}
@@ -110,12 +156,66 @@ internal static class HirVerifier
 					break;
 				}
 
+				case HirLocalPlace place when Local(place.Local) is { IsMutable: true } local && local.Type.Equals(place.Type):
+					break;
+
+				case HirAssignment assignment:
+				{
+					if (Use(assignment.Place) is not HirLocalPlace destination || Operand(assignment.Value) is not { } assigned
+						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal)
+						return false;
+
+					break;
+				}
+
+				case HirBlock block:
+					if (!CheckRegion(block.Body, index))
+						return false;
+
+					break;
+
+				case HirIf branch:
+					if (Operand(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+						|| !CheckRegion(branch.Then, index) || branch.Else is { } otherwise && !CheckRegion(otherwise, index))
+						return false;
+
+					break;
+
+				case HirWhile loop:
+					if (Operand(loop.Condition) is not { } test || !test.Type.Equals(TypeSymbol.Bool.Identity)
+						|| !CheckRegion(loop.Body, index))
+						return false;
+
+					break;
+
+				case HirFor loop:
+					if (Use(loop.Initializer) is not HirDeclaration || Operand(loop.Condition) is not { } forTest
+						|| !forTest.Type.Equals(TypeSymbol.Bool.Identity) || !CheckRegion(loop.Body, index)
+						|| !IsLoopIncrement(Use(loop.Increment)) || loop.Initializer.Ordinal >= loop.Condition.Ordinal
+						|| loop.Condition.Ordinal >= loop.Increment.Ordinal
+						|| loop.Body.Statements.Any(statement => statement.Ordinal <= loop.Condition.Ordinal || statement.Ordinal >= loop.Increment.Ordinal))
+						return false;
+
+					break;
+
+				case HirJump jump when ReferenceEquals(jump.Target.Revision, body.Revision) && jump.Target.Ordinal >= 0:
+					break;
+
 				case HirDeclaration declaration:
 				{
-					var initializer = Operand(declaration.Initializer);
 					var local = Local(declaration.Local);
-					if (initializer is null || local is null || local.IsParameter || !local.Type.Equals(initializer.Type))
+					if (local is null || local.IsParameter)
 						return false;
+
+					if (declaration.Initializer is { } initializer)
+					{
+						if (Operand(initializer) is not { } initialValue || !local.Type.Equals(initialValue.Type))
+							return false;
+					}
+					else if (!local.IsMutable)
+					{
+						return false;
+					}
 
 					break;
 				}
@@ -133,25 +233,206 @@ internal static class HirVerifier
 
 					break;
 
-				case HirExpressionStatement statement when Operand(statement.Value) is HirCall call && call.Type.Equals(TypeSymbol.Void.Identity):
+				case HirExpressionStatement statement:
+				{
+					var discarded = Operand(statement.Value);
+					if (discarded is not HirMutation && (discarded is not HirCall discardedCall || !discardedCall.Type.Equals(TypeSymbol.Void.Identity)))
+						return false;
+
 					break;
+				}
 
 				default:
 					return false;
 			}
 		}
 
-		var previous = -1;
-		foreach (var statement in body.Root.Statements)
-		{
-			if (!ReferenceEquals(statement.Revision, body.Revision) || statement.Ordinal <= previous
-				|| statement.Ordinal >= body.Operations.Length || body.Operations[statement.Ordinal] is HirValue)
-				return false;
+		if (!CheckRegion(body.Root, body.Operations.Length) || !uses.All(count => count == 1)
+			|| !Enumerable.Range(0, regionIds.Count).All(index => regionIds.Contains(new HirRegionId(body.Revision, index))))
+			return false;
 
-			uses[statement.Ordinal]++;
-			previous = statement.Ordinal;
+		return VerifyLexicalScope(body);
+
+		bool IsLoopIncrement(HirOperation? operation)
+		{
+			return operation is HirAssignment || operation is HirExpressionStatement statement
+				&& body.GetOperation(statement.Value) is HirMutation;
 		}
 
-		return uses.All(count => count == 1);
+		bool CheckRegion(HirRegion region, int owner)
+		{
+			if (!ReferenceEquals(region.Id.Revision, body.Revision) || region.Id.Ordinal < 0 || !regionIds.Add(region.Id)
+				|| region.Origin.FilePath != body.Root.Origin.FilePath || region.Origin.DefaultParameter is not null)
+				return false;
+
+			var previous = -1;
+			foreach (var statement in region.Statements)
+			{
+				if (!ReferenceEquals(statement.Revision, body.Revision) || statement.Ordinal <= previous
+					|| statement.Ordinal >= owner || body.Operations[statement.Ordinal] is HirValue or HirLocalPlace)
+					return false;
+
+				uses[statement.Ordinal]++;
+				previous = statement.Ordinal;
+			}
+
+			return true;
+		}
+	}
+
+	private static bool IsSignedInteger(TypeIdentity type)
+	{
+		return type.Equals(TypeSymbol.Int.Identity) || type.Equals(TypeSymbol.Long.Identity);
+	}
+
+	private static bool IsScalar(TypeIdentity type)
+	{
+		return IsSignedInteger(type) || type.Equals(TypeSymbol.Bool.Identity);
+	}
+
+	private static bool IsScalarOrVoid(TypeIdentity type)
+	{
+		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity);
+	}
+
+	private static bool IsValidDefault(HirDefault argument)
+	{
+		if (!argument.Value.HasValidPayload())
+			return false;
+
+		return argument.Type.Primitive switch
+		{
+			PrimitiveKind.Int => argument.Value.TypeName == "int" && argument.Value.Kind is BoundDefaultArgumentKind.Integer or BoundDefaultArgumentKind.DefaultValue,
+			PrimitiveKind.Long => argument.Value.TypeName == "long" && argument.Value.Kind is BoundDefaultArgumentKind.Integer or BoundDefaultArgumentKind.DefaultValue,
+			PrimitiveKind.Bool => argument.Value.TypeName == "bool" && argument.Value.Kind is BoundDefaultArgumentKind.Boolean or BoundDefaultArgumentKind.DefaultValue,
+			_ => false
+		};
+	}
+
+	private static bool MatchesCallConversion(HirValue argument, HirArgumentConversion selected)
+	{
+		if (!argument.Type.Equals(selected.Target))
+			return false;
+
+		return selected.Kind switch
+		{
+			CallArgumentConversionKind.Identity => argument.Type.Equals(selected.Source) && argument is not HirIntegerConversion,
+			CallArgumentConversionKind.IntegerWidth => argument is HirIntegerConversion conversion && conversion.SourceType.Equals(selected.Source),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Verify the admitted signed integer and boolean contracts, including
+	/// mandatory guards. Shift width belongs to the unpromoted left operand.
+	/// </summary>
+	private static bool IsValidScalarBinary(HirBinary binary, HirValue left)
+	{
+		var integer = IsSignedInteger(binary.OperationType);
+		var boolean = binary.OperationType.Equals(TypeSymbol.Bool.Identity);
+		var sameResult = binary.Type.Equals(binary.OperationType);
+		var boolResult = binary.Type.Equals(TypeSymbol.Bool.Identity);
+
+		var valid = binary.Builtin switch
+		{
+			BuiltinBinaryOperatorKind.IntegerArithmetic => integer && sameResult && binary.Operator is "+" or "-" or "*" or "/" or "%",
+			BuiltinBinaryOperatorKind.IntegerBitwise => integer && sameResult && binary.Operator is "&" or "|" or "^",
+			BuiltinBinaryOperatorKind.IntegerComparison => integer && boolResult && binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">=",
+			BuiltinBinaryOperatorKind.ShiftLeft => integer && sameResult && binary.Operator == "<<",
+			BuiltinBinaryOperatorKind.ShiftRightArithmetic => integer && sameResult && binary.Operator == ">>",
+			BuiltinBinaryOperatorKind.ShiftRightLogical => integer && sameResult && binary.Operator == ">>>",
+			BuiltinBinaryOperatorKind.BooleanComparison => boolean && boolResult && binary.Operator is "==" or "!=",
+			BuiltinBinaryOperatorKind.BooleanLogicalAnd => boolean && boolResult && binary.Operator == "&&",
+			BuiltinBinaryOperatorKind.BooleanLogicalOr => boolean && boolResult && binary.Operator == "||",
+			_ => false
+		};
+		if (!valid)
+			return false;
+
+		var division = binary.Builtin == BuiltinBinaryOperatorKind.IntegerArithmetic && binary.Operator is "/" or "%";
+		var shift = binary.Builtin is BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical;
+		var edgeType = shift && left is HirIntegerConversion conversion ? conversion.SourceType : binary.OperationType;
+		var width = division || shift ? (edgeType.Equals(TypeSymbol.Int.Identity) ? 32 : 64) : 0;
+		return binary.EdgeChecks == new HirIntegerEdgeChecks(division, division, shift, width);
+	}
+
+	/// <summary>
+	/// Postorder alone cannot prove lexical visibility or control ancestry.
+	/// Walk the structured regions with live declaration and target sets;
+	/// every nonparameter local must be introduced exactly once.
+	/// </summary>
+	private static bool VerifyLexicalScope(HirBody body)
+	{
+		var declared = body.Locals.Where(local => local.IsParameter).Select(local => local.Id).ToHashSet();
+		var visible = new HashSet<HirLocalId>(declared);
+		var targets = new Dictionary<HirRegionId, bool>();
+		return VisitRegion(body.Root) && declared.Count == body.Locals.Length;
+
+		bool VisitRegion(HirRegion region, bool? isLoopTarget = null)
+		{
+			var introduced = new List<HirLocalId>();
+			if (isLoopTarget is { } loop)
+				targets.Add(region.Id, loop);
+
+			foreach (var id in region.Statements)
+			{
+				if (!Visit(id))
+					return false;
+
+				if (body.GetOperation(id) is HirDeclaration declaration)
+				{
+					if (!declared.Add(declaration.Local) || !visible.Add(declaration.Local))
+						return false;
+
+					introduced.Add(declaration.Local);
+				}
+			}
+
+			foreach (var local in introduced)
+			{
+				visible.Remove(local);
+			}
+
+			if (isLoopTarget is not null)
+				targets.Remove(region.Id);
+
+			return true;
+		}
+
+		bool VisitFor(HirFor loop)
+		{
+			var declaration = (HirDeclaration)body.GetOperation(loop.Initializer);
+			if (!Visit(loop.Initializer) || !declared.Add(declaration.Local) || !visible.Add(declaration.Local))
+				return false;
+
+			var valid = Visit(loop.Condition) && VisitRegion(loop.Body, true) && Visit(loop.Increment);
+			visible.Remove(declaration.Local);
+			return valid;
+		}
+
+		bool Visit(HirOperationId id)
+		{
+			return body.GetOperation(id) switch
+			{
+				HirLocalReference reference => visible.Contains(reference.Local),
+				HirLocalPlace place => visible.Contains(place.Local),
+				HirUnary unary => Visit(unary.Operand),
+				HirMutation mutation => Visit(mutation.Place),
+				HirIntegerConversion conversion => Visit(conversion.Operand),
+				HirBinary binary => Visit(binary.Left) && Visit(binary.Right),
+				HirConditional conditional => Visit(conditional.Condition) && Visit(conditional.Then) && Visit(conditional.Else),
+				HirCall call => call.Arguments.All(Visit),
+				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
+				HirDeclaration { Initializer: { } initializer } => Visit(initializer),
+				HirReturn { Value: { } value } => Visit(value),
+				HirExpressionStatement statement => Visit(statement.Value),
+				HirBlock block => VisitRegion(block.Body, block.IsBreakTarget ? false : null),
+				HirIf branch => Visit(branch.Condition) && VisitRegion(branch.Then) && (branch.Else is null || VisitRegion(branch.Else)),
+				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),
+				HirFor loop => VisitFor(loop),
+				HirJump jump => targets.TryGetValue(jump.Target, out var isLoop) && (!jump.IsContinue || isLoop),
+				_ => true
+			};
+		}
 	}
 }

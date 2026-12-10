@@ -1734,7 +1734,7 @@ internal sealed class ExpressionEmitter(
 							LLVMValueRef.CreateConstInt(storeTy, unchecked((ulong)combinedMask)), "flags_masked");
 					}
 
-					return Builder.BuildXor(operand, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, unchecked((ulong)-1)));
+					return Builder.BuildNot(operand);
 				}
 			case "*":
 				{
@@ -1857,14 +1857,11 @@ internal sealed class ExpressionEmitter(
 	}
 
 	/// <summary>
-	/// Lowers a ternary expression using the existing stack-slot merge strategy.
+	/// Evaluates only the selected ternary branch and merges its value through an entry slot.
 	/// </summary>
 	private LLVMValueRef EmitTernaryExpression(TernaryExpressionSyntax expr)
 	{
 		var condition = Emit(expr.Condition);
-		var thenVal = Emit(expr.ThenExpression);
-		var elseVal = Emit(expr.ElseExpression);
-
 		var type = expressionTypes.Resolve(expr.ThenExpression);
 		var llvmTy = LowerType(type);
 
@@ -1877,11 +1874,11 @@ internal sealed class ExpressionEmitter(
 		Builder.BuildCondBr(condition, thenBlock, elseBlock);
 
 		Builder.PositionAtEnd(thenBlock);
-		Builder.BuildStore(thenVal, resultAlloc);
+		Builder.BuildStore(Emit(expr.ThenExpression), resultAlloc);
 		Builder.BuildBr(mergeBlock);
 
 		Builder.PositionAtEnd(elseBlock);
-		Builder.BuildStore(elseVal, resultAlloc);
+		Builder.BuildStore(Emit(expr.ElseExpression), resultAlloc);
 		Builder.BuildBr(mergeBlock);
 
 		Builder.PositionAtEnd(mergeBlock);
