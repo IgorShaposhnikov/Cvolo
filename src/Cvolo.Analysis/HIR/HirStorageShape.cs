@@ -34,7 +34,20 @@ internal sealed record HirRawPointerShape(TypeIdentity Type, TypeIdentity Elemen
 /// A canonical tagged Option with a finite, non-owning value payload. Ordinals identify
 /// logical variants, never their physical discriminator encoding.
 /// </summary>
-internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, int SomeOrdinal, int NoneOrdinal) : HirStorageShape(Type);
+internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, int SomeOrdinal, int NoneOrdinal) : HirStorageShape(Type)
+{
+	/// <summary>
+	/// The payload is an existing safe reference, not a tagged storage
+	/// slot. None is represented by absence of that reference.
+	/// </summary>
+	internal bool IsNpo { get; init; }
+}
+
+/// <summary>
+/// Finite ordinary tagged-union storage. Variants are ordered by their
+/// logical declaration slots, including void alternatives.
+/// </summary>
+internal sealed record HirUnionShape(TypeIdentity Type, ImmutableArray<HirStorageField> Variants) : HirStorageShape(Type);
 
 /// <summary>
 /// Enum constants retain the selected declaration ordinal and the exact

@@ -258,6 +258,32 @@ internal static class HirVerifier
 
 					break;
 
+				case HirUnionValue unionValue:
+				{
+					if (body.StorageShapes.GetValueOrDefault(unionValue.Type) is not HirUnionShape union
+						|| unionValue.VariantOrdinal < 0 || unionValue.VariantOrdinal >= union.Variants.Length)
+						return false;
+
+					var payloadType = union.Variants[unionValue.VariantOrdinal].Type;
+					if (payloadType.Equals(TypeSymbol.Void.Identity))
+					{
+						if (unionValue.Payload is not null)
+							return false;
+					}
+					else if (unionValue.Payload is not { } unionPayloadId || Operand(unionPayloadId) is not { } unionPayload
+						|| !unionPayload.Type.Equals(payloadType))
+						return false;
+
+					break;
+				}
+
+				case HirVariantTest variantTest:
+					if (!variantTest.Type.Equals(TypeSymbol.Bool.Identity) || Operand(variantTest.Operand) is not { } tested
+						|| !MatchesPatternSubject(body, tested.Type, variantTest.Union) || GetTaggedVariant(body, variantTest.Union, variantTest.VariantOrdinal) is null)
+						return false;
+
+					break;
+
 				case HirResultValue resultValue:
 				{
 					if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirResultShape resultShape)
@@ -514,6 +540,15 @@ internal static class HirVerifier
 
 					break;
 
+				case HirUnionPayloadPlace payloadPlace:
+					if (Use(payloadPlace.Receiver) is not HirPlace unionReceiver || !unionReceiver.Type.Equals(payloadPlace.Owner)
+						|| payloadPlace.IsWritable != unionReceiver.IsWritable || payloadPlace.Type.Equals(TypeSymbol.Void.Identity)
+						|| body.StorageShapes.GetValueOrDefault(payloadPlace.Owner) is HirOptionShape { IsNpo: true }
+						|| !Equals(GetTaggedVariant(body, payloadPlace.Owner, payloadPlace.VariantOrdinal), payloadPlace.Type))
+						return false;
+
+					break;
+
 				case HirIndexPlace projection:
 					if (Use(projection.Receiver) is not HirPlace arrayReceiver
 						|| body.StorageShapes.GetValueOrDefault(arrayReceiver.Type) is not HirArrayShape arrayShape
@@ -683,9 +718,18 @@ internal static class HirVerifier
 
 					break;
 
+				case HirUnionStore store:
+					if (Use(store.Place) is not HirUnionPayloadPlace { IsWritable: true } replacement
+						|| Operand(store.Value) is not { } newPayload || !replacement.Type.Equals(newPayload.Type)
+						|| store.Value.Ordinal >= store.Place.Ordinal)
+						return false;
+
+					break;
+
 				case HirAssignment assignment:
 				{
-					if (Use(assignment.Place) is not HirPlace { IsWritable: true } destination || Operand(assignment.Value) is not { } assigned
+					if (Use(assignment.Place) is not HirPlace { IsWritable: true } destination || destination is HirUnionPayloadPlace
+						|| Operand(assignment.Value) is not { } assigned
 						|| !destination.Type.Equals(assigned.Type) || assignment.Value.Ordinal >= assignment.Place.Ordinal
 						|| body.StorageShapes.GetValueOrDefault(destination.Type) is HirReferenceShape or HirSliceShape)
 						return false;
@@ -803,7 +847,69 @@ internal static class HirVerifier
 						|| !CheckRegion(branch.Then, index) || branch.Else is { } otherwise && !CheckRegion(otherwise, index))
 						return false;
 
+					if (branch.PatternBinding is { } matchedBinding)
+					{
+						if (condition is not HirVariantTest match || body.GetOperation(match.Operand) is not HirValue matchSubject
+							|| GetTaggedVariant(body, match.Union, match.VariantOrdinal) is not { } matchPayload
+							|| matchPayload.Equals(TypeSymbol.Void.Identity)
+							|| Local(matchedBinding) is not { IsParameter: false, IsMutable: true } matchedLocal
+							|| matchedLocal.Origin != match.Origin
+							|| !MatchesPatternBinding(body, matchSubject.Type, match.Union, matchPayload, matchedLocal.Type))
+							return false;
+					}
+
 					break;
+
+				case HirSwitch dispatch:
+				{
+					if (Operand(dispatch.Subject) is not { } switchSubject || !MatchesPatternSubject(body, switchSubject.Type, dispatch.SubjectType)
+						|| !ReferenceEquals(dispatch.Exit.Revision, body.Revision) || dispatch.Exit.Ordinal < 0 || !regionIds.Add(dispatch.Exit))
+						return false;
+
+					var enumeration = body.StorageShapes.GetValueOrDefault(dispatch.SubjectType) as HirEnumShape;
+					if (enumeration is not null && !switchSubject.Type.Equals(dispatch.SubjectType)
+						|| enumeration is null && body.StorageShapes.GetValueOrDefault(dispatch.SubjectType) is not (HirUnionShape or HirOptionShape or HirResultShape))
+						return false;
+
+					if (dispatch.TrapUnmatched != (enumeration is not null && dispatch.Arms.All(arm => arm.VariantOrdinal is not null)))
+						return false;
+
+					var last = dispatch.Subject.Ordinal;
+					foreach (var arm in dispatch.Arms)
+					{
+						if (arm.Origin != arm.Body.Origin || !CheckRegion(arm.Body, index)
+							|| arm.Body.Statements.Any(statement => statement.Ordinal <= last))
+							return false;
+
+						if (!arm.Body.Statements.IsEmpty)
+							last = arm.Body.Statements[^1].Ordinal;
+
+						if (arm.VariantOrdinal is not { } ordinal)
+						{
+							if (arm.Binding is not null)
+								return false;
+
+							continue;
+						}
+
+						if (enumeration is not null)
+						{
+							if (ordinal < 0 || ordinal >= enumeration.Values.Length || arm.Binding is not null)
+								return false;
+
+							continue;
+						}
+
+						var casePayload = GetTaggedVariant(body, dispatch.SubjectType, ordinal);
+						if (casePayload is null || arm.Binding is { } binding && (casePayload.Equals(TypeSymbol.Void.Identity)
+							|| Local(binding) is not { IsParameter: false, IsMutable: false } localBinding
+							|| body.StorageShapes.GetValueOrDefault(dispatch.SubjectType) is HirOptionShape { IsNpo: true } && switchSubject.Type.Equals(dispatch.SubjectType)
+							|| !MatchesPatternBinding(body, switchSubject.Type, dispatch.SubjectType, casePayload, localBinding.Type) || localBinding.Origin != arm.Origin))
+							return false;
+					}
+
+					break;
+				}
 
 				case HirWhile loop:
 					if (Operand(loop.Condition) is not { } test || !test.Type.Equals(TypeSymbol.Bool.Identity)
@@ -911,7 +1017,7 @@ internal static class HirVerifier
 
 		bool IsLoopIncrement(HirOperation? operation)
 		{
-			return operation is HirAssignment or HirCompoundAssignment || operation is HirExpressionStatement statement
+			return operation is HirAssignment or HirCompoundAssignment or HirUnionStore || operation is HirExpressionStatement statement
 				&& body.GetOperation(statement.Value) is HirMutation;
 		}
 
@@ -944,11 +1050,11 @@ internal static class HirVerifier
 	{
 		var active = new HashSet<TypeIdentity>();
 		var verified = new HashSet<TypeIdentity>();
-		return body.StorageShapes.Keys.All(type => !IsScalar(type) && Visit(type));
+		return body.StorageShapes.Keys.All(type => !IsScalar(type) && !type.Equals(TypeSymbol.String.Identity) && Visit(type));
 
 		bool Visit(TypeIdentity type)
 		{
-			if (IsScalar(type) || verified.Contains(type))
+			if (IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || verified.Contains(type))
 				return true;
 
 			if (type.IsDependent || !active.Add(type) || !body.StorageShapes.TryGetValue(type, out var shape) || !shape.Type.Equals(type))
@@ -968,8 +1074,14 @@ internal static class HirVerifier
 					&& (pointer.Element.Equals(TypeSymbol.Void.Identity) || IsScalar(pointer.Element)
 						|| body.StorageShapes.GetValueOrDefault(pointer.Element) is HirArrayShape && Visit(pointer.Element)),
 				HirOptionShape option => type.MatchesSingleTypeArgument(option.Payload)
-					&& body.StorageShapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload)
+					&& option.IsNpo == (body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape) && Visit(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal,
+				HirUnionShape union => (type.IsNominalDeclaration || type.ConstructedArity > 0)
+					&& !union.Variants.IsDefaultOrEmpty && union.Variants.Select(variant => variant.Name).Distinct(StringComparer.Ordinal).Count() == union.Variants.Length
+					&& union.Variants.All(variant => variant.Type.Equals(TypeSymbol.Void.Identity)
+						|| (IsScalar(variant.Type) || variant.Type.Equals(TypeSymbol.String.Identity)
+							|| body.StorageShapes.GetValueOrDefault(variant.Type) is HirStructShape { Destructor: null }
+							or HirArrayShape or HirEnumShape or HirOptionShape or HirResultShape or HirUnionShape) && Visit(variant.Type)),
 				HirEnumShape enumeration => type.IsNominalDeclaration && IsValidEnumStorage(enumeration),
 				HirResultShape result => (type.IsNominalDeclaration || type.ConstructedArity > 0)
 					&& result.Ok.Ordinal is 0 or 1 && result.Err.Ordinal == 1 - result.Ok.Ordinal
@@ -1081,6 +1193,50 @@ internal static class HirVerifier
 		};
 	}
 
+	/// <summary>
+	/// Returns a logical tagged variant's payload, including void, without
+	/// relying on a representation tag or source spelling.
+	/// </summary>
+	private static bool MatchesPatternSubject(HirBody body, TypeIdentity source, TypeIdentity owner)
+	{
+		return source.Equals(owner) || body.StorageShapes.GetValueOrDefault(source) is HirReferenceShape reference
+			&& reference.Referent.Equals(owner);
+	}
+
+	/// <summary>
+	/// Promoted loans preserve the subject's access capability and the
+	/// selected payload identity. A copy cannot satisfy this contract.
+	/// </summary>
+	private static bool MatchesPatternBinding(HirBody body, TypeIdentity source, TypeIdentity owner, TypeIdentity payload, TypeIdentity binding)
+	{
+		if (body.StorageShapes.GetValueOrDefault(owner) is HirOptionShape { IsNpo: true })
+			return binding.Equals(payload);
+
+		if (source.Equals(owner))
+			return binding.Equals(payload);
+
+		return body.StorageShapes.GetValueOrDefault(source) is HirReferenceShape subject
+			&& body.StorageShapes.GetValueOrDefault(binding) is HirReferenceShape promoted
+			&& subject.Referent.Equals(owner) && promoted.Referent.Equals(payload)
+			&& subject.IsMutable == promoted.IsMutable;
+	}
+
+	/// <summary>
+	/// Returns the logical payload type of a selected tagged variant.
+	/// </summary>
+	private static TypeIdentity? GetTaggedVariant(HirBody body, TypeIdentity type, int ordinal)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) switch
+		{
+			HirUnionShape union when ordinal >= 0 && ordinal < union.Variants.Length => union.Variants[ordinal].Type,
+			HirOptionShape option when ordinal == option.SomeOrdinal => option.Payload,
+			HirOptionShape option when ordinal == option.NoneOrdinal => TypeSymbol.Void.Identity,
+			HirResultShape result when ordinal == result.Ok.Ordinal => result.Ok.Payload,
+			HirResultShape result when ordinal == result.Err.Ordinal => result.Err.Payload,
+			_ => null
+		};
+	}
+
 	private static bool IsStorage(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || body.StorageShapes.ContainsKey(type);
@@ -1098,7 +1254,7 @@ internal static class HirVerifier
 		if (parameter.Type.Equals(TypeSymbol.String.Identity))
 			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
 
-		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirEnumShape or HirDelegateShape or HirSliceShape or HirStructShape { Destructor: null })
+		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirOptionShape or HirResultShape or HirUnionShape or HirEnumShape or HirDelegateShape or HirSliceShape or HirStructShape { Destructor: null })
 			return parameter.PassingMode == HirPassingMode.Value && parameter.Default is null;
 
 		if (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirRawPointerShape)
@@ -1142,7 +1298,7 @@ internal static class HirVerifier
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
-			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape or HirResultShape or HirEnumShape or HirStructShape { Destructor: null };
+			|| body.StorageShapes.GetValueOrDefault(type) is HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape or HirEnumShape or HirStructShape { Destructor: null };
 	}
 
 	/// <summary>
@@ -1517,6 +1673,50 @@ internal static class HirVerifier
 			return valid;
 		}
 
+		bool VisitIf(HirIf branch)
+		{
+			if (!Visit(branch.Condition))
+				return false;
+
+			if (branch.PatternBinding is { } binding && (!declared.Add(binding) || !visible.Add(binding)))
+				return false;
+
+			if (!VisitRegion(branch.Then))
+				return false;
+
+			if (branch.PatternBinding is { } introduced)
+				visible.Remove(introduced);
+
+			return branch.Else is null || VisitRegion(branch.Else);
+		}
+
+		bool VisitSwitch(HirSwitch dispatch)
+		{
+			if (!Visit(dispatch.Subject) || !targets.TryAdd(dispatch.Exit, false))
+				return false;
+
+			try
+			{
+				foreach (var arm in dispatch.Arms)
+				{
+					if (arm.Binding is { } binding && (!declared.Add(binding) || !visible.Add(binding)))
+						return false;
+
+					if (!VisitRegion(arm.Body))
+						return false;
+
+					if (arm.Binding is { } introduced)
+						visible.Remove(introduced);
+				}
+
+				return true;
+			}
+			finally
+			{
+				targets.Remove(dispatch.Exit);
+			}
+		}
+
 		bool VisitForeach(HirForeach loop)
 		{
 			if (!Visit(loop.Collection) || !declared.Add(loop.Item) || !visible.Add(loop.Item))
@@ -1570,6 +1770,7 @@ internal static class HirVerifier
 				HirLocalReference reference => visible.Contains(reference.Local),
 				HirLocalPlace place => visible.Contains(place.Local),
 				HirFieldPlace field => Visit(field.Receiver),
+				HirUnionPayloadPlace payload => Visit(payload.Receiver),
 				HirIndexPlace index => Visit(index.Receiver) && Visit(index.Index),
 				HirSliceFromArray view => Visit(view.Array),
 				HirSliceLength length => Visit(length.Slice),
@@ -1603,6 +1804,8 @@ internal static class HirVerifier
 				HirOptionalChain chain => Visit(chain.Receiver) && chain.Arguments.All(Visit),
 				HirOptionValue { Payload: { } payload } => Visit(payload),
 				HirResultValue { Payload: { } payload } => Visit(payload),
+				HirUnionValue { Payload: { } payload } => Visit(payload),
+				HirVariantTest test => Visit(test.Operand),
 				HirCatchValue catcher => Visit(catcher.Operand) && Visit(catcher.Fallback),
 				HirBoundMethodDelegate method => Visit(method.ReceiverBorrow),
 				HirLambda lambda => lambda.Captures.All(Visit),
@@ -1610,6 +1813,7 @@ internal static class HirVerifier
 				HirCall call => (!call.Selection.IsNative || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
+				HirUnionStore store => Visit(store.Value) && Visit(store.Place),
 				HirCompoundAssignment compound => Visit(compound.Place) && Visit(compound.Right),
 				HirTryStep step => Visit(step.Call) && (step.Place is null || Visit(step.Place.Value)),
 				HirTry attempt => VisitTry(attempt),
@@ -1619,7 +1823,8 @@ internal static class HirVerifier
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),
 				HirBlock block => VisitBlock(block),
-				HirIf branch => Visit(branch.Condition) && VisitRegion(branch.Then) && (branch.Else is null || VisitRegion(branch.Else)),
+				HirIf branch => VisitIf(branch),
+				HirSwitch dispatch => VisitSwitch(dispatch),
 				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),
 				HirFor loop => VisitFor(loop),
 				HirForeach loop => VisitForeach(loop),

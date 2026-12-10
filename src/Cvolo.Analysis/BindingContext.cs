@@ -330,6 +330,12 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal Dictionary<ExpressionSyntax, VariableSymbol> ResolvedGlobalPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedFieldPlaces { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Logical tagged payload projections, distinct from ordinary fields.
+	/// The use of the projection determines its active-variant obligation.
+	/// </summary>
+	internal Dictionary<MemberAccessExpressionSyntax, (TypeIdentity Owner, TypeIdentity Type, int Ordinal)> ResolvedUnionPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Array, TypeIdentity Element, int Extent)> ResolvedArrayPlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Slice, TypeIdentity Element, TypeIdentity Index)> ResolvedSlicePlaces { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<IndexExpressionSyntax, (TypeIdentity Pointer, TypeIdentity Element, TypeIdentity Index)> ResolvedRawPointerPlaces { get; } = new(ReferenceEqualityComparer.Instance);
@@ -346,6 +352,18 @@ public sealed partial class BindingContext
 	/// when several variants share the same numeric representation.
 	/// </summary>
 	internal Dictionary<MemberAccessExpressionSyntax, (EnumTypeSymbol Type, int Ordinal)> ResolvedEnumVariants { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Validated switch subject and case selections. Null ordinal denotes
+	/// the default arm; a payload binding retains its selected type.
+	/// </summary>
+	internal Dictionary<SwitchStatementSyntax, (TypeSymbol Owner, TypeSymbol Source)> ResolvedSwitchSubjects { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<SwitchCaseSyntax, (TypeIdentity Owner, int? Ordinal, TypeSymbol? Binding)> ResolvedSwitchCases { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Selected tagged-union variant test without a promoted binding.
+	/// </summary>
+	internal Dictionary<IsPatternExpressionSyntax, (UnionTypeSymbol Type, TypeSymbol Source, int Ordinal, TypeSymbol? Binding)> ResolvedVariantTests { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Semantic ownership decisions for assignments whose destination may contain an owned

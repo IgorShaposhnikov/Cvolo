@@ -1876,6 +1876,7 @@ internal sealed class ExpressionValidator(
 		context.ResolvedEnumVariants.Remove(expr);
 		context.ResolvedReceiverFields.Remove(expr);
 		context.ResolvedFieldPlaces.Remove(expr);
+		context.ResolvedUnionPlaces.Remove(expr);
 		context.ResolvedGlobalPlaces.Remove(expr);
 		context.ResolvedSliceLengths.Remove(expr);
 
@@ -1984,6 +1985,13 @@ internal sealed class ExpressionValidator(
 				context.Diagnostics.Report(currentFileContext, expr.Span,
 					$"Member '{expr.MemberName}' on type '{unionType.Name}' is inaccessible due to its visibility level.", DiagnosticIds.InaccessibleMember);
 				return variantField.Type;
+			}
+
+			if (!unionType.IsUnsafe && !unionType.IsNpoEligible && !variantField.IsVoidVariant)
+			{
+				var ordinal = Array.IndexOf(unionType.Fields.ToArray(), variantField);
+				if (ordinal >= 0)
+					context.ResolvedUnionPlaces[expr] = (unionType.Identity, variantField.Type.Identity, ordinal);
 			}
 
 			return variantField.Type;
@@ -3928,7 +3936,7 @@ internal sealed class ExpressionValidator(
 		if (context.HasInvalidAggregateMembers(unionType.Name, isUnion: true))
 			return null;
 
-		if ((unionType.IsCanonicalOption || unionType.IsDeclaredResult) && !unionType.Identity.IsDependent
+		if (!unionType.IsUnsafe && !unionType.Identity.IsDependent
 			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && initType is not null && field.Type.Equals(initType))
 		{
 			var ordinal = Array.IndexOf(unionType.Fields.ToArray(), field);
@@ -4145,11 +4153,13 @@ internal sealed class ExpressionValidator(
 	/// </summary>
 	private void CheckIsPatternExpression(IsPatternExpressionSyntax isPat, SymbolTable scope)
 	{
+		context.ResolvedVariantTests.Remove(isPat);
 		Check(isPat.Operand, scope);
 		var operandType = GetType(isPat.Operand, scope);
 		if (operandType is null)
 			return;
 
+		var sourceType = operandType;
 		if (operandType is PointerTypeSymbol ptr)
 			operandType = ptr.ReferencedType;
 
@@ -4179,6 +4189,9 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
+		if (isPat.BoundName is null)
+			context.ResolvedVariantTests[isPat] = (unionType, sourceType, Array.IndexOf(unionType.Fields.ToArray(), variant), null);
+
 		// NPO options (Option<ref T>) carry the stored reference flat, so the match test is a
 		// single null-check and the bound value is the payload pointer; tagged unions (Option<T>
 		// and general unions such as Result<T, E>) compare the tag and bind the payload value (or
@@ -4205,6 +4218,7 @@ internal sealed class ExpressionValidator(
 					: variant.Type;
 
 			scope.Declare(new VariableSymbol(isPat.BoundName, promotedType, isMutable: true) { IsInitialized = true });
+			context.ResolvedVariantTests[isPat] = (unionType, sourceType, Array.IndexOf(unionType.Fields.ToArray(), variant), promotedType);
 		}
 	}
 

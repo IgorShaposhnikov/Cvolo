@@ -189,6 +189,20 @@ internal sealed record HirResultValue(HirOperationId Id, HirOrigin Origin, TypeI
 	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
 
 /// <summary>
+/// Constructs a tagged union at a logical declaration ordinal. A void
+/// variant has no payload operand; physical tags are a lowering detail.
+/// </summary>
+internal sealed record HirUnionValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Tests the active variant of a tagged value or reference, without
+/// introducing a payload binding or reading an inactive alternative.
+/// </summary>
+internal sealed record HirVariantTest(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	TypeIdentity Union, int VariantOrdinal, HirOperationId Operand) : HirValue(Id, Origin, Type);
+
+/// <summary>
 /// Evaluates the complete Result operand once. Ok supplies its payload;
 /// only Err evaluates the fallback. The raw operand retains its full type.
 /// </summary>
@@ -268,6 +282,14 @@ internal sealed record HirConstructionPlace(HirOperationId Id, HirOrigin Origin,
 /// </summary>
 internal sealed record HirFieldPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
 	HirOperationId Receiver, TypeIdentity Owner, int FieldOrdinal) : HirPlace(Id, Origin, Type, IsWritable);
+
+/// <summary>
+/// Logical payload storage. Reading, borrowing or modifying the existing
+/// payload requires the selected variant to be active; a direct replacement
+/// uses HirUnionStore instead and establishes the selected variant.
+/// </summary>
+internal sealed record HirUnionPayloadPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
+	HirOperationId Receiver, TypeIdentity Owner, int VariantOrdinal) : HirPlace(Id, Origin, Type, IsWritable);
 
 /// <summary>
 /// Evaluates the receiver and index once. The fixed extent is the bound
@@ -413,6 +435,13 @@ internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Bod
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>
+/// Replaces a direct non-owning tagged payload and establishes its logical
+/// variant. Evaluate the new value before the destination, as for assignment.
+/// No read of the old payload is implied.
+/// </summary>
+internal sealed record HirUnionStore(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
+
+/// <summary>
 /// Evaluates the destination and loads its old value once, then evaluates
 /// the right operand, applies the selected primitive operation and writes
 /// back to the same place. Numeric writeback uses the place's storage type.
@@ -421,7 +450,31 @@ internal sealed record HirCompoundAssignment(HirOperationId Id, HirOrigin Origin
 	TypeIdentity OperationType, string Operator, BuiltinBinaryOperatorKind Builtin, BinaryNumericConversionKind LeftConversion,
 	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics) : HirOperation(Id, Origin);
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin);
-internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin);
+internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// A direct variant condition introduces its selected payload on the
+	/// matched edge only. No second evaluation of the subject is required.
+	/// </summary>
+	internal HirLocalId? PatternBinding { get; init; }
+}
+
+/// <summary>
+/// An ordered dispatch arm. A null variant is the default; the payload
+/// local, if present, is initialized only when this arm is entered.
+/// </summary>
+internal sealed record HirSwitchArm(HirOrigin Origin, int? VariantOrdinal, HirLocalId? Binding, HirRegion Body);
+
+/// <summary>
+/// Evaluates the subject once and selects the first matching arm.
+/// SubjectType names the nominal owner; Subject may be a reference to it.
+/// A promoted reference borrows the active payload of that same subject.
+/// Break
+/// targets the dispatch exit. Unmatched enum values trap unless a default
+/// handles them; tagged-union dispatch otherwise exits normally.
+/// </summary>
+internal sealed record HirSwitch(HirOperationId Id, HirOrigin Origin, TypeIdentity SubjectType, HirOperationId Subject,
+	HirRegionId Exit, ImmutableArray<HirSwitchArm> Arms, bool TrapUnmatched) : HirOperation(Id, Origin);
 internal sealed record HirWhile(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Body) : HirOperation(Id, Origin);
 
 /// <summary>

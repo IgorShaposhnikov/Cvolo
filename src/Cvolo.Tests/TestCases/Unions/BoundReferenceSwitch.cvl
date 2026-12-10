@@ -1,0 +1,43 @@
+/// <summary>
+/// Feature: Switch promotion through a reference preserves the original
+/// tagged payload storage and reference access capability.
+/// </summary>
+using System;
+
+int Update()
+{
+    var Option<int> opt = Option<int> { Some: 42 };
+    switch (refvar opt)
+    {
+        case Some x:
+            x = 99;
+        case None:
+            return 1;
+    }
+
+    return opt.Some - 99;
+}
+
+int Read()
+{
+    var Option<int> opt = Option<int> { Some: 42 };
+    switch (ref opt)
+    {
+        case Some x:
+            return x + 0;
+        case None:
+            return 0;
+    }
+
+    return 0;
+}
+
+int main()
+{
+    if (Update() != 0)
+    {
+        return 1;
+    }
+
+    return Read() - 42;
+}

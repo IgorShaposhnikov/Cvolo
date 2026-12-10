@@ -1783,4 +1783,226 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+
+	/// <summary>
+	/// Tagged formation and ordered dispatch retain nominal variant slots,
+	/// arm-local payloads and a distinct switch exit.
+	/// </summary>
+	[Fact]
+	public void UnionBodyRetainsVariantIdentityAndSwitchScope()
+	{
+		var (_, context) = AnalyzeProject("Unions/BoundUnionDispatch.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var construct = Body("Make");
+		var value = Assert.Single(construct.Operations.OfType<HirUnionValue>());
+		var shape = Assert.IsType<HirUnionShape>(construct.StorageShapes[value.Type]);
+		Assert.Equal(0, value.VariantOrdinal);
+		Assert.Equal(TypeSymbol.Int.Identity, shape.Variants[0].Type);
+		Assert.Equal(TypeSymbol.Void.Identity, shape.Variants[1].Type);
+
+		var testBody = Body("HasNumber");
+		var test = Assert.Single(testBody.Operations.OfType<HirVariantTest>());
+		Assert.Equal(0, test.VariantOrdinal);
+		Assert.False(HirVerifier.IsValid(testBody with
+		{
+			Operations = testBody.Operations.SetItem(test.Id.Ordinal, test with { VariantOrdinal = 3 })
+		}));
+
+		var dispatchBody = Body("Read");
+		var dispatch = Assert.Single(dispatchBody.Operations.OfType<HirSwitch>());
+		Assert.Equal(2, dispatch.Arms.Length);
+		Assert.False(dispatch.TrapUnmatched);
+		var binding = Assert.IsType<HirLocalId>(dispatch.Arms[0].Binding);
+		Assert.Equal(TypeSymbol.Int.Identity, dispatchBody.Locals[binding.Ordinal].Type);
+		Assert.Equal(dispatch.Exit, Assert.Single(dispatchBody.Operations.OfType<HirJump>()).Target);
+		Assert.False(HirVerifier.IsValid(dispatchBody with
+		{
+			Operations = dispatchBody.Operations.SetItem(dispatch.Id.Ordinal, dispatch with
+			{
+				Arms = dispatch.Arms.SetItem(1, dispatch.Arms[1] with { Binding = binding })
+			})
+		}));
+
+		var enumBody = Body("ReadState");
+		var enumDispatch = Assert.Single(enumBody.Operations.OfType<HirSwitch>());
+		Assert.True(enumDispatch.TrapUnmatched);
+		Assert.False(HirVerifier.IsValid(enumBody with
+		{
+			Operations = enumBody.Operations.SetItem(enumDispatch.Id.Ordinal, enumDispatch with { TrapUnmatched = false })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void UnionDispatchBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Unions/BoundUnionDispatch.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundUnionDispatch", "Unions");
+		Assert.Equal(0, runCode);
+	}
+
+
+	/// <summary>
+	/// A direct payload replacement is not a read of the active variant.
+	/// Reads and compound modification retain the logical payload place.
+	/// </summary>
+	[Fact]
+	public void UnionPayloadBodyDistinguishesReplacementFromAccess()
+	{
+		var (_, context) = AnalyzeProject("Unions/BoundUnionPayload.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var stores = body.Operations.OfType<HirUnionStore>().ToArray();
+		Assert.Equal(2, stores.Length);
+		var textPlace = Assert.IsType<HirUnionPayloadPlace>(body.GetOperation(stores[0].Place));
+		Assert.Equal(1, textPlace.VariantOrdinal);
+		Assert.Equal(TypeSymbol.String.Identity, textPlace.Type);
+		var numberPlace = Assert.IsType<HirUnionPayloadPlace>(body.GetOperation(stores[1].Place));
+		Assert.Equal(0, numberPlace.VariantOrdinal);
+
+		var update = Assert.Single(body.Operations.OfType<HirCompoundAssignment>());
+		Assert.IsType<HirUnionPayloadPlace>(body.GetOperation(update.Place));
+		Assert.Contains(body.Operations.OfType<HirLoad>(), load => body.GetOperation(load.Place) is HirUnionPayloadPlace);
+
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(stores[0].Id.Ordinal,
+				new HirAssignment(stores[0].Id, stores[0].Origin, stores[0].Place, stores[0].Value))
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(textPlace.Id.Ordinal, textPlace with { VariantOrdinal = 0 })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void UnionPayloadBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Unions/BoundUnionPayload.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundUnionPayload", "Unions");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Reference dispatch retains the original union loan and its payload capability.
+	/// </summary>
+	[Fact]
+	public void ReferenceSwitchBodyRetainsPayloadLoan()
+	{
+		var (_, context) = AnalyzeProject("Unions/BoundReferenceSwitch.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var mutable = Body("Update");
+		var dispatch = Assert.Single(mutable.Operations.OfType<HirSwitch>());
+		Assert.True(Assert.IsType<HirBorrow>(mutable.GetOperation(dispatch.Subject)).IsMutable);
+		var binding = Assert.IsType<HirLocalId>(dispatch.Arms[0].Binding);
+		var shape = Assert.IsType<HirReferenceShape>(mutable.StorageShapes[mutable.Locals[binding.Ordinal].Type]);
+		Assert.True(shape.IsMutable);
+		Assert.Equal(TypeSymbol.Int.Identity, shape.Referent);
+		var store = Assert.Single(mutable.Operations.OfType<HirAssignment>());
+		Assert.IsType<HirDereferencePlace>(mutable.GetOperation(store.Place));
+		Assert.False(HirVerifier.IsValid(mutable with
+		{
+			Locals = mutable.Locals.SetItem(binding.Ordinal, mutable.Locals[binding.Ordinal] with { Type = TypeSymbol.Int.Identity })
+		}));
+
+		var read = Body("Read");
+		var readDispatch = Assert.Single(read.Operations.OfType<HirSwitch>());
+		Assert.False(Assert.IsType<HirBorrow>(read.GetOperation(readDispatch.Subject)).IsMutable);
+		var readBinding = Assert.IsType<HirLocalId>(readDispatch.Arms[0].Binding);
+		Assert.False(Assert.IsType<HirReferenceShape>(read.StorageShapes[read.Locals[readBinding.Ordinal].Type]).IsMutable);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ReferenceSwitchBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Unions/BoundReferenceSwitch.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundReferenceSwitch", "Unions");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Nullable reference Options keep their nominal shape and extract the
+	/// existing loan, including when the container itself is borrowed.
+	/// </summary>
+	[Fact]
+	public void NpoBodyRetainsInnerReferenceAndMatchedEdge()
+	{
+		var (_, context) = AnalyzeProject("NPO/BoundNullablePatterns.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var matched = Body("Match");
+		var option = Assert.Single(matched.StorageShapes.Values.OfType<HirOptionShape>());
+		Assert.True(option.IsNpo);
+		var payload = Assert.IsType<HirReferenceShape>(matched.StorageShapes[option.Payload]);
+		Assert.Equal(TypeSymbol.Int.Identity, payload.Referent);
+		var some = Assert.Single(matched.Operations.OfType<HirOptionValue>());
+		Assert.IsType<HirBorrow>(matched.GetOperation(some.Payload!.Value));
+		var branch = Assert.Single(matched.Operations.OfType<HirIf>());
+		var binding = Assert.IsType<HirLocalId>(branch.PatternBinding);
+		Assert.Equal(option.Payload, matched.Locals[binding.Ordinal].Type);
+		Assert.False(HirVerifier.IsValid(matched with
+		{
+			StorageShapes = matched.StorageShapes.SetItem(option.Type, option with { IsNpo = false })
+		}));
+
+		var switched = Body("Dispatch");
+		var dispatch = Assert.Single(switched.Operations.OfType<HirSwitch>());
+		var inner = Assert.IsType<HirLocalId>(dispatch.Arms[0].Binding);
+		var shape = Assert.IsType<HirOptionShape>(switched.StorageShapes[dispatch.SubjectType]);
+		Assert.Equal(shape.Payload, switched.Locals[inner.Ordinal].Type);
+		Assert.IsType<HirBorrow>(switched.GetOperation(dispatch.Subject));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NpoBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "NPO/BoundNullablePatterns.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundNullablePatterns", "NPO");
+		Assert.Equal(0, runCode);
+	}
+
 }
