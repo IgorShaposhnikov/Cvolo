@@ -17,6 +17,11 @@ public sealed class HirCoverageAuditTests(ITestOutputHelper output) : CompilerTe
 	[InlineData("Typeof/BoundTypeof.cvl", false)]
 	[InlineData("Objects/BoundExtensionBodies.cvl", false)]
 	[InlineData("Objects/BoundConstructorCalls.cvl", false)]
+	[InlineData("Objects/BoundResourceConstructor.cvl", false)]
+	[InlineData("Generics/GenericConstructor.cvl", false)]
+	[InlineData("Generics/BoundGeneratedDestructor.cvl", false)]
+	[InlineData("Provenance/BoundNestedReferenceReturn.cvl", false)]
+	[InlineData("DefiniteAssignment/BoundReferenceAssignments.cvl", false)]
 	[InlineData("Objects/BoundGlobalPlaces.cvl", false)]
 	[InlineData("Provenance/ReassignedRefParamReturn.cvl", false)]
 	[InlineData("Provenance/GlobalOriginReturn.cvl", false)]
@@ -102,6 +107,8 @@ public sealed class HirCoverageAuditTests(ITestOutputHelper output) : CompilerTe
 		{
 			output.WriteLine($"HIR gap: {file}: {gap}");
 		}
+
+		Assert.True(gaps.Count == 0, $"Unrepresented executable HIR in {file}:{Environment.NewLine}{string.Join(Environment.NewLine, gaps)}");
 	}
 
 	/// <summary>
