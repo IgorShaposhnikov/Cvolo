@@ -127,6 +127,19 @@ public sealed class OptionalChainingTests : CompilerTestBase
 		Assert.Equal(new[] { "1", "2", "15", "0" }, SplitLines(stdout));
 	}
 
+	/// <summary>
+	/// Value and void delegates both skip all arguments on None and
+	/// invoke the selected callable once on Some.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OptionalDelegateArgumentsRemainLazy(string optimization)
+	{
+		var (_, stdout) = RunAndCapture("BoundDelegateChain", optimization);
+		Assert.Equal(new[] { "1", "2", "3", "0", "3", "4", "7" }, SplitLines(stdout));
+	}
+
 	[Fact]
 	public void PlainReceiver_IsRejectedWithOptionRequired()
 	{

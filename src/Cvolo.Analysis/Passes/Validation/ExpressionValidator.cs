@@ -3125,9 +3125,10 @@ internal sealed class ExpressionValidator(
 			memberType = fieldType;
 		}
 
-		var exactMethodArguments = allArgumentsTyped && method is not null
-			&& method.DeclaredParameterStart == 1 && method.Parameters.Count == argumentTypes.Count + 1
-			&& method.Parameters.Skip(1).Select(parameter => parameter.Type).SequenceEqual(argumentTypes);
+		var exactMethodArguments = allArgumentsTyped
+			&& (method is not null && method.DeclaredParameterStart == 1 && method.Parameters.Count == argumentTypes.Count + 1
+				&& method.Parameters.Skip(1).Select(parameter => parameter.Type).SequenceEqual(argumentTypes)
+				|| delegateType is not null && delegateType.Parameters.Select(parameter => parameter.Type).SequenceEqual(argumentTypes));
 
 		// A `void` member produces no value at all: no Option<void> is synthesized, so the None
 		// branch is a plain no-op.

@@ -1820,11 +1820,20 @@ internal static class MirStructuralVerifier
 				var selection = call.Selection;
 				if (!MirTypeContracts.SupportsDelegateCall(selection, body.StorageShapes)
 					|| !call.Type.Equals(selection.Signature.ReturnType)
-					|| Value(call.Callable, use) is not MirRead read || read.Origin != call.Origin
-					|| !read.Type.Equals(selection.Signature.Callable)
-					|| body.StorageShapes.GetValueOrDefault(read.Type) is not HirDelegateShape shape
+					|| Value(call.Callable, use) is not { } callable || callable.Origin != call.Origin
+					|| !callable.Type.Equals(selection.Signature.Callable)
+					|| body.StorageShapes.GetValueOrDefault(callable.Type) is not HirDelegateShape shape
 					|| !Equals(shape.NativeAbi, call.NativeAbi) || selection.IsNative && !allowsUnsafe
 					|| call.Arguments.IsDefault || call.Arguments.Any(argument => !Before(call.Callable, argument)))
+					return false;
+
+				// The projected callable is already guarded by its exact Some
+				// edge. It is not a local/global delegate storage read.
+				if (callable is MirOptionPayload)
+					return !selection.IsNative && selection.DelegateGlobal is null
+						&& VerifyArguments(selection, call.Arguments, use, null);
+
+				if (callable is not MirRead read)
 					return false;
 
 				if (selection.DelegateGlobal is { } global)

@@ -1066,6 +1066,8 @@ internal sealed class MirLowerer
 			HirOptionalField field => _builder.AppendValue(new MirValueField(chain.Origin, chain.MemberType, payload, field.Ordinal)),
 			HirOptionalMethod method => _builder.AppendValue(new MirOptionalInvoke(chain.Origin, chain.MemberType,
 				method.Signature, payload, chain.Arguments.Select(LowerValue).ToImmutableArray())),
+			HirOptionalDelegate callable => _builder.AppendValue(new MirDelegateInvoke(chain.Origin, chain.MemberType,
+				callable.Selection, payload, chain.Arguments.Select(LowerValue).ToImmutableArray(), null)),
 			_ => throw Unsupported(chain)
 		};
 

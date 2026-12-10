@@ -1,0 +1,50 @@
+/// <summary>
+/// Feature: Optional safe delegate calls project the guarded callable,
+/// evaluate arguments once in source order and lift nonvoid results only.
+/// </summary>
+using System;
+
+delegate int Handler(int left, int right);
+delegate void Observer(int left, int right);
+
+int Add(int left, int right)
+{
+    return left + right;
+}
+
+void Print(int left, int right)
+{
+    Console.WriteLine(left + right);
+}
+
+int Argument(int value)
+{
+    Console.WriteLine(value);
+    return value;
+}
+
+Option<int> Read(Option<Handler> handler)
+{
+    return handler?.Invoke(Argument(1), Argument(2));
+}
+
+void Observe(Option<Observer> observer)
+{
+    observer?.Invoke(Argument(3), Argument(4));
+}
+
+int main()
+{
+    Handler handler = Add;
+    Option<Handler> present = Option<Handler> { Some: handler };
+    Option<Handler> absent = Option.None;
+    Console.WriteLine(Read(present) ?? 0);
+    Console.WriteLine(Read(absent) ?? 0);
+
+    Observer observer = Print;
+    Option<Observer> active = Option<Observer> { Some: observer };
+    Option<Observer> inactive = Option.None;
+    Observe(active);
+    Observe(inactive);
+    return 0;
+}

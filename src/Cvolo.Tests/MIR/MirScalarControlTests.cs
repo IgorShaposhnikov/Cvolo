@@ -255,6 +255,43 @@ public sealed class MirScalarControlTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(some.Id.Ordinal, some) }));
 	}
 
+	/// <summary>
+	/// Optional delegate invocation uses the guarded payload directly as
+	/// the callable value, with arguments evaluated only on Some.
+	/// Void invocations do not form an Option result.
+	/// </summary>
+	[Theory]
+	[InlineData("Read", false)]
+	[InlineData("Observe", true)]
+	public void OptionalDelegateUsesGuardedCallable(string name, bool returnsVoid)
+	{
+		var (hir, graph) = Lower("OptionalChaining/BoundDelegateChain/BoundDelegateChain.cvl", name);
+		var chain = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
+		var selected = Assert.IsType<HirOptionalDelegate>(chain.Member);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var none = graph.Blocks[branch.None.Target.Ordinal];
+		var invocation = Assert.Single(some.Instructions.OfType<MirDelegateInvoke>());
+		Assert.Same(selected.Selection, invocation.Selection);
+		Assert.Null(invocation.NativeAbi);
+		var payload = Assert.IsType<MirOptionPayload>(Value(graph, invocation.Callable));
+		Assert.Equal(branch.Option, payload.Option);
+		Assert.Equal(payload.Type, invocation.Selection.Signature.Callable);
+		Assert.Equal(2, invocation.Arguments.Length);
+		Assert.All(invocation.Arguments, argument =>
+		{
+			Assert.Equal(some.Id, argument.Block);
+			Assert.True(invocation.Callable.Ordinal < argument.Ordinal);
+			Assert.IsType<MirInvoke>(Value(graph, argument));
+		});
+		Assert.Empty(none.Instructions.OfType<MirInvoke>());
+		Assert.Empty(none.Instructions.OfType<MirDelegateInvoke>());
+		Assert.Equal(returnsVoid, !some.Instructions.OfType<MirTaggedValue>().Any());
+		var invalid = invocation with { Arguments = [invocation.Arguments[1], invocation.Arguments[0]] };
+		some = some with { Instructions = some.Instructions.SetItem(some.Instructions.IndexOf(invocation), invalid) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(some.Id.Ordinal, some) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);
