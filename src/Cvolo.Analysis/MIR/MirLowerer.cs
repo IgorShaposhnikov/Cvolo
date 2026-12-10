@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Formatting;
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
@@ -146,6 +147,14 @@ internal sealed class MirLowerer
 					LowerUnionStore(store);
 					break;
 
+				case HirConsoleFormat formatting:
+					LowerConsoleFormat(formatting);
+					break;
+
+				case HirFormatterWrite write:
+					LowerFormatterWrite(write);
+					break;
+
 				case HirExpressionStatement statement:
 					LowerDiscard(statement.Value);
 					break;
@@ -194,7 +203,7 @@ internal sealed class MirLowerer
 					LowerJump(jump);
 					break;
 
-				case HirBlock block when block.StreamInterpolationSegmentCount is null:
+				case HirBlock block:
 					LowerBlock(block, region.Id);
 					break;
 
@@ -423,6 +432,109 @@ internal sealed class MirLowerer
 		_jumpTargets.Remove(dispatch.Exit);
 		if (target.Break is { } continuation)
 			_builder.SelectBlock(continuation);
+	}
+
+	/// <summary>
+	/// Formatting keeps one sink and streams each evaluated leaf. Tagged
+	/// values branch before extraction; neither nested options nor member
+	/// formatting are converted to a synthetic concatenated string.
+	/// </summary>
+	private void LowerConsoleFormat(HirConsoleFormat formatting)
+	{
+		var value = LowerValue(formatting.Value);
+		var sink = CreateFormatSink(formatting.Origin, formatting.Context, null);
+		LowerFormatPart(formatting.Origin, sink, value, formatting.Selection);
+		if (formatting.Context == FormattingContextKind.ConsoleWriteLine)
+			_builder.Append(new MirFormatText(formatting.Origin, sink, "\n"));
+	}
+
+	private void LowerFormatterWrite(HirFormatterWrite write)
+	{
+		var sink = CreateFormatSink(write.Origin, FormattingContextKind.FormatterWrite, write.Receiver);
+		foreach (var segment in write.Segments)
+		{
+			switch (segment)
+			{
+				case HirFormatterText text:
+					_builder.Append(new MirFormatText(write.Origin, sink, text.Text));
+					break;
+
+				case HirFormatterValue value:
+					LowerFormatPart(write.Origin, sink, LowerValue(value.Value), value.Selection);
+					break;
+
+				default:
+					throw Unsupported(write);
+			}
+		}
+	}
+
+	private MirFormatSinkId CreateFormatSink(HirOrigin origin, FormattingContextKind context, HirLocalId? receiver)
+	{
+		return _builder.AppendFormatSink(new MirFormatSink(origin, context, receiver));
+	}
+
+	private void LowerFormatPart(HirOrigin origin, MirFormatSinkId sink, MirValueId value, HirFormattingPlan selection)
+	{
+		if (IsOwned(selection.Type))
+			throw new UnsupportedOperation(origin, "Formatting cannot copy owning storage.");
+
+		switch (selection)
+		{
+			case HirOptionFormatting option:
+			{
+				var scope = _builder.CurrentScope;
+				var some = _builder.CreateBlock(scope);
+				var none = _builder.CreateBlock(scope);
+				var join = _builder.CreateBlock(scope);
+				_builder.Terminate(new MirOptionBranch(origin, value, _builder.Edge(some), _builder.Edge(none)));
+
+				_builder.SelectBlock(some);
+				var payload = _builder.AppendValue(new MirOptionPayload(origin, option.Payload.Type, value));
+				_builder.Append(new MirFormatText(origin, sink, option.Open));
+				LowerFormatPart(origin, sink, payload, option.Payload);
+				_builder.Append(new MirFormatText(origin, sink, option.Close));
+				Goto(origin, join);
+
+				_builder.SelectBlock(none);
+				_builder.Append(new MirFormatText(origin, sink, option.NoneText));
+				Goto(origin, join);
+				_builder.SelectBlock(join);
+				break;
+			}
+
+			case HirResultFormatting result:
+			{
+				var scope = _builder.CurrentScope;
+				var ok = _builder.CreateBlock(scope);
+				var err = _builder.CreateBlock(scope);
+				var join = _builder.CreateBlock(scope);
+				_builder.Terminate(new MirResultBranch(origin, value, _builder.Edge(ok), _builder.Edge(err)));
+
+				_builder.SelectBlock(ok);
+				var success = _builder.AppendValue(new MirResultPayload(origin, result.Success.Type, value, result.OkOrdinal));
+				_builder.Append(new MirFormatText(origin, sink, result.Open));
+				LowerFormatPart(origin, sink, success, result.Success);
+				_builder.Append(new MirFormatText(origin, sink, result.Close));
+				Goto(origin, join);
+
+				_builder.SelectBlock(err);
+				var error = _builder.AppendValue(new MirResultPayload(origin, result.Error.Type, value, result.ErrOrdinal));
+				_builder.Append(new MirFormatText(origin, sink, result.AlternateOpen));
+				LowerFormatPart(origin, sink, error, result.Error);
+				_builder.Append(new MirFormatText(origin, sink, result.Close));
+				Goto(origin, join);
+				_builder.SelectBlock(join);
+				break;
+			}
+
+			case HirPrimitiveFormatting or HirStringFormatting or HirMemberFormatting:
+				_builder.Append(new MirFormatPart(origin, sink, value, selection));
+				break;
+
+			default:
+				throw new UnsupportedOperation(origin, "Unsupported formatting selection.");
+		}
 	}
 
 	private void LowerDeclaration(HirDeclaration declaration)
@@ -1360,6 +1472,12 @@ internal sealed class MirLowerer
 		var operation = _source.GetOperation(id);
 		switch (operation)
 		{
+			case HirTypeDescriptor descriptor:
+				return _builder.AppendValue(new MirTypeDescriptor(descriptor.Origin, descriptor.Type, descriptor.Subject, descriptor.Name, descriptor.NameId));
+
+			case HirEnumUnary unary:
+				return _builder.AppendValue(new MirEnumUnary(unary.Origin, unary.Type, unary.Kind, unary.Enum, unary.SourceType, LowerValue(unary.Operand), unary.Mask));
+
 			case HirString literal:
 				return _builder.AppendValue(new MirStringConstant(literal.Origin, literal.Type, literal.Value));
 
@@ -1533,6 +1651,10 @@ internal sealed class MirLowerer
 			case HirBinary binary when binary.Builtin is BuiltinBinaryOperatorKind.BooleanLogicalAnd or BuiltinBinaryOperatorKind.BooleanLogicalOr:
 				return LowerLogical(binary);
 
+			case HirBinary binary when binary.Builtin is BuiltinBinaryOperatorKind.EnumComparison or BuiltinBinaryOperatorKind.FlagsBitwise:
+				return _builder.AppendValue(new MirEnumBinary(binary.Origin, binary.Type, binary.OperationType, binary.Operator, binary.Builtin,
+					LowerValue(binary.Left), LowerValue(binary.Right)));
+
 			case HirBinary binary when ScalarPrimitiveFacts.IsScalar(binary.OperationType):
 			{
 				var left = LowerValue(binary.Left);
@@ -1555,6 +1677,9 @@ internal sealed class MirLowerer
 
 			case HirCatchValue catcher:
 				return LowerCatchValue(catcher);
+
+			case HirCall call when call.Selection.Intrinsic is { } intrinsic && intrinsic.Matches(call.Selection):
+				return _builder.AppendValue(new MirIntrinsic(call.Origin, call.Type, call.Selection, LowerArguments(call)));
 
 			case HirCall call when MirTypeContracts.SupportsDelegateCall(call.Selection, _source.StorageShapes) && call.DelegateValue is { } callable:
 				return _builder.AppendValue(new MirDelegateInvoke(call.Origin, call.Type, call.Selection, LowerValue(callable),

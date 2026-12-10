@@ -36,6 +36,7 @@ internal static class MirTypeContracts
 			var nominal = candidate.IsNominalDeclaration || candidate.ConstructedArity > 0;
 			var valid = shape switch
 			{
+				HirFormatterShape => candidate.IsNominalDeclaration,
 				HirDelegateShape callable => nominal && !callable.Parameters.IsDefault
 					&& (ScalarPrimitiveFacts.IsScalar(callable.ReturnType) || callable.ReturnType.Equals(TypeSymbol.Void.Identity))
 					&& callable.Parameters.All(ScalarPrimitiveFacts.IsScalar)

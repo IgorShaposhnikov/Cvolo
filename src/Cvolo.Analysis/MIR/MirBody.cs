@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.ABI;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
@@ -83,6 +84,15 @@ internal sealed record MirBlockParameter(HirOrigin Origin, TypeIdentity Type) : 
 internal sealed record MirCleanupValue(HirOrigin Origin, TypeIdentity Type, MirBlockId Invocation) : MirValueInstruction(Origin, Type);
 
 internal sealed record MirEnumConstant(HirOrigin Origin, TypeIdentity Type, int VariantOrdinal) : MirValueInstruction(Origin, Type);
+/// <summary>
+/// Retains the nominal conversion contract, including the checked
+/// integer-to-enum conversion's Option result and declaration mask.
+/// </summary>
+internal sealed record MirEnumUnary(HirOrigin Origin, TypeIdentity Type, EnumUnaryKind Kind, TypeIdentity Enum,
+	TypeIdentity SourceType, MirValueId Operand, long Mask) : MirValueInstruction(Origin, Type);
+internal sealed record MirEnumBinary(HirOrigin Origin, TypeIdentity Type, TypeIdentity Enum, string Operator,
+	BuiltinBinaryOperatorKind Builtin, MirValueId Left, MirValueId Right) : MirValueInstruction(Origin, Type);
+
 internal sealed record MirEnumTest(HirOrigin Origin, MirValueId Operand, int VariantOrdinal) : MirValueInstruction(Origin, TypeSymbol.Bool.Identity);
 internal sealed record MirResultValue(HirOrigin Origin, TypeIdentity Type, int VariantOrdinal, MirValueId? Payload) : MirValueInstruction(Origin, Type);
 
@@ -97,6 +107,7 @@ internal sealed record MirResultPayload(HirOrigin Origin, TypeIdentity Type, Mir
 /// Static string data and borrowed character-storage views are distinct.
 /// Equality retains the selected address comparison contract.
 /// </summary>
+internal sealed record MirTypeDescriptor(HirOrigin Origin, TypeIdentity Type, TypeIdentity Subject, string Name, uint NameId) : MirValueInstruction(Origin, Type);
 internal sealed record MirStringConstant(HirOrigin Origin, TypeIdentity Type, string Value) : MirValueInstruction(Origin, Type);
 internal sealed record MirStringView(HirOrigin Origin, TypeIdentity Type, MirPlaceId Storage, CallArgumentConversionKind Kind) : MirValueInstruction(Origin, Type);
 internal sealed record MirStringComparison(HirOrigin Origin, string Operator, MirValueId Left, MirValueId Right) : MirValueInstruction(Origin, TypeSymbol.Bool.Identity);
@@ -138,6 +149,28 @@ internal sealed record MirNativeFunctionAddress(HirOrigin Origin, TypeIdentity T
 /// </summary>
 internal sealed record MirDelegateInvoke(HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection, MirValueId Callable,
 	ImmutableArray<MirValueId> Arguments, AbiSignatureIdentity? NativeAbi) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// A closed intrinsic selection with evaluated source operands, not an
+/// arbitrary backend symbol or an emitter-selected source operation.
+/// </summary>
+internal sealed record MirIntrinsic(HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
+	ImmutableArray<MirValueId> Arguments) : MirValueInstruction(Origin, Type);
+
+internal readonly record struct MirFormatSinkId(MirBlockId Block, int Ordinal);
+
+/// <summary>
+/// Resolves a lexical formatter or a fresh stdout sink once. Sink identity
+/// is separate from ordinary values and is never copied into a source slot.
+/// </summary>
+internal sealed record MirFormatSink(HirOrigin Origin, FormattingContextKind Context, HirLocalId? Receiver) : MirInstruction(Origin);
+internal sealed record MirFormatText(HirOrigin Origin, MirFormatSinkId Sink, string Text) : MirInstruction(Origin);
+
+/// <summary>
+/// One leaf formatting operation. Tagged alternatives are expanded into
+/// CFG before this operation; no inactive payload is read by a leaf.
+/// </summary>
+internal sealed record MirFormatPart(HirOrigin Origin, MirFormatSinkId Sink, MirValueId Value, HirFormattingPlan Selection) : MirInstruction(Origin);
 
 internal sealed record MirAsmOperand(string? Name, string Constraint, TypeIdentity Type, MirValueId? Input, HirLocalId? Output);
 

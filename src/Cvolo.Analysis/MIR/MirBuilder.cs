@@ -93,6 +93,14 @@ internal sealed class MirBuilder(HirBody source)
 		return id;
 	}
 
+	internal MirFormatSinkId AppendFormatSink(MirFormatSink instruction)
+	{
+		var block = RequireCurrent();
+		var id = new MirFormatSinkId(block.Id, block.Instructions.Count);
+		block.Instructions.Add(instruction);
+		return id;
+	}
+
 	internal void Append(MirInstruction instruction)
 	{
 		RequireCurrent().Instructions.Add(instruction);

@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.ABI;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
@@ -413,6 +414,36 @@ internal static class MirStructuralVerifier
 					case MirStore store when Place(store.Place, index) is { IsWritable: true } target
 						&& Value(store.Value, index) is { } stored && target.Type.Equals(stored.Type) && !IsOwned(stored.Type)
 						&& body.StorageShapes.GetValueOrDefault(stored.Type) is not HirReferenceShape:
+						break;
+
+					case MirTypeDescriptor descriptor when !descriptor.Subject.IsDependent && !string.IsNullOrWhiteSpace(descriptor.Name)
+						&& descriptor.NameId == TypeofConstant.ComputeId(descriptor.Name)
+						&& body.StorageShapes.GetValueOrDefault(descriptor.Type) is HirStructShape { Destructor: null } descriptorShape
+						&& descriptorShape.Fields.Length == 2 && descriptorShape.Fields[0].Name == "id"
+						&& descriptorShape.Fields[0].Type.Equals(TypeSymbol.UInt.Identity) && descriptorShape.Fields[1].Name == "name"
+						&& descriptorShape.Fields[1].Type.Equals(TypeSymbol.String.Identity):
+						break;
+
+					case MirEnumUnary enumUnary when VerifyEnumUnary(enumUnary, index):
+						break;
+
+					case MirEnumBinary enumBinary when VerifyEnumBinary(enumBinary, index):
+						break;
+
+					case MirIntrinsic intrinsic when intrinsic.Selection.Intrinsic is { } selected && selected.Matches(intrinsic.Selection)
+						&& intrinsic.Type.Equals(intrinsic.Selection.Signature.ReturnType)
+						&& ReferenceEquals(intrinsic.Selection.Signature.Callable.Universe, body.Signature.Callable.Universe)
+						&& VerifyArguments(intrinsic.Selection, intrinsic.Arguments, index, null):
+						break;
+
+					case MirFormatSink sink when VerifyFormatSink(sink, index):
+						break;
+
+					case MirFormatText text when text.Text is not null && Sink(text.Sink, index) is not null:
+						break;
+
+					case MirFormatPart part when Sink(part.Sink, index) is not null && Value(part.Value, index) is { } formatted
+						&& formatted.Type.Equals(part.Selection.Type) && VerifyFormatPart(part.Selection):
 						break;
 
 					case MirStringConstant literal when literal.Type.Equals(TypeSymbol.String.Identity) && literal.Value is not null:
@@ -1393,6 +1424,107 @@ internal static class MirStructuralVerifier
 					&& VerifyConstructorSelection(construct.Selection, construct.Type)
 					&& construct.Selection.Receiver!.Origin == construct.Origin
 					&& VerifyArguments(construct.Selection, construct.Arguments, use, construct.Destination);
+			}
+
+			bool VerifyFormatSink(MirFormatSink sink, int use)
+			{
+				if (sink.Context is FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine)
+					return sink.Receiver is null;
+
+				return sink.Context == FormattingContextKind.FormatterWrite && sink.Receiver is { } receiver
+					&& LocalAvailable(receiver, use) && GetLocal(receiver) is { } local
+					&& (body.StorageShapes.GetValueOrDefault(local.Type) is HirFormatterShape
+						|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape reference
+							&& body.StorageShapes.GetValueOrDefault(reference.Referent) is HirFormatterShape);
+			}
+
+			MirFormatSink? Sink(MirFormatSinkId id, int use)
+			{
+				return Available(id.Block, id.Ordinal, use)
+					&& scopePath.Contains(body.Blocks[id.Block.Ordinal].Scope)
+					&& body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] is MirFormatSink sink && VerifyFormatSink(sink, use)
+					? sink : null;
+			}
+
+			bool VerifyFormatPart(HirFormattingPlan plan)
+			{
+				if (IsOwned(plan.Type))
+					return false;
+
+				switch (plan)
+				{
+					case HirPrimitiveFormatting primitive:
+						return ScalarPrimitiveFacts.IsScalar(primitive.Type);
+
+					case HirStringFormatting text:
+						return text.Type.Equals(TypeSymbol.String.Identity);
+
+					case HirMemberFormatting member:
+					{
+						var signature = member.Target;
+						if (signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
+							|| signature.Parameters.IsDefaultOrEmpty || signature.Parameters.Any(parameter => parameter.Default is not null)
+							|| !MirTypeContracts.SupportsValue(member.Type, body.StorageShapes))
+							return false;
+
+						var receiver = signature.Parameters[0];
+						if (receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+							|| !receiver.Type.MatchesReference(member.Type, receiver.PassingMode == HirPassingMode.MutableReference))
+							return false;
+
+						if (member.Kind == FormattingOperationKind.IStringable)
+							return member.Formatter is null && signature.Parameters.Length == 1 && signature.ReturnType.Equals(TypeSymbol.String.Identity);
+
+						return member.Kind == FormattingOperationKind.IFormattable && signature.Parameters.Length == 2
+							&& signature.ReturnType.Equals(TypeSymbol.Void.Identity) && member.Formatter is { IsNominalDeclaration: true } formatter
+							&& ReferenceEquals(formatter.Universe, body.Signature.Callable.Universe)
+							&& body.StorageShapes.GetValueOrDefault(formatter) is HirFormatterShape
+							&& signature.Parameters[1] is { PassingMode: HirPassingMode.MutableReference } sink
+							&& sink.Type.MatchesReference(formatter, true);
+					}
+
+					default:
+						return false;
+				}
+			}
+
+			bool VerifyEnumUnary(MirEnumUnary unary, int use)
+			{
+				if (Value(unary.Operand, use) is not { } operand || !operand.Type.Equals(unary.SourceType)
+					|| body.StorageShapes.GetValueOrDefault(unary.Enum) is not HirEnumShape enumeration)
+					return false;
+
+				if (unary.Kind == EnumUnaryKind.FlagsComplement)
+					return enumeration.IsFlags && unary.Type.Equals(unary.Enum) && unary.SourceType.Equals(unary.Enum)
+						&& unary.Mask == enumeration.Values.Aggregate(0L, (bits, value) => bits | value);
+
+				if (unary.Mask != 0)
+					return false;
+
+				return unary.Kind switch
+				{
+					EnumUnaryKind.EnumToInteger => unary.SourceType.Equals(unary.Enum) && ScalarPrimitiveFacts.IsInteger(unary.Type),
+					EnumUnaryKind.EnumToEnum => unary.Type.Equals(unary.Enum) && body.StorageShapes.GetValueOrDefault(unary.SourceType) is HirEnumShape,
+					EnumUnaryKind.UncheckedIntegerToEnum => allowsUnsafe && unary.Type.Equals(unary.Enum) && ScalarPrimitiveFacts.IsInteger(unary.SourceType),
+					EnumUnaryKind.CheckedIntegerToEnum => !allowsUnsafe && ScalarPrimitiveFacts.IsInteger(unary.SourceType)
+						&& body.StorageShapes.GetValueOrDefault(unary.Type) is HirOptionShape option && option.Payload.Equals(unary.Enum),
+					_ => false
+				};
+			}
+
+			bool VerifyEnumBinary(MirEnumBinary binary, int use)
+			{
+				if (Value(binary.Left, use) is not { } left || Value(binary.Right, use) is not { } right
+					|| !Before(binary.Left, binary.Right) || !left.Type.Equals(binary.Enum) || !right.Type.Equals(binary.Enum)
+					|| body.StorageShapes.GetValueOrDefault(binary.Enum) is not HirEnumShape enumeration)
+					return false;
+
+				return binary.Builtin switch
+				{
+					BuiltinBinaryOperatorKind.EnumComparison => binary.Type.Equals(TypeSymbol.Bool.Identity) && binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">=",
+					BuiltinBinaryOperatorKind.FlagsBitwise => enumeration.IsFlags && binary.Type.Equals(binary.Enum) && binary.Operator is "&" or "|" or "^",
+					_ => false
+				};
 			}
 
 			bool VerifyStringView(MirStringView view, int use)
