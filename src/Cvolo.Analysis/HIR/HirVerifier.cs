@@ -1171,7 +1171,7 @@ internal static class HirVerifier
 				case HirForeach loop:
 				{
 					var selection = loop.Selection;
-					if (selection.Origin != loop.Origin || selection.Enumerator is not null || selection.CurrentReturnsReference
+					if (selection.Origin != loop.Origin
 						|| Use(loop.Collection) is not HirLocalPlace collection || !collection.Type.Equals(selection.Collection)
 						|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
 						|| Local(loop.Item) is not { IsParameter: false } item
@@ -1642,10 +1642,35 @@ internal static class HirVerifier
 
 	/// <summary>
 	/// Fixed arrays and dynamic slices have distinct extent contracts.
-	/// Neither can substitute for a structural enumerator selection.
+	/// Structural iteration instead retains three selected receiver signatures.
 	/// </summary>
 	private static bool MatchesForeachCollection(HirBody body, TypeIdentity collection, HirForeachPlan selection)
 	{
+		if (body.StorageShapes.GetValueOrDefault(collection) is HirReferenceShape reference)
+			collection = reference.Referent;
+
+		if (selection.Enumerator is { } enumerator)
+		{
+			var iterator = enumerator.GetEnumerator.ReturnType;
+			if (selection.Extent is not null || body.StorageShapes.GetValueOrDefault(collection) is not HirStructShape
+				|| IsOwned(body, collection) || body.StorageShapes.GetValueOrDefault(iterator) is not HirStructShape
+				|| IsOwned(body, iterator) || !MatchesForeachReceiver(body, enumerator.GetEnumerator, collection)
+				|| !MatchesForeachReceiver(body, enumerator.MoveNext, iterator)
+				|| !MatchesForeachReceiver(body, enumerator.Current, iterator)
+				|| !enumerator.MoveNext.ReturnType.Equals(TypeSymbol.Bool.Identity))
+				return false;
+
+			if (!selection.CurrentReturnsReference)
+				return enumerator.Current.ReturnType.Equals(selection.Element);
+
+			return body.StorageShapes.GetValueOrDefault(enumerator.Current.ReturnType) is HirReferenceShape current
+				&& current.Referent.Equals(selection.Element)
+				&& (selection.BindingKind != ForEachVariableKind.RefVar || current.IsMutable);
+		}
+
+		if (selection.CurrentReturnsReference)
+			return false;
+
 		return body.StorageShapes.GetValueOrDefault(collection) switch
 		{
 			HirArrayShape array => array.Extent == selection.Extent && array.Element.Equals(selection.Element),
@@ -1655,19 +1680,36 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
+	/// Verifies a selected structural invocation's receiver, including its
+	/// passing mode and compilation universe, without consulting a symbol table.
+	/// </summary>
+	private static bool MatchesForeachReceiver(HirBody body, HirSignature signature, TypeIdentity owner)
+	{
+		return signature.Callable.IsNominalDeclaration && ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
+			&& signature.Parameters.Length == 1 && IsValidParameter(body, signature.Parameters[0])
+			&& body.StorageShapes.GetValueOrDefault(signature.Parameters[0].Type) is HirReferenceShape reference
+			&& reference.Referent.Equals(owner);
+	}
+
+	/// <summary>
 	/// Verifies the selected per-iteration element contract independently
 	/// of the local's name or the underlying collection representation.
 	/// </summary>
 	private static bool MatchesForeachItem(HirBody body, HirForeachPlan selection)
 	{
 		if (!selection.IsReferenceBinding)
-			return selection.BindingKind is ForEachVariableKind.Val or ForEachVariableKind.Var
+			return (selection.BindingKind == ForEachVariableKind.Var
+				|| selection.BindingKind == ForEachVariableKind.Val && !selection.CurrentReturnsReference)
 				&& selection.Binding.Equals(selection.Element) && !IsOwned(body, selection.Element);
 
-		return selection.BindingKind == ForEachVariableKind.RefVar && IsScalar(selection.Element)
-			&& selection.Binding.MatchesReference(selection.Element, true)
-			&& body.StorageShapes.GetValueOrDefault(selection.Binding) is HirReferenceShape { IsMutable: true } reference
-			&& reference.Referent.Equals(selection.Element);
+		var mutable = selection.BindingKind == ForEachVariableKind.RefVar;
+		if (!mutable && (selection.BindingKind != ForEachVariableKind.Val || !selection.CurrentReturnsReference)
+			|| mutable && selection.Enumerator is not null && !selection.CurrentReturnsReference)
+			return false;
+
+		return IsScalar(selection.Element) && selection.Binding.MatchesReference(selection.Element, mutable)
+			&& body.StorageShapes.GetValueOrDefault(selection.Binding) is HirReferenceShape reference
+			&& reference.IsMutable == mutable && reference.Referent.Equals(selection.Element);
 	}
 
 	/// <summary>
