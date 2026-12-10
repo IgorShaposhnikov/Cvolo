@@ -177,8 +177,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool IsOwnedStorage(TypeIdentity type)
 	{
-		return _shapes.GetValueOrDefault(type) is HirStructShape structure
-			&& (structure.Destructor is not null || structure.Fields.Any(field => IsOwnedStorage(field.Type)));
+		return _shapes.GetValueOrDefault(type) switch
+		{
+			HirStructShape structure => structure.Destructor is not null || structure.Fields.Any(field => IsOwnedStorage(field.Type)),
+			HirArrayShape array => IsOwnedStorage(array.Element),
+			_ => false
+		};
+	}
+
+	/// <summary>
+	/// Captures an owning local only when every nested storage shape has a
+	/// concrete lifetime contract. Non-owning arrays use ordinary binding.
+	/// </summary>
+	private bool CaptureOwnedStorage(TypeSymbol type)
+	{
+		return CaptureOwnedLocal(type) || type is ArrayTypeSymbol && CaptureFixedArray(type) && IsOwnedStorage(type.Identity);
 	}
 
 	private static bool IsScalar(TypeSymbol type)
@@ -194,12 +207,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Freezes a scalar fixed array from its already bound declaration type,
-	/// including when the enclosing body is outside the finite replay domain.
+	/// Freezes a fixed array from its already bound declaration type.
+	/// Resource elements require the verified finite ownership domain.
 	/// </summary>
 	private bool CaptureFixedArray(TypeSymbol type)
 	{
-		if (type is not ArrayTypeSymbol { Size: > 0 } array || !IsScalar(array.ElementType))
+		if (type is not ArrayTypeSymbol { Size: > 0 } array
+			|| !IsScalar(array.ElementType) && (!ownershipReady || !CaptureOwnedLocal(array.ElementType)))
 			return false;
 
 		_shapes.TryAdd(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
@@ -784,7 +798,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 				if (OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
 				{
-					if (!CaptureOwnedLocal(symbol.Type) || declaration.Initializer is not { } source
+					if (!CaptureOwnedStorage(symbol.Type) || declaration.Initializer is not { } source
 						|| BindOwnedValue(source, symbol.Type.Identity) is not { } initialized
 						|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var owned))
 						return null;
@@ -1775,8 +1789,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		HirValue? value = expression switch
 		{
 			StructInitializationExpressionSyntax fresh => BindOwnedInitializer(fresh, type),
+			ArrayInitializationExpressionSyntax array when _shapes.GetValueOrDefault(type) is HirArrayShape shape
+				=> BindArrayInitializer(array, shape),
 			IdentifierExpressionSyntax identifier => BindOwnedMove(identifier),
 			MemberAccessExpressionSyntax member => BindOwnedMove(member),
+			IndexExpressionSyntax index => BindOwnedMove(index),
 			CallExpressionSyntax call => BindCall(call),
 			_ => null
 		};
@@ -1812,12 +1829,24 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 				break;
 
+			case IndexExpressionSyntax { Left: IdentifierExpressionSyntax arrayRoot } index:
+				if (!context.ResolvedOwnedProjectionMoves.TryGetValue(index, out var element)
+					|| element.Depth != 1 || element.Root != arrayRoot.Name || element.Steps[0].Kind != ProjectionStepKind.FixedIndex
+					|| !MovePathBuilder.TryGetConstantIndex(index.Index, out var ordinal) || element.Steps[0].Index != ordinal
+					|| FindLocal(arrayRoot.Name) is not { } owner
+					|| _shapes.GetValueOrDefault(owner.Type) is not HirArrayShape array
+					|| ordinal < 0 || ordinal >= array.Extent || !IsOwnedStorage(array.Element))
+					return null;
+
+				break;
+
 			default:
 				return null;
 		}
 
 		if (BindPlace(expression) is not { } place || !IsOwnedStorage(place.Type)
-			|| expression is MemberAccessExpressionSyntax && place is not HirFieldPlace)
+			|| expression is MemberAccessExpressionSyntax && place is not HirFieldPlace
+			|| expression is IndexExpressionSyntax && place is not HirIndexPlace)
 			return null;
 
 		return Add(new HirOwnedMove(NextId(), Origin(expression), place.Type, place.Id));
@@ -1972,6 +2001,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case MemberAccessExpressionSyntax member when ownershipReady && context.ResolvedOwnedProjectionMoves.ContainsKey(member):
 				return BindOwnedMove(member);
+
+			case IndexExpressionSyntax index when ownershipReady && context.ResolvedOwnedProjectionMoves.ContainsKey(index):
+				return BindOwnedMove(index);
 
 			case MemberAccessExpressionSyntax or IndexExpressionSyntax:
 				return BindPlace(expression) is { } place ? Add(new HirLoad(NextId(), Origin(expression), place.Type, place.Id)) : null;

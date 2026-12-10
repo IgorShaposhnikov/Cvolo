@@ -957,19 +957,39 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	}
 
 	/// <summary>
-	/// Records only an already validated stable field move. Dynamic indexing
-	/// and moving a field out of an owner with its own destructor are excluded
-	/// from this finite projection transport.
+	/// Records only an already validated stable field or fixed-index move.
+	/// Dynamic indexing and moving a field out of an owner with its own
+	/// destructor are excluded from this finite projection transport.
 	/// </summary>
 	private void RecordOwnedProjectionMove(ExpressionSyntax expression, MovePath path, SymbolTable scope)
 	{
-		if (expression is not MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax root } member
-			|| path.Depth != 1 || path.Root != root.Name
-			|| path.Steps[0].Kind != ProjectionStepKind.Field || path.Steps[0].Name != member.MemberName
-			|| scope.Lookup(root.Name) is not VariableSymbol { IsGlobal: false, Type: StructTypeSymbol owner }
-			|| context.Destructors.ContainsKey(owner.Identity)
-			|| !OwnsDestructibleValue(path, scope))
+		if (path.Depth != 1 || !OwnsDestructibleValue(path, scope))
 			return;
+
+		switch (expression)
+		{
+			case MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax root } member:
+				if (path.Root != root.Name || path.Steps[0].Kind != ProjectionStepKind.Field
+					|| path.Steps[0].Name != member.MemberName
+					|| scope.Lookup(root.Name) is not VariableSymbol { IsGlobal: false, Type: StructTypeSymbol owner }
+					|| context.Destructors.ContainsKey(owner.Identity))
+					return;
+
+				break;
+
+			case IndexExpressionSyntax { Left: IdentifierExpressionSyntax arrayRoot } index:
+				if (path.Root != arrayRoot.Name || path.Steps[0].Kind != ProjectionStepKind.FixedIndex
+					|| !MovePathBuilder.TryGetConstantIndex(index.Index, out var ordinal)
+					|| path.Steps[0].Index != ordinal
+					|| scope.Lookup(arrayRoot.Name) is not VariableSymbol { IsGlobal: false, Type: ArrayTypeSymbol array }
+					|| ordinal < 0 || ordinal >= array.Size)
+					return;
+
+				break;
+
+			default:
+				return;
+		}
 
 		context.ResolvedOwnedProjectionMoves[expression] = path;
 	}

@@ -99,7 +99,7 @@ internal static class HirVerifier
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
-				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirOwnedMove or HirCall)))
+				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall)))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -113,7 +113,7 @@ internal static class HirVerifier
 					return null;
 
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
-					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue))
+					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -707,7 +707,9 @@ internal static class HirVerifier
 					var previous = -1;
 					foreach (var element in array.Elements)
 					{
-						if (Operand(element) is not { } elementValue || !elementValue.Type.Equals(shape.Element) || element.Ordinal <= previous)
+						if (Operand(element) is not { } elementValue || !elementValue.Type.Equals(shape.Element)
+							|| IsOwned(body, elementValue.Type) && elementValue is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall)
+							|| element.Ordinal <= previous)
 							return false;
 
 						previous = element.Ordinal;
@@ -1112,6 +1114,9 @@ internal static class HirVerifier
 								|| body.StorageShapes.Values.OfType<HirStructShape>().Any(parent => !parent.Type.Equals(type)
 									&& parent.Fields.Any(field => field.Type.Equals(type))
 									&& (body.Locals.Any(local => local.Type.Equals(parent.Type))
+										|| body.Signature.ReturnType.Equals(parent.Type)))
+								|| body.StorageShapes.Values.OfType<HirArrayShape>().Any(parent => parent.Element.Equals(type)
+									&& (body.Locals.Any(local => local.Type.Equals(parent.Type))
 										|| body.Signature.ReturnType.Equals(parent.Type)))))
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
 					&& structure.Fields.All(field => body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
@@ -1287,14 +1292,19 @@ internal static class HirVerifier
 
 	private static bool IsOwned(HirBody body, TypeIdentity type)
 	{
-		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape structure
-			&& (structure.Destructor is not null || structure.Fields.Any(field => IsOwned(body, field.Type)));
+		return body.StorageShapes.GetValueOrDefault(type) switch
+		{
+			HirStructShape structure => structure.Destructor is not null || structure.Fields.Any(field => IsOwned(body, field.Type)),
+			HirArrayShape array => IsOwned(body, array.Element),
+			_ => false
+		};
 	}
 
 	/// <summary>
 	/// A projected move cannot extract a field from an owner that defines
 	/// its own destructor. These projections are stable local-field places;
 	/// nested or dynamically indexed paths remain outside this boundary.
+	/// Fixed resource-array indices are admitted only as in-range literals.
 	/// </summary>
 	private static bool MatchesOwnedSourcePlace(HirBody body, HirPlace place)
 	{
@@ -1304,6 +1314,11 @@ internal static class HirVerifier
 			HirFieldPlace field => body.GetOperation(field.Receiver) is HirLocalPlace root
 				&& body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: null }
 				&& IsOwned(body, root.Type),
+			HirIndexPlace index => body.GetOperation(index.Receiver) is HirLocalPlace arrayRoot
+				&& body.StorageShapes.GetValueOrDefault(arrayRoot.Type) is HirArrayShape array
+				&& array.Element.Equals(index.Type) && IsOwned(body, arrayRoot.Type)
+				&& body.GetOperation(index.Index) is HirInteger subscript
+				&& subscript.Type.Equals(TypeSymbol.Int.Identity) && subscript.Value < (ulong)array.Extent,
 			_ => false
 		};
 	}

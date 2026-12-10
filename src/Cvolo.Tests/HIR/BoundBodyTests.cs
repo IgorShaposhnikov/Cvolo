@@ -2156,4 +2156,58 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal("1\n2\n3\n4", output.Trim().Replace("\r\n", "\n"));
 	}
 
+
+	/// <summary>
+	/// Fixed resource-array extraction retains its selected index place,
+	/// while the owning array remains registered for lexical cleanup.
+	/// </summary>
+	[Fact]
+	public void FixedOwnedArrayBodyRetainsSelectedMoves()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundFixedOwnedArray.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var owner = Assert.Single(body.Locals, local => body.StorageShapes.GetValueOrDefault(local.Type) is HirArrayShape);
+		var formation = Assert.Single(body.Operations.OfType<HirArrayValue>());
+		Assert.Equal(2, formation.Elements.Length);
+		var moves = body.Operations.OfType<HirOwnedMove>().ToArray();
+		Assert.Equal(2, moves.Length);
+		for (var ordinal = 0; ordinal < moves.Length; ordinal++)
+		{
+			var place = Assert.IsType<HirIndexPlace>(body.GetOperation(moves[ordinal].Place));
+			Assert.Equal(owner.Id, Assert.IsType<HirLocalPlace>(body.GetOperation(place.Receiver)).Local);
+			Assert.Equal((ulong)ordinal, Assert.IsType<HirInteger>(body.GetOperation(place.Index)).Value);
+		}
+
+		Assert.Equal(new[] { body.Locals[1].Id, owner.Id }, body.Root.OwnedCleanup);
+		var first = moves[0];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(first.Id.Ordinal,
+				new HirLoad(first.Id, first.Origin, first.Type, first.Place))
+		}));
+
+		var indexed = Assert.IsType<HirIndexPlace>(body.GetOperation(first.Place));
+		var subscript = Assert.IsType<HirInteger>(body.GetOperation(indexed.Index));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(subscript.Id.Ordinal, subscript with { Value = 2 })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FixedOwnedArrayPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundFixedOwnedArray.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundFixedOwnedArray", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("2\n1", output.Trim().Replace("\r\n", "\n"));
+	}
 }
