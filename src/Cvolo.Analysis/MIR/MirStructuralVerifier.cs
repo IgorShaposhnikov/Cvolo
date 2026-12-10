@@ -1,3 +1,6 @@
+using Cvolo.Analysis.ABI;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
@@ -26,7 +29,7 @@ internal static class MirStructuralVerifier
 
 		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
 			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
-			|| pair.Value.IsForeign || pair.Value.ForeignLinkage is not null || !MirTypeContracts.SupportsValue(pair.Value.Type, body.StorageShapes)
+			|| !ValidGlobalLinkage(pair.Value) || !MirTypeContracts.SupportsValue(pair.Value.Type, body.StorageShapes)
 			|| IsOwned(pair.Value.Type)))
 			return false;
 
@@ -42,6 +45,12 @@ internal static class MirStructuralVerifier
 		}
 
 		if (!scopes.TryGetValue(body.RootScope, out var root) || root.Parent is not null || body.Blocks[body.Entry.Ordinal].Scope != body.RootScope)
+			return false;
+
+		if (root.IsUnsafe || body.NativeExport is { } export && (string.IsNullOrWhiteSpace(export.LinkageName)
+			|| body.Receiver is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null
+			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || parameter.Default is not null)
+			|| !export.Abi.MatchesNativeSourceSignature(body.Signature.ReturnType, body.Signature.Parameters.Select(parameter => parameter.Type))))
 			return false;
 
 		if (body.Receiver is { } receiver && (body.Signature.Parameters.IsEmpty
@@ -161,6 +170,17 @@ internal static class MirStructuralVerifier
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && MirCleanupActivationVerifier.IsValid(body, scopes);
 
+		bool ValidGlobalLinkage(HirGlobalStorage global)
+		{
+			if (!global.IsForeign)
+				return global.ForeignLinkage is null;
+
+			return MirTypeContracts.IsNativeObject(global.Type, body.StorageShapes)
+				&& global.ForeignLinkage is { } linkage && !string.IsNullOrWhiteSpace(linkage.Library)
+				&& !string.IsNullOrWhiteSpace(linkage.Symbol) && linkage.CallingConvention is "C" or "system"
+				&& linkage.IsByteBoolean == global.Type.Equals(TypeSymbol.Bool.Identity);
+		}
+
 		bool IsOwned(TypeIdentity type)
 		{
 			return MirTypeContracts.IsOwned(type, body.StorageShapes);
@@ -185,6 +205,7 @@ internal static class MirStructuralVerifier
 		bool VerifyBlock(MirBlock block)
 		{
 			var scopePath = MirScopeTransitions.ExitPath(scopes, block.Scope);
+			var allowsUnsafe = body.AllowsUnsafe || scopePath.Any(id => scopes[id].IsUnsafe);
 			for (var index = 0; index < block.Instructions.Length; index++)
 			{
 				var instruction = block.Instructions[index];
@@ -193,7 +214,8 @@ internal static class MirStructuralVerifier
 
 				switch (instruction)
 				{
-					case MirStorageBegin:
+					case MirStorageBegin begin when GetLocal(begin.Local) is { } storage
+						&& (body.StorageShapes.GetValueOrDefault(storage.Type) is not HirRawPointerShape || allowsUnsafe):
 						break;
 
 					case MirFinallyActivate:
@@ -320,6 +342,58 @@ internal static class MirStructuralVerifier
 					case MirStore store when Place(store.Place, index) is { IsWritable: true } target
 						&& Value(store.Value, index) is { } stored && target.Type.Equals(stored.Type) && !IsOwned(stored.Type)
 						&& body.StorageShapes.GetValueOrDefault(stored.Type) is not HirReferenceShape:
+						break;
+
+					case MirStringConstant literal when literal.Type.Equals(TypeSymbol.String.Identity) && literal.Value is not null:
+						break;
+
+					case MirStringView view when VerifyStringView(view, index):
+						break;
+
+					case MirStringComparison comparison when comparison.Operator is "==" or "!="
+						&& Value(comparison.Left, index) is { } leftText && leftText.Type.Equals(TypeSymbol.String.Identity)
+						&& Value(comparison.Right, index) is { } rightText && rightText.Type.Equals(TypeSymbol.String.Identity)
+						&& Before(comparison.Left, comparison.Right):
+						break;
+
+					case MirRawNull rawNull when allowsUnsafe && body.StorageShapes.GetValueOrDefault(rawNull.Type) is HirRawPointerShape:
+						break;
+
+					case MirRawAddress rawAddress when allowsUnsafe && Place(rawAddress.Place, index) is { } rawTarget
+						&& body.StorageShapes.GetValueOrDefault(rawAddress.Type) is HirRawPointerShape pointer
+						&& pointer.Element.Equals(rawTarget.Type):
+						break;
+
+					case MirRawCast cast when VerifyRawCast(cast, index):
+						break;
+
+					case MirRawBinary binary when VerifyRawBinary(binary, index):
+						break;
+
+					case MirRawDereference rawDereference when allowsUnsafe && RawPointee(rawDereference.Pointer, index, rawDereference.Type):
+						break;
+
+					case MirRawIndex rawIndex when allowsUnsafe && RawPointee(rawIndex.Pointer, index, rawIndex.Type)
+						&& Value(rawIndex.Index, index) is { } rawSubscript && ScalarPrimitiveFacts.IsInteger(rawSubscript.Type)
+						&& Before(rawIndex.Pointer, rawIndex.Index):
+						break;
+
+					case MirRawUnionAddress rawField when allowsUnsafe && Place(rawField.Receiver, index) is { } rawReceiver
+						&& body.StorageShapes.GetValueOrDefault(rawReceiver.Type) is HirRawUnionShape rawUnion
+						&& rawField.FieldOrdinal >= 0 && rawField.FieldOrdinal < rawUnion.Fields.Length
+						&& rawField.Type.Equals(rawUnion.Fields[rawField.FieldOrdinal].Type)
+						&& rawField.IsWritable == ProjectionWritable(rawReceiver):
+						break;
+
+					case MirRawUnionValue rawValue when body.StorageShapes.GetValueOrDefault(rawValue.Type) is HirRawUnionShape rawShape
+						&& rawValue.FieldOrdinal >= 0 && rawValue.FieldOrdinal < rawShape.Fields.Length
+						&& Value(rawValue.Value, index) is { } rawMember && rawMember.Type.Equals(rawShape.Fields[rawValue.FieldOrdinal].Type):
+						break;
+
+					case MirNativeInvoke native when VerifyNativeInvoke(native, index):
+						break;
+
+					case MirInlineAsm assembly when allowsUnsafe && VerifyAssembly(assembly, index):
 						break;
 
 					case MirIntegerConstant literal when IsIntegerConstant(literal):
@@ -565,6 +639,10 @@ internal static class MirStructuralVerifier
 					MirPayloadAddress payload when BeforePlace(payload.Receiver, id) && Place(payload.Receiver, use) is not null => payload,
 					MirSliceAddress slice when Value(slice.Slice, use) is not null && Value(slice.Index, use) is not null && Value(slice.Length, use) is not null => slice,
 					MirDereferenceAddress dereference when Value(dereference.Reference, use) is not null => dereference,
+					MirRawDereference dereference when allowsUnsafe && RawPointee(dereference.Pointer, use, dereference.Type) => dereference,
+					MirRawIndex rawIndex when allowsUnsafe && RawPointee(rawIndex.Pointer, use, rawIndex.Type)
+						&& Value(rawIndex.Index, use) is not null => rawIndex,
+					MirRawUnionAddress field when allowsUnsafe && BeforePlace(field.Receiver, id) && Place(field.Receiver, use) is not null => field,
 					_ => null
 				};
 			}
@@ -926,7 +1004,7 @@ internal static class MirStructuralVerifier
 			bool ValidGlobal(MirGlobalAddress address)
 			{
 				return body.GlobalStorage.TryGetValue(address.Global, out var global) && global.Type.Equals(address.Type)
-					&& global.IsMutable == address.IsWritable;
+					&& global.IsMutable == address.IsWritable && (!global.IsForeign || allowsUnsafe);
 			}
 
 			bool Before(MirValueId earlier, MirValueId later)
@@ -1225,6 +1303,141 @@ internal static class MirStructuralVerifier
 					&& VerifyConstructorSelection(construct.Selection, construct.Type)
 					&& construct.Selection.Receiver!.Origin == construct.Origin
 					&& VerifyArguments(construct.Selection, construct.Arguments, use, construct.Destination);
+			}
+
+			bool VerifyStringView(MirStringView view, int use)
+			{
+				if (!view.Type.Equals(TypeSymbol.String.Identity) || Place(view.Storage, use) is not { } backing || backing.Origin != view.Origin)
+					return false;
+
+				return body.StorageShapes.GetValueOrDefault(backing.Type) switch
+				{
+					HirArrayShape array => view.Kind == CallArgumentConversionKind.ArrayToString && array.Element.Equals(TypeSymbol.Char.Identity),
+					HirSliceShape slice => view.Kind == CallArgumentConversionKind.SliceToString && slice.Element.Equals(TypeSymbol.Char.Identity),
+					_ => false
+				};
+			}
+
+			bool RawPointee(MirValueId pointer, int use, TypeIdentity type)
+			{
+				return Value(pointer, use) is { } value && body.StorageShapes.GetValueOrDefault(value.Type) is HirRawPointerShape shape
+					&& shape.Element.Equals(type) && MirTypeContracts.SupportsValue(type, body.StorageShapes);
+			}
+
+			bool VerifyRawCast(MirRawCast cast, int use)
+			{
+				if (Value(cast.Operand, use) is not { } operand || !operand.Type.Equals(cast.SourceType)
+					|| !MirTypeContracts.SupportsValue(cast.Type, body.StorageShapes))
+					return false;
+
+				var sourcePointer = body.StorageShapes.GetValueOrDefault(cast.SourceType) is HirRawPointerShape;
+				var targetPointer = body.StorageShapes.GetValueOrDefault(cast.Type) is HirRawPointerShape;
+				return cast.Kind switch
+				{
+					HirRawCastKind.Reinterpret => sourcePointer && targetPointer,
+					HirRawCastKind.PointerToInteger => sourcePointer && ScalarPrimitiveFacts.IsInteger(cast.Type),
+					HirRawCastKind.IntegerToPointer => targetPointer && ScalarPrimitiveFacts.IsInteger(cast.SourceType),
+					_ => false
+				};
+			}
+
+			bool VerifyRawBinary(MirRawBinary binary, int use)
+			{
+				if (Value(binary.Left, use) is not { } left || Value(binary.Right, use) is not { } right
+					|| !Before(binary.Left, binary.Right) || body.StorageShapes.GetValueOrDefault(binary.PointerType) is not HirRawPointerShape pointer)
+					return false;
+
+				if (binary.Builtin == BuiltinBinaryOperatorKind.RawPointerComparison)
+				{
+					return binary.Type.Equals(TypeSymbol.Bool.Identity) && left.Type.Equals(binary.PointerType)
+						&& body.StorageShapes.GetValueOrDefault(right.Type) is HirRawPointerShape
+						&& binary.Operator is "==" or "!=" or "<" or "<=" or ">" or ">="
+						&& (left is not MirRawNull && right is not MirRawNull || binary.Operator is "==" or "!=")
+						&& !(left is MirRawNull && right is MirRawNull);
+				}
+
+				if (!binary.Type.Equals(binary.PointerType) || pointer.Element.Equals(TypeSymbol.Void.Identity))
+					return false;
+
+				return binary.Builtin switch
+				{
+					BuiltinBinaryOperatorKind.RawPointerAdd => binary.Operator == "+" && left.Type.Equals(binary.PointerType) && ScalarPrimitiveFacts.IsInteger(right.Type),
+					BuiltinBinaryOperatorKind.RawPointerSubtract => binary.Operator == "-" && left.Type.Equals(binary.PointerType) && ScalarPrimitiveFacts.IsInteger(right.Type),
+					BuiltinBinaryOperatorKind.RawPointerAddReversed => binary.Operator == "+" && right.Type.Equals(binary.PointerType) && ScalarPrimitiveFacts.IsInteger(left.Type),
+					_ => false
+				};
+			}
+
+			bool VerifyNativeInvoke(MirNativeInvoke call, int use)
+			{
+				var selection = call.Selection;
+				var signature = selection.Signature;
+				if (!MirTypeContracts.SupportsNativeCall(selection, body.StorageShapes) || !selection.IsSafeExportCall && !allowsUnsafe
+					|| !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
+					|| !call.Type.Equals(signature.ReturnType) || call.Arguments.IsDefault || call.Arguments.Length != selection.Arguments.Length
+					|| call.VariadicConversions.IsDefault || call.VariadicConversions.Length != call.Arguments.Length - signature.Parameters.Length
+					|| !call.Abi.MatchesNativeSourceSignature(signature.ReturnType, signature.Parameters.Select(parameter => parameter.Type), selection.IsVariadic))
+					return false;
+
+				MirValueId? previous = null;
+				for (var ordinal = 0; ordinal < call.Arguments.Length; ordinal++)
+				{
+					var id = call.Arguments[ordinal];
+					var argument = selection.Arguments[ordinal];
+					if (Value(id, use) is not { } value || value.Origin != argument.Origin || previous is { } earlier && !Before(earlier, id))
+						return false;
+
+					if (ordinal >= signature.Parameters.Length)
+					{
+						if (argument.Conversion is not { Kind: CallArgumentConversionKind.Variadic, Source: { } source, Target: null }
+							|| !value.Type.Equals(source) || !ScalarPrimitiveFacts.IsScalar(source) || value is MirDefaultConstant
+							|| call.VariadicConversions[ordinal - signature.Parameters.Length] != AbiPlanService.GetVariadicScalarConversion(source))
+							return false;
+					}
+					else if (!value.Type.Equals(argument.ParameterType) || (value is MirDefaultConstant) != (argument.Default is not null)
+						|| argument.Default is { } defaultValue && (value is not MirDefaultConstant literal || literal.Value != defaultValue))
+					{
+						return false;
+					}
+
+					previous = id;
+				}
+
+				return true;
+			}
+
+			bool VerifyAssembly(MirInlineAsm assembly, int use)
+			{
+				if (assembly.Template is null || assembly.Operands.IsDefault || assembly.Clobbers.IsDefault
+					|| (assembly.Options & ~(AsmOptions.Volatile | AsmOptions.AlignStack | AsmOptions.Intel)) != 0
+					|| !assembly.Clobbers.All(InlineAsmValidator.IsValidClobber))
+					return false;
+
+				var outputs = 0;
+				MirValueId? previous = null;
+				foreach (var operand in assembly.Operands)
+				{
+					if (!ScalarPrimitiveFacts.IsScalar(operand.Type) || !InlineAsmValidator.IsValidConstraint(operand.Constraint))
+						return false;
+
+					if (operand.Constraint.StartsWith('='))
+					{
+						if (operand.Input is not null || operand.Output is not { } output || !LocalAvailable(output, use)
+							|| GetLocal(output) is not { IsHeapAllocated: false } slot || !slot.Type.Equals(operand.Type)
+							|| !assembly.Type.Equals(operand.Type) || ++outputs != 1)
+							return false;
+					}
+					else
+					{
+						if (operand.Output is not null || operand.Input is not { } input || Value(input, use) is not { } value
+							|| !value.Type.Equals(operand.Type) || previous is { } earlier && !Before(earlier, input))
+							return false;
+
+						previous = input;
+					}
+				}
+
+				return (outputs == 0) == assembly.Type.Equals(TypeSymbol.Void.Identity);
 			}
 
 			bool VerifyCall(MirInvoke call, int use)

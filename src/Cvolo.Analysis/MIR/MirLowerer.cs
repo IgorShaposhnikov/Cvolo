@@ -74,8 +74,7 @@ internal sealed class MirLowerer
 
 		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes)
 			|| body.Locals.Any(local => !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes))
-			|| body.NativeExport is not null || body.LambdaOrigin is not null
-			|| body.ForwardingThunk is not null || body.AllowsUnsafe)
+			|| body.LambdaOrigin is not null || body.ForwardingThunk is not null)
 		{
 			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, body.Root.Origin, "Unsupported storage or callable contract.");
 		}
@@ -196,7 +195,7 @@ internal sealed class MirLowerer
 					LowerJump(jump);
 					break;
 
-				case HirBlock block when !block.IsUnsafe && block.StreamInterpolationSegmentCount is null:
+				case HirBlock block when block.StreamInterpolationSegmentCount is null:
 					LowerBlock(block, region.Id);
 					break;
 
@@ -739,7 +738,7 @@ internal sealed class MirLowerer
 	/// </summary>
 	private void LowerBlock(HirBlock block, HirRegionId scope)
 	{
-		_builder.AddScope(block.Body, scope);
+		_builder.AddScope(block.Body, scope, block.IsUnsafe);
 		var entry = _builder.CreateBlock(block.Body.Id);
 		Goto(block.Origin, entry);
 		_builder.SelectBlock(entry);
@@ -1315,7 +1314,16 @@ internal sealed class MirLowerer
 			return _builder.AppendPlace(new MirSliceAddress(sliceIndex.Origin, sliceIndex.Type, slice, index, length));
 		}
 
-		if (operation is HirGlobalPlace global && _source.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false }
+		if (operation is HirRawDereferencePlace rawDereference)
+			return _builder.AppendPlace(new MirRawDereference(rawDereference.Origin, rawDereference.Type, LowerValue(rawDereference.Pointer)));
+
+		if (operation is HirRawIndexPlace rawIndex)
+			return _builder.AppendPlace(new MirRawIndex(rawIndex.Origin, rawIndex.Type, LowerValue(rawIndex.Pointer), LowerValue(rawIndex.Index)));
+
+		if (operation is HirRawUnionFieldPlace rawField)
+			return _builder.AppendPlace(new MirRawUnionAddress(rawField.Origin, rawField.Type, rawField.IsWritable, LowerPlace(rawField.Receiver), rawField.FieldOrdinal));
+
+		if (operation is HirGlobalPlace global && _source.GlobalStorage.ContainsKey(global.Global)
 			&& MirTypeContracts.SupportsValue(global.Type, _source.StorageShapes))
 			return _builder.AppendPlace(new MirGlobalAddress(global.Origin, global.Type, global.IsWritable, global.Global));
 
@@ -1353,6 +1361,38 @@ internal sealed class MirLowerer
 		var operation = _source.GetOperation(id);
 		switch (operation)
 		{
+			case HirString literal:
+				return _builder.AppendValue(new MirStringConstant(literal.Origin, literal.Type, literal.Value));
+
+			case HirStringView view:
+				return _builder.AppendValue(new MirStringView(view.Origin, view.Type, LowerPlace(view.Storage), view.Kind));
+
+			case HirStringComparison comparison:
+				return _builder.AppendValue(new MirStringComparison(comparison.Origin, comparison.Operator, LowerValue(comparison.Left), LowerValue(comparison.Right)));
+
+			case HirRawNull literal:
+				return _builder.AppendValue(new MirRawNull(literal.Origin, literal.Type));
+
+			case HirRawAddress address:
+				return _builder.AppendValue(new MirRawAddress(address.Origin, address.Type, LowerPlace(address.Place)));
+
+			case HirRawCast cast:
+				return _builder.AppendValue(new MirRawCast(cast.Origin, cast.Type, cast.SourceType, LowerValue(cast.Operand), cast.Kind));
+
+			case HirRawBinary binary:
+				return _builder.AppendValue(new MirRawBinary(binary.Origin, binary.Type, binary.PointerType, binary.Operator,
+					binary.Builtin, LowerValue(binary.Left), LowerValue(binary.Right)));
+
+			case HirRawUnionValue union:
+				return _builder.AppendValue(new MirRawUnionValue(union.Origin, union.Type, union.FieldOrdinal, LowerValue(union.Value)));
+
+			case HirInlineAsm assembly:
+			{
+				var operands = assembly.Operands.Select(operand => new MirAsmOperand(operand.Name, operand.Constraint, operand.Type,
+					operand.Input is { } input ? LowerValue(input) : null, operand.Output)).ToImmutableArray();
+				return _builder.AppendValue(new MirInlineAsm(assembly.Origin, assembly.Type, assembly.Template, operands, assembly.Clobbers, assembly.Options));
+			}
+
 			case HirInteger literal:
 				return _builder.AppendValue(new MirIntegerConstant(literal.Origin, literal.Type, literal.Value));
 
@@ -1427,6 +1467,17 @@ internal sealed class MirLowerer
 				return _builder.AppendValue(new MirStructValue(structure.Origin, structure.Type, fields));
 			}
 
+			case HirArrayReplication replication:
+			{
+				var elements = ImmutableArray.CreateBuilder<MirValueId>(replication.Extent);
+				for (var index = 0; index < replication.Extent; index++)
+				{
+					elements.Add(LowerValue(replication.Element));
+				}
+
+				return _builder.AppendValue(new MirArrayValue(replication.Origin, replication.Type, elements.MoveToImmutable()));
+			}
+
 			case HirArrayValue array:
 			{
 				var elements = array.Elements.Select(LowerValue).ToImmutableArray();
@@ -1491,6 +1542,9 @@ internal sealed class MirLowerer
 
 			case HirCatchValue catcher:
 				return LowerCatchValue(catcher);
+
+			case HirCall call when MirTypeContracts.SupportsNativeCall(call.Selection, _source.StorageShapes) && call.NativeAbi is { } abi:
+				return _builder.AppendValue(new MirNativeInvoke(call.Origin, call.Type, call.Selection, abi, LowerArguments(call), call.VariadicConversions));
 
 			case HirCall call when MirTypeContracts.SupportsCall(call.Selection, _source.StorageShapes):
 				return LowerCall(call);

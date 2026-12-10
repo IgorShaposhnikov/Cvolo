@@ -1,3 +1,6 @@
+using Cvolo.Analysis.ABI;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
@@ -31,6 +34,7 @@ internal sealed record MirScope(HirRegionId Id, HirRegionId? Parent, HirOrigin O
 	/// flags must be determined on the incoming edge by ownership analysis.
 	/// </summary>
 	internal ImmutableArray<HirLocalId> OwnedCleanup { get; init; } = [];
+	internal bool IsUnsafe { get; init; }
 }
 
 /// <summary>
@@ -88,6 +92,44 @@ internal sealed record MirResultValue(HirOrigin Origin, TypeIdentity Type, int V
 /// its active payload consumes the container and transfers responsibility.
 /// </summary>
 internal sealed record MirResultPayload(HirOrigin Origin, TypeIdentity Type, MirValueId Result, int VariantOrdinal) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Static string data and borrowed character-storage views are distinct.
+/// Equality retains the selected address comparison contract.
+/// </summary>
+internal sealed record MirStringConstant(HirOrigin Origin, TypeIdentity Type, string Value) : MirValueInstruction(Origin, Type);
+internal sealed record MirStringView(HirOrigin Origin, TypeIdentity Type, MirPlaceId Storage, CallArgumentConversionKind Kind) : MirValueInstruction(Origin, Type);
+internal sealed record MirStringComparison(HirOrigin Origin, string Operator, MirValueId Left, MirValueId Right) : MirValueInstruction(Origin, TypeSymbol.Bool.Identity);
+
+/// <summary>
+/// Raw operations retain their source operand types and ordering. They do
+/// not establish a safe loan or imply bounds or null checks.
+/// </summary>
+internal sealed record MirRawNull(HirOrigin Origin, TypeIdentity Type) : MirValueInstruction(Origin, Type);
+internal sealed record MirRawAddress(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place) : MirValueInstruction(Origin, Type);
+internal sealed record MirRawCast(HirOrigin Origin, TypeIdentity Type, TypeIdentity SourceType, MirValueId Operand, HirRawCastKind Kind) : MirValueInstruction(Origin, Type);
+internal sealed record MirRawBinary(HirOrigin Origin, TypeIdentity Type, TypeIdentity PointerType, string Operator,
+	BuiltinBinaryOperatorKind Builtin, MirValueId Left, MirValueId Right) : MirValueInstruction(Origin, Type);
+internal sealed record MirRawDereference(HirOrigin Origin, TypeIdentity Type, MirValueId Pointer) : MirPlaceInstruction(Origin, Type, true);
+internal sealed record MirRawIndex(HirOrigin Origin, TypeIdentity Type, MirValueId Pointer, MirValueId Index) : MirPlaceInstruction(Origin, Type, true);
+internal sealed record MirRawUnionAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirPlaceId Receiver, int FieldOrdinal) : MirPlaceInstruction(Origin, Type, IsWritable);
+internal sealed record MirRawUnionValue(HirOrigin Origin, TypeIdentity Type, int FieldOrdinal, MirValueId Value) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Native transport is the selected ABI, including the physical promotions
+/// of variadic operands. No hidden backend arguments enter this vector.
+/// </summary>
+internal sealed record MirNativeInvoke(HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
+	AbiSignatureIdentity Abi, ImmutableArray<MirValueId> Arguments, ImmutableArray<AbiScalarConversion> VariadicConversions) : MirValueInstruction(Origin, Type);
+
+internal sealed record MirAsmOperand(string? Name, string Constraint, TypeIdentity Type, MirValueId? Input, HirLocalId? Output);
+
+/// <summary>
+/// Inline assembly retains the written operands and conservative memory
+/// effects. The output slot is a typing contract, not an implicit store.
+/// </summary>
+internal sealed record MirInlineAsm(HirOrigin Origin, TypeIdentity Type, string Template,
+	ImmutableArray<MirAsmOperand> Operands, ImmutableArray<string> Clobbers, AsmOptions Options) : MirValueInstruction(Origin, Type);
 
 internal sealed record MirCharacterConstant(HirOrigin Origin, TypeIdentity Type, char Value) : MirValueInstruction(Origin, Type);
 internal sealed record MirDefaultConstant(HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : MirValueInstruction(Origin, Type);
@@ -378,6 +420,8 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 	internal TypeIdentity? ConstructorOwner { get; init; }
 	internal TypeIdentity? DestructorOwner { get; init; }
 	internal bool HasDelegation { get; init; }
+	internal bool AllowsUnsafe { get; init; }
+	internal HirNativeExport? NativeExport { get; init; }
 	internal ImmutableDictionary<TypeIdentity, HirGlobalStorage> GlobalStorage { get; init; } = ImmutableDictionary<TypeIdentity, HirGlobalStorage>.Empty;
 }
 
