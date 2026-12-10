@@ -81,6 +81,25 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.True(HirVerifier.IsValid(body));
 	}
 
+	/// <summary>
+	/// An operation outside the closed vocabulary must not reach lowering,
+	/// even when its revision, ordinal and source origin are otherwise valid.
+	/// </summary>
+	[Fact]
+	public void VerifierRejectsUnknownExecutableOperation()
+	{
+		var (_, context) = AnalyzeProject(File);
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var returned = Assert.Single(body.Operations.OfType<HirReturn>());
+		var unknown = new UnknownOperation(returned.Id, returned.Origin);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(returned.Id.Ordinal, unknown) }));
+	}
+
+	private sealed record UnknownOperation(HirOperationId Id, HirOrigin Origin) : HirOperation(Id, Origin);
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]
