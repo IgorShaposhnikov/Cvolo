@@ -139,7 +139,10 @@ internal sealed class MirBuilder(HirBody source)
 			DestructorOwner = source.DestructorOwner,
 			HasDelegation = source.Delegation is not null,
 			AllowsUnsafe = source.AllowsUnsafe,
-			NativeExport = source.NativeExport
+			NativeExport = source.NativeExport,
+			LambdaOrigin = source.LambdaOrigin,
+			CaptureSlots = source.CaptureSlots,
+			ForwardingThunk = source.ForwardingThunk
 		};
 	}
 

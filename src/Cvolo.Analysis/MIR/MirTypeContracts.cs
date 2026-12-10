@@ -36,6 +36,10 @@ internal static class MirTypeContracts
 			var nominal = candidate.IsNominalDeclaration || candidate.ConstructedArity > 0;
 			var valid = shape switch
 			{
+				HirDelegateShape callable => nominal && !callable.Parameters.IsDefault
+					&& (ScalarPrimitiveFacts.IsScalar(callable.ReturnType) || callable.ReturnType.Equals(TypeSymbol.Void.Identity))
+					&& callable.Parameters.All(ScalarPrimitiveFacts.IsScalar)
+					&& (callable.NativeAbi is null || callable.NativeAbi.MatchesNativeSourceSignature(callable.ReturnType, callable.Parameters)),
 				HirEnumShape enumeration => candidate.IsNominalDeclaration && HirVerifier.IsValidEnumStorage(enumeration),
 				HirStructShape structure => nominal && !structure.Fields.IsDefault
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
@@ -143,12 +147,29 @@ internal static class MirTypeContracts
 
 		return shapes.GetValueOrDefault(type) switch
 		{
-			HirRawPointerShape or HirEnumShape { HasExplicitStorageType: true } => true,
+			HirRawPointerShape or HirDelegateShape { NativeAbi: not null } or HirEnumShape { HasExplicitStorageType: true } => true,
 			HirArrayShape array => IsNativeObject(array.Element, shapes),
 			HirRawUnionShape union => union.Fields.All(field => IsNativeObject(field.Type, shapes)),
 			HirStructShape { IsSequentialLayout: true, Destructor: null } structure => structure.Fields.All(field => IsNativeObject(field.Type, shapes)),
 			_ => false
 		};
+	}
+
+	internal static bool MatchesDelegateSignature(HirDelegateShape shape, HirSignature signature)
+	{
+		return shape.ReturnType.Equals(signature.ReturnType) && !signature.Parameters.IsDefault
+			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && parameter.Default is null)
+			&& shape.Parameters.SequenceEqual(signature.Parameters.Select(parameter => parameter.Type));
+	}
+
+	internal static bool SupportsDelegateCall(HirCallSelection selection, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return !selection.Arguments.IsDefault && selection.IsValid() && selection.IsDelegate && !selection.IsVariadic
+			&& selection.Kind == CallableKind.Free && selection.Receiver is null && selection.Intrinsic is null
+			&& selection.WrittenArgumentCount == selection.Arguments.Length
+			&& shapes.GetValueOrDefault(selection.Signature.Callable) is HirDelegateShape shape
+			&& SupportsValue(shape.Type, shapes) && (shape.NativeAbi is not null) == selection.IsNative
+			&& MatchesDelegateSignature(shape, selection.Signature);
 	}
 
 	internal static bool SupportsNativeCall(HirCallSelection selection, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)

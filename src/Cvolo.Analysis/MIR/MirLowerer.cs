@@ -73,8 +73,7 @@ internal sealed class MirLowerer
 			return new MirUnavailableBody(MirUnavailableKind.InvalidHir, body.Root.Origin, "Invalid concrete HIR.");
 
 		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes)
-			|| body.Locals.Any(local => !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes))
-			|| body.LambdaOrigin is not null || body.ForwardingThunk is not null)
+			|| body.Locals.Any(local => !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes)))
 		{
 			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, body.Root.Origin, "Unsupported storage or callable contract.");
 		}
@@ -1302,16 +1301,16 @@ internal sealed class MirLowerer
 		if (operation is HirSliceIndexPlace sliceIndex)
 		{
 			var slice = LowerValue(sliceIndex.Slice);
-			var index = LowerValue(sliceIndex.Index);
+			var sliceSubscript = LowerValue(sliceIndex.Index);
 			var length = _builder.AppendValue(new MirSliceLength(sliceIndex.Origin, slice));
 			var scope = _builder.CurrentScope;
 			var valid = _builder.CreateBlock(scope);
 			var invalid = _builder.CreateBlock(scope);
-			_builder.Terminate(new MirSliceBoundsBranch(sliceIndex.Origin, slice, index, length, _builder.Edge(valid), _builder.Edge(invalid)));
+			_builder.Terminate(new MirSliceBoundsBranch(sliceIndex.Origin, slice, sliceSubscript, length, _builder.Edge(valid), _builder.Edge(invalid)));
 			_builder.SelectBlock(invalid);
 			_builder.Terminate(new MirTrap(sliceIndex.Origin, MirTrapKind.Bounds));
 			_builder.SelectBlock(valid);
-			return _builder.AppendPlace(new MirSliceAddress(sliceIndex.Origin, sliceIndex.Type, slice, index, length));
+			return _builder.AppendPlace(new MirSliceAddress(sliceIndex.Origin, sliceIndex.Type, slice, sliceSubscript, length));
 		}
 
 		if (operation is HirRawDereferencePlace rawDereference)
@@ -1385,6 +1384,20 @@ internal sealed class MirLowerer
 
 			case HirRawUnionValue union:
 				return _builder.AppendValue(new MirRawUnionValue(union.Origin, union.Type, union.FieldOrdinal, LowerValue(union.Value)));
+
+			case HirFunctionDelegate function:
+				return _builder.AppendValue(new MirFunctionDelegate(function.Origin, function.Type, function.Target, LowerGenerated(function.Thunk, function)));
+
+			case HirBoundMethodDelegate method:
+				return _builder.AppendValue(new MirBoundMethodDelegate(method.Origin, method.Type, method.Target,
+					LowerValue(method.ReceiverBorrow), LowerGenerated(method.Thunk, method)));
+
+			case HirLambda lambda:
+				return _builder.AppendValue(new MirLambda(lambda.Origin, lambda.Type, LowerGenerated(lambda.Implementation, lambda),
+					lambda.Captures.Select(LowerValue).ToImmutableArray()));
+
+			case HirNativeFunctionAddress address:
+				return _builder.AppendValue(new MirNativeFunctionAddress(address.Origin, address.Type, address.Target, address.Abi));
 
 			case HirInlineAsm assembly:
 			{
@@ -1543,6 +1556,10 @@ internal sealed class MirLowerer
 			case HirCatchValue catcher:
 				return LowerCatchValue(catcher);
 
+			case HirCall call when MirTypeContracts.SupportsDelegateCall(call.Selection, _source.StorageShapes) && call.DelegateValue is { } callable:
+				return _builder.AppendValue(new MirDelegateInvoke(call.Origin, call.Type, call.Selection, LowerValue(callable),
+					LowerArguments(call), call.NativeAbi));
+
 			case HirCall call when MirTypeContracts.SupportsNativeCall(call.Selection, _source.StorageShapes) && call.NativeAbi is { } abi:
 				return _builder.AppendValue(new MirNativeInvoke(call.Origin, call.Type, call.Selection, abi, LowerArguments(call), call.VariadicConversions));
 
@@ -1584,6 +1601,19 @@ internal sealed class MirLowerer
 		}
 
 		return arguments.MoveToImmutable();
+	}
+
+	/// <summary>
+	/// Every generated callable has its own graph revision. Failure to
+	/// lower a reachable generated body prevents publication of its parent.
+	/// </summary>
+	private static MirBody LowerGenerated(HirBody source, HirOperation owner)
+	{
+		var result = Lower(new HirConcreteBody(source));
+		if (result is MirLoweredBody lowered)
+			return lowered.Body;
+
+		throw new UnsupportedOperation(owner.Origin, ((MirUnavailableBody)result).Reason);
 	}
 
 	private static UnsupportedOperation Unsupported(HirOperation operation)

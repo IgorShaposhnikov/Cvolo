@@ -122,6 +122,23 @@ internal sealed record MirRawUnionValue(HirOrigin Origin, TypeIdentity Type, int
 internal sealed record MirNativeInvoke(HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
 	AbiSignatureIdentity Abi, ImmutableArray<MirValueId> Arguments, ImmutableArray<AbiScalarConversion> VariadicConversions) : MirValueInstruction(Origin, Type);
 
+/// <summary>
+/// Delegate formation retains an independently lowered callable body,
+/// not an embedded executable HIR or a physical code address.
+/// </summary>
+internal sealed record MirFunctionDelegate(HirOrigin Origin, TypeIdentity Type, HirSignature Target, MirBody Thunk) : MirValueInstruction(Origin, Type);
+internal sealed record MirBoundMethodDelegate(HirOrigin Origin, TypeIdentity Type, HirSignature Target, MirValueId Receiver, MirBody Thunk) : MirValueInstruction(Origin, Type);
+internal sealed record MirLambda(HirOrigin Origin, TypeIdentity Type, MirBody Implementation, ImmutableArray<MirValueId> Captures) : MirValueInstruction(Origin, Type);
+internal sealed record MirNativeFunctionAddress(HirOrigin Origin, TypeIdentity Type, HirSignature Target, AbiSignatureIdentity Abi) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// The callable value is evaluated before the effective arguments.
+/// Safe and native transports are distinct; only the native form has
+/// an ABI identity and neither invents hidden source parameters.
+/// </summary>
+internal sealed record MirDelegateInvoke(HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection, MirValueId Callable,
+	ImmutableArray<MirValueId> Arguments, AbiSignatureIdentity? NativeAbi) : MirValueInstruction(Origin, Type);
+
 internal sealed record MirAsmOperand(string? Name, string Constraint, TypeIdentity Type, MirValueId? Input, HirLocalId? Output);
 
 /// <summary>
@@ -422,6 +439,9 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 	internal bool HasDelegation { get; init; }
 	internal bool AllowsUnsafe { get; init; }
 	internal HirNativeExport? NativeExport { get; init; }
+	internal HirOrigin? LambdaOrigin { get; init; }
+	internal ImmutableArray<HirCaptureSlot> CaptureSlots { get; init; } = [];
+	internal HirForwardingThunk? ForwardingThunk { get; init; }
 	internal ImmutableDictionary<TypeIdentity, HirGlobalStorage> GlobalStorage { get; init; } = ImmutableDictionary<TypeIdentity, HirGlobalStorage>.Empty;
 }
 
