@@ -39,6 +39,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly ImmutableDictionary<TypeIdentity, HirGlobalStorage>.Builder _globals =
 		ImmutableDictionary.CreateBuilder<TypeIdentity, HirGlobalStorage>();
 	private readonly Dictionary<CallExpressionSyntax, HirOperationId> _calls = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<BorrowExpressionSyntax, HirOperationId> _capturedLoans = new(ReferenceEqualityComparer.Instance);
 
 	private readonly Dictionary<LambdaExpressionSyntax, Publication> _nestedBodies = new(ReferenceEqualityComparer.Instance);
 
@@ -2722,7 +2723,30 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| !place.Type.Equals(shape.Referent) || shape.IsMutable && !place.IsWritable)
 			return null;
 
-		return Add(new HirBorrow(NextId(), Origin(borrow), type, place.Id, shape.IsMutable));
+		if (!context.ResolvedCapturedIndexLoans.TryGetValue(borrow, out var selected))
+			return Add(new HirBorrow(NextId(), Origin(borrow), type, place.Id, shape.IsMutable));
+
+		if (!ReferenceEquals(selected.Place, borrow.Expression) || place is not HirIndexPlace)
+			return null;
+
+		var conflicts = ImmutableArray.CreateBuilder<HirOperationId>();
+		foreach (var earlier in selected.Conflicts)
+		{
+			if (!_capturedLoans.TryGetValue(earlier, out var id))
+				return null;
+
+			conflicts.Add(id);
+		}
+
+		var loan = Add(new HirBorrow(NextId(), Origin(borrow), type, place.Id, shape.IsMutable)
+		{
+			CapturesIndex = true,
+			ConflictingLoans = conflicts.ToImmutable()
+		});
+		if (!_capturedLoans.TryAdd(borrow, loan.Id))
+			return null;
+
+		return loan;
 	}
 
 	private HirDereferencePlace? Dereference(HirValue reference)

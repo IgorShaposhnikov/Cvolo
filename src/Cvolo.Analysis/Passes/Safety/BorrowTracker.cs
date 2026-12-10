@@ -1,4 +1,10 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Borrowing;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -16,6 +22,10 @@ namespace Cvolo.Analysis.Passes.Safety;
 internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSyntax, string?> getBaseIdentifierName, Func<SafetyTier> getCurrentTier)
 {
 	private readonly List<BorrowSymbol> _activeBorrows = [];
+	private readonly Dictionary<string, DirectLoan> _indexedLoans = [];
+	private readonly Stack<BlockStatementSyntax> _loanBlocks = [];
+
+	private sealed record DirectLoan(VariableSymbol Root, BlockStatementSyntax Block, BorrowExpressionSyntax Borrow, IndexExpressionSyntax Place);
 	private readonly Dictionary<string, (string BorrowedName, bool IsMutable, int LastUseEnd, TextSpan DeclSpan)> _activeRefs = [];
 	private readonly Dictionary<string, HashSet<string>> _parentLocks = [];
 	// Entry snapshots protect outer references from inner-block NLL scans that
@@ -41,6 +51,8 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	public void Reset()
 	{
 		_activeBorrows.Clear();
+		_indexedLoans.Clear();
+		_loanBlocks.Clear();
 		_activeRefs.Clear();
 		_parentLocks.Clear();
 		_protectedRefScopes.Clear();
@@ -50,8 +62,9 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	public bool HasParentLock(string name) => _parentLocks.ContainsKey(name);
 
 	/// <summary>Captures the borrow state visible on entry to a lexical block.</summary>
-	public BlockState CaptureBlockState()
+	public BlockState CaptureBlockState(BlockStatementSyntax block)
 	{
+		_loanBlocks.Push(block);
 		var state = new BlockState(_activeBorrows.Count, new HashSet<string>(_activeRefs.Keys));
 		_protectedRefScopes.Push(state.RefNames);
 		return state;
@@ -66,14 +79,14 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 		// The child block has finished: outer borrows become eligible for
 		// release when control returns to the enclosing block's NLL scan.
 		_protectedRefScopes.Pop();
+		_loanBlocks.Pop();
 		if (_activeBorrows.Count > state.BorrowCount)
 			_activeBorrows.RemoveRange(state.BorrowCount, _activeBorrows.Count - state.BorrowCount);
 
 		var refsToRemove = _activeRefs.Keys.Where(k => !state.RefNames.Contains(k)).ToList();
 		foreach (var name in refsToRemove)
 		{
-			_activeRefs.Remove(name);
-			ReleaseParentLock(name);
+			RemoveBorrower(name);
 		}
 
 		return refsToRemove;
@@ -92,14 +105,15 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	/// Applies declaration-time borrow exclusivity rules for explicit <c>ref</c>/<c>refvar</c>
 	/// bindings and registers the borrow when a base identifier can be determined.
 	/// </summary>
-	public void VerifyDeclarationBorrow(VariableDeclarationSyntax varDecl)
+	public void VerifyDeclarationBorrow(VariableDeclarationSyntax varDecl, SymbolTable scope, FunctionDeclarationSyntax function)
 	{
-		if ((varDecl.Type == "refvar" || varDecl.Type == "ref") && varDecl.Initializer is BorrowExpressionSyntax borrow)
+		var direct = DirectIndexedLoan(varDecl, scope);
+		if ((varDecl.Type is "refvar" or "ref" || direct is not null) && varDecl.Initializer is BorrowExpressionSyntax borrow)
 		{
 			var borrowedName = _getBaseIdentifierName(borrow.Expression);
 			if (borrowedName != null)
 			{
-				var isMutable = varDecl.Type == "refvar";
+				var isMutable = direct is not null ? borrow.IsMutable : varDecl.Type == "refvar";
 
 				// The unbound tier suspends *exclusive* borrow diagnostics, not provenance
 				// bookkeeping. Record its syntactic origin and NLL lifetime without
@@ -113,7 +127,14 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 				if (_getCurrentTier() != SafetyTier.Safe)
 					return;
 
-				// Array Index Locking: borrowing any element blocks all other element borrows.
+				if (direct is not null && TryResolveCapturedLoan(varDecl, direct, function))
+				{
+					RegisterBorrow(varDecl.Name, borrowedName, isMutable, varDecl.Span);
+					_indexedLoans[varDecl.Name] = direct;
+					return;
+				}
+
+				// Outside the closed direct loan domain keep the existing conservative restrictions.
 				var isIndexBorrow = borrow.Expression is IndexExpressionSyntax;
 				if (isIndexBorrow && _parentLocks.ContainsKey(borrowedName))
 				{
@@ -130,8 +151,84 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 				}
 
 				RegisterBorrow(varDecl.Name, borrowedName, isMutable, varDecl.Span);
+				if (direct is not null)
+					_indexedLoans[varDecl.Name] = direct;
 			}
 		}
+	}
+
+	/// <summary>
+	/// Recognizes the exact owned local backing and the actual evaluated
+	/// index expression. A reference alias is not an eligible backing.
+	/// </summary>
+	private DirectLoan? DirectIndexedLoan(VariableDeclarationSyntax declaration, SymbolTable scope)
+	{
+		if (_loanBlocks.Count == 0 || declaration.Initializer is not BorrowExpressionSyntax borrow
+			|| borrow.Expression is not IndexExpressionSyntax { Left: IdentifierExpressionSyntax id } place
+			|| scope.Lookup(id.Name) is not VariableSymbol
+			{
+				IsGlobal: false, IsHeapAllocated: false, IsMoved: false, IsMutable: true, Origin: OriginKind.Local,
+				Type: ArrayTypeSymbol array
+			} root
+			|| array.ElementType is not StructTypeSymbol
+			|| !OwnershipTypeFacts.NeedsDestruction(array.ElementType, context)
+			|| !context.VariableSymbols.TryGetValue(declaration, out var symbol)
+			|| symbol.Type is not PointerTypeSymbol reference || !reference.ReferencedType.Equals(array.ElementType)
+			|| reference.IsMutable != borrow.IsMutable)
+			return null;
+
+		return new DirectLoan(root, _loanBlocks.Peek(), borrow, place);
+	}
+
+	/// <summary>
+	/// P04 only admits a new combination of loans when every active loan
+	/// on the same backing is represented, and the restricted declaration
+	/// domain rules out retained or rebound aliases. Other cases retain
+	/// the prior compile-time rejection.
+	/// </summary>
+	private bool TryResolveCapturedLoan(VariableDeclarationSyntax declaration, DirectLoan current, FunctionDeclarationSyntax function)
+	{
+		var active = _activeBorrows.Where(loan => loan.BorrowedName == current.Root.Name).ToArray();
+		if (active.Length == 0 || !_parentLocks.TryGetValue(current.Root.Name, out var locked)
+			|| locked.Count != active.Length
+			|| !CapturedIndexLoanDomain.IsClosed(context, function, current.Block, current.Root))
+			return false;
+
+		var conflicts = ImmutableArray.CreateBuilder<BorrowExpressionSyntax>();
+		var previous = new List<DirectLoan>();
+		foreach (var loan in active)
+		{
+			if (!_indexedLoans.TryGetValue(loan.BorrowerName, out var prior)
+				|| !ReferenceEquals(prior.Root, current.Root) || !ReferenceEquals(prior.Block, current.Block))
+				return false;
+
+			previous.Add(prior);
+			if (!current.Borrow.IsMutable && !loan.IsMutable)
+				continue;
+
+			if (MovePathBuilder.TryGetConstantIndex(current.Place.Index, out var currentIndex)
+				&& MovePathBuilder.TryGetConstantIndex(prior.Place.Index, out var previousIndex))
+			{
+				if (currentIndex == previousIndex)
+				{
+					context.Diagnostics.Report(context.CurrentUnit!.Context, declaration.Span,
+						$"Cannot borrow '{current.Root.Name}[{currentIndex}]' because an incompatible borrow is already active",
+						DiagnosticIds.CannotBorrowBecauseAnIncompatibleBorrowIsAlreadyActive);
+				}
+
+				continue;
+			}
+
+			conflicts.Add(prior.Borrow);
+		}
+
+		foreach (var prior in previous)
+		{
+			context.ResolvedCapturedIndexLoans.TryAdd(prior.Borrow, new CapturedIndexLoan(prior.Place, []));
+		}
+
+		context.ResolvedCapturedIndexLoans[current.Borrow] = new CapturedIndexLoan(current.Place, conflicts.ToImmutable());
+		return true;
 	}
 
 	/// <summary>
@@ -151,6 +248,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	public void RemoveBorrower(string borrowerName)
 	{
 		_activeRefs.Remove(borrowerName);
+		_indexedLoans.Remove(borrowerName);
 		_activeBorrows.RemoveAll(b => b.BorrowerName == borrowerName);
 		ReleaseParentLock(borrowerName);
 	}

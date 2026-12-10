@@ -283,7 +283,11 @@ internal sealed record MirGlobalAddress(HirOrigin Origin, TypeIdentity Type, boo
 /// Safe reference operations retain the referent and capability. Actual
 /// lifetime, alias and initialization validity remain flow obligations.
 /// </summary>
-internal sealed record MirBorrow(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place, bool IsMutable) : MirValueInstruction(Origin, Type);
+internal sealed record MirBorrow(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place, bool IsMutable) : MirValueInstruction(Origin, Type)
+{
+	internal bool CapturesIndex { get; init; }
+	internal ImmutableArray<MirValueId> ConflictingLoans { get; init; } = [];
+}
 internal sealed record MirQualifyReference(HirOrigin Origin, TypeIdentity Type, TypeIdentity SourceType, MirValueId Operand) : MirValueInstruction(Origin, Type);
 internal sealed record MirDereferenceAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirValueId Reference) : MirPlaceInstruction(Origin, Type, IsWritable);
 internal sealed record MirRebindReference(HirOrigin Origin, MirPlaceId Slot, MirValueId Value) : MirInstruction(Origin);
@@ -407,6 +411,14 @@ internal sealed record MirBoundsBranch(HirOrigin Origin, MirValueId Index, int E
 internal sealed record MirLiveBranch(HirOrigin Origin, MirPlaceId Place, MirEdge Live, MirEdge Unavailable) : MirTerminator(Origin);
 
 /// <summary>
+/// Compares the selected logical index with the captured indices of the
+/// earlier incompatible loans, not their addresses or source expressions.
+/// The failure edge terminates before forming the new reference.
+/// </summary>
+internal sealed record MirIndexConflictBranch(HirOrigin Origin, MirPlaceId Place, bool IsMutable,
+	ImmutableArray<MirValueId> ConflictingLoans, MirEdge Disjoint, MirEdge Conflict) : MirTerminator(Origin);
+
+/// <summary>
 /// Integer edge conditions are the selected primitive contract, including
 /// the original value width for a shift. Failure has no normal successor.
 /// </summary>
@@ -453,7 +465,8 @@ internal enum MirTrapKind
 	UnavailableOwner,
 	IntegerDomain,
 	FloatingIntegerRange,
-	UnmatchedEnum
+	UnmatchedEnum,
+	IndexConflict
 }
 
 internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminator(Origin);

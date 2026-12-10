@@ -823,7 +823,7 @@ internal static class HirVerifier
 					if (Use(borrow.Place) is not HirPlace borrowed
 						|| body.StorageShapes.GetValueOrDefault(borrow.Type) is not HirReferenceShape borrowShape
 						|| !borrowShape.Referent.Equals(borrowed.Type) || borrow.IsMutable != borrowShape.IsMutable
-						|| borrow.IsMutable && !borrowed.IsWritable)
+						|| borrow.IsMutable && !borrowed.IsWritable || !VerifyCapturedIndexLoan(body, borrow, borrowed))
 						return false;
 
 					break;
@@ -1824,6 +1824,39 @@ internal static class HirVerifier
 			HirResultShape result when ordinal == result.Err.Ordinal => result.Err.Payload,
 			_ => null
 		};
+	}
+
+	/// <summary>
+	/// Verifies the frozen identities of the earlier loans without treating
+	/// their captured index expressions as new evaluation operands.
+	/// </summary>
+	private static bool VerifyCapturedIndexLoan(HirBody body, HirBorrow borrow, HirPlace place)
+	{
+		if (borrow.ConflictingLoans.IsDefault || !borrow.CapturesIndex && !borrow.ConflictingLoans.IsEmpty)
+			return false;
+
+		if (!borrow.CapturesIndex)
+			return true;
+
+		if (place is not HirIndexPlace index || !IsOwned(body, index.Type)
+			|| body.GetOperation(index.Receiver) is not HirLocalPlace root || !root.IsWritable
+			|| body.Locals[root.Local.Ordinal].IsParameter
+			|| borrow.ConflictingLoans.Distinct().Count() != borrow.ConflictingLoans.Length)
+			return false;
+
+		foreach (var earlier in borrow.ConflictingLoans)
+		{
+			if (!ReferenceEquals(earlier.Revision, body.Revision) || earlier.Ordinal < 0 || earlier.Ordinal >= borrow.Id.Ordinal
+				|| body.GetOperation(earlier) is not HirBorrow { CapturesIndex: true } prior
+				|| !borrow.IsMutable && !prior.IsMutable
+				|| body.GetOperation(prior.Place) is not HirIndexPlace priorIndex
+				|| body.GetOperation(priorIndex.Receiver) is not HirLocalPlace priorRoot
+				|| priorRoot.Local != root.Local || priorIndex.Extent != index.Extent || !priorIndex.Type.Equals(index.Type)
+				|| body.GetOperation(index.Index) is HirInteger && body.GetOperation(priorIndex.Index) is HirInteger)
+				return false;
+		}
+
+		return true;
 	}
 
 	private static bool IsOwned(HirBody body, TypeIdentity type)

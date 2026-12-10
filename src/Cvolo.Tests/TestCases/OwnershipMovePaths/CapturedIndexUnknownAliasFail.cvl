@@ -1,0 +1,32 @@
+/// <summary>
+/// Feature: A retained or rebound reference invalidates the closed
+/// captured-index domain; unknown overlap is rejected (CVL4001).
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int main()
+{
+    var Resource[2] values =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 }
+    };
+    var int i = 0;
+    refvar Resource first = refvar values[i];
+    refvar Resource second = refvar values[1];
+    refvar Resource alias = refvar first;
+    return first.Id + second.Id + alias.Id;
+}

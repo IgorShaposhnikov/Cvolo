@@ -24,6 +24,7 @@ internal sealed class MirLowerer
 	private readonly MirBuilder _builder;
 	private readonly List<ExitFrame> _exitFrames = [];
 	private readonly Dictionary<HirRegionId, JumpTarget> _jumpTargets = [];
+	private readonly Dictionary<HirOperationId, MirValueId> _capturedLoans = [];
 	private int _cleanupDepth;
 
 	private sealed class CleanupAction(HirRegion region, HirRegionId owner, MirCleanupAction plan)
@@ -1576,10 +1577,41 @@ internal sealed class MirLowerer
 			{
 				var place = LowerPlace(borrow.Place);
 				if (_source.GetOperation(borrow.Place) is HirIndexPlace index && IsOwned(index.Type)
-					&& _source.GetOperation(index.Index) is not HirInteger)
+					&& (borrow.CapturesIndex || _source.GetOperation(index.Index) is not HirInteger))
 					GuardLive(borrow.Origin, place);
 
-				return _builder.AppendValue(new MirBorrow(borrow.Origin, borrow.Type, place, borrow.IsMutable));
+				if (!borrow.CapturesIndex)
+					return _builder.AppendValue(new MirBorrow(borrow.Origin, borrow.Type, place, borrow.IsMutable));
+
+				var conflicts = ImmutableArray.CreateBuilder<MirValueId>();
+				foreach (var prior in borrow.ConflictingLoans)
+				{
+					if (!_capturedLoans.TryGetValue(prior, out var captured))
+						throw Unsupported(borrow);
+
+					conflicts.Add(captured);
+				}
+
+				var selected = conflicts.ToImmutable();
+				if (!selected.IsEmpty)
+				{
+					var scope = _builder.CurrentScope;
+					var disjoint = _builder.CreateBlock(scope);
+					var conflict = _builder.CreateBlock(scope);
+					_builder.Terminate(new MirIndexConflictBranch(borrow.Origin, place, borrow.IsMutable, selected,
+						_builder.Edge(disjoint), _builder.Edge(conflict)));
+					_builder.SelectBlock(conflict);
+					_builder.Terminate(new MirTrap(borrow.Origin, MirTrapKind.IndexConflict));
+					_builder.SelectBlock(disjoint);
+				}
+
+				var loan = _builder.AppendValue(new MirBorrow(borrow.Origin, borrow.Type, place, borrow.IsMutable)
+				{
+					CapturesIndex = true,
+					ConflictingLoans = selected
+				});
+				_capturedLoans.Add(borrow.Id, loan);
+				return loan;
 			}
 
 			case HirReferenceQualification qualification:

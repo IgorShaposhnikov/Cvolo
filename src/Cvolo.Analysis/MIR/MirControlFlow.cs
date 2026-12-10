@@ -100,6 +100,7 @@ internal sealed class MirControlFlow
 			MirResultBranch result => [result.Ok, result.Err],
 			MirBoundsBranch bounds => [bounds.Valid, bounds.Invalid],
 			MirLiveBranch live => [live.Live, live.Unavailable],
+			MirIndexConflictBranch conflict => [conflict.Disjoint, conflict.Conflict],
 			MirIntegerBranch integer => [integer.Valid, integer.Invalid],
 			MirFloatCastBranch cast => [cast.Valid, cast.Invalid],
 			MirOptionBranch optional => [optional.Some, optional.None],

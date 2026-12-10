@@ -266,6 +266,12 @@ public sealed partial class BindingContext
 	public Dictionary<CallExpressionSyntax, IsLiveQuery> ResolvedIsLiveQueries { get; } = [];
 
 	/// <summary>
+	/// The closed set of captured direct array loans selected by safety
+	/// analysis. Consumers must compare the original evaluated indices.
+	/// </summary>
+	public Dictionary<BorrowExpressionSyntax, CapturedIndexLoan> ResolvedCapturedIndexLoans { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Ownership-consuming reads from runtime-selected elements of tracked local fixed arrays,
 	/// keyed by the source index expression so emission can clear the exact selected element flag
 	/// after the payload load.

@@ -289,6 +289,60 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
 	}
 
+	/// <summary>
+	/// Captured indices retain the original borrow occurrence and have a
+	/// separate liveness and conflict edge. Static disjointness and shared
+	/// read-only loans require no index comparison.
+	/// </summary>
+	[Theory]
+	[InlineData("Calculate", 1)]
+	[InlineData("KnownDistinct", 0)]
+	[InlineData("ReadOnly", 0)]
+	public void CapturedIndexLoansUseSelectedConflictSet(string name, int count)
+	{
+		var (hir, graph) = Lower("CapturedIndexLoans", name);
+		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(2, loans.Length);
+		Assert.Empty(loans[0].ConflictingLoans);
+		Assert.Equal(count, loans[1].ConflictingLoans.Length);
+		var guards = graph.Blocks.Select(block => block.Terminator).OfType<MirIndexConflictBranch>().ToArray();
+		Assert.Equal(count, guards.Length);
+		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirLiveBranch));
+
+		if (count == 0)
+			return;
+
+		var guard = Assert.Single(guards);
+		Assert.Equal(loans[0].Id, Assert.Single(loans[1].ConflictingLoans));
+		var prior = Assert.IsType<MirBorrow>(Value(graph, Assert.Single(guard.ConflictingLoans)));
+		var current = Assert.IsType<MirBorrow>(graph.Blocks[guard.Disjoint.Target.Ordinal].Instructions[0]);
+		Assert.Equal(guard.Place, current.Place);
+		Assert.Equal(guard.ConflictingLoans.ToArray(), current.ConflictingLoans.ToArray());
+		Assert.NotEqual(Assert.IsType<MirIndexAddress>(Place(graph, prior.Place)).Index,
+			Assert.IsType<MirIndexAddress>(Place(graph, current.Place)).Index);
+		Assert.Equal(MirTrapKind.IndexConflict, Assert.IsType<MirTrap>(graph.Blocks[guard.Conflict.Target.Ordinal].Terminator).Kind);
+	}
+
+	/// <summary>
+	/// A graph may not remove the selected comparison or substitute an
+	/// unrelated captured value for the earlier loan.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void RejectsMalformedCapturedIndexConflict(bool substituteIndex)
+	{
+		var (_, graph) = Lower("CapturedIndexLoans", "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirIndexConflictBranch);
+		var guard = Assert.IsType<MirIndexConflictBranch>(block.Terminator);
+		var place = Assert.IsType<MirIndexAddress>(Place(graph, guard.Place));
+		block = block with
+		{
+			Terminator = guard with { ConflictingLoans = substituteIndex ? [place.Index] : [] }
+		};
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");

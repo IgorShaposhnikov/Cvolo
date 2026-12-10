@@ -1914,6 +1914,35 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	private LLVMValueRef EmitBorrowExpression(BorrowExpressionSyntax expr)
 	{
+		if (BindingContext.ResolvedCapturedIndexLoans.TryGetValue(expr, out var loan))
+		{
+			if (loan.Place.Left is not IdentifierExpressionSyntax backing
+				|| Function.VariableTypes[backing.Name] is not ArrayTypeSymbol array)
+				throw new InvalidOperationException("Captured loan has no direct array backing.");
+
+			var evaluated = Emit(loan.Place.Index);
+			var (address, _, _, _) = aggregates.GetFieldPointer(loan.Place, evaluated);
+			var captured = IndexNormalizer.ToI32AfterBoundsCheck(Builder, evaluated);
+			var live = cleanup.LoadElementFlag(Function, backing.Name, array.Size, captured);
+			aggregates.GuardIndexedLoan(loan.Place, live, isConflict: false);
+
+			if (!loan.Conflicts.IsEmpty)
+			{
+				LLVMValueRef? disjoint = null;
+				foreach (var prior in loan.Conflicts)
+				{
+					var previous = Function.CapturedLoanIndices[prior];
+					var different = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, captured, previous, "loan_index_distinct");
+					disjoint = disjoint is { } condition ? Builder.BuildAnd(condition, different, "loan_disjoint_all") : different;
+				}
+
+				aggregates.GuardIndexedLoan(loan.Place, disjoint!.Value, isConflict: true);
+			}
+
+			Function.CapturedLoanIndices[expr] = captured;
+			return address;
+		}
+
 		if (expr.Expression is IdentifierExpressionSyntax id)
 		{
 			var (ptr, _, _, _) = aggregates.GetFieldPointer(id);

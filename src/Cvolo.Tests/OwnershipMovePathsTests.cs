@@ -24,6 +24,45 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		Assert.Equal("drop=2\nstate=1,0,1\nstate=1,1,1\ndrop=6\ndrop=5\ndrop=4\ndrop=3\ndrop=1", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Both optimization levels compare the original captured index, not
+	/// the variable after its mutation. A conflict is abort-only.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedIndexLoans", "-O0", false)]
+	[InlineData("CapturedIndexLoans", "-O3", false)]
+	[InlineData("CapturedIndexConflictPanic", "-O0", true)]
+	[InlineData("CapturedIndexConflictPanic", "-O3", true)]
+	public void CapturedIndexLoansExecuteWithOriginalIndices(string name, string optimization, bool conflicts)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflicts)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+			Assert.DoesNotContain("drop=", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("drop=2\ndrop=1\nsum=3\ndrop=2\ndrop=1\nknown=3\ndrop=2\ndrop=1\nreadonly=2", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
+	[Theory]
+	[InlineData("CapturedIndexKnownConflictFail", "CVL4013")]
+	[InlineData("CapturedIndexUnknownAliasFail", "CVL4001")]
+	public void CapturedIndexLoansRejectUnsupportedOverlap(string name, string diagnostic)
+	{
+		var (exitCode, _, stderr) = RunCompiler($"{Category}/{name}.cvl");
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains(diagnostic, stderr);
+	}
+
 	[Theory]
 	[InlineData("LiveLocalReassignment")]
 	[InlineData("LiveFieldReassignment")]
