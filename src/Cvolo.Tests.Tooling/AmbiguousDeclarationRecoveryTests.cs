@@ -187,7 +187,8 @@ public sealed class AmbiguousDeclarationRecoveryTests
         var context = analysis.BinderContext!;
         var call = Assert.Single(context.ResolvedCalls.Keys, node => node.FunctionName == "QueryRead");
         Assert.Equal(0, call.WrittenArgumentCount);
-        Assert.Equal(7UL, Assert.IsType<Cvolo.Core.AST.Expressions.IntegerLiteralExpressionSyntax>(Assert.Single(call.Arguments)).Value);
+        Assert.Empty(call.Arguments);
+        Assert.Equal(7UL, Assert.IsType<Cvolo.Core.AST.Expressions.IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(call))).Value);
         Assert.Same(analysis.UnitsByDocument[libraryId], context.ResolvedCalls[call].DeclaringUnit);
     }
 

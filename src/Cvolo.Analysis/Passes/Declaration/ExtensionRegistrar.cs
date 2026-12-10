@@ -138,10 +138,11 @@ internal sealed class ExtensionRegistrar(
 		// carrying its stable operator token as the source name.
 		var operatorFunctions = PrepareOperatorFunctions(extDecl, extendedType);
 
-		// Destructors register as ordinary extension methods named "~T" (void, this-only)
+		// Keep the original destructor declaration paired with its validation adapter.
+		var destructorMethods = extDecl.Destructors.ToDictionary(declaration => declaration.ToFunctionDeclaration());
 		foreach (var method in extDecl.Methods
-			.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration()))
-			.Concat(operatorFunctions))
+			.Concat(destructorMethods.Keys)
+			.Concat(operatorFunctions.Keys))
 		{
 			var isDestructor = method.Name.StartsWith('~');
 			if (isDestructor && !destructors.ValidateDeclaration(extDecl.ExtendedTypeName, extendedType, method))
@@ -270,6 +271,8 @@ internal sealed class ExtensionRegistrar(
 			context.Globals.Declare(newSymbol);
 			if (extDecl.Methods.Contains(method))
 				context.RegisterDeclaredExtensionSymbol(method, newSymbol);
+			else if (operatorFunctions.TryGetValue(method, out var declaredOperator))
+				context.RegisterDeclaredOperator(declaredOperator, newSymbol);
 
 			var overloadTable = isAssociated ? context.AssociatedFunctions : context.OverloadedFunctions;
 			if (!overloadTable.TryGetValue(baseMangledName, out var candidates))
@@ -285,6 +288,8 @@ internal sealed class ExtensionRegistrar(
 			if (isDestructor)
 			{
 				destructors.Register(extendedType, newSymbol);
+				if (destructorMethods.TryGetValue(method, out var declaration))
+					context.RegisterDeclaredDestructor(declaration, newSymbol);
 			}
 		}
 
@@ -380,6 +385,7 @@ internal sealed class ExtensionRegistrar(
 			}
 
 			registeredCtors.Add(ctorSymbol);
+			context.RegisterDeclaredConstructor(ctorDecl, ctorSymbol);
 		}
 	}
 
@@ -389,9 +395,9 @@ internal sealed class ExtensionRegistrar(
 	/// Rejected operators are reported here and dropped, so the loop itself stays unaware of the
 	/// operator rule set.
 	/// </summary>
-	private List<FunctionDeclarationSyntax> PrepareOperatorFunctions(ExtensionDeclarationSyntax extDecl, TypeSymbol extendedType)
+	private Dictionary<FunctionDeclarationSyntax, OperatorDeclarationSyntax> PrepareOperatorFunctions(ExtensionDeclarationSyntax extDecl, TypeSymbol extendedType)
 	{
-		var prepared = new List<FunctionDeclarationSyntax>(extDecl.Operators.Count);
+		var prepared = new Dictionary<FunctionDeclarationSyntax, OperatorDeclarationSyntax>(extDecl.Operators.Count, ReferenceEqualityComparer.Instance);
 		if (extDecl.Operators.Count == 0)
 			return prepared;
 
@@ -462,7 +468,7 @@ internal sealed class ExtensionRegistrar(
 				continue;
 			}
 
-			prepared.Add(op.ToFunctionDeclaration());
+			prepared.Add(op.ToFunctionDeclaration(), op);
 		}
 
 		return prepared;

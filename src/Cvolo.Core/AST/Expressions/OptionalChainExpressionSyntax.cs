@@ -15,9 +15,9 @@ namespace Cvolo.Core.AST.Expressions;
 /// <c>Some</c> path.
 /// </para>
 /// <para>
-/// Result lifting adds at most one synthetic <c>Option</c> layer: a member returning <c>U</c>
-/// yields <c>Option&lt;U&gt;</c>, a member already returning <c>Option&lt;U&gt;</c> yields
-/// <c>Option&lt;U&gt;</c> unchanged, and a member returning <c>void</c> yields <c>void</c>.
+/// Result lifting adds exactly one synthetic <c>Option</c> layer: a member returning <c>U</c>
+/// yields <c>Option&lt;U&gt;</c>, including when <c>U</c> is itself an Option.
+/// A member returning <c>void</c> yields <c>void</c>.
 /// </para>
 /// <para>
 /// <see cref="Arguments"/> is <see langword="null"/> for field access and a (possibly empty) list for

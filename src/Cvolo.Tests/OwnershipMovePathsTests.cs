@@ -68,7 +68,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("LiveFieldReassignment", "drop=1\nafter-field-reassign\ndrop=3\ndrop=2")]
 	[InlineData("PartialMoveField", "drop=1\nother=2\ndrop=2")]
 	[InlineData("SiblingFieldMove", "drop=1\nafter\ndrop=2")]
-	[InlineData("DeclMoveField", "x=1 other=2\ndrop=2\ndrop=1")]
+	// D06/P02: the moved-to local x exits before the earlier pair owner.
+	[InlineData("DeclMoveField", "x=1 other=2\ndrop=1\ndrop=2")]
 	[InlineData("ConditionalMoveThenReplace", "drop=1\nend\ndrop=2")]
 	[InlineData("ConditionalMoveTaken", "drop=1\nend\ndrop=2")]
 	[InlineData("ConditionalInitThenReplace", "end\ndrop=1")]
@@ -112,7 +113,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("FixedArray_UniformLiveWholeArrayAssignment_Accept", "drop=4\ndrop=3\nend\ndrop=2\ndrop=1")]
 	[InlineData("RefvarReplacement", "drop=1\nend\ndrop=2")]
 	[InlineData("RefvarFieldReplacement", "drop=1\nend\ndrop=3\ndrop=2")]
-	[InlineData("RefvarRebind", "drop=2\nend\ndrop=1\ndrop=3")]
+	// D06/P02: rebinding a reference does not reorder the owning locals b and a.
+	[InlineData("RefvarRebind", "drop=2\nend\ndrop=3\ndrop=1")]
 	public void Ownership_Replacement_E2E_Output(string caseName, string expectedStdout)
 	{
 		var fileName = $"{Category}/{caseName}.cvl";

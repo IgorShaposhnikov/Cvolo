@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using System.Security.Cryptography;
+using Cvolo.Analysis.HIR;
 using System.Text;
 using Cvolo.Analysis.Contracts;
 using Cvolo.Analysis.Symbols;
@@ -10,7 +12,7 @@ namespace Cvolo.Analysis;
 
 public sealed partial class BindingContext
 {
-	private readonly Dictionary<FunctionSymbol, TypeIdentity> _protocolImplementationIdentities = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionSymbol, TypeIdentity> _selectedCallableIdentities = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, (string Owner, CompilationUnitSyntax Unit)> _protocolDefaultOrigins = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<(TypeIdentity Subject, FunctionDeclarationSyntax Declaration), FunctionSymbol> _protocolDefaultImplementations = [];
 	private readonly HashSet<FunctionSymbol> _materializedProtocolImplementations = new(ReferenceEqualityComparer.Instance);
@@ -19,15 +21,46 @@ public sealed partial class BindingContext
 	/// Retains the exact selected callable, even when two symbols share a display signature.
 	/// These tokens never cross the compilation universe boundary.
 	/// </summary>
-	private TypeIdentity GetProtocolImplementationIdentity(FunctionSymbol implementation)
+	internal TypeIdentity GetSelectedCallableIdentity(FunctionSymbol implementation)
 	{
-		if (!_protocolImplementationIdentities.TryGetValue(implementation, out var identity))
+		if (!_selectedCallableIdentities.TryGetValue(implementation, out var identity))
 		{
 			identity = _typeUniverse.AllocateDeclaration();
-			_protocolImplementationIdentities.Add(implementation, identity);
+			_selectedCallableIdentities.Add(implementation, identity);
 		}
 
 		return identity;
+	}
+
+	/// <summary>
+	/// Freezes the requirements whose already selected materialized witness
+	/// was used by receiver overload selection. Default implementations are
+	/// read from the existing materialization registry, never instantiated here.
+	/// </summary>
+	internal ImmutableArray<HirConstraintWitness> CaptureSelectedReceiverEvidence(VariableSymbol receiver, TypeSymbol subject, FunctionSymbol selected)
+	{
+		var result = ImmutableArray.CreateBuilder<HirConstraintWitness>();
+		foreach (var proof in receiver.ProtocolProofs)
+		{
+			if (proof.IsAmbiguous || !proof.Subject.Equals(subject.Identity))
+				continue;
+
+			foreach (var witness in proof.Members)
+			{
+				var implementation = witness.Implementation;
+				if (witness.Default is { } fallback)
+					TryGetProtocolDefaultImplementation(subject, fallback, out implementation);
+
+				if (!ReferenceEquals(implementation, selected))
+					continue;
+
+				result.Add(new HirConstraintWitness(proof.Subject, proof.Requirement,
+					GetGenericOwner(witness.Requirement), GetSelectedCallableIdentity(selected),
+					witness.Default is { } declaration ? GetGenericOwner(declaration) : null));
+			}
+		}
+
+		return result.ToImmutable();
 	}
 
 	/// <summary>

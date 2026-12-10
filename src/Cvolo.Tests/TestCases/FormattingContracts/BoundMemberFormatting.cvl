@@ -1,0 +1,42 @@
+/// <summary>
+/// Feature: Console formatting retains the actual conformance member,
+/// receiver and implicit formatter sink selected by binding.
+/// </summary>
+using System;
+
+struct Number
+{
+	int Value;
+}
+
+extension Number : IStringable
+{
+	string ToString()
+	{
+		return "number";
+	}
+}
+
+struct Point
+{
+	int X;
+	int Y;
+}
+
+extension Point : IFormattable
+{
+	void Format(refvar Formatter formatter)
+	{
+		formatter.Write(X);
+		formatter.Write(Y);
+	}
+}
+
+int main()
+{
+	Number number = Number { Value: 1 };
+	Point point = Point { X: 2, Y: 3 };
+	Console.WriteLine(number);
+	Console.WriteLine(point);
+	return 0;
+}

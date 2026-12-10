@@ -1,0 +1,39 @@
+/// <summary>
+/// Feature: Instance call HIR retains the selected local receiver place,
+/// reference mode and default argument ordinal without copying the receiver.
+/// </summary>
+enum Status : int
+{
+    Ready = 7
+}
+
+extension Status
+{
+    int Read(ref this, int offset = 2)
+    {
+        return (int)this + offset;
+    }
+}
+
+int Calculate(Status value)
+{
+    var Status state = Status.Ready;
+    int first = state.Read();
+    return value.Read(first);
+}
+
+int ReadThrough(ref Status state)
+{
+    return state.Read();
+}
+
+int ReadThroughMutable(refvar Status state)
+{
+    return state.Read();
+}
+
+int main()
+{
+    var Status state = Status.Ready;
+    return Calculate(state) + ReadThrough(ref state) + ReadThroughMutable(refvar state) - 34;
+}

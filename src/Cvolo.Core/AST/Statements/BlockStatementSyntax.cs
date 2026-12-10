@@ -9,5 +9,31 @@ public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode
 
 	public IReadOnlyList<SyntaxNode> Statements { get; } = statements;
 
+	/// <summary>
+	/// Connects the original registration position to its legacy exit copies.
+	/// It is syntax provenance only; the bound body owns the executable plan.
+	/// </summary>
+	public DeferSite? DeferredAction { get; init; }
+
+	public bool IsDeferRegistration { get; init; }
+
+	/// <summary>
+	/// Marks a legacy exit copy of a selected try's finally region. The
+	/// source finally remains the canonical action in bound HIR.
+	/// </summary>
+	public bool IsFinallyExitCopy { get; init; }
+
+	/// <summary>
+	/// Number of source segments in a syntactically expanded streaming interpolation.
+	/// Null denotes an ordinary block; no overload or formatting decision is encoded here.
+	/// </summary>
+	public int? StreamInterpolationSegmentCount { get; init; }
+
 	public override IEnumerable<SyntaxNode> GetChildren() => Statements;
 }
+
+/// <summary>
+/// Identity shared by one source defer and its legacy splices. Capture
+/// names designate the snapshots produced at the registration position.
+/// </summary>
+public sealed record DeferSite(IReadOnlyList<string> Captures, string? TargetLabel);

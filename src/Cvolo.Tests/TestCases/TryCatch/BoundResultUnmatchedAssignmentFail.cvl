@@ -1,0 +1,33 @@
+/// <summary>
+/// Feature: An unmatched Result error value bypasses both the success
+/// assignment and the value-pattern handler, so the later read is rejected.
+/// </summary>
+/// <remarks>
+/// Compiler Target: CVL4139 on the uninitialized continuation.
+/// </remarks>
+[Error]
+enum Failure : int
+{
+    First = 1,
+    Second = 2
+}
+
+Result<int, Failure> Read()
+{
+    return Result<int, Failure> { Err: Failure.Second };
+}
+
+int main()
+{
+    var int value;
+    try
+    {
+        value = Read();
+    }
+    catch (Failure.First)
+    {
+        value = 1;
+    }
+
+    return value;
+}

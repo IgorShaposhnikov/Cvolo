@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: Native delegate formation and invocation retain the selected
+/// target ABI identity and lexical unsafe permission.
+/// </summary>
+unsafe "C" delegate int NativeProc(int value);
+
+unsafe "C" int IncrementNative(int value)
+{
+    return value + 1;
+}
+
+int Calculate()
+{
+    var result = 0;
+    unsafe
+    {
+        NativeProc operation = &IncrementNative;
+        result = operation(41);
+    }
+
+    return result;
+}
+
+int main()
+{
+    return Calculate() - 42;
+}

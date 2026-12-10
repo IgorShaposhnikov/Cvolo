@@ -1,0 +1,37 @@
+/// <summary>
+/// Feature: Resource replacement preserves disjoint field moves and
+/// destroys only the surviving projections of a partially moved aggregate.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+int Calculate()
+{
+	var Pair pair = Pair { First: Resource { Id: 1 }, Second: Resource { Id: 2 } };
+	pair.First = pair.Second;
+	pair = Pair { First: Resource { Id: 3 }, Second: Resource { Id: 4 } };
+	return pair.First.Id - 3;
+}
+
+int main()
+{
+	return Calculate();
+}

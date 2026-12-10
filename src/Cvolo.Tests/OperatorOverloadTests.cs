@@ -9,9 +9,25 @@ namespace Cvolo.Tests;
 
 public sealed class OperatorOverloadTests : CompilerTestBase
 {
+	/// <summary>
+	/// The default native executable target follows the host pointer width.
+	/// Complement must preserve all bits of nuint, not just the low 32.
+	/// </summary>
+	public static TheoryData<string, string> NativeBitwiseCases
+	{
+		get
+		{
+			var complement = UIntPtr.Size == 8 ? ulong.MaxValue - 12 : uint.MaxValue - 12;
+			return new TheoryData<string, string>
+			{
+				{ "Bitwise", $"and=8\nor=14\nxor=6\nleft=48\nright=3\ncomplement={complement}\nfixedComplement=4294967283\nempty=0" }
+			};
+		}
+	}
+
 	[Theory]
 	[InlineData("BinaryArithmetic", "sum=4,7\ndiff=2,3\nscaled=10,20\nnegated=-1,-2\neq=0\nneq=1\nlt=1")]
-	[InlineData("Bitwise", "and=8\nor=14\nxor=6\nleft=48\nright=3\ncomplement=4294967283\nempty=0")]
+	[MemberData(nameof(NativeBitwiseCases))]
 	[InlineData("CompoundAssignment", "afterAdd=10\nafterSub=5")]
 	public void Operator_Overloads_Succeed(string caseName, string expected)
 	{

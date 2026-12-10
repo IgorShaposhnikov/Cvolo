@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -225,6 +226,18 @@ internal sealed class StatementEmitter(
 			var value = emitExpression(ret.Expression);
 			var type = expressionTypes.Resolve(ret.Expression);
 
+			// A returned whole owner is already selected as consumed by
+			// ownership analysis. Transfer it before exiting the scope so
+			// cleanup cannot destroy the caller's newly acquired resource.
+			if (BindingContext.GetResolvedWholeOwnerMove(ret.Expression) is { Depth: 0 } returnedOwner)
+			{
+				cleanup.SetLiveFlag(Function, returnedOwner.Root, false);
+			}
+			else if (BindingContext.GetResolvedOwnedProjectionMove(ret.Expression)?.ToFieldPathString() is { } returnedField)
+			{
+				Function.MovedFieldPaths.Add(returnedField);
+			}
+
 			// Implicit Dereference: if expected return type is value but actual is a reference
 			if (type is PointerTypeSymbol retPtr && value.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind && expectedType is not PointerTypeSymbol)
 			{
@@ -266,7 +279,16 @@ internal sealed class StatementEmitter(
 			}
 
 			if (materialized is null && type is not null)
-				value = coercion.CoerceIntegerToFloating(value, type, expectedType, "ret_int_to_fp");
+			{
+				if (BindingContext.TryGetResolvedValueConversion(ret, out var selectedConversion))
+				{
+					value = ApplySelectedNumericConversion(value, selectedConversion, "ret_int_to_fp");
+				}
+				else
+				{
+					value = coercion.CoerceIntegerToFloating(value, type, expectedType, "ret_int_to_fp");
+				}
+			}
 
 			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
 
@@ -287,6 +309,21 @@ internal sealed class StatementEmitter(
 			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
 			Builder.BuildRetVoid();
 		}
+	}
+
+	/// <summary>
+	/// Lowers the numeric operation already selected at a checked value boundary.
+	/// </summary>
+	private LLVMValueRef ApplySelectedNumericConversion(LLVMValueRef value, BinaryOperandConversion conversion, string name)
+	{
+		return conversion.NumericKind switch
+		{
+			BinaryNumericConversionKind.None => value,
+			BinaryNumericConversionKind.IntegerWidth => coercion.CoerceIntegerWidth(value, conversion.ValueType, conversion.TargetType),
+			BinaryNumericConversionKind.IntegerToFloating => coercion.CoerceIntegerToFloating(value, conversion.ValueType, conversion.TargetType, name),
+			BinaryNumericConversionKind.FloatToDouble => coercion.CoerceFloatWidth(value, conversion.ValueType, conversion.TargetType),
+			_ => throw new InvalidOperationException($"Unknown numeric boundary conversion '{conversion.NumericKind}'.")
+		};
 	}
 
 	/// <summary>
@@ -479,10 +516,18 @@ internal sealed class StatementEmitter(
 						&& (varDecl.Initializer is MemberAccessExpressionSyntax or IndexExpressionSyntax)
 						? coercion.CoerceReferenceToValue(value, expressionTypes.Resolve(varDecl.Initializer!))
 						: value;
-					var initializerType = expressionTypes.Resolve(varDecl.Initializer!) ?? typeSymbol;
-					coerced = coercion.CoerceIntegerToFloating(coerced, initializerType, typeSymbol, "store_int_to_fp");
-					coerced = coercion.CoerceIntegerWidth(coerced, initializerType, typeSymbol);
-					coerced = coercion.CoerceFloatWidth(coerced, initializerType, typeSymbol);
+					if (BindingContext.TryGetResolvedValueConversion(varDecl, out var selectedConversion))
+					{
+						coerced = ApplySelectedNumericConversion(coerced, selectedConversion, "store_int_to_fp");
+					}
+					else
+					{
+						var initializerType = expressionTypes.Resolve(varDecl.Initializer!) ?? typeSymbol;
+						coerced = coercion.CoerceIntegerToFloating(coerced, initializerType, typeSymbol, "store_int_to_fp");
+						coerced = coercion.CoerceIntegerWidth(coerced, initializerType, typeSymbol);
+						coerced = coercion.CoerceFloatWidth(coerced, initializerType, typeSymbol);
+					}
+
 					Builder.BuildStore(coerced, alloca);
 				}
 

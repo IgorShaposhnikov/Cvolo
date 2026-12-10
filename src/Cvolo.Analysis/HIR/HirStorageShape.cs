@@ -1,0 +1,104 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
+
+namespace Cvolo.Analysis.HIR;
+
+/// <summary>
+/// Logical storage contracts, independent of target layout and mutable
+/// semantic symbols. Struct field order is declaration order.
+/// </summary>
+internal abstract record HirStorageShape(TypeIdentity Type);
+internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type)
+{
+	/// <summary>
+	/// The selected user destructor, when present. Resource transport is
+	/// tracked separately from ordinary copyable aggregate values; structs
+	/// without destructors may still own nested resource fields.
+	/// </summary>
+	internal TypeIdentity? Destructor { get; init; }
+
+	/// <summary>
+	/// Retains the source requirement that native object fields follow declaration order.
+	/// </summary>
+	internal bool IsSequentialLayout { get; init; }
+}
+internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
+
+/// <summary>
+/// A slice carries a dynamic extent; its backing storage and lifetime
+/// are distinct from the slice descriptor itself.
+/// </summary>
+internal sealed record HirSliceShape(TypeIdentity Type, TypeIdentity Element) : HirStorageShape(Type);
+
+/// <summary>
+/// Raw-pointer transport never implies a safe loan or a bounds guarantee.
+/// </summary>
+internal sealed record HirRawPointerShape(TypeIdentity Type, TypeIdentity Element) : HirStorageShape(Type);
+/// <summary>
+/// A canonical tagged Option with a finite value payload. Ordinals identify
+/// logical variants, never their physical discriminator encoding.
+/// </summary>
+internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, int SomeOrdinal, int NoneOrdinal) : HirStorageShape(Type)
+{
+	/// <summary>
+	/// The payload is an existing safe reference, not a tagged storage
+	/// slot. None is represented by absence of that reference.
+	/// </summary>
+	internal bool IsNpo { get; init; }
+}
+
+/// <summary>
+/// Finite ordinary tagged-union storage. Variants are ordered by their
+/// logical declaration slots, including void alternatives.
+/// </summary>
+internal sealed record HirUnionShape(TypeIdentity Type, ImmutableArray<HirStorageField> Variants) : HirStorageShape(Type);
+
+/// <summary>
+/// Untagged overlapping storage. Field ordinals identify declaration slots,
+/// not active variants or distinct memory ranges.
+/// </summary>
+internal sealed record HirRawUnionShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type);
+
+/// <summary>
+/// Enum constants retain the selected declaration ordinal and the exact
+/// numeric representation, without resolving a variant name again.
+/// </summary>
+internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, ImmutableArray<long> Values) : HirStorageShape(Type)
+{
+	/// <summary>
+	/// Distinguishes the declaration that permits synthesized bitwise operations
+	/// from ordinary enums with the same underlying integer representation.
+	/// </summary>
+	internal bool IsFlags { get; init; }
+
+	/// <summary>
+	/// Native object storage requires an explicitly declared underlying type.
+	/// </summary>
+	internal bool HasExplicitStorageType { get; init; }
+}
+
+/// <summary>
+/// Nominal safe delegate signature, without hidden thunk parameters.
+/// </summary>
+internal sealed record HirDelegateShape(TypeIdentity Type, TypeIdentity ReturnType,
+	ImmutableArray<TypeIdentity> Parameters, AbiSignatureIdentity? NativeAbi = null) : HirStorageShape(Type);
+
+/// <summary>
+/// Opaque compiler-owned formatting sink. It has no source-visible fields
+/// and cannot be transported as an ordinary aggregate value.
+/// </summary>
+internal sealed record HirFormatterShape(TypeIdentity Type) : HirStorageShape(Type);
+
+internal sealed record HirReferenceShape(TypeIdentity Type, TypeIdentity Referent, bool IsMutable) : HirStorageShape(Type);
+internal readonly record struct HirStorageField(string Name, TypeIdentity Type);
+
+/// <summary>
+/// Current-revision adapter input for the checked finite binding plan.
+/// Field ordinals identify selected member slots or initializer destinations.
+/// The syntax index is not part of the immutable published HIR body.
+/// </summary>
+internal sealed record HirAggregateFact(TypeIdentity Type, ImmutableArray<int> FieldOrdinals);
+internal sealed record HirAggregateBindings(ImmutableDictionary<TypeIdentity, HirStorageShape> Shapes,
+	ImmutableDictionary<ExpressionSyntax, HirAggregateFact> Expressions);

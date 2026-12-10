@@ -458,8 +458,10 @@ internal sealed class DeclarationEmitter(
 		if (codegen.Globals.ContainsKey(emitName))
 			return;
 
-		var returnTypeSymbol = BindingContext.ResolveType(declaration.ReturnType)!;
 		var declaredSymbol = emitName == "main" ? null : BindingContext.Globals.Lookup(emitName);
+		var returnTypeSymbol = declaredSymbol is FunctionSymbol { IsExported: true } exportedSymbol
+			? exportedSymbol.ReturnType
+			: BindingContext.ResolveType(declaration.ReturnType)!;
 		var isExported = declaredSymbol is FunctionSymbol { IsExported: true };
 		var isNativeAbi = declaredSymbol is FunctionSymbol { IsNativeAbi: true };
 		var isNativeBoundary = isExported || isNativeAbi;
@@ -567,18 +569,14 @@ internal sealed class DeclarationEmitter(
 				continue;
 			}
 
-			var mangledName = exportFunction.Name is "main" or "Main"
-				? "main"
-				: BindingContext.GetMangledName(exportFunction.Name, currentNamespace);
-			var parameterTypes = exportFunction.Parameters.Select(p => BindingContext.ResolveType(p.Type)!).ToList();
-			var overloadedName = BindingContext.GetOverloadedMangledName(mangledName, parameterTypes);
-			DeclareFunction(exportFunction, overloadedName);
+			if (!BindingContext.DeclaredFunctionSymbols.TryGetValue(exportFunction, out var symbol) || !symbol.IsExported)
+				continue;
 
-			if (BindingContext.Globals.Lookup(overloadedName) is FunctionSymbol symbol
-				&& symbol.IsExported
-				&& _exportedSymbols.Add(symbol.ExposeName ?? exportFunction.Name)
-				&& codegen.Globals.TryGetValue(overloadedName, out var target)
-				&& codegen.FunctionTypes.TryGetValue(overloadedName, out var functionType))
+			DeclareFunction(exportFunction, symbol.Name);
+
+			if (_exportedSymbols.Add(symbol.ExposeName ?? exportFunction.Name)
+				&& codegen.Globals.TryGetValue(symbol.Name, out var target)
+				&& codegen.FunctionTypes.TryGetValue(symbol.Name, out var functionType))
 			{
 				CreateExportAlias(symbol.ExposeName ?? exportFunction.Name, target, functionType);
 			}

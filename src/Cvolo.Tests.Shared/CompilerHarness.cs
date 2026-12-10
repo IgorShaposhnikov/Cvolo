@@ -4,7 +4,9 @@ using Cvolo.Analysis;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
+using Cvolo.Syntax;
 using Cvolo.Syntax.Antlr;
+using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Tests.Shared;
 
@@ -17,7 +19,12 @@ public sealed class CompilerHarness
 	private readonly string _isolationId = $"{Environment.ProcessId}-{Guid.NewGuid():N}";
 	private readonly Dictionary<string, string> _isolatedCaseDirectories = new(StringComparer.OrdinalIgnoreCase);
 
-	public (IReadOnlyList<CompilationUnitSyntax>? AST, BindingContext Context) AnalyzeProject(string relativePath)
+	/// <summary>
+	/// Analyzes the raw source view by default. Execution-oriented tests may
+	/// opt into the compiler driver's prebinding rewrites and selected try
+	/// execution contract without changing source-view tests.
+	/// </summary>
+	public (IReadOnlyList<CompilationUnitSyntax>? AST, BindingContext Context) AnalyzeProject(string relativePath, bool prepareExecution = false)
 	{
 		var fullPath = TestCases.PathOf(relativePath);
 		var project = CompilationProject.Load(fullPath);
@@ -35,6 +42,31 @@ public sealed class CompilerHarness
 
 			asts.Add(ast);
 			binder.Context.FileContexts[ast] = context;
+		}
+
+		if (prepareExecution)
+		{
+			binder.Context.EnableBoundTryExecution = true;
+			binder.Context.StrictOption = project.StrictOption;
+			var declarations = DeclarationIndex.Build(asts);
+			for (var index = 0; index < asts.Count; index++)
+			{
+				var source = asts[index];
+				var file = binder.Context.FileContexts[source];
+				var attempt = new TryCatchRewriter(binder.Diagnostics, file, declarations, preserveBoundTry: true);
+				var defer = new DeferRewriter(binder.Diagnostics, file);
+				var interpolation = new StringInterpolationRewriter(parser);
+				var optional = new OptionalSyntaxRewriter(project.StrictOption, binder.Diagnostics, file);
+
+				var rewritten = (CompilationUnitSyntax)attempt.Rewrite(source);
+				rewritten = (CompilationUnitSyntax)defer.Rewrite(rewritten);
+				rewritten = (CompilationUnitSyntax)interpolation.Rewrite(rewritten);
+				rewritten = (CompilationUnitSyntax)optional.Rewrite(rewritten);
+
+				binder.Context.FileContexts.Remove(source);
+				binder.Context.FileContexts[rewritten] = file;
+				asts[index] = rewritten;
+			}
 		}
 
 		binder.Context.BaseSourcePaths.UnionWith(project.BaseSourceFiles.Select(Path.GetFullPath));

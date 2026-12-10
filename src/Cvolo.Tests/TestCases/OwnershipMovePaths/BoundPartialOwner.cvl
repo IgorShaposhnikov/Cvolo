@@ -1,0 +1,47 @@
+/// <summary>
+/// Feature: A destructor-free struct can transfer one owned field while
+/// preserving cleanup of the remaining live field and moved-to local.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+struct Pair
+{
+    Resource First;
+    Resource Second;
+}
+
+int Calculate()
+{
+    var Pair pair = Pair { First: Resource { Id: 1 }, Second: Resource { Id: 2 } };
+    var Resource taken = pair.First;
+    return pair.Second.Id + taken.Id - 3;
+}
+
+void ConsumeOwnedField(Resource value)
+{
+}
+
+int MoveIntoCall()
+{
+    var Pair pair = Pair { First: Resource { Id: 3 }, Second: Resource { Id: 4 } };
+    ConsumeOwnedField(pair.First);
+    return pair.Second.Id - 4;
+}
+
+int main()
+{
+    return Calculate() + MoveIntoCall();
+}

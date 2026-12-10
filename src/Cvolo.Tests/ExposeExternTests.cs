@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -6,6 +8,31 @@ namespace Cvolo.Tests;
 public sealed class ExposeExternTests : CompilerTestBase
 {
 	private const string Category = "ExposeExtern";
+
+	/// <summary>
+	/// Exported callables retain their written declarations and canonical
+	/// symbols instead of publishing bodies under an attribute-filtered copy.
+	/// </summary>
+	[Fact]
+	public void ExposeExternRetainsBoundDeclarationAndBody()
+	{
+		var (_, context) = AnalyzeProject($"{Category}/ExposeLinkage.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var render = Assert.Single(context.DeclaredFunctionSymbols, entry => entry.Key.Name == "RenderFrame");
+		Assert.True(render.Value.IsExported);
+		Assert.Equal("native_render_frame", render.Value.ExposeName);
+		Assert.Contains(render.Key.Attributes, attribute => attribute.Name == "ExposeName");
+
+		var tick = Assert.Single(context.DeclaredFunctionSymbols, entry => entry.Key.Name == "RenderTick");
+		Assert.True(tick.Value.IsExported);
+		Assert.Equal("RenderTick", tick.Value.ExposeName);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(tick.Key));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(tick.Value), body.Signature.Callable);
+		Assert.Equal(TypeSymbol.Int.Identity, body.Signature.ReturnType);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.Single(body.Signature.Parameters).Type);
+	}
 
 	[Theory]
 	[InlineData("ExposeRender", "127\n")]

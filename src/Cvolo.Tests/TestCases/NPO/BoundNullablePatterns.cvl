@@ -1,0 +1,37 @@
+/// <summary>
+/// Feature: Nullable reference Options preserve the inner loan through
+/// matched is conditions and reference switch dispatch.
+/// </summary>
+using System;
+
+int Match()
+{
+    var int inner = 42;
+    var Option<ref int> opt = Option<ref int> { Some: ref inner };
+    if (opt is Some value)
+    {
+        return value + 0;
+    }
+
+    return 0;
+}
+
+int Dispatch()
+{
+    var int inner = 42;
+    var Option<ref int> opt = Option<ref int> { Some: ref inner };
+    switch (ref opt)
+    {
+        case Some value:
+            return value + 0;
+        case None:
+            return 0;
+    }
+
+    return 0;
+}
+
+int main()
+{
+    return Match() + Dispatch() - 84;
+}

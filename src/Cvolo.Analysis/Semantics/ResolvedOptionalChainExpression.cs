@@ -92,6 +92,18 @@ public sealed class ResolvedOptionalChainExpression
 	/// </summary>
 	public bool Lifts { get; }
 
+	/// <summary>
+	/// Logical field slot selected by validation for a struct payload.
+	/// Union variant access requires a different projection contract.
+	/// </summary>
+	internal int? FieldOrdinal { get; init; }
+
+	/// <summary>
+	/// True only when all written method arguments were typed and matched
+	/// the selected parameters by identity, without a recovery type.
+	/// </summary>
+	internal bool HasExactMethodArguments { get; init; }
+
 	public OptionalChainBindingErrorKind ErrorKind { get; }
 	public bool IsSuccess => ErrorKind == OptionalChainBindingErrorKind.UnresolvedOperand && ResultType is not null;
 
@@ -110,8 +122,11 @@ public sealed class ResolvedOptionalChainExpression
 		TypeSymbol? payloadType,
 		OptionalChainMemberKind memberKind,
 		FunctionSymbol? method,
-		DelegateTypeSymbol? delegateType)
-		=> new(syntax, optionType, receiverType, payloadType, TypeSymbol.Void, TypeSymbol.Void, memberKind, method, delegateType, lifts: false, OptionalChainBindingErrorKind.UnresolvedOperand);
+		DelegateTypeSymbol? delegateType, bool hasExactMethodArguments = false)
+		=> new(syntax, optionType, receiverType, payloadType, TypeSymbol.Void, TypeSymbol.Void, memberKind, method, delegateType, lifts: false, OptionalChainBindingErrorKind.UnresolvedOperand)
+		{
+			HasExactMethodArguments = hasExactMethodArguments
+		};
 
 	public static ResolvedOptionalChainExpression Success(
 		OptionalChainExpressionSyntax syntax,
@@ -123,8 +138,12 @@ public sealed class ResolvedOptionalChainExpression
 		OptionalChainMemberKind memberKind,
 		FunctionSymbol? method,
 		DelegateTypeSymbol? delegateType,
-		bool lifts)
-		=> new(syntax, optionType, receiverType, payloadType, memberType, resultOptionType, memberKind, method, delegateType, lifts, OptionalChainBindingErrorKind.UnresolvedOperand);
+		bool lifts, int? fieldOrdinal = null, bool hasExactMethodArguments = false)
+		=> new(syntax, optionType, receiverType, payloadType, memberType, resultOptionType, memberKind, method, delegateType, lifts, OptionalChainBindingErrorKind.UnresolvedOperand)
+		{
+			FieldOrdinal = fieldOrdinal,
+			HasExactMethodArguments = hasExactMethodArguments
+		};
 
 	public static ResolvedOptionalChainExpression Error(
 		OptionalChainExpressionSyntax syntax,

@@ -1,0 +1,59 @@
+/// <summary>
+/// Feature: Catch expression seams use the selected Result operand and
+/// evaluate the fallback only for Err, including declaration and return seams.
+/// </summary>
+enum Failure : int
+{
+    Failed = 1
+}
+
+enum WrongFailure : int
+{
+    Failed = 2
+}
+
+global var int calls = 0;
+
+Result<long, WrongFailure> Read(long input)
+{
+    calls = calls + 1000;
+    return Result<long, WrongFailure> { Err: WrongFailure.Failed };
+}
+
+Result<int, Failure> Read(int input, int extra = 5)
+{
+    calls = calls + 1;
+    if (input < 0)
+    {
+        return Result<int, Failure> { Err: Failure.Failed };
+    }
+
+    return Result<int, Failure> { Ok: input + extra };
+}
+
+int Fallback()
+{
+    calls = calls + 10;
+    return 20;
+}
+
+int Guard(int input)
+{
+    return Read(input) catch Fallback();
+}
+
+int main()
+{
+    var int value = Read(1) catch Fallback();
+    var int other = 0;
+    other = Read(-1) catch Fallback();
+    _ = Read(-1) catch Fallback();
+    var int success = Guard(2);
+    var int failed = Guard(-1);
+    if (value != 6 || other != 20 || success != 7 || failed != 20 || calls != 35)
+    {
+        return 1;
+    }
+
+    return 0;
+}

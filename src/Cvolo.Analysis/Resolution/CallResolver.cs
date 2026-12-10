@@ -97,10 +97,10 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 	/// receiver, which makes <c>handler.Invoke(42)</c> and <c>handler(42)</c> equivalent.
 	/// </para>
 	/// </remarks>
-	public bool TryResolveDelegateInvocation(CallExpressionSyntax call, SymbolTable scope, out DelegateTypeSymbol? delegateType)
+	public bool TryResolveDelegateInvocation(CallExpressionSyntax call, SymbolTable scope, out DelegateTypeSymbol? delegateType, out VariableSymbol? global)
 	{
 		delegateType = null;
-		if (!TryResolveDelegateTarget(call.FunctionName, scope, out var targetPath, out var delegateMemberType))
+		if (!TryResolveDelegateTarget(call.FunctionName, scope, out var targetPath, out var delegateMemberType, out global))
 			return false;
 
 		delegateType = delegateMemberType;
@@ -128,8 +128,10 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 		string calleePath,
 		SymbolTable scope,
 		out string targetPath,
-		out DelegateTypeSymbol? delegateType)
+		out DelegateTypeSymbol? delegateType,
+		out VariableSymbol? global)
 	{
+		global = null;
 		delegateType = null;
 		targetPath = string.Empty;
 
@@ -142,6 +144,7 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 		{
 			targetPath = calleePath;
 			delegateType = qualifiedDelegate;
+			global = qualifiedGlobal;
 			return true;
 		}
 
@@ -164,6 +167,9 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 
 			targetPath = first;
 			delegateType = bareDelegate;
+			if (owner.IsGlobal && owner.Type is DelegateTypeSymbol)
+				global = owner;
+
 			return true;
 		}
 
@@ -190,6 +196,9 @@ internal sealed class CallResolver(BindingContext context, OverloadResolver over
 				// member has no storage of its own: the delegate lives at the receiver path.
 				targetPath = isSynthesizedInvoke ? currentPath : $"{currentPath}.{segments[i]}";
 				delegateType = stepDelegate;
+				if (isSynthesizedInvoke && i == 1 && owner.IsGlobal && owner.Type is DelegateTypeSymbol)
+					global = owner;
+
 				return true;
 			}
 

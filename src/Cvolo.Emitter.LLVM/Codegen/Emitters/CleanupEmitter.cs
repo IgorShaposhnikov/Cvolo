@@ -179,7 +179,9 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// </summary>
 	public void EmitScopeCleanup(FunctionCodegenContext function, IEnumerable<string> variableNames, bool skipHeapFree = false)
 	{
-		foreach (var name in variableNames)
+		// Destruction follows lexical ownership order: the most recently
+		// registered local is destroyed first, including on early exits.
+		foreach (var name in variableNames.Reverse())
 		{
 			if (function.DisposedVars.Contains(name))
 			{
@@ -468,6 +470,29 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// </summary>
 	public void EmitDestructionAt(LLVMValueRef valuePtr, TypeSymbol type, string name)
 		=> EmitElementDestructor(valuePtr, type, name);
+
+	/// <summary>
+	/// Destroys a tracked destination using the existing projection and element metadata.
+	/// Reinitialization of the destination restores its previously consumed descendants.
+	/// </summary>
+	public void EmitTrackedReplacementCleanup(FunctionCodegenContext function, LLVMValueRef valuePtr, TypeSymbol type, string path)
+	{
+		EmitElementDestructor(valuePtr, type, path, path, function);
+	}
+
+	/// <summary>
+	/// Restores the ownership metadata for a completely installed struct subtree.
+	/// </summary>
+	public void RestoreFieldOwnership(FunctionCodegenContext function, string path)
+	{
+		var prefix = path + ".";
+		function.MovedFieldPaths.RemoveWhere(candidate => candidate == path || candidate.StartsWith(prefix, StringComparison.Ordinal));
+		foreach (var candidate in function.LiveFlags.Keys.Where(candidate => candidate.StartsWith(prefix, StringComparison.Ordinal)).ToArray())
+			SetLiveFlag(function, candidate, true);
+
+		if (function.LiveFlags.ContainsKey(path))
+			SetLiveFlag(function, path, true);
+	}
 
 	/// <summary>
 	/// Emits in-place destruction for one value, recursively handling structs, resource-owning

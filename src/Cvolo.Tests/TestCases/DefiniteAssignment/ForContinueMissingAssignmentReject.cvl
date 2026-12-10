@@ -1,0 +1,24 @@
+/// <summary>
+/// Feature: A continue can bypass initialization before a for increment.
+/// The increment read must produce CVL4139.
+/// </summary>
+int Read(bool stop)
+{
+    var int next;
+    for (var i = 0; i < 3; i = next)
+    {
+        if (stop)
+        {
+            continue;
+        }
+
+        next = i + 1;
+    }
+
+    return 0;
+}
+
+int main()
+{
+    return Read(true);
+}

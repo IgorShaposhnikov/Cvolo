@@ -147,7 +147,13 @@ public abstract class AstRewriterBase
 		if (node is BlockStatementSyntax block)
 		{
 			var rewrittenStatements = block.Statements.Select(Rewrite).ToList();
-			return new BlockStatementSyntax(block.Span, rewrittenStatements);
+			return new BlockStatementSyntax(block.Span, rewrittenStatements)
+			{
+				DeferredAction = block.DeferredAction,
+				IsDeferRegistration = block.IsDeferRegistration,
+				IsFinallyExitCopy = block.IsFinallyExitCopy,
+				StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
+			};
 		}
 
 		if (node is LabeledBlockStatementSyntax labeledBlock)
@@ -161,7 +167,8 @@ public abstract class AstRewriterBase
 			var rewrittenBody = (BlockStatementSyntax)Rewrite(tryStmt.Body);
 			var rewrittenClauses = tryStmt.CatchClauses.Select(c => new CatchClauseSyntax(c.Span, c.ErrorTypeName, c.VariantName, c.BindingName, c.IsBare, (BlockStatementSyntax)Rewrite(c.Body))).ToList();
 			var rewrittenFinally = tryStmt.FinallyBody is { } finallyBody ? (BlockStatementSyntax)Rewrite(finallyBody) : null;
-			return new TryStatementSyntax(tryStmt.Span, rewrittenBody, rewrittenClauses, rewrittenFinally);
+			var cleanups = tryStmt.ErrorExitCleanups.ToDictionary(pair => pair.Key, pair => (BlockStatementSyntax)Rewrite(pair.Value));
+			return new TryStatementSyntax(tryStmt.Span, rewrittenBody, rewrittenClauses, rewrittenFinally, cleanups);
 		}
 
 		if (node is CatchExpressionSyntax catchExpr)

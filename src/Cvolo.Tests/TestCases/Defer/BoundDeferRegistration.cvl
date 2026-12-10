@@ -1,0 +1,33 @@
+/// <summary>
+/// Feature: Defer registration retains one bound action, immutable
+/// registration-time snapshots and its owning lexical region.
+/// </summary>
+using System;
+
+int Stage(int input)
+{
+	Console.WriteLine(input);
+	return input;
+}
+
+int Calculate(int input)
+{
+	var int value = input;
+	defer Console.WriteLine(value);
+	value = 9;
+
+	if (input == 1)
+	{
+		defer Console.WriteLine(value);
+		return Stage(2);
+	}
+
+	return Stage(3);
+}
+
+int main()
+{
+	Calculate(1);
+	Calculate(4);
+	return 0;
+}

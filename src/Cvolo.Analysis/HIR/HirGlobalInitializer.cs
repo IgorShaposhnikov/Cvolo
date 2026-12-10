@@ -1,0 +1,80 @@
+using Cvolo.Analysis.Constants;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.Structs;
+
+namespace Cvolo.Analysis.HIR;
+
+internal enum HirGlobalInitializerKind
+{
+	ImplicitStorage,
+	ExplicitDefault,
+	ExplicitValue
+}
+
+/// <summary>
+/// Static storage formation has no executable function frame. The existing
+/// immutable constant plan remains the sole value authority; the HIR entry
+/// adds declaration identity, origin and selected relocation identity.
+/// </summary>
+internal sealed record HirGlobalInitializer(HirGlobalStorage Storage, HirOrigin Origin,
+	HirGlobalInitializerKind Kind, StaticInitializerPlan Plan, TypeIdentity? Callable)
+{
+	/// <summary>
+	/// Checks representation compatibility against the registered semantic
+	/// storage shape at publication. No source lookup or constant evaluation
+	/// is performed. Zero storage was authorized by the formation producer.
+	/// </summary>
+	internal bool MatchesStorage(TypeSymbol type, int nativeBits)
+	{
+		if (Storage.IsForeign || Storage.Identity.IsDependent || !Storage.Type.Equals(type.Identity)
+			|| Origin.DefaultParameter is not null || string.IsNullOrEmpty(Origin.FilePath)
+			|| nativeBits is not (32 or 64)
+			|| Kind is not (HirGlobalInitializerKind.ImplicitStorage or HirGlobalInitializerKind.ExplicitDefault or HirGlobalInitializerKind.ExplicitValue))
+			return false;
+
+		if (Plan is StaticFunctionInitializer relocation)
+		{
+			return Kind == HirGlobalInitializerKind.ExplicitValue && Callable is { IsDependent: false }
+				&& type is DelegateTypeSymbol { IsNative: false } && relocation.DelegateType.Equals(type.Identity);
+		}
+
+		return Callable is null && MatchesPlan(type, Plan, nativeBits);
+	}
+
+	private static bool MatchesPlan(TypeSymbol type, StaticInitializerPlan plan, int nativeBits)
+	{
+		switch (plan)
+		{
+			case StaticZeroInitializer:
+				return !type.Equals(TypeSymbol.Void);
+
+			case StaticIntegerInitializer integer:
+				var width = type.Equals(TypeSymbol.Bool) ? 1 : ScalarPrimitiveFacts.IntegerWidth(type.Identity, nativeBits);
+				return width > 0 && (width == 64 || integer.Bits < (1UL << width));
+
+			case StaticFloatingInitializer floating:
+				return floating.IsSingle
+					? type.Equals(TypeSymbol.Float) && floating.Bits <= uint.MaxValue
+					: type.Equals(TypeSymbol.Double);
+
+			case StaticAggregateInitializer aggregate:
+				return type is StructTypeSymbol structure && aggregate.Type.Equals(type.Identity)
+					&& aggregate.Fields.Count == structure.StorageFields.Count()
+					&& structure.StorageFields.All(field => aggregate.Fields.TryGetValue(field.Name, out var selected)
+						&& MatchesPlan(field.Type, selected, nativeBits));
+
+			case StaticArrayInitializer array:
+				return type is ArrayTypeSymbol fixedArray && array.Type.Equals(type.Identity)
+					&& MatchesPlan(fixedArray.ElementType, array.Element, nativeBits);
+
+			case StaticTaggedInitializer tagged:
+				return type is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: false, NoneVariant: { } none }
+					&& tagged.Type.Equals(type.Identity) && tagged.Variant == none.Name;
+
+			default:
+				return false;
+		}
+	}
+}

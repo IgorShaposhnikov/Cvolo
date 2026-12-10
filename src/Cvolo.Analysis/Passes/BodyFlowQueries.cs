@@ -1,8 +1,10 @@
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Statements;
 
 namespace Cvolo.Analysis.Passes;
 
@@ -45,8 +47,23 @@ internal static class BodyFlowQueries
 		pending.Push(body);
 		while (pending.TryPop(out var node))
 		{
-			if (!visited.Add(node))
+			// Recovery syntax may expose a missing child. It has no binding.
+			if (node is null || !visited.Add(node))
 				continue;
+
+			if (context.GetExecutableCatchStatements(node) is { } operations)
+			{
+				foreach (var operation in operations.Reverse())
+					pending.Push(operation);
+
+				continue;
+			}
+
+			if (node is TryStatementSyntax attempt && context.GetExecutableTry(attempt) is { } lowered)
+			{
+				pending.Push(lowered);
+				continue;
+			}
 
 			if (node is CallExpressionSyntax call)
 				calls.Add(call);
@@ -74,23 +91,30 @@ internal static class BodyFlowQueries
 		// Flow consumes written argument positions, not the ABI receiver slot.
 		// Delegate invocations have their own resolved signature and never
 		// include a synthetic thunk-context parameter in the source arguments.
+		if (context.GetCallSelection(call) is { } selected)
+		{
+			var effects = selected.Signature.Parameters.Select(parameter => new ParameterEffect(
+				parameter.PassingMode == HirPassingMode.MutableReference, parameter.Default));
+			return new CallKey(selected.Signature.DisplayName, selected.WrittenArgumentCount, selected.Arguments.Length, effects, selected.IsDelegate);
+		}
+
 		if (context.ResolvedCalls.TryGetValue(call, out var callable))
 		{
 			var parameters = callable.IsAssociated ? callable.Parameters : callable.DeclaredParameters;
-			return CreateCallKey(callable.Name, call, parameters, isDelegate: false);
+			return CreateCallKey(context, callable.Name, call, parameters, isDelegate: false);
 		}
 
 		if (context.ResolvedDelegateCalls.TryGetValue(call, out var delegateType))
-			return CreateCallKey(delegateType.Name, call, delegateType.Parameters, isDelegate: true);
+			return CreateCallKey(context, delegateType.Name, call, delegateType.Parameters, isDelegate: true);
 
-		return CreateCallKey(null, call, [], isDelegate: false);
+		return CreateCallKey(context, null, call, [], isDelegate: false);
 	}
 
-	private static CallKey CreateCallKey(string? target, CallExpressionSyntax call, IReadOnlyList<ParameterSymbol> parameters, bool isDelegate)
+	private static CallKey CreateCallKey(BindingContext context, string? target, CallExpressionSyntax call, IReadOnlyList<ParameterSymbol> parameters, bool isDelegate)
 	{
 		var effects = parameters.Select(parameter => new ParameterEffect(
 			parameter.Type is PointerTypeSymbol { IsMutable: true }, parameter.DefaultArgument));
-		return new CallKey(target, call.WrittenArgumentCount, call.Arguments.Count, effects, isDelegate);
+		return new CallKey(target, call.WrittenArgumentCount, context.GetEffectiveCallArguments(call).Count, effects, isDelegate);
 	}
 
 	private static CallFlowPlan EvaluateCall(QueryContext query, CallKey key)

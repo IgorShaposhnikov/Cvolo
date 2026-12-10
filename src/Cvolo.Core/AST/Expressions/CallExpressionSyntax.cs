@@ -5,7 +5,7 @@ namespace Cvolo.Core.AST.Expressions;
 
 public sealed class CallExpressionSyntax : ExpressionSyntax
 {
-	private readonly List<ExpressionSyntax> _arguments;
+	private readonly IReadOnlyList<ExpressionSyntax> _arguments;
 
 	public CallExpressionSyntax(
 		TextSpan span,
@@ -17,9 +17,9 @@ public sealed class CallExpressionSyntax : ExpressionSyntax
 		: base(span)
 	{
 		FunctionName = functionName;
-		TypeArguments = typeArguments;
+		TypeArguments = Array.AsReadOnly(typeArguments.ToArray());
 		_argumentListSpan = argumentListSpan ?? span;
-		_arguments = [.. arguments];
+		_arguments = Array.AsReadOnly(arguments.ToArray());
 		WrittenArgumentCount = Math.Clamp(writtenArgumentCount ?? _arguments.Count, 0, _arguments.Count);
 	}
 
@@ -30,10 +30,10 @@ public sealed class CallExpressionSyntax : ExpressionSyntax
 	public IReadOnlyList<ExpressionSyntax> Arguments => _arguments;
 
 	/// <summary>
-	/// Number of arguments written at the source call site. Trailing defaults appended after overload
-	/// selection are visible through <see cref="Arguments"/> but are excluded from this count.
+	/// Number of arguments written at the source call site. Source calls contain only these
+	/// arguments; the explicit count also supports private reconstructed analysis nodes.
 	/// </summary>
-	public int WrittenArgumentCount { get; private set; }
+	public int WrittenArgumentCount { get; }
 
 	private readonly TextSpan _argumentListSpan;
 
@@ -43,19 +43,6 @@ public sealed class CallExpressionSyntax : ExpressionSyntax
 	/// the whole call span.
 	/// </summary>
 	public TextSpan ArgumentListSpan => _argumentListSpan;
-
-	/// <summary>
-	/// Materializes canonical defaults into the selected call after overload selection. Every
-	/// downstream consumer reads the full argument list, so explicit arguments stay in their
-	/// original order and are evaluated exactly once.
-	/// </summary>
-	public void AppendDefaultArguments(IEnumerable<ExpressionSyntax> defaults)
-	{
-		foreach (var argument in defaults)
-		{
-			_arguments.Add(argument);
-		}
-	}
 
 	public override IEnumerable<SyntaxNode> GetChildren() => Arguments;
 }

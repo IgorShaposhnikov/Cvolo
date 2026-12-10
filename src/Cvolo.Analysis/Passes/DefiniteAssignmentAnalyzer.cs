@@ -10,6 +10,7 @@ using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis.Passes;
 
@@ -165,6 +166,20 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 	private State? AnalyzeStatement(SyntaxNode stmt, SymbolTable scope, State state)
 	{
 		_closedQuery?.CheckCancellation();
+		if (context?.GetExecutableCatchStatements(stmt) is { } operations)
+		{
+			State? current = state;
+			foreach (var operation in operations)
+			{
+				if (current is null)
+					break;
+
+				current = AnalyzeStatement(operation, scope, current);
+			}
+
+			return current;
+		}
+
 		switch (stmt)
 		{
 			case VariableDeclarationSyntax v:
@@ -191,8 +206,11 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			case BlockStatementSyntax b:
 				return AnalyzeBlock(b, new SymbolTable(scope), state);
 
+			case TryStatementSyntax attempt when context?.GetExecutableTryPlan(attempt) is { } plan:
+				return AnalyzeSelectedTry(plan, scope, state);
+
 			case LabeledBlockStatementSyntax lb:
-				return AnalyzeBlock(lb.Body, new SymbolTable(scope), state);
+				return AnalyzeLabeledBlock(lb, scope, state);
 
 			case UnsafeBlockStatementSyntax ub:
 				return AnalyzeBlock(ub.Body, new SymbolTable(scope), state);
@@ -202,13 +220,12 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 					AnalyzeExpression(r.Expression, scope, state);
 				return null;
 
-			case BreakStatementSyntax:
-				RegisterBreak(state);
+			case BreakStatementSyntax jump:
+				RegisterBreak(state, jump.TargetLabel);
 				return null;
 
-			case ContinueStatementSyntax:
-				// A continue edge returns to the loop header and, like the backedge, is not
-				// iterated; it cannot reach the loop exit without first passing a break.
+			case ContinueStatementSyntax jump:
+				RegisterContinue(state, jump.Label);
 				return null;
 
 			// Deferred and try/catch bodies run on edges that this pass does not model; their
@@ -219,6 +236,99 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			default:
 				return state;
 		}
+	}
+
+	/// <summary>
+	/// Walks the actual generated declarations, guards and handler bodies.
+	/// Error edges leave the success sequence immediately; each nominal
+	/// error domain reaches only its applicable handlers. Keeping these
+	/// edges separate avoids losing the fail/tag/payload correlation at a
+	/// generic labeled-block join. Unmatched error values remain outgoing
+	/// predecessors, even though type coverage was checked during binding.
+	/// </summary>
+	private State? AnalyzeSelectedTry(SelectedTryExecution plan, SymbolTable scope, State entry)
+	{
+		var dispatchScope = new SymbolTable(scope);
+		State? success = entry;
+		foreach (var declaration in plan.Entry)
+		{
+			if (success is null)
+				return null;
+
+			success = AnalyzeStatement(declaration, dispatchScope, success);
+		}
+
+		var stepScope = new SymbolTable(dispatchScope);
+		var errors = new Dictionary<string, State>(StringComparer.Ordinal);
+		foreach (var step in plan.Steps.Statements)
+		{
+			if (success is null)
+				break;
+
+			if (step is not IfStatementSyntax { Condition: IsPatternExpressionSyntax guard, ThenStatement: BlockStatementSyntax failure }
+				|| !plan.ResultGuards.TryGetValue(guard, out var errorKey))
+			{
+				success = AnalyzeStatement(step, stepScope, success);
+				continue;
+			}
+
+			var branch = (IfStatementSyntax)step;
+			var (errorState, okState) = AnalyzeCondition(guard, stepScope, success);
+			if (failure.Statements.LastOrDefault() is not BreakStatementSyntax)
+				throw new InvalidOperationException("A selected Result failure must terminate its success region.");
+
+			// The terminal generated break is the transition represented by
+			// this edge, not an unlabeled loop exit. All preceding stores
+			// and reads still use the ordinary flow solver.
+			var failureScope = new SymbolTable(stepScope);
+			foreach (var action in failure.Statements.Take(failure.Statements.Count - 1))
+			{
+				if (errorState is null)
+					break;
+
+				errorState = AnalyzeStatement(action, failureScope, errorState);
+			}
+
+			if (errorState is not null)
+				errors[errorKey] = Join(errors.GetValueOrDefault(errorKey), errorState)!;
+
+			success = okState is not null && branch.ElseClause is { } alternative
+				? AnalyzeBlock(alternative.Body, new SymbolTable(stepScope), okState)
+				: okState;
+		}
+
+		var outgoing = success;
+		foreach (var handler in plan.Handlers)
+		{
+			if (handler.ErrorKey is null)
+			{
+				var remaining = JoinAll(errors.Values);
+				if (remaining is not null)
+					outgoing = Join(outgoing, AnalyzeBlock(handler.Body, new SymbolTable(dispatchScope), remaining));
+
+				errors.Clear();
+				continue;
+			}
+
+			if (!errors.TryGetValue(handler.ErrorKey, out var incoming))
+				continue;
+
+			// The selected domain guarantees the slot and tag. Analyze the
+			// real condition for reads and its Some refinement, while only
+			// the bound coverage contract can remove the unmatched edge.
+			var (matched, _) = AnalyzeCondition(handler.Condition!, dispatchScope, incoming);
+			if (matched is not null)
+				outgoing = Join(outgoing, AnalyzeBlock(handler.Body, new SymbolTable(dispatchScope), matched));
+
+			if (handler.CoversError)
+				errors.Remove(handler.ErrorKey);
+		}
+
+		outgoing = Join(outgoing, JoinAll(errors.Values));
+		if (outgoing is not null && plan.FinallyBody is { } cleanup)
+			outgoing = AnalyzeBlock(cleanup, new SymbolTable(scope), outgoing);
+
+		return outgoing;
 	}
 
 	private State? AnalyzeDeclaration(VariableDeclarationSyntax v, SymbolTable scope, State state)
@@ -272,11 +382,24 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		return Join(thenOut, elseOut);
 	}
 
+	/// <summary>
+	/// A labeled block is a break target, but not an unlabeled break or
+	/// continue target. Its normal completion and explicit exits meet here.
+	/// </summary>
+	private State? AnalyzeLabeledBlock(LabeledBlockStatementSyntax block, SymbolTable scope, State state)
+	{
+		var frame = new BlockFrame(block.Label);
+		_frames.Add(frame);
+		var fallthrough = AnalyzeBlock(block.Body, new SymbolTable(scope), state);
+		_frames.RemoveAt(_frames.Count - 1);
+		return Join(fallthrough, JoinAll(frame.Breaks));
+	}
+
 	private State? AnalyzeWhile(WhileStatementSyntax w, SymbolTable scope, State state)
 	{
 		var (bodyIn, exitIn) = AnalyzeCondition(w.Condition, scope, state);
 
-		var frame = new LoopFrame();
+		var frame = new LoopFrame(w.Label);
 		_frames.Add(frame);
 		if (bodyIn != null)
 			AnalyzeStatement(w.Body, new SymbolTable(scope), bodyIn);
@@ -299,12 +422,14 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		var afterInit = AnalyzeStatement(f.Initializer, loopScope, state) ?? state;
 		var (bodyIn, exitIn) = AnalyzeCondition(f.Condition, loopScope, afterInit);
 
-		var frame = new LoopFrame();
+		var frame = new LoopFrame(f.Label);
 		_frames.Add(frame);
 		if (bodyIn != null)
 		{
 			var bodyOut = AnalyzeStatement(f.Body, new SymbolTable(loopScope), bodyIn);
-			AnalyzeExpression(f.Increment, loopScope, bodyOut ?? bodyIn);
+			var incrementIn = Join(bodyOut, JoinAll(frame.Continues));
+			if (incrementIn is not null)
+				AnalyzeExpression(f.Increment, loopScope, incrementIn);
 		}
 
 		_frames.RemoveAt(_frames.Count - 1);
@@ -328,7 +453,7 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 		var itemType = ResolveNamedType(itemTypeName) ?? TypeSymbol.Int;
 		bodyScope.Declare(new VariableSymbol(fe.ItemName, itemType, isMutable: false) { IsInitialized = true });
 
-		var frame = new LoopFrame();
+		var frame = new LoopFrame(fe.Label);
 		_frames.Add(frame);
 		AnalyzeBlock(fe.Body, bodyScope, entry);
 		_frames.RemoveAt(_frames.Count - 1);
@@ -646,9 +771,10 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 			? captured
 			: BodyFlowQueries.GetCallPlan(Context, call);
 
-		for (var i = 0; i < call.Arguments.Count; i++)
+		var arguments = context?.GetEffectiveCallArguments(call) ?? call.Arguments;
+		for (var i = 0; i < arguments.Count; i++)
 		{
-			var argument = call.Arguments[i];
+			var argument = arguments[i];
 			var mutableReference = plan.IsMutableReference(i);
 
 			if (mutableReference)
@@ -748,6 +874,13 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 						// leaving an already-known different variant intact.
 						var trueState = SetActiveVariant(evaluated, testedPath, ip.VariantName);
 						var falseState = ExcludeActiveVariant(evaluated, testedPath, ip.VariantName);
+						if (context?.IsExecutableResultGuard(ip) == true && testedUnion is { IsDeclaredResult: true, IsUnsafe: false }
+							&& testedUnion.Fields.Count == 2 && ip.VariantName == "Err")
+						{
+							// The selected Result shape proves exactly one alternative on
+							// the false edge, so generated Ok reads need no span exemption.
+							falseState = SetActiveVariant(falseState, testedPath, "Ok");
+						}
 						if (ip.BoundName != null)
 							trueState = AddAssigned(trueState, new MovePath(ip.BoundName));
 						return (trueState, falseState);
@@ -1354,19 +1487,37 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 	// Frames, joins, diagnostics
 
-	private void RegisterBreak(State state)
+	/// <summary>
+	/// Routes a named exit to its actual enclosing target. Unlabeled exits
+	/// still select the innermost switch or loop, skipping labeled blocks.
+	/// </summary>
+	private void RegisterBreak(State state, string? label)
 	{
 		for (var i = _frames.Count - 1; i >= 0; i--)
 		{
-			switch (_frames[i])
-			{
-				case SwitchFrame sw:
-					sw.Breaks.Add(state);
-					return;
-				case LoopFrame loop:
-					loop.Breaks.Add(state);
-					return;
-			}
+			var frame = _frames[i];
+			if (label is null ? frame is BlockFrame : frame.Label != label)
+				continue;
+
+			frame.Breaks.Add(state);
+			return;
+		}
+	}
+
+	/// <summary>
+	/// Continue reaches the selected loop's next-iteration edge. For loops
+	/// must merge this state into their increment, including named exits
+	/// from nested constructs. Break and return never reach the increment.
+	/// </summary>
+	private void RegisterContinue(State state, string? label)
+	{
+		for (var i = _frames.Count - 1; i >= 0; i--)
+		{
+			if (_frames[i] is not LoopFrame loop || (label is not null && loop.Label != label))
+				continue;
+
+			loop.Continues.Add(state);
+			return;
 		}
 	}
 
@@ -1434,16 +1585,23 @@ internal sealed class DefiniteAssignmentAnalyzer(BindingContext? context)
 
 	// Support types
 
-	private abstract class FlowFrameBase;
-
-	private sealed class LoopFrame : FlowFrameBase
+	private abstract class FlowFrameBase(string? label)
 	{
+		public string? Label { get; } = label;
 		public List<State> Breaks { get; } = [];
 	}
 
-	private sealed class SwitchFrame : FlowFrameBase
+	private sealed class LoopFrame(string? label) : FlowFrameBase(label)
 	{
-		public List<State> Breaks { get; } = [];
+		public List<State> Continues { get; } = [];
+	}
+
+	private sealed class BlockFrame(string label) : FlowFrameBase(label)
+	{
+	}
+
+	private sealed class SwitchFrame() : FlowFrameBase(null)
+	{
 	}
 
 	/// <summary>

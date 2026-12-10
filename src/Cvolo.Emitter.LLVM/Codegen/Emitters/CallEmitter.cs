@@ -1,6 +1,7 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -44,7 +45,7 @@ internal sealed class CallEmitter(
 	private FunctionCodegenContext Function => getFunction();
 	private BindingContext BindingContext => codegen.BindingContext ?? throw new InvalidOperationException("Call emission requires an active binding context.");
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, lowerFfiType);
-	private readonly FormattingEmitter _formatting = new(codegen, aggregates, getFunction, emitExpression, expressionTypes, values);
+	private readonly FormattingEmitter _formatting = new(codegen, aggregates, getFunction, emitExpression, expressionTypes);
 
 	/// <summary>
 	/// Emits a call expression using the currently active function frame.
@@ -212,9 +213,10 @@ internal sealed class CallEmitter(
 			args.Add(nativeSRetStorage.Value);
 		}
 
-		var isExtensionCall = BindingContext.ResolvedCalls.TryGetValue(call, out var resolvedExt)
-			&& resolvedExt.Parameters.Count > 0
-			&& resolvedExt.Parameters[0].Name == "this";
+		BindingContext.ResolvedCalls.TryGetValue(call, out var resolvedExt);
+		var receiverCount = BindingContext.GetSelectedCallReceiverCount(call);
+		var isExtensionCall = receiverCount is not null ? receiverCount == 1
+			: resolvedExt is not null && resolvedExt.DeclaredParameterStart == 1;
 		// Set when a struct constructor is called from a position that supplies no destination
 		// storage, so the constructed value is materialized into a temporary slot.
 		LLVMValueRef? constructorDestination = null;
@@ -222,7 +224,7 @@ internal sealed class CallEmitter(
 		if (isExtensionCall && call.FunctionName.Contains('.'))
 		{
 			var lastDot = call.FunctionName.LastIndexOf('.');
-			var receiverName = call.FunctionName[..lastDot];
+			var receiverName = BindingContext.GetSelectedExplicitReceiverPath(call) ?? call.FunctionName[..lastDot];
 
 			LLVMValueRef receiverPtr = default;
 			TypeSymbol receiverType = null!;
@@ -293,14 +295,19 @@ internal sealed class CallEmitter(
 			}
 		}
 
-		var actualParamOffset = paramOffset + (isExtensionCall ? 1 : 0);
+		// A supplied destination and the selected receiver describe the same
+		// parameter slot for constructor calls, not two independent parameters.
+		var actualParamOffset = receiverCount ?? (isExtensionCall ? 1 : paramOffset);
+		var selectedParameters = BindingContext.GetSelectedCallParameterTypes(call);
+		var effectiveArguments = BindingContext.GetEffectiveCallArguments(call);
 
-		for (var i = 0; i < call.Arguments.Count; i++)
+		for (var i = 0; i < effectiveArguments.Count; i++)
 		{
-			var argExpr = call.Arguments[i];
+			var argExpr = effectiveArguments[i];
 			LLVMValueRef val;
 			var valTy = expressionTypes.Resolve(argExpr);
-			var paramTy = GetParamType(emitName, i + actualParamOffset);
+			var paramTy = selectedParameters is null ? GetParamType(emitName, i + actualParamOffset)
+				: i < selectedParameters.Count ? selectedParameters[i] : null;
 
 			var targetSlice = paramTy is SliceTypeSymbol sl
 				? sl
@@ -445,20 +452,25 @@ internal sealed class CallEmitter(
 			}
 			else if (paramTy is not null)
 			{
-				if (TypeSymbol.IsFloatingPointType(paramTy) && TypeSymbol.IsIntegerType(valTy))
+				var conversion = BindingContext.GetSelectedCallConversion(call, i, valTy, paramTy);
+				var legacyConversion = conversion is null;
+				if (conversion == CallArgumentConversionKind.IntegerToFloating
+					|| (legacyConversion && TypeSymbol.IsFloatingPointType(paramTy) && TypeSymbol.IsIntegerType(valTy)))
 				{
 					val = TypeSymbol.IsSignedIntegerType(valTy)
 						? Builder.BuildSIToFP(val, codegen.Types.Lower(paramTy), "call_sitofp")
 						: Builder.BuildUIToFP(val, codegen.Types.Lower(paramTy), "call_uitofp");
 					valTy = paramTy;
 				}
-				else if (TypeSymbol.IsIntegerType(valTy) && TypeSymbol.IsIntegerType(paramTy))
+				else if (conversion == CallArgumentConversionKind.IntegerWidth
+					|| (legacyConversion && TypeSymbol.IsIntegerType(valTy) && TypeSymbol.IsIntegerType(paramTy)))
 				{
 					val = coercion.CoerceIntegerWidth(val, valTy, paramTy);
 					valTy = paramTy;
 				}
 
-				else if (valTy.Equals(TypeSymbol.Float) && paramTy.Equals(TypeSymbol.Double))
+				else if (conversion == CallArgumentConversionKind.FloatToDouble
+					|| (legacyConversion && valTy.Equals(TypeSymbol.Float) && paramTy.Equals(TypeSymbol.Double)))
 				{
 					val = coercion.CoerceFloatWidth(val, valTy, paramTy);
 					valTy = paramTy;

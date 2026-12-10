@@ -116,9 +116,6 @@ public sealed class CvoloSourcePrinterTests : CompilerTestBase
 			"val refvar item = ref nums[__fe_i1];",
 			"switch (s) {",
 			"case Active:",
-			"var bool __try_failed_0 = false;",
-			"if (__try_failed_0) {",
-			"val __try_res_4 = Divide(10, 2);",
 			"var int[] buffer = heap int[3];",
 			"if (opt is Some seen) {",
 			"if (ref opt is None) {",
@@ -126,6 +123,13 @@ public sealed class CvoloSourcePrinterTests : CompilerTestBase
 			"typeof(Point)",
 			"var Runner rn = Runner { Speed = 5 };"
 		};
+
+		// Generated names are not a source contract. Check the actual selected
+		// dispatch and invocation rather than hard-coding the old counter.
+		var failed = System.Text.RegularExpressions.Regex.Match(lowered, @"var bool (__try_failed_\w+) = false;");
+		Assert.True(failed.Success, "Expected a lowered try failure flag.");
+		Assert.Contains($"if ({failed.Groups[1].Value}) {{", lowered);
+		Assert.Matches(@"val __try_res_\w+ = Divide\(10, 2\);", lowered);
 
 		foreach (var marker in expectedMarkers)
 		{

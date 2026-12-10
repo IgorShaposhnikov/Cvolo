@@ -1,0 +1,42 @@
+/// <summary>
+/// Feature: Read-only bound method delegates retain a receiver borrow
+/// from both a local owner and an existing reference parameter.
+/// </summary>
+delegate int Getter();
+
+struct Box
+{
+    int Value;
+}
+
+extension Box
+{
+    Box(int value)
+    {
+        Value = value;
+    }
+
+    int Read(ref this)
+    {
+        return Value;
+    }
+}
+
+int FromLocal()
+{
+    Box box = Box(7);
+    Getter getter = box.Read;
+    return getter();
+}
+
+int FromReference(ref Box box)
+{
+    Getter getter = box.Read;
+    return getter.Invoke();
+}
+
+int main()
+{
+    Box box = Box(5);
+    return FromLocal() + FromReference(ref box) - 12;
+}

@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -38,8 +39,9 @@ internal sealed class IntrinsicValidator(
 	{
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 		var argument = nameofExpression.Argument;
+		context.ResolvedNameofValues.Remove(nameofExpression);
 
-		if (GetNameofFoldedName(argument) is null)
+		if (GetNameofFoldedName(argument) is not { } foldedName)
 		{
 			context.Diagnostics.Report(currentFileContext, nameofExpression.Span,
 				"Operator `nameof` cannot be applied to an expression with an empty identifier node.",
@@ -58,8 +60,10 @@ internal sealed class IntrinsicValidator(
 				context.Diagnostics.Report(currentFileContext, member.Span,
 					$"The name {member.MemberName} does not exist in the current context. Cannot evaluate `nameof`.",
 					DiagnosticIds.NameofInvalidSymbolError);
+				return;
 			}
 
+			context.ResolvedNameofValues[nameofExpression] = foldedName;
 			return;
 		}
 
@@ -76,6 +80,7 @@ internal sealed class IntrinsicValidator(
 			context.Diagnostics.Report(currentFileContext, memberAccess.Span,
 				$"The name {memberAccess.MemberName} does not exist in the current context. Cannot evaluate `nameof`.",
 				DiagnosticIds.NameofInvalidSymbolError);
+			return;
 		}
 		else if (argument is IdentifierExpressionSyntax id
 			&& scope.Lookup(id.Name) is not VariableSymbol
@@ -84,7 +89,10 @@ internal sealed class IntrinsicValidator(
 			context.Diagnostics.Report(currentFileContext, id.Span,
 				$"The name {id.Name} does not exist in the current context. Cannot evaluate `nameof`.",
 				DiagnosticIds.NameofInvalidSymbolError);
+			return;
 		}
+
+		context.ResolvedNameofValues[nameofExpression] = foldedName;
 	}
 
 	/// <summary>
@@ -92,12 +100,20 @@ internal sealed class IntrinsicValidator(
 	/// </summary>
 	public void ValidateTypeof(TypeofExpressionSyntax typeofExpression)
 	{
-		if (context.ResolveType(typeofExpression.TypeName) is null)
+		context.ResolvedTypeofConstants.Remove(typeofExpression);
+		if (context.ResolveType(typeofExpression.TypeName) is not { } subject)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
 			context.Diagnostics.Report(currentFileContext, typeofExpression.Span,
 				$"Type {typeofExpression.TypeName} could not be found. Cannot evaluate `typeof`.",
 				DiagnosticIds.TypeofInvalidTypeError);
+			return;
+		}
+
+		if (context.ResolveType("Type") is { } descriptor)
+		{
+			var name = typeofExpression.TypeName;
+			context.ResolvedTypeofConstants[typeofExpression] = new TypeofConstant(descriptor, subject.Identity, name, TypeofConstant.ComputeId(name));
 		}
 	}
 

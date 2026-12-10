@@ -1,0 +1,26 @@
+/// <summary>
+/// Feature: Safe delegate group conversion retains a concrete function
+/// while direct and synthesized Invoke syntax bind a nominal callable.
+/// </summary>
+delegate int UnaryInt(int value);
+
+int Increment(int value)
+{
+    return value + 1;
+}
+
+int Apply(UnaryInt operation, int value)
+{
+    return operation.Invoke(value);
+}
+
+int Calculate()
+{
+    UnaryInt operation = Increment;
+    return operation(3) + Apply(operation, 5) - 10;
+}
+
+int main()
+{
+    return Calculate();
+}

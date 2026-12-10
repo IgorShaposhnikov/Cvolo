@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
@@ -39,6 +40,30 @@ internal sealed class ExpressionValidator(
 	Func<SyntaxNode, bool> endsWithReturn)
 {
 	private readonly ValidationContext _validation = validation;
+	private readonly Stack<LambdaCaptureFrame> _lambdaCaptures = new();
+
+	private sealed class LambdaCaptureFrame(SymbolTable outer)
+	{
+		internal SymbolTable Outer { get; } = outer;
+		internal Dictionary<string, LambdaCaptureSource> Captures { get; } = new(StringComparer.Ordinal);
+	}
+
+	/// <summary>
+	/// A capture is a reference to the actual selected outer binding, not
+	/// merely a matching spelling. Lambda parameters and shadowed locals
+	/// therefore cannot accidentally claim an outer environment field.
+	/// </summary>
+	private void RecordLambdaCapture(IdentifierExpressionSyntax syntax, VariableSymbol? variable)
+	{
+		if (variable is null || variable.IsGlobal)
+			return;
+
+		foreach (var frame in _lambdaCaptures)
+		{
+			if (ReferenceEquals(frame.Outer.Lookup(syntax.Name), variable))
+				frame.Captures.TryAdd(syntax.Name, new LambdaCaptureSource(syntax, variable.Type));
+		}
+	}
 	private DefaultabilityAnalyzer Defaultability => context.Defaultability;
 	private FormattingResolver? _formattingInstance;
 	private FormattingResolver Formatting
@@ -85,14 +110,35 @@ internal sealed class ExpressionValidator(
 	/// </param>
 	public void Check(ExpressionSyntax expr, SymbolTable scope, TypeSymbol? expectedType = null)
 	{
+		CheckCore(expr, scope, expectedType, null);
+	}
+
+	private sealed record PreboundAssignmentRight(TypeSymbol? Type);
+
+	/// <summary>
+	/// Reuses the normal assignment checks after a try seam has selected its
+	/// invocation and classified its consumed value. The original invocation
+	/// retains its actual Result type; it must not be checked or selected again.
+	/// </summary>
+	internal void CheckPreboundAssignment(BinaryExpressionSyntax assignment, SymbolTable scope, TypeSymbol? rightType)
+	{
+		CheckCore(assignment, scope, null, new PreboundAssignmentRight(rightType));
+	}
+
+	private void CheckCore(ExpressionSyntax expr, SymbolTable scope, TypeSymbol? expectedType, PreboundAssignmentRight? preboundRight)
+	{
 		switch (expr)
 		{
 			case IdentifierExpressionSyntax id:
 				{
 					var symbol = scope.Lookup(id.Name);
+					RecordGlobalPlace(id, symbol as VariableSymbol);
+					CaptureReceiverField(id, symbol as VariableSymbol);
+					RecordLambdaCapture(id, symbol as VariableSymbol);
 					if (symbol is null)
 					{
 						var resolvedGlobal = context.ResolveGlobalReference(id.Name, out var ambiguousCandidates);
+						RecordGlobalPlace(id, resolvedGlobal);
 						if (ambiguousCandidates is not null)
 						{
 							var currentFileContext2 = context.FileContexts[context.CurrentUnit!];
@@ -154,6 +200,28 @@ internal sealed class ExpressionValidator(
 				Check(index.Left, scope);
 				Check(index.Index, scope);
 				CheckRawPointerIndex(index, scope);
+				context.ResolvedArrayPlaces.Remove(index);
+				context.ResolvedSlicePlaces.Remove(index);
+				context.ResolvedRawPointerPlaces.Remove(index);
+				var indexedType = GetType(index.Left, scope);
+				var subscriptType = GetType(index.Index, scope);
+				if (indexedType is ArrayTypeSymbol { Size: > 0 } array && subscriptType == TypeSymbol.Int)
+				{
+					context.ResolvedArrayPlaces[index] = (array.Identity, array.ElementType.Identity, array.Size);
+				}
+				else if (subscriptType is not null && TypeSymbol.IsIntegerType(subscriptType))
+				{
+					if (indexedType is SliceTypeSymbol slice)
+					{
+						context.ResolvedSlicePlaces[index] = (slice.Identity, slice.ElementType.Identity, subscriptType.Identity);
+					}
+					else if (indexedType is RawPointerTypeSymbol pointer && _validation.UnsafeDepth > 0
+						&& RawPointerPointeeIsIndexable(pointer.ElementType))
+					{
+						context.ResolvedRawPointerPlaces[index] = (pointer.Identity, pointer.ElementType.Identity, subscriptType.Identity);
+					}
+				}
+
 				break;
 			case ArrayInitializationExpressionSyntax arrInit:
 				foreach (var el in arrInit.Elements)
@@ -186,6 +254,9 @@ internal sealed class ExpressionValidator(
 				break;
 			case CallExpressionSyntax call:
 				{
+					if (_validation.ReusedTryCalls?.Contains(call) == true)
+						break;
+
 					// §7.1 formatter-directed interpolation binds BEFORE ordinary overload resolution.
 					// A formatter.Write with a single interpolated string argument is a sequence of
 					// sink writes, never a materialized string passed to Write(string).
@@ -531,26 +602,18 @@ internal sealed class ExpressionValidator(
 						return;
 					}
 
-					// Materialize canonical defaults only after overload selection. The selected
-					// callable remains the single source of truth; every downstream consumer reads the
-					// full argument list, while WrittenArgumentCount preserves source intent for
-					// tooling and later revalidation.
+					// Bind omitted values from the selected declaration, without modifying the
+					// source occurrence. The generated expressions are a compatibility view for
+					// existing validation and emission, not additional written operands.
 					var omittedDefaults = CallDefaultQueries.Get(context.SemanticQueries, func, call.WrittenArgumentCount);
-					if (omittedDefaults.Count > 0 && call.Arguments.Count <= call.WrittenArgumentCount)
+					var insertedArguments = omittedDefaults.Select(argument => argument.CreateExpression(call.ArgumentListSpan)).ToArray();
+					foreach (var insertedArgument in insertedArguments)
 					{
-						var insertedArguments = omittedDefaults
-							.Select(defaultArgument => defaultArgument.CreateExpression(call.ArgumentListSpan))
-							.ToArray();
-						foreach (var insertedArgument in insertedArguments)
-						{
-							Check(insertedArgument, scope);
-						}
-
-						call.AppendDefaultArguments(insertedArguments);
+						Check(insertedArgument, scope);
 					}
 
-					// Record the resolved overload for CodeGenerator consumption
-					context.ResolvedCalls[call] = func;
+					context.PublishSelectedCall(call, func, omittedDefaults, insertedArguments, argTypes);
+					var effectiveArguments = context.GetEffectiveCallArguments(call);
 
 					// Target-type any deferred lambda/group arguments against the callee's
 					// parameter declarations (§4.2 contextual lambda typing, §22 group conversion).
@@ -612,7 +675,7 @@ internal sealed class ExpressionValidator(
 							isNativeAbiCall ? DiagnosticIds.NativeAbiFunctionCallRequiresUnsafe : DiagnosticIds.CallUnsafeFromSafe);
 					}
 
-					var argCount = call.Arguments.Count;
+					var argCount = effectiveArguments.Count;
 					var paramCount = func.Parameters.Count;
 					var isVariadic = func.IsVariadic;
 
@@ -648,12 +711,12 @@ internal sealed class ExpressionValidator(
 
 					if (!isVariadic)
 					{
-						for (var i = 0; i < call.Arguments.Count; i++)
+						for (var i = 0; i < effectiveArguments.Count; i++)
 						{
 							var paramIndex = isExtensionCall ? i + 1 : i;
 							if (paramIndex >= func.Parameters.Count)
 								break;
-							CheckLargeUnionByValueArgument(call.Arguments[i], func.Parameters[paramIndex].Type, scope);
+							CheckLargeUnionByValueArgument(effectiveArguments[i], func.Parameters[paramIndex].Type, scope);
 						}
 					}
 
@@ -661,6 +724,17 @@ internal sealed class ExpressionValidator(
 				}
 			case BinaryExpressionSyntax bin:
 				{
+					TypeSymbol? RightType()
+					{
+						return preboundRight is null ? GetType(bin.Right, scope) : preboundRight.Type;
+					}
+
+					void CheckRight()
+					{
+						if (preboundRight is null)
+							Check(bin.Right, scope);
+					}
+
 					if (bin.Operator == "=")
 					{
 						// Conditional writeback (`user?.name = ...`) is deferred. The desugared compound
@@ -672,7 +746,7 @@ internal sealed class ExpressionValidator(
 							context.Diagnostics.Report(currentFileContext, writebackTarget.Span,
 								"An optional-chained member is not an assignment target; conditional writeback is not supported.",
 								DiagnosticIds.OptionalChainIsNotAssignable);
-							Check(bin.Right, scope);
+							CheckRight();
 							Check(bin.Left, scope);
 							break;
 						}
@@ -680,8 +754,8 @@ internal sealed class ExpressionValidator(
 						// Handle discard assignment: _ = Func();
 						if (bin.Left is IdentifierExpressionSyntax discardId && discardId.Name == "_")
 						{
-							Check(bin.Right, scope);
-							_ = GetOrBindBinaryExpression(bin, scope, final: true);
+							CheckRight();
+							_ = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
 							break;
 						}
 
@@ -701,19 +775,19 @@ internal sealed class ExpressionValidator(
 							if (isTargetTypedDelegateValue)
 							{
 								CheckDelegateValue(bin.Right, assigneeDelegate, scope);
-								_ = GetOrBindBinaryExpression(bin, scope, final: true);
+								_ = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
 								break;
 							}
 						}
 
 						// 1. Evaluate the right-hand side first (reads and moves happen here)
-						Check(bin.Right, scope);
+						CheckRight();
 
 						// Plain delegate-value assignment still has nominal/category compatibility rules
 						// even when no contextual conversion is involved. Native delegates are nominal,
 						// and safe/native representations never convert implicitly.
 						if (GetType(bin.Left, scope) is DelegateTypeSymbol assignmentDelegate
-							&& GetType(bin.Right, scope) is DelegateTypeSymbol assignedDelegate)
+							&& RightType() is DelegateTypeSymbol assignedDelegate)
 						{
 							var currentFileContext = context.FileContexts[context.CurrentUnit!];
 							if (assignmentDelegate.IsNative != assignedDelegate.IsNative)
@@ -735,6 +809,8 @@ internal sealed class ExpressionValidator(
 						{
 							var varSymbol = scope.Lookup(id.Name) as VariableSymbol
 								?? context.ResolveGlobalReference(id.Name, out _);
+							CaptureReceiverField(id, varSymbol);
+							RecordGlobalPlace(id, varSymbol);
 							if (varSymbol is not null)
 							{
 								// A reference's write capability comes from ref/refvar, not the
@@ -744,7 +820,7 @@ internal sealed class ExpressionValidator(
 								// A writable `var ref T` or `global ref T` may rebind even
 								// though it cannot mutate the referenced T.
 								var rebindsReference = varSymbol.Type is PointerTypeSymbol &&
-									(GetType(bin.Right, scope) is PointerTypeSymbol ||
+									(RightType() is PointerTypeSymbol ||
 									 bin.Right is BorrowExpressionSyntax);
 								// A local `refvar T` binding remains writable even when the
 								// source declaration did not use the separate `var` keyword.
@@ -768,7 +844,7 @@ internal sealed class ExpressionValidator(
 									}
 								}
 
-								CheckEnumIntMismatch(varSymbol.Type, GetType(bin.Right, scope), bin.Span);
+								CheckEnumIntMismatch(varSymbol.Type, RightType(), bin.Span);
 							}
 							else
 							{
@@ -808,12 +884,12 @@ internal sealed class ExpressionValidator(
 					else
 					{
 						Check(bin.Left, scope);
-						Check(bin.Right, scope);
+						CheckRight();
 
 						// Binary operator semantics are selected exactly once after both operands have
 						// themselves been validated. The final descriptor is then reused by overload
 						// resolution, tooling, and code generation.
-						_ = GetOrBindBinaryExpression(bin, scope, final: true);
+						_ = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
 
 						// Statically-known invalid integer edges (zero divisor, signed MIN / -1,
 						// out-of-domain shift count) are rejected before code generation by the shared
@@ -824,7 +900,14 @@ internal sealed class ExpressionValidator(
 					// Assignment is compiler-owned rather than overloadable, but it is still a
 					// BinaryExpressionSyntax and therefore receives a canonical descriptor too.
 					if (bin.Operator == "=")
-						_ = GetOrBindBinaryExpression(bin, scope, final: true);
+					{
+						var store = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
+						context.ResolvedValueConversions.Remove(bin);
+						if (preboundRight is null && store.IsSuccess && store.LeftType is { } target && store.RightType is { } source
+							&& NumericConversionSemantics.DescribeAcceptedConversion(source, target) is { } conversion
+							&& NumericConversionSemantics.IsImplicitConversionAllowed(target, source, bin.Right, context))
+							context.ResolvedValueConversions[bin] = conversion;
+					}
 
 					break;
 				}
@@ -847,6 +930,10 @@ internal sealed class ExpressionValidator(
 				ValidateOffsetof(offsetofExpr);
 				break;
 			case UnaryExpressionSyntax unary:
+				context.ResolvedScalarUnaryExpressions.Remove(unary);
+				context.ResolvedRawUnaryExpressions.Remove(unary);
+				context.ResolvedUserUnaryExpressions.Remove(unary);
+				context.ResolvedEnumUnaryExpressions.Remove(unary);
 				// Conditional writeback through an increment/decrement is deferred, exactly as the
 				// assignment form is (see the binary `=` case).
 				if (unary.Operator is "++_postfix" or "--_postfix" or "++_prefix" or "--_prefix"
@@ -882,12 +969,23 @@ internal sealed class ExpressionValidator(
 				// OPERATOR OVERLOAD (§14): a declared unary operator answers before the builtin
 				// cast and [Flags] meanings of '-', '!' and '~'.
 				var unaryOperandType = GetType(unary.Operand, scope);
-				if (context.FindOperatorOverload(unary.Operator, unaryOperandType) is not null)
+				if (context.FindOperatorOverload(unary.Operator, unaryOperandType) is { } overload)
+				{
+					if (unaryOperandType is not null && overload.Parameters.Count == 1
+						&& BinaryExpressionBinder.ClassifyOperatorArgumentConversion(unaryOperandType, overload.Parameters[0].Type) is { } conversion)
+					{
+						context.ResolvedUserUnaryExpressions[unary] = (overload, conversion);
+					}
+
 					break;
+				}
 
 				CheckUnaryCast(unary, scope);
 				CheckUnaryEnumTilde(unary, scope);
 				ReportMissingOperatorOverload(unary.Operator, unaryOperandType, null, unary: true, unary.Span);
+				CaptureScalarUnary(unary, unaryOperandType, scope);
+				CaptureRawUnary(unary, unaryOperandType);
+				CaptureEnumUnary(unary, unaryOperandType);
 				break;
 			case IsPatternExpressionSyntax isPat:
 				CheckIsPatternExpression(isPat, scope);
@@ -908,6 +1006,7 @@ internal sealed class ExpressionValidator(
 				break;
 			case DefaultExpressionSyntax defaultExpr:
 				{
+					context.ResolvedDefaultPlans.Remove(defaultExpr);
 					if (defaultExpr.TypeName is null)
 					{
 						// Bare 'default' is only target-typed inside a typed declaration or a bound
@@ -1119,10 +1218,10 @@ internal sealed class ExpressionValidator(
 		IReadOnlyList<TypeSymbol> argumentTypes,
 		IReadOnlyList<(ExpressionSyntax Arg, int Index)> deferredGroupArgs)
 	{
-		if (!Calls.TryResolveDelegateInvocation(call, scope, out var delegateType) || delegateType is null)
+		if (!Calls.TryResolveDelegateInvocation(call, scope, out var delegateType, out var global) || delegateType is null)
 			return false;
 
-		context.ResolvedDelegateCalls[call] = delegateType;
+		context.PublishSelectedDelegateCall(call, delegateType, argumentTypes, global);
 
 		// Delegate calls do not pass through ordinary function overload resolution, so validate
 		// their argument shape explicitly. Reuse the ordinary signature compatibility rules to
@@ -1783,6 +1882,14 @@ internal sealed class ExpressionValidator(
 	/// </param>
 	private TypeSymbol? CheckMemberAccessExpression(MemberAccessExpressionSyntax expr, SymbolTable scope, TypeSymbol? expectedType = null)
 	{
+		context.ResolvedEnumVariants.Remove(expr);
+		context.ResolvedReceiverFields.Remove(expr);
+		context.ResolvedFieldPlaces.Remove(expr);
+		context.ResolvedUnionPlaces.Remove(expr);
+		context.ResolvedRawUnionPlaces.Remove(expr);
+		context.ResolvedGlobalPlaces.Remove(expr);
+		context.ResolvedSliceLengths.Remove(expr);
+
 		// Context-typed `Option.None`. The bare `Option` template has no payload type of its own, so
 		// the surrounding target type is the only thing that can supply `T`. Like the enum path below,
 		// the receiver is a *type name* here, so this must resolve before the receiver is checked as a
@@ -1796,6 +1903,7 @@ internal sealed class ExpressionValidator(
 		// checked as an expression so 'Math' is not reported as an undefined variable.
 		if (TryResolveNamespaceGlobal(expr, scope, out var globalSymbol))
 		{
+			RecordGlobalPlace(expr, globalSymbol);
 			return globalSymbol.Type;
 		}
 
@@ -1820,6 +1928,10 @@ internal sealed class ExpressionValidator(
 				return null;
 			}
 
+			var ordinal = Array.IndexOf(enumType.Variants.ToArray(), variant);
+			if (ordinal >= 0)
+				context.ResolvedEnumVariants[expr] = (enumType, ordinal);
+
 			return enumType;
 		}
 
@@ -1827,6 +1939,9 @@ internal sealed class ExpressionValidator(
 		var leftType = GetType(expr.Expression, scope);
 		if (leftType is null)
 			return null;
+
+		if (leftType is SliceTypeSymbol slice && expr.MemberName == "Length")
+			context.ResolvedSliceLengths[expr] = slice.Identity;
 
 		if (leftType is PointerTypeSymbol pointerType)
 		{
@@ -1882,6 +1997,16 @@ internal sealed class ExpressionValidator(
 				return variantField.Type;
 			}
 
+			if (!unionType.IsNpoEligible && !variantField.IsVoidVariant)
+			{
+				var ordinal = Array.IndexOf(unionType.Fields.ToArray(), variantField);
+				if (ordinal >= 0)
+				{
+					var places = unionType.IsUnsafe ? context.ResolvedRawUnionPlaces : context.ResolvedUnionPlaces;
+					places[expr] = (unionType.Identity, variantField.Type.Identity, ordinal);
+				}
+			}
+
 			return variantField.Type;
 		}
 
@@ -1910,7 +2035,42 @@ internal sealed class ExpressionValidator(
 				$"Member '{expr.MemberName}' on type '{structType.Name}' is inaccessible due to its visibility level.", DiagnosticIds.InaccessibleMember);
 		}
 
+		else
+		{
+			var ordinal = structType.Fields.IndexOf(field);
+			if (ordinal >= 0)
+			{
+				var selected = (structType.Identity, field.Type.Identity, ordinal);
+				context.ResolvedFieldPlaces[expr] = selected;
+				if (context.ResolvedReceiverFields.ContainsKey(expr.Expression)
+					|| expr.Expression is IdentifierExpressionSyntax { Name: "this" }
+						&& scope.Lookup("this") is VariableSymbol { Type: PointerTypeSymbol receiver }
+						&& receiver.ReferencedType.Equals(structType))
+				{
+					context.ResolvedReceiverFields[expr] = selected;
+				}
+			}
+		}
+
 		return field.Type;
+	}
+
+	/// <summary>
+	/// Records the field selected by lexical binding, including writes that
+	/// bypass the ordinary identifier-expression validation path.
+	/// </summary>
+	private void RecordGlobalPlace(ExpressionSyntax syntax, VariableSymbol? symbol)
+	{
+		context.ResolvedGlobalPlaces.Remove(syntax);
+		if (symbol is { IsGlobal: true })
+			context.ResolvedGlobalPlaces[syntax] = symbol;
+	}
+
+	private void CaptureReceiverField(IdentifierExpressionSyntax syntax, VariableSymbol? symbol)
+	{
+		context.ResolvedReceiverFields.Remove(syntax);
+		if (symbol?.ReceiverField is { } field)
+			context.ResolvedReceiverFields[syntax] = field;
 	}
 
 	/// <summary>
@@ -2036,7 +2196,11 @@ internal sealed class ExpressionValidator(
 				var plan = analyzer.GetDefaultPlan(defaultTy, formation, CurrentDefaultTier,
 					type => !ReferenceEquals(type, localRoot) && IsImportedDefaultType(type), Classification.Classify);
 				if (plan.IsEligible)
+				{
+					context.ResolvedDefaultPlans[defaultExpr] = plan;
 					return;
+				}
+
 				ReportDefaultPlanFailure(defaultExpr, defaultTy, plan, currentFileContext);
 				return;
 			}
@@ -2049,7 +2213,11 @@ internal sealed class ExpressionValidator(
 
 		var planFallback = analyzer.GetDefaultPlan(defaultTy, formation, CurrentDefaultTier, IsImportedDefaultType, Classification.Classify);
 		if (planFallback.IsEligible)
+		{
+			context.ResolvedDefaultPlans[defaultExpr] = planFallback;
 			return;
+		}
+
 		ReportDefaultPlanFailure(defaultExpr, defaultTy, planFallback, currentFileContext);
 	}
 
@@ -2092,6 +2260,7 @@ internal sealed class ExpressionValidator(
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 		// Struct-field slots are Embedded; union variant slots are NOT struct fields and
 		// keep General semantics, so a raw-pointer variant payload does not get the embedded privilege.
+		context.ResolvedDefaultPlans.Remove(defaultExpr);
 		var formation = slotFormation ?? new EmbeddedFormationContext($"{ownerTypeName}.{memberName}");
 		var analyzer = context.Defaultability;
 
@@ -2456,6 +2625,11 @@ internal sealed class ExpressionValidator(
 			return null;
 		}
 
+		context.ResolvedOwnedInitializers.Remove(expr);
+		context.ResolvedStructInitializers.Remove(expr);
+		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
+		var selectedOrdinals = new List<int>();
+		var exact = true;
 		var initializedFields = new HashSet<string>();
 		foreach (var init in expr.Initializers)
 		{
@@ -2507,6 +2681,12 @@ internal sealed class ExpressionValidator(
 			// group/lambda check above already verified assignability. Defaults were
 			// checked against the field type inside BindFieldSlotDefault.
 			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
+			var selectedType = init.Expression is DefaultExpressionSyntax writtenDefault
+				? context.ResolvedDefaultPlans.GetValueOrDefault(writtenDefault)?.Type : initType;
+			if (selectedType is null || !field.Type.Equals(selectedType))
+				exact = false;
+
+			selectedOrdinals.Add(structType.Fields.IndexOf(field));
 			if (initType is not null && !TypesAssignable(field.Type, initType) && !IsValidNullFieldValue(field.Type, initType))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -2534,6 +2714,17 @@ internal sealed class ExpressionValidator(
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				context.Diagnostics.Report(currentFileContext, expr.Span, $"Missing initializer for field '{field.Name}' of struct '{structType.Name}'", DiagnosticIds.MissingInitializerForFieldOfStruct);
 			}
+		}
+
+		if (exact && context.Diagnostics.Diagnostics.Count == diagnosticCount
+			&& selectedOrdinals.Count == structType.Fields.Count && selectedOrdinals.All(ordinal => ordinal >= 0)
+			&& !context.HasInvalidAggregateMembers(structType.Name, isUnion: false))
+		{
+			var selected = (structType, selectedOrdinals.ToImmutableArray());
+			if (OwnershipTypeFacts.NeedsDestruction(structType, context))
+				context.ResolvedOwnedInitializers[expr] = selected;
+			else
+				context.ResolvedStructInitializers[expr] = selected;
 		}
 
 		return context.HasInvalidAggregateMembers(structType.Name, isUnion: false) ? null : structType;
@@ -2796,12 +2987,15 @@ internal sealed class ExpressionValidator(
 		Check(chain.Receiver, scope);
 
 		var argumentTypes = new List<TypeSymbol>();
+		var allArgumentsTyped = true;
 		if (chain.Arguments is not null)
 		{
 			foreach (var argument in chain.Arguments)
 			{
 				Check(argument, scope);
-				argumentTypes.Add(GetType(argument, scope) ?? TypeSymbol.Int);
+				var argumentType = GetType(argument, scope);
+				allArgumentsTyped &= argumentType is not null;
+				argumentTypes.Add(argumentType ?? TypeSymbol.Int);
 			}
 		}
 
@@ -2826,6 +3020,7 @@ internal sealed class ExpressionValidator(
 		DelegateTypeSymbol? delegateType = null;
 		TypeSymbol? memberType = null;
 		var memberKind = OptionalChainMemberKind.Field;
+		int? fieldOrdinal = null;
 
 		if (chain.IsInvocation)
 		{
@@ -2913,12 +3108,16 @@ internal sealed class ExpressionValidator(
 		else
 		{
 			var declaredPayload = optionType.PayloadVariant.Type;
-			var fieldType = declaredPayload switch
+			TypeSymbol? fieldType = null;
+			if (declaredPayload is StructTypeSymbol structType && structType.FindField(chain.MemberName) is { } field)
 			{
-				StructTypeSymbol structType => structType.FindField(chain.MemberName)?.Type,
-				UnionTypeSymbol unionType => unionType.FindField(chain.MemberName)?.Type,
-				_ => null,
-			};
+				fieldType = field.Type;
+				fieldOrdinal = structType.Fields.IndexOf(field);
+			}
+			else if (declaredPayload is UnionTypeSymbol unionType)
+			{
+				fieldType = unionType.FindField(chain.MemberName)?.Type;
+			}
 
 			if (fieldType is null)
 				return CacheOptionalChainError(chain, OptionalChainBindingErrorKind.MemberNotFound, receiverType, declaredPayload);
@@ -2926,17 +3125,21 @@ internal sealed class ExpressionValidator(
 			memberType = fieldType;
 		}
 
+		var exactMethodArguments = allArgumentsTyped && method is not null
+			&& method.DeclaredParameterStart == 1 && method.Parameters.Count == argumentTypes.Count + 1
+			&& method.Parameters.Skip(1).Select(parameter => parameter.Type).SequenceEqual(argumentTypes);
+
 		// A `void` member produces no value at all: no Option<void> is synthesized, so the None
 		// branch is a plain no-op.
 		if (memberType is null || memberType.Equals(TypeSymbol.Void))
 		{
-			var voidResult = ResolvedOptionalChainExpression.Void(chain, optionType, receiverType, payload.Type, memberKind, method, delegateType);
+			var voidResult = ResolvedOptionalChainExpression.Void(chain, optionType, receiverType, payload.Type, memberKind, method, delegateType, exactMethodArguments);
 			context.ResolvedOptionalChains[chain] = voidResult;
 			return voidResult;
 		}
 
-		// LiftOptional adds exactly one synthetic Option layer: a member already returning Option<U>
-		// keeps that single layer, and any other R becomes Option<R>.
+		// LiftOptional adds exactly one synthetic Option layer, even if the member
+		// already returns Option<U>. The two presence states are independent.
 		var resultOption = ResolveLiftedOption(memberType);
 		if (resultOption is null)
 			return CacheOptionalChainError(chain, OptionalChainBindingErrorKind.MemberNotFound, receiverType, payload.Type);
@@ -2951,7 +3154,7 @@ internal sealed class ExpressionValidator(
 			memberKind,
 			method,
 			delegateType,
-			lifts: true);
+			lifts: true, fieldOrdinal: fieldOrdinal, hasExactMethodArguments: exactMethodArguments);
 		context.ResolvedOptionalChains[chain] = resolved;
 		return resolved;
 	}
@@ -3013,13 +3216,13 @@ internal sealed class ExpressionValidator(
 	/// exactly once after declaration registration is complete. Error bindings are cached as final
 	/// results as well, so repeated type queries cannot repeat overload search or diagnostics.
 	/// </summary>
-	private ResolvedBinaryExpression GetOrBindBinaryExpression(BinaryExpressionSyntax binary, SymbolTable scope, bool final = false)
+	private ResolvedBinaryExpression GetOrBindBinaryExpression(BinaryExpressionSyntax binary, SymbolTable scope, bool final = false, PreboundAssignmentRight? preboundRight = null)
 	{
 		if (context.ResolvedBinaryExpressions.TryGetValue(binary, out var existing))
 			return existing;
 
 		var leftType = GetType(binary.Left, scope);
-		var rightType = GetType(binary.Right, scope);
+		var rightType = preboundRight is null ? GetType(binary.Right, scope) : preboundRight.Type;
 		var resolved = BinaryExpressionBinder.Bind(context, binary, leftType, rightType);
 
 		// A type probe can happen before a child call/lambda has itself been bound. Such an
@@ -3216,7 +3419,7 @@ internal sealed class ExpressionValidator(
 			});
 		}
 
-		context.ResolvedLambdas[lam] = new LambdaBindingInfo
+		var binding = new LambdaBindingInfo
 		{
 			Delegate = delegateType,
 			CaptureMode = lam.CaptureMode,
@@ -3224,6 +3427,9 @@ internal sealed class ExpressionValidator(
 			ReturnType = delegateType.ReturnType,
 			BodyIsValueExpression = lam.BodyKind == LambdaBodyKind.Expression,
 		};
+		context.ResolvedLambdas[lam] = binding;
+		var captures = new LambdaCaptureFrame(scope);
+		_lambdaCaptures.Push(captures);
 
 		// Unsafe usage inside a lambda body belongs to that nested callable, never to the
 		// syntactically enclosing function (§ nested callable ownership).
@@ -3271,6 +3477,8 @@ internal sealed class ExpressionValidator(
 		finally
 		{
 			_validation.CurrentCallableBody = prevCallableBody;
+			_lambdaCaptures.Pop();
+			binding.CaptureSources = Array.AsReadOnly(captures.Captures.Values.ToArray());
 		}
 	}
 
@@ -3707,6 +3915,9 @@ internal sealed class ExpressionValidator(
 		}
 
 		var init = initializers[0];
+		context.ResolvedTaggedInitializers.Remove(init);
+		context.ResolvedRawUnionInitializers.Remove(init);
+		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
 		var field = unionType.FindField(init.MemberName);
 		if (field is null)
 		{
@@ -3767,7 +3978,21 @@ internal sealed class ExpressionValidator(
 			}
 		}
 
-		return context.HasInvalidAggregateMembers(unionType.Name, isUnion: true) ? null : unionType;
+		if (context.HasInvalidAggregateMembers(unionType.Name, isUnion: true))
+			return null;
+
+		if (!unionType.Identity.IsDependent
+			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && initType is not null && field.Type.Equals(initType))
+		{
+			var ordinal = Array.IndexOf(unionType.Fields.ToArray(), field);
+			if (ordinal >= 0)
+			{
+				var bindings = unionType.IsUnsafe ? context.ResolvedRawUnionInitializers : context.ResolvedTaggedInitializers;
+				bindings[init] = (unionType, ordinal);
+			}
+		}
+
+		return unionType;
 	}
 
 	/// <summary>
@@ -3775,6 +4000,7 @@ internal sealed class ExpressionValidator(
 	/// </summary>
 	private void CheckParenthesizedStructInitialization(ParenthesizedStructInitializerExpressionSyntax expr, SymbolTable scope)
 	{
+		context.ResolvedStructInitializers.Remove(expr);
 		if (expr.ResolvedStructTypeName is null)
 		{
 			var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -3800,6 +4026,9 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
+		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
+		var selectedOrdinals = new List<int>();
+		var exact = true;
 		foreach (var init in expr.Initializers)
 		{
 			var field = structType.FindField(init.MemberName);
@@ -3831,7 +4060,22 @@ internal sealed class ExpressionValidator(
 			{
 				Check(init.Expression, scope);
 			}
+
+			var initType = field.Type is DelegateTypeSymbol || init.Expression is DefaultExpressionSyntax ? null : GetType(init.Expression, scope);
+			var selectedType = init.Expression is DefaultExpressionSyntax writtenDefault
+				? context.ResolvedDefaultPlans.GetValueOrDefault(writtenDefault)?.Type : initType;
+			if (selectedType is null || !field.Type.Equals(selectedType))
+				exact = false;
+
+			selectedOrdinals.Add(structType.Fields.IndexOf(field));
 		}
+
+		if (exact && context.Diagnostics.Diagnostics.Count == diagnosticCount
+			&& selectedOrdinals.Count == expr.Initializers.Count && selectedOrdinals.Count == structType.Fields.Count
+			&& selectedOrdinals.All(ordinal => ordinal >= 0) && selectedOrdinals.Distinct().Count() == selectedOrdinals.Count
+			&& !context.HasInvalidAggregateMembers(structType.Name, isUnion: false)
+			&& !OwnershipTypeFacts.NeedsDestruction(structType, context))
+			context.ResolvedStructInitializers[expr] = (structType, [.. selectedOrdinals]);
 	}
 
 	/// <summary>
@@ -3976,11 +4220,13 @@ internal sealed class ExpressionValidator(
 	/// </summary>
 	private void CheckIsPatternExpression(IsPatternExpressionSyntax isPat, SymbolTable scope)
 	{
+		context.ResolvedVariantTests.Remove(isPat);
 		Check(isPat.Operand, scope);
 		var operandType = GetType(isPat.Operand, scope);
 		if (operandType is null)
 			return;
 
+		var sourceType = operandType;
 		if (operandType is PointerTypeSymbol ptr)
 			operandType = ptr.ReferencedType;
 
@@ -4010,6 +4256,9 @@ internal sealed class ExpressionValidator(
 			return;
 		}
 
+		if (isPat.BoundName is null)
+			context.ResolvedVariantTests[isPat] = (unionType, sourceType, Array.IndexOf(unionType.Fields.ToArray(), variant), null);
+
 		// NPO options (Option<ref T>) carry the stored reference flat, so the match test is a
 		// single null-check and the bound value is the payload pointer; tagged unions (Option<T>
 		// and general unions such as Result<T, E>) compare the tag and bind the payload value (or
@@ -4036,6 +4285,7 @@ internal sealed class ExpressionValidator(
 					: variant.Type;
 
 			scope.Declare(new VariableSymbol(isPat.BoundName, promotedType, isMutable: true) { IsInitialized = true });
+			context.ResolvedVariantTests[isPat] = (unionType, sourceType, Array.IndexOf(unionType.Fields.ToArray(), variant), promotedType);
 		}
 	}
 
@@ -4059,7 +4309,150 @@ internal sealed class ExpressionValidator(
 	}
 
 	/// <summary>
-	/// Returns the semantic result type produced by a unary expression.
+	/// Records the builtin scalar operation after the ordinary overload and
+	/// cast checks. HIR consumes this decision without looking up operators
+	/// or resolving a cast's type spelling again.
+	/// </summary>
+	private void CaptureScalarUnary(UnaryExpressionSyntax unary, TypeSymbol? operand, SymbolTable scope)
+	{
+		if (operand is null)
+			return;
+
+		var integer = TypeSymbol.IsNumericIntegerType(operand);
+		var numeric = integer || TypeSymbol.IsFloatingPointType(operand);
+		var result = operand;
+		ScalarUnaryKind? kind = unary.Operator switch
+		{
+			"+" when numeric => ScalarUnaryKind.Plus,
+			"-" when numeric => ScalarUnaryKind.Negate,
+			"~" when integer => ScalarUnaryKind.BitwiseNot,
+			"!" when operand == TypeSymbol.Bool => ScalarUnaryKind.LogicalNot,
+			"++_prefix" when integer => ScalarUnaryKind.PrefixIncrement,
+			"--_prefix" when integer => ScalarUnaryKind.PrefixDecrement,
+			"++_postfix" when integer => ScalarUnaryKind.PostfixIncrement,
+			"--_postfix" when integer => ScalarUnaryKind.PostfixDecrement,
+			_ => null
+		};
+
+		if (kind is null && (numeric || operand == TypeSymbol.Char) && unary.Operator.Length >= 3
+			&& unary.Operator.StartsWith('(') && unary.Operator.EndsWith(')'))
+		{
+			var target = context.ResolveType(unary.Operator[1..^1]);
+			if (target is not null && (TypeSymbol.IsIntegerType(target) || TypeSymbol.IsFloatingPointType(target)))
+			{
+				result = target;
+				kind = TypeSymbol.IsFloatingPointType(operand) || TypeSymbol.IsFloatingPointType(target)
+					? ScalarUnaryKind.NumericCast : ScalarUnaryKind.IntegerCast;
+			}
+		}
+
+		if (kind is not { } selected)
+			return;
+
+		if (selected is ScalarUnaryKind.PrefixIncrement or ScalarUnaryKind.PrefixDecrement
+			or ScalarUnaryKind.PostfixIncrement or ScalarUnaryKind.PostfixDecrement)
+		{
+			// Only selected storage paths may reach the mutation adapter.
+			// Its place contract also checks the writable capability.
+			var operandSyntax = unary.Operand;
+			var hasPlace = operandSyntax is IdentifierExpressionSyntax identifier
+				&& scope.Lookup(identifier.Name) is VariableSymbol { IsMutable: true }
+				|| context.ResolvedGlobalPlaces.ContainsKey(operandSyntax)
+				|| context.ResolvedReceiverFields.ContainsKey(operandSyntax)
+				|| operandSyntax is MemberAccessExpressionSyntax member && context.ResolvedFieldPlaces.ContainsKey(member)
+				|| operandSyntax is IndexExpressionSyntax index && (context.ResolvedArrayPlaces.ContainsKey(index)
+					|| context.ResolvedSlicePlaces.ContainsKey(index) || context.ResolvedRawPointerPlaces.ContainsKey(index))
+				|| operandSyntax is UnaryExpressionSyntax { Operator: "*" } dereference
+					&& context.ResolvedRawUnaryExpressions.ContainsKey(dereference);
+			if (!hasPlace)
+				return;
+		}
+
+		context.ResolvedScalarUnaryExpressions[unary] = new ResolvedScalarUnary(selected, operand.Identity, result.Identity);
+	}
+
+	/// <summary>
+	/// Captures the existing enum cast mode, including the canonical Option
+	/// selected in safe code. No variant membership is guessed in HIR.
+	/// </summary>
+	private void CaptureEnumUnary(UnaryExpressionSyntax unary, TypeSymbol? source)
+	{
+		if (source is null)
+			return;
+
+		if (unary.Operator == "~" && source is EnumTypeSymbol { IsFlags: true } flags)
+		{
+			context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.FlagsComplement, source, source, flags);
+			return;
+		}
+
+		if (unary.Operator.Length < 3 || unary.Operator[0] != '(' || unary.Operator[^1] != ')')
+			return;
+
+		var target = context.ResolveType(unary.Operator[1..^1]);
+		if (target is EnumTypeSymbol enumeration)
+		{
+			if (source is EnumTypeSymbol)
+			{
+				context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.EnumToEnum, source, target, enumeration);
+			}
+			else if (TypeSymbol.IsIntegerType(source))
+			{
+				if (_validation.UnsafeDepth > 0)
+				{
+					context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.UncheckedIntegerToEnum, source, target, enumeration);
+				}
+				else if (context.ResolveType($"Option<{enumeration.Name}>") is UnionTypeSymbol { IsCanonicalOption: true } option)
+				{
+					context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.CheckedIntegerToEnum, source, option, enumeration);
+				}
+			}
+
+			return;
+		}
+
+		if (source is EnumTypeSymbol sourceEnum && target is not null && TypeSymbol.IsIntegerType(target))
+			context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.EnumToInteger, source, target, sourceEnum);
+	}
+
+	/// <summary>
+	/// Captures raw data operations without admitting destructive handle casts.
+	/// </summary>
+	private void CaptureRawUnary(UnaryExpressionSyntax unary, TypeSymbol? operand)
+	{
+		if (operand is null)
+			return;
+
+		if (unary.Operator == "&" && _validation.UnsafeDepth > 0)
+		{
+			context.ResolvedRawUnaryExpressions[unary] = (operand, new RawPointerTypeSymbol(operand));
+			return;
+		}
+
+		if (unary.Operator == "*" && operand is RawPointerTypeSymbol pointer && _validation.UnsafeDepth > 0)
+		{
+			context.ResolvedRawUnaryExpressions[unary] = (operand, pointer.ElementType);
+			return;
+		}
+
+		if (unary.Operator.Length < 3 || unary.Operator[0] != '(' || unary.Operator[^1] != ')')
+			return;
+
+		var target = context.ResolveType(unary.Operator[1..^1]);
+		if (target is null)
+			return;
+
+		// Only representation conversions between raw pointers and integers.
+		// A cast extracting an owning handle requires its own ownership plan.
+		if (operand is RawPointerTypeSymbol && (target is RawPointerTypeSymbol || TypeSymbol.IsIntegerType(target))
+			|| target is RawPointerTypeSymbol && TypeSymbol.IsIntegerType(operand))
+		{
+			context.ResolvedRawUnaryExpressions[unary] = (operand, target);
+		}
+	}
+
+	/// <summary>
+	/// Returns the selected source-language result type of a unary expression.
 	/// </summary>
 	private TypeSymbol? GetUnaryExpressionType(UnaryExpressionSyntax unary, SymbolTable scope)
 	{

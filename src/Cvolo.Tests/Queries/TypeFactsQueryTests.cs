@@ -44,7 +44,8 @@ public sealed class TypeFactsQueryTests
 		var symbol = context.VariableSymbols[local];
 		var target = context.ResolvedCalls[call];
 		Assert.Equal(0, call.WrittenArgumentCount);
-		Assert.Single(call.Arguments);
+		Assert.Empty(call.Arguments);
+		Assert.Equal(2UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(call))).Value);
 
 		var invoked = false;
 		Assert.False(ScalarBodyBindingQueries.TryBind(context, function, new SymbolTable(context.Globals), () => invoked = true, out var mode));
@@ -52,7 +53,8 @@ public sealed class TypeFactsQueryTests
 		Assert.False(invoked);
 		Assert.Same(symbol, context.VariableSymbols[local]);
 		Assert.Same(target, context.ResolvedCalls[call]);
-		Assert.Single(call.Arguments);
+		Assert.Empty(call.Arguments);
+		Assert.Equal(2UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(context.GetEffectiveCallArguments(call))).Value);
 	}
 
 	/// <summary>

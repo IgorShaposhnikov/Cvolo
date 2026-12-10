@@ -1,0 +1,70 @@
+/// <summary>
+/// Feature: Bound optional chaining preserves logical member selection,
+/// readonly receiver transport, lazy arguments and nested Option presence.
+/// </summary>
+struct ChainBox
+{
+    int Value;
+}
+
+extension ChainBox
+{
+    Option<int> MaybeBound(ref this, int flag)
+    {
+        if (flag == 1)
+        {
+            return Option<int> { Some: Value };
+        }
+
+        return Option.None;
+    }
+
+    void ObserveBound(ref this, int amount)
+    {
+    }
+}
+
+int ChainArgument(int divisor)
+{
+    return 6 / divisor;
+}
+
+Option<int> ReadChainField(Option<ChainBox> value)
+{
+    return value?.Value;
+}
+
+Option<Option<int>> ReadChainMethod(Option<ChainBox> value, int divisor)
+{
+    return value?.MaybeBound(ChainArgument(divisor));
+}
+
+void RunChainVoid(Option<ChainBox> value, int divisor)
+{
+    value?.ObserveBound(ChainArgument(divisor));
+}
+
+int main()
+{
+    Option<ChainBox> present = Option<ChainBox> { Some: ChainBox { Value: 9 } };
+    Option<ChainBox> absent = Option.None;
+    if ((ReadChainField(present) ?? 0) != 9 || (ReadChainField(absent) ?? 0) != 0)
+    {
+        return 1;
+    }
+
+    Option<int> missing = Option.None;
+    Option<int> sentinel = Option<int> { Some: 7 };
+    val some = ReadChainMethod(present, 6) ?? missing;
+    val innerNone = ReadChainMethod(present, 3) ?? sentinel;
+    val outerNone = ReadChainMethod(absent, 0) ?? sentinel;
+
+    RunChainVoid(absent, 0);
+    RunChainVoid(present, 6);
+    if ((some ?? 0) != 9 || (innerNone ?? 0) != 0 || (outerNone ?? 0) != 7)
+    {
+        return 2;
+    }
+
+    return 0;
+}

@@ -15,6 +15,11 @@ struct LargeTriple
     long C;
 }
 
+enum NativeState : int
+{
+    Ready = 1
+}
+
 unsafe union NativeNumber
 {
     long I;
@@ -22,18 +27,85 @@ unsafe union NativeNumber
 }
 unsafe "C" delegate int NativeCallback(int value);
 unsafe "C" delegate bool NativeBoolCallback(bool value);
+
+[SequentialLayout]
+struct NativePayload
+{
+    int Count;
+    int* Data;
+}
+
+unsafe union NativeMixed
+{
+    NativePayload PayloadValue;
+    int* Pointer;
+    NativeCallback Proc;
+    int[2] Values;
+    NativeState State;
+    NativeNumber Number;
+}
 [LibraryImport("cabi_fixture", win: "./callback_globals.obj", linux: "./callback_globals.o", mac: "./callback_globals.o")]
 extern "C"
 {
- int call_callback(NativeCallback callback,int value); void native_bump_version(); void native_bump_counter(); int call_stored_callback(int value); NativeCallback get_native_callback();
+ int call_callback(NativeCallback callback,int value); void native_bump_version(); void native_bump_counter(); int call_stored_callback(int value); NativeCallback get_native_callback(); int* native_counter_address();
  bool native_bool_identity(bool value); bool call_bool_callback(NativeBoolCallback callback,bool value);
  SmallPair native_small_pair(SmallPair value); LargeTriple native_large_triple(LargeTriple value); NativeNumber native_union_add(NativeNumber value);
  [ImportName("native_version")] global int Version;
  [ImportName("native_counter")] global var int Counter;
  [ImportName("native_callback")] global var NativeCallback CallbackSlot;
+ [ImportName("native_pair")] global SmallPair PairSlot;
+ [ImportName("native_values")] global int[2] ValuesSlot;
+ [ImportName("native_state")] global NativeState StateSlot;
+ [ImportName("native_number_slot")] global NativeNumber NumberSlot;
+ [ImportName("native_mixed")] global NativeMixed MixedSlot;
 }
 unsafe "C" int AddTwo(int value){return value+2;}
 unsafe "C" bool Invert(bool value){return !value;}
+int InvokeStoredCallback(int value)
+{
+    var result = 0;
+    unsafe
+    {
+        NativeCallback callback = &AddTwo;
+        CallbackSlot = callback;
+        result = CallbackSlot(value);
+    }
+
+    return result;
+}
+
+[UnsafeBody]
+int InvokeReturnedCallback()
+{
+    NativeCallback callback = get_native_callback();
+    int* pointer = native_counter_address();
+    return callback(*pointer);
+}
+
+[UnsafeBody]
+int ReadNativeObjects()
+{
+    if (StateSlot != NativeState.Ready)
+        return 0;
+
+    return PairSlot.A + PairSlot.B + ValuesSlot[1];
+}
+
+[UnsafeBody]
+long ReadNativeUnion()
+{
+    var number = NativeNumber { I: (long)37 };
+    number.I = NumberSlot.I;
+    var result = native_union_add(number);
+    return result.I;
+}
+
+[UnsafeBody]
+int ReadMixedNativeObject()
+{
+    return MixedSlot.PayloadValue.Count + *MixedSlot.PayloadValue.Data;
+}
+
 [SuppressWarning("CVL1003")]
 [UnsafeBody]
 int main()
@@ -45,5 +117,10 @@ int main()
  if(!native_bool_identity(true)||native_bool_identity(false))return 9; NativeBoolCallback b=&Invert; if(call_bool_callback(b,true))return 10; if(!call_bool_callback(b,false))return 11;
  SmallPair s=SmallPair { A:10, B:20 }; var so=native_small_pair(s); if(so.A!=11||so.B!=22)return 12;
  LargeTriple l=LargeTriple { A:(long)10, B:(long)20, C:(long)30 }; var lo=native_large_triple(l); if(lo.A!=11||lo.B!=22||lo.C!=33)return 13;
- NativeNumber n=NativeNumber { I:(long)37 }; var no=native_union_add(n); if(no.I!=42)return 14; return 0;
+ NativeNumber n=NativeNumber { I:(long)37 }; var no=native_union_add(n); if(no.I!=42)return 14;
+ if(InvokeStoredCallback(40)!=42)return 15;
+ if(InvokeReturnedCallback()!=24)return 16;
+ if(ReadNativeObjects()!=42)return 17;
+ if(ReadNativeUnion()!=42)return 18;
+ if(ReadMixedNativeObject()!=42)return 19; return 0;
 }

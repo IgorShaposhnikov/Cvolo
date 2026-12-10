@@ -56,6 +56,50 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	/// </summary>
 	internal int ConstructedArity => _kind == Kind.Constructed ? _components.Length - 1 : 0;
 
+	internal bool IsNominalDeclaration => _kind == Kind.Declaration;
+
+	/// <summary>
+	/// Checks the argument of a closed single-parameter nominal application.
+	/// The declaration identity remains part of the enclosing type key.
+	/// </summary>
+	internal bool MatchesSingleTypeArgument(TypeIdentity argument)
+	{
+		return ConstructedArity == 1 && _components[1].Equals(argument);
+	}
+
+	/// <summary>
+	/// Checks the logical array contract without reconstructing a symbol or
+	/// consulting a layout service.
+	/// </summary>
+	internal bool MatchesArray(TypeIdentity element, int extent)
+	{
+		return _kind == Kind.Array && _value == extent && _components[0].Equals(element);
+	}
+
+	/// <summary>
+	/// Checks the selected slice element without consulting mutable symbols.
+	/// </summary>
+	internal bool MatchesSlice(TypeIdentity element)
+	{
+		return _kind == Kind.Slice && _components[0].Equals(element);
+	}
+
+	/// <summary>
+	/// Checks the raw-pointer pointee independently of safe reference capability.
+	/// </summary>
+	internal bool MatchesRawPointer(TypeIdentity element)
+	{
+		return _kind == Kind.RawPointer && _components[0].Equals(element);
+	}
+
+	/// <summary>
+	/// Validates the referent and access capability of a safe reference key.
+	/// </summary>
+	internal bool MatchesReference(TypeIdentity referent, bool isMutable)
+	{
+		return _kind == Kind.Reference && _value == (isMutable ? 1 : 0) && _components[0].Equals(referent);
+	}
+
 	private TypeIdentity(Kind kind, long value, IEnumerable<TypeIdentity> components, PackageDeclarationKey? declarationKey = null, TypeUniverse? universe = null)
 	{
 		_kind = kind;

@@ -42,4 +42,98 @@ public sealed class TryCatchTests : CompilerTestBase
 		Assert.Equal(1, exitCode);
 		Assert.Contains(expectedError, stderr);
 	}
+	/// <summary>
+	/// The executable selected path retains raw Results, calls the chosen
+	/// overload exactly once per step, and stops evaluating on the first error.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SelectedResultExecutionUsesActualOverloadAndStopsAtError(string optimization)
+	{
+		const string file = "TryCatch/BoundResultExecution.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundResultExecution", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Error storage is absent before a failing call, and the successful
+	/// local is initialized by its actual payload rather than a fake default.
+	/// </summary>
+	[Fact]
+	public void SelectedResultExecutionDoesNotInventPayloadDefaults()
+	{
+		const string file = "TryCatch/BoundResultExecution.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, "--emit-lowered");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		Assert.Contains("__try_res_bound_", stdout, StringComparison.Ordinal);
+		Assert.Contains("Option<SelectedError>", stdout, StringComparison.Ordinal);
+		Assert.DoesNotContain("default(SelectedError)", stdout, StringComparison.Ordinal);
+		Assert.DoesNotContain("default(RawError)", stdout, StringComparison.Ordinal);
+		Assert.DoesNotContain("default(int)", stdout, StringComparison.Ordinal);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SelectedResultExecutionSupportsNonDefaultablePayloads(string optimization)
+	{
+		const string file = "TryCatch/BoundResultNonDefaultable.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundResultNonDefaultable", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Nested selected sites and lexical finally observe the actual successful,
+	/// handled and unmatched continuations without speculative calls.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NestedSelectedResultRunsFinallyInOrder(string optimization)
+	{
+		const string file = "TryCatch/BoundResultNestedFinally.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundResultNestedFinally", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// A nonmatching error value exits try without assigning success locals.
+	/// The existence of a type-matching catch does not prove assignment.
+	/// </summary>
+	[Fact]
+	public void UnmatchedSelectedResultDoesNotProveAssignment()
+	{
+		const string file = "TryCatch/BoundResultUnmatchedAssignmentFail.cvl";
+		var (exitCode, _, stderr) = RunCompiler(file);
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL4139", stderr);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SelectedCatchExpressionEvaluatesOperandAndFallbackOnce(string optimization)
+	{
+		const string file = "TryCatch/BoundCatchExpression.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundCatchExpression", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
+	[Fact]
+	public void CatchExpressionRejectsAnUnattributedResultLookalike()
+	{
+		var (exitCode, _, stderr) = RunCompiler("TryCatch/BoundCatchLookalikeFail.cvl");
+		Assert.NotEqual(0, exitCode);
+		Assert.Contains("CVL1051", stderr);
+	}
+
 }
