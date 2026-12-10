@@ -22,7 +22,10 @@ int Targeted()
 	outer:
 	{
 		{
-			defer outer Console.WriteLine(3);
+			defer outer
+			{
+				Console.WriteLine(3);
+			}
 			Console.WriteLine(1);
 		}
 
