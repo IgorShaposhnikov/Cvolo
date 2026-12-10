@@ -1,0 +1,105 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+
+namespace Cvolo.Analysis.MIR;
+
+/// <summary>
+/// Identity of one immutable graph. A new lowering or graph rewrite cannot
+/// reuse the old revision, even when it retains the same bound body.
+/// </summary>
+internal sealed class MirGraphRevision
+{
+}
+
+internal readonly record struct MirBlockId(MirGraphRevision Revision, int Ordinal);
+internal readonly record struct MirValueId(MirBlockId Block, int Ordinal);
+internal readonly record struct MirPlaceId(MirBlockId Block, int Ordinal);
+
+/// <summary>
+/// Lexical identities are retained from HIR; graph operands and edges
+/// instead belong to the exact MIR revision.
+/// </summary>
+internal sealed record MirScope(HirRegionId Id, HirRegionId? Parent, HirOrigin Origin);
+
+internal abstract record MirInstruction(HirOrigin Origin);
+
+/// <summary>
+/// The instruction ordinal identifies its evaluated result. The initial
+/// scalar slice keeps temporaries within their defining block. A void
+/// invocation has no usable result.
+/// </summary>
+internal abstract record MirValueInstruction(HirOrigin Origin, TypeIdentity Type) : MirInstruction(Origin);
+
+internal abstract record MirPlaceInstruction(HirOrigin Origin, TypeIdentity Type, bool IsWritable) : MirInstruction(Origin);
+
+internal sealed record MirIntegerConstant(HirOrigin Origin, TypeIdentity Type, ulong Value) : MirValueInstruction(Origin, Type);
+internal sealed record MirBooleanConstant(HirOrigin Origin, TypeIdentity Type, bool Value) : MirValueInstruction(Origin, Type);
+internal sealed record MirFloatingConstant(HirOrigin Origin, TypeIdentity Type, ulong Bits) : MirValueInstruction(Origin, Type);
+internal sealed record MirCharacterConstant(HirOrigin Origin, TypeIdentity Type, char Value) : MirValueInstruction(Origin, Type);
+internal sealed record MirDefaultConstant(HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : MirValueInstruction(Origin, Type);
+
+internal sealed record MirIntegerConvert(HirOrigin Origin, TypeIdentity Type, TypeIdentity SourceType, MirValueId Operand) : MirValueInstruction(Origin, Type);
+internal sealed record MirScalarUnary(HirOrigin Origin, TypeIdentity Type, ResolvedScalarUnary Selection, MirValueId Operand) : MirValueInstruction(Origin, Type);
+internal sealed record MirScalarBinary(HirOrigin Origin, TypeIdentity Type, TypeIdentity OperationType, string Operator,
+	BuiltinBinaryOperatorKind Builtin, MirValueId Left, MirValueId Right, bool UseUnsignedIntegerSemantics) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Invocation retains the exact selected target and effective argument
+/// contract. Operands are evaluated values, not source expressions.
+/// </summary>
+internal sealed record MirInvoke(HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
+	ImmutableArray<MirValueId> Arguments) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Address formation is distinct from reading the slot. StorageBegin and
+/// Initialize are also distinct: a declaration need not initialize storage.
+/// </summary>
+internal sealed record MirLocalAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, HirLocalId Local) : MirPlaceInstruction(Origin, Type, IsWritable);
+internal sealed record MirRead(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place) : MirValueInstruction(Origin, Type);
+internal sealed record MirStorageBegin(HirOrigin Origin, HirLocalId Local) : MirInstruction(Origin);
+internal sealed record MirInitialize(HirOrigin Origin, HirLocalId Local, MirValueId Value) : MirInstruction(Origin);
+internal sealed record MirStore(HirOrigin Origin, MirPlaceId Place, MirValueId Value) : MirInstruction(Origin);
+
+/// <summary>
+/// Every edge explicitly leaves and enters lexical scopes. Exit order is
+/// inner to outer; entry order is outer to inner. These are structural
+/// scope transitions, not proof of resource cleanup.
+/// </summary>
+internal sealed record MirEdge(MirBlockId Target, ImmutableArray<HirRegionId> ExitedScopes, ImmutableArray<HirRegionId> EnteredScopes);
+
+internal abstract record MirTerminator(HirOrigin Origin);
+internal sealed record MirGoto(HirOrigin Origin, MirEdge Edge) : MirTerminator(Origin);
+internal sealed record MirBranch(HirOrigin Origin, MirValueId Condition, MirEdge WhenTrue, MirEdge WhenFalse) : MirTerminator(Origin);
+internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin);
+
+internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);
+
+/// <summary>
+/// Frozen symbolic CFG, not an executable verification capability.
+/// Ownership, definite assignment, effects and cleanup still require the
+/// analyses and final verification specified by INC 11.7 and 11.8.
+/// </summary>
+internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision SourceRevision, HirSignature Signature,
+	int NativeIntegerBits, ImmutableArray<HirLocal> Locals, HirRegionId RootScope, ImmutableArray<MirScope> Scopes,
+	MirBlockId Entry, ImmutableArray<MirBlock> Blocks);
+
+internal abstract record MirLoweringResult;
+internal sealed record MirLoweredBody(MirBody Body) : MirLoweringResult;
+
+internal enum MirUnavailableKind
+{
+	UnavailableHir,
+	InvalidHir,
+	UnsupportedOperation,
+	InvalidGraph
+}
+
+/// <summary>
+/// Unsupported concrete HIR is a migration obligation, not a new language
+/// diagnostic. Preserve recovery/dependent input rather than fabricating a graph.
+/// </summary>
+internal sealed record MirUnavailableBody(MirUnavailableKind Kind, HirOrigin Origin, string Reason,
+	HirUnavailableBody? Source = null) : MirLoweringResult;

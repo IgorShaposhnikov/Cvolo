@@ -1,0 +1,204 @@
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Tests.Core;
+
+namespace Cvolo.Tests.MIR;
+
+public sealed class MirVerifierTests : CompilerTestBase
+{
+	private const string File = "DefiniteAssignment/ScalarMirBranch.cvl";
+
+	/// <summary>
+	/// The actual bound body supplies the selected invocation and effective
+	/// default. Each branch has independent storage and explicit exit edges.
+	/// </summary>
+	[Fact]
+	public void LoweringRetainsSelectedCallsAndLexicalEdges()
+	{
+		var (hir, mir) = LowerChoose();
+		Assert.True(MirStructuralVerifier.IsValid(mir));
+		Assert.Same(hir.Revision, mir.SourceRevision);
+		Assert.Equal(hir.Signature, mir.Signature);
+
+		var entry = mir.Blocks[mir.Entry.Ordinal];
+		var branch = Assert.IsType<MirBranch>(entry.Terminator);
+		var call = Assert.Single(entry.Instructions.OfType<MirInvoke>());
+		Assert.Same(hir.Operations.OfType<HirCall>().First().Selection, call.Selection);
+		Assert.Equal(2, call.Arguments.Length);
+		var defaultValue = Assert.IsType<MirDefaultConstant>(entry.Instructions[call.Arguments[1].Ordinal]);
+		Assert.Equal("5", defaultValue.Value.Value);
+		Assert.Equal(1, defaultValue.Origin.DefaultParameter);
+		Assert.True(call.Arguments[0].Ordinal < call.Arguments[1].Ordinal);
+
+		var thenBlock = mir.Blocks[branch.WhenTrue.Target.Ordinal];
+		var elseBlock = mir.Blocks[branch.WhenFalse.Target.Ordinal];
+		Assert.Equal(thenBlock.Scope, Assert.Single(branch.WhenTrue.EnteredScopes));
+		Assert.Equal(elseBlock.Scope, Assert.Single(branch.WhenFalse.EnteredScopes));
+		Assert.Empty(branch.WhenTrue.ExitedScopes);
+		Assert.Single(thenBlock.Instructions.OfType<MirInvoke>());
+		Assert.Single(thenBlock.Instructions.OfType<MirStore>());
+		var join = Assert.IsType<MirGoto>(thenBlock.Terminator);
+		Assert.Equal(thenBlock.Scope, Assert.Single(join.Edge.ExitedScopes));
+		Assert.Equal(mir.RootScope, mir.Blocks[join.Edge.Target.Ordinal].Scope);
+
+		var returned = Assert.IsType<MirReturn>(elseBlock.Terminator);
+		Assert.Equal(new[] { elseBlock.Scope, mir.RootScope }, returned.ExitedScopes);
+		Assert.Equal(elseBlock.Id, returned.Value!.Value.Block);
+	}
+
+	/// <summary>
+	/// A graph cannot accept an operand or edge from a different revision,
+	/// a forward operand, an invalid scalar type, or a missing scope exit.
+	/// </summary>
+	[Theory]
+	[InlineData("foreign-block")]
+	[InlineData("foreign-value")]
+	[InlineData("forward-value")]
+	[InlineData("wrong-condition")]
+	[InlineData("wrong-call-argument")]
+	[InlineData("foreign-local")]
+	[InlineData("missing-scope-entry")]
+	[InlineData("missing-return-exit")]
+	[InlineData("stale-revision")]
+	public void RejectsMalformedGraph(string fault)
+	{
+		var (_, mir) = LowerChoose();
+		var entry = mir.Blocks[mir.Entry.Ordinal];
+		var branch = Assert.IsType<MirBranch>(entry.Terminator);
+		var foreignBlock = new MirBlockId(new MirGraphRevision(), entry.Id.Ordinal);
+		var call = Assert.Single(entry.Instructions.OfType<MirInvoke>());
+		var callIndex = entry.Instructions.IndexOf(call);
+
+		switch (fault)
+		{
+			case "foreign-block":
+				entry = entry with { Terminator = branch with { WhenTrue = branch.WhenTrue with { Target = foreignBlock } } };
+				break;
+
+			case "foreign-value":
+				entry = entry with { Terminator = branch with { Condition = new MirValueId(foreignBlock, branch.Condition.Ordinal) } };
+				break;
+
+			case "forward-value":
+				entry = entry with { Terminator = branch with { Condition = new MirValueId(entry.Id, entry.Instructions.Length) } };
+				break;
+
+			case "wrong-condition":
+				entry = entry with { Terminator = branch with { Condition = new MirValueId(entry.Id, callIndex) } };
+				break;
+
+			case "wrong-call-argument":
+				var wrongDefault = call.Arguments.SetItem(1, call.Arguments[0]);
+				entry = entry with { Instructions = entry.Instructions.SetItem(callIndex, call with { Arguments = wrongDefault }) };
+				break;
+
+			case "foreign-local":
+				var begin = Assert.Single(entry.Instructions.OfType<MirStorageBegin>());
+				var foreignLocal = new HirLocalId(new HirBodyRevision(), begin.Local.Ordinal);
+				entry = entry with { Instructions = entry.Instructions.SetItem(entry.Instructions.IndexOf(begin), begin with { Local = foreignLocal }) };
+				break;
+
+			case "missing-scope-entry":
+				entry = entry with { Terminator = branch with { WhenTrue = branch.WhenTrue with { EnteredScopes = [] } } };
+				break;
+
+			case "missing-return-exit":
+				var alternative = mir.Blocks[branch.WhenFalse.Target.Ordinal];
+				var returned = Assert.IsType<MirReturn>(alternative.Terminator);
+				mir = mir with { Blocks = mir.Blocks.SetItem(alternative.Id.Ordinal, alternative with { Terminator = returned with { ExitedScopes = [] } }) };
+				break;
+
+			case "stale-revision":
+				mir = mir with { Revision = new MirGraphRevision() };
+				break;
+
+			default:
+				throw new ArgumentOutOfRangeException(nameof(fault));
+		}
+
+		mir = mir with { Blocks = mir.Blocks.SetItem(entry.Id.Ordinal, entry) };
+		Assert.False(MirStructuralVerifier.IsValid(mir));
+	}
+
+	/// <summary>
+	/// Changing a scalar operation's type must fail the shared typed
+	/// primitive contract instead of reaching a backend with a guessed type.
+	/// </summary>
+	[Fact]
+	public void RejectsInvalidPrimitiveResult()
+	{
+		var (_, mir) = LowerChoose();
+		var block = Assert.Single(mir.Blocks, candidate => candidate.Instructions.OfType<MirScalarBinary>().Any(binary => binary.Operator == "+"));
+		var binary = Assert.Single(block.Instructions.OfType<MirScalarBinary>());
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(binary), binary with { Type = TypeSymbol.Bool.Identity }) };
+		Assert.False(MirStructuralVerifier.IsValid(mir with { Blocks = mir.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// Construction cannot publish a block with no terminator, append after
+	/// a terminator, or mutate a graph after freezing.
+	/// </summary>
+	[Fact]
+	public void BuilderEnforcesGraphLifecycle()
+	{
+		var (hir, _) = LowerChoose();
+		var builder = new MirBuilder(hir);
+		builder.AddScope(hir.Root, null);
+		var entry = builder.CreateBlock(hir.Root.Id);
+		builder.SelectBlock(entry);
+		Assert.Throws<InvalidOperationException>(() => builder.Freeze(entry));
+		builder.Terminate(new MirReturn(hir.Root.Origin, null, builder.ExitPath()));
+		Assert.Throws<InvalidOperationException>(() => builder.Append(new MirStorageBegin(hir.Root.Origin, hir.Locals[0].Id)));
+		Assert.Throws<InvalidOperationException>(() => builder.SelectBlock(entry));
+		var graph = builder.Freeze(entry);
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+		Assert.Throws<InvalidOperationException>(() => builder.CreateBlock(hir.Root.Id));
+	}
+
+	/// <summary>
+	/// Guarded or not yet lowered operation families remain explicitly
+	/// unavailable; no partially constructed graph is published.
+	/// </summary>
+	[Theory]
+	[InlineData("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", "Calculate")]
+	[InlineData("DefiniteAssignment/StructuredBoundBody.cvl", "Calculate")]
+	public void UnsupportedFamiliesDoNotPublishGraph(string file, string name)
+	{
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var result = Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(input));
+		Assert.Equal(MirUnavailableKind.UnsupportedOperation, result.Kind);
+	}
+
+	/// <summary>
+	/// Recovery and dependent bodies retain their original status and
+	/// diagnostics. Only concrete, structurally valid HIR enters lowering.
+	/// </summary>
+	[Fact]
+	public void RecoveryCannotBecomeMir()
+	{
+		var (units, context) = AnalyzeProject("Generics/BoundRecoveryBodies.cvl");
+		var unit = Assert.Single(Assert.IsAssignableFrom<IReadOnlyList<Cvolo.Core.AST.Base.CompilationUnitSyntax>>(units),
+			candidate => Path.GetFileName(candidate.Context.FilePath) == "BoundRecoveryBodies.cvl");
+		var declarations = unit.Members.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>().ToDictionary(function => function.Name);
+		foreach (var name in new[] { "InvalidBoundBody", "BoundRecoveryIdentity" })
+		{
+			var input = Assert.IsType<HirUnavailableBody>(context.GetHirBodyResult(declarations[name]));
+			var result = Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(input));
+			Assert.Equal(MirUnavailableKind.UnavailableHir, result.Kind);
+			Assert.Same(input, result.Source);
+		}
+	}
+
+	private (HirBody Hir, MirBody Mir) LowerChoose()
+	{
+		var (_, context) = AnalyzeProject(File);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		return (input.Body, Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body);
+	}
+}

@@ -1,0 +1,29 @@
+/// <summary>
+/// Feature: Scalar MIR preserves selected calls, lexical branch scopes,
+/// once-only local stores and staged return values across explicit edges.
+/// </summary>
+int Read(int value, int extra = 5)
+{
+    return value + extra;
+}
+
+int Choose(int value, bool first)
+{
+    var result = Read(value);
+    if (first)
+    {
+        val amount = Read(1);
+        result = result + amount;
+    }
+    else
+    {
+        return result - 1;
+    }
+
+    return result;
+}
+
+int main()
+{
+    return Choose(2, true) - 13;
+}

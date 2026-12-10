@@ -2140,28 +2140,37 @@ internal static class HirVerifier
 
 	private static bool IsValidDefault(HirBody body, HirDefault argument)
 	{
-		if (!argument.Value.HasValidPayload() || TypeSymbol.FromName(argument.Value.TypeName) is not { } type
-			|| !type.Identity.Equals(argument.Type) || !IsScalar(argument.Type))
+		return IsValidScalarDefault(body.NativeIntegerBits, argument.Type, argument.Value);
+	}
+
+	/// <summary>
+	/// Checks the canonical scalar payload for both HIR and normalized MIR.
+	/// Native-width validation uses the binding target in either representation.
+	/// </summary>
+	internal static bool IsValidScalarDefault(int nativeIntegerBits, TypeIdentity argumentType, BoundDefaultArgument argumentValue)
+	{
+		if (!argumentValue.HasValidPayload() || TypeSymbol.FromName(argumentValue.TypeName) is not { } type
+			|| !type.Identity.Equals(argumentType) || !IsScalar(argumentType))
 			return false;
 
-		if (argument.Value.Kind == BoundDefaultArgumentKind.DefaultValue)
+		if (argumentValue.Kind == BoundDefaultArgumentKind.DefaultValue)
 			return true;
 
-		if (argument.Type.Primitive == PrimitiveKind.Bool)
-			return argument.Value.Kind == BoundDefaultArgumentKind.Boolean;
+		if (argumentType.Primitive == PrimitiveKind.Bool)
+			return argumentValue.Kind == BoundDefaultArgumentKind.Boolean;
 
-		if (ScalarPrimitiveFacts.IsFloating(argument.Type))
-			return argument.Value.Kind == BoundDefaultArgumentKind.Floating;
+		if (ScalarPrimitiveFacts.IsFloating(argumentType))
+			return argumentValue.Kind == BoundDefaultArgumentKind.Floating;
 
-		if (argument.Type.Primitive == PrimitiveKind.Char && argument.Value.Kind == BoundDefaultArgumentKind.Character)
+		if (argumentType.Primitive == PrimitiveKind.Char && argumentValue.Kind == BoundDefaultArgumentKind.Character)
 			return true;
 
-		if (argument.Value.Kind != BoundDefaultArgumentKind.Integer
-			|| !BigInteger.TryParse(argument.Value.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer))
+		if (argumentValue.Kind != BoundDefaultArgumentKind.Integer
+			|| !BigInteger.TryParse(argumentValue.Value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var integer))
 			return false;
 
-		var width = ScalarPrimitiveFacts.IntegerWidth(argument.Type, body.NativeIntegerBits);
-		var signed = ScalarPrimitiveFacts.IsSignedInteger(argument.Type);
+		var width = ScalarPrimitiveFacts.IntegerWidth(argumentType, nativeIntegerBits);
+		var signed = ScalarPrimitiveFacts.IsSignedInteger(argumentType);
 		var limit = BigInteger.One << (signed ? width - 1 : width);
 		return integer >= (signed ? -limit : BigInteger.Zero) && integer < limit;
 	}
@@ -2334,7 +2343,7 @@ internal static class HirVerifier
 
 		var leftType = left is HirIntegerConversion leftConversion ? leftConversion.SourceType : left.Type;
 		var rightType = right is HirIntegerConversion rightConversion ? rightConversion.SourceType : right.Type;
-		return IsValidPrimitiveBinary(body, binary.OperationType, binary.Type, binary.Operator, binary.Builtin,
+		return IsValidPrimitiveBinary(body.NativeIntegerBits, binary.OperationType, binary.Type, binary.Operator, binary.Builtin,
 			binary.EdgeChecks, binary.UseUnsignedIntegerSemantics, leftType, rightType);
 	}
 
@@ -2362,11 +2371,11 @@ internal static class HirVerifier
 			return false;
 
 		var rightType = right is HirIntegerConversion conversion ? conversion.SourceType : right.Type;
-		return IsValidPrimitiveBinary(body, operation, operation, compound.Operator, compound.Builtin,
+		return IsValidPrimitiveBinary(body.NativeIntegerBits, operation, operation, compound.Operator, compound.Builtin,
 			compound.EdgeChecks, compound.UseUnsignedIntegerSemantics, destination, rightType);
 	}
 
-	private static bool IsValidPrimitiveBinary(HirBody body, TypeIdentity operationType, TypeIdentity resultType, string spelling,
+	internal static bool IsValidPrimitiveBinary(int nativeIntegerBits, TypeIdentity operationType, TypeIdentity resultType, string spelling,
 		BuiltinBinaryOperatorKind builtin, HirIntegerEdgeChecks edgeChecks, bool useUnsignedIntegerSemantics,
 		TypeIdentity leftType, TypeIdentity rightType)
 	{
@@ -2404,7 +2413,7 @@ internal static class HirVerifier
 			&& builtin is BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical;
 		var signedOverflow = division && !unsigned && ScalarPrimitiveFacts.IsSignedInteger(operationType);
 		var edgeType = shift ? leftType : operationType;
-		var width = division || shift ? ScalarPrimitiveFacts.IntegerWidth(edgeType, body.NativeIntegerBits) : 0;
+		var width = division || shift ? ScalarPrimitiveFacts.IntegerWidth(edgeType, nativeIntegerBits) : 0;
 		return edgeChecks == new HirIntegerEdgeChecks(division, signedOverflow, shift, width);
 	}
 
