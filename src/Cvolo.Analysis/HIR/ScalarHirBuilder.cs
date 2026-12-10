@@ -3256,6 +3256,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					|| !thenValue.Type.Equals(elseValue.Type) || thenValue.Type.Equals(TypeSymbol.Void.Identity))
 					return null;
 
+				if (_shapes.GetValueOrDefault(thenValue.Type) is HirArrayShape && IsOwnedStorage(thenValue.Type)
+					&& context.GetResolvedConditionalArrayResult(conditional)?.Identity.Equals(thenValue.Type) != true)
+					return null;
+
 				return Add(new HirConditional(NextId(), Origin(conditional), thenValue.Type, condition.Id, thenValue.Id, elseValue.Id));
 			}
 

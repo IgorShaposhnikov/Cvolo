@@ -54,6 +54,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The chosen producer transfers its actual holes through all four
+	/// direct boundaries. Skipped producers neither run nor drop resources.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConditionalArrayResultsPreserveActualSlots(string optimization)
+	{
+		const string name = "BoundConditionalArrayResults";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\nstate=0,1,1\n3\n2\n20\n5\nstate=1,0,1\n6\n4\n10\n1\nstate=0,1,1\n3\n2\n20\n5\n9\n8\n7\nstate=1,0,1\n6\n4\n10\n1\nstate=0,1,1\n3\n2", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Direct calls and returns transport actual array state with one stable
 	/// internal ABI for fully-live and partial callers.
 	/// </summary>

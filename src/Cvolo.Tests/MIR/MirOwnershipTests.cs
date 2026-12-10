@@ -866,6 +866,74 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// The array result join transfers each incoming mask with its value.
+	/// Common live slots survive the analysis join; different holes do not
+	/// become definitely initialized.
+	/// </summary>
+	[Theory]
+	[InlineData("SelectConditionalArray")]
+	[InlineData("InitializeConditionalArray")]
+	[InlineData("ReplaceConditionalArray")]
+	[InlineData("PassConditionalArray")]
+	public void ConditionalArrayResultsPreserveTransport(string name)
+	{
+		var (hir, graph) = Lower("BoundConditionalArrayResults", name);
+		var conditional = Assert.Single(hir.Operations.OfType<HirConditional>());
+		var first = Assert.IsType<HirCall>(hir.GetOperation(conditional.Then));
+		var second = Assert.IsType<HirCall>(hir.GetOperation(conditional.Else));
+		var plan = Assert.IsType<OwnershipArrayStatePlan>(first.Signature.ReturnArrayState);
+		Assert.Equal(plan, second.Signature.ReturnArrayState);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		var thenValue = Assert.Single(thenEdge.Arguments);
+		var elseValue = Assert.Single(elseEdge.Arguments);
+		Assert.Equal(plan, Assert.IsType<MirInvoke>(Value(graph, thenValue)).Selection.Signature.ReturnArrayState);
+		Assert.Equal(plan, Assert.IsType<MirInvoke>(Value(graph, elseValue)).Selection.Signature.ReturnArrayState);
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		Assert.Equal(plan.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		var parameter = new MirValueId(join.Id, 0);
+
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), true);
+		var left = MirArrayStateFlow.Mask.Live.Set(0, MirArrayStateFlow.Availability.Unavailable);
+		var right = MirArrayStateFlow.Mask.Live.Set(1, MirArrayStateFlow.Availability.Unavailable);
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var leftState = flow.Follow(thenEdge, empty with { Values = empty.Values.Add(thenValue, left) }, []);
+		var rightState = flow.Follow(elseEdge, empty with { Values = empty.Values.Add(elseValue, right) }, []);
+		Assert.Same(left, leftState.Values[parameter]);
+		Assert.Same(right, rightState.Values[parameter]);
+		Assert.False(leftState.Values.ContainsKey(thenValue));
+		Assert.False(rightState.Values.ContainsKey(elseValue));
+		var merged = leftState.Join(rightState).Values[parameter];
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, merged.At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, merged.At(1));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, merged.At(2));
+
+		switch (name)
+		{
+			case "SelectConditionalArray":
+				Assert.Equal(plan, graph.Signature.ReturnArrayState);
+				Assert.Equal(parameter, Assert.IsType<MirReturn>(join.Terminator).Value);
+				break;
+
+			case "InitializeConditionalArray":
+				Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirInitialize>()).Value);
+				break;
+
+			case "ReplaceConditionalArray":
+				Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirBeginReplacement>()).Staged);
+				break;
+
+			case "PassConditionalArray":
+				Assert.Equal(parameter, Assert.Single(Assert.Single(join.Instructions.OfType<MirInvoke>()).Arguments));
+				break;
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

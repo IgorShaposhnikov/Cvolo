@@ -2243,13 +2243,13 @@ internal static class HirVerifier
 
 	/// <summary>
 	/// A conditional value uses the same finite logical storage on both
-	/// arms. Whole resources may transfer through the join; partial
-	/// owners and reference-slot joins require their own contracts.
+	/// arms. Whole resources and selected direct array results transfer
+	/// through the join; reference-slot joins require their own contracts.
 	/// </summary>
 	private static bool IsConditionalValue(HirBody body, TypeIdentity type)
 	{
 		if (IsOwned(body, type))
-			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null };
+			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } or HirArrayShape;
 
 		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity)
 			|| body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirEnumShape or HirArrayShape
@@ -2262,6 +2262,12 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsConditionalOwner(HirBody body, HirValue value)
 	{
+		if (body.StorageShapes.GetValueOrDefault(value.Type) is HirArrayShape array)
+		{
+			return value is HirCall { Selection: { IsNative: false, IsDelegate: false, Intrinsic: null, Receiver: null } } result
+				&& result.Arguments.IsEmpty && OwnershipArrayStatePlan.Matches(result.Signature.ReturnArrayState, array);
+		}
+
 		bool ScalarLeaf(HirOperationId id)
 		{
 			return body.GetOperation(id) is HirValue operand && IsScalar(operand.Type)

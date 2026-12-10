@@ -857,9 +857,10 @@ internal sealed class ExpressionEmitter(
 		if (BindingContext.ResolvedAssignments.TryGetValue(bin, out var callReplacement)
 			&& callReplacement.DestinationType is ArrayTypeSymbol resultArray
 			&& callReplacement.DestinationMovePath is { Depth: 0 } resultDestination
-			&& bin.Right is CallExpressionSyntax resultCall && BindingContext.AbiPlans.GetOwnershipArrayState(resultArray) is not null)
+			&& (bin.Right is CallExpressionSyntax || BindingContext.GetResolvedConditionalArrayResult(bin.Right)?.Equals(resultArray) == true)
+			&& BindingContext.AbiPlans.GetOwnershipArrayState(resultArray) is not null)
 		{
-			var transport = cleanup.StageArrayTransport(Function, resultArray, resultCall, Emit);
+			var transport = cleanup.StageArrayTransport(Function, resultArray, bin.Right, Emit);
 			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, transport);
 			cleanup.EmitGuardedByLiveFlag(Function, resultDestination.Root,
 				() => cleanup.EmitTrackedReplacementCleanup(Function, Function.Locals[resultDestination.Root], resultArray, resultDestination.Root));

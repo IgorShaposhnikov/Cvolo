@@ -658,12 +658,20 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
-		if (varDecl.Initializer is CallExpressionSyntax returnedCall
-			&& BindingContext.ResolvedCalls.TryGetValue(returnedCall, out var returnedFunction)
-			&& !returnedFunction.IsExtern && !returnedFunction.IsExported && !returnedFunction.IsNativeAbi
-			&& returnedFunction.ReturnType is ArrayTypeSymbol returnedArray && BindingContext.AbiPlans.GetOwnershipArrayState(returnedArray) is not null)
+		ArrayTypeSymbol? returnedArray = null;
+		if (varDecl.Initializer is { } result)
 		{
-			var transport = cleanup.StageArrayTransport(Function, returnedArray, returnedCall, emitExpression);
+			returnedArray = BindingContext.GetResolvedConditionalArrayResult(result);
+			if (returnedArray is null && result is CallExpressionSyntax returnedCall
+				&& BindingContext.ResolvedCalls.TryGetValue(returnedCall, out var returnedFunction)
+				&& !returnedFunction.IsExtern && !returnedFunction.IsExported && !returnedFunction.IsNativeAbi)
+				returnedArray = returnedFunction.ReturnType as ArrayTypeSymbol;
+		}
+
+		if (returnedArray is not null && varDecl.Initializer is { } returnedExpression
+			&& BindingContext.AbiPlans.GetOwnershipArrayState(returnedArray) is not null)
+		{
+			var transport = cleanup.StageArrayTransport(Function, returnedArray, returnedExpression, emitExpression);
 			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, transport);
 			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(returnedArray), varDecl.Name);
 			Function.VariableTypes[varDecl.Name] = returnedArray;

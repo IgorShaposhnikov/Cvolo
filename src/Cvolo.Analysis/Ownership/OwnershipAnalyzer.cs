@@ -1233,14 +1233,35 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	}
 
 	/// <summary>
-	/// A partial or empty array still owns its backing and logical state.
-	/// A moved root does not, regardless of the old slot flags.
+	/// Selects the existing direct callable-result transport. The finite
+	/// conditional form permits two argument-free internal producers, so
+	/// alternative calls cannot consume caller-owned argument storage.
 	/// </summary>
 	private bool IsDirectArrayResult(ExpressionSyntax expression, ArrayTypeSymbol array)
 	{
-		return expression is CallExpressionSyntax call && context.ResolvedCalls.TryGetValue(call, out var target)
-			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && target.ReturnType.Equals(array);
+		if (expression is TernaryExpressionSyntax conditional)
+		{
+			if (!IsDirectCall(conditional.ThenExpression, true) || !IsDirectCall(conditional.ElseExpression, true))
+				return false;
+
+			context.ResolvedConditionalArrayResults[conditional] = array;
+			return true;
+		}
+
+		return IsDirectCall(expression, false);
+
+		bool IsDirectCall(ExpressionSyntax source, bool argumentFree)
+		{
+			return source is CallExpressionSyntax call && context.ResolvedCalls.TryGetValue(call, out var target)
+				&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && target.ReturnType.Equals(array)
+				&& (!argumentFree || target.Parameters.Count == 0 && call.WrittenArgumentCount == 0);
+		}
 	}
+
+	/// <summary>
+	/// A partial or empty array still owns its backing and logical state.
+	/// A moved root does not, regardless of the old slot flags.
+	/// </summary>
 
 	private bool IsDirectArrayOwner(MovePath path, SymbolTable scope)
 	{
@@ -1365,6 +1386,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 			case CallExpressionSyntax call when context.ResolvedCalls.TryGetValue(call, out var target) && target.ReturnType is ArrayTypeSymbol:
 				return target.ReturnType;
+
+			case TernaryExpressionSyntax conditional when ResolveType(conditional.ThenExpression, scope) is ArrayTypeSymbol array
+				&& array.Equals(ResolveType(conditional.ElseExpression, scope)):
+				return array;
 
 			case BorrowExpressionSyntax b:
 				return ResolveType(b.Expression, scope);

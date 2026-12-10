@@ -1,0 +1,91 @@
+/// <summary>
+/// Feature: Conditional direct owning-array results transport actual slot state.
+/// Each selected producer leaves a different hole; all direct boundaries preserve it.
+/// </summary>
+using System;
+
+struct ConditionalArrayResource
+{
+    int Id;
+}
+
+extension ConditionalArrayResource
+{
+    ~ConditionalArrayResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+ConditionalArrayResource[3] MakeConditionalArrayLeft()
+{
+    Console.WriteLine(10);
+    var ConditionalArrayResource[3] items =
+    {
+        ConditionalArrayResource { Id: 1 },
+        ConditionalArrayResource { Id: 2 },
+        ConditionalArrayResource { Id: 3 }
+    };
+    {
+        ConditionalArrayResource taken = items[0];
+    }
+    return items;
+}
+
+ConditionalArrayResource[3] MakeConditionalArrayRight()
+{
+    Console.WriteLine(20);
+    var ConditionalArrayResource[3] items =
+    {
+        ConditionalArrayResource { Id: 4 },
+        ConditionalArrayResource { Id: 5 },
+        ConditionalArrayResource { Id: 6 }
+    };
+    {
+        ConditionalArrayResource taken = items[1];
+    }
+    return items;
+}
+
+void ConsumeConditionalArray(ConditionalArrayResource[3] items)
+{
+    Console.WriteLine($"state={items.IsLive(0)},{items.IsLive(1)},{items.IsLive(2)}");
+}
+
+ConditionalArrayResource[3] SelectConditionalArray(bool flag)
+{
+    return flag ? MakeConditionalArrayLeft() : MakeConditionalArrayRight();
+}
+
+void InitializeConditionalArray(bool flag)
+{
+    var ConditionalArrayResource[3] items = flag ? MakeConditionalArrayLeft() : MakeConditionalArrayRight();
+    ConsumeConditionalArray(items);
+}
+
+void ReplaceConditionalArray(bool flag)
+{
+    var ConditionalArrayResource[3] items =
+    {
+        ConditionalArrayResource { Id: 7 },
+        ConditionalArrayResource { Id: 8 },
+        ConditionalArrayResource { Id: 9 }
+    };
+    items = flag ? MakeConditionalArrayLeft() : MakeConditionalArrayRight();
+    ConsumeConditionalArray(items);
+}
+
+void PassConditionalArray(bool flag)
+{
+    ConsumeConditionalArray(flag ? MakeConditionalArrayLeft() : MakeConditionalArrayRight());
+}
+
+int main()
+{
+    ConsumeConditionalArray(SelectConditionalArray(true));
+    ConsumeConditionalArray(SelectConditionalArray(false));
+    InitializeConditionalArray(true);
+    ReplaceConditionalArray(false);
+    PassConditionalArray(true);
+    return 0;
+}
