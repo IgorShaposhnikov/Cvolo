@@ -108,7 +108,7 @@ public sealed class BoundBodyTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("Typeof/BoundTypeof.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Read");
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "ReadBoundTypeDescriptor");
 		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
 		Assert.True(HirVerifier.IsValid(body));
 

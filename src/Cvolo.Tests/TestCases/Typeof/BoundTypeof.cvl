@@ -8,7 +8,7 @@ struct Point
     int X;
 }
 
-uint Read()
+uint ReadBoundTypeDescriptor()
 {
     Type point = typeof(Point);
     Type number = typeof(int);
@@ -17,7 +17,7 @@ uint Read()
 
 int main()
 {
-    if (Read() == (3936939825U ^ 2515107422U))
+    if (ReadBoundTypeDescriptor() == (3936939825U ^ 2515107422U))
         return 0;
 
     return 1;
