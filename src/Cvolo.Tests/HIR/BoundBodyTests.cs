@@ -38,6 +38,20 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var selected = returns.Select(ret => Assert.IsType<HirLocalReference>(body.GetOperation(ret.Value!.Value))).ToArray();
 		Assert.Equal(new[] { body.Locals[0].Id, body.Locals[1].Id }, selected.Select(value => value.Local));
 		Assert.All(selected, value => Assert.Equal(reference.Type, value.Type));
+
+		var main = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "main");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(main));
+		Assert.True(HirVerifier.IsValid(caller));
+		var call = Assert.Single(caller.Operations.OfType<HirCall>());
+		Assert.Equal(body.Signature.Callable, call.Signature.Callable);
+		Assert.Equal(body.Signature.ReturnType, call.Type);
+		Assert.Equal(2, call.Arguments.Length);
+		Assert.All(call.Arguments, argument => Assert.IsType<HirBorrow>(caller.GetOperation(argument)));
+		var discard = Assert.Single(caller.Operations.OfType<HirExpressionStatement>());
+		Assert.Equal(call.Id, discard.Value);
+
+		var changed = call with { Type = reference.Referent };
+		Assert.False(HirVerifier.IsValid(caller with { Operations = caller.Operations.SetItem(call.Id.Ordinal, changed) }));
 	}
 
 	[Fact]

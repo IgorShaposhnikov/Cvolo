@@ -24,10 +24,7 @@ internal static class HirVerifier
 		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent
 			|| !(IsReturnStorage(body, body.Signature.ReturnType)
 				|| body.LambdaOrigin is null && body.ForwardingThunk is null
-					&& body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirReferenceShape returnedReference
-					&& (IsScalar(returnedReference.Referent)
-						|| body.StorageShapes.GetValueOrDefault(returnedReference.Referent) is HirStructShape { Destructor: null } returnedStructure
-							&& returnedStructure.Fields.All(field => IsScalar(field.Type))))
+					&& IsReferenceReturnStorage(body, body.Signature.ReturnType))
 			|| body.Locals.Length < body.Signature.Parameters.Length
 			|| body.Specialization is { } specialization && (specialization.IsDependent
 				|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))
@@ -1534,7 +1531,7 @@ internal static class HirVerifier
 	private static bool IsDiscardableResult(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
-			|| body.StorageShapes.GetValueOrDefault(type) is HirEnumShape;
+			|| body.StorageShapes.GetValueOrDefault(type) is HirEnumShape || IsReferenceReturnStorage(body, type);
 	}
 
 	/// <summary>
@@ -2027,8 +2024,9 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsCallReturnStorage(HirBody body, HirCall call)
 	{
-		return IsReturnStorage(body, call.Type) || call.Selection.IsNative
-			&& body.StorageShapes.GetValueOrDefault(call.Type) is HirRawPointerShape or HirDelegateShape { NativeAbi: not null };
+		return IsReturnStorage(body, call.Type)
+			|| !call.Selection.IsNative && !call.Selection.IsDelegate && IsReferenceReturnStorage(body, call.Type)
+			|| call.Selection.IsNative && body.StorageShapes.GetValueOrDefault(call.Type) is HirRawPointerShape or HirDelegateShape { NativeAbi: not null };
 	}
 
 	/// <summary>
@@ -2044,6 +2042,18 @@ internal static class HirVerifier
 
 		return value is HirBorrow borrow
 			&& body.GetOperation(borrow.Place) is HirRawDereferencePlace or HirRawIndexPlace or HirGlobalPlace;
+	}
+
+	/// <summary>
+	/// Checks finite reference result storage without admitting resource
+	/// referents or opaque formatter handles as returned values.
+	/// </summary>
+	private static bool IsReferenceReturnStorage(HirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape reference
+			&& (IsScalar(reference.Referent)
+				|| body.StorageShapes.GetValueOrDefault(reference.Referent) is HirStructShape { Destructor: null } structure
+					&& structure.Fields.All(field => IsScalar(field.Type)));
 	}
 
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)

@@ -57,12 +57,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable, bool isConstructor = false, CallExpressionSyntax? delegation = null, bool isDestructor = false)
 	{
 		var receiverCount = callable.IsInstanceExtension || isConstructor ? 1 : 0;
-		if (!isConstructor && callable.ReturnType is PointerTypeSymbol reference
-			&& CaptureReference(reference)
-			&& (IsScalar(reference.ReferencedType) || _shapes.GetValueOrDefault(reference.ReferencedType.Identity) is HirStructShape { Destructor: null } structure
-				&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))))
+		if (!isConstructor && CaptureReferenceReturnStorage(callable.ReturnType))
 		{
-			_referenceReturn = reference.Identity;
+			_referenceReturn = callable.ReturnType.Identity;
 		}
 
 		if (declaration.Body is null || declaration.GenericParameters.Count != 0
@@ -605,8 +602,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool IsCallReturnStorage(TypeSymbol type, bool isNative)
 	{
-		return IsReturnStorage(type) || isNative && (CaptureRawPointer(type)
-			|| type is DelegateTypeSymbol { IsNative: true } && CaptureDelegate(type));
+		return IsReturnStorage(type) || !isNative && CaptureReferenceReturnStorage(type)
+			|| isNative && (CaptureRawPointer(type)
+				|| type is DelegateTypeSymbol { IsNative: true } && CaptureDelegate(type));
+	}
+
+	/// <summary>
+	/// Shares the finite reference result contract between ordinary callable
+	/// bodies and their invocations. This does not infer returned provenance.
+	/// </summary>
+	private bool CaptureReferenceReturnStorage(TypeSymbol type)
+	{
+		return type is PointerTypeSymbol reference && CaptureReference(reference)
+			&& (IsScalar(reference.ReferencedType)
+				|| _shapes.GetValueOrDefault(reference.ReferencedType.Identity) is HirStructShape { Destructor: null } structure
+					&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)));
 	}
 
 	private bool IsReturnStorage(TypeSymbol type)
@@ -3364,7 +3374,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private bool IsDiscardableCallResult(TypeIdentity type)
 	{
 		return type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
-			|| ScalarPrimitiveFacts.IsScalar(type) || _shapes.GetValueOrDefault(type) is HirEnumShape;
+			|| ScalarPrimitiveFacts.IsScalar(type) || _shapes.GetValueOrDefault(type) is HirEnumShape
+			|| _shapes.GetValueOrDefault(type) is HirReferenceShape reference
+				&& (ScalarPrimitiveFacts.IsScalar(reference.Referent)
+					|| _shapes.GetValueOrDefault(reference.Referent) is HirStructShape { Destructor: null } structure
+						&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)));
 	}
 
 	/// <summary>

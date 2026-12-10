@@ -19,6 +19,8 @@ public sealed class HirCoverageAuditTests(ITestOutputHelper output) : CompilerTe
 	[InlineData("Objects/BoundConstructorCalls.cvl", false)]
 	[InlineData("Objects/BoundGlobalPlaces.cvl", false)]
 	[InlineData("Provenance/ReassignedRefParamReturn.cvl", false)]
+	[InlineData("Provenance/GlobalOriginReturn.cvl", false)]
+	[InlineData("Provenance/ParamOriginReturn.cvl", false)]
 	[InlineData("Lifecycle/BoundDestructorBody.cvl", false)]
 	[InlineData("BinaryBinding/Operators/BoundOperatorBody.cvl", false)]
 	[InlineData("Generics/BoundGenericBodies.cvl", false)]
