@@ -7,7 +7,7 @@ namespace Cvolo.Analysis.Semantics;
 /// frozen HIR verifier. Native width is supplied by the binding target;
 /// character storage retains the current pre-INC10 contract.
 /// </summary>
-internal static class ScalarPrimitiveFacts
+public static class ScalarPrimitiveFacts
 {
 	internal static bool IsSignedInteger(TypeIdentity type)
 	{
@@ -30,7 +30,10 @@ internal static class ScalarPrimitiveFacts
 		return type.Primitive is PrimitiveKind.Float or PrimitiveKind.Double;
 	}
 
-	internal static bool IsScalar(TypeIdentity type)
+	/// <summary>
+	/// Identifies the scalar primitives shared by binding and physical lowering.
+	/// </summary>
+	public static bool IsScalar(TypeIdentity type)
 	{
 		return IsInteger(type) || IsFloating(type) || type.Primitive == PrimitiveKind.Bool;
 	}
