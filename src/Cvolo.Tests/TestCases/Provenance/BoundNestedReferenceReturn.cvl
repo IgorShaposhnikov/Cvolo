@@ -1,0 +1,34 @@
+/// <summary>
+/// Feature: Reference results retain nested aggregate referent identity.
+/// </summary>
+struct Inner
+{
+    int Value;
+}
+
+struct Outer
+{
+    Inner Item;
+}
+
+ref Outer SelectNested(ref Outer source)
+{
+    return source;
+}
+
+void DiscardNested(ref Outer source)
+{
+    SelectNested(source);
+}
+
+int ReadNested(ref Outer source)
+{
+    ref Outer selected = SelectNested(source);
+    ref Outer view = selected;
+    return view.Item.Value;
+}
+
+int main()
+{
+    return 0;
+}

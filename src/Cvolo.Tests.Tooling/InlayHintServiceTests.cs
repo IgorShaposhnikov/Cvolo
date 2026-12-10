@@ -166,6 +166,36 @@ public sealed class InlayHintServiceTests
 		}
 	}
 
+	/// <summary>
+	/// Constructor hints use selected source parameter ordinals and never
+	/// annotate the destination receiver or an omitted default argument.
+	/// </summary>
+	[Theory]
+	[InlineData("Counter(5)", 1)]
+	[InlineData("Counter(5, 3)", 2)]
+	public void ConstructorCall_AnnotatesOnlyWrittenArguments(string invocation, int expectedCount)
+	{
+		var source = "struct Counter { int Value; }\n"
+			+ "extension Counter { Counter(int value, int offset = 2) { Value = value + offset; } }\n"
+			+ $"int main() {{ Counter counter = {invocation}; return counter.Value; }}\n";
+
+		var x = Open(("Main.cvl", source));
+		using (x.Fixture)
+		{
+			var start = At(source, invocation);
+			var hints = OfKind(x.Document.GetInlayHints(start, invocation.Length), ToolingInlayHintKind.Parameter);
+
+			Assert.Equal(expectedCount, hints.Count);
+			Assert.Equal("value: ", hints[0].Label);
+			Assert.Equal(start + "Counter(".Length, hints[0].Position);
+			if (expectedCount == 2)
+			{
+				Assert.Equal("offset: ", hints[1].Label);
+				Assert.Equal(start + "Counter(5, ".Length, hints[1].Position);
+			}
+		}
+	}
+
 	[Fact]
 	public void ReceiverMutability_UsesTheFinalCompilerClassification()
 	{

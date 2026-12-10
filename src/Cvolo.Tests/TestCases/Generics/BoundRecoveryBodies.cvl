@@ -13,7 +13,7 @@ int InvalidBoundBody()
 int UninitializedBoundBody()
 {
     var int value;
-    return value;
+    return ValidBoundBody() + value;
 }
 
 T BoundRecoveryIdentity<T>(T value)
@@ -28,5 +28,5 @@ int ValidBoundBody()
 
 int main()
 {
-    return 0;
+    return ValidBoundBody() - 7;
 }

@@ -154,13 +154,17 @@ internal static class InlayHintService
 		if (!context.ResolvedCalls.TryGetValue(call, out var target) || target.Parameters.Count == 0)
 			return;
 
-		var first = target.IsInstanceExtension ? 1 : 0;
+		var selection = context.GetHirCall(call)?.Selection ?? context.GetCallSelection(call);
+		if (selection is not null && (!selection.IsValid() || selection.IsDelegate
+			|| !selection.Signature.Callable.Equals(context.GetSelectedCallableIdentity(target))))
+			return;
 
-		for (var i = 0; i < call.Arguments.Count; i++)
+		var writtenCount = selection?.WrittenArgumentCount ?? call.WrittenArgumentCount;
+		for (var i = 0; i < writtenCount && i < call.Arguments.Count; i++)
 		{
-			var index = first + i;
-			if (index >= target.Parameters.Count)
-				break;
+			int? ordinal = selection is null ? target.DeclaredParameterStart + i : selection.Arguments[i].ParameterOrdinal;
+			if (ordinal is not { } index || index < target.DeclaredParameterStart || index >= target.Parameters.Count)
+				continue;
 
 			var name = target.Parameters[index].Name;
 			if (string.IsNullOrEmpty(name) || name == "this")

@@ -1,6 +1,7 @@
 using System.Linq;
 using System.Text;
 using Cvolo.Analysis;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -194,7 +195,13 @@ internal static class SignatureHelpService
 	private static SignatureHelpInfo Build(FunctionSymbol function, BindingContext context, CallExpressionSyntax call, string source, int position)
 	{
 		var (group, resolvedIndex) = ResolveOverloadGroup(context, function);
-		var activeParameterCount = function.TotalDeclaredParameterCount;
+		var selection = context.GetHirCall(call)?.Selection ?? context.GetCallSelection(call);
+		var signature = selection is { IsDelegate: false } && selection.IsValid()
+			&& selection.Signature.Callable.Equals(context.GetSelectedCallableIdentity(function))
+			&& selection.Signature.Parameters.Length == function.TotalDeclaredParameterCount
+			? selection.Signature
+			: null;
+		var activeParameterCount = signature?.Parameters.Length ?? function.TotalDeclaredParameterCount;
 		var activeParameter = activeParameterCount == 0
 			? null
 			: (int?)ActiveParameter(call, source, position, activeParameterCount);
@@ -202,10 +209,10 @@ internal static class SignatureHelpService
 		var signatures = new SignatureCandidateInfo[group.Count];
 		for (var index = 0; index < group.Count; index++)
 		{
-			var signature = BuildStandardSignature(context, group[index]);
+			var candidate = BuildStandardSignature(context, group[index], index == resolvedIndex ? signature : null);
 			signatures[index] = index == resolvedIndex
-				? signature with { ActiveParameter = activeParameter }
-				: signature;
+				? candidate with { ActiveParameter = activeParameter }
+				: candidate;
 		}
 
 		return new SignatureHelpInfo(signatures, resolvedIndex);
@@ -242,7 +249,11 @@ internal static class SignatureHelpService
 			0);
 	}
 
-	private static SignatureCandidateInfo BuildStandardSignature(BindingContext context, FunctionSymbol function)
+	/// <summary>
+	/// Formats a selected signature with its frozen parameter defaults. Symbol
+	/// names and documentation remain presentation data for the editor.
+	/// </summary>
+	private static SignatureCandidateInfo BuildStandardSignature(BindingContext context, FunctionSymbol function, HirSignature? signature = null)
 	{
 		var parameters = function.DeclaredParameters;
 
@@ -269,7 +280,8 @@ internal static class SignatureHelpService
 			var start = builder.Length;
 			var parameter = parameters[index];
 			var text = $"{parameter.Type.Name} {parameter.Name}";
-			if (parameter.DefaultArgument is { } defaultArgument)
+			var defaultArgument = signature is null ? parameter.DefaultArgument : signature.Parameters[index].Default;
+			if (defaultArgument is not null)
 			{
 				text += $" = {defaultArgument.DisplayText}";
 			}
@@ -287,8 +299,8 @@ internal static class SignatureHelpService
 			infos[index] = new SignatureParameterInfo(
 				new SignatureLabelSpan(start, text.Length),
 				parameterDocumentation,
-				parameter.HasDefault,
-				parameter.DefaultArgument?.DisplayText);
+				defaultArgument is not null,
+				defaultArgument?.DisplayText);
 		}
 
 		builder.Append(')');
@@ -302,6 +314,40 @@ internal static class SignatureHelpService
 	/// </summary>
 	private static (CompilationUnitSyntax Unit, SyntaxNode Node)? FindDeclaration(BindingContext context, FunctionSymbol function)
 	{
+		if (function.DeclaringUnit is { } declaringUnit)
+		{
+			foreach (var member in declaringUnit.NamespaceDeclaration?.Members ?? declaringUnit.Members)
+			{
+				if (member is FunctionDeclarationSyntax declaration
+					&& ReferenceEquals(context.DeclaredFunctionSymbols.GetValueOrDefault(declaration), function))
+					return (declaringUnit, declaration);
+
+				if (member is ExposeExternBlockSyntax exports)
+				{
+					foreach (var exported in exports.Functions)
+					{
+						if (ReferenceEquals(context.DeclaredFunctionSymbols.GetValueOrDefault(exported), function))
+							return (declaringUnit, exported);
+					}
+				}
+
+				if (member is ExtensionDeclarationSyntax extension)
+				{
+					foreach (var method in extension.Methods)
+					{
+						if (ReferenceEquals(context.FindDeclaredExtensionSymbol(method), function))
+							return (declaringUnit, method);
+					}
+
+					foreach (var constructor in extension.Constructors)
+					{
+						if (ReferenceEquals(context.FindConstructorSymbol(constructor), function))
+							return (declaringUnit, constructor);
+					}
+				}
+			}
+		}
+
 		foreach (var unit in context.FileContexts.Keys)
 		{
 			var ns = unit.NamespaceDeclaration?.Name;

@@ -41,5 +41,18 @@ public sealed class BoundRecoveryTests : CompilerTestBase
 		var concrete = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(valid));
 		Assert.Same(concrete.Body, context.GetHirBody(valid));
 		Assert.True(HirVerifier.IsValid(concrete.Body));
+
+		var rejectedCall = Assert.Single(context.ResolvedCalls.Keys, call =>
+			call.Span.Start >= declarations["UninitializedBoundBody"].Span.Start
+			&& call.Span.End <= declarations["UninitializedBoundBody"].Span.End
+			&& call.FunctionName == "ValidBoundBody");
+		Assert.Null(context.GetHirCall(rejectedCall));
+
+		var main = declarations["main"];
+		var mainBody = Assert.IsType<HirBody>(context.GetHirBody(main));
+		var validCall = Assert.Single(context.ResolvedCalls.Keys, call =>
+			call.Span.Start >= main.Span.Start && call.Span.End <= main.Span.End
+			&& call.FunctionName == "ValidBoundBody");
+		Assert.Same(Assert.Single(mainBody.Operations.OfType<HirCall>()), context.GetHirCall(validCall));
 	}
 }

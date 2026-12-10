@@ -313,7 +313,9 @@ public sealed partial class BindingContext
 
 				CurrentUnit = unit;
 				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol), ownershipReady);
+				var owner = FindGeneratedExtensionOwner(declaration);
+				var isDestructor = owner is not null && ReferenceEquals(Destructors.GetValueOrDefault(owner.Identity), symbol);
+				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol), ownershipReady, isDestructor);
 			}
 		}
 		finally
@@ -328,11 +330,12 @@ public sealed partial class BindingContext
 	/// The specialization identity is already canonical, including any selected
 	/// constraint evidence incorporated by the generic kernel.
 	/// </summary>
-	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false)
+	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false, bool isDestructor = false)
 	{
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);
-		if (builder.Build(declaration, callable) is not { } publication
-			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null }))
+		if (builder.Build(declaration, callable, isDestructor: isDestructor) is not { } publication
+			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
+				&& !publication.Body.Operations.OfType<HirAssignment>().Any(assignment => assignment.RebindsReference))
 			return;
 
 		if (specialization is not null)
@@ -352,8 +355,11 @@ public sealed partial class BindingContext
 	/// Verify the complete delegation chain before publishing any such body.
 	/// No synthetic wrapper becomes the public declaration identity.
 	/// </summary>
-	internal void PublishValidatedConstructorHir()
+	internal void PublishValidatedConstructorHir(bool ownershipReady = false)
 	{
+		if (ownershipReady && Diagnostics.HasErrors)
+			return;
+
 		var declarations = new Dictionary<FunctionSymbol, ConstructorDeclarationSyntax>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, symbol) in _validatedConstructors)
 		{
@@ -366,7 +372,7 @@ public sealed partial class BindingContext
 				|| !HasValidDelegationChain(declaration, symbol, declarations) || _hirBodies.ContainsKey(declaration))
 				continue;
 
-			var builder = new ScalarHirBuilder(this, file.FilePath);
+			var builder = new ScalarHirBuilder(this, file.FilePath, ownershipReady: ownershipReady);
 			var delegation = GetConstructorDelegationCall(declaration);
 			if (builder.Build(declaration.ToFunctionDeclaration(), symbol, isConstructor: true, delegation: delegation) is not { } publication)
 				continue;
@@ -418,11 +424,11 @@ public sealed partial class BindingContext
 		var previousNamespace = CurrentNamespace;
 		try
 		{
-			foreach (var (declaration, callable) in DeclaredFunctionSymbols)
+			foreach (var (declaration, callable) in DeclaredFunctionSymbols.Concat(_declaredExtensionSymbols))
 			{
 				if (_hirBodies.ContainsKey(declaration) || GetBodyBindingObservation(declaration) is not { HasNewErrors: false }
 					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
-					|| callable.CallableKind != CallableKind.Free || callable.IsExtern)
+					|| callable.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension) || callable.IsExtern)
 					continue;
 
 				CurrentUnit = unit;
@@ -449,6 +455,7 @@ public sealed partial class BindingContext
 		var templates = new HashSet<FunctionDeclarationSyntax>(GenericFunctionTemplates.Values, ReferenceEqualityComparer.Instance);
 		templates.UnionWith(InterfaceFunctionTemplates.Values);
 		templates.UnionWith(ProtocolFunctionTemplates.Values);
+		templates.UnionWith(ProtocolDefaults.Values.SelectMany(defaults => defaults.Select(member => member.Decl)));
 
 		foreach (var unit in units)
 		{
@@ -475,7 +482,7 @@ public sealed partial class BindingContext
 						var dependent = extension.GenericParameters.Count != 0;
 						foreach (var method in extension.Methods.Where(function => function.HasBody))
 						{
-							Finalize(method, dependent || method.GenericParameters.Count != 0);
+							Finalize(method, dependent || method.GenericParameters.Count != 0 || templates.Contains(method));
 						}
 
 						foreach (var declaredOperator in extension.Operators.Where(declaration => declaration.HasBody))

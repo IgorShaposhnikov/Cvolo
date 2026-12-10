@@ -54,6 +54,125 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(caller with { Operations = caller.Operations.SetItem(call.Id.Ordinal, changed) }));
 	}
 
+	/// <summary>
+	/// Nested non-owning aggregates retain their complete referent shape
+	/// across a reference-returning call without materializing a copy.
+	/// </summary>
+	[Fact]
+	public void NestedAggregateReferenceReturnPreservesReferent()
+	{
+		var (_, context) = AnalyzeProject("Provenance/BoundNestedReferenceReturn.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "SelectNested");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var reference = Assert.IsType<HirReferenceShape>(body.StorageShapes[body.Signature.ReturnType]);
+		var outer = Assert.IsType<HirStructShape>(body.StorageShapes[reference.Referent]);
+		var inner = Assert.IsType<HirStructShape>(body.StorageShapes[Assert.Single(outer.Fields).Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.Single(inner.Fields).Type);
+		var returned = Assert.Single(body.Operations.OfType<HirReturn>());
+		Assert.Equal(body.Locals[0].Id, Assert.IsType<HirLocalReference>(body.GetOperation(returned.Value!.Value)).Local);
+
+		var callerDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "DiscardNested");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(callerDeclaration));
+		Assert.True(HirVerifier.IsValid(caller));
+		var call = Assert.Single(caller.Operations.OfType<HirCall>());
+		Assert.Equal(reference.Type, call.Type);
+		Assert.Equal(call.Id, Assert.Single(caller.Operations.OfType<HirExpressionStatement>()).Value);
+	}
+
+	/// <summary>
+	/// Reference-valued initializers retain the selected call or existing
+	/// reference slot instead of constructing an unrelated borrow.
+	/// </summary>
+	[Fact]
+	public void ReferenceLocalInitializersRetainSelectedValues()
+	{
+		var (_, context) = AnalyzeProject("Provenance/BoundNestedReferenceReturn.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "ReadNested");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var locals = body.Operations.OfType<HirDeclaration>().ToArray();
+		Assert.Equal(2, locals.Length);
+		var call = Assert.IsType<HirCall>(body.GetOperation(locals[0].Initializer!.Value));
+		var alias = Assert.IsType<HirLocalReference>(body.GetOperation(locals[1].Initializer!.Value));
+		Assert.Equal(locals[0].Local, alias.Local);
+		Assert.Equal(call.Type, alias.Type);
+		Assert.IsType<HirReferenceShape>(body.StorageShapes[alias.Type]);
+	}
+
+	/// <summary>
+	/// A reference-slot update and a referent store must remain distinct
+	/// even when both source operations use assignment syntax.
+	/// </summary>
+	[Fact]
+	public void ReferenceAssignmentsDistinguishRebindAndReferentStore()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundReferenceAssignments.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "UpdateReference");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var assignments = body.Operations.OfType<HirAssignment>().ToArray();
+		Assert.Equal(2, assignments.Length);
+
+		var rebind = Assert.Single(assignments, assignment => assignment.RebindsReference);
+		var slot = Assert.IsType<HirLocalPlace>(body.GetOperation(rebind.Place));
+		Assert.IsType<HirReferenceShape>(body.StorageShapes[slot.Type]);
+		Assert.IsType<HirBorrow>(body.GetOperation(rebind.Value));
+
+		var store = Assert.Single(assignments, assignment => !assignment.RebindsReference);
+		var destination = Assert.IsType<HirDereferencePlace>(body.GetOperation(store.Place));
+		Assert.IsType<HirStructShape>(body.StorageShapes[destination.Type]);
+
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(rebind.Id.Ordinal, rebind with { RebindsReference = false }) }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(store.Id.Ordinal, store with { RebindsReference = true }) }));
+	}
+
+	/// <summary>
+	/// A generated constructor retains its concrete owner and selected
+	/// destination capability rather than the open template's type.
+	/// </summary>
+	[Fact]
+	public void GeneratedConstructorRetainsConcreteOwner()
+	{
+		var (_, context) = AnalyzeProject("Generics/GenericConstructor.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.MonomorphizedExtensionDecls.OfType<ConstructorDeclarationSyntax>());
+		var symbol = context.GetGeneratedFunctionSymbol(declaration);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Equal(symbol.ReturnType.Identity, body.ConstructorOwner);
+		var owner = Assert.IsType<HirStructShape>(body.StorageShapes[body.ConstructorOwner!]);
+		Assert.All(owner.Fields, field => Assert.Equal(TypeSymbol.Int.Identity, field.Type));
+		Assert.Equal(TypeSymbol.Void.Identity, body.Signature.ReturnType);
+		Assert.Equal(2, body.Operations.OfType<HirAssignment>().Count());
+	}
+
+	/// <summary>
+	/// A generated destructor uses the registered lifecycle identity and
+	/// its concrete resource receiver, not an ordinary method contract.
+	/// </summary>
+	[Fact]
+	public void GeneratedDestructorRetainsLifecycleOwner()
+	{
+		var (_, context) = AnalyzeProject("Generics/BoundGeneratedDestructor.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var generated = Assert.Single(context.MonomorphizedExtensionDecls.OfType<FunctionDeclarationSyntax>(), declaration =>
+			context.Destructors.Values.Any(symbol => ReferenceEquals(symbol, context.GetGeneratedFunctionSymbol(declaration))));
+		var callable = context.GetGeneratedFunctionSymbol(generated);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(generated));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(callable), body.Signature.Callable);
+		Assert.NotNull(body.DestructorOwner);
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[body.DestructorOwner!]);
+		Assert.Equal(body.Signature.Callable, shape.Destructor);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.Single(shape.Fields).Type);
+		Assert.False(HirVerifier.IsValid(body with { DestructorOwner = TypeSymbol.Int.Identity }));
+	}
+
 	[Fact]
 	public void ScalarBodyPublishesSelectedOperationsAndDefaultOrigins()
 	{
@@ -1382,6 +1501,36 @@ public sealed class BoundBodyTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary("BoundConstructorCalls", "Objects");
 		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Resource construction initializes a fresh destination, then transfers
+	/// the resulting value into the local that owns its cleanup.
+	/// </summary>
+	[Fact]
+	public void ResourceConstructionRetainsDestinationAndCleanup()
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundResourceConstructor.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Resource");
+		var constructor = Assert.Single(extension.Constructors);
+		var constructorBody = Assert.IsType<HirBody>(context.GetHirBody(constructor));
+		Assert.True(HirVerifier.IsValid(constructorBody));
+		Assert.NotNull(constructorBody.ConstructorOwner);
+		var shape = Assert.IsType<HirStructShape>(constructorBody.StorageShapes[constructorBody.ConstructorOwner!]);
+		Assert.NotNull(shape.Destructor);
+		Assert.Empty(constructorBody.Root.OwnedCleanup);
+
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		Assert.Equal(constructorBody.Signature.Callable, call.Signature.Callable);
+		var destination = Assert.IsType<HirConstructionPlace>(body.GetOperation(call.ReceiverPlace!.Value));
+		Assert.Equal(constructorBody.ConstructorOwner, destination.Type);
+		var local = Assert.Single(body.Operations.OfType<HirDeclaration>());
+		Assert.Equal(call.Id, local.Initializer);
+		Assert.Equal(local.Local, Assert.Single(body.Root.OwnedCleanup));
 	}
 
 	/// <summary>

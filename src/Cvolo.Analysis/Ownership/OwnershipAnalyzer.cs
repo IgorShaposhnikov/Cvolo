@@ -584,7 +584,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (bin.Left is IdentifierExpressionSyntax rebindId
 			&& !_parameterReferenceNames.Contains(rebindId.Name)
 			&& _referenceProvenance.ContainsKey(rebindId.Name)
-			&& ResolveType(bin.Right, scope) is PointerTypeSymbol)
+			&& (context.ResolvedBinaryExpressions.TryGetValue(bin, out var binding) && binding.IsSuccess
+				? binding.RightType is PointerTypeSymbol
+				: bin.Right is BorrowExpressionSyntax || ResolveType(bin.Right, scope) is PointerTypeSymbol))
 		{
 			if (ResolveMovePath(bin.Right) is { } reboundTarget)
 				_referenceProvenance[rebindId.Name] = reboundTarget;

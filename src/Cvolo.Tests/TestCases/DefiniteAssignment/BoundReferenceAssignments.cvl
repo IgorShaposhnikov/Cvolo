@@ -1,0 +1,24 @@
+/// <summary>
+/// Feature: Reference-slot reassignment is distinct from an aggregate
+/// store through the currently selected mutable reference.
+/// </summary>
+struct Pair
+{
+    int X;
+    int Y;
+}
+
+int UpdateReference()
+{
+    var Pair first(X: 1, Y: 2);
+    var Pair second(X: 3, Y: 4);
+    refvar cursor = refvar first;
+    cursor = refvar second;
+    cursor = Pair { X = 5, Y = 6 };
+    return cursor.X;
+}
+
+int main()
+{
+    return UpdateReference() - 5;
+}
