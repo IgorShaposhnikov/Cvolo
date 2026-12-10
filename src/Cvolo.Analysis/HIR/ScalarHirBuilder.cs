@@ -1407,7 +1407,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirOwnedReplace? BindOwnedReplacement(BinaryExpressionSyntax syntax, TypeIdentity type)
 	{
-		if (!ownershipReady || _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: { } destructor }
+		if (!ownershipReady || !IsOwnedStorage(type)
 			|| !context.ResolvedAssignments.TryGetValue(syntax, out var plan) || !plan.DestinationType.Identity.Equals(type)
 			|| plan.ReplacementKind != ReplacementKind.Ordinary)
 			return null;
@@ -1419,9 +1419,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case IdentifierExpressionSyntax identifier:
 				if (FindLocal(identifier.Name) is not { IsMutable: true, IsParameter: false } local || !local.Type.Equals(type)
 					|| runtimeSelected || path is not { Depth: 0 } || path.Root != identifier.Name
-					|| !MatchesOwnedReplacementSource(syntax.Right, plan, identifier.Name)
-					|| !(plan.DestinationOwnershipState == DestinationOwnershipState.WholeLive && plan.DestinationCleanupPlan == DestinationCleanupPlan.WholeLive
-						|| plan.DestinationOwnershipState == DestinationOwnershipState.Unavailable && plan.DestinationCleanupPlan == DestinationCleanupPlan.None))
+					|| !MatchesOwnedReplacementSource(syntax.Right, plan, path)
+					|| !MatchesStableCleanup(plan))
+					return null;
+
+				break;
+
+			case MemberAccessExpressionSyntax member:
+				if (runtimeSelected || path is not { Depth: > 0 } || !path.Equals(MovePathBuilder.TryBuild(member))
+					|| path.Steps.Any(step => step.Kind != ProjectionStepKind.Field)
+					|| FindLocal(path.Root) is not { IsMutable: true, IsParameter: false }
+					|| !MatchesOwnedReplacementSource(syntax.Right, plan, path) || !MatchesStableCleanup(plan))
 					return null;
 
 				break;
@@ -1432,8 +1440,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					|| !MatchesArrayDestination(index, arrayRoot.Name, array, plan)
 					|| plan.DestinationOwnershipState != DestinationOwnershipState.Conditional
 					|| plan.DestinationCleanupPlan != DestinationCleanupPlan.ConditionalProjectionAware
-					|| plan.SourceOwnershipAction != SourceOwnershipAction.Copy || plan.SourceMovePath is not null
-					|| plan.MovePathRelation != MovePathRelation.None || syntax.Right is not StructInitializationExpressionSyntax)
+					|| (runtimeSelected
+						? plan.SourceOwnershipAction != SourceOwnershipAction.Copy || plan.SourceMovePath is not null
+							|| plan.MovePathRelation != MovePathRelation.None || syntax.Right is not StructInitializationExpressionSyntax
+						: !MatchesOwnedReplacementSource(syntax.Right, plan, path!)))
 					return null;
 
 				break;
@@ -1443,11 +1453,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		if (BindPlace(syntax.Left) is not { IsWritable: true } place || !place.Type.Equals(type)
+			|| syntax.Left is MemberAccessExpressionSyntax && !MatchesOwnedFieldPath(place, path!)
 			|| BindOwnedValue(syntax.Right, type) is not { } value)
 			return null;
 
 		return Add(new HirOwnedReplace(NextId(), Origin(syntax), place.Id, value.Id,
-			plan.DestinationOwnershipState, plan.DestinationCleanupPlan, destructor) { RuntimeSelected = runtimeSelected });
+			plan.DestinationOwnershipState, plan.DestinationCleanupPlan,
+			(_shapes.GetValueOrDefault(type) as HirStructShape)?.Destructor) { RuntimeSelected = runtimeSelected });
 	}
 
 	/// <summary>
@@ -1471,13 +1483,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Cross-checks the existing replacement and source transfer descriptors.
-	/// Stable consuming projections from a distinct lexical root are admitted.
+	/// A consuming source must be disjoint from the selected destination.
 	/// </summary>
-	private bool MatchesOwnedReplacementSource(ExpressionSyntax source, ResolvedAssignmentOperation plan, string destination)
+	private bool MatchesOwnedReplacementSource(ExpressionSyntax source, ResolvedAssignmentOperation plan, MovePath destination)
 	{
 		if (plan.SourceOwnershipAction == SourceOwnershipAction.Move)
 		{
-			return plan.SourceMovePath is { } path && path.Root != destination
+			return plan.SourceMovePath is { } path && MovePath.Classify(destination, path) == MovePathRelation.Disjoint
 				&& plan.MovePathRelation == MovePathRelation.Disjoint
 				&& (context.ResolvedWholeOwnerMoves.TryGetValue(source, out var whole) && whole.Equals(path)
 					|| context.ResolvedOwnedProjectionMoves.TryGetValue(source, out var projected) && projected.Equals(path));
@@ -1485,6 +1497,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		return plan.SourceOwnershipAction == SourceOwnershipAction.Copy && plan.SourceMovePath is null
 			&& plan.MovePathRelation == MovePathRelation.None && source is StructInitializationExpressionSyntax or CallExpressionSyntax;
+	}
+
+	/// <summary>
+	/// Preserves the existing selected cleanup for stable destinations.
+	/// Path-dependent availability remains a downstream flow obligation.
+	/// </summary>
+	private static bool MatchesStableCleanup(ResolvedAssignmentOperation plan)
+	{
+		return (plan.DestinationOwnershipState, plan.DestinationCleanupPlan) is
+			(DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive)
+			or (DestinationOwnershipState.Unavailable, DestinationCleanupPlan.None)
+			or (DestinationOwnershipState.Partial, DestinationCleanupPlan.ProjectionAware);
 	}
 
 	/// <summary>

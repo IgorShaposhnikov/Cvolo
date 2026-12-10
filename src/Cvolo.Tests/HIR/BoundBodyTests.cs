@@ -2393,4 +2393,53 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("2\n3\n7\n4\n5\n6\n1", output.Trim().Replace("\r\n", "\n"));
 	}
+
+	/// <summary>
+	/// A sibling transfer is disjoint; replacing its partially moved owner
+	/// retains recursive cleanup instead of inventing a whole-user destructor.
+	/// </summary>
+	[Fact]
+	public void OwnedAggregateReplacementRetainsProjectionCleanup()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundOwnedReplacement.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var replacements = body.Operations.OfType<HirOwnedReplace>().ToArray();
+		Assert.Equal(2, replacements.Length);
+		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(replacements[0].Place));
+		var move = Assert.IsType<HirOwnedMove>(body.GetOperation(replacements[0].Value));
+		var source = Assert.IsType<HirFieldPlace>(body.GetOperation(move.Place));
+		Assert.Equal(0, field.FieldOrdinal);
+		Assert.Equal(1, source.FieldOrdinal);
+		Assert.NotNull(replacements[0].Destructor);
+
+		var whole = replacements[1];
+		Assert.IsType<HirLocalPlace>(body.GetOperation(whole.Place));
+		Assert.Null(whole.Destructor);
+		Assert.Equal(Cvolo.Analysis.Ownership.DestinationCleanupPlan.ProjectionAware, whole.Cleanup);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(source.Id.Ordinal, source with { FieldOrdinal = field.FieldOrdinal })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(whole.Id.Ordinal, whole with { Destructor = replacements[0].Destructor })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwnedAggregateReplacementPreservesNativeCleanup(string optimization)
+	{
+		const string file = "OwnershipMovePaths/BoundOwnedReplacement.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundOwnedReplacement", "OwnershipMovePaths");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n3\n4", output.Trim().Replace("\r\n", "\n"));
+	}
 }

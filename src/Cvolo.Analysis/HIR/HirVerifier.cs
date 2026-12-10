@@ -760,30 +760,36 @@ internal static class HirVerifier
 					if (Use(ownedReplacement.Place) is not HirPlace { IsWritable: true } ownerPlace
 						|| Operand(ownedReplacement.Value) is not { } ownedSource || !ownedSource.Type.Equals(ownerPlace.Type)
 						|| ownedReplacement.Place.Ordinal >= ownedReplacement.Value.Ordinal
-						|| body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: { } drop }
-						|| !drop.Equals(ownedReplacement.Destructor))
+						|| !IsOwned(body, ownerPlace.Type)
+						|| !Equals((body.StorageShapes.GetValueOrDefault(ownerPlace.Type) as HirStructShape)?.Destructor, ownedReplacement.Destructor))
 						return false;
 
-					if (ownerPlace is HirLocalPlace root)
+					if (!MatchesOwnedSourcePlace(body, ownerPlace, ownedReplacement.RuntimeSelected)
+						|| GetOwnedRoot(body, ownerPlace) is not { } root || Local(root) is not { IsParameter: false })
+						return false;
+
+					if (ownedSource is HirOwnedMove move
+						&& !AreDisjointOwnedPlaces(body, ownerPlace, (HirPlace)body.GetOperation(move.Place)))
+						return false;
+
+					if (ownerPlace is HirIndexPlace)
 					{
-						if (ownedReplacement.RuntimeSelected || Local(root.Local) is not { IsParameter: false }
-							|| ownedSource is HirOwnedMove move && GetOwnedRoot(body, (HirPlace)body.GetOperation(move.Place)) == root.Local
-							|| !(ownedReplacement.PreviousState == DestinationOwnershipState.WholeLive && ownedReplacement.Cleanup == DestinationCleanupPlan.WholeLive
-								|| ownedReplacement.PreviousState == DestinationOwnershipState.Unavailable && ownedReplacement.Cleanup == DestinationCleanupPlan.None))
+						if (ownedReplacement.PreviousState != DestinationOwnershipState.Conditional
+							|| ownedReplacement.Cleanup != DestinationCleanupPlan.ConditionalProjectionAware
+							|| ownedReplacement.RuntimeSelected && ownedSource is not HirStructValue)
 							return false;
 					}
-					else if (ownerPlace is HirIndexPlace indexed)
-					{
-						if (!MatchesOwnedSourcePlace(body, indexed, ownedReplacement.RuntimeSelected) || body.GetOperation(indexed.Receiver) is not HirLocalPlace arrayRoot
-							|| Local(arrayRoot.Local) is not { IsParameter: false } || ownedSource is not HirStructValue
-							|| ownedReplacement.PreviousState != DestinationOwnershipState.Conditional
-							|| ownedReplacement.Cleanup != DestinationCleanupPlan.ConditionalProjectionAware)
-							return false;
-					}
-					else
+					else if ((ownedReplacement.PreviousState, ownedReplacement.Cleanup) is not
+						((DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive)
+						or (DestinationOwnershipState.Unavailable, DestinationCleanupPlan.None)
+						or (DestinationOwnershipState.Partial, DestinationCleanupPlan.ProjectionAware)))
 					{
 						return false;
 					}
+
+					if (ownedReplacement.Cleanup == DestinationCleanupPlan.ProjectionAware
+						&& body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: null })
+						return false;
 
 					break;
 				}
@@ -1370,6 +1376,55 @@ internal static class HirVerifier
 						&& subscript.Type.Equals(TypeSymbol.Int.Identity) && subscript.Value < (ulong)array.Extent),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Compares lexical storage identities and logical projection slots.
+	/// Runtime-selected elements of the same array cannot prove disjointness.
+	/// </summary>
+	private static bool AreDisjointOwnedPlaces(HirBody body, HirPlace destination, HirPlace source)
+	{
+		if (GetOwnedRoot(body, destination) != GetOwnedRoot(body, source))
+			return true;
+
+		var destinationSlots = GetSlots(destination);
+		var sourceSlots = GetSlots(source);
+		if (destinationSlots is null || sourceSlots is null)
+			return false;
+
+		for (var index = 0; index < Math.Min(destinationSlots.Count, sourceSlots.Count); index++)
+		{
+			if (destinationSlots[index] != sourceSlots[index])
+				return true;
+		}
+
+		return false;
+
+		List<int>? GetSlots(HirPlace place)
+		{
+			var slots = new List<int>();
+			while (place is not HirLocalPlace)
+			{
+				switch (place)
+				{
+					case HirFieldPlace field:
+						slots.Add(field.FieldOrdinal);
+						place = (HirPlace)body.GetOperation(field.Receiver);
+						break;
+
+					case HirIndexPlace element when body.GetOperation(element.Index) is HirInteger literal:
+						slots.Add((int)literal.Value);
+						place = (HirPlace)body.GetOperation(element.Receiver);
+						break;
+
+					default:
+						return null;
+				}
+			}
+
+			slots.Reverse();
+			return slots;
+		}
 	}
 
 	/// <summary>

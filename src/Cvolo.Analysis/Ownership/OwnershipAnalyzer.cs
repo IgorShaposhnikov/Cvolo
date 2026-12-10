@@ -738,7 +738,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			relation);
 
 		if (destPath is not null)
+		{
+			// Installing a complete value restores all of its owned descendants.
+			foreach (var descendant in _state.Keys.Where(destPath.IsStrictAncestorOf).ToArray())
+				_state.Remove(descendant);
+
 			_state[destPath] = OwnershipState.Live;
+		}
 		// A dynamic destination intentionally leaves static per-element state untouched: the
 		// runtime flag is authoritative for that slot, and claiming all candidates Live would
 		// permit reads of slots that were never initialized.

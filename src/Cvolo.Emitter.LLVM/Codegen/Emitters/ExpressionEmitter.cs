@@ -1495,12 +1495,33 @@ internal sealed class ExpressionEmitter(
 			cleanup.EmitGuardedByLiveFlag(
 				Function,
 				destinationPath.Root,
-				() => cleanup.EmitDestructionAt(destinationPtr, destinationType, name));
+				() => cleanup.EmitTrackedReplacementCleanup(Function, destinationPtr, destinationType, destinationPath.Root));
 			cleanup.SetLiveFlag(Function, destinationPath.Root, true);
+			if (destinationType is StructTypeSymbol)
+				cleanup.RestoreFieldOwnership(Function, destinationPath.Root);
+
+			if (destinationType is ArrayTypeSymbol destinationArray)
+			{
+				for (var index = 0; index < destinationArray.Size; index++)
+					cleanup.SetElementFlag(Function, destinationPath.Root, destinationArray.Size, index, true);
+			}
+
 			return;
 		}
 
-		// Field, element, deref, and call-return destinations still use the statically-bound plan.
+		// Stable local struct projections use the enclosing owner's cleanup metadata.
+		if (operation.DestinationMovePath is { Depth: > 0 } fieldPath
+			&& fieldPath.ToFieldPathString() is { } trackedField
+			&& Function.VariableTypes.TryGetValue(fieldPath.Root, out var rootStorage) && rootStorage is StructTypeSymbol)
+		{
+			if (operation.DestinationCleanupPlan is DestinationCleanupPlan.WholeLive or DestinationCleanupPlan.ProjectionAware)
+				cleanup.EmitTrackedReplacementCleanup(Function, destinationPtr, destinationType, trackedField);
+
+			cleanup.RestoreFieldOwnership(Function, trackedField);
+			return;
+		}
+
+		// Other destinations retain the statically-bound cleanup plan.
 		switch (operation.DestinationCleanupPlan)
 		{
 			case DestinationCleanupPlan.WholeLive:
