@@ -662,6 +662,38 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 	}
 
+	/// <summary>
+	/// Registration must transport its own owner to the matching action's
+	/// local storage, rather than another action's slot or a scalar snapshot.
+	/// </summary>
+	[Theory]
+	[InlineData("missing")]
+	[InlineData("foreign-destination")]
+	[InlineData("foreign-value")]
+	[InlineData("scalar")]
+	public void RejectsMalformedDeferOwnerRegistration(string kind)
+	{
+		var (_, graph) = Lower("Defer/BoundTargetedDeferOwners.cvl", "Run");
+		var registrations = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>()).ToArray();
+		Assert.Equal(2, registrations.Length);
+		var register = registrations[0];
+		var snapshot = Assert.Single(register.Snapshots);
+		var other = Assert.Single(registrations[1].Snapshots);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(register));
+		var snapshots = kind switch
+		{
+			"missing" => register.Snapshots.RemoveAt(0),
+			"foreign-destination" => register.Snapshots.SetItem(0, snapshot with { Destination = other.Destination }),
+			"foreign-value" => register.Snapshots.SetItem(0, snapshot with { Value = other.Value }),
+			"scalar" => register.Snapshots.SetItem(0, snapshot with { Destination = null }),
+			_ => throw new ArgumentOutOfRangeException(nameof(kind))
+		};
+		var replacement = register with { Snapshots = snapshots };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(register), replacement) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) };
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);
