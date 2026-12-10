@@ -635,17 +635,38 @@ internal sealed record HirDefer(HirOperationId Id, HirOrigin Origin, HirRegionId
 internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destination)
 {
 	/// <summary>
-	/// Whole resources with scalar fields and direct fixed arrays of these
-	/// resources have existing ownership transport contracts.
+	/// Admits ownership transport that is already represented by whole
+	/// value moves or the direct-array element-state plan. Tagged values
+	/// retain their selected discriminator; their resource payloads have
+	/// no independently movable fields.
 	/// </summary>
 	internal static bool SupportsTransport(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		var shape = shapes.GetValueOrDefault(type);
-		if (shape is HirArrayShape { Extent: > 0 } array)
-			shape = shapes.GetValueOrDefault(array.Element);
+		if (IsWholeResource(type))
+			return true;
 
-		return shape is HirStructShape { Destructor: not null } structure
-			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+		return shapes.GetValueOrDefault(type) switch
+		{
+			HirArrayShape { Extent: > 0 } array => IsWholeResource(array.Element),
+			HirOptionShape { IsNpo: false } option => IsWholeResource(option.Payload),
+			HirResultShape result => SupportsVariant(result.Ok.Payload) && SupportsVariant(result.Err.Payload)
+				&& (IsWholeResource(result.Ok.Payload) || IsWholeResource(result.Err.Payload)),
+			HirUnionShape union => union.Variants.All(variant => SupportsVariant(variant.Type))
+				&& union.Variants.Any(variant => IsWholeResource(variant.Type)),
+			_ => false
+		};
+
+		bool IsWholeResource(TypeIdentity candidate)
+		{
+			return shapes.GetValueOrDefault(candidate) is HirStructShape { Destructor: not null } structure
+				&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+		}
+
+		bool SupportsVariant(TypeIdentity candidate)
+		{
+			return candidate.Equals(TypeSymbol.Void.Identity) || ScalarPrimitiveFacts.IsScalar(candidate)
+				|| shapes.GetValueOrDefault(candidate) is HirEnumShape || IsWholeResource(candidate);
+		}
 	}
 }
 
