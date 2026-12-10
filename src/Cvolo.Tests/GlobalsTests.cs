@@ -1,4 +1,6 @@
 using Cvolo.Analysis.Constants;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
@@ -102,6 +104,64 @@ public sealed class GlobalsTests : CompilerTestBase
 	/// consume any initializer. Arithmetic and destination conversion
 	/// have independent expected bit patterns.
 	/// </summary>
+	/// <summary>
+	/// Static HIR and the legacy emitter share the same selected destination
+	/// plan; no second constant evaluation occurs at the consumer boundary.
+	/// </summary>
+	[Fact]
+	public void StaticHirRetainsExactDeclarationAndPlan()
+	{
+		var (_, context) = AnalyzeProject("Globals/Folding/TypedStaticPlan.cvl");
+		Assert.False(context.Diagnostics.HasErrors);
+		var entries = context.GlobalVariables.Where(entry => entry.Symbol.QualifiedGlobalName is "Widened" or "Quotient" or "PairValue").ToArray();
+		Assert.Equal(3, entries.Length);
+		foreach (var (declaration, symbol) in entries)
+		{
+			var initializer = Assert.IsType<HirGlobalInitializer>(context.GetHirGlobalInitializer(declaration));
+			Assert.Equal(context.GetHirGlobalStorage(symbol), initializer.Storage);
+			Assert.Equal(declaration.Initializer!.Span, initializer.Origin.Span);
+			Assert.Equal(HirGlobalInitializerKind.ExplicitValue, initializer.Kind);
+			Assert.Equal(symbol.StaticInitializer, (StaticInitializerPlan?)initializer.Plan);
+			Assert.True(initializer.MatchesStorage(symbol.Type, context.Target.PointerBytes * 8));
+			Assert.False((initializer with { Storage = initializer.Storage with { Type = TypeSymbol.Bool.Identity } })
+				.MatchesStorage(symbol.Type, context.Target.PointerBytes * 8));
+		}
+	}
+
+	[Fact]
+	public void StaticDelegateHirRetainsSelectedOverload()
+	{
+		var (_, context) = AnalyzeProject("Delegates/StaticDelegateRelocation.cvl");
+		Assert.False(context.Diagnostics.HasErrors);
+		var selected = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.ReturnType.Equals(TypeSymbol.Int)
+			&& function.Parameters.Count == 1 && function.Parameters[0].Type.Equals(TypeSymbol.Int));
+		var entries = context.GlobalVariables.Where(entry => entry.Symbol.QualifiedGlobalName is "First" or "Second").ToArray();
+		Assert.Equal(2, entries.Length);
+		foreach (var (declaration, symbol) in entries)
+		{
+			var initializer = Assert.IsType<HirGlobalInitializer>(context.GetHirGlobalInitializer(declaration));
+			Assert.Equal(context.GetSelectedCallableIdentity(selected), initializer.Callable);
+			Assert.IsType<StaticFunctionInitializer>(initializer.Plan.Value);
+			Assert.True(initializer.MatchesStorage(symbol.Type, context.Target.PointerBytes * 8));
+			Assert.False((initializer with { Callable = null }).MatchesStorage(symbol.Type, context.Target.PointerBytes * 8));
+		}
+	}
+
+	[Fact]
+	public void StaticDefaultHirRetainsNestedRecipe()
+	{
+		var (_, context) = AnalyzeProject("ContextualDefault/GlobalTaggedDefaults.cvl");
+		Assert.False(context.Diagnostics.HasErrors);
+		var (declaration, symbol) = Assert.Single(context.GlobalVariables, entry => entry.Symbol.QualifiedGlobalName == "Slots");
+		var initializer = Assert.IsType<HirGlobalInitializer>(context.GetHirGlobalInitializer(declaration));
+		Assert.Equal(HirGlobalInitializerKind.ExplicitDefault, initializer.Kind);
+		var array = Assert.IsType<StaticArrayInitializer>(initializer.Plan.Value);
+		var aggregate = Assert.IsType<StaticAggregateInitializer>(array.Element.Value);
+		var tagged = Assert.IsType<StaticTaggedInitializer>(aggregate.Fields["Maybe"].Value);
+		Assert.Equal("None", tagged.Variant);
+		Assert.True(initializer.MatchesStorage(symbol.Type, context.Target.PointerBytes * 8));
+	}
+
 	[Fact]
 	public void GlobalInitializerPlanContainsDestinationBits()
 	{
