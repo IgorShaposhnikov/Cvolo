@@ -56,6 +56,12 @@ internal sealed class MirCleanupRouting
 				return null;
 		}
 
+		foreach (var action in actions.Values.Where(action => action.IsCounted))
+		{
+			if (action.Registration is null || actions.Values.Count(candidate => scopes[candidate.Scope].Parent == scopes[action.Scope].Parent) != 1)
+				return null;
+		}
+
 		var registrations = new Dictionary<HirRegionId, (MirBlockId Block, MirDeferRegister Register)>();
 		var finallyActivations = new Dictionary<HirRegionId, MirBlockId>();
 		var invocations = new Dictionary<MirBlockId, MirEnterCleanup>();
@@ -84,13 +90,22 @@ internal sealed class MirCleanupRouting
 					|| action.Origin != register.Origin || scopes[register.Action].Parent is not { } owner
 					|| !MirScopeTransitions.ExitPath(scopes, block.Scope).Contains(owner)
 					|| register.Captures.IsDefault || register.Captures.Distinct().Count() != register.Captures.Length
-					|| owner != block.Scope && !register.Captures.IsEmpty
+					|| (owner != block.Scope || action.IsCounted) && !register.Captures.IsEmpty
+					|| action.IsCounted && owner == block.Scope
 					|| !registrations.TryAdd(register.Action, (block.Id, register)))
 					return null;
 			}
 
 			switch (block.Terminator)
 			{
+				case MirDeferPending pending:
+					if (!actions.TryGetValue(pending.Action, out var counted) || !counted.IsCounted
+						|| scopes[counted.Scope].Parent != block.Scope || !IsBlock(pending.Pending.Target) || !IsBlock(pending.Empty.Target)
+						|| body.Blocks[pending.Pending.Target.Ordinal].Terminator is not MirEnterCleanup countedEnter || countedEnter.Action != counted.Scope
+						|| flow.Predecessors(pending.Pending.Target) is not { Count: 1 } guardPredecessors || guardPredecessors[0] != block.Id)
+						return null;
+					break;
+
 				case MirEnterCleanup enter:
 					if (!actions.TryGetValue(enter.Action, out var entered) || enter.Entry.Target != entered.Entry
 						|| enter.Entry.Arguments.IsDefault || !enter.Entry.Arguments.IsEmpty
@@ -175,9 +190,31 @@ internal sealed class MirCleanupRouting
 					|| flow.Predecessors(target) is not { Count: 1 } predecessors || predecessors[0] != resumeBlock)
 					return null;
 
-				if (registrations.TryGetValue(action.Scope, out var registration) && !flow.Dominates(registration.Block, route.Invocation)
+				if (!action.IsCounted && registrations.TryGetValue(action.Scope, out var registration) && !flow.Dominates(registration.Block, route.Invocation)
 					|| finallyActivations.TryGetValue(action.Scope, out var activation) && !flow.Dominates(activation, route.Invocation))
 					return null;
+
+				if (action.IsCounted)
+				{
+					if (flow.Predecessors(route.Invocation) is not { Count: 1 } incoming
+						|| body.Blocks[incoming[0].Ordinal].Terminator is not MirDeferPending pending || pending.Action != action.Scope
+						|| pending.Pending.Target != route.Invocation
+						|| body.Blocks[target.Ordinal].Terminator is not MirGoto repeat || repeat.Edge.Target != incoming[0])
+						return null;
+
+					var check = body.Blocks[incoming[0].Ordinal];
+					var continuation = body.Blocks[target.Ordinal];
+					if (enter.Staged is { } stagedValue)
+					{
+						if (stagedValue != new MirValueId(check.Id, 0) || check.Instructions.Length != 1
+							|| check.Instructions[0] is not MirBlockParameter || continuation.Instructions.Length != 1
+							|| !repeat.Edge.Arguments.SequenceEqual(new[] { new MirValueId(target, 0) })
+							|| !pending.Empty.Arguments.SequenceEqual(new[] { stagedValue }))
+							return null;
+					}
+					else if (!check.Instructions.IsEmpty || !continuation.Instructions.IsEmpty || !repeat.Edge.Arguments.IsEmpty || !pending.Empty.Arguments.IsEmpty)
+						return null;
+				}
 
 				var first = body.Blocks[target.Ordinal].Instructions.FirstOrDefault();
 				if (enter.Staged is { } staged)

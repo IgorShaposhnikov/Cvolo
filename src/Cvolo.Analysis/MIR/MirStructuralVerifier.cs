@@ -633,6 +633,11 @@ internal static class MirStructuralVerifier
 					return Value(branch.Condition, block.Instructions.Length) is { } condition
 						&& condition.Type.Equals(TypeSymbol.Bool.Identity) && VerifyEdge(branch.WhenTrue) && VerifyEdge(branch.WhenFalse);
 
+				case MirDeferPending pending:
+					return pending.Pending.Target != pending.Empty.Target && VerifyEdge(pending.Pending) && VerifyEdge(pending.Empty)
+						&& pending.Pending.ExitedScopes.IsEmpty && pending.Pending.EnteredScopes.IsEmpty
+						&& pending.Empty.ExitedScopes.IsEmpty && pending.Empty.EnteredScopes.IsEmpty;
+
 				case MirResultBranch resultBranch:
 					return Value(resultBranch.Result, block.Instructions.Length) is { } tagged
 						&& body.StorageShapes.GetValueOrDefault(tagged.Type) is HirResultShape

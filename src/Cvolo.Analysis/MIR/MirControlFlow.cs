@@ -96,6 +96,7 @@ internal sealed class MirControlFlow
 		return terminator switch
 		{
 			MirGoto jump => [jump.Edge],
+			MirDeferPending pending => [pending.Pending, pending.Empty],
 			MirBranch branch => [branch.WhenTrue, branch.WhenFalse],
 			MirResultBranch result => [result.Ok, result.Err],
 			MirBoundsBranch bounds => [bounds.Valid, bounds.Invalid],

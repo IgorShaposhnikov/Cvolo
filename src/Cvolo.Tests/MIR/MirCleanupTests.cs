@@ -374,6 +374,45 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.Equal("1\n2\n3\n4\n5\n1\n2\n4\n5", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Conditional and repeated registrations drain their actual owner
+	/// activation; each successful invocation returns to the same check.
+	/// </summary>
+	[Theory]
+	[InlineData("Conditional")]
+	[InlineData("Repeated")]
+	public void CountedTargetedDeferUsesExplicitDrain(string function)
+	{
+		var (hir, graph) = Lower("Defer/BoundCountedTargetedDefer.cvl", function);
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.True(action.IsCounted);
+		var check = Assert.Single(graph.Blocks, block => block.Terminator is MirDeferPending);
+		var pending = Assert.IsType<MirDeferPending>(check.Terminator);
+		Assert.Equal(defer.Scope, check.Scope);
+		Assert.Equal(action.Scope, pending.Action);
+		var invocation = Assert.IsType<MirEnterCleanup>(graph.Blocks[pending.Pending.Target.Ordinal].Terminator);
+		Assert.Equal(new MirValueId(check.Id, 0), invocation.Staged);
+		var resume = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		var continuation = graph.Blocks[Assert.Single(resume.Routes).Continuation.Target.Ordinal];
+		Assert.Equal(check.Id, Assert.IsType<MirGoto>(continuation.Terminator).Edge.Target);
+		Assert.Equal(new MirValueId(continuation.Id, 0), Assert.Single(Assert.IsType<MirGoto>(continuation.Terminator).Edge.Arguments));
+		Assert.IsType<MirBlockParameter>(graph.Blocks[pending.Empty.Target.Ordinal].Instructions[0]);
+	}
+
+	/// <summary>
+	/// A dynamic action cannot be invoked without its own pending test.
+	/// </summary>
+	[Fact]
+	public void RejectsCountedCleanupWithoutPendingCheck()
+	{
+		var (_, graph) = Lower("Defer/BoundCountedTargetedDefer.cvl", "Repeated");
+		var check = Assert.Single(graph.Blocks, block => block.Terminator is MirDeferPending);
+		var pending = Assert.IsType<MirDeferPending>(check.Terminator);
+		check = check with { Terminator = new MirGoto(check.Terminator.Origin, pending.Pending) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(check.Id.Ordinal, check) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

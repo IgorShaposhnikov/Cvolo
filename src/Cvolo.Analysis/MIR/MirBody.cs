@@ -42,7 +42,15 @@ internal sealed record MirScope(HirRegionId Id, HirRegionId? Parent, HirOrigin O
 /// One normalized cleanup body shared by its actual invocation routes.
 /// A registration identifies a defer; a null registration identifies finally.
 /// </summary>
-internal sealed record MirCleanupAction(HirRegionId Scope, MirBlockId Entry, HirOperationId? Registration, HirOrigin Origin);
+internal sealed record MirCleanupAction(HirRegionId Scope, MirBlockId Entry, HirOperationId? Registration, HirOrigin Origin)
+{
+	/// <summary>
+	/// A capture-free registration that may execute zero or many times
+	/// in one owner activation. Only the sole action of that owner may
+	/// use a count rather than an ordered registration stack.
+	/// </summary>
+	internal bool IsCounted { get; init; }
+}
 
 internal abstract record MirInstruction(HirOrigin Origin);
 
@@ -400,6 +408,13 @@ internal sealed record MirResultBranch(HirOrigin Origin, MirValueId Result, MirE
 /// identity within this revision; this transfer has no direct normal bypass.
 /// </summary>
 internal sealed record MirEnterCleanup(HirOrigin Origin, HirRegionId Action, MirEdge Entry, MirValueId? Staged) : MirTerminator(Origin);
+
+/// <summary>
+/// Tests the actual pending count of the selected owner activation.
+/// The pending successor invokes exactly one action; entering that
+/// cleanup consumes one registration before the action runs.
+/// </summary>
+internal sealed record MirDeferPending(HirOrigin Origin, HirRegionId Action, MirEdge Pending, MirEdge Empty) : MirTerminator(Origin);
 
 internal sealed record MirCleanupRoute(MirBlockId Invocation, MirEdge Continuation);
 

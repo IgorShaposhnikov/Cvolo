@@ -1,0 +1,43 @@
+/// <summary>
+/// Feature: Targeted defer registration may be conditional or repeated
+/// within an enclosing labeled activation. The drain checks the actual
+/// pending count and preserves a staged return across every invocation.
+/// </summary>
+using System;
+
+int Conditional(bool enabled)
+{
+    outer:
+    {
+        if (enabled)
+        {
+            defer outer
+            {
+                Console.WriteLine(1);
+            }
+        }
+
+        return 7;
+    }
+}
+
+int Repeated(int count)
+{
+    outer:
+    {
+        for (var int i = 0; i < count; i++)
+        {
+            defer outer
+            {
+                Console.WriteLine(2);
+            }
+        }
+
+        return 8;
+    }
+}
+
+int main()
+{
+    return 0;
+}

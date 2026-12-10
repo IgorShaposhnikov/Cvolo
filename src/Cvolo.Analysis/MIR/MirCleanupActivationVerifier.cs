@@ -18,7 +18,7 @@ internal static class MirCleanupActivationVerifier
 	private readonly record struct Position(MirBlockId Block, Invocation? ActiveInvocation);
 
 	private sealed record State(ImmutableArray<HirRegionId> Actions, ImmutableHashSet<MirValueId> Owners,
-		ImmutableHashSet<HirLocalId> Storage, MirArrayStateFlow.Snapshot Arrays);
+		ImmutableHashSet<HirLocalId> Storage, ImmutableHashSet<HirRegionId> Pending, MirArrayStateFlow.Snapshot Arrays);
 
 	/// <summary>
 	/// Checks activation independently of any published edge plan.
@@ -36,11 +36,12 @@ internal static class MirCleanupActivationVerifier
 		var trackedStorage = scopes.Values.SelectMany(scope => scope.OwnedCleanup).ToImmutableHashSet();
 		var parameters = body.Locals.Where(local => local.IsParameter && trackedStorage.Contains(local.Id))
 			.Select(local => local.Id).ToImmutableHashSet();
+		var counted = body.CleanupActions.Where(action => action.IsCounted).Select(action => action.Scope).ToImmutableHashSet();
 		var states = new Dictionary<Position, State>();
 		var pending = new Queue<Position>();
 		var visited = new HashSet<MirBlockId>();
 		var arrayFlow = new MirArrayStateFlow(body, scopes);
-		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, MirArrayStateFlow.Snapshot.Empty))
+		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, ImmutableHashSet<HirRegionId>.Empty, MirArrayStateFlow.Snapshot.Empty))
 			return false;
 
 		while (pending.TryDequeue(out var position))
@@ -51,6 +52,7 @@ internal static class MirCleanupActivationVerifier
 			var active = state.Actions;
 			var owners = state.Owners;
 			var storage = state.Storage;
+			var registrations = state.Pending;
 			var arrays = state.Arrays;
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
@@ -93,6 +95,12 @@ internal static class MirCleanupActivationVerifier
 				if (registered is not { } action)
 					continue;
 
+				if (counted.Contains(action))
+				{
+					registrations = registrations.Add(action);
+					continue;
+				}
+
 				if (active.Contains(action))
 					return false;
 
@@ -101,6 +109,22 @@ internal static class MirCleanupActivationVerifier
 
 			switch (block.Terminator)
 			{
+				case MirDeferPending pendingCheck:
+					if (!counted.Contains(pendingCheck.Action))
+						return false;
+
+					// The finite may-pending fact joins across loop backedges.
+					// The runtime test (not this abstraction) selects zero
+					// versus one actual registration to consume.
+					if (registrations.Contains(pendingCheck.Action)
+						&& !Follow(block.Id, pendingCheck.Pending, position.ActiveInvocation, active, owners, storage, registrations, arrays))
+						return false;
+
+					if (!Follow(block.Id, pendingCheck.Empty, position.ActiveInvocation, active, owners, storage,
+						registrations.Remove(pendingCheck.Action), arrays))
+						return false;
+					break;
+
 				case MirEnterCleanup enter:
 				{
 					for (var invocation = position.ActiveInvocation; invocation is not null; invocation = invocation.Parent)
@@ -109,23 +133,31 @@ internal static class MirCleanupActivationVerifier
 							return false;
 					}
 
-					var owner = scopes[enter.Action].Parent;
-					var last = active.Length - 1;
-					while (last >= 0 && scopes[active[last]].Parent != owner)
+					if (counted.Contains(enter.Action))
 					{
-						last--;
+						if (!registrations.Contains(enter.Action))
+							return false;
 					}
+					else
+					{
+						var owner = scopes[enter.Action].Parent;
+						var last = active.Length - 1;
+						while (last >= 0 && scopes[active[last]].Parent != owner)
+						{
+							last--;
+						}
 
-					if (last < 0 || active[last] != enter.Action)
-						return false;
+						if (last < 0 || active[last] != enter.Action)
+							return false;
 
-					active = active.RemoveAt(last);
+						active = active.RemoveAt(last);
+					}
 
 					if (enter.Staged is { } staged && !Consume(staged, ref owners))
 						return false;
 
 					var next = new Invocation(block.Id, enter.Action, position.ActiveInvocation);
-					if (!Follow(block.Id, enter.Entry, next, active, owners, storage, arrays))
+					if (!Follow(block.Id, enter.Entry, next, active, owners, storage, registrations, arrays))
 						return false;
 
 					break;
@@ -137,7 +169,7 @@ internal static class MirCleanupActivationVerifier
 						return false;
 
 					var route = resume.Routes.SingleOrDefault(candidate => candidate.Invocation == invocation.Block);
-					if (route is null || !Follow(block.Id, route.Continuation, invocation.Parent, active, owners, storage, arrays))
+					if (route is null || !Follow(block.Id, route.Continuation, invocation.Parent, active, owners, storage, registrations, arrays))
 						return false;
 
 					break;
@@ -147,7 +179,7 @@ internal static class MirCleanupActivationVerifier
 					if (returned.Value is { } value && !Consume(value, ref owners))
 						return false;
 
-					if (!active.IsEmpty || position.ActiveInvocation is not null || !owners.IsEmpty
+					if (!active.IsEmpty || !registrations.IsEmpty || position.ActiveInvocation is not null || !owners.IsEmpty
 						|| !RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage)
 						|| !storage.IsEmpty)
 						return false;
@@ -165,7 +197,7 @@ internal static class MirCleanupActivationVerifier
 
 					foreach (var edge in MirControlFlow.Successors(block.Terminator))
 					{
-						if (!Follow(block.Id, edge, position.ActiveInvocation, active, owners, storage, arrayFlow.Refine(block.Terminator, edge, arrays)))
+						if (!Follow(block.Id, edge, position.ActiveInvocation, active, owners, storage, registrations, arrayFlow.Refine(block.Terminator, edge, arrays)))
 							return false;
 					}
 
@@ -187,7 +219,7 @@ internal static class MirCleanupActivationVerifier
 			}
 		}
 
-		if (visited.Count != body.Blocks.Length)
+		if (counted.IsEmpty && visited.Count != body.Blocks.Length)
 			return false;
 
 		exitCleanup = exits.Where(pair => !pair.Value.IsEmpty).ToImmutableDictionary();
@@ -246,10 +278,10 @@ internal static class MirCleanupActivationVerifier
 		}
 
 		bool Follow(MirBlockId source, MirEdge edge, Invocation? invocation, ImmutableArray<HirRegionId> active,
-			ImmutableHashSet<MirValueId> owners, ImmutableHashSet<HirLocalId> storage, MirArrayStateFlow.Snapshot arrays)
+			ImmutableHashSet<MirValueId> owners, ImmutableHashSet<HirLocalId> storage, ImmutableHashSet<HirRegionId> registrations, MirArrayStateFlow.Snapshot arrays)
 		{
 			// A lexical activation cannot survive an exit from its owner.
-			if (active.Any(action => scopes[action].Parent is { } owner && edge.ExitedScopes.Contains(owner)))
+			if (active.Concat(registrations).Any(action => scopes[action].Parent is { } owner && edge.ExitedScopes.Contains(owner)))
 				return false;
 
 			foreach (var operand in edge.Arguments)
@@ -261,11 +293,11 @@ internal static class MirCleanupActivationVerifier
 			if (!RecordExit(new MirExitSite(source, edge.Target), edge.ExitedScopes, ref storage))
 				return false;
 
-			return Enqueue(new Position(edge.Target, invocation), active, owners, storage, arrayFlow.Follow(edge, arrays));
+			return Enqueue(new Position(edge.Target, invocation), active, owners, storage, registrations, arrayFlow.Follow(edge, arrays));
 		}
 
 		bool Enqueue(Position position, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners,
-			ImmutableHashSet<HirLocalId> storage, MirArrayStateFlow.Snapshot arrays)
+			ImmutableHashSet<HirLocalId> storage, ImmutableHashSet<HirRegionId> registrations, MirArrayStateFlow.Snapshot arrays)
 		{
 			if (states.TryGetValue(position, out var previous))
 			{
@@ -273,14 +305,15 @@ internal static class MirCleanupActivationVerifier
 					return false;
 
 				var joined = previous.Arrays.Join(arrays);
-				if (previous.Arrays.Equivalent(joined))
+				var pendingJoin = previous.Pending.Union(registrations);
+				if (previous.Arrays.Equivalent(joined) && previous.Pending.SetEquals(pendingJoin))
 					return true;
 
-				states[position] = previous with { Arrays = joined };
+				states[position] = previous with { Arrays = joined, Pending = pendingJoin };
 			}
 			else
 			{
-				states.Add(position, new State(active, owners, storage, arrays));
+				states.Add(position, new State(active, owners, storage, registrations, arrays));
 			}
 
 			pending.Enqueue(position);

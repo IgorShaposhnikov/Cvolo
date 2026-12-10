@@ -26,6 +26,8 @@ internal sealed class MirLowerer
 	private readonly Dictionary<HirRegionId, JumpTarget> _jumpTargets = [];
 	private readonly Dictionary<HirOperationId, MirValueId> _capturedLoans = [];
 	private int _cleanupDepth;
+	private readonly Dictionary<HirRegionId, HirDefer> _countedDefers = [];
+	private readonly Dictionary<HirOperationId, CleanupAction> _countedActions = [];
 
 	private sealed class CleanupAction(HirRegion region, HirRegionId owner, MirCleanupAction plan)
 	{
@@ -61,6 +63,7 @@ internal sealed class MirLowerer
 	{
 		_source = source;
 		_builder = new MirBuilder(source);
+		SelectCountedDefers(source.Root, []);
 	}
 
 	internal static MirLoweringResult Lower(HirBodyResult input)
@@ -100,6 +103,68 @@ internal sealed class MirLowerer
 		}
 	}
 
+	/// <summary>
+	/// Preselects the sole capture-free targeted action of an activation
+	/// when a conditional or repeating region intervenes. Preselection
+	/// ensures exits encountered before the registration also drain the
+	/// actual count. Multiple sites require ordered dynamic registrations.
+	/// </summary>
+	private void SelectCountedDefers(HirRegion region, List<(HirRegionId Scope, bool Variable)> ancestors, bool variable = false)
+	{
+		ancestors.Add((region.Id, variable));
+		foreach (var id in region.Statements)
+		{
+			switch (_source.GetOperation(id))
+			{
+				case HirDefer { IsTargeted: true } defer when defer.Scope != region.Id && defer.Captures.IsEmpty:
+					var owner = ancestors.FindIndex(frame => frame.Scope == defer.Scope);
+					if (owner >= 0 && ancestors.Skip(owner + 1).Any(frame => frame.Variable)
+						&& _source.Operations.OfType<HirDefer>().Count(action => action.Scope == defer.Scope) == 1)
+						_countedDefers.Add(defer.Scope, defer);
+					break;
+
+				case HirBlock block:
+					SelectCountedDefers(block.Body, ancestors);
+					break;
+
+				case HirIf branch:
+					SelectCountedDefers(branch.Then, ancestors, true);
+					if (branch.Else is { } alternative)
+						SelectCountedDefers(alternative, ancestors, true);
+					break;
+
+				case HirWhile loop:
+					SelectCountedDefers(loop.Body, ancestors, true);
+					break;
+
+				case HirFor loop:
+					SelectCountedDefers(loop.Body, ancestors, true);
+					break;
+
+				case HirForeach loop:
+					SelectCountedDefers(loop.Body, ancestors, true);
+					break;
+
+				case HirSwitch dispatch:
+					foreach (var arm in dispatch.Arms)
+					{
+						SelectCountedDefers(arm.Body, ancestors, true);
+					}
+					break;
+
+				case HirTry attempt:
+					SelectCountedDefers(attempt.Body, ancestors, true);
+					foreach (var handler in attempt.Catches)
+					{
+						SelectCountedDefers(handler.Body, ancestors, true);
+					}
+					break;
+			}
+		}
+
+		ancestors.RemoveAt(ancestors.Count - 1);
+	}
+
 	private MirBody Build()
 	{
 		_builder.AddScope(_source.Root, null);
@@ -122,6 +187,13 @@ internal sealed class MirLowerer
 	{
 		var frame = new ExitFrame(region.Id);
 		_exitFrames.Add(frame);
+		if (_countedDefers.TryGetValue(region.Id, out var counted))
+		{
+			var action = CreateCleanup(counted.Action, counted.Scope, counted.Id, counted.Origin, isCounted: true);
+			frame.Actions.Add(action);
+			_countedActions.Add(counted.Id, action);
+		}
+
 		foreach (var id in region.Statements)
 		{
 			var operation = _source.GetOperation(id);
@@ -260,15 +332,19 @@ internal sealed class MirLowerer
 		if (frame is null)
 			throw Unsupported(defer);
 
-		var action = CreateCleanup(defer.Action, defer.Scope, defer.Id, defer.Origin);
-		frame.Actions.Add(action);
+		if (!_countedActions.TryGetValue(defer.Id, out var action))
+		{
+			action = CreateCleanup(defer.Action, defer.Scope, defer.Id, defer.Origin);
+			frame.Actions.Add(action);
+		}
+
 		_builder.Append(new MirDeferRegister(defer.Origin, defer.Id, action.Plan.Scope, defer.Captures));
 	}
 
-	private CleanupAction CreateCleanup(HirRegion region, HirRegionId owner, HirOperationId? registration, HirOrigin origin)
+	private CleanupAction CreateCleanup(HirRegion region, HirRegionId owner, HirOperationId? registration, HirOrigin origin, bool isCounted = false)
 	{
 		_builder.AddScope(region, owner);
-		var plan = new MirCleanupAction(region.Id, _builder.CreateBlock(region.Id), registration, origin);
+		var plan = new MirCleanupAction(region.Id, _builder.CreateBlock(region.Id), registration, origin) { IsCounted = isCounted };
 		_builder.AddCleanupAction(plan);
 		return new CleanupAction(region, owner, plan);
 	}
@@ -286,6 +362,12 @@ internal sealed class MirLowerer
 
 		foreach (var action in actions)
 		{
+			if (action.Plan.IsCounted)
+			{
+				staged = DrainCountedAction(action, origin, staged, type);
+				continue;
+			}
+
 			var invocation = _builder.Current ?? throw new InvalidOperationException("Cleanup invocation requires an open block.");
 			var continuation = _builder.CreateBlock(action.Owner);
 			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), staged));
@@ -296,6 +378,38 @@ internal sealed class MirLowerer
 		}
 
 		return staged;
+	}
+
+	/// <summary>
+	/// A counted drain carries the already staged continuation through
+	/// every invocation. No return expression or action registration is
+	/// evaluated again. The empty edge alone completes the drain.
+	/// </summary>
+	private MirValueId? DrainCountedAction(CleanupAction action, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	{
+		var check = _builder.CreateBlock(action.Owner);
+		var invoke = _builder.CreateBlock(action.Owner);
+		var resume = _builder.CreateBlock(action.Owner);
+		var done = _builder.CreateBlock(action.Owner);
+		Goto(origin, check, staged);
+
+		_builder.SelectBlock(check);
+		MirValueId? parameter = type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
+		var empty = _builder.Edge(done);
+		if (parameter is { } value)
+			empty = empty with { Arguments = [value] };
+
+		_builder.Terminate(new MirDeferPending(origin, action.Plan.Scope, _builder.Edge(invoke), empty));
+		_builder.SelectBlock(invoke);
+		_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), parameter));
+		action.Routes.Add((invoke, resume));
+
+		_builder.SelectBlock(resume);
+		MirValueId? returned = type is null ? null : _builder.AppendValue(new MirCleanupValue(origin, type, invoke));
+		Goto(origin, check, returned);
+
+		_builder.SelectBlock(done);
+		return type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
 	}
 
 	private void FinishCleanup(CleanupAction action)
