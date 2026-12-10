@@ -313,7 +313,9 @@ public sealed partial class BindingContext
 
 				CurrentUnit = unit;
 				CurrentNamespace = unit.NamespaceDeclaration?.Name;
-				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol), ownershipReady);
+				var owner = FindGeneratedExtensionOwner(declaration);
+				var isDestructor = owner is not null && ReferenceEquals(Destructors.GetValueOrDefault(owner.Identity), symbol);
+				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol), ownershipReady, isDestructor);
 			}
 		}
 		finally
@@ -328,10 +330,10 @@ public sealed partial class BindingContext
 	/// The specialization identity is already canonical, including any selected
 	/// constraint evidence incorporated by the generic kernel.
 	/// </summary>
-	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false)
+	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false, bool isDestructor = false)
 	{
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);
-		if (builder.Build(declaration, callable) is not { } publication
+		if (builder.Build(declaration, callable, isDestructor: isDestructor) is not { } publication
 			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
 				&& !publication.Body.Operations.OfType<HirAssignment>().Any(assignment => assignment.RebindsReference))
 			return;

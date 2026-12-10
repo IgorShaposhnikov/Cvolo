@@ -1462,7 +1462,7 @@ internal static class HirVerifier
 
 			var valid = shape switch
 			{
-				HirStructShape structure => type.IsNominalDeclaration
+				HirStructShape structure => (type.IsNominalDeclaration || type.ConstructedArity > 0)
 					&& (structure.Destructor is null || !structure.Destructor.IsDependent
 						&& ReferenceEquals(structure.Destructor.Universe, body.Signature.Callable.Universe)
 						&& structure.Fields.All(field => IsScalar(field.Type))

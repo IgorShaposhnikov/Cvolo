@@ -140,7 +140,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!callable.IsInstanceExtension || callable.Parameters.Count != 1 || callable.ReturnType != TypeSymbol.Void
 			|| callable.Parameters[0].Type is not PointerTypeSymbol { ReferencedType: StructTypeSymbol structure } reference
 			|| !ReferenceEquals(context.Destructors.GetValueOrDefault(structure.Identity), callable)
-			|| !structure.Identity.IsNominalDeclaration || !structure.IsLayoutComplete || structure.RequiresProducerLayout
+			|| structure.Identity.IsDependent || !(structure.Identity.IsNominalDeclaration || structure.Identity.ConstructedArity > 0)
+			|| !structure.IsLayoutComplete || structure.RequiresProducerLayout
 			|| structure.ProjectOpenFields is not null || structure.EmbeddedType is not null || structure.IsCanonicalFormatter
 			|| context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
 			|| structure.Fields.Any(field => field.IsCycleCut || !IsScalar(field.Type)))
@@ -167,7 +168,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return ownershipReady && existing is HirStructShape && IsOwnedStorage(type.Identity);
 
 		if (!ownershipReady || type is not StructTypeSymbol { IsLayoutComplete: true } structure
-			|| !structure.Identity.IsNominalDeclaration || structure.RequiresProducerLayout || structure.ProjectOpenFields is not null
+			|| structure.Identity.IsDependent || !(structure.Identity.IsNominalDeclaration || structure.Identity.ConstructedArity > 0)
+			|| structure.RequiresProducerLayout || structure.ProjectOpenFields is not null
 			|| structure.EmbeddedType is not null || structure.IsCanonicalFormatter
 			|| context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
 			|| !OwnershipTypeFacts.NeedsDestruction(type, context) || !_activeShapes.Add(type.Identity))
@@ -728,7 +730,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		if (type is not StructTypeSymbol { IsLayoutComplete: true } structure
 			|| nativeFields && !structure.IsSequentialLayout
-			|| !type.Identity.IsNominalDeclaration || structure.IsCanonicalFormatter || structure.RequiresProducerLayout
+			|| type.Identity.IsDependent || !(type.Identity.IsNominalDeclaration || type.Identity.ConstructedArity > 0)
+			|| structure.IsCanonicalFormatter || structure.RequiresProducerLayout
 			|| structure.ProjectOpenFields is not null || structure.EmbeddedType is not null || structure.HasDestructor
 			|| OwnershipTypeFacts.NeedsDestruction(structure, context) || context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
 			|| !_activeShapes.Add(type.Identity))

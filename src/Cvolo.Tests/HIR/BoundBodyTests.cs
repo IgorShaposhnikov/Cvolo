@@ -130,6 +130,49 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(store.Id.Ordinal, store with { RebindsReference = true }) }));
 	}
 
+	/// <summary>
+	/// A generated constructor retains its concrete owner and selected
+	/// destination capability rather than the open template's type.
+	/// </summary>
+	[Fact]
+	public void GeneratedConstructorRetainsConcreteOwner()
+	{
+		var (_, context) = AnalyzeProject("Generics/GenericConstructor.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.MonomorphizedExtensionDecls.OfType<ConstructorDeclarationSyntax>());
+		var symbol = context.GetGeneratedFunctionSymbol(declaration);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(symbol), body.Signature.Callable);
+		Assert.Equal(symbol.ReturnType.Identity, body.ConstructorOwner);
+		var owner = Assert.IsType<HirStructShape>(body.StorageShapes[body.ConstructorOwner!]);
+		Assert.All(owner.Fields, field => Assert.Equal(TypeSymbol.Int.Identity, field.Type));
+		Assert.Equal(TypeSymbol.Void.Identity, body.Signature.ReturnType);
+		Assert.Equal(2, body.Operations.OfType<HirAssignment>().Count());
+	}
+
+	/// <summary>
+	/// A generated destructor uses the registered lifecycle identity and
+	/// its concrete resource receiver, not an ordinary method contract.
+	/// </summary>
+	[Fact]
+	public void GeneratedDestructorRetainsLifecycleOwner()
+	{
+		var (_, context) = AnalyzeProject("Generics/BoundGeneratedDestructor.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var generated = Assert.Single(context.MonomorphizedExtensionDecls.OfType<FunctionDeclarationSyntax>(), declaration =>
+			context.Destructors.Values.Any(symbol => ReferenceEquals(symbol, context.GetGeneratedFunctionSymbol(declaration))));
+		var callable = context.GetGeneratedFunctionSymbol(generated);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(generated));
+		Assert.True(HirVerifier.IsValid(body));
+		Assert.Equal(context.GetSelectedCallableIdentity(callable), body.Signature.Callable);
+		Assert.NotNull(body.DestructorOwner);
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[body.DestructorOwner!]);
+		Assert.Equal(body.Signature.Callable, shape.Destructor);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.Single(shape.Fields).Type);
+		Assert.False(HirVerifier.IsValid(body with { DestructorOwner = TypeSymbol.Int.Identity }));
+	}
+
 	[Fact]
 	public void ScalarBodyPublishesSelectedOperationsAndDefaultOrigins()
 	{
