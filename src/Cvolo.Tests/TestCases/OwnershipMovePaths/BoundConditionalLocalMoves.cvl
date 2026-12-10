@@ -42,6 +42,14 @@ void RestoreConditionalOwner(bool flag)
     first = ConditionalMoveResource { Id: 6 };
 }
 
+void ReplaceFromConditionalOwner(bool flag)
+{
+    ConditionalMoveResource first = ConditionalMoveResource { Id: 7 };
+    ConditionalMoveResource second = ConditionalMoveResource { Id: 8 };
+    var ConditionalMoveResource target = ConditionalMoveResource { Id: 9 };
+    target = flag ? first : second;
+}
+
 int main()
 {
     ConsumeConditionalMoveResource(ChooseExistingConditionalOwner(true));
@@ -49,5 +57,7 @@ int main()
     ConsumeConditionalMoveResource(ChooseSameConditionalOwner(true));
     RestoreConditionalOwner(true);
     RestoreConditionalOwner(false);
+    ReplaceFromConditionalOwner(true);
+    ReplaceFromConditionalOwner(false);
     return 0;
 }

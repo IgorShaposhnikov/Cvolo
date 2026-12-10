@@ -210,6 +210,7 @@ internal static class MirStructuralVerifier
 
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
+			&& VerifyReplacementSources(body, flow)
 			&& (!elaborated || MirDropRecipes.Matches(body))
 			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated);
 
@@ -1181,9 +1182,6 @@ internal static class MirStructuralVerifier
 				if (!Before(new MirValueId(begin.Destination.Block, begin.Destination.Ordinal), begin.Staged))
 					return false;
 
-				if (staged is MirStageMove move && !Disjoint(begin.Destination, move.Source, use))
-					return false;
-
 				return VerifyCleanupPlan(destination, begin.PreviousState, begin.Cleanup, begin.Destructor);
 			}
 
@@ -1226,62 +1224,6 @@ internal static class MirStructuralVerifier
 					(null, DestinationCleanupPlan.ConditionalProjectionAware) => true,
 					_ => false
 				};
-			}
-
-			/// <summary>
-			/// Checks a direct sibling move independently of its selected HIR
-			/// transaction. Runtime overlap of other staged values is a later
-			/// ownership/provenance proof, not an address comparison.
-			/// </summary>
-			bool Disjoint(MirPlaceId destination, MirPlaceId source, int use)
-			{
-				var left = new List<(bool Index, int Slot)>();
-				var right = new List<(bool Index, int Slot)>();
-				if (!GetPath(destination, left, out var leftRoot) || !GetPath(source, right, out var rightRoot))
-					return false;
-
-				if (leftRoot != rightRoot)
-					return true;
-
-				for (var index = 1; index <= Math.Min(left.Count, right.Count); index++)
-				{
-					var l = left[^index];
-					var r = right[^index];
-					if (l.Index != r.Index)
-						return false;
-					if (l.Slot != r.Slot)
-						return true;
-				}
-
-				return false;
-
-				bool GetPath(MirPlaceId id, List<(bool Index, int Slot)> path, out HirLocalId root)
-				{
-					while (true)
-					{
-						switch (Place(id, use))
-						{
-							case MirLocalAddress local:
-								root = local.Local;
-								return true;
-
-							case MirFieldAddress field:
-								path.Add((false, field.FieldOrdinal));
-								id = field.Receiver;
-								break;
-
-							case MirIndexAddress projection when Value(projection.Index, use) is MirIntegerConstant literal
-								&& literal.Value < (ulong)projection.Extent:
-								path.Add((true, (int)literal.Value));
-								id = projection.Receiver;
-								break;
-
-							default:
-								root = default;
-								return false;
-						}
-					}
-				}
 			}
 
 			bool ValidGlobal(MirGlobalAddress address)
@@ -2018,6 +1960,112 @@ internal static class MirStructuralVerifier
 				width--;
 
 			return width == 64 || constant.Value < (1UL << width);
+		}
+	}
+
+	/// <summary>
+	/// Checks every staged move reaching a replacement, after verifying
+	/// all operand references and edges. Joins and suspended cleanup
+	/// continuations do not erase the original source place.
+	/// </summary>
+	private static bool VerifyReplacementSources(MirBody body, MirControlFlow flow)
+	{
+		foreach (var replacement in body.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>())
+		{
+			var pending = new Stack<MirValueId>();
+			var visited = new HashSet<MirValueId>();
+			pending.Push(replacement.Staged);
+			while (pending.TryPop(out var value))
+			{
+				if (!visited.Add(value))
+					continue;
+
+				switch (Instruction(value.Block, value.Ordinal))
+				{
+					case MirStageMove move:
+						if (!Disjoint(replacement.Destination, move.Source))
+							return false;
+
+						break;
+
+					case MirBlockParameter:
+						foreach (var predecessor in flow.Predecessors(value.Block))
+						{
+							foreach (var edge in MirControlFlow.Successors(body.Blocks[predecessor.Ordinal].Terminator))
+							{
+								if (edge.Target == value.Block)
+									pending.Push(edge.Arguments[value.Ordinal]);
+							}
+						}
+
+						break;
+
+					case MirCleanupValue resumed:
+						if (body.Blocks[resumed.Invocation.Ordinal].Terminator is not MirEnterCleanup { Staged: { } staged })
+							return false;
+
+						pending.Push(staged);
+						break;
+				}
+			}
+		}
+
+		return true;
+
+		MirInstruction Instruction(MirBlockId block, int ordinal)
+		{
+			return body.Blocks[block.Ordinal].Instructions[ordinal];
+		}
+
+		bool Disjoint(MirPlaceId destination, MirPlaceId source)
+		{
+			var left = new List<(bool Index, int Slot)>();
+			var right = new List<(bool Index, int Slot)>();
+			if (!GetPath(destination, left, out var leftRoot) || !GetPath(source, right, out var rightRoot))
+				return false;
+
+			if (leftRoot != rightRoot)
+				return true;
+
+			for (var index = 1; index <= Math.Min(left.Count, right.Count); index++)
+			{
+				var l = left[^index];
+				var r = right[^index];
+				if (l.Index != r.Index)
+					return false;
+				if (l.Slot != r.Slot)
+					return true;
+			}
+
+			return false;
+
+			bool GetPath(MirPlaceId id, List<(bool Index, int Slot)> path, out HirLocalId root)
+			{
+				while (true)
+				{
+					switch (Instruction(id.Block, id.Ordinal))
+					{
+						case MirLocalAddress local:
+							root = local.Local;
+							return true;
+
+						case MirFieldAddress field:
+							path.Add((false, field.FieldOrdinal));
+							id = field.Receiver;
+							break;
+
+						case MirIndexAddress projection when Instruction(projection.Index.Block, projection.Index.Ordinal) is MirIntegerConstant literal
+							&& literal.Value < (ulong)projection.Extent:
+							path.Add((true, (int)literal.Value));
+							id = projection.Receiver;
+							break;
+
+						default:
+							root = default;
+							return false;
+					}
+				}
+			}
 		}
 	}
 }

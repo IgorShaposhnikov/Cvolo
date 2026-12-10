@@ -316,6 +316,22 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				locals = locals.SetItem(root.Local, Mask.Live);
 				break;
 
+			case MirBeginReplacement begin when Instruction(begin.Destination) is MirLocalAddress root
+				&& body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: not null }:
+				if (validate && begin.Cleanup == DestinationCleanupPlan.None
+					&& locals.GetValueOrDefault(root.Local, Mask.Unknown).At(0) != Availability.Unavailable)
+					return false;
+
+				break;
+
+			case MirBeginConstructorReplacement begin when Instruction(begin.Destination) is MirLocalAddress root
+				&& body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: not null }:
+				if (validate && begin.Cleanup == DestinationCleanupPlan.None
+					&& locals.GetValueOrDefault(root.Local, Mask.Unknown).At(0) != Availability.Unavailable)
+					return false;
+
+				break;
+
 			case MirBeginReplacement begin when DirectStruct(begin.Destination) is { } field:
 			{
 				var previous = locals.GetValueOrDefault(field.Local, Mask.Unknown);

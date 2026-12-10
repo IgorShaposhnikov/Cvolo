@@ -39,7 +39,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary(name, Category);
 		Assert.Equal(0, runCode);
-		Assert.Equal("2\n1\n1\n2\n3\n4\n5\n6\n4\n5\n6", output.Replace("\r\n", "\n").Trim());
+		Assert.Equal("2\n1\n1\n2\n3\n4\n5\n6\n4\n5\n6\n9\n7\n8\n9\n8\n7", output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>

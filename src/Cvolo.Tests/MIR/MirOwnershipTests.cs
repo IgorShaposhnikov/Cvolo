@@ -192,6 +192,48 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Neither incoming edge may conceal a move from the replacement destination.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void RejectsReplacementOverlapThroughConditionalJoin(bool thenArm)
+	{
+		var (_, graph) = Lower("BoundConditionalLocalMoves", "ReplaceFromConditionalOwner");
+		var replacement = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>());
+		Assert.IsType<MirBlockParameter>(Value(graph, replacement.Staged));
+		var destination = Assert.IsType<MirLocalAddress>(Place(graph, replacement.Destination));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var block = graph.Blocks[(thenArm ? branch.WhenTrue : branch.WhenFalse).Target.Ordinal];
+		var move = Assert.Single(block.Instructions.OfType<MirStageMove>());
+		var source = Assert.IsType<MirLocalAddress>(Place(graph, move.Source));
+		Assert.NotEqual(destination.Local, source.Local);
+		block = block with
+		{
+			Instructions = block.Instructions.SetItem(move.Source.Ordinal, source with { Local = destination.Local, IsWritable = destination.IsWritable })
+		};
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }, out _));
+	}
+
+	/// <summary>
+	/// Definite or conditional old ownership cannot be discarded by
+	/// replacing the cleanup plan with an unavailable destination.
+	/// </summary>
+	[Theory]
+	[InlineData("RestoreConditionalOwner", DestinationOwnershipState.Conditional)]
+	[InlineData("ReplaceFromConditionalOwner", DestinationOwnershipState.WholeLive)]
+	public void RejectsMissingWholeOwnerReplacementCleanup(string name, DestinationOwnershipState expected)
+	{
+		var (_, graph) = Lower("BoundConditionalLocalMoves", name);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var begin = Assert.Single(block.Instructions.OfType<MirBeginReplacement>());
+		Assert.Equal(expected, begin.PreviousState);
+		var altered = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(begin), altered) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }, out _));
+	}
+
+	/// <summary>
 	/// A runtime-selected address uses the captured index on its guard.
 	/// The subsequent consuming read requires a live-slot edge on the
 	/// exact same place; the liveness query never reads a payload.
