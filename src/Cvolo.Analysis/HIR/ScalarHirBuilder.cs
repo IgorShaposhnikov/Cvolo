@@ -1002,6 +1002,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					{ } initializer => BindValue(initializer),
 					_ => null
 				};
+				if (value is not null)
+					value = ApplyBoundaryConversion(declaration, value);
+
 				if (declaration.Initializer is not null && (value is null || !value.Type.Equals(symbol.Type.Identity)))
 					return null;
 
@@ -1088,6 +1091,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case ReturnStatementSyntax ret:
 			{
 				var value = ret.Expression is null ? null : BindValue(ret.Expression);
+				if (value is not null)
+					value = ApplyBoundaryConversion(ret, value);
+
 				if (ret.Expression is not null && value is null)
 					return null;
 
@@ -1731,10 +1737,6 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Both expression statements and for increments consume the selected
-	/// assignment without introducing a read of the destination local.
-	/// </summary>
-	/// <summary>
 	/// Evaluates the selected non-owning scalar discard once. Resource
 	/// destruction is not silently dropped by this finite adapter.
 	/// </summary>
@@ -1749,6 +1751,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return Add(new HirDiscard(NextId(), Origin(statement), value.Id)).Id;
 	}
 
+	/// <summary>
+	/// Both expression statements and for increments consume the selected
+	/// assignment without introducing a read of the destination local.
+	/// </summary>
 	private HirOperation? BindAssignment(BinaryExpressionSyntax assignment)
 	{
 		if (assignment.Right is BinaryExpressionSyntax compound && ReferenceEquals(compound.Left, assignment.Left)
@@ -1784,7 +1790,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return BindReferenceStore(assignment, selected, reference);
 
 		if (_shapes.GetValueOrDefault(leftType.Identity) is HirSliceShape
-			|| BindValue(assignment.Right) is not { } value || !value.Type.Equals(leftType.Identity)
+			|| BindValue(assignment.Right) is not { } written || ApplyBoundaryConversion(assignment, written) is not { } value || !value.Type.Equals(leftType.Identity)
 			|| BindPlace(assignment.Left) is not { IsWritable: true } place || !place.Type.Equals(value.Type))
 			return null;
 
@@ -2884,6 +2890,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				=> Add(new HirFloatingConversion(NextId(), value.Origin, target, source, value.Id, kind)),
 			_ => null
 		};
+	}
+
+	/// <summary>
+	/// Applies the numeric adjustment published at the checked destination.
+	/// The expression itself retains its original semantic type and origin.
+	/// </summary>
+	private HirValue? ApplyBoundaryConversion(SyntaxNode boundary, HirValue value)
+	{
+		if (!context.ResolvedValueConversions.TryGetValue(boundary, out var selected))
+			return value;
+
+		if (selected.Dereference || !selected.SourceType.Equals(selected.ValueType))
+			return null;
+
+		return ConvertValue(value, selected.SourceType.Identity, selected.TargetType.Identity, selected.NumericKind);
 	}
 
 	private HirValue? ConvertCallValue(HirValue value, TypeIdentity source, TypeIdentity target, CallArgumentConversionKind kind)

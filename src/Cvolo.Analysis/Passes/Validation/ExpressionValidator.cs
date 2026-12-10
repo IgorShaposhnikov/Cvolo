@@ -900,7 +900,14 @@ internal sealed class ExpressionValidator(
 					// Assignment is compiler-owned rather than overloadable, but it is still a
 					// BinaryExpressionSyntax and therefore receives a canonical descriptor too.
 					if (bin.Operator == "=")
-						_ = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
+					{
+						var store = GetOrBindBinaryExpression(bin, scope, final: true, preboundRight);
+						context.ResolvedValueConversions.Remove(bin);
+						if (preboundRight is null && store.IsSuccess && store.LeftType is { } target && store.RightType is { } source
+							&& NumericConversionSemantics.DescribeAcceptedConversion(source, target) is { } conversion
+							&& NumericConversionSemantics.IsImplicitConversionAllowed(target, source, bin.Right, context))
+							context.ResolvedValueConversions[bin] = conversion;
+					}
 
 					break;
 				}

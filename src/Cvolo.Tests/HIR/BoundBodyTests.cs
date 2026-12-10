@@ -1103,6 +1103,47 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal("index\ndiscard", output.Trim().Replace("\r\n", "\n"));
 	}
 
+	/// <summary>
+	/// Checked numeric boundary conversions retain the original value type
+	/// and the concrete destination type without rerunning applicability.
+	/// </summary>
+	[Fact]
+	public void NumericBoundariesRetainSelectedConversions()
+	{
+		var (_, context) = AnalyzeProject("NumericConversions/BoundNumericBoundaries.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var width = Assert.Single(body.Operations.OfType<HirIntegerConversion>());
+		Assert.Equal(TypeSymbol.Int.Identity, width.SourceType);
+		Assert.Equal(TypeSymbol.Short.Identity, width.Type);
+		var floating = body.Operations.OfType<HirFloatingConversion>().ToArray();
+		Assert.Equal(2, floating.Length);
+		Assert.Equal(BinaryNumericConversionKind.IntegerToFloating, floating[0].Kind);
+		Assert.Equal(TypeSymbol.Short.Identity, floating[0].SourceType);
+		Assert.Equal(TypeSymbol.Float.Identity, floating[0].Type);
+		var store = Assert.Single(body.Operations.OfType<HirAssignment>());
+		Assert.Equal(floating[0].Id, store.Value);
+		Assert.Equal(BinaryNumericConversionKind.FloatToDouble, floating[1].Kind);
+		var returned = Assert.Single(body.Operations.OfType<HirReturn>());
+		Assert.Equal(floating[1].Id, returned.Value);
+		var invalid = floating[0] with { SourceType = TypeSymbol.Bool.Identity };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NumericBoundariesPreserveNativeExecution(string optimization)
+	{
+		const string file = "NumericConversions/BoundNumericBoundaries.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundNumericBoundaries", "NumericConversions");
+		Assert.Equal(0, runCode);
+	}
+
 	[Fact]
 	public void GeneratedAssociatedBodyRetainsSelectedIdentity()
 	{

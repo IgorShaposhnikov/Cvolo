@@ -17,6 +17,26 @@ public static class NumericConversionSemantics
 	private const int FloatPrecision = 24;
 	private const int DoublePrecision = 53;
 
+	/// <summary>
+	/// Describes a previously accepted nonidentity numeric conversion.
+	/// This does not decide applicability or admit a new conversion.
+	/// </summary>
+	internal static BinaryOperandConversion? DescribeAcceptedConversion(TypeSymbol source, TypeSymbol target)
+	{
+		if (source.Equals(target))
+			return null;
+
+		BinaryNumericConversionKind? kind = (TypeSymbol.IsNumericIntegerType(source), TypeSymbol.IsNumericIntegerType(target), TypeSymbol.IsFloatingPointType(target)) switch
+		{
+			(true, true, _) => BinaryNumericConversionKind.IntegerWidth,
+			(true, false, true) => BinaryNumericConversionKind.IntegerToFloating,
+			_ when source.Equals(TypeSymbol.Float) && target.Equals(TypeSymbol.Double) => BinaryNumericConversionKind.FloatToDouble,
+			_ => null
+		};
+
+		return kind is { } selected ? new BinaryOperandConversion(source, source, target, Dereference: false, selected) : null;
+	}
+
 	public static bool IsImplicitConversionAllowed(TypeSymbol target, TypeSymbol source, ExpressionSyntax? expression = null, BindingContext? context = null)
 	{
 		if (target.Equals(source))

@@ -295,6 +295,12 @@ public sealed partial class BindingContext
 	public Dictionary<BinaryExpressionSyntax, ResolvedBinaryExpression> ResolvedBinaryExpressions { get; } = [];
 
 	/// <summary>
+	/// Selected nonidentity numeric conversions at declaration, store and
+	/// return boundaries. The boundary, not a shared operand node, owns the conversion.
+	/// </summary>
+	internal Dictionary<SyntaxNode, BinaryOperandConversion> ResolvedValueConversions { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Selected builtin scalar unary operations from ordinary validation.
 	/// Unsupported forms and user-defined operators have no scalar entry.
 	/// </summary>
