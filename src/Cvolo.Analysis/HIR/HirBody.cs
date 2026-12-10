@@ -539,9 +539,10 @@ internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationI
 	HirRegion Body, HirOperationId Increment) : HirOperation(Id, Origin);
 
 /// <summary>
-/// Iterates a fixed array or slice place without copying its elements. Each
-/// iteration introduces a fresh detached item; continue advances the index.
-/// A fixed extent is part of the plan; a slice supplies its dynamic extent.
+/// Iterates a fixed array or slice place without copying the collection.
+/// Each iteration introduces the selected detached value or current-element
+/// reference. The item is visible only in the iteration body; continue
+/// advances the index. A slice supplies its dynamic extent.
 /// </summary>
 internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirForeachPlan Selection,
 	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin);

@@ -1441,17 +1441,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Lifts the array and slice detached-value subset of selected iteration.
-	/// Reference bindings and structural iterators still require explicit
-	/// lifetime and receiver operations.
+	/// Lifts the selected array and slice iteration contract. Reference
+	/// items are per-iteration loans, not detached copies of the element.
+	/// Structural enumerators still require their selected receiver operations.
 	/// </summary>
 	private HirOperationId? BindForeach(ForEachStatementSyntax syntax)
 	{
 		if (!context.ResolvedForeachPlans.TryGetValue(syntax, out var plan) || plan.Origin != Origin(syntax)
-			|| plan.Enumerator is not null || plan.IsReferenceBinding || plan.CurrentReturnsReference
-			|| plan.BindingKind is not (ForEachVariableKind.Val or ForEachVariableKind.Var)
-			|| !plan.Binding.Equals(plan.Element) || BindPlace(syntax.Collection) is not HirLocalPlace collection
-			|| !collection.Type.Equals(plan.Collection))
+			|| plan.Enumerator is not null || plan.CurrentReturnsReference
+			|| BindPlace(syntax.Collection) is not HirLocalPlace collection
+			|| !collection.Type.Equals(plan.Collection) || !CaptureForeachItem(plan))
 			return null;
 
 		var matches = _shapes.GetValueOrDefault(collection.Type) switch
@@ -1466,7 +1465,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		try
 		{
-			if (!AddLocal(syntax.ItemName, plan.Binding, syntax, false, plan.BindingKind == ForEachVariableKind.Var, out var item)
+			if (!AddLocal(syntax.ItemName, plan.Binding, syntax, false, plan.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar, out var item)
 				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
 				return null;
 
@@ -1476,6 +1475,28 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			_scopes.Pop();
 		}
+	}
+
+	/// <summary>
+	/// Freezes the reference shape selected by ordinary foreach validation.
+	/// The existing iteration contract authorizes access to the current
+	/// element; the binding cannot outlive the loop body.
+	/// </summary>
+	private bool CaptureForeachItem(HirForeachPlan plan)
+	{
+		if (!plan.IsReferenceBinding)
+			return plan.BindingKind is ForEachVariableKind.Val or ForEachVariableKind.Var
+				&& plan.Binding.Equals(plan.Element) && !IsOwnedStorage(plan.Element);
+
+		if (plan.BindingKind != ForEachVariableKind.RefVar || !plan.Binding.MatchesReference(plan.Element, true)
+			|| !IsScalar(plan.Element))
+			return false;
+
+		if (_shapes.TryGetValue(plan.Binding, out var existing))
+			return existing is HirReferenceShape { IsMutable: true } reference && reference.Referent.Equals(plan.Element);
+
+		_shapes.Add(plan.Binding, new HirReferenceShape(plan.Binding, plan.Element, true));
+		return true;
 	}
 
 	/// <summary>

@@ -1032,13 +1032,12 @@ internal static class HirVerifier
 				case HirForeach loop:
 				{
 					var selection = loop.Selection;
-					if (selection.Origin != loop.Origin || selection.Enumerator is not null || selection.IsReferenceBinding
-						|| selection.CurrentReturnsReference || selection.BindingKind is not (ForEachVariableKind.Val or ForEachVariableKind.Var)
+					if (selection.Origin != loop.Origin || selection.Enumerator is not null || selection.CurrentReturnsReference
 						|| Use(loop.Collection) is not HirLocalPlace collection || !collection.Type.Equals(selection.Collection)
-						|| !MatchesForeachCollection(body, collection.Type, selection)
-						|| !selection.Binding.Equals(selection.Element) || Local(loop.Item) is not { IsParameter: false } item
+						|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
+						|| Local(loop.Item) is not { IsParameter: false } item
 						|| !item.Type.Equals(selection.Binding) || item.Origin != loop.Origin
-						|| item.IsMutable != (selection.BindingKind == ForEachVariableKind.Var)
+						|| item.IsMutable != (selection.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar)
 						|| !CheckRegion(loop.Body, index) || loop.Body.Statements.Any(statement => statement.Ordinal <= loop.Collection.Ordinal))
 						return false;
 
@@ -1346,6 +1345,22 @@ internal static class HirVerifier
 			HirSliceShape slice => selection.Extent is null && slice.Element.Equals(selection.Element),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Verifies the selected per-iteration element contract independently
+	/// of the local's name or the underlying collection representation.
+	/// </summary>
+	private static bool MatchesForeachItem(HirBody body, HirForeachPlan selection)
+	{
+		if (!selection.IsReferenceBinding)
+			return selection.BindingKind is ForEachVariableKind.Val or ForEachVariableKind.Var
+				&& selection.Binding.Equals(selection.Element) && !IsOwned(body, selection.Element);
+
+		return selection.BindingKind == ForEachVariableKind.RefVar && IsScalar(selection.Element)
+			&& selection.Binding.MatchesReference(selection.Element, true)
+			&& body.StorageShapes.GetValueOrDefault(selection.Binding) is HirReferenceShape { IsMutable: true } reference
+			&& reference.Referent.Equals(selection.Element);
 	}
 
 	/// <summary>
