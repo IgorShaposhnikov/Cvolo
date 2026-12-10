@@ -1061,6 +1061,48 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Projected mutations use one writable place and explicit discard
+	/// retains the evaluated call and its original result type.
+	/// </summary>
+	[Fact]
+	public void ProjectedMutationsAndDiscardsRetainSelectedOperations()
+	{
+		var (_, context) = AnalyzeProject("IncrementDecrement/BoundProjectedMutation.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var mutations = body.Operations.OfType<HirMutation>().ToArray();
+		Assert.Equal(2, mutations.Length);
+		Assert.Equal(ScalarUnaryKind.PostfixIncrement, mutations[0].Selection.Kind);
+		Assert.IsType<HirFieldPlace>(body.GetOperation(mutations[0].Place));
+		Assert.Equal(ScalarUnaryKind.PrefixIncrement, mutations[1].Selection.Kind);
+		var index = Assert.IsType<HirIndexPlace>(body.GetOperation(mutations[1].Place));
+		Assert.IsType<HirCall>(body.GetOperation(index.Index));
+		var discard = Assert.Single(body.Operations.OfType<HirDiscard>());
+		var discarded = Assert.IsType<HirCall>(body.GetOperation(discard.Value));
+		Assert.Equal(TypeSymbol.Int.Identity, discarded.Type);
+		Assert.Equal(2, body.Operations.OfType<HirCall>().Count());
+
+		var invalid = mutations[1] with { Place = index.Index };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ProjectedMutationPreservesNativeExecution(string optimization)
+	{
+		const string file = "IncrementDecrement/BoundProjectedMutation.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundProjectedMutation", "IncrementDecrement");
+		Assert.Equal(0, runCode);
+		Assert.Equal("index\ndiscard", output.Trim().Replace("\r\n", "\n"));
+	}
+
 	[Fact]
 	public void GeneratedAssociatedBodyRetainsSelectedIdentity()
 	{

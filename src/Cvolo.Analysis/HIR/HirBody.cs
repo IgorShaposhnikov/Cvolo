@@ -643,6 +643,12 @@ internal sealed record HirFormatterWrite(HirOperationId Id, HirOrigin Origin, Hi
 internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>
+/// Explicitly discards an evaluated value without creating a destination
+/// or changing the selected result type. Owned results need a cleanup plan.
+/// </summary>
+internal sealed record HirDiscard(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
+
+/// <summary>
 /// A body-local lexical region. Statement order is independent of postorder
 /// storage; loop conditions are evaluated again on each iteration.
 /// </summary>

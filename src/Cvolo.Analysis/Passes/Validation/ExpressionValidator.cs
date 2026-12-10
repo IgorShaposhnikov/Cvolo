@@ -4337,8 +4337,19 @@ internal sealed class ExpressionValidator(
 		if (selected is ScalarUnaryKind.PrefixIncrement or ScalarUnaryKind.PrefixDecrement
 			or ScalarUnaryKind.PostfixIncrement or ScalarUnaryKind.PostfixDecrement)
 		{
-			if (unary.Operand is not IdentifierExpressionSyntax identifier
-				|| scope.Lookup(identifier.Name) is not VariableSymbol { IsMutable: true, IsGlobal: false })
+			// Only selected storage paths may reach the mutation adapter.
+			// Its place contract also checks the writable capability.
+			var operandSyntax = unary.Operand;
+			var hasPlace = operandSyntax is IdentifierExpressionSyntax identifier
+				&& scope.Lookup(identifier.Name) is VariableSymbol { IsMutable: true }
+				|| context.ResolvedGlobalPlaces.ContainsKey(operandSyntax)
+				|| context.ResolvedReceiverFields.ContainsKey(operandSyntax)
+				|| operandSyntax is MemberAccessExpressionSyntax member && context.ResolvedFieldPlaces.ContainsKey(member)
+				|| operandSyntax is IndexExpressionSyntax index && (context.ResolvedArrayPlaces.ContainsKey(index)
+					|| context.ResolvedSlicePlaces.ContainsKey(index) || context.ResolvedRawPointerPlaces.ContainsKey(index))
+				|| operandSyntax is UnaryExpressionSyntax { Operator: "*" } dereference
+					&& context.ResolvedRawUnaryExpressions.ContainsKey(dereference);
+			if (!hasPlace)
 				return;
 		}
 

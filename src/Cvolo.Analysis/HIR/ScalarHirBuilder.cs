@@ -1079,6 +1079,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case ContinueStatementSyntax jump:
 				return BindJump(jump, jump.Label, true);
 
+			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" } } discard }:
+				return BindDiscard(discard, statement);
+
 			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=" } assignment }:
 				return BindAssignment(assignment)?.Id;
 
@@ -1731,6 +1734,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// Both expression statements and for increments consume the selected
 	/// assignment without introducing a read of the destination local.
 	/// </summary>
+	/// <summary>
+	/// Evaluates the selected non-owning scalar discard once. Resource
+	/// destruction is not silently dropped by this finite adapter.
+	/// </summary>
+	private HirOperationId? BindDiscard(BinaryExpressionSyntax syntax, SyntaxNode statement)
+	{
+		if (!context.ResolvedBinaryExpressions.TryGetValue(syntax, out var selected) || !selected.IsSuccess
+			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment || selected.LeftType is not null
+			|| selected.RightType is not { } type || !IsDiscardableCallResult(type.Identity)
+			|| BindValue(syntax.Right) is not { } value || !value.Type.Equals(type.Identity))
+			return null;
+
+		return Add(new HirDiscard(NextId(), Origin(statement), value.Id)).Id;
+	}
+
 	private HirOperation? BindAssignment(BinaryExpressionSyntax assignment)
 	{
 		if (assignment.Right is BinaryExpressionSyntax compound && ReferenceEquals(compound.Left, assignment.Left)
@@ -2004,12 +2022,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		if (selected.IsMutation)
 		{
-			if (unary.Operand is not IdentifierExpressionSyntax identifier
-				|| FindLocal(identifier.Name) is not { IsMutable: true } local
-				|| !local.Type.Equals(selected.OperandType))
+			if (BindPlace(unary.Operand) is not { IsWritable: true } place
+				|| place is HirUnionPayloadPlace or HirConstructionPlace || !place.Type.Equals(selected.OperandType))
 				return null;
 
-			var place = Add(new HirLocalPlace(NextId(), Origin(identifier), local.Type, local.Id));
 			return Add(new HirMutation(NextId(), Origin(unary), selected.ResultType, selected, place.Id));
 		}
 

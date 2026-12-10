@@ -208,7 +208,8 @@ internal static class HirVerifier
 					break;
 
 				case HirMutation mutation:
-					if (Use(mutation.Place) is not HirLocalPlace { IsWritable: true } mutationPlace || !mutation.Selection.IsMutation
+					if (Use(mutation.Place) is not HirPlace { IsWritable: true } mutationPlace
+						|| mutationPlace is HirUnionPayloadPlace or HirConstructionPlace || !mutation.Selection.IsMutation
 						|| !mutation.Selection.IsValid() || !mutationPlace.Type.Equals(mutation.Selection.OperandType)
 						|| !mutation.Type.Equals(mutation.Selection.ResultType))
 						return false;
@@ -1217,6 +1218,14 @@ internal static class HirVerifier
 					if (formatting.Context is not (FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine)
 						|| Operand(formatting.Value) is not { } formatted || !formatted.Type.Equals(formatting.Selection.Type)
 						|| !IsValidFormatting(body, formatting.Selection))
+						return false;
+
+					break;
+
+				case HirDiscard discard:
+					if (Operand(discard.Value) is not { } discardedValue
+						|| !(IsScalar(discardedValue.Type) || discardedValue.Type.Equals(TypeSymbol.String.Identity)
+							|| discardedValue.Type.Equals(TypeSymbol.Void.Identity)))
 						return false;
 
 					break;
@@ -2299,6 +2308,7 @@ internal static class HirVerifier
 					&& (declaration.Initializer is null || Visit(declaration.Initializer.Value)),
 				HirReturn { Value: { } value } => Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
+				HirDiscard discard => Visit(discard.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),
 				HirFormatterWrite write => visible.Contains(write.Receiver)
 					&& write.Segments.OfType<HirFormatterValue>().All(segment => Visit(segment.Value)),
