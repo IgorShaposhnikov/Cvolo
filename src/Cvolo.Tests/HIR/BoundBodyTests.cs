@@ -196,6 +196,163 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Borrow formation, reference loading and referent projection retain
+	/// separate types and capabilities. The verifier rejects invented access.
+	/// </summary>
+	[Fact]
+	public void BorrowBodyRetainsReferentAndAccessCapability()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BorrowBoundBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "CalculateBorrow");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var borrow = Assert.Single(body.Operations.OfType<HirBorrow>());
+		var shape = Assert.IsType<HirReferenceShape>(body.StorageShapes[borrow.Type]);
+		Assert.True(shape.IsMutable);
+		Assert.True(borrow.IsMutable);
+		Assert.Equal(shape.Referent, Assert.IsAssignableFrom<HirPlace>(body.GetOperation(borrow.Place)).Type);
+		var dereferences = body.Operations.OfType<HirDereferencePlace>().ToArray();
+		Assert.Equal(3, dereferences.Length);
+		Assert.All(dereferences, place =>
+		{
+			Assert.True(place.IsWritable);
+			Assert.Equal(shape.Referent, place.Type);
+			Assert.Equal(borrow.Type, Assert.IsAssignableFrom<HirValue>(body.GetOperation(place.Reference)).Type);
+		});
+
+		var invalidBorrow = borrow with { IsMutable = false };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(borrow.Id.Ordinal, invalidBorrow) }));
+		var invalidPlace = dereferences[0] with { IsWritable = false };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalidPlace.Id.Ordinal, invalidPlace) }));
+
+		var readDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "CalculateReadOnlyBorrow");
+		var readBody = Assert.IsType<HirBody>(context.GetHirBody(readDeclaration));
+		Assert.True(HirVerifier.IsValid(readBody));
+		var readBorrow = Assert.Single(readBody.Operations.OfType<HirBorrow>());
+		Assert.False(readBorrow.IsMutable);
+		var readPlace = Assert.Single(readBody.Operations.OfType<HirDereferencePlace>());
+		Assert.False(readPlace.IsWritable);
+		var forgedPlace = readPlace with { IsWritable = true };
+		Assert.False(HirVerifier.IsValid(readBody with { Operations = readBody.Operations.SetItem(readPlace.Id.Ordinal, forgedPlace) }));
+
+		var scalarDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "CalculateScalarBorrow");
+		var scalarBody = Assert.IsType<HirBody>(context.GetHirBody(scalarDeclaration));
+		Assert.True(HirVerifier.IsValid(scalarBody));
+		var addition = Assert.Single(scalarBody.Operations.OfType<HirBinary>());
+		var loaded = Assert.IsType<HirLoad>(scalarBody.GetOperation(addition.Left));
+		var scalarPlace = Assert.IsType<HirDereferencePlace>(scalarBody.GetOperation(loaded.Place));
+		Assert.Equal(TypeSymbol.Int.Identity, scalarPlace.Type);
+		Assert.False(scalarPlace.IsWritable);
+	}
+
+	[Fact]
+	public void ReferenceCallsRetainParameterCapabilitiesAndExplicitBorrowOperands()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BorrowBoundBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var updateDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "UpdatePair");
+		var update = Assert.IsType<HirBody>(context.GetHirBody(updateDeclaration));
+		Assert.True(HirVerifier.IsValid(update));
+		var parameter = Assert.Single(update.Signature.Parameters);
+		Assert.Equal(HirPassingMode.MutableReference, parameter.PassingMode);
+		Assert.False(update.Locals[0].IsMutable);
+		Assert.All(update.Operations.OfType<HirDereferencePlace>(), place => Assert.True(place.IsWritable));
+
+		var invalidParameter = parameter with { PassingMode = HirPassingMode.ReadOnlyReference };
+		Assert.False(HirVerifier.IsValid(update with { Signature = update.Signature with { Parameters = [invalidParameter] } }));
+
+		var readDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "ReadPair");
+		var read = Assert.IsType<HirBody>(context.GetHirBody(readDeclaration));
+		Assert.True(HirVerifier.IsValid(read));
+		Assert.Equal(HirPassingMode.ReadOnlyReference, Assert.Single(read.Signature.Parameters).PassingMode);
+		Assert.False(Assert.Single(read.Operations.OfType<HirDereferencePlace>()).IsWritable);
+
+		var callerDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "CalculateReferenceCalls");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(callerDeclaration));
+		Assert.True(HirVerifier.IsValid(caller));
+		var calls = caller.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(3, calls.Length);
+		Assert.Equal(update.Signature.Callable, calls[0].Signature.Callable);
+		Assert.True(Assert.IsType<HirBorrow>(caller.GetOperation(Assert.Single(calls[0].Arguments))).IsMutable);
+		Assert.Equal(read.Signature.Callable, calls[1].Signature.Callable);
+		Assert.False(Assert.IsType<HirBorrow>(caller.GetOperation(Assert.Single(calls[1].Arguments))).IsMutable);
+		Assert.IsType<HirLocalReference>(caller.GetOperation(Assert.Single(calls[2].Arguments)));
+
+		var invalidCall = calls[0] with
+		{
+			Selection = calls[0].Selection with
+			{
+				Signature = calls[0].Signature with { Parameters = [invalidParameter] },
+				Arguments = [calls[0].Selection.Arguments[0] with { PassingMode = HirPassingMode.ReadOnlyReference }]
+			}
+		};
+		Assert.False(HirVerifier.IsValid(caller with { Operations = caller.Operations.SetItem(invalidCall.Id.Ordinal, invalidCall) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BorrowBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "DefiniteAssignment/BorrowBoundBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BorrowBoundBody", "DefiniteAssignment");
+		Assert.Equal(0, runCode);
+	}
+
+	[Fact]
+	public void AggregateBodyRetainsLogicalFieldsAndCheckedPlaces()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/AggregateBoundBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var structure = Assert.Single(body.StorageShapes.Values.OfType<HirStructShape>());
+		Assert.Equal(new[] { "X", "Y" }, structure.Fields.Select(field => field.Name));
+		var initializer = Assert.Single(body.Operations.OfType<HirStructValue>());
+		Assert.Equal(new[] { 1, 0 }, initializer.Fields.Select(field => field.FieldOrdinal));
+		var array = Assert.Single(body.Operations.OfType<HirArrayValue>());
+		Assert.Equal(3, array.Elements.Length);
+		var replication = Assert.Single(body.Operations.OfType<HirArrayReplication>());
+		Assert.Equal(2, replication.Extent);
+
+		var projections = body.Operations.OfType<HirIndexPlace>().ToArray();
+		Assert.Contains(projections, projection => projection.Extent == 3 && projection.IsWritable);
+		Assert.Contains(projections, projection => projection.Extent == 2 && !projection.IsWritable);
+		Assert.Contains(body.Operations.OfType<HirLoad>(), load => body.GetOperation(load.Place) is HirFieldPlace);
+		var fieldWrite = Assert.Single(body.Operations.OfType<HirAssignment>(), assignment => body.GetOperation(assignment.Place) is HirFieldPlace);
+		var field = Assert.IsType<HirFieldPlace>(body.GetOperation(fieldWrite.Place));
+		Assert.Equal(structure.Type, field.Owner);
+		Assert.Equal(0, field.FieldOrdinal);
+
+		var invalidField = field with { FieldOrdinal = structure.Fields.Length };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(field.Id.Ordinal, invalidField) }));
+		var projection = projections[0];
+		var invalidIndex = projection with { Extent = projection.Extent + 1 };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(projection.Id.Ordinal, invalidIndex) }));
+		var invalidInitializer = initializer with { Fields = initializer.Fields.SetItem(0, initializer.Fields[0] with { FieldOrdinal = 0 }) };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(initializer.Id.Ordinal, invalidInitializer) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void AggregateBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "DefiniteAssignment/AggregateBoundBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("AggregateBoundBody", "DefiniteAssignment");
+		Assert.Equal(0, runCode);
+	}
+
 	[Fact]
 	public void ScalarUnaryBodyRetainsSelectedOperationsAndMutationPlaces()
 	{

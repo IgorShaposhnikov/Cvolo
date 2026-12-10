@@ -1,0 +1,25 @@
+/// <summary>
+/// Feature: Bound HIR retains logical struct slots, source initializer
+/// order, fixed array bounds, read-only places and projected assignments.
+/// </summary>
+struct Pair
+{
+    int X;
+    int Y;
+}
+
+int Calculate(int index)
+{
+    var pair = Pair { Y = 3, X = 2 };
+    var int[3] values = { 4, 5, 6 };
+    int[2] repeated(7);
+
+    pair.X = pair.Y + values[index];
+    values[index] = pair.X;
+    return values[index] + repeated[1];
+}
+
+int main()
+{
+    return Calculate(1) - 15;
+}

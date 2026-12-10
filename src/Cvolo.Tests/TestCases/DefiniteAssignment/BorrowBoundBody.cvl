@@ -1,0 +1,55 @@
+/// <summary>
+/// Feature: Bound HIR distinguishes safe reference storage from its referent
+/// and preserves mutable and read-only access capabilities.
+/// </summary>
+struct Pair
+{
+    int X;
+    int Y;
+}
+
+int CalculateBorrow()
+{
+    var Pair pair(X: 2, Y: 3);
+    refvar cursor = refvar pair;
+    cursor.X = cursor.Y + 4;
+    return cursor.X;
+}
+
+int CalculateReadOnlyBorrow()
+{
+    Pair pair(X: 2, Y: 3);
+    ref cursor = ref pair;
+    return cursor.Y;
+}
+
+int CalculateScalarBorrow()
+{
+    int value = 8;
+    ref cursor = ref value;
+    return cursor + 1;
+}
+
+void UpdatePair(refvar Pair pair)
+{
+    pair.X = pair.Y + 4;
+}
+
+int ReadPair(ref Pair pair)
+{
+    return pair.X;
+}
+
+int CalculateReferenceCalls()
+{
+    var Pair pair(X: 2, Y: 3);
+    UpdatePair(refvar pair);
+    val first = ReadPair(ref pair);
+    ref cursor = ref pair;
+    return first + ReadPair(cursor);
+}
+
+int main()
+{
+    return CalculateBorrow() + CalculateReadOnlyBorrow() + CalculateScalarBorrow() + CalculateReferenceCalls() - 33;
+}

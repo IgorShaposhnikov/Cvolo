@@ -31,7 +31,7 @@ internal sealed record HirSignature(TypeIdentity Callable, string DisplayName, T
 internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Origin, bool IsParameter, bool IsMutable);
 
 /// <summary>
-/// Closed, typed operation vocabulary for scalar expressions and structured control.
+/// Closed, typed operation vocabulary for values, places and structured control.
 /// Operation references address this body revision, not source syntax nodes.
 /// </summary>
 internal abstract record HirOperation(HirOperationId Id, HirOrigin Origin);
@@ -96,7 +96,60 @@ internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity
 /// An addressable local is distinct from reading its value. The assignment
 /// consumes the place without implicitly loading its previous contents.
 /// </summary>
-internal sealed record HirLocalPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local) : HirOperation(Id, Origin);
+internal abstract record HirPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable) : HirOperation(Id, Origin);
+
+internal sealed record HirLocalPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirLocalId Local,
+	bool IsWritable = true) : HirPlace(Id, Origin, Type, IsWritable);
+
+/// <summary>
+/// A field is identified by its nominal owner and logical declaration slot,
+/// not its physical layout offset or source spelling.
+/// </summary>
+internal sealed record HirFieldPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
+	HirOperationId Receiver, TypeIdentity Owner, int FieldOrdinal) : HirPlace(Id, Origin, Type, IsWritable);
+
+/// <summary>
+/// Evaluates the receiver and index once. The fixed extent is the bound
+/// runtime bounds-check obligation, not a physical address calculation.
+/// </summary>
+internal sealed record HirIndexPlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
+	HirOperationId Receiver, HirOperationId Index, int Extent) : HirPlace(Id, Origin, Type, IsWritable);
+
+internal sealed record HirLoad(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Forms a safe reference to an existing place. Its access capability is
+/// independent of whether the reference's own storage can be reassigned.
+/// Loan validity and lifetime remain flow-analysis obligations.
+/// </summary>
+internal sealed record HirBorrow(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Place, bool IsMutable) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Accesses the referent of a safe reference value, without interpreting
+/// the storage slot containing the reference as the referent itself.
+/// </summary>
+internal sealed record HirDereferencePlace(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, bool IsWritable,
+	HirOperationId Reference) : HirPlace(Id, Origin, Type, IsWritable);
+
+internal readonly record struct HirFieldInitializer(int FieldOrdinal, HirOperationId Value);
+
+/// <summary>
+/// Field operands are in source evaluation order, independently of their
+/// logical declaration slots and eventual physical layout.
+/// </summary>
+internal sealed record HirStructValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	ImmutableArray<HirFieldInitializer> Fields) : HirValue(Id, Origin, Type);
+
+internal sealed record HirArrayValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	ImmutableArray<HirOperationId> Elements) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Evaluates the element expression separately for each element, in index
+/// order. The extent is fixed by binding and is not an executable operand.
+/// </summary>
+internal sealed record HirArrayReplication(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Element, int Extent) : HirValue(Id, Origin, Type);
 
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget) : HirOperation(Id, Origin);
@@ -139,6 +192,13 @@ internal sealed record HirRegion(HirRegionId Id, HirOrigin Origin, ImmutableArra
 internal sealed record HirBody(HirBodyRevision Revision, HirSignature Signature, ImmutableArray<HirLocal> Locals,
 	HirRegion Root, ImmutableArray<HirOperation> Operations)
 {
+	/// <summary>
+	/// Frozen logical storage contracts for the finite aggregate domain.
+	/// No mutable declaration or physical layout is retained in the body.
+	/// </summary>
+	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } =
+		ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
+
 	internal HirOperation GetOperation(HirOperationId id)
 	{
 		if (!ReferenceEquals(id.Revision, Revision) || id.Ordinal < 0 || id.Ordinal >= Operations.Length)

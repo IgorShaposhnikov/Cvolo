@@ -1,0 +1,24 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
+
+namespace Cvolo.Analysis.HIR;
+
+/// <summary>
+/// Logical storage contracts, independent of target layout and mutable
+/// semantic symbols. Struct field order is declaration order.
+/// </summary>
+internal abstract record HirStorageShape(TypeIdentity Type);
+internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type);
+internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
+internal sealed record HirReferenceShape(TypeIdentity Type, TypeIdentity Referent, bool IsMutable) : HirStorageShape(Type);
+internal readonly record struct HirStorageField(string Name, TypeIdentity Type);
+
+/// <summary>
+/// Current-revision adapter input for the checked finite binding plan.
+/// Field ordinals identify selected member slots or initializer destinations.
+/// The syntax index is not part of the immutable published HIR body.
+/// </summary>
+internal sealed record HirAggregateFact(TypeIdentity Type, ImmutableArray<int> FieldOrdinals);
+internal sealed record HirAggregateBindings(ImmutableDictionary<TypeIdentity, HirStorageShape> Shapes,
+	ImmutableDictionary<ExpressionSyntax, HirAggregateFact> Expressions);

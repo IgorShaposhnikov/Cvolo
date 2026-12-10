@@ -53,6 +53,7 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<CallExpressionSyntax, HirCall> _hirCalls = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyFlowAnalysisResult> _bodyFlowResults = new(ReferenceEqualityComparer.Instance);
 
@@ -97,6 +98,8 @@ public sealed partial class BindingContext
 			}
 		}
 
+		HirAggregateInputs.Remove(declaration, out var aggregateInputs);
+
 		// Both ordinary validation and replay provide selected descriptors.
 		// The adapter publishes only completely represented, verified bodies;
 		// this does not turn ordinary validation into a reusable query result.
@@ -104,7 +107,7 @@ public sealed partial class BindingContext
 			|| !DeclaredFunctionSymbols.TryGetValue(declaration, out var callable))
 			return;
 
-		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath, aggregateInputs);
 		if (builder.Build(declaration, callable) is not { } publication)
 			return;
 
