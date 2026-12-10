@@ -21,7 +21,10 @@ internal static class HirVerifier
 {
 	internal static bool IsValid(HirBody body)
 	{
-		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent || !IsReturnStorage(body, body.Signature.ReturnType)
+		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent
+			|| !(IsReturnStorage(body, body.Signature.ReturnType)
+				|| body.LambdaOrigin is null && body.ForwardingThunk is null
+					&& IsReferenceReturnStorage(body, body.Signature.ReturnType))
 			|| body.Locals.Length < body.Signature.Parameters.Length
 			|| body.Specialization is { } specialization && (specialization.IsDependent
 				|| !ReferenceEquals(specialization.Universe, body.Signature.Callable.Universe)))
@@ -1182,7 +1185,7 @@ internal static class HirVerifier
 				{
 					var selection = loop.Selection;
 					if (selection.Origin != loop.Origin
-						|| Use(loop.Collection) is not HirLocalPlace collection || !collection.Type.Equals(selection.Collection)
+						|| Use(loop.Collection) is not HirPlace collection || !collection.Type.Equals(selection.Collection)
 						|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
 						|| !MatchesForeachIterator(body, loop)
 						|| Local(loop.Item) is not { IsParameter: false } item
@@ -1252,7 +1255,9 @@ internal static class HirVerifier
 				case HirReturn ret:
 					if (ret.Value is { } returned)
 					{
-						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType))
+						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
+							|| body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
+								&& !MatchesReferenceReturn(body, result))
 							return false;
 					}
 					else if (!body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
@@ -1526,7 +1531,7 @@ internal static class HirVerifier
 	private static bool IsDiscardableResult(HirBody body, TypeIdentity type)
 	{
 		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
-			|| body.StorageShapes.GetValueOrDefault(type) is HirEnumShape;
+			|| body.StorageShapes.GetValueOrDefault(type) is HirEnumShape || IsReferenceReturnStorage(body, type);
 	}
 
 	/// <summary>
@@ -2019,8 +2024,36 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsCallReturnStorage(HirBody body, HirCall call)
 	{
-		return IsReturnStorage(body, call.Type) || call.Selection.IsNative
-			&& body.StorageShapes.GetValueOrDefault(call.Type) is HirRawPointerShape or HirDelegateShape { NativeAbi: not null };
+		return IsReturnStorage(body, call.Type)
+			|| !call.Selection.IsNative && !call.Selection.IsDelegate && IsReferenceReturnStorage(body, call.Type)
+			|| call.Selection.IsNative && body.StorageShapes.GetValueOrDefault(call.Type) is HirRawPointerShape or HirDelegateShape { NativeAbi: not null };
+	}
+
+	/// <summary>
+	/// Admits the existing finite reference-return forms without fabricating
+	/// a lifetime for a local value. Raw dereference still requires the
+	/// enclosing unsafe capability in lexical verification. More general
+	/// reference provenance remains a separate safety and MIR obligation.
+	/// </summary>
+	private static bool MatchesReferenceReturn(HirBody body, HirValue value)
+	{
+		if (value is HirLocalReference reference)
+			return body.Locals[reference.Local.Ordinal].IsParameter;
+
+		return value is HirBorrow borrow
+			&& body.GetOperation(borrow.Place) is HirRawDereferencePlace or HirRawIndexPlace or HirGlobalPlace;
+	}
+
+	/// <summary>
+	/// Checks finite reference result storage without admitting resource
+	/// referents or opaque formatter handles as returned values.
+	/// </summary>
+	private static bool IsReferenceReturnStorage(HirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape reference
+			&& (IsScalar(reference.Referent)
+				|| body.StorageShapes.GetValueOrDefault(reference.Referent) is HirStructShape { Destructor: null } structure
+					&& structure.Fields.All(field => IsScalar(field.Type)));
 	}
 
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
