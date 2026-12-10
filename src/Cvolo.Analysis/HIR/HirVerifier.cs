@@ -183,14 +183,6 @@ internal static class HirVerifier
 				return Use(id) as HirValue;
 			}
 
-			HirLocal? Local(HirLocalId id)
-			{
-				if (!ReferenceEquals(id.Revision, body.Revision) || id.Ordinal < 0 || id.Ordinal >= body.Locals.Length)
-					return null;
-
-				return body.Locals[id.Ordinal];
-			}
-
 			switch (operation)
 			{
 				case HirInteger integer when integer.Type.Equals(TypeSymbol.Int.Identity) && integer.Value <= int.MaxValue:
@@ -1364,6 +1356,18 @@ internal static class HirVerifier
 			return false;
 
 		return VerifyLexicalScope(body) && VerifyForwardingBody(body);
+
+		/// <summary>
+		/// Resolves a local identity within this frozen body. Both operation
+		/// and region verification must reject foreign or out-of-range IDs.
+		/// </summary>
+		HirLocal? Local(HirLocalId id)
+		{
+			if (!ReferenceEquals(id.Revision, body.Revision) || id.Ordinal < 0 || id.Ordinal >= body.Locals.Length)
+				return null;
+
+			return body.Locals[id.Ordinal];
+		}
 
 		bool IsStreamSegment(HirOperationId id)
 		{
