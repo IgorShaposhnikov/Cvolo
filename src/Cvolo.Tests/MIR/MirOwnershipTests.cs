@@ -934,6 +934,50 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// Direct array alternatives stage each distinct mask before the join.
+	/// A forged later move of either possible source must fail verification.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void ConditionalArrayMovesRetainRootAvailability(bool firstSource)
+	{
+		var (hir, graph) = Lower("BoundConditionalArrayMoves", "ChooseConditionalArray");
+		var conditional = Assert.Single(hir.Operations.OfType<HirConditional>());
+		var first = Assert.IsType<HirOwnedMove>(hir.GetOperation(conditional.Then));
+		var second = Assert.IsType<HirOwnedMove>(hir.GetOperation(conditional.Else));
+		Assert.NotNull(first.ArrayState);
+		Assert.Equal(first.ArrayState, second.ArrayState);
+
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var thenMove = Assert.Single(then.Instructions.OfType<MirStageMove>());
+		var elseMove = Assert.Single(otherwise.Instructions.OfType<MirStageMove>());
+		Assert.Equal(first.ArrayState, thenMove.ArrayState);
+		Assert.Equal(second.ArrayState, elseMove.ArrayState);
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		Assert.Same(thenMove, Value(graph, Assert.Single(thenEdge.Arguments)));
+		Assert.Same(elseMove, Value(graph, Assert.Single(elseEdge.Arguments)));
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		var parameter = new MirValueId(join.Id, 0);
+		Assert.Equal(first.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirInitialize>()).Value);
+
+		var subsequent = Assert.Single(join.Instructions.OfType<MirStageMove>());
+		var source = Assert.IsType<MirLocalAddress>(Place(graph, subsequent.Source));
+		var moved = Assert.IsType<MirLocalAddress>(Place(graph, (firstSource ? thenMove : elseMove).Source));
+		Assert.NotEqual(source.Local, moved.Local);
+		join = join with
+		{
+			Instructions = join.Instructions.SetItem(subsequent.Source.Ordinal, source with { Local = moved.Local, IsWritable = moved.IsWritable })
+		};
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(join.Id.Ordinal, join) }, out _));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

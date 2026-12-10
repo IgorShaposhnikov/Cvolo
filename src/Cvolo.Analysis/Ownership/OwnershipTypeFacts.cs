@@ -32,7 +32,11 @@ internal static class OwnershipTypeFacts
 			|| expression.ElseExpression is not IdentifierExpressionSyntax elseId
 			|| scope.Lookup(thenId.Name) is not VariableSymbol { IsGlobal: false, IsHeapAllocated: false, Origin: OriginKind.Local } thenOwner
 			|| scope.Lookup(elseId.Name) is not VariableSymbol { IsGlobal: false, IsHeapAllocated: false, Origin: OriginKind.Local } elseOwner
-			|| !thenOwner.Type.Equals(elseOwner.Type) || !HasUserDestructor(thenOwner.Type, context))
+			|| !thenOwner.Type.Equals(elseOwner.Type))
+			return null;
+
+		if (!HasUserDestructor(thenOwner.Type, context)
+			&& (thenOwner.Type is not ArrayTypeSymbol array || context.AbiPlans.GetOwnershipArrayState(array) is null))
 			return null;
 
 		return (thenOwner, elseOwner);

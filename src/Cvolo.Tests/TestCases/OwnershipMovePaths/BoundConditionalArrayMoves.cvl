@@ -1,0 +1,55 @@
+/// <summary>
+/// Feature: Conditional direct array moves carry actual payload and slot masks.
+/// Each unselected source retains its own lexical cleanup obligation.
+/// </summary>
+using System;
+
+struct ConditionalArrayMoveResource
+{
+    int Id;
+}
+
+extension ConditionalArrayMoveResource
+{
+    ~ConditionalArrayMoveResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+void ConsumeConditionalArrayMove(ConditionalArrayMoveResource[3] items)
+{
+    Console.WriteLine($"state={items.IsLive(0)},{items.IsLive(1)},{items.IsLive(2)}");
+}
+
+void ChooseConditionalArray(bool flag)
+{
+    var ConditionalArrayMoveResource[3] first =
+    {
+        ConditionalArrayMoveResource { Id: 1 },
+        ConditionalArrayMoveResource { Id: 2 },
+        ConditionalArrayMoveResource { Id: 3 }
+    };
+    var ConditionalArrayMoveResource[3] second =
+    {
+        ConditionalArrayMoveResource { Id: 4 },
+        ConditionalArrayMoveResource { Id: 5 },
+        ConditionalArrayMoveResource { Id: 6 }
+    };
+    {
+        ConditionalArrayMoveResource takenFirst = first[0];
+    }
+    {
+        ConditionalArrayMoveResource takenSecond = second[1];
+    }
+
+    var ConditionalArrayMoveResource[3] selected = flag ? first : second;
+    ConsumeConditionalArrayMove(selected);
+}
+
+int main()
+{
+    ChooseConditionalArray(true);
+    ChooseConditionalArray(false);
+    return 0;
+}

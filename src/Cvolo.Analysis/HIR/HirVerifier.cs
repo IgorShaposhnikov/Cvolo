@@ -2264,8 +2264,14 @@ internal static class HirVerifier
 	{
 		if (body.StorageShapes.GetValueOrDefault(value.Type) is HirArrayShape array)
 		{
-			return value is HirCall { Selection: { IsNative: false, IsDelegate: false, Intrinsic: null, Receiver: null } } result
-				&& result.Arguments.IsEmpty && OwnershipArrayStatePlan.Matches(result.Signature.ReturnArrayState, array);
+			return value switch
+			{
+				HirCall { Selection: { IsNative: false, IsDelegate: false, Intrinsic: null, Receiver: null } } result
+					=> result.Arguments.IsEmpty && OwnershipArrayStatePlan.Matches(result.Signature.ReturnArrayState, array),
+				HirOwnedMove move => body.GetOperation(move.Place) is HirLocalPlace local
+					&& !body.Locals[local.Local.Ordinal].IsParameter && OwnershipArrayStatePlan.Matches(move.ArrayState, array),
+				_ => false
+			};
 		}
 
 		bool ScalarLeaf(HirOperationId id)

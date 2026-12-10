@@ -72,6 +72,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Moving a partially available local array transfers only the chosen
+	/// root and its live slots, leaving the other root for lexical cleanup.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConditionalArrayMovesPreserveActualSlots(string optimization)
+	{
+		const string name = "BoundConditionalArrayMoves";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n5\nstate=0,1,1\n3\n2\n6\n4\n1\n5\nstate=1,0,1\n6\n4\n3\n2", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Direct calls and returns transport actual array state with one stable
 	/// internal ABI for fully-live and partial callers.
 	/// </summary>

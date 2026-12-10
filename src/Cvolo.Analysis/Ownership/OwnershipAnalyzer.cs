@@ -415,6 +415,12 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 
 		var arrayName = arrayPath.ToString();
+		if (_state.TryGetValue(arrayPath, out var rootState) && rootState == OwnershipState.Conditional)
+		{
+			Report(idx, $"Use of potentially moved array '{arrayName}'", DiagnosticIds.UseOfMovedVariable);
+			return;
+		}
+
 		if (MayContainUnavailableElements(arrayName))
 		{
 			// Once a runtime-selected element has been moved, every later access is potentially
@@ -660,8 +666,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		AnalyzeExpression(conditional.Condition, scope);
 		var thenPath = new MovePath(thenOwner.Name);
 		var elsePath = new MovePath(elseOwner.Name);
-		var thenLive = ComputeWholeState(thenPath) == OwnershipState.Live;
-		var elseLive = ComputeWholeState(elsePath) == OwnershipState.Live;
+		var array = thenOwner.Type as ArrayTypeSymbol;
+		var thenLive = array is not null ? IsDirectArrayOwner(thenPath, scope) : ComputeWholeState(thenPath) == OwnershipState.Live;
+		var elseLive = array is not null ? IsDirectArrayOwner(elsePath, scope) : ComputeWholeState(elsePath) == OwnershipState.Live;
 		if (!thenLive)
 			Report(conditional.ThenExpression, $"Use of moved or unavailable variable '{thenPath.Root}'", DiagnosticIds.UseOfMovedVariable);
 
@@ -673,6 +680,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 		RecordWholeOwnerMove(conditional.ThenExpression, thenPath, scope);
 		RecordWholeOwnerMove(conditional.ElseExpression, elsePath, scope);
+		if (array is not null)
+			context.ResolvedConditionalArrayResults[conditional] = array;
+
 		if (thenPath.Equals(elsePath))
 		{
 			MarkMoved(thenPath);
@@ -1098,7 +1108,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (descendants.Count == 0)
 			return hasDirect ? direct : InheritFromAncestor(path);
 
-		if (hasDirect && direct is OwnershipState.Moved or OwnershipState.Disposed)
+		if (hasDirect && direct is OwnershipState.Moved or OwnershipState.Disposed or OwnershipState.Conditional)
 			return direct;
 
 		// An inherited live parent still owns the unaffected siblings when
@@ -1241,6 +1251,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	{
 		if (expression is TernaryExpressionSyntax conditional)
 		{
+			if (context.GetResolvedConditionalArrayResult(conditional)?.Equals(array) == true)
+				return true;
+
 			if (!IsDirectCall(conditional.ThenExpression, true) || !IsDirectCall(conditional.ElseExpression, true))
 				return false;
 
@@ -1266,7 +1279,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	private bool IsDirectArrayOwner(MovePath path, SymbolTable scope)
 	{
 		return IsDirectArrayStorage(path, scope)
-			&& (!_state.TryGetValue(path, out var state) || state is not (OwnershipState.Moved or OwnershipState.Disposed));
+			&& (!_state.TryGetValue(path, out var state) || state is not (OwnershipState.Moved or OwnershipState.Disposed or OwnershipState.Conditional));
 	}
 
 	/// <summary>
