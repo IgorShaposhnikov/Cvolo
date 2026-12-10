@@ -120,7 +120,28 @@ internal sealed record MirVariantTest(HirOrigin Origin, MirValueId Operand, int 
 /// contract. Operands are evaluated values, not source expressions.
 /// </summary>
 internal sealed record MirInvoke(HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
+	ImmutableArray<MirValueId> Arguments) : MirValueInstruction(Origin, Type)
+{
+	internal MirPlaceId? Receiver { get; init; }
+}
+
+/// <summary>
+/// A fresh logical construction destination is reserved before evaluating
+/// arguments. It cannot be read or borrowed as an ordinary initialized place.
+/// </summary>
+internal sealed record MirConstructionAddress(HirOrigin Origin, TypeIdentity Type) : MirPlaceInstruction(Origin, Type, true);
+internal sealed record MirConstruct(HirOrigin Origin, TypeIdentity Type, MirPlaceId Destination, HirCallSelection Selection,
 	ImmutableArray<MirValueId> Arguments) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// In-place construction replacement stages the arguments before the old
+/// owner is destroyed; the constructor executes only on the real destination.
+/// </summary>
+internal sealed record MirBeginConstructorReplacement(HirOrigin Origin, MirPlaceId Destination, HirCallSelection Selection,
+	ImmutableArray<MirValueId> Arguments, DestinationOwnershipState PreviousState, DestinationCleanupPlan Cleanup,
+	TypeIdentity? Destructor) : MirInstruction(Origin);
+internal sealed record MirConstructInto(HirOrigin Origin, MirPlaceId Destination, HirCallSelection Selection,
+	ImmutableArray<MirValueId> Arguments) : MirInstruction(Origin);
 
 /// <summary>
 /// Address formation is distinct from reading the slot. StorageBegin and
@@ -132,6 +153,15 @@ internal sealed record MirLocalAddress(HirOrigin Origin, TypeIdentity Type, bool
 /// source name or copying the current value.
 /// </summary>
 internal sealed record MirGlobalAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, TypeIdentity Global) : MirPlaceInstruction(Origin, Type, IsWritable);
+/// <summary>
+/// Safe reference operations retain the referent and capability. Actual
+/// lifetime, alias and initialization validity remain flow obligations.
+/// </summary>
+internal sealed record MirBorrow(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place, bool IsMutable) : MirValueInstruction(Origin, Type);
+internal sealed record MirQualifyReference(HirOrigin Origin, TypeIdentity Type, TypeIdentity SourceType, MirValueId Operand) : MirValueInstruction(Origin, Type);
+internal sealed record MirDereferenceAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirValueId Reference) : MirPlaceInstruction(Origin, Type, IsWritable);
+internal sealed record MirRebindReference(HirOrigin Origin, MirPlaceId Slot, MirValueId Value) : MirInstruction(Origin);
+
 internal sealed record MirFieldAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirPlaceId Receiver, int FieldOrdinal) : MirPlaceInstruction(Origin, Type, IsWritable);
 internal sealed record MirIndexAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirPlaceId Receiver, MirValueId Index, int Extent) : MirPlaceInstruction(Origin, Type, IsWritable);
 
@@ -256,6 +286,10 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 {
 	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } = ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
 	internal ImmutableArray<MirCleanupAction> CleanupActions { get; init; } = [];
+	internal HirLocalId? Receiver { get; init; }
+	internal TypeIdentity? ConstructorOwner { get; init; }
+	internal TypeIdentity? DestructorOwner { get; init; }
+	internal bool HasDelegation { get; init; }
 	internal ImmutableDictionary<TypeIdentity, HirGlobalStorage> GlobalStorage { get; init; } = ImmutableDictionary<TypeIdentity, HirGlobalStorage>.Empty;
 }
 

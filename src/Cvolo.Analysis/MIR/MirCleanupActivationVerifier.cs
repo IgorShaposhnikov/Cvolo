@@ -202,6 +202,8 @@ internal static class MirCleanupActivationVerifier
 		{
 			MirInitialize initialize => [initialize.Value],
 			MirInstallReplacement install => [install.Staged],
+			MirConstruct construct => construct.Arguments,
+			MirConstructInto construct => construct.Arguments,
 			MirDiscardOwner discard => [discard.Value],
 			MirStructValue structure => structure.Fields.Select(field => field.Value),
 			MirArrayValue array => array.Elements,

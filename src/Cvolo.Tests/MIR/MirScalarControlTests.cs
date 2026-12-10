@@ -60,7 +60,7 @@ public sealed class MirScalarControlTests : CompilerTestBase
 	{
 		var (hir, graph) = Lower("BinaryBinding/Builtins/BoundNumericBody.cvl", "main");
 		var logical = Assert.Single(hir.Operations.OfType<HirBinary>(), binary => binary.Builtin == BuiltinBinaryOperatorKind.BooleanLogicalAnd);
-		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>(), branch => branch.Origin == logical.Origin);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>(), candidate => candidate.Origin == logical.Origin);
 		Assert.Equal(branch.Condition, Assert.Single(branch.WhenFalse.Arguments));
 		var right = graph.Blocks[branch.WhenTrue.Target.Ordinal];
 		Assert.Single(right.Instructions.OfType<MirInvoke>());

@@ -41,15 +41,22 @@ internal static class MirTypeContracts
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
 					&& (structure.Destructor is null || !structure.Destructor.IsDependent
 						&& ReferenceEquals(structure.Destructor.Universe, candidate.Universe))
-					&& structure.Fields.All(field => Visit(field.Type)),
-				HirArrayShape array => array.Extent > 0 && candidate.MatchesArray(array.Element, array.Extent) && Visit(array.Element),
+					&& structure.Fields.All(field => shapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
+				HirArrayShape array => array.Extent > 0 && candidate.MatchesArray(array.Element, array.Extent)
+					&& shapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
+				HirReferenceShape reference => candidate.MatchesReference(reference.Referent, reference.IsMutable)
+					&& shapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
 				HirOptionShape option => !option.IsNpo && candidate.MatchesSingleTypeArgument(option.Payload)
-					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal && Visit(option.Payload),
+					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal
+					&& shapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload),
 				HirResultShape result => nominal && result.Ok.Ordinal is 0 or 1 && result.Err.Ordinal == 1 - result.Ok.Ordinal
+					&& shapes.GetValueOrDefault(result.Ok.Payload) is not HirReferenceShape
+					&& shapes.GetValueOrDefault(result.Err.Payload) is not HirReferenceShape
 					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload)) && Visit(result.Err.Payload),
 				HirUnionShape union => nominal && !union.Variants.IsDefaultOrEmpty
 					&& union.Variants.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == union.Variants.Length
-					&& union.Variants.All(field => field.Type.Equals(TypeSymbol.Void.Identity) || Visit(field.Type)),
+					&& union.Variants.All(field => field.Type.Equals(TypeSymbol.Void.Identity)
+						|| shapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
 				_ => false
 			};
 
@@ -95,13 +102,22 @@ internal static class MirTypeContracts
 	{
 		return !signature.Parameters.IsDefault
 			&& (SupportsValue(signature.ReturnType, shapes) || signature.ReturnType.Equals(TypeSymbol.Void.Identity))
-			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && SupportsValue(parameter.Type, shapes));
+			&& signature.Parameters.All(parameter => SupportsValue(parameter.Type, shapes)
+				&& (shapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+					? parameter.Default is null && parameter.PassingMode == (reference.IsMutable ? HirPassingMode.MutableReference : HirPassingMode.ReadOnlyReference)
+					: parameter.PassingMode == HirPassingMode.Value));
 	}
 
 	internal static bool SupportsCall(HirCallSelection selection, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
 		return !selection.Arguments.IsDefault && SupportsSignature(selection.Signature, shapes) && selection.IsValid()
-			&& selection.Kind is (CallableKind.Free or CallableKind.Associated) && selection.ReceiverParameterCount == 0 && !selection.IsDelegate
-			&& !selection.IsNative && !selection.IsVariadic && selection.Intrinsic is null;
+			&& !selection.IsDelegate && !selection.IsNative && !selection.IsVariadic && selection.Intrinsic is null
+			&& (selection.Receiver is { } receiver
+				? receiver.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference
+					&& (receiver.Source.Kind is HirReceiverKind.ConstructorDestination or HirReceiverKind.DelegatingDestination
+						? selection.Kind == CallableKind.Free && receiver.PassingMode == HirPassingMode.MutableReference
+						: selection.Kind == CallableKind.InstanceExtension
+							&& receiver.Source.Kind is HirReceiverKind.ExplicitValue or HirReceiverKind.ImplicitThis)
+				: selection.Kind is CallableKind.Free or CallableKind.Associated);
 	}
 }

@@ -74,8 +74,8 @@ internal sealed class MirLowerer
 
 		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes)
 			|| body.Locals.Any(local => local.IsHeapAllocated || !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes))
-			|| body.Receiver is not null || body.NativeExport is not null || body.LambdaOrigin is not null
-			|| body.ForwardingThunk is not null || body.ConstructorOwner is not null || body.DestructorOwner is not null || body.AllowsUnsafe)
+			|| body.NativeExport is not null || body.LambdaOrigin is not null
+			|| body.ForwardingThunk is not null || body.AllowsUnsafe)
 		{
 			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, body.Root.Origin, "Unsupported storage or callable contract.");
 		}
@@ -128,7 +128,7 @@ internal sealed class MirLowerer
 					LowerDeclaration(declaration);
 					break;
 
-				case HirAssignment assignment when !assignment.RebindsReference:
+				case HirAssignment assignment:
 					LowerAssignment(assignment);
 					break;
 
@@ -357,6 +357,21 @@ internal sealed class MirLowerer
 	private void LowerReplacement(HirOwnedReplace replacement)
 	{
 		var destination = LowerPlace(replacement.Place);
+		if (_source.GetOperation(replacement.Value) is HirCall constructor
+			&& constructor.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination)
+		{
+			if (!MirTypeContracts.SupportsCall(constructor.Selection, _source.StorageShapes))
+				throw Unsupported(constructor);
+
+			var arguments = LowerArguments(constructor);
+			_builder.Append(new MirBeginConstructorReplacement(replacement.Origin, destination, constructor.Selection, arguments,
+				replacement.PreviousState, replacement.Cleanup, replacement.Destructor));
+			_builder.Append(new MirDestroyOld(replacement.Origin, destination));
+			_builder.Append(new MirConstructInto(replacement.Origin, destination, constructor.Selection, arguments));
+			_builder.Append(new MirPublishReplacement(replacement.Origin, destination));
+			return;
+		}
+
 		var staged = LowerValue(replacement.Value);
 		Replace(replacement.Origin, destination, staged, replacement.PreviousState, replacement.Cleanup, replacement.Destructor);
 	}
@@ -536,7 +551,10 @@ internal sealed class MirLowerer
 	{
 		var place = LowerPlace(assignment.Place);
 		var value = LowerValue(assignment.Value);
-		_builder.Append(new MirStore(assignment.Origin, place, value));
+		if (assignment.RebindsReference)
+			_builder.Append(new MirRebindReference(assignment.Origin, place, value));
+		else
+			_builder.Append(new MirStore(assignment.Origin, place, value));
 	}
 
 	/// <summary>
@@ -626,7 +644,7 @@ internal sealed class MirLowerer
 			var operation = _source.GetOperation(loop.Increment);
 			switch (operation)
 			{
-				case HirAssignment assignment when !assignment.RebindsReference:
+				case HirAssignment assignment:
 					LowerAssignment(assignment);
 					break;
 
@@ -909,6 +927,10 @@ internal sealed class MirLowerer
 		if (operation is HirLocalPlace local)
 			return _builder.AppendPlace(new MirLocalAddress(local.Origin, local.Type, local.IsWritable, local.Local));
 
+		if (operation is HirDereferencePlace dereference)
+			return _builder.AppendPlace(new MirDereferenceAddress(dereference.Origin, dereference.Type, dereference.IsWritable,
+				LowerValue(dereference.Reference)));
+
 		if (operation is HirFieldPlace field)
 		{
 			var receiver = LowerPlace(field.Receiver);
@@ -993,6 +1015,20 @@ internal sealed class MirLowerer
 
 			case HirLoad load:
 				return _builder.AppendValue(new MirRead(load.Origin, load.Type, LowerPlace(load.Place)));
+
+			case HirBorrow borrow:
+			{
+				var place = LowerPlace(borrow.Place);
+				if (_source.GetOperation(borrow.Place) is HirIndexPlace index && IsOwned(index.Type)
+					&& _source.GetOperation(index.Index) is not HirInteger)
+					GuardLive(borrow.Origin, place);
+
+				return _builder.AppendValue(new MirBorrow(borrow.Origin, borrow.Type, place, borrow.IsMutable));
+			}
+
+			case HirReferenceQualification qualification:
+				return _builder.AppendValue(new MirQualifyReference(qualification.Origin, qualification.Type, qualification.SourceType,
+					LowerValue(qualification.Operand)));
 
 			case HirOwnedMove move:
 			{
@@ -1080,19 +1116,43 @@ internal sealed class MirLowerer
 				return LowerCatchValue(catcher);
 
 			case HirCall call when MirTypeContracts.SupportsCall(call.Selection, _source.StorageShapes):
-			{
-				var arguments = ImmutableArray.CreateBuilder<MirValueId>(call.Arguments.Length);
-				foreach (var argument in call.Arguments)
-				{
-					arguments.Add(LowerValue(argument));
-				}
-
-				return _builder.AppendValue(new MirInvoke(call.Origin, call.Type, call.Selection, arguments.MoveToImmutable()));
-			}
+				return LowerCall(call);
 
 			default:
 				throw Unsupported(operation);
 		}
+	}
+
+	/// <summary>
+	/// The selected receiver address is captured before the effective
+	/// argument vector. Constructor destinations are reserved, not read.
+	/// </summary>
+	private MirValueId LowerCall(HirCall call)
+	{
+		if (call.Selection.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination)
+		{
+			if (call.ReceiverPlace is not { } receiver || _source.GetOperation(receiver) is not HirConstructionPlace destination)
+				throw Unsupported(call);
+
+			var place = _builder.AppendPlace(new MirConstructionAddress(destination.Origin, destination.Type));
+			var arguments = LowerArguments(call);
+			return _builder.AppendValue(new MirConstruct(call.Origin, call.Type, place, call.Selection, arguments));
+		}
+
+		MirPlaceId? captured = call.ReceiverPlace is { } source ? LowerPlace(source) : null;
+		var operands = LowerArguments(call);
+		return _builder.AppendValue(new MirInvoke(call.Origin, call.Type, call.Selection, operands) { Receiver = captured });
+	}
+
+	private ImmutableArray<MirValueId> LowerArguments(HirCall call)
+	{
+		var arguments = ImmutableArray.CreateBuilder<MirValueId>(call.Arguments.Length);
+		foreach (var argument in call.Arguments)
+		{
+			arguments.Add(LowerValue(argument));
+		}
+
+		return arguments.MoveToImmutable();
 	}
 
 	private static UnsupportedOperation Unsupported(HirOperation operation)

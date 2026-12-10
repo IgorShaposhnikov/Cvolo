@@ -133,7 +133,11 @@ internal sealed class MirBuilder(HirBody source)
 		{
 			StorageShapes = source.StorageShapes,
 			CleanupActions = _cleanupActions.ToImmutableArray(),
-			GlobalStorage = source.GlobalStorage
+			GlobalStorage = source.GlobalStorage,
+			Receiver = source.Receiver,
+			ConstructorOwner = source.ConstructorOwner,
+			DestructorOwner = source.DestructorOwner,
+			HasDelegation = source.Delegation is not null
 		};
 	}
 
