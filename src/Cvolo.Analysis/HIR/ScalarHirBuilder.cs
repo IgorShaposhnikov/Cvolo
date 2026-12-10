@@ -615,9 +615,22 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private bool CaptureReferenceReturnStorage(TypeSymbol type)
 	{
 		return type is PointerTypeSymbol reference && CaptureReference(reference)
-			&& (IsScalar(reference.ReferencedType)
-				|| _shapes.GetValueOrDefault(reference.ReferencedType.Identity) is HirStructShape { Destructor: null } structure
-					&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)));
+			&& IsReferenceResultReferent(reference.ReferencedType.Identity);
+	}
+
+	/// <summary>
+	/// Recursively checks the finite, non-owning storage admitted for reference
+	/// results. This does not establish the lifetime of the returned loan.
+	/// </summary>
+	private bool IsReferenceResultReferent(TypeIdentity type)
+	{
+		return ScalarPrimitiveFacts.IsScalar(type) || (_shapes.GetValueOrDefault(type) switch
+		{
+			HirEnumShape => true,
+			HirArrayShape array => IsReferenceResultReferent(array.Element),
+			HirStructShape { Destructor: null } structure => structure.Fields.All(field => IsReferenceResultReferent(field.Type)),
+			_ => false
+		});
 	}
 
 	private bool IsReturnStorage(TypeSymbol type)
@@ -3436,9 +3449,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
 			|| ScalarPrimitiveFacts.IsScalar(type) || _shapes.GetValueOrDefault(type) is HirEnumShape
 			|| _shapes.GetValueOrDefault(type) is HirReferenceShape reference
-				&& (ScalarPrimitiveFacts.IsScalar(reference.Referent)
-					|| _shapes.GetValueOrDefault(reference.Referent) is HirStructShape { Destructor: null } structure
-						&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)));
+				&& IsReferenceResultReferent(reference.Referent);
 	}
 
 	/// <summary>

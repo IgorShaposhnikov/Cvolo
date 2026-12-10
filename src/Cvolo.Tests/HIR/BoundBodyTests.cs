@@ -54,6 +54,33 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(caller with { Operations = caller.Operations.SetItem(call.Id.Ordinal, changed) }));
 	}
 
+	/// <summary>
+	/// Nested non-owning aggregates retain their complete referent shape
+	/// across a reference-returning call without materializing a copy.
+	/// </summary>
+	[Fact]
+	public void NestedAggregateReferenceReturnPreservesReferent()
+	{
+		var (_, context) = AnalyzeProject("Provenance/BoundNestedReferenceReturn.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "SelectNested");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var reference = Assert.IsType<HirReferenceShape>(body.StorageShapes[body.Signature.ReturnType]);
+		var outer = Assert.IsType<HirStructShape>(body.StorageShapes[reference.Referent]);
+		var inner = Assert.IsType<HirStructShape>(body.StorageShapes[Assert.Single(outer.Fields).Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.Single(inner.Fields).Type);
+		var returned = Assert.Single(body.Operations.OfType<HirReturn>());
+		Assert.Equal(body.Locals[0].Id, Assert.IsType<HirLocalReference>(body.GetOperation(returned.Value!.Value)).Local);
+
+		var callerDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "DiscardNested");
+		var caller = Assert.IsType<HirBody>(context.GetHirBody(callerDeclaration));
+		Assert.True(HirVerifier.IsValid(caller));
+		var call = Assert.Single(caller.Operations.OfType<HirCall>());
+		Assert.Equal(reference.Type, call.Type);
+		Assert.Equal(call.Id, Assert.Single(caller.Operations.OfType<HirExpressionStatement>()).Value);
+	}
+
 	[Fact]
 	public void ScalarBodyPublishesSelectedOperationsAndDefaultOrigins()
 	{

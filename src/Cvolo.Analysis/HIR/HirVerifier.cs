@@ -2053,9 +2053,22 @@ internal static class HirVerifier
 	private static bool IsReferenceReturnStorage(HirBody body, TypeIdentity type)
 	{
 		return body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape reference
-			&& (IsScalar(reference.Referent)
-				|| body.StorageShapes.GetValueOrDefault(reference.Referent) is HirStructShape { Destructor: null } structure
-					&& structure.Fields.All(field => IsScalar(field.Type)));
+			&& IsReferenceResultReferent(body, reference.Referent);
+	}
+
+	/// <summary>
+	/// Checks the recursively captured non-owning referent without weakening
+	/// the separate reference-return provenance contract.
+	/// </summary>
+	private static bool IsReferenceResultReferent(HirBody body, TypeIdentity type)
+	{
+		return IsScalar(type) || (body.StorageShapes.GetValueOrDefault(type) switch
+		{
+			HirEnumShape => true,
+			HirArrayShape array => IsReferenceResultReferent(body, array.Element),
+			HirStructShape { Destructor: null } structure => structure.Fields.All(field => IsReferenceResultReferent(body, field.Type)),
+			_ => false
+		});
 	}
 
 	private static bool IsReturnStorage(HirBody body, TypeIdentity type)
