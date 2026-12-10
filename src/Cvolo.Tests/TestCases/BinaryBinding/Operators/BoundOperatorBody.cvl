@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: Bound user binary operators preserve selected callable identity,
+/// numeric argument conversion, nominal enum and flags operations.
+/// </summary>
+struct Counter
+{
+    int Value;
+}
+
+public extension Counter
+{
+    Counter(int value)
+    {
+        Value = value;
+    }
+
+    public Counter operator +(Counter left, Counter right)
+    {
+        return Counter(left.Value + right.Value);
+    }
+
+    public Counter operator *(Counter value, float scale)
+    {
+        return Counter((int)(value.Value * scale));
+    }
+}
+
+enum State
+{
+    First,
+    Second
+}
+
+[Flags]
+enum Permissions : byte
+{
+    None,
+    Read,
+    Write
+}
+
+int Calculate()
+{
+    Counter a = Counter(2);
+    Counter b = Counter(3);
+    Counter sum = a + b;
+    Counter scaled = sum * 2;
+    return scaled.Value;
+}
+
+bool CheckEnums()
+{
+    Permissions flags = Permissions.Read | Permissions.Write;
+    return flags != Permissions.None && State.First < State.Second;
+}
+
+int main()
+{
+    return Calculate() == 10 && CheckEnums() ? 0 : 1;
+}

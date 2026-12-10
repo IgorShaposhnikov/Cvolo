@@ -19,6 +19,17 @@ internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStora
 	internal TypeIdentity? Destructor { get; init; }
 }
 internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
+
+/// <summary>
+/// A slice carries a dynamic extent; its backing storage and lifetime
+/// are distinct from the slice descriptor itself.
+/// </summary>
+internal sealed record HirSliceShape(TypeIdentity Type, TypeIdentity Element) : HirStorageShape(Type);
+
+/// <summary>
+/// Raw-pointer transport never implies a safe loan or a bounds guarantee.
+/// </summary>
+internal sealed record HirRawPointerShape(TypeIdentity Type, TypeIdentity Element) : HirStorageShape(Type);
 /// <summary>
 /// A canonical tagged Option with a finite, non-owning value payload. Ordinals identify
 /// logical variants, never their physical discriminator encoding.
@@ -29,7 +40,14 @@ internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, i
 /// Enum constants retain the selected declaration ordinal and the exact
 /// numeric representation, without resolving a variant name again.
 /// </summary>
-internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, ImmutableArray<long> Values) : HirStorageShape(Type);
+internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, ImmutableArray<long> Values) : HirStorageShape(Type)
+{
+	/// <summary>
+	/// Distinguishes the declaration that permits synthesized bitwise operations
+	/// from ordinary enums with the same underlying integer representation.
+	/// </summary>
+	internal bool IsFlags { get; init; }
+}
 
 /// <summary>
 /// Nominal safe delegate signature, without hidden thunk parameters.

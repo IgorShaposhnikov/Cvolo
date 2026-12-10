@@ -38,8 +38,9 @@ internal sealed class IntrinsicValidator(
 	{
 		var currentFileContext = context.FileContexts[context.CurrentUnit!];
 		var argument = nameofExpression.Argument;
+		context.ResolvedNameofValues.Remove(nameofExpression);
 
-		if (GetNameofFoldedName(argument) is null)
+		if (GetNameofFoldedName(argument) is not { } foldedName)
 		{
 			context.Diagnostics.Report(currentFileContext, nameofExpression.Span,
 				"Operator `nameof` cannot be applied to an expression with an empty identifier node.",
@@ -58,8 +59,10 @@ internal sealed class IntrinsicValidator(
 				context.Diagnostics.Report(currentFileContext, member.Span,
 					$"The name {member.MemberName} does not exist in the current context. Cannot evaluate `nameof`.",
 					DiagnosticIds.NameofInvalidSymbolError);
+				return;
 			}
 
+			context.ResolvedNameofValues[nameofExpression] = foldedName;
 			return;
 		}
 
@@ -76,6 +79,7 @@ internal sealed class IntrinsicValidator(
 			context.Diagnostics.Report(currentFileContext, memberAccess.Span,
 				$"The name {memberAccess.MemberName} does not exist in the current context. Cannot evaluate `nameof`.",
 				DiagnosticIds.NameofInvalidSymbolError);
+			return;
 		}
 		else if (argument is IdentifierExpressionSyntax id
 			&& scope.Lookup(id.Name) is not VariableSymbol
@@ -84,7 +88,10 @@ internal sealed class IntrinsicValidator(
 			context.Diagnostics.Report(currentFileContext, id.Span,
 				$"The name {id.Name} does not exist in the current context. Cannot evaluate `nameof`.",
 				DiagnosticIds.NameofInvalidSymbolError);
+			return;
 		}
+
+		context.ResolvedNameofValues[nameofExpression] = foldedName;
 	}
 
 	/// <summary>

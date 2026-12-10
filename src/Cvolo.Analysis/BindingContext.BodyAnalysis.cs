@@ -134,6 +134,24 @@ public sealed partial class BindingContext
 		return GetGenericOwner(lambda);
 	}
 
+	/// <summary>
+	/// Freezes the identity of the exact registered global declaration.
+	/// A display or linkage spelling cannot identify a storage slot.
+	/// </summary>
+	internal HirGlobalStorage? GetHirGlobalStorage(VariableSymbol symbol)
+	{
+		foreach (var (declaration, registered) in GlobalVariables)
+		{
+			if (ReferenceEquals(registered, symbol))
+			{
+				return new HirGlobalStorage(GetGenericOwner(declaration), symbol.QualifiedGlobalName,
+					symbol.Type.Identity, symbol.IsMutable, symbol.IsForeign);
+			}
+		}
+
+		return null;
+	}
+
 	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<ForEachStatementSyntax, HirForeachPlan> ResolvedForeachPlans { get; } = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<CallExpressionSyntax, HirCall> _hirCalls = new(ReferenceEqualityComparer.Instance);

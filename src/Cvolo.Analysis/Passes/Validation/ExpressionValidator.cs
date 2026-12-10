@@ -131,11 +131,13 @@ internal sealed class ExpressionValidator(
 			case IdentifierExpressionSyntax id:
 				{
 					var symbol = scope.Lookup(id.Name);
+					RecordGlobalPlace(id, symbol as VariableSymbol);
 					CaptureReceiverField(id, symbol as VariableSymbol);
 					RecordLambdaCapture(id, symbol as VariableSymbol);
 					if (symbol is null)
 					{
 						var resolvedGlobal = context.ResolveGlobalReference(id.Name, out var ambiguousCandidates);
+						RecordGlobalPlace(id, resolvedGlobal);
 						if (ambiguousCandidates is not null)
 						{
 							var currentFileContext2 = context.FileContexts[context.CurrentUnit!];
@@ -197,6 +199,28 @@ internal sealed class ExpressionValidator(
 				Check(index.Left, scope);
 				Check(index.Index, scope);
 				CheckRawPointerIndex(index, scope);
+				context.ResolvedArrayPlaces.Remove(index);
+				context.ResolvedSlicePlaces.Remove(index);
+				context.ResolvedRawPointerPlaces.Remove(index);
+				var indexedType = GetType(index.Left, scope);
+				var subscriptType = GetType(index.Index, scope);
+				if (indexedType is ArrayTypeSymbol { Size: > 0 } array && subscriptType == TypeSymbol.Int)
+				{
+					context.ResolvedArrayPlaces[index] = (array.Identity, array.ElementType.Identity, array.Size);
+				}
+				else if (subscriptType is not null && TypeSymbol.IsIntegerType(subscriptType))
+				{
+					if (indexedType is SliceTypeSymbol slice)
+					{
+						context.ResolvedSlicePlaces[index] = (slice.Identity, slice.ElementType.Identity, subscriptType.Identity);
+					}
+					else if (indexedType is RawPointerTypeSymbol pointer && _validation.UnsafeDepth > 0
+						&& RawPointerPointeeIsIndexable(pointer.ElementType))
+					{
+						context.ResolvedRawPointerPlaces[index] = (pointer.Identity, pointer.ElementType.Identity, subscriptType.Identity);
+					}
+				}
+
 				break;
 			case ArrayInitializationExpressionSyntax arrInit:
 				foreach (var el in arrInit.Elements)
@@ -785,6 +809,7 @@ internal sealed class ExpressionValidator(
 							var varSymbol = scope.Lookup(id.Name) as VariableSymbol
 								?? context.ResolveGlobalReference(id.Name, out _);
 							CaptureReceiverField(id, varSymbol);
+							RecordGlobalPlace(id, varSymbol);
 							if (varSymbol is not null)
 							{
 								// A reference's write capability comes from ref/refvar, not the
@@ -898,6 +923,9 @@ internal sealed class ExpressionValidator(
 				break;
 			case UnaryExpressionSyntax unary:
 				context.ResolvedScalarUnaryExpressions.Remove(unary);
+				context.ResolvedRawUnaryExpressions.Remove(unary);
+				context.ResolvedUserUnaryExpressions.Remove(unary);
+				context.ResolvedEnumUnaryExpressions.Remove(unary);
 				// Conditional writeback through an increment/decrement is deferred, exactly as the
 				// assignment form is (see the binary `=` case).
 				if (unary.Operator is "++_postfix" or "--_postfix" or "++_prefix" or "--_prefix"
@@ -933,13 +961,23 @@ internal sealed class ExpressionValidator(
 				// OPERATOR OVERLOAD (§14): a declared unary operator answers before the builtin
 				// cast and [Flags] meanings of '-', '!' and '~'.
 				var unaryOperandType = GetType(unary.Operand, scope);
-				if (context.FindOperatorOverload(unary.Operator, unaryOperandType) is not null)
+				if (context.FindOperatorOverload(unary.Operator, unaryOperandType) is { } overload)
+				{
+					if (unaryOperandType is not null && overload.Parameters.Count == 1
+						&& BinaryExpressionBinder.ClassifyOperatorArgumentConversion(unaryOperandType, overload.Parameters[0].Type) is { } conversion)
+					{
+						context.ResolvedUserUnaryExpressions[unary] = (overload, conversion);
+					}
+
 					break;
+				}
 
 				CheckUnaryCast(unary, scope);
 				CheckUnaryEnumTilde(unary, scope);
 				ReportMissingOperatorOverload(unary.Operator, unaryOperandType, null, unary: true, unary.Span);
 				CaptureScalarUnary(unary, unaryOperandType, scope);
+				CaptureRawUnary(unary, unaryOperandType);
+				CaptureEnumUnary(unary, unaryOperandType);
 				break;
 			case IsPatternExpressionSyntax isPat:
 				CheckIsPatternExpression(isPat, scope);
@@ -1837,6 +1875,9 @@ internal sealed class ExpressionValidator(
 	{
 		context.ResolvedEnumVariants.Remove(expr);
 		context.ResolvedReceiverFields.Remove(expr);
+		context.ResolvedFieldPlaces.Remove(expr);
+		context.ResolvedGlobalPlaces.Remove(expr);
+		context.ResolvedSliceLengths.Remove(expr);
 
 		// Context-typed `Option.None`. The bare `Option` template has no payload type of its own, so
 		// the surrounding target type is the only thing that can supply `T`. Like the enum path below,
@@ -1851,6 +1892,7 @@ internal sealed class ExpressionValidator(
 		// checked as an expression so 'Math' is not reported as an undefined variable.
 		if (TryResolveNamespaceGlobal(expr, scope, out var globalSymbol))
 		{
+			RecordGlobalPlace(expr, globalSymbol);
 			return globalSymbol.Type;
 		}
 
@@ -1886,6 +1928,9 @@ internal sealed class ExpressionValidator(
 		var leftType = GetType(expr.Expression, scope);
 		if (leftType is null)
 			return null;
+
+		if (leftType is SliceTypeSymbol slice && expr.MemberName == "Length")
+			context.ResolvedSliceLengths[expr] = slice.Identity;
 
 		if (leftType is PointerTypeSymbol pointerType)
 		{
@@ -1969,14 +2014,21 @@ internal sealed class ExpressionValidator(
 				$"Member '{expr.MemberName}' on type '{structType.Name}' is inaccessible due to its visibility level.", DiagnosticIds.InaccessibleMember);
 		}
 
-		else if (context.ResolvedReceiverFields.ContainsKey(expr.Expression)
-			|| expr.Expression is IdentifierExpressionSyntax { Name: "this" }
-				&& scope.Lookup("this") is VariableSymbol { Type: PointerTypeSymbol receiver }
-				&& receiver.ReferencedType.Equals(structType))
+		else
 		{
 			var ordinal = structType.Fields.IndexOf(field);
 			if (ordinal >= 0)
-				context.ResolvedReceiverFields[expr] = (structType.Identity, field.Type.Identity, ordinal);
+			{
+				var selected = (structType.Identity, field.Type.Identity, ordinal);
+				context.ResolvedFieldPlaces[expr] = selected;
+				if (context.ResolvedReceiverFields.ContainsKey(expr.Expression)
+					|| expr.Expression is IdentifierExpressionSyntax { Name: "this" }
+						&& scope.Lookup("this") is VariableSymbol { Type: PointerTypeSymbol receiver }
+						&& receiver.ReferencedType.Equals(structType))
+				{
+					context.ResolvedReceiverFields[expr] = selected;
+				}
+			}
 		}
 
 		return field.Type;
@@ -1986,6 +2038,13 @@ internal sealed class ExpressionValidator(
 	/// Records the field selected by lexical binding, including writes that
 	/// bypass the ordinary identifier-expression validation path.
 	/// </summary>
+	private void RecordGlobalPlace(ExpressionSyntax syntax, VariableSymbol? symbol)
+	{
+		context.ResolvedGlobalPlaces.Remove(syntax);
+		if (symbol is { IsGlobal: true })
+			context.ResolvedGlobalPlaces[syntax] = symbol;
+	}
+
 	private void CaptureReceiverField(IdentifierExpressionSyntax syntax, VariableSymbol? symbol)
 	{
 		context.ResolvedReceiverFields.Remove(syntax);
@@ -4178,12 +4237,13 @@ internal sealed class ExpressionValidator(
 		if (operand is null)
 			return;
 
-		var integer = operand == TypeSymbol.Int || operand == TypeSymbol.Long;
+		var integer = TypeSymbol.IsNumericIntegerType(operand);
+		var numeric = integer || TypeSymbol.IsFloatingPointType(operand);
 		var result = operand;
 		ScalarUnaryKind? kind = unary.Operator switch
 		{
-			"+" when integer => ScalarUnaryKind.Plus,
-			"-" when integer => ScalarUnaryKind.Negate,
+			"+" when numeric => ScalarUnaryKind.Plus,
+			"-" when numeric => ScalarUnaryKind.Negate,
 			"~" when integer => ScalarUnaryKind.BitwiseNot,
 			"!" when operand == TypeSymbol.Bool => ScalarUnaryKind.LogicalNot,
 			"++_prefix" when integer => ScalarUnaryKind.PrefixIncrement,
@@ -4193,14 +4253,15 @@ internal sealed class ExpressionValidator(
 			_ => null
 		};
 
-		if (kind is null && integer && unary.Operator.Length >= 3
+		if (kind is null && (numeric || operand == TypeSymbol.Char) && unary.Operator.Length >= 3
 			&& unary.Operator.StartsWith('(') && unary.Operator.EndsWith(')'))
 		{
 			var target = context.ResolveType(unary.Operator[1..^1]);
-			if (target is not null && (target == TypeSymbol.Int || target == TypeSymbol.Long))
+			if (target is not null && (TypeSymbol.IsIntegerType(target) || TypeSymbol.IsFloatingPointType(target)))
 			{
 				result = target;
-				kind = ScalarUnaryKind.IntegerCast;
+				kind = TypeSymbol.IsFloatingPointType(operand) || TypeSymbol.IsFloatingPointType(target)
+					? ScalarUnaryKind.NumericCast : ScalarUnaryKind.IntegerCast;
 			}
 		}
 
@@ -4219,7 +4280,87 @@ internal sealed class ExpressionValidator(
 	}
 
 	/// <summary>
-	/// Returns the semantic result type produced by a unary expression.
+	/// Captures the existing enum cast mode, including the canonical Option
+	/// selected in safe code. No variant membership is guessed in HIR.
+	/// </summary>
+	private void CaptureEnumUnary(UnaryExpressionSyntax unary, TypeSymbol? source)
+	{
+		if (source is null)
+			return;
+
+		if (unary.Operator == "~" && source is EnumTypeSymbol { IsFlags: true } flags)
+		{
+			context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.FlagsComplement, source, source, flags);
+			return;
+		}
+
+		if (unary.Operator.Length < 3 || unary.Operator[0] != '(' || unary.Operator[^1] != ')')
+			return;
+
+		var target = context.ResolveType(unary.Operator[1..^1]);
+		if (target is EnumTypeSymbol enumeration)
+		{
+			if (source is EnumTypeSymbol)
+			{
+				context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.EnumToEnum, source, target, enumeration);
+			}
+			else if (TypeSymbol.IsIntegerType(source))
+			{
+				if (_validation.UnsafeDepth > 0)
+				{
+					context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.UncheckedIntegerToEnum, source, target, enumeration);
+				}
+				else if (context.ResolveType($"Option<{enumeration.Name}>") is UnionTypeSymbol { IsCanonicalOption: true } option)
+				{
+					context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.CheckedIntegerToEnum, source, option, enumeration);
+				}
+			}
+
+			return;
+		}
+
+		if (source is EnumTypeSymbol sourceEnum && target is not null && TypeSymbol.IsIntegerType(target))
+			context.ResolvedEnumUnaryExpressions[unary] = (EnumUnaryKind.EnumToInteger, source, target, sourceEnum);
+	}
+
+	/// <summary>
+	/// Captures raw data operations without admitting destructive handle casts.
+	/// </summary>
+	private void CaptureRawUnary(UnaryExpressionSyntax unary, TypeSymbol? operand)
+	{
+		if (operand is null)
+			return;
+
+		if (unary.Operator == "&" && _validation.UnsafeDepth > 0)
+		{
+			context.ResolvedRawUnaryExpressions[unary] = (operand, new RawPointerTypeSymbol(operand));
+			return;
+		}
+
+		if (unary.Operator == "*" && operand is RawPointerTypeSymbol pointer && _validation.UnsafeDepth > 0)
+		{
+			context.ResolvedRawUnaryExpressions[unary] = (operand, pointer.ElementType);
+			return;
+		}
+
+		if (unary.Operator.Length < 3 || unary.Operator[0] != '(' || unary.Operator[^1] != ')')
+			return;
+
+		var target = context.ResolveType(unary.Operator[1..^1]);
+		if (target is null)
+			return;
+
+		// Only representation conversions between raw pointers and integers.
+		// A cast extracting an owning handle requires its own ownership plan.
+		if (operand is RawPointerTypeSymbol && (target is RawPointerTypeSymbol || TypeSymbol.IsIntegerType(target))
+			|| target is RawPointerTypeSymbol && TypeSymbol.IsIntegerType(operand))
+		{
+			context.ResolvedRawUnaryExpressions[unary] = (operand, target);
+		}
+	}
+
+	/// <summary>
+	/// Returns the selected source-language result type of a unary expression.
 	/// </summary>
 	private TypeSymbol? GetUnaryExpressionType(UnaryExpressionSyntax unary, SymbolTable scope)
 	{

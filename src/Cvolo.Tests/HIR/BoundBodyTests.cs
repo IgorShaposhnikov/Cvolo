@@ -1334,4 +1334,453 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary(name, "Delegates");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// Selected numeric semantics preserve the original width and sign before
+	/// promotion, exact floating payloads, and the target's layout constants.
+	/// </summary>
+	[Fact]
+	public void NumericBodyRetainsPrimitiveOperationsAndConversions()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Builtins/BoundNumericBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var shift = Assert.Single(body.Operations.OfType<HirBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.ShiftRightLogical);
+		Assert.True(shift.UseUnsignedIntegerSemantics);
+		Assert.Equal(new HirIntegerEdgeChecks(false, false, true, 8), shift.EdgeChecks);
+		var division = Assert.Single(body.Operations.OfType<HirBinary>(), operation => operation.Operator == "/");
+		Assert.Equal(TypeSymbol.UInt.Identity, division.OperationType);
+		Assert.Equal(new HirIntegerEdgeChecks(true, false, false, 32), division.EdgeChecks);
+		Assert.Contains(body.Operations.OfType<HirFloating>(), value => value.Type.Equals(TypeSymbol.Float.Identity) && value.Bits == 0x3fc00000UL);
+		Assert.Contains(body.Operations.OfType<HirFloatingConversion>(), conversion => conversion.Kind == BinaryNumericConversionKind.FloatToDouble);
+		Assert.Contains(body.Operations.OfType<HirFloatingConversion>(), conversion => conversion.Kind == BinaryNumericConversionKind.IntegerToFloating);
+		Assert.Contains(body.Operations.OfType<HirUnary>(), unary => unary.Selection.Kind == ScalarUnaryKind.NumericCast);
+		Assert.Contains(body.Operations.OfType<HirCharacter>(), character => character.Value == 'A');
+		var layout = Assert.Single(body.Operations.OfType<HirLayoutConstant>());
+		Assert.Equal(TypeSymbol.NUInt.Identity, layout.Type);
+		Assert.Equal((ulong)context.Target.PointerBytes, layout.Value);
+		Assert.Equal(context.Target.PointerBytes * 8, body.NativeIntegerBits);
+		var omitted = Assert.Single(body.Operations.OfType<HirDefault>());
+		Assert.Equal(TypeSymbol.Float.Identity, omitted.Type);
+		Assert.Equal(BoundDefaultArgumentKind.Floating, omitted.Value.Kind);
+
+		var wrong = shift with { EdgeChecks = shift.EdgeChecks with { ValueBitWidth = 32 } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(shift.Id.Ordinal, wrong) }));
+		var signed = division with { UseUnsignedIntegerSemantics = false };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(division.Id.Ordinal, signed) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NumericBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "BinaryBinding/Builtins/BoundNumericBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundNumericBody", "BinaryBinding/Builtins");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Ordinary bodies preserve global declaration identity and logical
+	/// projection slots without requiring the finite replay plan.
+	/// </summary>
+	[Fact]
+	public void GlobalAndAggregatePlacesRetainSelectedStorage()
+	{
+		var (_, context) = AnalyzeProject("Objects/BoundGlobalPlaces.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var global = Assert.Single(body.GlobalStorage.Values);
+		Assert.Equal("Total", global.QualifiedName);
+		Assert.True(global.IsMutable);
+		Assert.All(body.Operations.OfType<HirGlobalPlace>(), place => Assert.Equal(global.Identity, place.Global));
+		var projection = Assert.Single(body.Operations.OfType<HirFieldPlace>());
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[projection.Owner]);
+		Assert.Equal("Value", shape.Fields[projection.FieldOrdinal].Name);
+		var index = Assert.Single(body.Operations.OfType<HirIndexPlace>());
+		Assert.Equal(3, index.Extent);
+		Assert.Equal(TypeSymbol.Int.Identity, index.Type);
+
+		var invalid = body.Operations.OfType<HirGlobalPlace>().First();
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(invalid.Id.Ordinal, invalid with { IsWritable = false }) }));
+		Assert.False(HirVerifier.IsValid(body with { GlobalStorage = body.GlobalStorage.Clear() }));
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(index.Id.Ordinal, index with { Extent = 4 }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void GlobalAndAggregatePlacesPreserveNativeExecution(string optimization)
+	{
+		const string file = "Objects/BoundGlobalPlaces.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundGlobalPlaces", "Objects");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// A user operator preserves the exact associated declaration, ordered
+	/// arguments and selected numeric promotion without a second lookup.
+	/// </summary>
+	[Fact]
+	public void UserBinaryBodyRetainsSelectedCallableAndConversion()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Operators/BoundOperatorBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var addition = Assert.Single(body.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "+");
+		var multiplication = Assert.Single(body.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "*");
+		var selected = Assert.Single(context.ResolvedBinaryExpressions.Values, operation => operation.IsUserDefined && operation.Operator == "*");
+		Assert.Equal(context.GetSelectedCallableIdentity(selected.OperatorOverload!), multiplication.Signature.Callable);
+		Assert.NotEqual(addition.Signature.Callable, multiplication.Signature.Callable);
+		Assert.Equal(addition.Type, multiplication.Type);
+		Assert.Equal(TypeSymbol.Float.Identity, multiplication.Signature.Parameters[1].Type);
+		var conversion = Assert.IsType<HirFloatingConversion>(body.GetOperation(multiplication.Right));
+		Assert.Equal(BinaryNumericConversionKind.IntegerToFloating, conversion.Kind);
+		Assert.Equal(TypeSymbol.Int.Identity, conversion.SourceType);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(multiplication.Id.Ordinal, multiplication with { Right = multiplication.Left })
+		}));
+	}
+
+	/// <summary>
+	/// Enum operations retain the nominal declaration and the capability
+	/// that authorizes flags bitwise operations, not just the storage width.
+	/// </summary>
+	[Fact]
+	public void EnumBodyRetainsNominalOperationsAndFlagsCapability()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Operators/BoundOperatorBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "CheckEnums");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var flags = Assert.Single(body.Operations.OfType<HirBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.FlagsBitwise);
+		var shape = Assert.IsType<HirEnumShape>(body.StorageShapes[flags.OperationType]);
+		Assert.True(shape.IsFlags);
+		Assert.Equal(TypeSymbol.Byte.Identity, shape.Storage);
+		Assert.Equal(shape.Type, flags.Type);
+		Assert.Equal(2, body.Operations.OfType<HirBinary>().Count(operation => operation.Builtin == BuiltinBinaryOperatorKind.EnumComparison));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(flags.Id.Ordinal, flags with { Operator = "+" })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			StorageShapes = body.StorageShapes.SetItem(shape.Type, shape with { IsFlags = false })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OperatorBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "BinaryBinding/Operators/BoundOperatorBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundOperatorBody", "BinaryBinding/Operators");
+		Assert.Equal(0, runCode);
+	}
+
+
+	/// <summary>
+	/// Slice views retain their backing place, dynamic extent, original
+	/// index width and selected detached foreach binding.
+	/// </summary>
+	[Fact]
+	public void SliceBodyRetainsViewBoundsAndIteration()
+	{
+		var (_, context) = AnalyzeProject("Collections/BoundSlicePlaces.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "SumSlice");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var slice = Assert.IsType<HirSliceShape>(body.StorageShapes[body.Signature.Parameters[0].Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, slice.Element);
+		var length = Assert.Single(body.Operations.OfType<HirSliceLength>());
+		Assert.Equal(TypeSymbol.Int.Identity, length.Type);
+		var index = Assert.Single(body.Operations.OfType<HirSliceIndexPlace>());
+		Assert.Equal(TypeSymbol.Long.Identity, index.IndexType);
+		Assert.Equal(TypeSymbol.Int.Identity, index.Type);
+		var loop = Assert.Single(body.Operations.OfType<HirForeach>());
+		Assert.Null(loop.Selection.Extent);
+		Assert.Equal(slice.Type, loop.Selection.Collection);
+
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(index.Id.Ordinal, index with { IndexType = TypeSymbol.Int.Identity })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(loop.Id.Ordinal, loop with { Selection = loop.Selection with { Extent = 3 } })
+		}));
+
+		var caller = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "RunSlice");
+		var callerBody = Assert.IsType<HirBody>(context.GetHirBody(caller));
+		var view = Assert.Single(callerBody.Operations.OfType<HirSliceFromArray>());
+		Assert.Equal(3, view.Extent);
+		Assert.IsType<HirLocalPlace>(callerBody.GetOperation(view.Array));
+		var invocation = Assert.Single(callerBody.Operations.OfType<HirCall>());
+		Assert.Equal(CallArgumentConversionKind.ArrayToSlice, invocation.Selection.Arguments[0].Conversion!.Kind);
+		Assert.Equal(view.Id, invocation.Arguments[0]);
+		Assert.False(HirVerifier.IsValid(callerBody with
+		{
+			Operations = callerBody.Operations.SetItem(view.Id.Ordinal, view with { Extent = 4 })
+		}));
+	}
+
+	/// <summary>
+	/// Raw indexing preserves the actual integer width and requires unsafe
+	/// capability for both reading and writing, without a slice bounds plan.
+	/// </summary>
+	[Fact]
+	public void RawIndexBodyRetainsUncheckedPlaceAndUnsafeCapability()
+	{
+		var (_, context) = AnalyzeProject("Collections/BoundSlicePlaces.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "ReadRaw");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(body.AllowsUnsafe);
+		Assert.True(HirVerifier.IsValid(body));
+
+		var pointer = Assert.IsType<HirRawPointerShape>(body.StorageShapes[body.Signature.Parameters[0].Type]);
+		Assert.Equal(TypeSymbol.Int.Identity, pointer.Element);
+		Assert.Equal(HirPassingMode.RawPointer, body.Signature.Parameters[0].PassingMode);
+		var projections = body.Operations.OfType<HirRawIndexPlace>().ToArray();
+		Assert.Equal(2, projections.Length);
+		Assert.All(projections, projection =>
+		{
+			Assert.True(projection.IsWritable);
+			Assert.Equal(TypeSymbol.Long.Identity, projection.IndexType);
+			Assert.Equal(pointer.Element, projection.Type);
+		});
+		Assert.Single(body.Operations.OfType<HirAssignment>());
+		Assert.Single(body.Operations.OfType<HirLoad>());
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		var index = projections[0];
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(index.Id.Ordinal, index with { IndexType = TypeSymbol.Int.Identity })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SliceAndRawIndexBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Collections/BoundSlicePlaces.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundSlicePlaces", "Collections");
+		Assert.Equal(0, runCode);
+	}
+
+
+	/// <summary>
+	/// Data addresses, raw stepping, reinterpretation and dereference retain
+	/// distinct typed operations and the original unsafe region.
+	/// </summary>
+	[Fact]
+	public void RawPointerBodyRetainsAddressCastAndStepping()
+	{
+		var (_, context) = AnalyzeProject("BinaryBinding/Builtins/BoundRawPointerBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(body.AllowsUnsafe);
+		Assert.True(HirVerifier.IsValid(body));
+
+		var address = Assert.Single(body.Operations.OfType<HirRawAddress>());
+		var backing = Assert.IsType<HirLocalPlace>(body.GetOperation(address.Place));
+		var array = Assert.IsType<HirArrayShape>(body.StorageShapes[backing.Type]);
+		Assert.Equal(3, array.Extent);
+		var casts = body.Operations.OfType<HirRawCast>().ToArray();
+		Assert.Contains(casts, cast => cast.Kind == HirRawCastKind.Reinterpret);
+		Assert.Contains(casts, cast => cast.Kind == HirRawCastKind.PointerToInteger);
+		Assert.Contains(casts, cast => cast.Kind == HirRawCastKind.IntegerToPointer);
+		var reversed = Assert.Single(body.Operations.OfType<HirRawBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.RawPointerAddReversed);
+		Assert.Equal(TypeSymbol.Long.Identity, Assert.IsAssignableFrom<HirValue>(body.GetOperation(reversed.Left)).Type);
+		Assert.Contains(body.Operations.OfType<HirRawBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.RawPointerAdd);
+		Assert.Contains(body.Operations.OfType<HirRawBinary>(), operation => operation.Builtin == BuiltinBinaryOperatorKind.RawPointerSubtract);
+		Assert.Single(body.Operations.OfType<HirRawNull>());
+		Assert.Contains(body.Operations.OfType<HirRawDereferencePlace>(), place => place.IsWritable);
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(reversed.Id.Ordinal, reversed with { Builtin = BuiltinBinaryOperatorKind.RawPointerAdd })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(address.Id.Ordinal, address with { Type = TypeSymbol.Int.Identity })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void RawPointerBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "BinaryBinding/Builtins/BoundRawPointerBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundRawPointerBody", "BinaryBinding/Builtins");
+		Assert.Equal(0, runCode);
+	}
+
+
+	/// <summary>
+	/// Unary overloads, enum conversions and complement preserve the selected
+	/// declaration and the exact storage and checked-cast contracts.
+	/// </summary>
+	[Fact]
+	public void UnaryBodyRetainsOverloadAndEnumModes()
+	{
+		var (_, context) = AnalyzeProject("Enums/BoundUnaryAndCompound.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var user = Assert.Single(Body("Negate").Operations.OfType<HirUserUnary>());
+		var selected = Assert.Single(context.ResolvedUserUnaryExpressions.Values);
+		Assert.Equal(context.GetSelectedCallableIdentity(selected.Target), user.Signature.Callable);
+		Assert.Equal("-", user.Operator);
+
+		var checkedBody = Body("Checked");
+		var checkedCast = Assert.Single(checkedBody.Operations.OfType<HirEnumUnary>());
+		Assert.Equal(EnumUnaryKind.CheckedIntegerToEnum, checkedCast.Kind);
+		var option = Assert.IsType<HirOptionShape>(checkedBody.StorageShapes[checkedCast.Type]);
+		Assert.Equal(checkedCast.Enum, option.Payload);
+		Assert.Equal(TypeSymbol.Byte.Identity, Assert.IsType<HirEnumShape>(checkedBody.StorageShapes[checkedCast.Enum]).Storage);
+
+		var rawBody = Body("Unchecked");
+		var raw = Assert.Single(rawBody.Operations.OfType<HirEnumUnary>());
+		Assert.Equal(EnumUnaryKind.UncheckedIntegerToEnum, raw.Kind);
+		Assert.False(HirVerifier.IsValid(rawBody with { AllowsUnsafe = false }));
+
+		var flagsBody = Body("Invert");
+		var complement = Assert.Single(flagsBody.Operations.OfType<HirEnumUnary>());
+		Assert.Equal(EnumUnaryKind.FlagsComplement, complement.Kind);
+		Assert.Equal(unchecked((long)0x8000000000000001UL), complement.Mask);
+		Assert.False(HirVerifier.IsValid(flagsBody with
+		{
+			Operations = flagsBody.Operations.SetItem(complement.Id.Ordinal, complement with { Mask = 1 })
+		}));
+	}
+
+	/// <summary>
+	/// The compound destination is evaluated once before the right operand,
+	/// and the operation retains the original integer edge obligations.
+	/// </summary>
+	[Fact]
+	public void CompoundBodyRetainsSingleEvaluationAndGuards()
+	{
+		var (_, context) = AnalyzeProject("Enums/BoundUnaryAndCompound.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Compound");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var compound = Assert.Single(body.Operations.OfType<HirCompoundAssignment>());
+		var destination = Assert.IsType<HirIndexPlace>(body.GetOperation(compound.Place));
+		Assert.IsType<HirCall>(body.GetOperation(destination.Index));
+		Assert.Single(body.Operations.OfType<HirCall>());
+		Assert.Equal(BuiltinBinaryOperatorKind.ShiftLeft, compound.Builtin);
+		Assert.Equal(new HirIntegerEdgeChecks(false, false, true, 32), compound.EdgeChecks);
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(compound.Id.Ordinal, compound with { EdgeChecks = default })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void UnaryAndCompoundBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Enums/BoundUnaryAndCompound.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundUnaryAndCompound", "Enums");
+		Assert.Equal(0, runCode);
+	}
+
+
+	/// <summary>
+	/// String HIR preserves static materialization, selected comparison and
+	/// character-storage argument views without inventing dynamic concatenation.
+	/// </summary>
+	[Fact]
+	public void StringBodyRetainsConstantAndComparisonContracts()
+	{
+		var (_, context) = AnalyzeProject("Strings/BoundStringBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		HirBody Body(string name)
+		{
+			var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.True(HirVerifier.IsValid(body));
+			return body;
+		}
+
+		var text = Assert.Single(Body("Label").Operations.OfType<HirString>());
+		Assert.Equal("cvolo", text.Value);
+		var named = Assert.Single(Body("Name").Operations.OfType<HirString>());
+		Assert.Equal("value", named.Value);
+
+		var comparisonBody = Body("Different");
+		var comparison = Assert.Single(comparisonBody.Operations.OfType<HirStringComparison>());
+		Assert.Equal("!=", comparison.Operator);
+		Assert.False(HirVerifier.IsValid(comparisonBody with
+		{
+			Operations = comparisonBody.Operations.SetItem(comparison.Id.Ordinal, comparison with { Operator = "+" })
+		}));
+
+		var viewBody = Body("ArrayView");
+		var view = Assert.Single(viewBody.Operations.OfType<HirStringView>());
+		Assert.Equal(CallArgumentConversionKind.ArrayToString, view.Kind);
+		Assert.IsType<HirLocalPlace>(viewBody.GetOperation(view.Storage));
+		Assert.False(HirVerifier.IsValid(viewBody with
+		{
+			Operations = viewBody.Operations.SetItem(view.Id.Ordinal, view with { Kind = CallArgumentConversionKind.SliceToString })
+		}));
+
+		var sliceView = Assert.Single(Body("SliceView").Operations.OfType<HirStringView>());
+		Assert.Equal(CallArgumentConversionKind.SliceToString, sliceView.Kind);
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void StringBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Strings/BoundStringBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundStringBody", "Strings");
+		Assert.Equal(0, runCode);
+	}
+
 }

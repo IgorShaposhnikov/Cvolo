@@ -1,0 +1,31 @@
+/// <summary>
+/// Feature: Ordinary HIR retains exact global storage and selected field
+/// and array projections even when the body cannot use finite replay.
+/// </summary>
+global var int Total = 2;
+
+struct Counter
+{
+    int Value;
+}
+
+extension Counter
+{
+    Counter(int value)
+    {
+        Value = value;
+    }
+}
+
+int Calculate()
+{
+    Counter counter = Counter(5);
+    int[3] values = { 1, 2, 3 };
+    Total = counter.Value + values[1] + Total;
+    return Total - 9;
+}
+
+int main()
+{
+    return Calculate();
+}
