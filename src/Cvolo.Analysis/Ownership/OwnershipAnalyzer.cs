@@ -85,7 +85,36 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (block is null)
 			return;
 
-		foreach (var stmt in context.GetExecutableBody(block).Statements)
+		block = context.GetExecutableBody(block);
+		var start = 0;
+		if (block.DeferredAction is { Stack: not null } site)
+		{
+			if (block.IsDeferRegistration)
+			{
+				foreach (var name in site.Captures)
+				{
+					if (scope.Lookup(name) is VariableSymbol symbol && OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
+						MarkMoved(new MovePath(name));
+				}
+
+				return;
+			}
+
+			// These synthetic declarations receive the popped invocation
+			// payload, rather than declaring uninitialized source storage.
+			start = site.Captures.Count;
+			foreach (var slot in block.Statements.Take(start).OfType<VariableDeclarationSyntax>())
+			{
+				if (!context.VariableSymbols.TryGetValue(slot, out var symbol))
+					continue;
+
+				scope.Declare(symbol);
+				if (OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
+					_state[new MovePath(slot.Name)] = OwnershipState.Live;
+			}
+		}
+
+		foreach (var stmt in block.Statements.Skip(start))
 			AnalyzeStatement(stmt, scope);
 	}
 

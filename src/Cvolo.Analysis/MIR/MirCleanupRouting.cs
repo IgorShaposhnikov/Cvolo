@@ -50,10 +50,25 @@ internal sealed class MirCleanupRouting
 		foreach (var scope in scopePath)
 		{
 			if (_registrations.TryGetValue(scope, out var registration))
-				return scope == action && registration.Snapshots.Any(snapshot => snapshot.Local == local);
+				return scope == action && registration.Snapshots.Any(snapshot => snapshot.Local == local && snapshot.Destination is null);
 		}
 
 		return false;
+	}
+
+	/// <summary>
+	/// Only the corresponding action entry may extract an owning snapshot,
+	/// once, in the same order as registration. The prefix is checked
+	/// separately to ensure immediate initialization of the destination.
+	/// </summary>
+	internal bool AllowsOwnerTake(MirBlockId block, int ordinal, MirTakeDeferOwner take, MirBody body)
+	{
+		if (!_registrations.TryGetValue(take.Action, out var registration)
+			|| body.CleanupActions.Single(action => action.Scope == take.Action).Entry != block)
+			return false;
+
+		var owners = registration.Snapshots.Where(snapshot => snapshot.Destination.HasValue).ToArray();
+		return ordinal % 3 == 1 && ordinal / 3 < owners.Length && owners[ordinal / 3].Local == take.Source;
 	}
 
 	internal static MirCleanupRouting? Create(MirBody body, MirControlFlow flow, IReadOnlyDictionary<HirRegionId, MirScope> scopes)
@@ -112,6 +127,7 @@ internal sealed class MirCleanupRouting
 					|| !MirScopeTransitions.ExitPath(scopes, block.Scope).Contains(owner)
 					|| register.Captures.IsDefault || register.Captures.Distinct().Count() != register.Captures.Length
 					|| register.Snapshots.IsDefault || register.Snapshots.Any(snapshot => snapshot is null)
+					|| !action.IsStacked && register.Snapshots.Any(snapshot => snapshot.Destination.HasValue)
 					|| action.IsCounted && (owner == block.Scope || !register.Captures.IsEmpty)
 					|| action.IsStacked && (register.Snapshots.Length != register.Captures.Length
 						|| groups[owner].Count() == 1 && register.Captures.IsEmpty)
@@ -194,6 +210,26 @@ internal sealed class MirCleanupRouting
 		if (resumes.Count != actions.Count || registrations.Count != actions.Values.Count(action => action.Registration.HasValue)
 			|| finallyActivations.Count != actions.Values.Count(action => action.Registration is null))
 			return null;
+
+		foreach (var (id, (_, registration)) in registrations)
+		{
+			var owners = registration.Snapshots.Where(snapshot => snapshot.Destination.HasValue).ToArray();
+			var entry = body.Blocks[actions[id].Entry.Ordinal];
+			if (owners.Length > entry.Instructions.Length / 3
+				|| owners.Select(snapshot => snapshot.Destination).Distinct().Count() != owners.Length)
+				return null;
+
+			for (var index = 0; index < owners.Length; index++)
+			{
+				var snapshot = owners[index];
+				var ordinal = index * 3;
+				if (entry.Instructions[ordinal] is not MirStorageBegin begin || begin.Local != snapshot.Destination
+					|| entry.Instructions[ordinal + 1] is not MirTakeDeferOwner take || take.Action != id || take.Source != snapshot.Local
+					|| entry.Instructions[ordinal + 2] is not MirInitialize initialize || initialize.Local != begin.Local
+					|| initialize.Value != new MirValueId(entry.Id, ordinal + 1))
+					return null;
+			}
+		}
 
 		var controlEntries = new Dictionary<HirRegionId, MirBlockId>();
 		foreach (var (action, activation) in finallyActivations)

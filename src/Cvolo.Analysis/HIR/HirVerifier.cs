@@ -1101,7 +1101,8 @@ internal static class HirVerifier
 						|| defer.Captures.Distinct().Count() != defer.Captures.Length
 						|| defer.Captures.Any(capture => Local(capture) is not { IsParameter: false, IsMutable: false } local
 							|| !(IsScalar(local.Type) || local.Type.Equals(TypeSymbol.String.Identity) || IsOwned(body, local.Type)))
-						|| !CheckRegion(defer.Action, index))
+						|| !ValidDeferOwners(defer)
+						|| !CheckRegion(defer.Action, index, defer.OwnerCaptures.Select(capture => capture.Destination).ToImmutableArray()))
 						return false;
 
 					break;
@@ -1385,7 +1386,31 @@ internal static class HirVerifier
 				&& body.GetOperation(statement.Value) is HirMutation;
 		}
 
-		bool CheckRegion(HirRegion region, int owner)
+		/// <summary>
+		/// Checks distinct invocation storage for the currently admitted
+		/// whole-owner transport. A destructor-bearing scalar-field struct
+		/// needs no separate projection or array state transport.
+		/// </summary>
+		bool ValidDeferOwners(HirDefer defer)
+		{
+			if (defer.OwnerCaptures.IsDefault || defer.OwnerCaptures.Any(capture => capture is null)
+				|| defer.OwnerCaptures.Select(capture => capture.Source).Distinct().Count() != defer.OwnerCaptures.Length
+				|| defer.OwnerCaptures.Select(capture => capture.Destination).Distinct().Count() != defer.OwnerCaptures.Length)
+				return false;
+
+			if (!defer.OwnerCaptures.IsEmpty && !defer.OwnerCaptures.Select(capture => capture.Source)
+				.SequenceEqual(defer.Captures.Where(capture => IsOwned(body, Local(capture)!.Type))))
+				return false;
+
+			return defer.OwnerCaptures.All(capture => defer.Captures.Contains(capture.Source)
+				&& !defer.Captures.Contains(capture.Destination)
+				&& Local(capture.Source) is { IsHeapAllocated: false } source
+				&& Local(capture.Destination) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false } destination
+				&& destination.Type.Equals(source.Type)
+				&& HirDeferOwnerCapture.SupportsTransport(source.Type, body.StorageShapes));
+		}
+
+		bool CheckRegion(HirRegion region, int owner, ImmutableArray<HirLocalId> incomingOwners = default)
 		{
 			if (!ReferenceEquals(region.Id.Revision, body.Revision) || region.Id.Ordinal < 0 || !regionIds.Add(region.Id)
 				|| region.Origin.FilePath != body.Root.Origin.FilePath || region.Origin.DefaultParameter is not null)
@@ -1400,7 +1425,8 @@ internal static class HirVerifier
 					return false;
 
 				if (body.GetOperation(statement) is HirDefer registration
-					&& ((!registration.IsTargeted || registration.Captures.Any(capture => Local(capture) is not { } captured || !IsScalar(captured.Type))) && registration.Scope != region.Id
+					&& ((!registration.IsTargeted || registration.Captures.Any(capture => Local(capture) is not { } captured
+						|| !IsScalar(captured.Type) && !registration.OwnerCaptures.Any(transfer => transfer.Source == capture))) && registration.Scope != region.Id
 						|| registration.Captures.Length > preceding.Count
 						|| !preceding.TakeLast(registration.Captures.Length).Select(body.GetOperation)
 							.OfType<HirDeclaration>().Where(declaration => declaration.Initializer is { } value
@@ -1424,6 +1450,9 @@ internal static class HirVerifier
 
 			if (region.Id == body.Root.Id)
 				cleanup = cleanup.Concat(body.Locals.Where(local => local.IsParameter && IsOwned(body, local.Type)).Reverse().Select(local => local.Id));
+
+			if (!incomingOwners.IsDefault)
+				cleanup = cleanup.Concat(incomingOwners.Reverse());
 
 			return region.OwnedCleanup.SequenceEqual(cleanup);
 		}
@@ -2648,7 +2677,13 @@ internal static class HirVerifier
 
 			var outer = visible.ToArray();
 			visible.Clear();
-			visible.UnionWith(defer.Captures);
+			visible.UnionWith(defer.Captures.Except(defer.OwnerCaptures.Select(capture => capture.Source)));
+			foreach (var capture in defer.OwnerCaptures)
+			{
+				if (!declared.Add(capture.Destination) || !visible.Add(capture.Destination))
+					return false;
+			}
+
 			deferDepth++;
 			try
 			{

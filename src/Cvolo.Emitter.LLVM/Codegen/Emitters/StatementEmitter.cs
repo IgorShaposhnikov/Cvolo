@@ -302,6 +302,9 @@ internal sealed class StatementEmitter(
 			var field = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero,
 				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)(index + 2)) }, "defer_capture_field");
 			Builder.BuildStore(value, field);
+			var name = site.Captures[index];
+			if (cleanup.TypeRequiresDestruction(Function.VariableTypes[name]))
+				cleanup.SetLiveFlag(Function, name, false);
 		}
 
 		Builder.BuildStore(node, head);
@@ -382,11 +385,15 @@ internal sealed class StatementEmitter(
 				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)(index + 2)) }, "defer_snapshot");
 			Function.Locals[name] = field;
 			Function.VariableTypes[name] = types[index];
+			if (cleanup.TypeRequiresDestruction(types[index]))
+				cleanup.SetLiveFlag(Function, name, true);
 		}
 
 		try
 		{
 			EmitBlock(new BlockStatementSyntax(action.Span, action.Statements.Skip(slots.Length).ToArray()));
+			if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
+				cleanup.EmitScopeCleanup(Function, slots.Where((slot, index) => cleanup.TypeRequiresDestruction(types[index])).Select(slot => slot.Name));
 		}
 		finally
 		{

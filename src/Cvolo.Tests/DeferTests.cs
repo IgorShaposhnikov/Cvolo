@@ -103,6 +103,24 @@ public sealed class DeferTests : CompilerTestBase
 		Assert.Equal("10\n21\n100\n10\n30\n102\n32\n21\n100\n10\n40\n7\n2\n1\n0\n7", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Each resource is destroyed once, after its actual LIFO invocation
+	/// or by the callee that consumes it. Skipped registrations do not drop.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TargetedDeferTransfersEachOwner(string optimization)
+	{
+		const string name = "BoundTargetedDeferOwners";
+		var file = $"Defer/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("8\n103\n3\n11\n1\n8\n104\n4\n12\n2\n103\n3\n11\n1\n9", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("DeferLabelNotFound", "CVL1061", "`defer Nope { ... }` refers to a label `Nope` not in scope")]
 	[InlineData("BreakLabelNotFound", "CVL1061", "`break Nope;` refers to a label `Nope` not in scope")]

@@ -1,4 +1,5 @@
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -795,7 +796,9 @@ internal sealed class StatementValidator(
 				return;
 			}
 
-			if (!ScalarPrimitiveFacts.IsScalar(symbol.Type.Identity))
+			if (!ScalarPrimitiveFacts.IsScalar(symbol.Type.Identity)
+				&& !(symbol.Type is StructTypeSymbol structure && OwnershipTypeFacts.HasUserDestructor(structure, context)
+					&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity))))
 			{
 				context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], block.Span,
 					$"Dynamic defer capture transport for '{symbol.Type.Name}' is not implemented.", DiagnosticIds.DynamicDeferCaptureUnsupported);

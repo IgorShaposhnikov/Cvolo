@@ -621,7 +621,30 @@ internal sealed record HirDefer(HirOperationId Id, HirOrigin Origin, HirRegionId
 	/// region, not necessarily the region that executes the registration.
 	/// </summary>
 	internal bool IsTargeted { get; init; }
+
+	/// <summary>
+	/// A moved capture becomes a distinct local of each cleanup invocation.
+	/// Its registering local is no longer the owner after activation.
+	/// </summary>
+	internal ImmutableArray<HirDeferOwnerCapture> OwnerCaptures { get; init; } = [];
 }
+
+/// <summary>
+/// Associates a registration-time owner with its invocation-local owner.
+/// </summary>
+internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destination)
+{
+	/// <summary>
+	/// Whole resources whose fields have no separate lifetime state can
+	/// use ordinary ownership transfer without projection-state transport.
+	/// </summary>
+	internal static bool SupportsTransport(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return shapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } structure
+			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+	}
+}
+
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin)
 {
 	/// <summary>

@@ -68,9 +68,9 @@ internal sealed record MirFinallyActivate(HirOrigin Origin, HirRegionId Action) 
 
 /// <summary>
 /// Activates the deferred action of the selected lexical owner.
-/// Scalar snapshots are evaluated operands copied into this particular
-/// activation. Non-scalar captures retain their existing lexical storage
-/// contract until the corresponding ownership transport is represented.
+/// Snapshots are evaluated operands copied or transferred into this
+/// particular activation. Legacy lexical captures without explicit
+/// transport retain their existing storage contract.
 /// </summary>
 internal sealed record MirDeferRegister(HirOrigin Origin, HirOperationId Registration, HirRegionId Action,
 	ImmutableArray<HirLocalId> Captures) : MirInstruction(Origin)
@@ -79,10 +79,19 @@ internal sealed record MirDeferRegister(HirOrigin Origin, HirOperationId Registr
 }
 
 /// <summary>
-/// Associates one immutable scalar capture identity with the actual value
-/// copied at registration. This value is not re-read at cleanup time.
+/// Associates a capture identity with the actual registration-time value.
+/// An owning snapshot additionally identifies its invocation-local owner.
 /// </summary>
-internal sealed record MirDeferSnapshot(HirLocalId Local, MirValueId Value);
+internal sealed record MirDeferSnapshot(HirLocalId Local, MirValueId Value)
+{
+	internal HirLocalId? Destination { get; init; }
+}
+
+/// <summary>
+/// Extracts a single owning snapshot from the current popped invocation.
+/// The value must initialize its corresponding action-local storage.
+/// </summary>
+internal sealed record MirTakeDeferOwner(HirOrigin Origin, TypeIdentity Type, HirRegionId Action, HirLocalId Source) : MirValueInstruction(Origin, Type);
 
 /// <summary>
 /// The instruction ordinal identifies its evaluated result. The initial

@@ -312,6 +312,9 @@ internal static class MirStructuralVerifier
 					case MirDeferRegister registration when VerifyDeferRegistration(registration, index):
 						break;
 
+					case MirTakeDeferOwner take when VerifyDeferOwnerTake(take, index):
+						break;
+
 					case MirCleanupValue staged when cleanup!.IsContinuationValue(block.Id, index, staged):
 						break;
 
@@ -781,21 +784,52 @@ internal static class MirStructuralVerifier
 						&& LocalAvailable(capture, use)))
 					return false;
 
-				var expected = registration.Captures.Where(capture => ScalarPrimitiveFacts.IsScalar(GetLocal(capture)!.Type));
+				var stacked = body.CleanupActions.Single(action => action.Scope == registration.Action).IsStacked;
+				var expected = registration.Captures.Where(capture => ScalarPrimitiveFacts.IsScalar(GetLocal(capture)!.Type)
+					|| stacked && IsOwned(GetLocal(capture)!.Type));
 				if (!registration.Snapshots.Select(snapshot => snapshot.Local).SequenceEqual(expected))
 					return false;
 
 				foreach (var snapshot in registration.Snapshots)
 				{
-					if (snapshot.Value.Block != block.Id || Value(snapshot.Value, use) is not MirRead read
-						|| read.Origin != registration.Origin || Place(read.Place, snapshot.Value.Ordinal) is not MirLocalAddress { IsWritable: false } address
-						|| address.Local != snapshot.Local || address.Type != read.Type
+					var value = Value(snapshot.Value, use);
+					if (snapshot.Value.Block != block.Id || value is null || value.Origin != registration.Origin
 						|| !initializationSites.TryGetValue(snapshot.Local, out var initialized)
 						|| !Available(initialized.Block, initialized.Ordinal, snapshot.Value.Ordinal))
+						return false;
+
+					MirPlaceId source;
+					if (snapshot.Destination is { } destination)
+					{
+						if (!stacked || value is not MirStageMove { RuntimeSelected: false } move
+							|| GetLocal(destination) is not { IsMutable: false, IsParameter: false, IsHeapAllocated: false } local
+							|| !local.Type.Equals(value.Type) || declarations[destination] != registration.Action
+							|| !HirDeferOwnerCapture.SupportsTransport(value.Type, body.StorageShapes))
+							return false;
+
+						source = move.Source;
+					}
+					else
+					{
+						if (value is not MirRead read || !ScalarPrimitiveFacts.IsScalar(value.Type))
+							return false;
+
+						source = read.Place;
+					}
+
+					if (Place(source, snapshot.Value.Ordinal) is not MirLocalAddress { IsWritable: false } address
+						|| address.Local != snapshot.Local || !address.Type.Equals(value.Type))
 						return false;
 				}
 
 				return true;
+			}
+
+			bool VerifyDeferOwnerTake(MirTakeDeferOwner take, int use)
+			{
+				return GetLocal(take.Source) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false } local
+					&& local.Type.Equals(take.Type) && HirDeferOwnerCapture.SupportsTransport(take.Type, body.StorageShapes)
+					&& cleanup!.AllowsOwnerTake(block.Id, use, take, body);
 			}
 
 			bool ValidCaptureAddress(MirDeferCaptureAddress address)

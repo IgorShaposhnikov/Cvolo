@@ -613,6 +613,55 @@ public sealed class MirCleanupTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// Each owning snapshot transfers into the stack and is extracted into
+	/// a distinct cleanup-local storage obligation on the matching action.
+	/// </summary>
+	[Fact]
+	public void TargetedDeferOwnersTransferIntoActionStorage()
+	{
+		var (hir, graph) = Lower("Defer/BoundTargetedDeferOwners.cvl", "Run");
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(2, defers.Length);
+		foreach (var defer in defers)
+		{
+			var capture = Assert.Single(defer.OwnerCaptures);
+			Assert.NotEqual(capture.Source, capture.Destination);
+			Assert.Equal(capture.Destination, Assert.Single(defer.Action.OwnedCleanup));
+			var register = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>()),
+				candidate => candidate.Action == defer.Action.Id);
+			var snapshot = Assert.Single(register.Snapshots);
+			Assert.Equal(capture.Source, snapshot.Local);
+			Assert.Equal(capture.Destination, snapshot.Destination);
+			Assert.IsType<MirStageMove>(Instruction(graph, snapshot.Value));
+			var action = Assert.Single(graph.CleanupActions, candidate => candidate.Scope == defer.Action.Id);
+			var entry = graph.Blocks[action.Entry.Ordinal];
+			Assert.Equal(capture.Destination, Assert.IsType<MirStorageBegin>(entry.Instructions[0]).Local);
+			Assert.Equal(capture.Source, Assert.IsType<MirTakeDeferOwner>(entry.Instructions[1]).Source);
+			Assert.Equal(capture.Destination, Assert.IsType<MirInitialize>(entry.Instructions[2]).Local);
+			Assert.Contains(graph.ExitCleanup.Values.SelectMany(obligations => obligations), obligation => obligation.Local == capture.Destination);
+		}
+	}
+
+	/// <summary>
+	/// The owning payload must be extracted exactly once by its own action
+	/// and installed into its distinct invocation local.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void RejectsMalformedDeferOwnerExtraction(bool wrongSource)
+	{
+		var (_, graph) = Lower("Defer/BoundTargetedDeferOwners.cvl", "Run");
+		var entry = graph.Blocks[graph.CleanupActions[0].Entry.Ordinal];
+		var take = Assert.IsType<MirTakeDeferOwner>(entry.Instructions[1]);
+		var other = Assert.IsType<MirTakeDeferOwner>(graph.Blocks[graph.CleanupActions[1].Entry.Ordinal].Instructions[1]);
+		MirInstruction replacement = wrongSource ? take with { Source = other.Source } : new MirStorageBegin(take.Origin, other.Source);
+		entry = entry with { Instructions = entry.Instructions.SetItem(1, replacement) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(entry.Id.Ordinal, entry) };
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

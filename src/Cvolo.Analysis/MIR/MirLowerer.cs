@@ -69,8 +69,9 @@ internal sealed class MirLowerer
 			.ToDictionary(group => group.Key, group => group.Count());
 		foreach (var (owner, candidates) in _dynamicDefers.ToArray())
 		{
-			// Captures requiring ownership transport remain unavailable in
-			// dynamic groups until their activation cleanup is represented.
+			// All registrations of an owner must share the same ordered
+			// activation representation; unsupported capture transport
+			// cannot silently split the group.
 			if (candidates.Count != actionCounts[owner] || !candidates.Any(candidate => candidate.Variable))
 				_dynamicDefers.Remove(owner);
 		}
@@ -114,7 +115,7 @@ internal sealed class MirLowerer
 	}
 
 	/// <summary>
-	/// Collects capture-free and scalar snapshot actions by lexical owner before
+	/// Collects actions with supported capture transport by lexical owner before
 	/// lowering any exit. A sole variable site can use a count; multiple
 	/// sites require one ordered stack, including unconditional sites.
 	/// </summary>
@@ -125,7 +126,8 @@ internal sealed class MirLowerer
 		{
 			switch (_source.GetOperation(id))
 			{
-				case HirDefer defer when defer.Captures.All(capture => ScalarPrimitiveFacts.IsScalar(_source.Locals[capture.Ordinal].Type)):
+				case HirDefer defer when defer.Captures.All(capture => ScalarPrimitiveFacts.IsScalar(_source.Locals[capture.Ordinal].Type)
+					|| defer.OwnerCaptures.Any(transfer => transfer.Source == capture)):
 					var owner = ancestors.FindIndex(frame => frame.Scope == defer.Scope);
 					if (owner >= 0)
 					{
@@ -356,6 +358,9 @@ internal sealed class MirLowerer
 
 		if (!_dynamicActions.TryGetValue(defer.Id, out var action))
 		{
+			if (!defer.OwnerCaptures.IsEmpty)
+				throw Unsupported(defer);
+
 			action = CreateCleanup(defer.Action, defer.Scope, defer.Id, defer.Origin);
 			frame.Actions.Add(action);
 		}
@@ -364,12 +369,15 @@ internal sealed class MirLowerer
 		foreach (var capture in defer.Captures)
 		{
 			var local = _source.Locals[capture.Ordinal];
-			if (!ScalarPrimitiveFacts.IsScalar(local.Type))
+			var transfer = defer.OwnerCaptures.SingleOrDefault(candidate => candidate.Source == capture);
+			if (transfer is null && !ScalarPrimitiveFacts.IsScalar(local.Type))
 				continue;
 
 			var address = _builder.AppendPlace(new MirLocalAddress(defer.Origin, local.Type, false, capture));
-			var value = _builder.AppendValue(new MirRead(defer.Origin, local.Type, address));
-			snapshots.Add(new MirDeferSnapshot(capture, value));
+			var value = transfer is null
+				? _builder.AppendValue(new MirRead(defer.Origin, local.Type, address))
+				: _builder.AppendValue(new MirStageMove(defer.Origin, local.Type, address, false));
+			snapshots.Add(new MirDeferSnapshot(capture, value) { Destination = transfer?.Destination });
 		}
 
 		_builder.Append(new MirDeferRegister(defer.Origin, defer.Id, action.Plan.Scope, defer.Captures)
@@ -507,6 +515,17 @@ internal sealed class MirLowerer
 		_cleanupDepth++;
 		try
 		{
+			if (_activeDefer is { } defer)
+			{
+				foreach (var capture in defer.OwnerCaptures)
+				{
+					var local = _source.Locals[capture.Destination.Ordinal];
+					_builder.Append(new MirStorageBegin(local.Origin, local.Id));
+					var value = _builder.AppendValue(new MirTakeDeferOwner(defer.Origin, local.Type, action.Plan.Scope, capture.Source));
+					_builder.Append(new MirInitialize(local.Origin, local.Id, value));
+				}
+			}
+
 			LowerRegion(action.Region);
 		}
 		finally
