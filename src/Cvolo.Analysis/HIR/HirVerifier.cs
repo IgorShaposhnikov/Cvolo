@@ -509,7 +509,7 @@ internal static class HirVerifier
 						else
 						{
 							if (operand.Output is not null || operand.Input is not { } input || input.Ordinal <= previousInput
-								|| Operand(input) is not { } value || !value.Type.Equals(operand.Type))
+								|| Operand(input) is not { } asmInputValue || !asmInputValue.Type.Equals(operand.Type))
 								return false;
 
 							previousInput = input.Ordinal;
