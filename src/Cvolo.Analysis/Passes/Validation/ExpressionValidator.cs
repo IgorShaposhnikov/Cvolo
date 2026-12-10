@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Ownership;
@@ -2604,6 +2605,7 @@ internal sealed class ExpressionValidator(
 		}
 
 		context.ResolvedOwnedInitializers.Remove(expr);
+		context.ResolvedStructInitializers.Remove(expr);
 		var diagnosticCount = context.Diagnostics.Diagnostics.Count;
 		var selectedOrdinals = new List<int>();
 		var exact = true;
@@ -2691,11 +2693,16 @@ internal sealed class ExpressionValidator(
 			}
 		}
 
-		if (OwnershipTypeFacts.NeedsDestruction(structType, context)
-			&& exact && context.Diagnostics.Diagnostics.Count == diagnosticCount
+		if (exact && context.Diagnostics.Diagnostics.Count == diagnosticCount
 			&& selectedOrdinals.Count == structType.Fields.Count && selectedOrdinals.All(ordinal => ordinal >= 0)
 			&& !context.HasInvalidAggregateMembers(structType.Name, isUnion: false))
-			context.ResolvedOwnedInitializers[expr] = (structType, [.. selectedOrdinals]);
+		{
+			var selected = (structType, selectedOrdinals.ToImmutableArray());
+			if (OwnershipTypeFacts.NeedsDestruction(structType, context))
+				context.ResolvedOwnedInitializers[expr] = selected;
+			else
+				context.ResolvedStructInitializers[expr] = selected;
+		}
 
 		return context.HasInvalidAggregateMembers(structType.Name, isUnion: false) ? null : structType;
 	}

@@ -2408,12 +2408,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Consumes the finite aggregate replay descriptor.
+	/// Consumes the finite aggregate replay descriptor or the exact struct
+	/// initializer slots published by ordinary semantic validation.
 	/// </summary>
 	private HirValue? BindAggregate(ExpressionSyntax expression)
 	{
-		if (aggregates is null || !aggregates.Expressions.TryGetValue(expression, out var fact))
-			return null;
+		var fact = aggregates?.Expressions.GetValueOrDefault(expression);
+		if (fact is null)
+		{
+			if (expression is not StructInitializationExpressionSyntax structure
+				|| !context.ResolvedStructInitializers.TryGetValue(structure, out var selected)
+				|| !CaptureOptionPayload(selected.Type))
+				return null;
+
+			fact = new HirAggregateFact(selected.Type.Identity, selected.Ordinals);
+		}
 
 		switch (expression)
 		{
@@ -2449,7 +2458,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			}
 
 			case ArrayReplicationExpressionSyntax replication:
-				if (aggregates.Shapes.GetValueOrDefault(fact.Type) is not HirArrayShape shape
+				if (aggregates?.Shapes.GetValueOrDefault(fact.Type) is not HirArrayShape shape
 					|| BindValue(replication.Value) is not { } repeated)
 					return null;
 

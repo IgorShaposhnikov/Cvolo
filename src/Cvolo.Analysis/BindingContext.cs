@@ -348,6 +348,12 @@ public sealed partial class BindingContext
 	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedTaggedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Fully selected non-owning struct literal slots from ordinary binding,
+	/// in written evaluation order. Reusable aggregate queries retain their own facts.
+	/// </summary>
+	internal Dictionary<StructInitializationExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> ResolvedStructInitializers { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Fully selected resource literal slots, in written evaluation order.
 	/// </summary>
 	internal Dictionary<StructInitializationExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> ResolvedOwnedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
