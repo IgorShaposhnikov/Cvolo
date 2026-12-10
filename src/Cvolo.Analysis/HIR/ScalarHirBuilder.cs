@@ -716,12 +716,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			}
 
 			var cleanup = statements.Select(statement => _operations[statement.Ordinal]).OfType<HirDeclaration>()
-				.Where(declaration => _shapes.GetValueOrDefault(_locals[declaration.Local.Ordinal].Type) is HirStructShape { Destructor: not null })
+				.Where(declaration => IsOwnedStorage(_locals[declaration.Local.Ordinal].Type))
 				.Select(declaration => declaration.Local).Reverse();
 
 			if (id.Ordinal == 0)
 				cleanup = cleanup.Concat(_locals.Where(local => local.IsParameter
-					&& _shapes.GetValueOrDefault(local.Type) is HirStructShape { Destructor: not null }).Reverse().Select(local => local.Id));
+					&& IsOwnedStorage(local.Type)).Reverse().Select(local => local.Id));
 
 			return new HirRegion(id, Origin(block), statements.ToImmutable()) { OwnedCleanup = cleanup.ToImmutableArray() };
 		}
