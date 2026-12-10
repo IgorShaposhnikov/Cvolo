@@ -43,7 +43,7 @@ internal static class MirCleanupActivationVerifier
 		var pending = new Queue<Position>();
 		var visited = new HashSet<MirBlockId>();
 		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated);
-		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, ImmutableHashSet<HirRegionId>.Empty, MirArrayStateFlow.Snapshot.Empty))
+		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, ImmutableHashSet<HirRegionId>.Empty, arrayFlow.Entry()))
 			return false;
 
 		while (pending.TryDequeue(out var position))
@@ -179,8 +179,13 @@ internal static class MirCleanupActivationVerifier
 						active = active.RemoveAt(last);
 					}
 
-					if (enter.Staged is { } staged && !Consume(staged, ref owners))
-						return false;
+					if (enter.Staged is { } staged)
+					{
+						if (!Consume(staged, ref owners))
+							return false;
+
+						arrays = arrayFlow.Suspend(block.Id, staged, arrays);
+					}
 
 					var next = new Invocation(block.Id, enter.Action, position.ActiveInvocation);
 					if (!Follow(block.Id, enter.Entry, next, active, owners, storage, registrations, arrays))
@@ -206,6 +211,7 @@ internal static class MirCleanupActivationVerifier
 						return false;
 
 					if (!active.IsEmpty || !registrations.IsEmpty || position.ActiveInvocation is not null || !owners.IsEmpty
+						|| !arrays.Suspended.IsEmpty
 						|| !RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage)
 						|| !storage.IsEmpty)
 						return false;
@@ -370,6 +376,10 @@ internal static class MirCleanupActivationVerifier
 			MirResultPayload payload => [payload.Result],
 			MirOptionPayload payload => [payload.Option],
 			MirInvoke invoke => invoke.Arguments,
+			MirDelegateInvoke invoke => invoke.Arguments,
+			MirNativeInvoke invoke => invoke.Arguments,
+			MirOptionalInvoke invoke => invoke.Arguments,
+			MirIntrinsic intrinsic => intrinsic.Arguments,
 			_ => []
 		};
 	}

@@ -645,6 +645,57 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }, out _));
 	}
 
+	/// <summary>
+	/// A fresh value instruction does not authorize consuming the same
+	/// local owner again after its first transfer.
+	/// </summary>
+	[Theory]
+	[InlineData(1)]
+	[InlineData(2)]
+	public void RejectsRepeatedWholeResourceTransfer(int moveIndex)
+	{
+		var (_, graph) = Lower("BoundOwnedTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var moves = block.Instructions.OfType<MirStageMove>().ToArray();
+		Assert.Equal(3, moves.Length);
+		var source = Assert.IsType<MirLocalAddress>(Place(graph, moves[0].Source));
+		var repeated = Assert.IsType<MirLocalAddress>(Place(graph, moves[moveIndex].Source));
+		block = block with
+		{
+			Instructions = block.Instructions.SetItem(moves[moveIndex].Source.Ordinal, repeated with { Local = source.Local, IsWritable = source.IsWritable })
+		};
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }, out _));
+	}
+
+	/// <summary>
+	/// An owning result is staged before cleanup. Its logical slot mask
+	/// is suspended independently of the action's ordinary value domain,
+	/// then restored exactly once by the selected continuation.
+	/// </summary>
+	[Fact]
+	public void StagedArrayReturnSurvivesCleanupInvocation()
+	{
+		var (_, graph) = Lower("BoundStagedArrayReturn", "Make");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirEnterCleanup { Staged: not null });
+		var enter = Assert.IsType<MirEnterCleanup>(block.Terminator);
+		var staged = enter.Staged!.Value;
+		var continuation = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirCleanupValue>().Any());
+		var resumed = Assert.Single(continuation.Instructions.OfType<MirCleanupValue>());
+		Assert.Equal(block.Id, resumed.Invocation);
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), true);
+		var mask = MirArrayStateFlow.Mask.Live.Set(1, MirArrayStateFlow.Availability.Unavailable);
+		var initial = MirArrayStateFlow.Snapshot.Empty;
+		var state = initial with { Values = initial.Values.Add(staged, mask) };
+		state = flow.Suspend(block.Id, staged, state);
+		Assert.DoesNotContain(staged, state.Values.Keys);
+		Assert.Same(mask, state.Suspended[block.Id]);
+		var ordinal = continuation.Instructions.IndexOf(resumed);
+		Assert.True(flow.Apply(continuation, ordinal, [], ref state, true));
+		Assert.Empty(state.Suspended);
+		Assert.Same(mask, state.Values[new MirValueId(continuation.Id, ordinal)]);
+		Assert.False(flow.Apply(continuation, ordinal, [], ref state, true));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");

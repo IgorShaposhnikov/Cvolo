@@ -6,8 +6,8 @@ using Cvolo.Analysis.Symbols.Base;
 namespace Cvolo.Analysis.MIR;
 
 /// <summary>
-/// Tracks definite availability facts for direct fixed-array and finite
-/// struct owners within the cleanup activation traversal. A transfer preserves holes;
+/// Tracks definite availability facts for direct whole owners, fixed arrays
+/// and finite struct trees in the cleanup activation traversal. A transfer preserves holes;
 /// joins retain only common facts. Unknown facts are not liveness proofs.
 /// This is not the final effect, borrow or runtime state analysis.
 /// </summary>
@@ -96,6 +96,13 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		/// </summary>
 		internal ImmutableHashSet<HirLocalId> Exposed { get; init; } = ImmutableHashSet<HirLocalId>.Empty;
 
+		/// <summary>
+		/// Staged results suspended in a specific cleanup invocation. These
+		/// masks are not ordinary SSA values and cannot be consumed by the
+		/// action's own instructions or passed as its ordinary arguments.
+		/// </summary>
+		internal ImmutableDictionary<MirBlockId, Mask> Suspended { get; init; } = ImmutableDictionary<MirBlockId, Mask>.Empty;
+
 		internal static Snapshot Empty => new(ImmutableDictionary<HirLocalId, Mask>.Empty, ImmutableDictionary<MirValueId, Mask>.Empty);
 
 		internal Snapshot Join(Snapshot other)
@@ -109,17 +116,19 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			return new Snapshot(JoinFacts(Locals, other.Locals), JoinFacts(Values, other.Values))
 			{
 				PendingCaptures = pending,
-				Exposed = Exposed.Union(other.Exposed)
+				Exposed = Exposed.Union(other.Exposed),
+				Suspended = JoinFacts(Suspended, other.Suspended, retainUnknown: true)
 			};
 		}
 
 		internal bool Equivalent(Snapshot other)
 		{
 			return SameFacts(Locals, other.Locals) && SameFacts(Values, other.Values)
-				&& SameFacts(PendingCaptures, other.PendingCaptures) && Exposed.SetEquals(other.Exposed);
+				&& SameFacts(PendingCaptures, other.PendingCaptures) && Exposed.SetEquals(other.Exposed)
+				&& SameFacts(Suspended, other.Suspended);
 		}
 
-		private static ImmutableDictionary<TKey, Mask> JoinFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right) where TKey : notnull
+		private static ImmutableDictionary<TKey, Mask> JoinFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right, bool retainUnknown = false) where TKey : notnull
 		{
 			var result = ImmutableDictionary.CreateBuilder<TKey, Mask>();
 			foreach (var (key, first) in left)
@@ -128,7 +137,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 					continue;
 
 				var common = first.Join(second);
-				if (!common.Equivalent(Mask.Unknown))
+				if (retainUnknown || !common.Equivalent(Mask.Unknown))
 					result.Add(key, common);
 			}
 
@@ -142,6 +151,35 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	}
 
 	/// <summary>
+	/// Whole-value parameters without a partial-state ABI start live.
+	/// Direct array parameters retain their incoming unknown slot mask.
+	/// </summary>
+	internal Snapshot Entry()
+	{
+		var locals = ImmutableDictionary.CreateBuilder<HirLocalId, Mask>();
+		foreach (var local in body.Locals)
+		{
+			if (local.IsParameter && IsWholeOwner(local.Type))
+				locals.Add(local.Id, Mask.Live);
+		}
+
+		return Snapshot.Empty with { Locals = locals.ToImmutable() };
+	}
+
+	/// <summary>
+	/// Moves the staged mask out of the ordinary value domain when the
+	/// corresponding ownership token is consumed by MirEnterCleanup.
+	/// </summary>
+	internal Snapshot Suspend(MirBlockId invocation, MirValueId value, Snapshot state)
+	{
+		if (Instruction(value) is not MirValueInstruction instruction || !TracksState(instruction.Type))
+			return state;
+
+		var mask = state.Values.GetValueOrDefault(value, Mask.Unknown);
+		return state with { Values = state.Values.Remove(value), Suspended = state.Suspended.SetItem(invocation, mask) };
+	}
+
+	/// <summary>
 	/// Applies transfer effects without reading payload. Validation occurs
 	/// after the worklist reaches its fixed point.
 	/// </summary>
@@ -151,6 +189,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		var values = state.Values;
 		var pending = state.PendingCaptures;
 		var exposed = state.Exposed;
+		var suspended = state.Suspended;
 		var id = new MirValueId(block.Id, ordinal);
 		var instruction = block.Instructions[ordinal];
 		switch (instruction)
@@ -201,6 +240,17 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 			}
 
+			case MirStageMove move when Instruction(move.Source) is MirLocalAddress root && IsWholeOwner(root.Type):
+			{
+				var mask = locals.GetValueOrDefault(root.Local, Mask.Unknown);
+				if (validate && (mask.RootMoved || mask.At(0) == Availability.Unavailable))
+					return false;
+
+				locals = locals.SetItem(root.Local, Mask.Moved);
+				values = values.SetItem(id, Mask.Live);
+				break;
+			}
+
 			case MirStageMove move:
 			{
 				if (DirectArray(move.Source) is not { } source)
@@ -243,8 +293,26 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				values = values.SetItem(id, pending.GetValueOrDefault(take.Source, Mask.Unknown));
 				break;
 
+			case MirInitialize initialize when IsWholeOwner(body.Locals[initialize.Local.Ordinal].Type):
+			{
+				var previous = locals.GetValueOrDefault(initialize.Local, Mask.Unknown);
+				if (validate && previous.At(0) == Availability.Live)
+					return false;
+
+				locals = locals.SetItem(initialize.Local, Mask.Live);
+				break;
+			}
+
 			case MirInitialize initialize when TracksState(body.Locals[initialize.Local.Ordinal].Type):
 				locals = locals.SetItem(initialize.Local, values.GetValueOrDefault(initialize.Value, Mask.Unknown));
+				break;
+
+			case MirInstallReplacement install when Instruction(install.Destination) is MirLocalAddress root && IsWholeOwner(root.Type):
+				locals = locals.SetItem(root.Local, Mask.Live);
+				break;
+
+			case MirConstructInto construct when Instruction(construct.Destination) is MirLocalAddress root && IsWholeOwner(root.Type):
+				locals = locals.SetItem(root.Local, Mask.Live);
 				break;
 
 			case MirBeginReplacement begin when DirectStruct(begin.Destination) is { } field:
@@ -325,16 +393,25 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 			case MirCleanupValue resumed when TracksState(resumed.Type):
 			{
-				var enter = (MirEnterCleanup)body.Blocks[resumed.Invocation.Ordinal].Terminator;
-				if (enter.Staged is { } staged)
+				if (!suspended.TryGetValue(resumed.Invocation, out var mask))
 				{
-					values = values.SetItem(id, values.GetValueOrDefault(staged, Mask.Unknown)).Remove(staged);
+					if (validate)
+						return false;
+
+					mask = Mask.Unknown;
 				}
+
+				values = values.SetItem(id, mask);
+				suspended = suspended.Remove(resumed.Invocation);
 
 				break;
 			}
 
 			case MirBlockParameter:
+				break;
+
+			case MirValueInstruction value when IsWholeOwner(value.Type):
+				values = values.SetItem(id, Mask.Live);
 				break;
 
 			case MirValueInstruction value when TracksState(value.Type):
@@ -350,7 +427,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			values = values.Remove(operand);
 		}
 
-		state = new Snapshot(locals, values) { PendingCaptures = pending, Exposed = exposed };
+		state = new Snapshot(locals, values) { PendingCaptures = pending, Exposed = exposed, Suspended = suspended };
 		return true;
 
 		void Expose(HirLocalId local)
@@ -406,7 +483,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				values = values.SetItem(parameter, state.Values.GetValueOrDefault(edge.Arguments[index], Mask.Unknown));
 		}
 
-		return new Snapshot(locals, values) { PendingCaptures = state.PendingCaptures, Exposed = exposed };
+		return new Snapshot(locals, values) { PendingCaptures = state.PendingCaptures, Exposed = exposed, Suspended = state.Suspended };
 	}
 
 	/// <summary>
@@ -513,7 +590,19 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// </summary>
 	private bool TracksState(TypeIdentity type)
 	{
-		return IsArray(type) || HasFieldState(type);
+		return IsArray(type) || HasFieldState(type) || IsWholeOwner(type);
+	}
+
+	/// <summary>
+	/// Tracks whole-value responsibilities whose approved transfer does
+	/// not carry independent field or element state. No new partial
+	/// aggregate or callable ABI is implied by this classification.
+	/// </summary>
+	private bool IsWholeOwner(TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null }
+			or HirOptionShape or HirResultShape or HirUnionShape
+			&& MirTypeContracts.IsOwned(type, body.StorageShapes);
 	}
 
 	private bool HasFieldState(TypeIdentity type)
