@@ -97,6 +97,10 @@ internal static class HirVerifier
 				|| (operation is HirDefault) != operation.Origin.DefaultParameter.HasValue)
 				return false;
 
+			if (operation is HirPlace sinkPlace && IsFormatterStorage(body, sinkPlace.Type)
+				|| operation is HirValue sinkValue && IsFormatterStorage(body, sinkValue.Type))
+				return false;
+
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
 				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue)))
@@ -821,7 +825,8 @@ internal static class HirVerifier
 				case HirTryStep step:
 				{
 					if (Operand(step.Call) is not HirCall resultCall || !ReferenceEquals(resultCall.Selection, step.Selection.Selection)
-						|| resultCall.Origin != step.Selection.Origin || !step.Selection.ErrorCleanup.IsEmpty
+						|| resultCall.Origin != step.Selection.Origin
+						|| step.Selection.Disposition == HirResultDisposition.Raw && (!step.ErrorDefers.IsEmpty || !step.Selection.ErrorCleanup.IsEmpty)
 						|| body.StorageShapes.GetValueOrDefault(resultCall.Type) is not HirResultShape resultShape || resultShape != step.Selection.Shape)
 						return false;
 
@@ -855,12 +860,21 @@ internal static class HirVerifier
 						return false;
 
 					var errors = new List<TypeIdentity>();
+					var registered = new List<HirDefer>();
 					for (var ordinal = 0; ordinal < attempt.Body.Statements.Length; ordinal++)
 					{
-						if (body.GetOperation(attempt.Body.Statements[ordinal]) is not HirTryStep step)
+						var statement = body.GetOperation(attempt.Body.Statements[ordinal]);
+						if (statement is HirDefer defer && defer.Scope == attempt.Body.Id)
+							registered.Add(defer);
+
+						if (statement is not HirTryStep step)
 							continue;
 
-						if (step.Selection.StatementOrdinal != ordinal)
+						var expected = step.Selection.Disposition == HirResultDisposition.Raw ? Array.Empty<HirDefer>()
+							: registered.AsEnumerable().Reverse().ToArray();
+						if (step.Selection.StatementOrdinal != ordinal
+							|| !step.ErrorDefers.SequenceEqual(expected.Select(defer => defer.Id))
+							|| !step.Selection.ErrorCleanup.SequenceEqual(expected.Select(defer => defer.Action.Origin)))
 							return false;
 
 						if (step.Selection.Disposition != HirResultDisposition.Raw && !errors.Contains(step.Selection.Shape.Err.Payload))
@@ -916,6 +930,16 @@ internal static class HirVerifier
 
 					break;
 				}
+
+				case HirDefer defer:
+					if (!ReferenceEquals(defer.Scope.Revision, body.Revision) || defer.Scope.Ordinal < 0
+						|| defer.Captures.Distinct().Count() != defer.Captures.Length
+						|| defer.Captures.Any(capture => Local(capture) is not { IsParameter: false, IsMutable: false } local
+							|| !(IsScalar(local.Type) || local.Type.Equals(TypeSymbol.String.Identity) || IsOwned(body, local.Type)))
+						|| !CheckRegion(defer.Action, index))
+						return false;
+
+					break;
 
 				case HirBlock block:
 					if (block.IsUnsafe && block.IsBreakTarget || !CheckRegion(block.Body, index))
@@ -1012,13 +1036,12 @@ internal static class HirVerifier
 				case HirForeach loop:
 				{
 					var selection = loop.Selection;
-					if (selection.Origin != loop.Origin || selection.Enumerator is not null || selection.IsReferenceBinding
-						|| selection.CurrentReturnsReference || selection.BindingKind is not (ForEachVariableKind.Val or ForEachVariableKind.Var)
+					if (selection.Origin != loop.Origin || selection.Enumerator is not null || selection.CurrentReturnsReference
 						|| Use(loop.Collection) is not HirLocalPlace collection || !collection.Type.Equals(selection.Collection)
-						|| !MatchesForeachCollection(body, collection.Type, selection)
-						|| !selection.Binding.Equals(selection.Element) || Local(loop.Item) is not { IsParameter: false } item
+						|| !MatchesForeachCollection(body, collection.Type, selection) || !MatchesForeachItem(body, selection)
+						|| Local(loop.Item) is not { IsParameter: false } item
 						|| !item.Type.Equals(selection.Binding) || item.Origin != loop.Origin
-						|| item.IsMutable != (selection.BindingKind == ForEachVariableKind.Var)
+						|| item.IsMutable != (selection.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar)
 						|| !CheckRegion(loop.Body, index) || loop.Body.Statements.Any(statement => statement.Ordinal <= loop.Collection.Ordinal))
 						return false;
 
@@ -1034,6 +1057,14 @@ internal static class HirVerifier
 					if (local is null || local.IsParameter || IsOwned(body, local.Type) && declaration.Initializer is null
 						&& body.StorageShapes.GetValueOrDefault(local.Type) is not HirArrayShape)
 						return false;
+
+					if (body.StorageShapes.GetValueOrDefault(local.Type) is HirFormatterShape)
+					{
+						if (declaration.Initializer is not null)
+							return false;
+
+						break;
+					}
 
 					if (declaration.Initializer is { } initializer)
 					{
@@ -1062,6 +1093,29 @@ internal static class HirVerifier
 					}
 
 					break;
+
+				case HirFormatterWrite write:
+				{
+					if (Local(write.Receiver) is not { } receiver || !IsFormatterStorage(body, receiver.Type)
+						|| write.Segments.IsDefaultOrEmpty)
+						return false;
+
+					var previous = -1;
+					foreach (var segment in write.Segments)
+					{
+						if (segment is HirFormatterText { Text: not null })
+							continue;
+
+						if (segment is not HirFormatterValue formattedValue || formattedValue.Value.Ordinal <= previous
+							|| Operand(formattedValue.Value) is not { } operand || !operand.Type.Equals(formattedValue.Selection.Type)
+							|| !IsValidFormatting(body, formattedValue.Selection))
+							return false;
+
+						previous = formattedValue.Value.Ordinal;
+					}
+
+					break;
+				}
 
 				case HirConsoleFormat formatting:
 					if (formatting.Context is not (FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine)
@@ -1110,19 +1164,33 @@ internal static class HirVerifier
 				return false;
 
 			var previous = -1;
+			var preceding = new List<HirOperationId>();
 			foreach (var statement in region.Statements)
 			{
 				if (!ReferenceEquals(statement.Revision, body.Revision) || statement.Ordinal <= previous
 					|| statement.Ordinal >= owner || body.Operations[statement.Ordinal] is HirValue or HirPlace)
 					return false;
 
+				if (body.GetOperation(statement) is HirDefer registration
+					&& ((!registration.IsTargeted || registration.Captures.Length != 0) && registration.Scope != region.Id
+						|| registration.Captures.Length > preceding.Count
+						|| !preceding.TakeLast(registration.Captures.Length).Select(body.GetOperation)
+							.OfType<HirDeclaration>().Where(declaration => declaration.Initializer is { } value
+								&& (!IsOwned(body, body.Locals[declaration.Local.Ordinal].Type) || body.GetOperation(value) is HirOwnedMove))
+							.Select(declaration => declaration.Local).SequenceEqual(registration.Captures)))
+					return false;
+
 				uses[statement.Ordinal]++;
 				previous = statement.Ordinal;
+				preceding.Add(statement);
 			}
 
-			var cleanup = region.Statements.Select(statement => body.GetOperation(statement)).OfType<HirDeclaration>()
-				.Where(declaration => IsOwned(body, body.Locals[declaration.Local.Ordinal].Type))
-				.Select(declaration => declaration.Local).Reverse();
+			var cleanup = region.Statements.Select(body.GetOperation).Select(operation => operation switch
+			{
+				HirDeclaration declaration => declaration.Local,
+				HirTryStep step => step.Local,
+				_ => null
+			}).OfType<HirLocalId>().Where(local => IsOwned(body, body.Locals[local.Ordinal].Type)).Reverse();
 
 			if (region.Id == body.Root.Id)
 				cleanup = cleanup.Concat(body.Locals.Where(local => local.IsParameter && IsOwned(body, local.Type)).Reverse().Select(local => local.Id));
@@ -1213,6 +1281,7 @@ internal static class HirVerifier
 					&& (IsScalar(callable.ReturnType) || callable.ReturnType.Equals(TypeSymbol.Void.Identity))
 					&& callable.Parameters.All(IsScalar)
 					&& (callable.NativeAbi is null || callable.NativeAbi.MatchesNativeSourceSignature(callable.ReturnType, callable.Parameters)),
+				HirFormatterShape => type.IsNominalDeclaration && ReferenceEquals(type.Universe, body.Signature.Callable.Universe),
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
 					&& body.StorageShapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
 				_ => false
@@ -1227,6 +1296,17 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
+	/// A formatter receiver is a sink local or a reference to that sink,
+	/// not an ordinary materializable value or place.
+	/// </summary>
+	private static bool IsFormatterStorage(HirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirFormatterShape
+			|| body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape reference
+				&& body.StorageShapes.GetValueOrDefault(reference.Referent) is HirFormatterShape;
+	}
+
+	/// <summary>
 	/// Checks recursive formatting against the same logical storage contracts
 	/// used by construction and projection. No conformance lookup is allowed.
 	/// </summary>
@@ -1236,6 +1316,7 @@ internal static class HirVerifier
 		{
 			HirPrimitiveFormatting primitive => IsScalar(primitive.Type),
 			HirStringFormatting text => text.Type.Equals(TypeSymbol.String.Identity),
+			HirMemberFormatting member => IsValidMemberFormatting(body, member),
 			HirOptionFormatting option => body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape shape
 				&& option.SomeOrdinal == shape.SomeOrdinal && option.NoneOrdinal == shape.NoneOrdinal
 				&& option.Payload.Type.Equals(shape.Payload) && option.Open == "Some(" && option.Close == ")" && option.NoneText == "None"
@@ -1247,6 +1328,34 @@ internal static class HirVerifier
 				&& IsValidFormatting(body, result.Success) && IsValidFormatting(body, result.Error),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Checks the frozen member's actual receiver, result and implicit sink
+	/// signature. The selection is already bound; no conformance lookup occurs.
+	/// </summary>
+	private static bool IsValidMemberFormatting(HirBody body, HirMemberFormatting member)
+	{
+		var signature = member.Target;
+		if (signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
+			|| signature.Parameters.IsEmpty || signature.Parameters.Any(parameter => parameter.Default is not null)
+			|| IsOwned(body, member.Type) || !IsStorage(body, member.Type))
+			return false;
+
+		var receiver = signature.Parameters[0];
+		if (receiver.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+			|| !receiver.Type.MatchesReference(member.Type, receiver.PassingMode == HirPassingMode.MutableReference))
+			return false;
+
+		if (member.Kind == FormattingOperationKind.IStringable)
+			return member.Formatter is null && signature.Parameters.Length == 1 && signature.ReturnType.Equals(TypeSymbol.String.Identity);
+
+		return member.Kind == FormattingOperationKind.IFormattable && signature.Parameters.Length == 2
+			&& signature.ReturnType.Equals(TypeSymbol.Void.Identity) && member.Formatter is { IsNominalDeclaration: true } formatter
+			&& ReferenceEquals(formatter.Universe, body.Signature.Callable.Universe)
+			&& body.StorageShapes.GetValueOrDefault(formatter) is HirFormatterShape
+			&& signature.Parameters[1] is { PassingMode: HirPassingMode.MutableReference } sink
+			&& sink.Type.MatchesReference(formatter, true);
 	}
 
 	/// <summary>
@@ -1312,6 +1421,22 @@ internal static class HirVerifier
 			HirSliceShape slice => selection.Extent is null && slice.Element.Equals(selection.Element),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Verifies the selected per-iteration element contract independently
+	/// of the local's name or the underlying collection representation.
+	/// </summary>
+	private static bool MatchesForeachItem(HirBody body, HirForeachPlan selection)
+	{
+		if (!selection.IsReferenceBinding)
+			return selection.BindingKind is ForEachVariableKind.Val or ForEachVariableKind.Var
+				&& selection.Binding.Equals(selection.Element) && !IsOwned(body, selection.Element);
+
+		return selection.BindingKind == ForEachVariableKind.RefVar && IsScalar(selection.Element)
+			&& selection.Binding.MatchesReference(selection.Element, true)
+			&& body.StorageShapes.GetValueOrDefault(selection.Binding) is HirReferenceShape { IsMutable: true } reference
+			&& reference.Referent.Equals(selection.Element);
 	}
 
 	/// <summary>
@@ -1844,6 +1969,7 @@ internal static class HirVerifier
 		var visible = new HashSet<HirLocalId>(declared);
 		var targets = new Dictionary<HirRegionId, bool>();
 		var unsafeDepth = body.AllowsUnsafe ? 1 : 0;
+		var deferDepth = 0;
 		return VisitRegion(body.Root) && declared.Count == body.Locals.Length;
 
 		bool VisitRegion(HirRegion region, bool? isLoopTarget = null, bool isTryBody = false)
@@ -1985,8 +2111,33 @@ internal static class HirVerifier
 			}
 		}
 
+		bool VisitDefer(HirDefer defer)
+		{
+			if (deferDepth != 0 || !defer.Captures.All(visible.Contains)
+				|| defer.IsTargeted && !targets.ContainsKey(defer.Scope))
+				return false;
+
+			var outer = visible.ToArray();
+			visible.Clear();
+			visible.UnionWith(defer.Captures);
+			deferDepth++;
+			try
+			{
+				return VisitRegion(defer.Action);
+			}
+			finally
+			{
+				deferDepth--;
+				visible.Clear();
+				visible.UnionWith(outer);
+			}
+		}
+
 		bool Visit(HirOperationId id)
 		{
+			if (deferDepth > 0 && body.GetOperation(id) is HirReturn or HirJump or HirTry)
+				return false;
+
 			return body.GetOperation(id) switch
 			{
 				HirLocalReference reference => visible.Contains(reference.Local),
@@ -2047,7 +2198,10 @@ internal static class HirVerifier
 				HirReturn { Value: { } value } => Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),
+				HirFormatterWrite write => visible.Contains(write.Receiver)
+					&& write.Segments.OfType<HirFormatterValue>().All(segment => Visit(segment.Value)),
 				HirBlock block => VisitBlock(block),
+				HirDefer defer => VisitDefer(defer),
 				HirIf branch => VisitIf(branch),
 				HirSwitch dispatch => VisitSwitch(dispatch),
 				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),

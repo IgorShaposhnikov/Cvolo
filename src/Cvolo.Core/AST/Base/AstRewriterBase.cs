@@ -147,7 +147,12 @@ public abstract class AstRewriterBase
 		if (node is BlockStatementSyntax block)
 		{
 			var rewrittenStatements = block.Statements.Select(Rewrite).ToList();
-			return new BlockStatementSyntax(block.Span, rewrittenStatements);
+			return new BlockStatementSyntax(block.Span, rewrittenStatements)
+			{
+				DeferredAction = block.DeferredAction,
+				IsDeferRegistration = block.IsDeferRegistration,
+				IsFinallyExitCopy = block.IsFinallyExitCopy
+			};
 		}
 
 		if (node is LabeledBlockStatementSyntax labeledBlock)

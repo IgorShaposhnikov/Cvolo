@@ -2510,4 +2510,133 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("10\n1\n2\n5\n3\n4", output.Trim().Replace("\r\n", "\n"));
 	}
+
+	/// <summary>
+	/// Legacy exit copies do not become eager HIR calls. Each registration
+	/// owns one action and captures the snapshot from its own region.
+	/// </summary>
+	[Fact]
+	public void DeferBodyRetainsRegistrationAndSnapshots()
+	{
+		var (_, context) = AnalyzeProject("Defer/BoundDeferRegistration.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var outer = Assert.Single(body.Root.Statements.Select(body.GetOperation).OfType<HirDefer>());
+		var branch = Assert.Single(body.Operations.OfType<HirIf>());
+		var inner = Assert.Single(branch.Then.Statements.Select(body.GetOperation).OfType<HirDefer>());
+		Assert.Equal(body.Root.Id, outer.Scope);
+		Assert.Equal(branch.Then.Id, inner.Scope);
+		Assert.NotEqual(Assert.Single(outer.Captures), Assert.Single(inner.Captures));
+		Assert.Equal(2, body.Operations.OfType<HirDefer>().Count());
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(outer.Id.Ordinal, outer with { Scope = inner.Scope })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(inner.Id.Ordinal, inner with { Captures = outer.Captures })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DeferRegistrationPreservesNativeExitOrder(string optimization)
+	{
+		const string file = "Defer/BoundDeferRegistration.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundDeferRegistration", "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("2\n9\n1\n3\n4", output.Trim().Replace("\r\n", "\n"));
+	}
+
+	/// <summary>
+	/// The selected outer target is independent of the executing inner
+	/// block. A resource snapshot is an actual consuming local declaration.
+	/// </summary>
+	[Theory]
+	[InlineData("Targeted", true)]
+	[InlineData("Captured", false)]
+	public void DeferRetainsTargetAndOwnedSnapshot(string name, bool targeted)
+	{
+		var (_, context) = AnalyzeProject("Defer/BoundDeferTargets.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var registration = Assert.Single(body.Operations.OfType<HirDefer>());
+		Assert.Equal(targeted, registration.IsTargeted);
+
+		if (targeted)
+		{
+			var outer = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.IsBreakTarget);
+			Assert.Equal(outer.Body.Id, registration.Scope);
+			Assert.Empty(registration.Captures);
+			Assert.False(HirVerifier.IsValid(body with
+			{
+				Operations = body.Operations.SetItem(registration.Id.Ordinal, registration with { Scope = body.Root.Id })
+			}));
+		}
+		else
+		{
+			var capture = Assert.Single(registration.Captures);
+			var snapshot = Assert.Single(body.Operations.OfType<HirDeclaration>(), local => local.Local == capture);
+			Assert.IsType<HirOwnedMove>(body.GetOperation(snapshot.Initializer!.Value));
+			Assert.Contains(capture, body.Root.OwnedCleanup);
+		}
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DeferTargetsPreserveNativeCleanup(string optimization)
+	{
+		const string file = "Defer/BoundDeferTargets.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundDeferTargets", "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n3\n4\n5\n105", output.Trim().Replace("\r\n", "\n"));
+	}
+
+	/// <summary>
+	/// Checked Err exits refer to registrations in LIFO order; raw Result
+	/// calls do not leave the success region or activate its actions.
+	/// </summary>
+	[Fact]
+	public void CheckedResultRetainsRegisteredDeferActions()
+	{
+		var (_, context) = AnalyzeProject("Finally/BoundResultErrorDefers.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Run");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var attempt = Assert.Single(body.Operations.OfType<HirTry>());
+		Assert.NotNull(attempt.Finally);
+		var registrations = attempt.Body.Statements.Select(body.GetOperation).OfType<HirDefer>().ToArray();
+		var steps = attempt.Body.Statements.Select(body.GetOperation).OfType<HirTryStep>().ToArray();
+		Assert.Equal(3, registrations.Length);
+		Assert.Equal(3, steps.Length);
+		Assert.Equal(registrations[0].Id, Assert.Single(steps[0].ErrorDefers));
+		Assert.Empty(steps[1].ErrorDefers);
+		Assert.Equal(new[] { registrations[1].Id, registrations[0].Id }, steps[2].ErrorDefers.ToArray());
+
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(steps[2].Id.Ordinal, steps[2] with
+			{
+				ErrorDefers = [.. steps[2].ErrorDefers.Reverse()]
+			})
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(steps[1].Id.Ordinal, steps[1] with { ErrorDefers = steps[0].ErrorDefers })
+		}));
+	}
 }

@@ -98,4 +98,33 @@ public sealed class BoundForeachTests : CompilerTestBase
 		var (runCode, _) = ExecuteBinary("BoundForeachBody", "ForEach");
 		Assert.Equal(0, runCode);
 	}
+
+	/// <summary>
+	/// The array iteration's mutable reference is the selected element
+	/// loan, not a detached mutable value or an independent local slot.
+	/// </summary>
+	[Fact]
+	public void FixedArrayForeachRetainsReferenceBinding()
+	{
+		var (_, context) = AnalyzeProject("ForEach/RefVarArray.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var loop = Assert.Single(body.Operations.OfType<HirForeach>(), candidate => candidate.Selection.IsReferenceBinding);
+		Assert.Equal(ForEachVariableKind.RefVar, loop.Selection.BindingKind);
+		Assert.Equal(5, loop.Selection.Extent);
+		Assert.Equal(TypeSymbol.Int.Identity, loop.Selection.Element);
+		var binding = Assert.IsType<HirReferenceShape>(body.StorageShapes[loop.Selection.Binding]);
+		Assert.True(binding.IsMutable);
+		Assert.Equal(loop.Selection.Element, binding.Referent);
+		Assert.Equal(binding.Type, body.Locals[loop.Item.Ordinal].Type);
+		Assert.Contains(body.Operations.OfType<HirAssignment>(), assignment => body.GetOperation(assignment.Place) is HirDereferencePlace { IsWritable: true });
+
+		var copied = loop with { Selection = loop.Selection with { IsReferenceBinding = false } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(loop.Id.Ordinal, copied) }));
+		var wrongCapability = binding with { IsMutable = false };
+		Assert.False(HirVerifier.IsValid(body with { StorageShapes = body.StorageShapes.SetItem(binding.Type, wrongCapability) }));
+	}
 }

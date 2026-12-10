@@ -27,6 +27,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Stack<Dictionary<string, HirLocal>> _scopes = new();
 	private readonly Stack<(HirRegionId Region, string? Label, bool IsLoop)> _targets = new();
 	private readonly Stack<HirRegionId> _switchTargets = new();
+	private readonly Dictionary<DeferSite, BlockStatementSyntax> _deferActions = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
 	private int _regionCount;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
@@ -81,8 +83,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			initializer = Add(new HirExpressionStatement(NextId(), Origin(delegation), invocation.Id)).Id;
 		}
 
+		if (!PrepareDeferActions(declaration.Body))
+			return null;
+
 		var root = BindRegion(declaration.Body, NewRegion(), nested: false, prefix: initializer);
-		if (root is null)
+		if (root is null || _boundDefers.Count != _deferActions.Count)
 			return null;
 
 		var signature = Signature(callable);
@@ -289,11 +294,25 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		if (type is not PointerTypeSymbol reference
 			|| !(CaptureEnum(reference.ReferencedType) || CaptureFixedArray(reference.ReferencedType)
-				|| CaptureOption(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)))
+				|| CaptureOption(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)
+				|| CaptureFormatter(reference.ReferencedType)))
 			return false;
 
 		_shapes.Add(type.Identity, new HirReferenceShape(type.Identity, reference.ReferencedType.Identity, reference.IsMutable));
 		return true;
+	}
+
+	/// <summary>
+	/// Captures the canonical sink without exposing its runtime layout.
+	/// Only a reference parameter or a default local may supply a receiver.
+	/// </summary>
+	private bool CaptureFormatter(TypeSymbol type)
+	{
+		if (type is not StructTypeSymbol { IsCanonicalFormatter: true } || !type.Identity.IsNominalDeclaration)
+			return false;
+
+		_shapes.TryAdd(type.Identity, new HirFormatterShape(type.Identity));
+		return _shapes[type.Identity] is HirFormatterShape;
 	}
 
 	/// <summary>
@@ -463,10 +482,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 		else
 		{
-			root = lambda.BlockBody is { } block ? BindRegion(block, NewRegion(), nested: false) : null;
+			root = lambda.BlockBody is { } block && PrepareDeferActions(block)
+				? BindRegion(block, NewRegion(), nested: false) : null;
 		}
 
-		if (root is null)
+		if (root is null || _boundDefers.Count != _deferActions.Count)
 			return null;
 
 		var signature = new HirSignature(context.GetLambdaIdentity(lambda), "lambda", binding.ReturnType.Identity, parameters.ToImmutable());
@@ -735,6 +755,85 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Finds one already validated legacy copy of each source defer action.
+	/// Finally exit copies are not independent source registrations.
+	/// </summary>
+	private bool PrepareDeferActions(BlockStatementSyntax body)
+	{
+		var registrations = new HashSet<DeferSite>(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(body);
+		while (pending.TryPop(out var node))
+		{
+			if (node is LambdaExpressionSyntax or BlockStatementSyntax { IsFinallyExitCopy: true })
+				continue;
+			if (node is BlockStatementSyntax { DeferredAction: { } site } block)
+			{
+				if (block.IsDeferRegistration)
+				{
+					if (block.Statements.Count != 0 || !registrations.Add(site))
+						return false;
+				}
+				else
+				{
+					_deferActions.TryAdd(site, block);
+				}
+			}
+
+			foreach (var child in node.GetChildren().Reverse())
+				pending.Push(child);
+		}
+
+		return registrations.SetEquals(_deferActions.Keys);
+	}
+
+	/// <summary>
+	/// Binds the selected action once at its registration, with explicit
+	/// snapshot identities. The action region is not executed at this point.
+	/// </summary>
+	private HirOperationId? BindDefer(BlockStatementSyntax registration, HirRegionId scope)
+	{
+		if (registration.DeferredAction is not { } site || !_deferActions.TryGetValue(site, out var action)
+			|| !_boundDefers.Add(site))
+			return null;
+
+		var owner = scope;
+		if (site.TargetLabel is { } label)
+		{
+			var found = false;
+			foreach (var target in _targets)
+			{
+				if (target.Label != label)
+					continue;
+
+				owner = target.Region;
+				found = true;
+				break;
+			}
+
+			if (!found || owner != scope && site.Captures.Count != 0)
+				return null;
+		}
+
+		var captures = ImmutableArray.CreateBuilder<HirLocalId>();
+		foreach (var name in site.Captures)
+		{
+			if (FindLocal(name) is not { IsMutable: false, IsParameter: false } local
+				|| !(ScalarPrimitiveFacts.IsScalar(local.Type) || local.Type.Equals(TypeSymbol.String.Identity)
+					|| ownershipReady && IsOwnedStorage(local.Type)))
+				return null;
+
+			captures.Add(local.Id);
+		}
+
+		var region = BindRegion(action, NewRegion());
+		return region is null ? null : Add(new HirDefer(NextId(), Origin(registration), owner, captures.ToImmutable(), region)
+		{
+			IsTargeted = site.TargetLabel is not null
+		}).Id;
+	}
+
+	/// <summary>
 	/// Binds a lexical region using already selected child operations. Branch
 	/// bodies must be blocks, matching the scope boundaries of validation.
 	/// </summary>
@@ -751,6 +850,26 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			foreach (var statement in block.Statements)
 			{
+				if (statement is BlockStatementSyntax { IsFinallyExitCopy: true })
+					continue;
+
+				if (statement is BlockStatementSyntax { DeferredAction: { } site } deferred)
+				{
+					if (deferred.IsDeferRegistration)
+					{
+						if (BindDefer(deferred, id) is not { } registration)
+							return null;
+
+						statements.Add(registration);
+					}
+					else if (!_deferActions.ContainsKey(site))
+					{
+						return null;
+					}
+
+					continue;
+				}
+
 				if (BindStatement(statement) is not { } operation)
 					return null;
 
@@ -823,6 +942,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol)
 					|| symbol.IsHeapAllocated || symbol.Type is SliceTypeSymbol)
 					return null;
+
+				if (symbol.Type is StructTypeSymbol { IsCanonicalFormatter: true })
+				{
+					if (declaration.Initializer is not null || !CaptureFormatter(symbol.Type)
+						|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var sink))
+						return null;
+
+					return Add(new HirDeclaration(NextId(), Origin(statement), sink.Id, null)).Id;
+				}
 
 				if (OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
 				{
@@ -962,8 +1090,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
 			}
 
+			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when context.ResolvedFormatterInterpolations.TryGetValue(call, out var interpolation):
+				return BindFormatterInterpolation(call, interpolation);
+
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when context.ResolvedFormattingOperations.TryGetValue(call, out var formatting):
-				return BindConsoleFormat(call, formatting);
+				return formatting.Context == FormattingContextKind.FormatterWrite
+					? BindFormatterValue(call, formatting) : BindConsoleFormat(call, formatting);
 
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
@@ -1130,15 +1262,100 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Resolves only the lexical receiver of an already selected formatter
+	/// call. Dotted projections and globals are not admitted by this seam.
+	/// </summary>
+	private HirLocal? FindFormatterReceiver(CallExpressionSyntax call)
+	{
+		const string suffix = ".Write";
+		if (!call.FunctionName.EndsWith(suffix, StringComparison.Ordinal)
+			|| FindLocal(call.FunctionName[..^suffix.Length]) is not { } receiver)
+			return null;
+
+		return _shapes.GetValueOrDefault(receiver.Type) switch
+		{
+			HirFormatterShape => receiver,
+			HirReferenceShape reference when _shapes.GetValueOrDefault(reference.Referent) is HirFormatterShape => receiver,
+			_ => null
+		};
+	}
+
+	private HirFormatterValue? BindFormatterSegment(ExpressionSyntax expression, ResolvedFormattingOperation operation)
+	{
+		if (CaptureFormatting(operation) is not { } selection || IsOwnedStorage(selection.Type)
+			|| BindValue(expression) is not { } value || !value.Type.Equals(selection.Type))
+			return null;
+
+		return new HirFormatterValue(value.Id, selection);
+	}
+
+	private HirOperationId? BindFormatterValue(CallExpressionSyntax call, ResolvedFormattingOperation operation)
+	{
+		if (FindFormatterReceiver(call) is not { } receiver || call.Arguments.Count != 1
+			|| BindFormatterSegment(call.Arguments[0], operation) is not { } value)
+			return null;
+
+		return Add(new HirFormatterWrite(NextId(), Origin(call), receiver.Id, [value])).Id;
+	}
+
+	/// <summary>
+	/// Preserves the selected segment order rather than evaluating every
+	/// expression before the first sink write.
+	/// </summary>
+	private HirOperationId? BindFormatterInterpolation(CallExpressionSyntax call, ResolvedFormatterInterpolationOperation interpolation)
+	{
+		if (FindFormatterReceiver(call) is not { } receiver || interpolation.Segments.Count == 0)
+			return null;
+
+		var segments = ImmutableArray.CreateBuilder<HirFormatterSegment>();
+		foreach (var segment in interpolation.Segments)
+		{
+			if (!segment.IsExpression)
+			{
+				if (segment.Expression is not null || segment.Operation is not null)
+					return null;
+
+				segments.Add(new HirFormatterText(segment.Text));
+				continue;
+			}
+
+			if (segment.Expression is not { } expression || segment.Operation is not { } operation
+				|| BindFormatterSegment(expression, operation) is not { } value)
+				return null;
+
+			segments.Add(value);
+		}
+
+		return Add(new HirFormatterWrite(NextId(), Origin(call), receiver.Id, segments.ToImmutable())).Id;
+	}
+
+	/// <summary>
 	/// Copies the resolver's recursive formatting selection, including the
 	/// exact nominal payload and delimiters, without checking conformance again.
 	/// </summary>
 	private HirFormattingPlan? CaptureFormatting(ResolvedFormattingOperation operation)
 	{
-		if (operation.TargetMethod is not null)
-			return null;
-
 		var type = operation.ValueType;
+		if (operation.TargetMethod is { } method)
+		{
+			if (!method.IsInstanceExtension || !IsStorage(type) || IsOwnedStorage(type.Identity)
+				|| method.Parameters.Count == 0 || method.Parameters[0].Type is not PointerTypeSymbol receiver
+				|| !receiver.ReferencedType.Identity.Equals(type.Identity) || method.Parameters.Any(parameter => parameter.HasDefault))
+				return null;
+
+			if (operation.Kind == FormattingOperationKind.IStringable && method.Parameters.Count == 1
+				&& method.ReturnType.Equals(TypeSymbol.String))
+				return new HirMemberFormatting(type.Identity, operation.Kind, Signature(method), null);
+
+			if (operation.Kind == FormattingOperationKind.IFormattable && method.Parameters.Count == 2
+				&& method.ReturnType.Equals(TypeSymbol.Void)
+				&& method.Parameters[1].Type is PointerTypeSymbol { IsMutable: true, ReferencedType: StructTypeSymbol { IsCanonicalFormatter: true } formatter }
+				&& CaptureFormatter(formatter))
+				return new HirMemberFormatting(type.Identity, operation.Kind, Signature(method), formatter.Identity);
+
+			return null;
+		}
+
 		if (operation.Kind == FormattingOperationKind.Primitive && IsScalar(type))
 			return new HirPrimitiveFormatting(type.Identity);
 
@@ -1164,14 +1381,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Attaches the selected Result plan to ordinary lexical regions. No
 	/// synthetic default slots, exception mechanism or new cleanup rules
-	/// are introduced. Prebinding cleanup snapshots require typed actions
-	/// before this adapter can admit them.
+	/// are introduced. Checked Err edges refer to the already registered
+	/// actions of the success region rather than cloned cleanup bodies.
 	/// </summary>
 	private HirOperationId? BindTry(TryStatementSyntax syntax)
 	{
 		if (context.GetTryPlan(syntax) is not { } plan || plan.Origin != Origin(syntax)
 			|| plan.Catches.Length != syntax.CatchClauses.Count || plan.HasFinally != (syntax.FinallyBody is not null)
-			|| plan.Steps.Any(step => !step.ErrorCleanup.IsEmpty || step.StatementOrdinal < 0 || step.StatementOrdinal >= syntax.Body.Statements.Count)
+			|| plan.Steps.Any(step => step.StatementOrdinal < 0 || step.StatementOrdinal >= syntax.Body.Statements.Count)
 			|| plan.Steps.Select(step => step.StatementOrdinal).Distinct().Count() != plan.Steps.Length)
 			return null;
 
@@ -1184,7 +1401,42 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			for (var index = 0; index < syntax.Body.Statements.Count; index++)
 			{
 				var statement = syntax.Body.Statements[index];
-				var operation = steps.TryGetValue(index, out var step) ? BindTryStep(statement, step) : BindStatement(statement);
+				if (statement is BlockStatementSyntax { IsFinallyExitCopy: true })
+					continue;
+
+				if (statement is BlockStatementSyntax { DeferredAction: { } site } deferred)
+				{
+					if (deferred.IsDeferRegistration)
+					{
+						if (BindDefer(deferred, bodyId) is not { } registration)
+							return null;
+
+						statements.Add(registration);
+					}
+					else if (!_deferActions.ContainsKey(site))
+					{
+						return null;
+					}
+
+					continue;
+				}
+
+				HirOperationId? operation;
+				if (steps.TryGetValue(index, out var step))
+				{
+					var errorDefers = step.Disposition == HirResultDisposition.Raw ? ImmutableArray<HirOperationId>.Empty
+						: [.. statements.Select(id => _operations[id.Ordinal]).OfType<HirDefer>()
+							.Where(defer => defer.Scope == bodyId).Reverse().Select(defer => defer.Id)];
+					if (!errorDefers.Select(id => ((HirDefer)_operations[id.Ordinal]).Action.Origin).SequenceEqual(step.ErrorCleanup))
+						return null;
+
+					operation = BindTryStep(statement, step with { StatementOrdinal = statements.Count }, errorDefers);
+				}
+				else
+				{
+					operation = BindStatement(statement);
+				}
+
 				if (operation is null)
 					return null;
 
@@ -1196,7 +1448,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_scopes.Pop();
 		}
 
-		var body = new HirRegion(bodyId, Origin(syntax.Body), statements.ToImmutable());
+		var ownedCleanup = statements.Select(id => _operations[id.Ordinal]).Select(operation => operation switch
+		{
+			HirDeclaration declaration => declaration.Local,
+			HirTryStep step => step.Local,
+			_ => null
+		}).OfType<HirLocalId>().Where(local => IsOwnedStorage(_locals[local.Ordinal].Type)).Reverse().ToImmutableArray();
+		var body = new HirRegion(bodyId, Origin(syntax.Body), statements.ToImmutable()) { OwnedCleanup = ownedCleanup };
 		var catches = ImmutableArray.CreateBuilder<HirCatchRegion>();
 		for (var index = 0; index < syntax.CatchClauses.Count; index++)
 		{
@@ -1240,7 +1498,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// The direct statement seam determines storage, but the existing plan
 	/// determines whether that storage receives the raw Result or Ok.
 	/// </summary>
-	private HirOperationId? BindTryStep(SyntaxNode statement, HirResultStep step)
+	private HirOperationId? BindTryStep(SyntaxNode statement, HirResultStep step, ImmutableArray<HirOperationId> errorDefers)
 	{
 		var syntax = statement switch
 		{
@@ -1291,21 +1549,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (step.Disposition != HirResultDisposition.CheckedDiscard && !consumed.Equals(step.Destination))
 			return null;
 
-		return Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place)).Id;
+		return Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place) { ErrorDefers = errorDefers }).Id;
 	}
 
 	/// <summary>
-	/// Lifts the array and slice detached-value subset of selected iteration.
-	/// Reference bindings and structural iterators still require explicit
-	/// lifetime and receiver operations.
+	/// Lifts the selected array and slice iteration contract. Reference
+	/// items are per-iteration loans, not detached copies of the element.
+	/// Structural enumerators still require their selected receiver operations.
 	/// </summary>
 	private HirOperationId? BindForeach(ForEachStatementSyntax syntax)
 	{
 		if (!context.ResolvedForeachPlans.TryGetValue(syntax, out var plan) || plan.Origin != Origin(syntax)
-			|| plan.Enumerator is not null || plan.IsReferenceBinding || plan.CurrentReturnsReference
-			|| plan.BindingKind is not (ForEachVariableKind.Val or ForEachVariableKind.Var)
-			|| !plan.Binding.Equals(plan.Element) || BindPlace(syntax.Collection) is not HirLocalPlace collection
-			|| !collection.Type.Equals(plan.Collection))
+			|| plan.Enumerator is not null || plan.CurrentReturnsReference
+			|| BindPlace(syntax.Collection) is not HirLocalPlace collection
+			|| !collection.Type.Equals(plan.Collection) || !CaptureForeachItem(plan))
 			return null;
 
 		var matches = _shapes.GetValueOrDefault(collection.Type) switch
@@ -1320,7 +1577,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		try
 		{
-			if (!AddLocal(syntax.ItemName, plan.Binding, syntax, false, plan.BindingKind == ForEachVariableKind.Var, out var item)
+			if (!AddLocal(syntax.ItemName, plan.Binding, syntax, false, plan.BindingKind is ForEachVariableKind.Var or ForEachVariableKind.RefVar, out var item)
 				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
 				return null;
 
@@ -1330,6 +1587,28 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			_scopes.Pop();
 		}
+	}
+
+	/// <summary>
+	/// Freezes the reference shape selected by ordinary foreach validation.
+	/// The existing iteration contract authorizes access to the current
+	/// element; the binding cannot outlive the loop body.
+	/// </summary>
+	private bool CaptureForeachItem(HirForeachPlan plan)
+	{
+		if (!plan.IsReferenceBinding)
+			return plan.BindingKind is ForEachVariableKind.Val or ForEachVariableKind.Var
+				&& plan.Binding.Equals(plan.Element) && !IsOwnedStorage(plan.Element);
+
+		if (plan.BindingKind != ForEachVariableKind.RefVar || !plan.Binding.MatchesReference(plan.Element, true)
+			|| !ScalarPrimitiveFacts.IsScalar(plan.Element))
+			return false;
+
+		if (_shapes.TryGetValue(plan.Binding, out var existing))
+			return existing is HirReferenceShape { IsMutable: true } reference && reference.Referent.Equals(plan.Element);
+
+		_shapes.Add(plan.Binding, new HirReferenceShape(plan.Binding, plan.Element, true));
+		return true;
 	}
 
 	/// <summary>

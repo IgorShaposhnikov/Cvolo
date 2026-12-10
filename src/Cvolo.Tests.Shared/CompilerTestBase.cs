@@ -13,8 +13,10 @@ public abstract class CompilerTestBase
 
 	private readonly CompilerHarness _compiler = new();
 
-	protected (IReadOnlyList<CompilationUnitSyntax>? AST, BindingContext Context) AnalyzeProject(string path) =>
-		_compiler.AnalyzeProject(path);
+	protected (IReadOnlyList<CompilationUnitSyntax>? AST, BindingContext Context) AnalyzeProject(string path, bool prepareExecution = false)
+	{
+		return _compiler.AnalyzeProject(path, prepareExecution);
+	}
 
 	protected (int ExitCode, string StdOut, string StdErr) RunCompiler(string sourcePath, params string[] extraArgs)
 	{

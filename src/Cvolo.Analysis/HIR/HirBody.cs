@@ -433,7 +433,15 @@ internal sealed record HirArrayReplication(HirOperationId Id, HirOrigin Origin, 
 /// evaluating the destination place or introducing the success local.
 /// </summary>
 internal sealed record HirTryStep(HirOperationId Id, HirOrigin Origin, HirResultStep Selection,
-	HirOperationId Call, HirLocalId? Local, HirOperationId? Place) : HirOperation(Id, Origin);
+	HirOperationId Call, HirLocalId? Local, HirOperationId? Place) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// Registered actions of the exited success region, in LIFO order.
+	/// These are non-consuming references to registration operations; raw
+	/// Result transport has no Err edge and therefore no exit actions.
+	/// </summary>
+	internal ImmutableArray<HirOperationId> ErrorDefers { get; init; } = [];
+}
 
 /// <summary>
 /// A selected error pattern and its lexical handler. A binding, if present,
@@ -481,6 +489,21 @@ internal sealed record HirCompoundAssignment(HirOperationId Id, HirOrigin Origin
 	TypeIdentity OperationType, string Operator, BuiltinBinaryOperatorKind Builtin, BinaryNumericConversionKind LeftConversion,
 	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics) : HirOperation(Id, Origin);
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin);
+
+/// <summary>
+/// Registers a deferred action on the executed path. Captures identify
+/// immutable snapshots initialized at this site; the action is a distinct
+/// lexical region invoked by exit elaboration in reverse registration order.
+/// </summary>
+internal sealed record HirDefer(HirOperationId Id, HirOrigin Origin, HirRegionId Scope,
+	ImmutableArray<HirLocalId> Captures, HirRegion Action) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// A targeted registration belongs to an enclosing labeled control
+	/// region, not necessarily the region that executes the registration.
+	/// </summary>
+	internal bool IsTargeted { get; init; }
+}
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin)
 {
 	/// <summary>
@@ -516,9 +539,10 @@ internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationI
 	HirRegion Body, HirOperationId Increment) : HirOperation(Id, Origin);
 
 /// <summary>
-/// Iterates a fixed array or slice place without copying its elements. Each
-/// iteration introduces a fresh detached item; continue advances the index.
-/// A fixed extent is part of the plan; a slice supplies its dynamic extent.
+/// Iterates a fixed array or slice place without copying the collection.
+/// Each iteration introduces the selected detached value or current-element
+/// reference. The item is visible only in the iteration body; continue
+/// advances the index. A slice supplies its dynamic extent.
 /// </summary>
 internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirForeachPlan Selection,
 	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin);
@@ -543,6 +567,18 @@ internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperati
 /// </summary>
 internal sealed record HirConsoleFormat(HirOperationId Id, HirOrigin Origin, HirOperationId Value,
 	FormattingContextKind Context, HirFormattingPlan Selection) : HirOperation(Id, Origin);
+
+internal abstract record HirFormatterSegment;
+internal sealed record HirFormatterText(string Text) : HirFormatterSegment;
+internal sealed record HirFormatterValue(HirOperationId Value, HirFormattingPlan Selection) : HirFormatterSegment;
+
+/// <summary>
+/// Writes directly to the selected lexical formatter. Resolve the receiver
+/// once, then evaluate and write each segment in source order. No aggregate
+/// load of the sink or intermediate interpolated string is implied.
+/// </summary>
+internal sealed record HirFormatterWrite(HirOperationId Id, HirOrigin Origin, HirLocalId Receiver,
+	ImmutableArray<HirFormatterSegment> Segments) : HirOperation(Id, Origin);
 
 internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
 
