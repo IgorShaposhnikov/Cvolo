@@ -59,6 +59,15 @@ public sealed class TypeIdentity : IEquatable<TypeIdentity>
 	internal bool IsNominalDeclaration => _kind == Kind.Declaration;
 
 	/// <summary>
+	/// Checks the argument of a closed single-parameter nominal application.
+	/// The declaration identity remains part of the enclosing type key.
+	/// </summary>
+	internal bool MatchesSingleTypeArgument(TypeIdentity argument)
+	{
+		return ConstructedArity == 1 && _components[1].Equals(argument);
+	}
+
+	/// <summary>
 	/// Checks the logical array contract without reconstructing a symbol or
 	/// consulting a layout service.
 	/// </summary>

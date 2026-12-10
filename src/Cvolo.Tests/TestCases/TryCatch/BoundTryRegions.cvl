@@ -1,0 +1,65 @@
+/// <summary>
+/// Feature: Nested Result regions retain distinct lexical catch bindings,
+/// selected checked steps and finally actions without exception unwinding.
+/// </summary>
+[Error]
+enum TryRegionFailure : int
+{
+    Failed = 1
+}
+
+Result<int, TryRegionFailure> ProduceTryRegion(int value)
+{
+    if (value < 0)
+    {
+        return Result<int, TryRegionFailure> { Err: TryRegionFailure.Failed };
+    }
+
+    return Result<int, TryRegionFailure> { Ok: value };
+}
+
+int HandleTryRegion(TryRegionFailure error)
+{
+    return 3;
+}
+
+int EvaluateTryRegions(int value)
+{
+    var result = 0;
+    try
+    {
+        val first = ProduceTryRegion(value);
+        try
+        {
+            result = ProduceTryRegion(first - 2);
+        }
+        catch (TryRegionFailure innerError)
+        {
+            result = HandleTryRegion(innerError);
+        }
+        finally
+        {
+            result = result + 10;
+        }
+    }
+    catch (TryRegionFailure outerError)
+    {
+        result = HandleTryRegion(outerError);
+    }
+    finally
+    {
+        result = result + 100;
+    }
+
+    return result;
+}
+
+int main()
+{
+    if (EvaluateTryRegions(4) != 112 || EvaluateTryRegions(1) != 113 || EvaluateTryRegions(-1) != 103)
+    {
+        return 1;
+    }
+
+    return 0;
+}

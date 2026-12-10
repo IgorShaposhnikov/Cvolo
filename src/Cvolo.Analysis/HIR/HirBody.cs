@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
@@ -85,6 +86,53 @@ internal sealed record HirBinary(HirOperationId Id, HirOrigin Origin, TypeIdenti
 internal sealed record HirConditional(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Condition, HirOperationId Then, HirOperationId Else) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// Evaluates the left Option once. Only None evaluates the fallback.
+/// The selected result mode determines whether a payload is extracted
+/// or wrapped into the result Option; no recursive flattening occurs.
+/// </summary>
+internal sealed record HirCoalesce(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Left, HirOperationId Right, CoalesceResultMode Mode, CoalesceRightConversion RightConversion) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Constructs the selected logical Option variant. None has no executable
+/// payload; Some evaluates its operand exactly once.
+/// </summary>
+internal sealed record HirOptionValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// The selected member of an optional chain. A field ordinal identifies a
+/// logical slot of the payload; a method retains its full receiver signature.
+/// </summary>
+internal abstract record HirOptionalMember;
+internal sealed record HirOptionalField(int Ordinal) : HirOptionalMember;
+internal sealed record HirOptionalMethod(HirSignature Signature) : HirOptionalMember;
+
+/// <summary>
+/// Evaluates Receiver once. Only Some projects the field or invokes the
+/// method with Arguments, in source order. Nonvoid results add exactly one
+/// Option layer; void members have no result on either path.
+/// </summary>
+internal sealed record HirOptionalChain(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Receiver, TypeIdentity MemberType, HirOptionalMember Member, ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type);
+
+internal sealed record HirEnumValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, int VariantOrdinal) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Constructs a full Result value, without implicitly extracting Ok or
+/// propagating Err. A void Ok variant has no payload operation.
+/// </summary>
+internal sealed record HirResultValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	int VariantOrdinal, HirOperationId? Payload) : HirValue(Id, Origin, Type);
+
+/// <summary>
+/// Evaluates the complete Result operand once. Ok supplies its payload;
+/// only Err evaluates the fallback. The raw operand retains its full type.
+/// </summary>
+internal sealed record HirCatchValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
+	HirOperationId Operand, HirOperationId Fallback) : HirValue(Id, Origin, Type);
+
 internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirCallSelection Selection,
 	ImmutableArray<HirOperationId> Arguments) : HirValue(Id, Origin, Type)
 {
@@ -151,6 +199,30 @@ internal sealed record HirArrayValue(HirOperationId Id, HirOrigin Origin, TypeId
 internal sealed record HirArrayReplication(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
 	HirOperationId Element, int Extent) : HirValue(Id, Origin, Type);
 
+/// <summary>
+/// A direct Result step consumes the already selected invocation once.
+/// Raw destinations receive the whole value; checked destinations receive
+/// Ok only. Err transfers control to the enclosing try dispatch before
+/// evaluating the destination place or introducing the success local.
+/// </summary>
+internal sealed record HirTryStep(HirOperationId Id, HirOrigin Origin, HirResultStep Selection,
+	HirOperationId Call, HirLocalId? Local, HirOperationId? Place) : HirOperation(Id, Origin);
+
+/// <summary>
+/// A selected error pattern and its lexical handler. A binding, if present,
+/// is initialized from the matched Err payload on handler entry.
+/// </summary>
+internal sealed record HirCatchRegion(HirCatchPattern Pattern, HirLocalId? Binding, HirRegion Body);
+
+/// <summary>
+/// Structured Result dispatch, not exception unwinding. The body stops on
+/// the first checked Err; catches run in source order and an unmatched value
+/// exits the try. Finally is a cleanup region on every exit, to be elaborated
+/// by MIR using the same cleanup machinery as defer.
+/// </summary>
+internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Body,
+	ImmutableArray<HirCatchRegion> Catches, HirRegion? Finally, ImmutableArray<TypeIdentity> ErrorAlternatives) : HirOperation(Id, Origin);
+
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin);
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget) : HirOperation(Id, Origin);
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin);
@@ -162,6 +234,14 @@ internal sealed record HirWhile(HirOperationId Id, HirOrigin Origin, HirOperatio
 /// </summary>
 internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationId Initializer, HirOperationId Condition,
 	HirRegion Body, HirOperationId Increment) : HirOperation(Id, Origin);
+
+/// <summary>
+/// Iterates a fixed array place without copying the collection. Each
+/// iteration introduces a fresh detached item; continue advances the
+/// index and break exits the region. The selected extent is not an operand.
+/// </summary>
+internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirForeachPlan Selection,
+	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin);
 
 /// <summary>
 /// A control exit names the enclosing region identity, never a source label.
@@ -176,6 +256,14 @@ internal sealed record HirJump(HirOperationId Id, HirOrigin Origin, HirRegionId 
 /// </summary>
 internal sealed record HirDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local, HirOperationId? Initializer) : HirOperation(Id, Origin);
 internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin);
+/// <summary>
+/// A console formatting statement evaluates its value once and formats
+/// the selected active payload. The context controls the newline, not a
+/// synthesized string or a second source invocation.
+/// </summary>
+internal sealed record HirConsoleFormat(HirOperationId Id, HirOrigin Origin, HirOperationId Value,
+	FormattingContextKind Context, HirFormattingPlan Selection) : HirOperation(Id, Origin);
+
 internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origin, HirOperationId Value) : HirOperation(Id, Origin);
 
 /// <summary>

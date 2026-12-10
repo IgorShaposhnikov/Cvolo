@@ -11,6 +11,18 @@ namespace Cvolo.Analysis.HIR;
 internal abstract record HirStorageShape(TypeIdentity Type);
 internal sealed record HirStructShape(TypeIdentity Type, ImmutableArray<HirStorageField> Fields) : HirStorageShape(Type);
 internal sealed record HirArrayShape(TypeIdentity Type, TypeIdentity Element, int Extent) : HirStorageShape(Type);
+/// <summary>
+/// A canonical tagged Option with a finite, non-owning value payload. Ordinals identify
+/// logical variants, never their physical discriminator encoding.
+/// </summary>
+internal sealed record HirOptionShape(TypeIdentity Type, TypeIdentity Payload, int SomeOrdinal, int NoneOrdinal) : HirStorageShape(Type);
+
+/// <summary>
+/// Enum constants retain the selected declaration ordinal and the exact
+/// numeric representation, without resolving a variant name again.
+/// </summary>
+internal sealed record HirEnumShape(TypeIdentity Type, TypeIdentity Storage, ImmutableArray<long> Values) : HirStorageShape(Type);
+
 internal sealed record HirReferenceShape(TypeIdentity Type, TypeIdentity Referent, bool IsMutable) : HirStorageShape(Type);
 internal readonly record struct HirStorageField(string Name, TypeIdentity Type);
 

@@ -1,0 +1,34 @@
+/// <summary>
+/// Feature: Bound foreach retains fixed array storage, detached mutable
+/// item copies and nested labeled loop exits.
+/// </summary>
+int SumBoundForeach()
+{
+    int[3] values = { 1, 2, 3 };
+    var total = 0;
+    outer: foreach (var item in values)
+    {
+        item = item + 10;
+        foreach (val inner in values)
+        {
+            if (item == 12)
+            {
+                continue outer;
+            }
+
+            if (inner == 2)
+            {
+                break;
+            }
+
+            total = total + item + inner;
+        }
+    }
+
+    return total;
+}
+
+int main()
+{
+    return SumBoundForeach() - 26;
+}

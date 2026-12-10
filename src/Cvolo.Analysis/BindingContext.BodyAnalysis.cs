@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Cvolo.Analysis.HIR;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Statements;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Declarations;
 
@@ -54,6 +55,7 @@ public sealed partial class BindingContext
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
 	internal Dictionary<FunctionDeclarationSyntax, HirAggregateBindings> HirAggregateInputs { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<ForEachStatementSyntax, HirForeachPlan> ResolvedForeachPlans { get; } = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<CallExpressionSyntax, HirCall> _hirCalls = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyFlowAnalysisResult> _bodyFlowResults = new(ReferenceEqualityComparer.Instance);
 

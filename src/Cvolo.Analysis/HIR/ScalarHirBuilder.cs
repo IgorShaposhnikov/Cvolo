@@ -1,7 +1,11 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Semantics;
+using Cvolo.Analysis.Formatting;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
@@ -22,6 +26,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Stack<Dictionary<string, HirLocal>> _scopes = new();
 	private readonly Stack<(HirRegionId Region, string? Label, bool IsLoop)> _targets = new();
 	private int _regionCount;
+	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
+		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
+	private readonly HashSet<TypeIdentity> _activeShapes = [];
 	private readonly Dictionary<CallExpressionSyntax, HirOperationId> _calls = new(ReferenceEqualityComparer.Instance);
 
 	internal sealed record Publication(HirBody Body, ImmutableDictionary<CallExpressionSyntax, HirOperationId> Calls);
@@ -30,7 +37,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		if (declaration.Body is null || declaration.GenericParameters.Count != 0 || callable.DeclaredParameterStart != 0 || callable.Parameters.Count != declaration.Parameters.Count
 			|| callable.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| (!IsScalar(callable.ReturnType) && callable.ReturnType != TypeSymbol.Void))
+			|| !IsReturnStorage(callable.ReturnType))
 			return null;
 
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
@@ -47,7 +54,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		var body = new HirBody(_revision, Signature(callable), [.. _locals], root, [.. _operations])
 		{
-			StorageShapes = aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty
+			StorageShapes = _shapes.ToImmutable()
 		};
 		if (!HirVerifier.IsValid(body))
 			return null;
@@ -62,16 +69,157 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool IsStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || aggregates?.Shapes.ContainsKey(type.Identity) == true;
+		return IsScalar(type) || _shapes.ContainsKey(type.Identity) || CaptureFixedArray(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+	}
+
+	/// <summary>
+	/// Freezes a scalar fixed array from its already bound declaration type,
+	/// including when the enclosing body is outside the finite replay domain.
+	/// </summary>
+	private bool CaptureFixedArray(TypeSymbol type)
+	{
+		if (type is not ArrayTypeSymbol { Size: > 0 } array || !IsScalar(array.ElementType))
+			return false;
+
+		_shapes.TryAdd(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
+		return true;
 	}
 
 	/// <summary>
 	/// Safe reference parameters require a checked finite referent shape.
-	/// Raw pointers and aggregate ABI transport remain outside this slice.
+	/// Finite tagged Options use their selected nominal value type.
+	/// Other aggregate ABI transport remains outside this slice.
 	/// </summary>
 	private bool IsParameterStorage(TypeSymbol type)
 	{
-		return IsScalar(type) || aggregates?.Shapes.GetValueOrDefault(type.Identity) is HirReferenceShape;
+		return IsScalar(type) || _shapes.GetValueOrDefault(type.Identity) is HirReferenceShape
+			|| CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+	}
+
+	private bool IsReturnStorage(TypeSymbol type)
+	{
+		return type == TypeSymbol.Void || IsScalar(type) || CaptureOption(type) || CaptureResult(type) || CaptureEnum(type);
+	}
+
+	/// <summary>
+	/// Freezes the actual compiler-authorized Option declaration and its
+	/// selected payload. This is not a source-name lookup or layout query.
+	/// Only finite non-owning value payloads are admitted until ownership is modeled.
+	/// </summary>
+	private bool CaptureOption(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirOptionShape;
+
+		if (type is not UnionTypeSymbol { IsCanonicalOption: true, IsLayoutComplete: true, IsUnsafe: false } option
+			|| option.ProjectOpenFields is not null || option.Identity.IsDependent
+			|| option.PayloadVariant is not { } some || option.NoneVariant is not { } none || !_activeShapes.Add(type.Identity))
+			return false;
+
+		try
+		{
+			if (!CaptureOptionPayload(some.Type))
+				return false;
+
+			var fields = option.Fields.ToArray();
+			_shapes.Add(type.Identity, new HirOptionShape(type.Identity, some.Type.Identity, Array.IndexOf(fields, some), Array.IndexOf(fields, none)));
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
+	}
+
+	/// <summary>
+	/// Freezes finite payload storage directly from the already bound type.
+	/// No member lookup or layout calculation is performed. Reference and
+	/// owning payloads require additional lifetime and cleanup contracts.
+	/// </summary>
+	private bool CaptureOptionPayload(TypeSymbol type)
+	{
+		if (IsScalar(type))
+			return true;
+
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirStructShape or HirOptionShape or HirArrayShape;
+
+		if (type is UnionTypeSymbol)
+			return CaptureOption(type);
+
+		if (type is not StructTypeSymbol { IsLayoutComplete: true } structure
+			|| !type.Identity.IsNominalDeclaration || structure.IsCanonicalFormatter || structure.RequiresProducerLayout
+			|| structure.ProjectOpenFields is not null || structure.EmbeddedType is not null || structure.HasDestructor
+			|| OwnershipTypeFacts.NeedsDestruction(structure, context) || context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
+			|| !_activeShapes.Add(type.Identity))
+			return false;
+
+		try
+		{
+			var fields = ImmutableArray.CreateBuilder<HirStorageField>();
+			foreach (var field in structure.Fields)
+			{
+				if (field.IsCycleCut || !CaptureOptionPayload(field.Type))
+					return false;
+
+				fields.Add(new HirStorageField(field.Name, field.Type.Identity));
+			}
+
+			_shapes.Add(type.Identity, new HirStructShape(type.Identity, fields.ToImmutable()));
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
+	}
+
+	/// <summary>
+	/// Reuses the attributed Result shape shared with checked try/catch
+	/// binding. Only finite non-owning payloads are admitted here.
+	/// </summary>
+	private bool CaptureResult(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirResultShape;
+
+		if (type is not UnionTypeSymbol { IsLayoutComplete: true } result || result.ProjectOpenFields is not null
+			|| result.Identity.IsDependent || HirResultShape.Capture(result) is not { } shape || !_activeShapes.Add(type.Identity))
+			return false;
+
+		try
+		{
+			var ok = result.Fields[shape.Ok.Ordinal].Type;
+			var err = result.Fields[shape.Err.Ordinal].Type;
+			if ((ok != TypeSymbol.Void && !CaptureResultPayload(ok)) || !CaptureResultPayload(err))
+				return false;
+
+			_shapes.Add(type.Identity, shape);
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
+	}
+
+	private bool CaptureResultPayload(TypeSymbol type)
+	{
+		return CaptureEnum(type) || CaptureOptionPayload(type);
+	}
+
+	private bool CaptureEnum(TypeSymbol type)
+	{
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirEnumShape;
+
+		if (type is not EnumTypeSymbol { IsFlags: false } enumeration || !type.Identity.IsNominalDeclaration
+			|| (enumeration.StorageType != TypeSymbol.Int && enumeration.StorageType != TypeSymbol.Long))
+			return false;
+
+		_shapes.Add(type.Identity, new HirEnumShape(type.Identity, enumeration.StorageType.Identity,
+			[.. enumeration.Variants.Select(variant => variant.Value)]));
+		return true;
 	}
 
 	private HirOrigin Origin(SyntaxNode syntax)
@@ -92,7 +240,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool AddLocal(string name, TypeSymbol type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local)
 	{
-		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type.Identity, Origin(syntax), isParameter, isMutable);
+		return AddLocal(name, type.Identity, syntax, isParameter, isMutable, out local);
+	}
+
+	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local)
+	{
+		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), isParameter, isMutable);
 		if (!_scopes.Peek().TryAdd(name, local))
 			return false;
 
@@ -198,6 +351,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				var value = declaration.Initializer switch
 				{
 					BorrowExpressionSyntax borrow => BindBorrow(borrow, symbol.Type.Identity),
+					ArrayInitializationExpressionSyntax array when _shapes.GetValueOrDefault(symbol.Type.Identity) is HirArrayShape shape
+						=> BindArrayInitializer(array, shape),
 					{ } initializer => BindValue(initializer),
 					_ => null
 				};
@@ -215,6 +370,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 				return Add(new HirDeclaration(NextId(), Origin(statement), local.Id, value?.Id)).Id;
 			}
+
+			case TryStatementSyntax attempt:
+				return BindTry(attempt);
 
 			case BlockStatementSyntax block:
 			{
@@ -253,6 +411,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case ForStatementSyntax { Body: BlockStatementSyntax loopBlock } loop:
 				return BindFor(loop, loopBlock);
 
+			case ForEachStatementSyntax loop:
+				return BindForeach(loop);
+
 			case BreakStatementSyntax jump:
 				return BindJump(jump, jump.TargetLabel, false);
 
@@ -274,6 +435,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case ExpressionStatementSyntax { Expression: UnaryExpressionSyntax unary }:
 				return BindMutationStatement(unary, statement);
 
+			case ExpressionStatementSyntax { Expression: OptionalChainExpressionSyntax chain }:
+			{
+				if (BindOptionalChain(chain) is not { } value || !value.Type.Equals(TypeSymbol.Void.Identity))
+					return null;
+
+				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
+			}
+
+			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when context.ResolvedFormattingOperations.TryGetValue(call, out var formatting):
+				return BindConsoleFormat(call, formatting);
+
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
 				if (BindCall(call) is not { } value || !value.Type.Equals(TypeSymbol.Void.Identity))
@@ -285,6 +457,234 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Lifts the already bound console operation. Explicit formatter
+	/// receivers, string storage and user conformance calls require their
+	/// own complete typed operands before publication.
+	/// </summary>
+	private HirOperationId? BindConsoleFormat(CallExpressionSyntax call, ResolvedFormattingOperation operation)
+	{
+		if (operation.Context is not (FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine)
+			|| call.Arguments.Count != 1 || CaptureFormatting(operation) is not { } selection
+			|| BindValue(call.Arguments[0]) is not { } value || !value.Type.Equals(selection.Type))
+			return null;
+
+		return Add(new HirConsoleFormat(NextId(), Origin(call), value.Id, operation.Context, selection)).Id;
+	}
+
+	/// <summary>
+	/// Copies the resolver's recursive formatting selection, including the
+	/// exact nominal payload and delimiters, without checking conformance again.
+	/// </summary>
+	private HirFormattingPlan? CaptureFormatting(ResolvedFormattingOperation operation)
+	{
+		if (operation.TargetMethod is not null)
+			return null;
+
+		var type = operation.ValueType;
+		if (operation.Kind == FormattingOperationKind.Primitive && IsScalar(type))
+			return new HirPrimitiveFormatting(type.Identity);
+
+		if (operation.Kind == FormattingOperationKind.Option && CaptureOption(type)
+			&& _shapes[type.Identity] is HirOptionShape option && operation.Payload is { } payload
+			&& CaptureFormatting(payload) is { } selectedPayload && selectedPayload.Type.Equals(option.Payload)
+			&& operation.OpenText is { } open && operation.CloseText is { } close && operation.AlternateText is { } none)
+			return new HirOptionFormatting(type.Identity, option.SomeOrdinal, option.NoneOrdinal, selectedPayload, open, close, none);
+
+		if (operation.Kind == FormattingOperationKind.Result && CaptureResult(type)
+			&& _shapes[type.Identity] is HirResultShape result && operation.SuccessPayload is { } success && operation.ErrorPayload is { } error
+			&& CaptureFormatting(success) is { } selectedSuccess && CaptureFormatting(error) is { } selectedError
+			&& selectedSuccess.Type.Equals(result.Ok.Payload) && selectedError.Type.Equals(result.Err.Payload)
+			&& operation.OpenText is { } okOpen && operation.AlternateOpenText is { } errOpen && operation.CloseText is { } resultClose)
+			return new HirResultFormatting(type.Identity, result.Ok.Ordinal, result.Err.Ordinal, selectedSuccess, selectedError, okOpen, errOpen, resultClose);
+
+		return null;
+	}
+
+	/// <summary>
+	/// Attaches the selected Result plan to ordinary lexical regions. No
+	/// synthetic default slots, exception mechanism or new cleanup rules
+	/// are introduced. Prebinding cleanup snapshots require typed actions
+	/// before this adapter can admit them.
+	/// </summary>
+	private HirOperationId? BindTry(TryStatementSyntax syntax)
+	{
+		if (context.GetTryPlan(syntax) is not { } plan || plan.Origin != Origin(syntax)
+			|| plan.Catches.Length != syntax.CatchClauses.Count || plan.HasFinally != (syntax.FinallyBody is not null)
+			|| plan.Steps.Any(step => !step.ErrorCleanup.IsEmpty || step.StatementOrdinal < 0 || step.StatementOrdinal >= syntax.Body.Statements.Count)
+			|| plan.Steps.Select(step => step.StatementOrdinal).Distinct().Count() != plan.Steps.Length)
+			return null;
+
+		var steps = plan.Steps.ToDictionary(step => step.StatementOrdinal);
+		var bodyId = NewRegion();
+		var statements = ImmutableArray.CreateBuilder<HirOperationId>();
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		try
+		{
+			for (var index = 0; index < syntax.Body.Statements.Count; index++)
+			{
+				var statement = syntax.Body.Statements[index];
+				var operation = steps.TryGetValue(index, out var step) ? BindTryStep(statement, step) : BindStatement(statement);
+				if (operation is null)
+					return null;
+
+				statements.Add(operation.Value);
+			}
+		}
+		finally
+		{
+			_scopes.Pop();
+		}
+
+		var body = new HirRegion(bodyId, Origin(syntax.Body), statements.ToImmutable());
+		var catches = ImmutableArray.CreateBuilder<HirCatchRegion>();
+		for (var index = 0; index < syntax.CatchClauses.Count; index++)
+		{
+			var clause = syntax.CatchClauses[index];
+			var pattern = plan.Catches[index];
+			if (pattern.Origin != Origin(clause) || pattern.Binding != clause.BindingName
+				|| pattern.Error is { } error && !plan.ErrorAlternatives.Contains(error))
+				return null;
+
+			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+			try
+			{
+				HirLocalId? binding = null;
+				if (pattern.Binding is { } name)
+				{
+					if (pattern.Error is not { } bindingType || !AddLocal(name, bindingType, clause, false, false, out var local))
+						return null;
+
+					binding = local.Id;
+				}
+
+				if (BindRegion(clause.Body, NewRegion(), nested: false) is not { } handler)
+					return null;
+
+				catches.Add(new HirCatchRegion(pattern, binding, handler));
+			}
+			finally
+			{
+				_scopes.Pop();
+			}
+		}
+
+		var cleanup = syntax.FinallyBody is { } finallyBody ? BindRegion(finallyBody, NewRegion()) : null;
+		if (syntax.FinallyBody is not null && cleanup is null)
+			return null;
+
+		return Add(new HirTry(NextId(), Origin(syntax), body, catches.ToImmutable(), cleanup, plan.ErrorAlternatives)).Id;
+	}
+
+	/// <summary>
+	/// The direct statement seam determines storage, but the existing plan
+	/// determines whether that storage receives the raw Result or Ok.
+	/// </summary>
+	private HirOperationId? BindTryStep(SyntaxNode statement, HirResultStep step)
+	{
+		var syntax = statement switch
+		{
+			VariableDeclarationSyntax { Initializer: CallExpressionSyntax initializer } => initializer,
+			ExpressionStatementSyntax { Expression: CallExpressionSyntax invocation } => invocation,
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CallExpressionSyntax invocation } } => invocation,
+			_ => null
+		};
+		if (syntax is null || BindCall(syntax) is not { } call || !ReferenceEquals(call.Selection, step.Selection)
+			|| call.Origin != step.Origin || _shapes.GetValueOrDefault(call.Type) is not HirResultShape shape || shape != step.Shape)
+			return null;
+
+		var consumed = step.Disposition == HirResultDisposition.Raw ? shape.Type : shape.Ok.Payload;
+		HirLocalId? destination = null;
+		HirOperationId? place = null;
+		switch (statement)
+		{
+			case VariableDeclarationSyntax declaration when step.Disposition != HirResultDisposition.CheckedDiscard:
+				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol) || symbol.IsHeapAllocated || symbol.IsRawPointer
+					|| !symbol.Type.Identity.Equals(consumed) || !IsStorage(symbol.Type)
+					|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var local))
+					return null;
+
+				destination = local.Id;
+				break;
+
+			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: "_" } } }:
+			case ExpressionStatementSyntax { Expression: CallExpressionSyntax }:
+				if (step.Disposition != HirResultDisposition.CheckedDiscard)
+					return null;
+
+				break;
+
+			case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment } when step.Disposition != HirResultDisposition.CheckedDiscard:
+				if (!context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) || !selected.IsSuccess
+					|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
+					|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
+					|| BindPlace(assignment.Left) is not { IsWritable: true } target || !target.Type.Equals(consumed))
+					return null;
+
+				place = target.Id;
+				break;
+
+			default:
+				return null;
+		}
+
+		if (step.Disposition != HirResultDisposition.CheckedDiscard && !consumed.Equals(step.Destination))
+			return null;
+
+		return Add(new HirTryStep(NextId(), Origin(statement), step, call.Id, destination, place)).Id;
+	}
+
+	/// <summary>
+	/// Lifts the fixed-array value-binding subset of the selected iteration.
+	/// Reference bindings, slices and structural iterators need additional
+	/// lifetime and receiver operations before complete HIR publication.
+	/// </summary>
+	private HirOperationId? BindForeach(ForEachStatementSyntax syntax)
+	{
+		if (!context.ResolvedForeachPlans.TryGetValue(syntax, out var plan) || plan.Origin != Origin(syntax)
+			|| plan.Enumerator is not null || plan.IsReferenceBinding || plan.CurrentReturnsReference
+			|| plan.BindingKind is not (ForEachVariableKind.Val or ForEachVariableKind.Var)
+			|| !plan.Binding.Equals(plan.Element) || BindPlace(syntax.Collection) is not HirLocalPlace collection
+			|| !collection.Type.Equals(plan.Collection) || _shapes.GetValueOrDefault(collection.Type) is not HirArrayShape array
+			|| array.Extent != plan.Extent || !array.Element.Equals(plan.Element))
+			return null;
+
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		try
+		{
+			if (!AddLocal(syntax.ItemName, plan.Binding, syntax, false, plan.BindingKind == ForEachVariableKind.Var, out var item)
+				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
+				return null;
+
+			return Add(new HirForeach(NextId(), Origin(syntax), plan, collection.Id, item.Id, body)).Id;
+		}
+		finally
+		{
+			_scopes.Pop();
+		}
+	}
+
+	/// <summary>
+	/// Uses the bound array type of a declaration, never a guessed element
+	/// type or an invented default for missing initializer operands.
+	/// </summary>
+	private HirArrayValue? BindArrayInitializer(ArrayInitializationExpressionSyntax syntax, HirArrayShape shape)
+	{
+		if (syntax.Elements.Count != shape.Extent)
+			return null;
+
+		var elements = ImmutableArray.CreateBuilder<HirOperationId>();
+		foreach (var expression in syntax.Elements)
+		{
+			if (BindValue(expression) is not { } value || !value.Type.Equals(shape.Element))
+				return null;
+
+			elements.Add(value.Id);
+		}
+
+		return Add(new HirArrayValue(NextId(), Origin(syntax), shape.Type, elements.ToImmutable()));
 	}
 
 	/// <summary>
@@ -512,8 +912,27 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case IdentifierExpressionSyntax identifier when FindLocal(identifier.Name) is { } local:
 				return Add(new HirLocalReference(NextId(), Origin(identifier), local.Type, local.Id));
 
+			case MemberAccessExpressionSyntax member when context.ResolvedEnumVariants.TryGetValue(member, out var variant):
+				if (!CaptureEnum(variant.Type))
+					return null;
+
+				return Add(new HirEnumValue(NextId(), Origin(member), variant.Type.Identity, variant.Ordinal));
+
+			case MemberAccessExpressionSyntax member when context.ResolvedTargetTypedOptionNone.TryGetValue(member, out var target):
+				if (target is null || !CaptureOption(target) || _shapes[target.Identity] is not HirOptionShape none)
+					return null;
+
+				return Add(new HirOptionValue(NextId(), Origin(member), target.Identity, none.NoneOrdinal, null));
+
 			case MemberAccessExpressionSyntax or IndexExpressionSyntax:
 				return BindPlace(expression) is { } place ? Add(new HirLoad(NextId(), Origin(expression), place.Type, place.Id)) : null;
+
+			case StructInitializationExpressionSyntax initializer when initializer.Initializers.Count == 1
+				&& context.ResolvedTaggedInitializers.ContainsKey(initializer.Initializers[0]):
+				return BindTaggedInitializer(initializer, initializer.Initializers[0]);
+
+			case ParenthesizedStructInitializerExpressionSyntax initializer when initializer.Initializers.Count == 1:
+				return BindTaggedInitializer(initializer, initializer.Initializers[0]);
 
 			case StructInitializationExpressionSyntax or ArrayInitializationExpressionSyntax or ArrayReplicationExpressionSyntax:
 				return BindAggregate(expression);
@@ -523,6 +942,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case BinaryExpressionSyntax binary:
 				return BindBinary(binary);
+
+			case CoalesceExpressionSyntax coalesce:
+				return BindCoalesce(coalesce);
+
+			case CatchExpressionSyntax catcher:
+				return BindCatchValue(catcher);
+
+			case OptionalChainExpressionSyntax chain:
+				return BindOptionalChain(chain);
 
 			case TernaryExpressionSyntax conditional:
 			{
@@ -541,6 +969,126 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			default:
 				return null;
 		}
+	}
+
+	/// <summary>
+	/// Copies the selected field or readonly receiver method. Written
+	/// arguments are child operations of the conditional Some path, not
+	/// eagerly evaluated siblings of the receiver.
+	/// </summary>
+	private HirOptionalChain? BindOptionalChain(OptionalChainExpressionSyntax syntax)
+	{
+		if (!context.ResolvedOptionalChains.TryGetValue(syntax, out var selected) || !selected.IsSuccess
+			|| selected.OptionType is not { } option || !CaptureOption(option)
+			|| selected.ReceiverType is not { } receiverType || !receiverType.Identity.Equals(option.Identity)
+			|| selected.PayloadType is not { } payload || _shapes.GetValueOrDefault(payload.Identity) is not HirStructShape
+			|| selected.MemberType is not { } memberType || selected.ResultType is not { } result || !IsReturnStorage(result)
+			|| selected.Lifts != (memberType != TypeSymbol.Void)
+			|| BindValue(syntax.Receiver) is not { } receiver || !receiver.Type.Equals(option.Identity))
+			return null;
+
+		HirOptionalMember member;
+		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
+		if (selected.MemberKind == OptionalChainMemberKind.Field && selected.FieldOrdinal is { } ordinal && !syntax.IsInvocation)
+		{
+			member = new HirOptionalField(ordinal);
+		}
+		else if (selected.MemberKind == OptionalChainMemberKind.Method && selected.HasExactMethodArguments
+			&& selected.Method is { } method && syntax.Arguments is { } written
+			&& method.IsInstanceExtension && method.DeclaredParameterStart == 1 && method.Parameters.Count == written.Count + 1
+			&& !method.IsExtern && !method.IsNativeAbi && !method.IsUnsafeBody && !method.IsVariadic
+			&& !method.RequiresNoAliasPrecondition && method.IntrinsicName is null
+			&& method.Parameters[0].Type is PointerTypeSymbol { IsMutable: false } reference && reference.ReferencedType.Equals(payload))
+		{
+			for (var index = 0; index < written.Count; index++)
+			{
+				var parameter = method.Parameters[index + 1];
+				if (!IsScalar(parameter.Type) || BindValue(written[index]) is not { } argument || !argument.Type.Equals(parameter.Type.Identity))
+					return null;
+
+				arguments.Add(argument.Id);
+			}
+
+			member = new HirOptionalMethod(Signature(method));
+		}
+		else
+		{
+			return null;
+		}
+
+		return Add(new HirOptionalChain(NextId(), Origin(syntax), result.Identity, receiver.Id, memberType.Identity, member, arguments.ToImmutable()));
+	}
+
+	/// <summary>
+	/// Consumes the exact variant selected by union validation. No field
+	/// lookup, contextual lifting or implicit payload conversion is repeated.
+	/// </summary>
+	private HirValue? BindTaggedInitializer(ExpressionSyntax syntax, MemberInitializerSyntax initializer)
+	{
+		if (!context.ResolvedTaggedInitializers.TryGetValue(initializer, out var selected))
+			return null;
+
+		if (CaptureResult(selected.Type) && _shapes[selected.Type.Identity] is HirResultShape result)
+		{
+			var variant = selected.Ordinal == result.Ok.Ordinal ? result.Ok : selected.Ordinal == result.Err.Ordinal ? result.Err : null;
+			if (variant is null)
+				return null;
+
+			if (variant.Payload.Equals(TypeSymbol.Void.Identity) && initializer.Expression is VoidLiteralExpressionSyntax)
+				return Add(new HirResultValue(NextId(), Origin(syntax), result.Type, selected.Ordinal, null));
+
+			if (BindValue(initializer.Expression) is not { } resultPayload || !resultPayload.Type.Equals(variant.Payload))
+				return null;
+
+			return Add(new HirResultValue(NextId(), Origin(syntax), result.Type, selected.Ordinal, resultPayload.Id));
+		}
+
+		if (!CaptureOption(selected.Type) || _shapes[selected.Type.Identity] is not HirOptionShape shape)
+			return null;
+
+		if (selected.Ordinal == shape.NoneOrdinal && initializer.Expression is VoidLiteralExpressionSyntax)
+			return Add(new HirOptionValue(NextId(), Origin(syntax), shape.Type, selected.Ordinal, null));
+
+		if (selected.Ordinal != shape.SomeOrdinal || BindValue(initializer.Expression) is not { } payload
+			|| !payload.Type.Equals(shape.Payload))
+			return null;
+
+		return Add(new HirOptionValue(NextId(), Origin(syntax), shape.Type, selected.Ordinal, payload.Id));
+	}
+
+	/// <summary>
+	/// Consumes the existing checked catch plan, preserving the original
+	/// invocation and its full Result type. Lambda handlers need their own
+	/// lexical region and are not admitted as simple fallback expressions.
+	/// </summary>
+	private HirCatchValue? BindCatchValue(CatchExpressionSyntax syntax)
+	{
+		if (context.GetCatchExpressionPlan(syntax) is not { HasHandlerBinding: false } plan || syntax.Fallback is not { } fallbackSyntax
+			|| BindValue(syntax.Operand) is not { } operand
+			|| _shapes.GetValueOrDefault(operand.Type) is not HirResultShape shape || shape != plan.Shape
+			|| (plan.Selection is not null && (operand is not HirCall call || !ReferenceEquals(call.Selection, plan.Selection)))
+			|| BindValue(fallbackSyntax) is not { } fallback || !fallback.Type.Equals(shape.Ok.Payload))
+			return null;
+
+		return Add(new HirCatchValue(NextId(), Origin(syntax), shape.Ok.Payload, operand.Id, fallback.Id));
+	}
+
+	/// <summary>
+	/// Copies the final contextual fallback selection without rebinding
+	/// either operand or inferring the result from the surrounding syntax.
+	/// </summary>
+	private HirCoalesce? BindCoalesce(CoalesceExpressionSyntax syntax)
+	{
+		if (!context.ResolvedCoalesceExpressions.TryGetValue(syntax, out var selected) || !selected.IsSuccess
+			|| selected.OptionType is not { } option || !CaptureOption(option)
+			|| selected.LeftType is not { } leftType || selected.RightType is not { } rightType
+			|| selected.ResultType is not { } result || !IsReturnStorage(result)
+			|| selected.Mode is not { } mode || selected.RightConversion is not { } conversion
+			|| BindValue(syntax.Left) is not { } left || !left.Type.Equals(leftType.Identity)
+			|| BindValue(syntax.Right) is not { } right || !right.Type.Equals(rightType.Identity))
+			return null;
+
+		return Add(new HirCoalesce(NextId(), Origin(syntax), result.Identity, left.Id, right.Id, mode, conversion));
 	}
 
 	/// <summary>
@@ -611,7 +1159,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| selected.DeclaredParameterStart != 0 || selected.IsVariadic || selected.IsExtern
 			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
 			|| selected.IntrinsicName is not null || selected.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| (!IsScalar(selected.ReturnType) && selected.ReturnType != TypeSymbol.Void)
+			|| !IsReturnStorage(selected.ReturnType)
 			|| context.GetEffectiveCallArguments(call).Count != selected.Parameters.Count)
 			return null;
 

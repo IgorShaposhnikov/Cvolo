@@ -11,7 +11,7 @@ namespace Cvolo.Analysis.HIR;
 /// </summary>
 internal sealed record HirResultVariant(int Ordinal, TypeIdentity Payload);
 
-internal sealed record HirResultShape(TypeIdentity Type, HirResultVariant Ok, HirResultVariant Err)
+internal sealed record HirResultShape(TypeIdentity Type, HirResultVariant Ok, HirResultVariant Err) : HirStorageShape(Type)
 {
 	/// <summary>
 	/// Recognizes the actual attributed, tagged, binary Result shape, not

@@ -330,6 +330,8 @@ internal sealed class StatementValidator(
 	/// </summary>
 	private void CheckForEachStatement(ForEachStatementSyntax forEach, SymbolTable scope, FunctionDeclarationSyntax currentFunc)
 	{
+		context.ResolvedForeachPlans.Remove(forEach);
+		var errorsBefore = context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
 		CheckExpression(forEach.Collection, scope);
 		var collectionType = GetExpressionType(forEach.Collection, scope);
 
@@ -342,6 +344,7 @@ internal sealed class StatementValidator(
 
 		TypeSymbol? itemType;
 		var currentReturnsRef = false;
+		HirEnumeratorSelection? enumerator = null;
 
 		if (underlyingType is ArrayTypeSymbol arrayType)
 		{
@@ -399,6 +402,7 @@ internal sealed class StatementValidator(
 			forEach.MoveNextFunctionName = moveNextFunc.Name;
 			forEach.CurrentFunctionName = currentFunc2.Name;
 			forEach.EnumeratorTypeName = enumeratorName;
+			enumerator = new HirEnumeratorSelection(IterationSignature(getEnumeratorFunc), IterationSignature(moveNextFunc), IterationSignature(currentFunc2));
 		}
 
 		if (itemType is null)
@@ -497,6 +501,25 @@ internal sealed class StatementValidator(
 		{
 			_validation.ReadOnlyForeachItems.Pop();
 		}
+
+		if (context.Diagnostics.Diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error) == errorsBefore)
+		{
+			var element = enumerator is not null && itemType is PointerTypeSymbol reference ? reference.ReferencedType : itemType;
+			var origin = new HirOrigin(context.FileContexts[context.CurrentUnit!].FilePath, forEach.Span);
+			context.ResolvedForeachPlans[forEach] = new HirForeachPlan(origin, collectionType.Identity, element.Identity,
+				symbolType.Identity, forEach.BindingKind, isRefBinding, currentReturnsRef,
+				underlyingType is ArrayTypeSymbol fixedArray ? fixedArray.Size : null, enumerator);
+		}
+	}
+
+	/// <summary>
+	/// Captures the exact selected structural member with its full receiver
+	/// signature, without synthesizing or binding a second invocation.
+	/// </summary>
+	private HirSignature IterationSignature(FunctionSymbol function)
+	{
+		return new HirSignature(context.GetSelectedCallableIdentity(function), function.Name, function.ReturnType.Identity,
+			[.. function.Parameters.Select(parameter => new HirParameter(parameter.Type.Identity, parameter.DefaultArgument, BindingContext.PassingMode(parameter.Type)))]);
 	}
 
 	/// <summary>
