@@ -181,7 +181,7 @@ public sealed class MirCleanupTests : CompilerTestBase
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
-		var (_, context) = AnalyzeProject(file);
+		var (_, context) = AnalyzeProject(file, prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
