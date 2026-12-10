@@ -635,12 +635,16 @@ internal sealed record HirDefer(HirOperationId Id, HirOrigin Origin, HirRegionId
 internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destination)
 {
 	/// <summary>
-	/// Whole resources whose fields have no separate lifetime state can
-	/// use ordinary ownership transfer without projection-state transport.
+	/// Whole resources with scalar fields and direct fixed arrays of these
+	/// resources have existing ownership transport contracts.
 	/// </summary>
 	internal static bool SupportsTransport(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		return shapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } structure
+		var shape = shapes.GetValueOrDefault(type);
+		if (shape is HirArrayShape { Extent: > 0 } array)
+			shape = shapes.GetValueOrDefault(array.Element);
+
+		return shape is HirStructShape { Destructor: not null } structure
 			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
 	}
 }

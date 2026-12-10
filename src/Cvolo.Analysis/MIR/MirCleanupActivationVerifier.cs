@@ -147,7 +147,7 @@ internal static class MirCleanupActivationVerifier
 					}
 
 					if (!Follow(block.Id, dispatch.Empty, position.ActiveInvocation, active, owners, storage,
-							registrations.Except(dispatch.Arms.Select(arm => arm.Action)), arrays))
+							registrations.Except(dispatch.Arms.Select(arm => arm.Action)), arrayFlow.ClearDispatchedCaptures(dispatch, arrays)))
 						return false;
 					break;
 

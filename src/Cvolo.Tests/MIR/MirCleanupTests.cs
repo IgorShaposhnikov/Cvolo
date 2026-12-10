@@ -694,6 +694,30 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 	}
 
+	/// <summary>
+	/// The logical array state is transported with its payload at
+	/// registration and restored into the distinct action owner.
+	/// </summary>
+	[Fact]
+	public void TargetedDeferArrayCarriesLogicalSlotState()
+	{
+		var (hir, graph) = Lower("Defer/BoundTargetedDeferArrays.cvl", "Run");
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var owner = Assert.Single(defer.OwnerCaptures);
+		var register = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>()));
+		var snapshot = Assert.Single(register.Snapshots);
+		var move = Assert.IsType<MirStageMove>(Instruction(graph, snapshot.Value));
+		Assert.NotNull(move.ArrayState);
+		Assert.Equal(3, move.ArrayState!.Extent);
+		Assert.Equal(owner.Destination, snapshot.Destination);
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.IsType<MirTakeDeferOwner>(graph.Blocks[action.Entry.Ordinal].Instructions[1]);
+		var block = graph.Blocks[snapshot.Value.Block.Ordinal];
+		block = block with { Instructions = block.Instructions.SetItem(snapshot.Value.Ordinal, move with { ArrayState = null }) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) };
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

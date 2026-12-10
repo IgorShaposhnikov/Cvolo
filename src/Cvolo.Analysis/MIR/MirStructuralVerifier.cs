@@ -774,8 +774,9 @@ internal static class MirStructuralVerifier
 			}
 
 			/// <summary>
-			/// Every scalar capture must carry the evaluated readonly snapshot
-			/// from its own initialized local, in the bound capture order.
+			/// Each transported capture must carry the evaluated scalar value
+			/// or staged owner from its initialized registration-local storage,
+			/// in the bound capture order.
 			/// </summary>
 			bool VerifyDeferRegistration(MirDeferRegister registration, int use)
 			{

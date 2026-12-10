@@ -276,8 +276,8 @@ internal sealed class StatementEmitter(
 	private void EmitDeferStackRegistration(DeferStack stack, DeferSite site)
 	{
 		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
-		var types = site.Captures.Select(name => codegen.Types.Lower(Function.VariableTypes[name])).ToArray();
-		var nodeType = LLVMTypeRef.CreateStruct(new[] { pointerType, LLVMTypeRef.Int32 }.Concat(types).ToArray(), false);
+		var types = site.Captures.Select(name => Function.VariableTypes[name]).ToArray();
+		var nodeType = GetDeferNodeType(pointerType, types);
 		var head = GetDeferStackHead(stack, pointerType);
 		var node = memory.AllocateHeap(nodeType, "defer_node");
 		var isNull = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, node, LLVMValueRef.CreateConstPointerNull(pointerType), "defer_alloc_failed");
@@ -296,18 +296,46 @@ internal sealed class StatementEmitter(
 		var tagField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero, one }, "defer_tag_field");
 		Builder.BuildStore(previous, nextField);
 		Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)site.StackIndex), tagField);
+		var stateIndex = types.Length + 2;
 		for (var index = 0; index < types.Length; index++)
 		{
-			var value = Builder.BuildLoad2(types[index], Function.Locals[site.Captures[index]], "defer_capture");
+			var name = site.Captures[index];
 			var field = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero,
 				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)(index + 2)) }, "defer_capture_field");
+			if (types[index] is ArrayTypeSymbol array && cleanup.TypeRequiresDestruction(array))
+			{
+				var (payload, state) = cleanup.StageArrayOwner(Function, name, array);
+				Builder.BuildStore(payload, field);
+				var stateField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero,
+					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)stateIndex++) }, "defer_capture_state");
+				Builder.BuildStore(state, stateField);
+				continue;
+			}
+
+			var value = Builder.BuildLoad2(codegen.Types.Lower(types[index]), Function.Locals[name], "defer_capture");
 			Builder.BuildStore(value, field);
-			var name = site.Captures[index];
-			if (cleanup.TypeRequiresDestruction(Function.VariableTypes[name]))
+			if (cleanup.TypeRequiresDestruction(types[index]))
 				cleanup.SetLiveFlag(Function, name, false);
 		}
 
 		Builder.BuildStore(node, head);
+	}
+
+	/// <summary>
+	/// The same layout is used by push and pop. Direct owning arrays carry
+	/// their logical element mask alongside the staged payload.
+	/// </summary>
+	private LLVMTypeRef GetDeferNodeType(LLVMTypeRef pointerType, TypeSymbol[] types)
+	{
+		var fields = new List<LLVMTypeRef> { pointerType, LLVMTypeRef.Int32 };
+		fields.AddRange(types.Select(codegen.Types.Lower));
+		foreach (var type in types)
+		{
+			if (type is ArrayTypeSymbol array && cleanup.TypeRequiresDestruction(array))
+				fields.Add(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Size));
+		}
+
+		return LLVMTypeRef.CreateStruct(fields.ToArray(), false);
 	}
 
 	/// <summary>
@@ -370,9 +398,10 @@ internal sealed class StatementEmitter(
 	{
 		var slots = action.Statements.Take(site.Captures.Count).Cast<VariableDeclarationSyntax>().ToArray();
 		var types = slots.Select(slot => BindingContext.VariableSymbols[slot].Type).ToArray();
-		var nodeType = LLVMTypeRef.CreateStruct(new[] { pointerType, LLVMTypeRef.Int32 }.Concat(types.Select(codegen.Types.Lower)).ToArray(), false);
+		var nodeType = GetDeferNodeType(pointerType, types);
 		var previous = new List<(string Name, bool HadStorage, LLVMValueRef Storage, TypeSymbol? Type)>();
 		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
+		var stateIndex = slots.Length + 2;
 		for (var index = 0; index < slots.Length; index++)
 		{
 			var name = slots[index].Name;
@@ -385,8 +414,18 @@ internal sealed class StatementEmitter(
 				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)(index + 2)) }, "defer_snapshot");
 			Function.Locals[name] = field;
 			Function.VariableTypes[name] = types[index];
-			if (cleanup.TypeRequiresDestruction(types[index]))
+			if (types[index] is ArrayTypeSymbol array && cleanup.TypeRequiresDestruction(array))
+			{
+				var stateField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero,
+					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)stateIndex++) }, "defer_snapshot_state");
+				var state = Builder.BuildLoad2(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Size), stateField, "defer_array_state");
+				var payload = Builder.BuildLoad2(codegen.Types.Lower(array), field, "defer_array_payload");
+				cleanup.InstallArrayOwner(Function, name, array, payload, state);
+			}
+			else if (cleanup.TypeRequiresDestruction(types[index]))
+			{
 				cleanup.SetLiveFlag(Function, name, true);
+			}
 		}
 
 		try

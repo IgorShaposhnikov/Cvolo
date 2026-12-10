@@ -1109,8 +1109,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Whole destructor-bearing scalar-field resources can be transferred
-	/// without a separate projection-state payload.
+	/// Admits whole scalar-field resources and direct arrays whose logical
+	/// element-state transport is represented by the existing array plan.
 	/// </summary>
 	private bool CanTransportDeferOwner(HirLocal local)
 	{

@@ -1389,8 +1389,8 @@ internal static class HirVerifier
 
 		/// <summary>
 		/// Checks distinct invocation storage for the currently admitted
-		/// whole-owner transport. A destructor-bearing scalar-field struct
-		/// needs no separate projection or array state transport.
+		/// whole-owner transport. Direct arrays retain their logical slot
+		/// state through the selected move and the activation payload.
 		/// </summary>
 		bool ValidDeferOwners(HirDefer defer)
 		{

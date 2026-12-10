@@ -796,8 +796,9 @@ internal sealed class StatementValidator(
 				return;
 			}
 
+			var resourceType = symbol.Type is ArrayTypeSymbol array ? array.ElementType : symbol.Type;
 			if (!ScalarPrimitiveFacts.IsScalar(symbol.Type.Identity)
-				&& !(symbol.Type is StructTypeSymbol structure && OwnershipTypeFacts.HasUserDestructor(structure, context)
+				&& !(resourceType is StructTypeSymbol structure && OwnershipTypeFacts.HasUserDestructor(structure, context)
 					&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity))))
 			{
 				context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], block.Span,

@@ -374,9 +374,17 @@ internal sealed class MirLowerer
 				continue;
 
 			var address = _builder.AppendPlace(new MirLocalAddress(defer.Origin, local.Type, false, capture));
-			var value = transfer is null
-				? _builder.AppendValue(new MirRead(defer.Origin, local.Type, address))
-				: _builder.AppendValue(new MirStageMove(defer.Origin, local.Type, address, false));
+			MirValueId value;
+			if (transfer is null)
+			{
+				value = _builder.AppendValue(new MirRead(defer.Origin, local.Type, address));
+			}
+			else
+			{
+				var arrayState = _source.StorageShapes.GetValueOrDefault(local.Type) is HirArrayShape array
+					? new OwnershipArrayStatePlan(array.Type, array.Element, array.Extent) : null;
+				value = _builder.AppendValue(new MirStageMove(defer.Origin, local.Type, address, false) { ArrayState = arrayState });
+			}
 			snapshots.Add(new MirDeferSnapshot(capture, value) { Destination = transfer?.Destination });
 		}
 

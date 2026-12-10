@@ -121,6 +121,24 @@ public sealed class DeferTests : CompilerTestBase
 		Assert.Equal("8\n103\n3\n11\n1\n8\n104\n4\n12\n2\n103\n3\n11\n1\n9", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Separate registrations carry separate element masks. A missing
+	/// element is never loaded or destroyed by the popped invocation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TargetedDeferTransfersEachArrayState(string optimization)
+	{
+		const string name = "BoundTargetedDeferArrays";
+		var file = $"Defer/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("8\n2\n101\n3\n1\n8\n2\n100\n13\n12\n11\n101\n3\n1\n9", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("DeferLabelNotFound", "CVL1061", "`defer Nope { ... }` refers to a label `Nope` not in scope")]
 	[InlineData("BreakLabelNotFound", "CVL1061", "`break Nope;` refers to a label `Nope` not in scope")]

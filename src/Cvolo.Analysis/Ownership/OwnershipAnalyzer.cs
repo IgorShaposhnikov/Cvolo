@@ -110,7 +110,22 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 				scope.Declare(symbol);
 				if (OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
-					_state[new MovePath(slot.Name)] = OwnershipState.Live;
+				{
+					var root = new MovePath(slot.Name);
+					foreach (var path in _state.Keys.Where(root.IsPrefixOf).ToArray())
+					{
+						_state.Remove(path);
+					}
+
+					_state[root] = OwnershipState.Live;
+					if (symbol.Type is ArrayTypeSymbol)
+					{
+						// Invocation slots can contain different holes on
+						// each pop. Never infer a uniformly live array.
+						_arraysWithPotentiallyUnavailableElements.Add(slot.Name);
+						InvalidateProofsFor(slot.Name);
+					}
+				}
 			}
 		}
 
