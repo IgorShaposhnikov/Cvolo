@@ -1504,6 +1504,36 @@ public sealed class BoundBodyTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Resource construction initializes a fresh destination, then transfers
+	/// the resulting value into the local that owns its cleanup.
+	/// </summary>
+	[Fact]
+	public void ResourceConstructionRetainsDestinationAndCleanup()
+	{
+		var (units, context) = AnalyzeProject("Objects/BoundResourceConstructor.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var extension = Assert.Single(units!.SelectMany(unit => unit.Members).OfType<ExtensionDeclarationSyntax>(), candidate => candidate.ExtendedTypeName == "Resource");
+		var constructor = Assert.Single(extension.Constructors);
+		var constructorBody = Assert.IsType<HirBody>(context.GetHirBody(constructor));
+		Assert.True(HirVerifier.IsValid(constructorBody));
+		Assert.NotNull(constructorBody.ConstructorOwner);
+		var shape = Assert.IsType<HirStructShape>(constructorBody.StorageShapes[constructorBody.ConstructorOwner!]);
+		Assert.NotNull(shape.Destructor);
+		Assert.Empty(constructorBody.Root.OwnedCleanup);
+
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "main");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var call = Assert.Single(body.Operations.OfType<HirCall>());
+		Assert.Equal(constructorBody.Signature.Callable, call.Signature.Callable);
+		var destination = Assert.IsType<HirConstructionPlace>(body.GetOperation(call.ReceiverPlace!.Value));
+		Assert.Equal(constructorBody.ConstructorOwner, destination.Type);
+		var local = Assert.Single(body.Operations.OfType<HirDeclaration>());
+		Assert.Equal(call.Id, local.Initializer);
+		Assert.Equal(local.Local, Assert.Single(body.Root.OwnedCleanup));
+	}
+
+	/// <summary>
 	/// A constructor body retains its source declaration, writes the caller's
 	/// destination and runs the selected delegation before ordinary statements.
 	/// </summary>

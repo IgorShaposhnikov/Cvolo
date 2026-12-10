@@ -3568,7 +3568,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private bool CaptureConstructionStorage(TypeSymbol type)
 	{
-		return type is StructTypeSymbol && CaptureOptionPayload(type) || CaptureOption(type) || CaptureResult(type);
+		return type is StructTypeSymbol && (CaptureOptionPayload(type) || CaptureOwnedLocal(type))
+			|| CaptureOption(type) || CaptureResult(type);
 	}
 
 	/// <summary>

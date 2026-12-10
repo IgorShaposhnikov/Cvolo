@@ -2033,12 +2033,12 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// Only frozen finite value shapes can use the fresh destination contract.
-	/// Resource initialization and cleanup require their own obligations.
+	/// A fresh destination admits frozen aggregate storage, including owned
+	/// structs whose construction result is consumed under the ownership rules.
 	/// </summary>
 	private static bool IsConstructionStorage(HirBody body, TypeIdentity type)
 	{
-		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } or HirOptionShape or HirResultShape;
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirOptionShape or HirResultShape;
 	}
 
 	/// <summary>

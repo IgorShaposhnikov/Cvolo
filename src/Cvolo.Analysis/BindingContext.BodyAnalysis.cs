@@ -355,8 +355,11 @@ public sealed partial class BindingContext
 	/// Verify the complete delegation chain before publishing any such body.
 	/// No synthetic wrapper becomes the public declaration identity.
 	/// </summary>
-	internal void PublishValidatedConstructorHir()
+	internal void PublishValidatedConstructorHir(bool ownershipReady = false)
 	{
+		if (ownershipReady && Diagnostics.HasErrors)
+			return;
+
 		var declarations = new Dictionary<FunctionSymbol, ConstructorDeclarationSyntax>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, symbol) in _validatedConstructors)
 		{
@@ -369,7 +372,7 @@ public sealed partial class BindingContext
 				|| !HasValidDelegationChain(declaration, symbol, declarations) || _hirBodies.ContainsKey(declaration))
 				continue;
 
-			var builder = new ScalarHirBuilder(this, file.FilePath);
+			var builder = new ScalarHirBuilder(this, file.FilePath, ownershipReady: ownershipReady);
 			var delegation = GetConstructorDelegationCall(declaration);
 			if (builder.Build(declaration.ToFunctionDeclaration(), symbol, isConstructor: true, delegation: delegation) is not { } publication)
 				continue;
