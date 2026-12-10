@@ -1514,7 +1514,7 @@ internal sealed class ExpressionEmitter(
 			if (sourcePath.Depth == 0)
 			{
 				// Whole-local source: clear its runtime liveness flag so cleanup skips it. Only
-				// touch flags that already exist; per-field projections never get flags.
+				// touch flags that already exist.
 				if (Function.LiveFlags.ContainsKey(sourcePath.Root))
 					cleanup.SetLiveFlag(Function, sourcePath.Root, false);
 				// A whole-array move transfers every element, so the source's element flags must
@@ -1525,7 +1525,7 @@ internal sealed class ExpressionEmitter(
 			}
 			else if (sourcePath.ToFieldPathString() is { } movedFieldPath)
 			{
-				Function.MovedFieldPaths.Add(movedFieldPath);
+				cleanup.MarkFieldMoved(Function, movedFieldPath);
 			}
 		}
 
@@ -1577,8 +1577,15 @@ internal sealed class ExpressionEmitter(
 			&& fieldPath.ToFieldPathString() is { } trackedField
 			&& Function.VariableTypes.TryGetValue(fieldPath.Root, out var rootStorage) && rootStorage is StructTypeSymbol)
 		{
-			if (operation.DestinationCleanupPlan is DestinationCleanupPlan.WholeLive or DestinationCleanupPlan.ProjectionAware)
+			if (Function.LiveFlags.ContainsKey(trackedField) && cleanup.TypeRequiresDestruction(destinationType))
+			{
+				cleanup.EmitGuardedByLiveFlag(Function, trackedField,
+					() => cleanup.EmitTrackedReplacementCleanup(Function, destinationPtr, destinationType, trackedField));
+			}
+			else if (operation.DestinationCleanupPlan is DestinationCleanupPlan.WholeLive or DestinationCleanupPlan.ProjectionAware)
+			{
 				cleanup.EmitTrackedReplacementCleanup(Function, destinationPtr, destinationType, trackedField);
+			}
 
 			cleanup.RestoreFieldOwnership(Function, trackedField);
 			return;

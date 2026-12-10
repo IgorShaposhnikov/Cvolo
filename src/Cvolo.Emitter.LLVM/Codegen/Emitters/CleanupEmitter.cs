@@ -607,6 +607,40 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	}
 
 	/// <summary>
+	/// Establishes field liveness when a complete struct value is installed.
+	/// The flag is initialized on the executed path, before any later move
+	/// or branch. A custom destructor remains the authority for its fields.
+	/// </summary>
+	public void InitializeFieldOwnership(FunctionCodegenContext function, string path, TypeSymbol type)
+	{
+		if (type is not StructTypeSymbol structure || BindingContext.Destructors.ContainsKey(structure.Identity))
+			return;
+
+		foreach (var field in structure.Fields)
+		{
+			if (field.Type is not StructTypeSymbol || !TypeRequiresDestruction(field.Type))
+				continue;
+
+			var child = $"{path}.{field.Name}";
+			SetLiveFlag(function, child, true);
+			InitializeFieldOwnership(function, child, field.Type);
+		}
+	}
+
+	/// <summary>
+	/// Records a selected field move using its initialized runtime flag.
+	/// Retains the existing fallback for projections without this storage
+	/// contract; a move must not create a false flag on an untaken path.
+	/// </summary>
+	public void MarkFieldMoved(FunctionCodegenContext function, string path)
+	{
+		if (function.LiveFlags.ContainsKey(path))
+			SetLiveFlag(function, path, false);
+		else
+			function.MovedFieldPaths.Add(path);
+	}
+
+	/// <summary>
 	/// Restores the ownership metadata for a completely installed struct subtree.
 	/// </summary>
 	public void RestoreFieldOwnership(FunctionCodegenContext function, string path)

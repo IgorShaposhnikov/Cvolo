@@ -508,7 +508,7 @@ internal sealed class StatementEmitter(
 			}
 			else if (BindingContext.GetResolvedOwnedProjectionMove(ret.Expression)?.ToFieldPathString() is { } returnedField)
 			{
-				Function.MovedFieldPaths.Add(returnedField);
+				cleanup.MarkFieldMoved(Function, returnedField);
 			}
 
 			// Implicit Dereference: if expected return type is value but actual is a reference
@@ -665,7 +665,7 @@ internal sealed class StatementEmitter(
 			}
 			else if (declarationMove.ToFieldPathString() is { } movedFieldPath)
 			{
-				Function.MovedFieldPaths.Add(movedFieldPath);
+				cleanup.MarkFieldMoved(Function, movedFieldPath);
 			}
 		}
 
@@ -852,6 +852,7 @@ internal sealed class StatementEmitter(
 				if (declaresOwned)
 				{
 					cleanup.SetLiveFlag(Function, varDecl.Name, true);
+					cleanup.InitializeFieldOwnership(Function, varDecl.Name, typeSymbol);
 					// A fully-initialized owned fixed array (literal or replication) has every
 					// element live; record that so scope-exit cleanup and replacement agree.
 					if (typeSymbol is ArrayTypeSymbol initializedArrayType)
@@ -928,7 +929,10 @@ internal sealed class StatementEmitter(
 			}
 
 			if (infersOwned)
+			{
 				cleanup.SetLiveFlag(Function, varDecl.Name, true);
+				cleanup.InitializeFieldOwnership(Function, varDecl.Name, valTy);
+			}
 		}
 	}
 

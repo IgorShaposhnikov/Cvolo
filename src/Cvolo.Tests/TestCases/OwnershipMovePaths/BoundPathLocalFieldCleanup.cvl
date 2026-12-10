@@ -1,0 +1,107 @@
+/// <summary>
+/// Feature: Nested field moves affect only the executed path and
+/// activation. Declaration and call moves, followed by scope cleanup
+/// or replacement, preserve every other live field exactly once.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+struct Envelope
+{
+	Pair Inner;
+	Resource Extra;
+}
+
+void Consume(Resource value)
+{
+}
+
+void Run(bool shouldMove)
+{
+	for (var int i = 0; i < 2; i++)
+	{
+		var Envelope owner = Envelope
+		{
+			Inner = Pair { First: Resource { Id: i * 10 + 1 }, Second: Resource { Id: i * 10 + 2 } },
+			Extra = Resource { Id: i * 10 + 3 }
+		};
+
+		if (shouldMove && i == 0)
+		{
+			var Resource taken = owner.Inner.First;
+		}
+
+		if (shouldMove && i == 1)
+		{
+			Consume(owner.Inner.Second);
+		}
+
+		Console.WriteLine(100 + i);
+	}
+}
+
+void Replace(bool shouldMove)
+{
+	var Pair pair = Pair { First: Resource { Id: 21 }, Second: Resource { Id: 22 } };
+	if (shouldMove)
+	{
+		Consume(pair.First);
+	}
+
+	pair.First = Resource { Id: 23 };
+	Console.WriteLine(200);
+}
+
+Resource Take(bool shouldMove)
+{
+	var Pair pair = Pair { First: Resource { Id: 31 }, Second: Resource { Id: 32 } };
+	if (shouldMove)
+	{
+		return pair.First;
+	}
+
+	return Resource { Id: 33 };
+}
+
+void AssignFromField(bool shouldMove)
+{
+	var Pair pair = Pair { First: Resource { Id: 41 }, Second: Resource { Id: 42 } };
+	var Resource target = Resource { Id: 43 };
+	if (shouldMove)
+	{
+		target = pair.First;
+	}
+
+	Console.WriteLine(300);
+}
+
+int main()
+{
+	Run(false);
+	Run(true);
+	Replace(false);
+	Replace(true);
+	Consume(Take(false));
+	Consume(Take(true));
+	AssignFromField(false);
+	AssignFromField(true);
+	return 0;
+}
