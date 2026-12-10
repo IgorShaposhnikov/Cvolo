@@ -1,4 +1,6 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Passes;
@@ -370,6 +372,16 @@ public sealed class SnapshotTests
 			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "call.defaults" });
 			Assert.Contains(binding, read => read.Key is QueryRequest { Name: "body.return-contract" });
 			Assert.Same(context.Globals.Lookup(entry.Value.Name), entry.Value);
+			var body = Assert.IsType<HirBody>(context.GetHirBody(function));
+			Assert.True(HirVerifier.IsValid(body));
+			var call = Assert.IsType<HirCall>(context.GetHirCall(entry.Key));
+			Assert.Same(call, Assert.Single(body.Operations.OfType<HirCall>()));
+			Assert.Equal(context.GetSelectedCallableIdentity(entry.Value), call.Signature.Callable);
+			Assert.Equal(0, call.WrittenArgumentCount);
+			var omitted = Assert.IsType<HirDefault>(body.GetOperation(Assert.Single(call.Arguments)));
+			Assert.Equal(expected.ToString(System.Globalization.CultureInfo.InvariantCulture), omitted.Value.Value);
+			Assert.Equal(0, omitted.Origin.DefaultParameter);
+			Assert.Equal(omitted.Value, Assert.Single(call.Signature.Parameters).Default);
 			var flow = context.GetBodyFlowAnalysis(function);
 			Assert.NotNull(flow);
 			Assert.Contains(flow.Reads, read => read.Key is QueryRequest { Name: "body.flow.complete" });
@@ -379,6 +391,8 @@ public sealed class SnapshotTests
 		}
 
 		var oldCall = ReadCall(original, 5);
+		var oldContext = original.GetAnalysis().BinderContext!;
+		var oldHir = Assert.IsType<HirCall>(oldContext.GetHirCall(oldCall));
 		var unchanged = original.WithDocument(libraryId, SourceText.From(library));
 		Assert.NotSame(oldCall, ReadCall(unchanged, 5));
 		Assert.True(unchanged.SemanticQueries.GetFamilyStatistics("call.defaults").Reuses > 0);
@@ -388,7 +402,10 @@ public sealed class SnapshotTests
 		foreach (var mode in new[] { QueryCacheMode.Warm, QueryCacheMode.Cold, QueryCacheMode.Uncached })
 		{
 			var edited = original.WithDocument(libraryId, SourceText.From(library.Replace("= 5", "= 7", StringComparison.Ordinal)), mode);
-			Assert.NotSame(oldCall, ReadCall(edited, 7));
+			var editedCall = ReadCall(edited, 7);
+			Assert.NotSame(oldCall, editedCall);
+			var editedHir = Assert.IsType<HirCall>(edited.GetAnalysis().BinderContext!.GetHirCall(editedCall));
+			Assert.NotSame(oldHir.Id.Revision, editedHir.Id.Revision);
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("call.defaults").Computations > 0);
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.bind.scalar").Computations > 0);
 			Assert.True(edited.SemanticQueries.GetFamilyStatistics("body.flow.call-plans").Computations > 0);
@@ -397,6 +414,7 @@ public sealed class SnapshotTests
 
 		Assert.Empty(oldCall.Arguments);
 		Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(Assert.Single(original.GetAnalysis().BinderContext!.GetEffectiveCallArguments(oldCall))).Value);
+		Assert.Same(oldHir, oldContext.GetHirCall(ReadCall(original, 5)));
 		GC.KeepAlive(original);
 	}
 
@@ -465,6 +483,28 @@ public sealed class SnapshotTests
 			Assert.Equal(exact ? 2 : 1, effectiveArguments.Count);
 			if (exact)
 				Assert.Equal(5UL, Assert.IsType<IntegerLiteralExpressionSyntax>(effectiveArguments[1]).Value);
+
+			var body = Assert.IsType<HirBody>(context.GetHirBody(function));
+			Assert.True(HirVerifier.IsValid(body));
+			var call = Assert.IsType<HirCall>(context.GetHirCall(entry.Key));
+			Assert.Same(call, Assert.Single(body.Operations.OfType<HirCall>()));
+			Assert.Equal(context.GetSelectedCallableIdentity(entry.Value), call.Signature.Callable);
+			Assert.Equal(1, call.WrittenArgumentCount);
+			Assert.Equal(exact ? 2 : 1, call.Arguments.Length);
+			Assert.Equal(exact ? TypeSymbol.Int.Identity : TypeSymbol.Long.Identity, call.Signature.Parameters[0].Type);
+
+			if (exact)
+			{
+				var omitted = Assert.IsType<HirDefault>(body.GetOperation(call.Arguments[1]));
+				Assert.Equal("5", omitted.Value.Value);
+				Assert.Equal(1, omitted.Origin.DefaultParameter);
+			}
+			else
+			{
+				var converted = Assert.IsType<HirIntegerConversion>(body.GetOperation(call.Arguments[0]));
+				Assert.Equal(TypeSymbol.Long.Identity, converted.Type);
+				Assert.Empty(body.Operations.OfType<HirDefault>());
+			}
 		}
 
 		AssertCall(original, false);
