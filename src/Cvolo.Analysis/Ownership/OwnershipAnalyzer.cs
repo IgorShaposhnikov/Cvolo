@@ -497,8 +497,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				MarkMoved(sourcePath);
 				InvalidateProofsFor(sourcePath.Root);
 				RecordWholeOwnerMove(v.Initializer, sourcePath, scope);
-				if (sourcePath.Depth > 0)
-					context.ResolvedDeclarationMoves[v] = sourcePath;
+				context.ResolvedDeclarationMoves[v] = sourcePath;
 			}
 		}
 

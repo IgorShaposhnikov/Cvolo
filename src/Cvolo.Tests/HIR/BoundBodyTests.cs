@@ -2079,7 +2079,9 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(3, moves.Length);
 		var replacement = Assert.Single(calculate.Operations.OfType<HirOwnedReplace>());
 		Assert.IsType<HirOwnedMove>(calculate.GetOperation(replacement.Value));
-		var call = Assert.Single(calculate.Operations.OfType<HirCall>(), call => call.Signature.DisplayName == "ConsumeOwner");
+		var consumeTarget = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "ConsumeOwner").Value;
+		var consumeIdentity = context.GetSelectedCallableIdentity(consumeTarget);
+		var call = Assert.Single(calculate.Operations.OfType<HirCall>(), call => call.Signature.Callable.Equals(consumeIdentity));
 		Assert.IsType<HirOwnedMove>(calculate.GetOperation(Assert.Single(call.Arguments)));
 
 		var move = moves[0];

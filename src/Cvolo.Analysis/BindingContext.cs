@@ -400,6 +400,15 @@ public sealed partial class BindingContext
 	internal Dictionary<ExpressionSyntax, MovePath> ResolvedWholeOwnerMoves { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Returns the ownership analyzer's selected whole-local transfer at
+	/// an expression site. An absent selection is not permission to move.
+	/// </summary>
+	public MovePath? GetResolvedWholeOwnerMove(ExpressionSyntax expression)
+	{
+		return ResolvedWholeOwnerMoves.GetValueOrDefault(expression);
+	}
+
+	/// <summary>
 	/// Canonical fallback (<c>??</c>) expression bindings, keyed by syntax node. Populated by
 	/// validation once declaration registration is complete. Tooling and code generation read these
 	/// descriptors so the runtime lowering, the result type and the diagnostics all agree on one
