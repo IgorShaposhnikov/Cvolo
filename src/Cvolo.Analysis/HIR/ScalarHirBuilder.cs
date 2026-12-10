@@ -1061,6 +1061,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// The legacy rewriter wraps natural-fallthrough defer copies in a
+	/// synthetic block. These copies have no independent HIR execution:
+	/// their marked registration is the single source of the action.
+	/// Only a group consisting entirely of known marked copies is omitted.
+	/// </summary>
+	private bool IsDeferExitGroup(SyntaxNode statement)
+	{
+		return statement is BlockStatementSyntax { DeferredAction: null } group && group.Statements.Count != 0
+			&& group.Statements.All(child => child is BlockStatementSyntax { DeferredAction: { } site, IsDeferRegistration: false }
+				&& _deferActions.ContainsKey(site));
+	}
+
+	/// <summary>
 	/// Binds a lexical region using already selected child operations. Branch
 	/// bodies must be blocks, matching the scope boundaries of validation.
 	/// </summary>
@@ -1077,7 +1090,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			foreach (var statement in block.Statements)
 			{
-				if (statement is BlockStatementSyntax { IsFinallyExitCopy: true })
+				if (statement is BlockStatementSyntax { IsFinallyExitCopy: true } || IsDeferExitGroup(statement))
 					continue;
 
 				if (statement is BlockStatementSyntax { DeferredAction: { } site } deferred)
@@ -1723,6 +1736,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var steps = plan.Steps.ToDictionary(step => step.StatementOrdinal);
+		var controlScope = NewRegion();
 		var bodyId = NewRegion();
 		var statements = ImmutableArray.CreateBuilder<HirOperationId>();
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
@@ -1731,7 +1745,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			for (var index = 0; index < syntax.Body.Statements.Count; index++)
 			{
 				var statement = syntax.Body.Statements[index];
-				if (statement is BlockStatementSyntax { IsFinallyExitCopy: true })
+				if (statement is BlockStatementSyntax { IsFinallyExitCopy: true } || IsDeferExitGroup(statement))
 					continue;
 
 				if (statement is BlockStatementSyntax { DeferredAction: { } site } deferred)
@@ -1822,7 +1836,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (syntax.FinallyBody is not null && cleanup is null)
 			return null;
 
-		return Add(new HirTry(NextId(), Origin(syntax), body, catches.ToImmutable(), cleanup, plan.ErrorAlternatives)).Id;
+		return Add(new HirTry(NextId(), Origin(syntax), controlScope, body, catches.ToImmutable(), cleanup, plan.ErrorAlternatives)).Id;
 	}
 
 	/// <summary>

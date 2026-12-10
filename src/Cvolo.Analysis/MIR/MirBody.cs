@@ -33,6 +33,12 @@ internal sealed record MirCleanupAction(HirRegionId Scope, MirBlockId Entry, Hir
 internal abstract record MirInstruction(HirOrigin Origin);
 
 /// <summary>
+/// Activates finally on entry to its enclosing try control scope. This
+/// obligation survives ordinary Result dispatch into any matching catch.
+/// </summary>
+internal sealed record MirFinallyActivate(HirOrigin Origin, HirRegionId Action) : MirInstruction(Origin);
+
+/// <summary>
 /// Activates the non-targeted deferred action for this lexical scope.
 /// Captures are the immutable snapshots established at registration.
 /// </summary>

@@ -4,13 +4,13 @@ using Cvolo.Analysis.HIR;
 namespace Cvolo.Analysis.MIR;
 
 /// <summary>
-/// Checks activation and discharge for the currently supported lexical
-/// defers, including repeated loop activations. Shared cleanup bodies are
+/// Checks activation and discharge for lexical defer and finally, including
+/// repeated loop activations. Shared cleanup bodies are
 /// traversed with the actual invocation context; a resume never branches
 /// to another invocation's continuation. Ownership and dynamic targeted
 /// registration require the later resource/effect proof.
 /// </summary>
-internal static class MirDeferActivationVerifier
+internal static class MirCleanupActivationVerifier
 {
 	private sealed record Invocation(MirBlockId Block, HirRegionId Action, Invocation? Parent);
 
@@ -18,7 +18,6 @@ internal static class MirDeferActivationVerifier
 
 	internal static bool IsValid(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes)
 	{
-		var actions = body.CleanupActions.ToDictionary(action => action.Scope);
 		var states = new Dictionary<Position, ImmutableArray<HirRegionId>>();
 		var pending = new Queue<Position>();
 		var visited = new HashSet<MirBlockId>();
@@ -30,12 +29,22 @@ internal static class MirDeferActivationVerifier
 			visited.Add(position.Block);
 			var block = body.Blocks[position.Block.Ordinal];
 			var active = states[position];
-			foreach (var registration in block.Instructions.OfType<MirDeferRegister>())
+			foreach (var instruction in block.Instructions)
 			{
-				if (active.Contains(registration.Action))
+				var registered = instruction switch
+				{
+					MirDeferRegister registration => (HirRegionId?)registration.Action,
+					MirFinallyActivate activation => activation.Action,
+					_ => null
+				};
+
+				if (registered is not { } action)
+					continue;
+
+				if (active.Contains(action))
 					return false;
 
-				active = active.Add(registration.Action);
+				active = active.Add(action);
 			}
 
 			switch (block.Terminator)
@@ -48,13 +57,10 @@ internal static class MirDeferActivationVerifier
 							return false;
 					}
 
-					if (actions[enter.Action].Registration is not null)
-					{
-						if (active.IsEmpty || active[^1] != enter.Action)
-							return false;
+					if (active.IsEmpty || active[^1] != enter.Action)
+						return false;
 
-						active = active.RemoveAt(active.Length - 1);
-					}
+					active = active.RemoveAt(active.Length - 1);
 
 					var next = new Invocation(block.Id, enter.Action, position.ActiveInvocation);
 					if (!Follow(enter.Entry, next, active))

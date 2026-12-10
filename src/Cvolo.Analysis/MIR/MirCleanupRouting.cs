@@ -57,10 +57,27 @@ internal sealed class MirCleanupRouting
 		}
 
 		var registrations = new Dictionary<HirRegionId, (MirBlockId Block, MirDeferRegister Register)>();
+		var finallyActivations = new Dictionary<HirRegionId, MirBlockId>();
 		var invocations = new Dictionary<MirBlockId, MirEnterCleanup>();
 		var resumes = new Dictionary<HirRegionId, (MirBlockId Block, MirResumeCleanup Resume)>();
 		foreach (var block in body.Blocks)
 		{
+			foreach (var activate in block.Instructions.OfType<MirFinallyActivate>())
+			{
+				if (!actions.TryGetValue(activate.Action, out var action) || action.Registration is not null
+					|| scopes[activate.Action].Parent != block.Scope || activate.Origin != scopes[block.Scope].Origin
+					|| !finallyActivations.TryAdd(activate.Action, block.Id)
+					|| block.Instructions.Length != 1 || block.Terminator is not MirGoto)
+					return null;
+
+				// The activation belongs to entry into this try control scope,
+				// not a loop backedge or another block already inside it.
+				var predecessors = flow.Predecessors(block.Id);
+				if (predecessors.Count != 1 || !MirControlFlow.Successors(body.Blocks[predecessors[0].Ordinal].Terminator)
+					.Any(edge => edge.Target == block.Id && edge.EnteredScopes.Contains(block.Scope)))
+					return null;
+			}
+
 			foreach (var register in block.Instructions.OfType<MirDeferRegister>())
 			{
 				if (!actions.TryGetValue(register.Action, out var action) || action.Registration != register.Registration
@@ -116,8 +133,28 @@ internal sealed class MirCleanupRouting
 			}
 		}
 
-		if (resumes.Count != actions.Count || registrations.Count != actions.Values.Count(action => action.Registration.HasValue))
+		if (resumes.Count != actions.Count || registrations.Count != actions.Values.Count(action => action.Registration.HasValue)
+			|| finallyActivations.Count != actions.Values.Count(action => action.Registration is null))
 			return null;
+
+		var controlEntries = new Dictionary<HirRegionId, MirBlockId>();
+		foreach (var (action, activation) in finallyActivations)
+		{
+			if (!controlEntries.TryAdd(scopes[action].Parent!.Value, activation))
+				return null;
+		}
+
+		foreach (var block in body.Blocks)
+		{
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				foreach (var enteredScope in edge.EnteredScopes)
+				{
+					if (controlEntries.TryGetValue(enteredScope, out var entry) && edge.Target != entry)
+						return null;
+				}
+			}
+		}
 
 		var routed = new HashSet<MirBlockId>();
 		var continuationValues = new Dictionary<MirBlockId, (MirBlockId Invocation, TypeIdentity Type, HirOrigin Origin)>();
@@ -136,7 +173,8 @@ internal sealed class MirCleanupRouting
 					|| flow.Predecessors(target) is not { Count: 1 } predecessors || predecessors[0] != resumeBlock)
 					return null;
 
-				if (registrations.TryGetValue(action.Scope, out var registration) && !flow.Dominates(registration.Block, route.Invocation))
+				if (registrations.TryGetValue(action.Scope, out var registration) && !flow.Dominates(registration.Block, route.Invocation)
+					|| finallyActivations.TryGetValue(action.Scope, out var activation) && !flow.Dominates(activation, route.Invocation))
 					return null;
 
 				var first = body.Blocks[target.Ordinal].Instructions.FirstOrDefault();

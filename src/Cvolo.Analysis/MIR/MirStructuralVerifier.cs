@@ -90,7 +90,7 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
-		return cleanup is not null && body.Blocks.All(VerifyBlock) && MirDeferActivationVerifier.IsValid(body, scopes);
+		return cleanup is not null && body.Blocks.All(VerifyBlock) && MirCleanupActivationVerifier.IsValid(body, scopes);
 
 		bool OriginIsValid(HirOrigin origin)
 		{
@@ -120,6 +120,9 @@ internal static class MirStructuralVerifier
 				switch (instruction)
 				{
 					case MirStorageBegin:
+						break;
+
+					case MirFinallyActivate:
 						break;
 
 					case MirDeferRegister registration when !registration.Captures.IsDefault

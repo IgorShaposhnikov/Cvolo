@@ -541,7 +541,11 @@ internal sealed record HirCatchRegion(HirCatchPattern Pattern, HirLocalId? Bindi
 /// exits the try. Finally is a cleanup region on every exit, to be elaborated
 /// by MIR using the same cleanup machinery as defer.
 /// </summary>
-internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Body,
+/// <summary>
+/// The control scope encloses the success region, dispatch, handlers and
+/// finally, retaining the pending finally obligation until the actual exit.
+/// </summary>
+internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegionId ControlScope, HirRegion Body,
 	ImmutableArray<HirCatchRegion> Catches, HirRegion? Finally, ImmutableArray<TypeIdentity> ErrorAlternatives) : HirOperation(Id, Origin);
 
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin)

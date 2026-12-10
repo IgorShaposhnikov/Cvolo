@@ -224,6 +224,7 @@ public sealed class MirCleanupTests : CompilerTestBase
 	{
 		var (hir, graph) = Lower("Finally/BoundMirLoopCleanup.cvl", "Iterate");
 		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		Assert.DoesNotContain(loop.Body.Statements.Select(hir.GetOperation), operation => operation is HirBlock block && block.Body.Statements.IsEmpty);
 		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
 		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
 		var increment = Assert.Single(graph.Blocks, block => block.Scope == loop.InitializerScope
@@ -262,7 +263,37 @@ public sealed class MirCleanupTests : CompilerTestBase
 		var edge = MirScopeTransitions.Between(scopes, invocation.Scope, graph.Blocks[jump.Edge.Target.Ordinal].Scope, jump.Edge.Target);
 		invocation = invocation with { Terminator = new MirGoto(invocation.Terminator.Origin, edge) };
 		graph = graph with { Blocks = graph.Blocks.SetItem(invocation.Id.Ordinal, invocation) };
-		Assert.False(MirDeferActivationVerifier.IsValid(graph, scopes));
+		Assert.False(MirCleanupActivationVerifier.IsValid(graph, scopes));
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
+	/// Bypassing finally on a normal catch exit cannot be repaired by
+	/// discharging an unrelated outer defer or by the eventual return.
+	/// </summary>
+	[Fact]
+	public void RejectsSkippedFinallyAtControlScopeExit()
+	{
+		var (hir, graph) = Lower(ReturnCleanup, "Compute");
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var action = Assert.Single(graph.CleanupActions, candidate => candidate.Scope == attempt.Finally!.Id);
+		var activation = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirFinallyActivate>().Any());
+		Assert.Equal(attempt.ControlScope, activation.Scope);
+		Assert.Equal(action.Scope, Assert.Single(activation.Instructions.OfType<MirFinallyActivate>()).Action);
+		Assert.Equal(attempt.ControlScope, graph.Scopes.Single(scope => scope.Id == action.Scope).Parent);
+		var resume = Assert.IsType<MirResumeCleanup>(graph.Blocks[action.Entry.Ordinal].Terminator);
+		var handler = Assert.Single(attempt.Catches);
+		var route = Assert.Single(resume.Routes, candidate => graph.Blocks[candidate.Invocation.Ordinal].Scope == handler.Body.Id
+			&& Assert.IsType<MirEnterCleanup>(graph.Blocks[candidate.Invocation.Ordinal].Terminator).Staged is null);
+		var invocation = graph.Blocks[route.Invocation.Ordinal];
+		var continuation = graph.Blocks[route.Continuation.Target.Ordinal];
+		var next = Assert.IsType<MirGoto>(continuation.Terminator).Edge;
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		var bypass = MirScopeTransitions.Between(scopes, invocation.Scope, graph.Blocks[next.Target.Ordinal].Scope, next.Target);
+		Assert.Contains(attempt.ControlScope, bypass.ExitedScopes);
+		invocation = invocation with { Terminator = new MirGoto(invocation.Terminator.Origin, bypass) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(invocation.Id.Ordinal, invocation) };
+		Assert.False(MirCleanupActivationVerifier.IsValid(graph, scopes));
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 	}
 

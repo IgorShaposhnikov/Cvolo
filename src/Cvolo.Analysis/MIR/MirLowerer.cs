@@ -558,22 +558,30 @@ internal sealed class MirLowerer
 		if (attempt.ErrorAlternatives.IsEmpty)
 			throw Unsupported(attempt);
 
-		_builder.AddScope(attempt.Body, scope);
+		var control = attempt.ControlScope;
+		_builder.AddScope(control, attempt.Origin, scope);
+		_builder.AddScope(attempt.Body, control);
+		var controlEntry = _builder.CreateBlock(control);
 		var entry = _builder.CreateBlock(attempt.Body.Id);
-		var dispatch = attempt.ErrorAlternatives.ToDictionary(error => error, _ => _builder.CreateBlock(scope));
+		var dispatch = attempt.ErrorAlternatives.ToDictionary(error => error, _ => _builder.CreateBlock(control));
 		var handlers = new Dictionary<HirRegionId, MirBlockId>();
 		foreach (var handler in attempt.Catches)
 		{
-			_builder.AddScope(handler.Body, scope);
+			_builder.AddScope(handler.Body, control);
 			handlers.Add(handler.Body.Id, _builder.CreateBlock(handler.Body.Id));
 		}
 
 		var exits = new List<MirBlockId>();
 		var finallyFrame = new ExitFrame();
 		if (attempt.Finally is { } finallyRegion)
-			finallyFrame.Actions.Add(CreateCleanup(finallyRegion, scope, null, finallyRegion.Origin));
+			finallyFrame.Actions.Add(CreateCleanup(finallyRegion, control, null, finallyRegion.Origin));
 
 		_exitFrames.Add(finallyFrame);
+
+		Goto(attempt.Origin, controlEntry);
+		_builder.SelectBlock(controlEntry);
+		if (finallyFrame.Actions.Count != 0)
+			_builder.Append(new MirFinallyActivate(attempt.Origin, finallyFrame.Actions[0].Plan.Scope));
 
 		Goto(attempt.Origin, entry);
 		_builder.SelectBlock(entry);
@@ -598,7 +606,7 @@ internal sealed class MirLowerer
 				if (pattern.VariantOrdinal is { } variant)
 				{
 					var test = _builder.AppendValue(new MirEnumTest(pattern.Origin, error, variant));
-					var next = _builder.CreateBlock(scope);
+					var next = _builder.CreateBlock(control);
 					_builder.Terminate(new MirBranch(pattern.Origin, test, edge, _builder.Edge(next)));
 					_builder.SelectBlock(next);
 				}

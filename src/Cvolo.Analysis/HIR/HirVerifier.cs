@@ -1018,7 +1018,8 @@ internal static class HirVerifier
 
 				case HirTry attempt:
 				{
-					if (!CheckRegion(attempt.Body, index))
+					if (!ReferenceEquals(attempt.ControlScope.Revision, body.Revision) || attempt.ControlScope.Ordinal < 0
+						|| !regionIds.Add(attempt.ControlScope) || !CheckRegion(attempt.Body, index))
 						return false;
 
 					var errors = new List<TypeIdentity>();
