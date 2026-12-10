@@ -474,6 +474,56 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { DropRecipes = graph.DropRecipes.SetItem(type, invalid) }));
 	}
 
+	/// <summary>
+	/// Concrete destruction operations name the exact staged temporary or
+	/// evaluated place. Old storage is never confused with the staged RHS.
+	/// </summary>
+	[Fact]
+	public void BoundCleanupOperationsRetainExactOperands()
+	{
+		var (_, replacement) = Lower("BoundOwnedReplacement", "Calculate");
+		foreach (var block in replacement.Blocks)
+		{
+			foreach (var destroy in block.Instructions.OfType<MirDestroyOld>())
+			{
+				Assert.All(destroy.Operations, operation =>
+				{
+					Assert.Equal(destroy.Destination, operation.Place);
+					Assert.Null(operation.Value);
+					Assert.Null(operation.Local);
+				});
+			}
+		}
+
+		var (_, discarded) = Lower("DiscardedCallOwners", "main");
+		foreach (var discard in discarded.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()))
+		{
+			Assert.NotEmpty(discard.Operations);
+			Assert.All(discard.Operations, operation => Assert.Equal(discard.Value, operation.Value));
+		}
+	}
+
+	/// <summary>
+	/// The elaborated edge program is independently checked against the
+	/// active lexical owners even when the symbolic exit table is intact.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void RejectsAlteredElaboratedReturn(bool substituteOwner)
+	{
+		var (_, graph) = Lower("BoundExitStorageCleanup", "Calculate");
+		var block = graph.Blocks.First(candidate => candidate.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(block.Terminator);
+		var operations = returned.CleanupOperations;
+		Assert.NotEmpty(operations);
+		var altered = substituteOwner
+			? operations.SetItem(0, operations[0] with { Local = operations[^1].Local })
+			: operations.RemoveAt(operations.Length - 1);
+		block = block with { Terminator = returned with { CleanupOperations = altered } };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");

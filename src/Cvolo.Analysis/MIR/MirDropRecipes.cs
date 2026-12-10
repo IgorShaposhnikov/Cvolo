@@ -14,7 +14,10 @@ internal enum MirDropStepKind
 	BeginDestroy,
 	InvokeDestructor,
 	RequiresChildAuthority,
-	Discharge
+	Discharge,
+	GuardBacking,
+	ReleaseBacking,
+	DischargeBacking
 }
 
 /// <summary>

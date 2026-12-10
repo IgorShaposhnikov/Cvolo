@@ -24,7 +24,7 @@ internal static class MirStructuralVerifier
 			&& expected.Count == body.ExitCleanup.Count
 			&& expected.All(pair => body.ExitCleanup.TryGetValue(pair.Key, out var actual)
 				&& !actual.IsDefault && pair.Value.SequenceEqual(actual))
-			&& MirDropRecipes.Matches(body);
+			&& MirDropRecipes.Matches(body) && new MirCleanupElaboration(body).IsValid();
 	}
 
 	/// <summary>

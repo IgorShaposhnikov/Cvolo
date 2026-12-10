@@ -334,7 +334,10 @@ internal sealed record MirIsLive(HirOrigin Origin, MirPlaceId Array, MirValueId 
 /// </summary>
 internal sealed record MirBeginReplacement(HirOrigin Origin, MirPlaceId Destination, MirValueId Staged,
 	DestinationOwnershipState? PreviousState, DestinationCleanupPlan Cleanup, TypeIdentity? Destructor) : MirInstruction(Origin);
-internal sealed record MirDestroyOld(HirOrigin Origin, MirPlaceId Destination) : MirInstruction(Origin);
+internal sealed record MirDestroyOld(HirOrigin Origin, MirPlaceId Destination) : MirInstruction(Origin)
+{
+	internal ImmutableArray<MirBoundCleanupStep> Operations { get; init; } = [];
+}
 internal sealed record MirInstallReplacement(HirOrigin Origin, MirPlaceId Destination, MirValueId Staged) : MirInstruction(Origin);
 internal sealed record MirPublishReplacement(HirOrigin Origin, MirPlaceId Destination) : MirInstruction(Origin);
 
@@ -342,7 +345,10 @@ internal sealed record MirPublishReplacement(HirOrigin Origin, MirPlaceId Destin
 /// Discharges a discarded temporary's actual remaining ownership. The
 /// concrete drop sequence is determined by the later cleanup analysis.
 /// </summary>
-internal sealed record MirDiscardOwner(HirOrigin Origin, MirValueId Value) : MirInstruction(Origin);
+internal sealed record MirDiscardOwner(HirOrigin Origin, MirValueId Value) : MirInstruction(Origin)
+{
+	internal ImmutableArray<MirBoundCleanupStep> Operations { get; init; } = [];
+}
 
 /// <summary>
 /// A view carries existing backing storage and length, not an owning
@@ -377,6 +383,7 @@ internal sealed record MirStore(HirOrigin Origin, MirPlaceId Place, MirValueId V
 internal sealed record MirEdge(MirBlockId Target, ImmutableArray<HirRegionId> ExitedScopes, ImmutableArray<HirRegionId> EnteredScopes)
 {
 	internal ImmutableArray<MirValueId> Arguments { get; init; } = [];
+	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
 }
 
 internal abstract record MirTerminator(HirOrigin Origin);
@@ -471,7 +478,10 @@ internal enum MirTrapKind
 
 internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminator(Origin);
 
-internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin);
+internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin)
+{
+	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
+}
 
 /// <summary>
 /// Identifies a normal scope exit by its actual source and successor.

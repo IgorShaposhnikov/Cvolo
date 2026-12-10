@@ -88,6 +88,10 @@ internal sealed class MirLowerer
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Lowered graph failed structural verification.");
 
 			graph = graph with { ExitCleanup = exitCleanup, DropRecipes = MirDropRecipes.Create(graph) };
+			graph = new MirCleanupElaboration(graph).Elaborate();
+			if (!MirStructuralVerifier.IsValid(graph))
+				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
+
 			return new MirLoweredBody(graph);
 		}
 		catch (UnsupportedOperation error)
