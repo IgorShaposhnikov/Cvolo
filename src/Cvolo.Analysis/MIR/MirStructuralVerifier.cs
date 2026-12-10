@@ -225,6 +225,13 @@ internal static class MirStructuralVerifier
 					case MirFieldAddress field when VerifyField(field, index):
 						break;
 
+					case MirPayloadAddress payloadAddress when Place(payloadAddress.Receiver, index) is { } container
+						&& body.StorageShapes.GetValueOrDefault(container.Type) is not HirOptionShape { IsNpo: true }
+						&& MirTypeContracts.VariantPayload(container.Type, payloadAddress.VariantOrdinal, body.StorageShapes) is { } payloadType
+						&& !payloadType.Equals(TypeSymbol.Void.Identity) && payloadAddress.Type.Equals(payloadType)
+						&& payloadAddress.IsWritable == ProjectionWritable(container):
+						break;
+
 					case MirIndexAddress projection when VerifyIndex(projection, index):
 						break;
 
@@ -319,8 +326,22 @@ internal static class MirStructuralVerifier
 					case MirOptionPayload payload when VerifyOptionPayload(payload, index):
 						break;
 
-					case MirVariantTest test when Value(test.Operand, index) is { } testedVariant && !IsOwned(testedVariant.Type)
-						&& MirTypeContracts.VariantPayload(testedVariant.Type, test.VariantOrdinal, body.StorageShapes) is not null
+					case MirPatternPayload pattern when VerifyPattern(pattern, index):
+						break;
+
+					case MirValueField field when Value(field.Receiver, index) is MirOptionPayload receiverPayload
+						&& !IsOwned(receiverPayload.Type)
+						&& body.StorageShapes.GetValueOrDefault(receiverPayload.Type) is HirStructShape receiverShape
+						&& field.FieldOrdinal >= 0 && field.FieldOrdinal < receiverShape.Fields.Length
+						&& field.Type.Equals(receiverShape.Fields[field.FieldOrdinal].Type):
+						break;
+
+					case MirOptionalInvoke optionalCall when VerifyOptionalInvoke(optionalCall, index):
+						break;
+
+					case MirVariantTest test when Value(test.Operand, index) is { } testedVariant
+						&& MirTypeContracts.PatternOwner(testedVariant.Type, body.StorageShapes) is { } owner
+						&& MirTypeContracts.VariantPayload(owner, test.VariantOrdinal, body.StorageShapes) is not null
 						&& test.Type.Equals(TypeSymbol.Bool.Identity):
 						break;
 
@@ -378,6 +399,9 @@ internal static class MirStructuralVerifier
 						&& guardedCast.Operand == cast.Operand && guardedCast.Type.Equals(cast.Target)
 						&& guardedCast.Selection.Kind == ScalarUnaryKind.NumericCast;
 
+				case MirSwitch dispatch:
+					return VerifySwitch(dispatch);
+
 				case MirOptionBranch optional:
 					return Value(optional.Option, block.Instructions.Length) is { } option
 						&& body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape { IsNpo: false }
@@ -391,6 +415,7 @@ internal static class MirStructuralVerifier
 							MirLiveBranch guard => trap.Kind == MirTrapKind.UnavailableOwner && guard.Unavailable.Target == block.Id,
 							MirIntegerBranch guard => trap.Kind == MirTrapKind.IntegerDomain && guard.Invalid.Target == block.Id,
 							MirFloatCastBranch guard => trap.Kind == MirTrapKind.FloatingIntegerRange && guard.Invalid.Target == block.Id,
+							MirSwitch dispatch => trap.Kind == MirTrapKind.UnmatchedEnum && dispatch.TrapUnmatched && dispatch.Otherwise.Target == block.Id,
 							_ => false
 						});
 
@@ -474,6 +499,7 @@ internal static class MirStructuralVerifier
 					MirGlobalAddress address when ValidGlobal(address) => address,
 					MirFieldAddress field when BeforePlace(field.Receiver, id) && Place(field.Receiver, use) is not null => field,
 					MirIndexAddress projection when BeforePlace(projection.Receiver, id) && Place(projection.Receiver, use) is not null => projection,
+					MirPayloadAddress payload when BeforePlace(payload.Receiver, id) && Place(payload.Receiver, use) is not null => payload,
 					MirDereferenceAddress dereference when Value(dereference.Reference, use) is not null => dereference,
 					_ => null
 				};
@@ -809,6 +835,91 @@ internal static class MirStructuralVerifier
 				return flow!.Predecessors(block.Id) is { Count: 1 } predecessors
 					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirFloatCastBranch guard
 					&& guard.Valid.Target == block.Id && guard.Operand == unary.Operand && guard.Target.Equals(unary.Type);
+			}
+
+			bool VerifySwitch(MirSwitch dispatch)
+			{
+				if (Value(dispatch.Subject, block.Instructions.Length) is not { } subject
+					|| !Equals(MirTypeContracts.PatternOwner(subject.Type, body.StorageShapes), dispatch.Owner)
+					|| dispatch.Cases.IsDefault || !VerifyEdge(dispatch.Otherwise)
+					|| dispatch.Cases.Select(arm => arm.VariantOrdinal).Distinct().Count() != dispatch.Cases.Length
+					|| dispatch.Cases.Select(arm => arm.Edge.Target).Append(dispatch.Otherwise.Target).Distinct().Count() != dispatch.Cases.Length + 1)
+					return false;
+
+				var enumeration = body.StorageShapes.GetValueOrDefault(dispatch.Owner) as HirEnumShape;
+				if (enumeration is not null && !subject.Type.Equals(dispatch.Owner) || dispatch.TrapUnmatched && enumeration is null)
+					return false;
+
+				foreach (var arm in dispatch.Cases)
+				{
+					var valid = enumeration is not null ? arm.VariantOrdinal >= 0 && arm.VariantOrdinal < enumeration.Values.Length
+						: MirTypeContracts.VariantPayload(dispatch.Owner, arm.VariantOrdinal, body.StorageShapes) is not null;
+					if (!valid || !VerifyEdge(arm.Edge))
+						return false;
+				}
+
+				return !dispatch.TrapUnmatched || body.Blocks[dispatch.Otherwise.Target.Ordinal].Terminator is MirTrap { Kind: MirTrapKind.UnmatchedEnum };
+			}
+
+			bool VerifyPattern(MirPatternPayload pattern, int use)
+			{
+				if (Value(pattern.Subject, use) is not { } subject
+					|| !Equals(MirTypeContracts.PatternOwner(subject.Type, body.StorageShapes), pattern.Owner)
+					|| MirTypeContracts.VariantPayload(pattern.Owner, pattern.VariantOrdinal, body.StorageShapes) is not { } payload
+					|| payload.Equals(TypeSymbol.Void.Identity) || IsOwned(pattern.Type)
+					|| !MirTypeContracts.SupportsValue(pattern.Type, body.StorageShapes)
+					|| flow!.Predecessors(block.Id) is not { Count: 1 } incoming)
+					return false;
+
+				var predecessor = body.Blocks[incoming[0].Ordinal];
+				var matched = predecessor.Terminator switch
+				{
+					MirSwitch dispatch => dispatch.Subject == pattern.Subject && dispatch.Owner.Equals(pattern.Owner)
+						&& dispatch.Cases.Any(arm => arm.VariantOrdinal == pattern.VariantOrdinal && arm.Edge.Target == block.Id),
+					MirBranch branch => branch.WhenTrue.Target == block.Id && branch.WhenFalse.Target != block.Id
+						&& IsBlock(branch.Condition.Block) && branch.Condition.Ordinal >= 0
+						&& branch.Condition.Ordinal < body.Blocks[branch.Condition.Block.Ordinal].Instructions.Length
+						&& body.Blocks[branch.Condition.Block.Ordinal].Instructions[branch.Condition.Ordinal] is MirVariantTest test
+						&& test.Operand == pattern.Subject && test.VariantOrdinal == pattern.VariantOrdinal,
+					_ => false
+				};
+				if (!matched)
+					return false;
+
+				if (subject.Type.Equals(pattern.Owner) || body.StorageShapes.GetValueOrDefault(pattern.Owner) is HirOptionShape { IsNpo: true })
+					return pattern.Type.Equals(payload) && !IsOwned(payload);
+
+				return body.StorageShapes.GetValueOrDefault(subject.Type) is HirReferenceShape reference
+					&& body.StorageShapes.GetValueOrDefault(pattern.Type) is HirReferenceShape promoted
+					&& promoted.Referent.Equals(payload) && promoted.IsMutable == reference.IsMutable;
+			}
+
+			bool VerifyOptionalInvoke(MirOptionalInvoke call, int use)
+			{
+				var signature = call.Signature;
+				if (Value(call.Receiver, use) is not MirOptionPayload receiver || IsOwned(receiver.Type)
+					|| signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
+					|| signature.Parameters.IsDefaultOrEmpty || call.Arguments.IsDefault || signature.Parameters.Length != call.Arguments.Length + 1
+					|| !signature.ReturnType.Equals(call.Type) || IsOwned(call.Type)
+					|| !(call.Type.Equals(TypeSymbol.Void.Identity) || MirTypeContracts.SupportsValue(call.Type, body.StorageShapes))
+					|| signature.Parameters[0].PassingMode != HirPassingMode.ReadOnlyReference
+					|| !signature.Parameters[0].Type.MatchesReference(receiver.Type, false))
+					return false;
+
+				var previous = call.Receiver;
+				for (var ordinal = 0; ordinal < call.Arguments.Length; ordinal++)
+				{
+					var argument = call.Arguments[ordinal];
+					var parameter = signature.Parameters[ordinal + 1];
+					if (!Before(previous, argument) || Value(argument, use) is not { } value
+						|| parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type)
+						|| !parameter.Type.Equals(value.Type))
+						return false;
+
+					previous = argument;
+				}
+
+				return true;
 			}
 
 			bool VerifyOptionPayload(MirOptionPayload payload, int use)

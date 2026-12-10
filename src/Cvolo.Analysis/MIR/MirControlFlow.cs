@@ -103,6 +103,7 @@ internal sealed class MirControlFlow
 			MirIntegerBranch integer => [integer.Valid, integer.Invalid],
 			MirFloatCastBranch cast => [cast.Valid, cast.Invalid],
 			MirOptionBranch optional => [optional.Some, optional.None],
+			MirSwitch dispatch when !dispatch.Cases.IsDefault => dispatch.Cases.Select(arm => arm is null ? null! : arm.Edge).Append(dispatch.Otherwise),
 			MirEnterCleanup cleanup => [cleanup.Entry],
 			MirResumeCleanup resume when !resume.Routes.IsDefault => resume.Routes.Select(route => route is null ? null! : route.Continuation),
 			_ => []

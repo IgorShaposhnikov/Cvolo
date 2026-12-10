@@ -116,6 +116,25 @@ internal sealed record MirOptionPayload(HirOrigin Origin, TypeIdentity Type, Mir
 internal sealed record MirVariantTest(HirOrigin Origin, MirValueId Operand, int VariantOrdinal) : MirValueInstruction(Origin, TypeSymbol.Bool.Identity);
 
 /// <summary>
+/// Matched-edge promotion copies a non-owning value, borrows a referenced
+/// payload, or retains the inner loan of an NPO. It never moves an owner.
+/// </summary>
+internal sealed record MirPatternPayload(HirOrigin Origin, TypeIdentity Type, MirValueId Subject, TypeIdentity Owner, int VariantOrdinal) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Projects a field of a detached copyable aggregate without forming a
+/// writable place or pretending that the temporary is source storage.
+/// </summary>
+internal sealed record MirValueField(HirOrigin Origin, TypeIdentity Type, MirValueId Receiver, int FieldOrdinal) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Calls the actual optional member on the Some payload temporary.
+/// Its readonly receiver is explicit and precedes all lazy arguments.
+/// </summary>
+internal sealed record MirOptionalInvoke(HirOrigin Origin, TypeIdentity Type, HirSignature Signature,
+	MirValueId Receiver, ImmutableArray<MirValueId> Arguments) : MirValueInstruction(Origin, Type);
+
+/// <summary>
 /// Invocation retains the exact selected target and effective argument
 /// contract. Operands are evaluated values, not source expressions.
 /// </summary>
@@ -163,6 +182,12 @@ internal sealed record MirDereferenceAddress(HirOrigin Origin, TypeIdentity Type
 internal sealed record MirRebindReference(HirOrigin Origin, MirPlaceId Slot, MirValueId Value) : MirInstruction(Origin);
 
 internal sealed record MirFieldAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirPlaceId Receiver, int FieldOrdinal) : MirPlaceInstruction(Origin, Type, IsWritable);
+/// <summary>
+/// Logical projection of an existing active tagged payload. Its liveness
+/// and active-variant obligations must be proved before final emission.
+/// </summary>
+internal sealed record MirPayloadAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirPlaceId Receiver,
+	int VariantOrdinal) : MirPlaceInstruction(Origin, Type, IsWritable);
 internal sealed record MirIndexAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirPlaceId Receiver, MirValueId Index, int Extent) : MirPlaceInstruction(Origin, Type, IsWritable);
 
 internal readonly record struct MirFieldValue(int FieldOrdinal, MirValueId Value);
@@ -259,6 +284,16 @@ internal sealed record MirIntegerBranch(HirOrigin Origin, MirValueId Left, MirVa
 /// the corresponding integer conversion is permitted.
 /// </summary>
 internal sealed record MirFloatCastBranch(HirOrigin Origin, MirValueId Operand, TypeIdentity Target, MirEdge Valid, MirEdge Invalid) : MirTerminator(Origin);
+internal sealed record MirSwitchCase(int VariantOrdinal, MirEdge Edge);
+
+/// <summary>
+/// Dispatches the once-evaluated subject using bound logical variants.
+/// Unmatched enum values follow the explicit trap edge when there is no
+/// default arm; ordinary tagged unions retain their normal exit.
+/// </summary>
+internal sealed record MirSwitch(HirOrigin Origin, MirValueId Subject, TypeIdentity Owner,
+	ImmutableArray<MirSwitchCase> Cases, MirEdge Otherwise, bool TrapUnmatched) : MirTerminator(Origin);
+
 internal sealed record MirOptionBranch(HirOrigin Origin, MirValueId Option, MirEdge Some, MirEdge None) : MirTerminator(Origin);
 
 internal enum MirTrapKind
@@ -266,7 +301,8 @@ internal enum MirTrapKind
 	Bounds,
 	UnavailableOwner,
 	IntegerDomain,
-	FloatingIntegerRange
+	FloatingIntegerRange,
+	UnmatchedEnum
 }
 
 internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminator(Origin);

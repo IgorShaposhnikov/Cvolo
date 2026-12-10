@@ -46,9 +46,9 @@ internal static class MirTypeContracts
 					&& shapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
 				HirReferenceShape reference => candidate.MatchesReference(reference.Referent, reference.IsMutable)
 					&& shapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
-				HirOptionShape option => !option.IsNpo && candidate.MatchesSingleTypeArgument(option.Payload)
+				HirOptionShape option => candidate.MatchesSingleTypeArgument(option.Payload)
 					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal
-					&& shapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload),
+					&& option.IsNpo == (shapes.GetValueOrDefault(option.Payload) is HirReferenceShape) && Visit(option.Payload),
 				HirResultShape result => nominal && result.Ok.Ordinal is 0 or 1 && result.Err.Ordinal == 1 - result.Ok.Ordinal
 					&& shapes.GetValueOrDefault(result.Ok.Payload) is not HirReferenceShape
 					&& shapes.GetValueOrDefault(result.Err.Payload) is not HirReferenceShape
@@ -83,6 +83,21 @@ internal static class MirTypeContracts
 			HirUnionShape union => union.Variants.Any(field => IsOwned(field.Type, shapes)),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// A pattern observes either a detached copyable value or an existing
+	/// reference. Owning values cannot be copied merely to inspect a tag.
+	/// </summary>
+	internal static TypeIdentity? PatternOwner(TypeIdentity subject, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		if (!SupportsValue(subject, shapes))
+			return null;
+
+		if (shapes.GetValueOrDefault(subject) is HirReferenceShape reference)
+			return reference.Referent;
+
+		return IsOwned(subject, shapes) ? null : subject;
 	}
 
 	internal static TypeIdentity? VariantPayload(TypeIdentity type, int variant, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
