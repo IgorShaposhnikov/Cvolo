@@ -1,4 +1,6 @@
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -1316,9 +1318,135 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var call = Assert.Single(body.Operations.OfType<HirCall>());
 		Assert.True(call.Selection.IsNative);
 		Assert.Equal(shape.Type, call.Signature.Callable);
+		Assert.Equal(shape.NativeAbi, call.NativeAbi);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { NativeAbi = null }) }));
 		Assert.NotNull(call.DelegateValue);
 		var region = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.IsUnsafe);
 		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(region.Id.Ordinal, region with { IsUnsafe = false }) }));
+	}
+
+	/// <summary>
+	/// Direct native calls retain their selected transport independently of
+	/// delegate formation and require an authorized unsafe region.
+	/// </summary>
+	[Fact]
+	public void DirectNativeCallsRetainTransport()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/BoundNativeCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		Assert.All(calls, call =>
+		{
+			Assert.True(call.Selection.IsNative);
+			Assert.Null(call.DelegateValue);
+			Assert.NotNull(call.NativeAbi);
+			Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, call with { NativeAbi = null }) }));
+		});
+
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(calls[0].Id.Ordinal, calls[0] with { NativeAbi = calls[1].NativeAbi }) }));
+		var region = Assert.Single(body.Operations.OfType<HirBlock>(), block => block.IsUnsafe);
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(region.Id.Ordinal, region with { IsUnsafe = false }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DirectNativeCallsPreserveExecution(string optimization)
+	{
+		const string file = "UnsafeCAbi/BoundNativeCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundNativeCalls", "UnsafeCAbi");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Variadic operands retain their source types and separate ABI conversions
+	/// without inventing declared parameter slots.
+	/// </summary>
+	[Fact]
+	public void NativeVariadicCallsRetainScalarConversions()
+	{
+		var (_, context) = AnalyzeProject("UnsafeCAbi/BoundVariadicCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "PrintValues");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(2, calls.Length);
+		var call = calls[0];
+		Assert.True(call.Selection.IsVariadic);
+		Assert.NotNull(call.NativeAbi);
+		Assert.Single(call.Signature.Parameters);
+		Assert.Equal(4, call.Arguments.Length);
+		Assert.Equal(new[] { AbiScalarConversion.ZeroExtendToInt32, AbiScalarConversion.ZeroExtendToInt32, AbiScalarConversion.None }, call.VariadicConversions.ToArray());
+		Assert.All(call.Selection.Arguments.Skip(1), argument => Assert.Null(argument.ParameterOrdinal));
+		Assert.Empty(calls[1].VariadicConversions);
+		var wrong = call with { VariadicConversions = call.VariadicConversions.SetItem(0, AbiScalarConversion.None) };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(call.Id.Ordinal, wrong) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NativeVariadicCallsPreserveExecution(string optimization)
+	{
+		const string file = "UnsafeCAbi/BoundVariadicCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundVariadicCalls", "UnsafeCAbi");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1 A 7!", output.Trim());
+	}
+
+	/// <summary>
+	/// Inline assembly retains a register result, evaluated inputs and
+	/// machine-state constraints without introducing an implicit store.
+	/// </summary>
+	[Fact]
+	public void InlineAssemblyRetainsOperandsAndUnsafeAuthority()
+	{
+		var (_, context) = AnalyzeProject("Asm/BoundInlineAsm.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var assembly = Assert.Single(body.Operations.OfType<HirInlineAsm>());
+		Assert.Equal(TypeSymbol.Int.Identity, assembly.Type);
+		Assert.Equal("mov $1, $0", assembly.Template);
+		Assert.Equal(AsmOptions.Volatile, assembly.Options);
+		Assert.Equal(new[] { "memory" }, assembly.Clobbers.ToArray());
+		Assert.Equal(2, assembly.Operands.Length);
+		var output = assembly.Operands[0];
+		Assert.Equal("=r", output.Constraint);
+		Assert.NotNull(output.Output);
+		Assert.Null(output.Input);
+		var input = assembly.Operands[1];
+		Assert.Equal("r", input.Constraint);
+		Assert.Null(input.Output);
+		Assert.NotNull(input.Input);
+		Assert.IsType<HirLocalReference>(body.GetOperation(input.Input!.Value));
+		Assert.False(HirVerifier.IsValid(body with { AllowsUnsafe = false }));
+		var invalid = assembly with { Operands = [output, input with { Constraint = "=r" }] };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(assembly.Id.Ordinal, invalid) }));
+		var badClobber = assembly with { Clobbers = ["not_a_register"] };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(assembly.Id.Ordinal, badClobber) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InlineAssemblyPreservesExecution(string optimization)
+	{
+		const string file = "Asm/BoundInlineAsm.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundInlineAsm", "Asm");
+		Assert.Equal(0, runCode);
 	}
 
 	[Theory]
@@ -2638,5 +2766,95 @@ public sealed class BoundBodyTests : CompilerTestBase
 		{
 			Operations = body.Operations.SetItem(steps[1].Id.Ordinal, steps[1] with { ErrorDefers = steps[0].ErrorDefers })
 		}));
+	}
+
+	/// <summary>
+	/// Heap backing owners register cleanup in reverse lexical order,
+	/// independent of the stored scalar-field object's destructor shape.
+	/// </summary>
+	[Fact]
+	public void HeapBodyRetainsAllocationAndBackingOwners()
+	{
+		var (_, context) = AnalyzeProject("Memory/BoundHeapBody.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var allocations = body.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, allocations.Length);
+		var instance = allocations[0];
+		var array = allocations[1];
+		Assert.Equal(HirHeapKind.Object, instance.Kind);
+		Assert.IsType<HirStructValue>(body.GetOperation(instance.Operand));
+		Assert.Equal(HirHeapKind.Array, array.Kind);
+		Assert.Equal(TypeSymbol.Int.Identity, array.AllocatedType);
+		Assert.IsType<HirCall>(body.GetOperation(array.Operand));
+		Assert.All(allocations, allocation => Assert.True(body.Locals[allocation.Local.Ordinal].IsHeapAllocated));
+		Assert.Equal(new[] { array.Local, instance.Local }, body.Root.OwnedCleanup.ToArray());
+
+		Assert.False(HirVerifier.IsValid(body with { Root = body.Root with { OwnedCleanup = [instance.Local, array.Local] } }));
+		var wrong = array with { AllocatedType = TypeSymbol.Long.Identity };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(array.Id.Ordinal, wrong) }));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Locals = body.Locals.SetItem(array.Local.Ordinal, body.Locals[array.Local.Ordinal] with { IsHeapAllocated = false })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void HeapBodyPreservesNativeExecution(string optimization)
+	{
+		const string file = "Memory/BoundHeapBody.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundHeapBody", "Memory");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Intrinsic selection retains the declaration identity and rejects an
+	/// incompatible compiler operation without treating ordinary calls as intrinsics.
+	/// </summary>
+	[Fact]
+	public void ScalarIntrinsicsRetainSelectedDeclarationAndSignature()
+	{
+		var (_, context) = AnalyzeProject("CompileTimeOps/BoundIntrinsicCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+		var calls = body.Operations.OfType<HirCall>().ToArray();
+		Assert.Equal(4, calls.Length);
+		Assert.Equal("abs", calls[0].Selection.Intrinsic?.Operation);
+		Assert.Equal("rotl", calls[1].Selection.Intrinsic?.Operation);
+		Assert.Null(calls[2].Selection.Intrinsic);
+		Assert.Equal("sqrt", calls[3].Selection.Intrinsic?.Operation);
+		Assert.All(calls.Where(call => call.Selection.Intrinsic is not null), call =>
+		{
+			Assert.Equal(call.Signature.Callable, call.Selection.Intrinsic!.Callable);
+			Assert.True(call.Selection.Intrinsic.Matches(call.Selection));
+		});
+
+		var rotate = calls[1];
+		Assert.Equal(TypeSymbol.UInt.Identity, rotate.Signature.Parameters[1].Type);
+		var incorrect = rotate.Selection with { Intrinsic = rotate.Selection.Intrinsic! with { Operation = "sqrt" } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(rotate.Id.Ordinal, rotate with { Selection = incorrect }) }));
+		var wrongTarget = rotate.Selection with { Intrinsic = rotate.Selection.Intrinsic! with { Callable = calls[0].Signature.Callable } };
+		Assert.False(HirVerifier.IsValid(body with { Operations = body.Operations.SetItem(rotate.Id.Ordinal, rotate with { Selection = wrongTarget }) }));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarIntrinsicsPreserveNativeExecution(string optimization)
+	{
+		const string file = "CompileTimeOps/BoundIntrinsicCalls.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundIntrinsicCalls", "CompileTimeOps");
+		Assert.Equal(0, runCode);
 	}
 }

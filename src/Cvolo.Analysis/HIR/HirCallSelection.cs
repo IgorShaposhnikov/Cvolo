@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Analysis.HIR;
 
@@ -82,6 +83,12 @@ internal sealed record HirReceiver(TypeIdentity ParameterType, HirPassingMode Pa
 internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kind, int ReceiverParameterCount, bool IsDelegate,
 	bool IsNative, bool IsVariadic, int WrittenArgumentCount, ImmutableArray<HirCallArgument> Arguments, HirReceiver? Receiver = null)
 {
+	/// <summary>
+	/// Compiler operation selected from the declaration marker, never from
+	/// the spelling of the source call.
+	/// </summary>
+	internal HirIntrinsicSelection? Intrinsic { get; init; }
+
 	internal bool IsValid()
 	{
 		if (ReceiverParameterCount is < 0 or > 1 || IsDelegate && ReceiverParameterCount != 0

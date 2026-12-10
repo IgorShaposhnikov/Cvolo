@@ -5,6 +5,7 @@ using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Ownership;
 
@@ -32,7 +33,14 @@ internal sealed record HirParameter(TypeIdentity Type, BoundDefaultArgument? Def
 
 internal sealed record HirSignature(TypeIdentity Callable, string DisplayName, TypeIdentity ReturnType, ImmutableArray<HirParameter> Parameters);
 
-internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Origin, bool IsParameter, bool IsMutable);
+internal sealed record HirLocal(HirLocalId Id, TypeIdentity Type, HirOrigin Origin, bool IsParameter, bool IsMutable)
+{
+	/// <summary>
+	/// Owns backing storage through the existing heap allocation contract,
+	/// independently of whether the stored value has a destructor.
+	/// </summary>
+	internal bool IsHeapAllocated { get; init; }
+}
 
 /// <summary>
 /// Closed, typed operation vocabulary for values, places and structured control.
@@ -236,7 +244,34 @@ internal sealed record HirCall(HirOperationId Id, HirOrigin Origin, TypeIdentity
 {
 	internal HirSignature Signature => Selection.Signature;
 	internal int WrittenArgumentCount => Selection.WrittenArgumentCount;
+
+	/// <summary>
+	/// Frozen native transport for the selected invocation, independent of
+	/// source argument ordinals and backend-only physical parameters.
+	/// </summary>
+	internal AbiSignatureIdentity? NativeAbi { get; init; }
+
+	/// <summary>
+	/// Physical conversions of the trailing variadic operands, in source order.
+	/// Fixed parameters are described by the native signature instead.
+	/// </summary>
+	internal ImmutableArray<AbiScalarConversion> VariadicConversions { get; init; } = [];
 }
+
+/// <summary>
+/// A written assembly operand. A register output identifies a lexical slot
+/// used for typing only; the existing backend returns the register value
+/// rather than evaluating the slot or storing into it implicitly.
+/// </summary>
+internal sealed record HirAsmOperand(string? Name, string Constraint, TypeIdentity Type, HirOperationId? Input, HirLocalId? Output);
+
+/// <summary>
+/// Selected inline assembly with source-ordered operands. Lowering orders
+/// output constraints before input constraints. Memory effects are conservative;
+/// a missing memory clobber does not establish purity or safe access.
+/// </summary>
+internal sealed record HirInlineAsm(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, string Template,
+	ImmutableArray<HirAsmOperand> Operands, ImmutableArray<string> Clobbers, AsmOptions Options) : HirValue(Id, Origin, Type);
 
 /// <summary>
 /// Creates a safe callable value from the selected receiverless function.
@@ -559,6 +594,22 @@ internal sealed record HirJump(HirOperationId Id, HirOrigin Origin, HirRegionId 
 /// Definite assignment is a downstream flow obligation, not a default value.
 /// </summary>
 internal sealed record HirDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local, HirOperationId? Initializer) : HirOperation(Id, Origin);
+
+internal enum HirHeapKind
+{
+	Object,
+	Array
+}
+
+/// <summary>
+/// The current unmanaged heap contract, not the future allocator API.
+/// Object formation takes place in the allocation; array formation evaluates
+/// the count once and allocates uninitialized element storage. Sizing uses
+/// the target layout, with the existing unchecked allocation/failure policy.
+/// A successful declaration registers the backing owner for lexical release.
+/// </summary>
+internal sealed record HirHeapDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local,
+	HirHeapKind Kind, TypeIdentity AllocatedType, HirOperationId Operand) : HirOperation(Id, Origin);
 internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin);
 /// <summary>
 /// A console formatting statement evaluates its value once and formats
@@ -589,9 +640,10 @@ internal sealed record HirExpressionStatement(HirOperationId Id, HirOrigin Origi
 internal sealed record HirRegion(HirRegionId Id, HirOrigin Origin, ImmutableArray<HirOperationId> Statements)
 {
 	/// <summary>
-	/// Whole-local owners registered by successful declarations, in reverse
-	/// declaration order, followed by owned parameters on the root region.
-	/// Exit elaboration must destroy only live owners.
+	/// Whole-local and heap backing owners registered by successful
+	/// declarations, in reverse declaration order, followed by owned
+	/// parameters on the root region. Exit elaboration destroys live
+	/// values and releases live heap storage according to the declaration.
 	/// </summary>
 	internal ImmutableArray<HirLocalId> OwnedCleanup { get; init; } = [];
 }

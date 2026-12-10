@@ -318,6 +318,12 @@ public sealed partial class BindingContext
 	internal Dictionary<UnaryExpressionSyntax, (TypeSymbol Operand, TypeSymbol Result)> ResolvedRawUnaryExpressions { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Selected inline assembly result and operand types in written order.
+	/// Only successful validation publishes this revision-local descriptor.
+	/// </summary>
+	internal Dictionary<AsmExpressionSyntax, (TypeSymbol Result, ImmutableArray<TypeSymbol> Operands)> ResolvedInlineAsm { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
 	/// Selected logical field slots reached through the enclosing receiver.
 	/// Both lifted identifiers and explicit this accesses retain the same slot.
 	/// </summary>
@@ -346,6 +352,12 @@ public sealed partial class BindingContext
 	/// attributed Result literal. This adapter is revision-local.
 	/// </summary>
 	internal Dictionary<MemberInitializerSyntax, (UnionTypeSymbol Type, int Ordinal)> ResolvedTaggedInitializers { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Fully selected non-owning struct literal slots from ordinary binding,
+	/// in written evaluation order. Reusable aggregate queries retain their own facts.
+	/// </summary>
+	internal Dictionary<StructInitializationExpressionSyntax, (StructTypeSymbol Type, ImmutableArray<int> Ordinals)> ResolvedStructInitializers { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Fully selected resource literal slots, in written evaluation order.

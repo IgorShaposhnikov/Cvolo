@@ -1,0 +1,28 @@
+/// <summary>
+/// Feature: Existing heap object formation and dynamic scalar array
+/// allocation retain distinct backing owners and lexical cleanup.
+/// </summary>
+struct Point
+{
+	int X;
+	int Y;
+}
+
+int Count()
+{
+	return 3;
+}
+
+int Calculate()
+{
+	var Point point = heap Point { X: 10, Y: 20 };
+	var int[] values = heap int[Count()];
+	values[0] = point.X;
+	values[2] = point.Y;
+	return values[0] + values[2] + values.Length;
+}
+
+int main()
+{
+	return Calculate() - 33;
+}

@@ -724,9 +724,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return AddLocal(name, type.Identity, syntax, isParameter, isMutable, out local);
 	}
 
-	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local)
+	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local, bool isHeapAllocated = false)
 	{
-		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), isParameter, isMutable);
+		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), isParameter, isMutable)
+		{
+			IsHeapAllocated = isHeapAllocated
+		};
 		if (!_scopes.Peek().TryAdd(name, local))
 			return false;
 
@@ -876,9 +879,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				statements.Add(operation);
 			}
 
-			var cleanup = statements.Select(statement => _operations[statement.Ordinal]).OfType<HirDeclaration>()
-				.Where(declaration => IsOwnedStorage(_locals[declaration.Local.Ordinal].Type))
-				.Select(declaration => declaration.Local).Reverse();
+			var cleanup = statements.Select(statement => _operations[statement.Ordinal]).Select(operation => operation switch
+			{
+				HirDeclaration declaration => (HirLocalId?)declaration.Local,
+				HirHeapDeclaration allocation => allocation.Local,
+				_ => null
+			}).OfType<HirLocalId>().Where(IsCleanupLocal).Reverse();
 
 			if (id.Ordinal == 0)
 				cleanup = cleanup.Concat(_locals.Where(local => local.IsParameter
@@ -939,8 +945,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			case VariableDeclarationSyntax declaration:
 			{
-				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol)
-					|| symbol.IsHeapAllocated || symbol.Type is SliceTypeSymbol)
+				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol))
+					return null;
+
+				if (symbol.IsHeapAllocated)
+					return BindHeapDeclaration(declaration, symbol);
+
+				if (symbol.Type is SliceTypeSymbol)
 					return null;
 
 				if (symbol.Type is StructTypeSymbol { IsCanonicalFormatter: true })
@@ -1090,6 +1101,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
 			}
 
+			case ExpressionStatementSyntax { Expression: AsmExpressionSyntax asm }:
+			{
+				if (BindInlineAsm(asm) is not { } assembly)
+					return null;
+
+				return Add(new HirExpressionStatement(NextId(), Origin(statement), assembly.Id)).Id;
+			}
+
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call } when context.ResolvedFormatterInterpolations.TryGetValue(call, out var interpolation):
 				return BindFormatterInterpolation(call, interpolation);
 
@@ -1111,9 +1130,60 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Lifts the already bound console operation. Explicit formatter
-	/// receivers, string storage and user conformance calls require their
-	/// own complete typed operands before publication.
+	/// Keeps heap backing ownership distinct from nominal value ownership.
+	/// The initial finite seam admits scalar-field objects and scalar arrays;
+	/// resource-containing heap values and ownership transfer are separate.
+	/// </summary>
+	private HirOperationId? BindHeapDeclaration(VariableDeclarationSyntax declaration, VariableSymbol symbol)
+	{
+		HirValue? operand;
+		HirHeapKind kind;
+		TypeIdentity allocated;
+		if (declaration.Initializer is HeapAllocationExpressionSyntax { Expression: StructInitializationExpressionSyntax initializer }
+			&& symbol.Type is StructTypeSymbol structure && CaptureOptionPayload(structure)
+			&& _shapes.GetValueOrDefault(structure.Identity) is HirStructShape { Destructor: null } shape
+			&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+		{
+			operand = BindValue(initializer);
+			if (operand is not HirStructValue || !operand.Type.Equals(structure.Identity))
+				return null;
+
+			kind = HirHeapKind.Object;
+			allocated = structure.Identity;
+		}
+		else if (declaration.Initializer is HeapArrayAllocationExpressionSyntax array
+			&& symbol.Type is SliceTypeSymbol slice && CaptureSlice(slice))
+		{
+			operand = BindValue(array.CountExpression);
+			if (operand is null || !operand.Type.Equals(TypeSymbol.Int.Identity))
+				return null;
+
+			kind = HirHeapKind.Array;
+			allocated = slice.ElementType.Identity;
+		}
+		else
+		{
+			return null;
+		}
+
+		if (!AddLocal(symbol.Name, symbol.Type.Identity, declaration, false, symbol.IsMutable, out var local, isHeapAllocated: true))
+			return null;
+
+		return Add(new HirHeapDeclaration(NextId(), Origin(declaration), local.Id, kind, allocated, operand.Id)).Id;
+	}
+
+	/// <summary>
+	/// Both value ownership and owning heap backing contribute to the same
+	/// reverse lexical cleanup order.
+	/// </summary>
+	private bool IsCleanupLocal(HirLocalId id)
+	{
+		var local = _locals[id.Ordinal];
+		return local.IsHeapAllocated || IsOwnedStorage(local.Type);
+	}
+
+	/// <summary>
+	/// Binds a statement branch with its actual lexical declaration boundary.
 	/// </summary>
 	private HirRegion? BindBranch(SyntaxNode statement)
 	{
@@ -1451,9 +1521,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		var ownedCleanup = statements.Select(id => _operations[id.Ordinal]).Select(operation => operation switch
 		{
 			HirDeclaration declaration => declaration.Local,
+			HirHeapDeclaration allocation => allocation.Local,
 			HirTryStep step => step.Local,
 			_ => null
-		}).OfType<HirLocalId>().Where(local => IsOwnedStorage(_locals[local.Ordinal].Type)).Reverse().ToImmutableArray();
+		}).OfType<HirLocalId>().Where(IsCleanupLocal).Reverse().ToImmutableArray();
 		var body = new HirRegion(bodyId, Origin(syntax.Body), statements.ToImmutable()) { OwnedCleanup = ownedCleanup };
 		var catches = ImmutableArray.CreateBuilder<HirCatchRegion>();
 		for (var index = 0; index < syntax.CatchClauses.Count; index++)
@@ -2345,12 +2416,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Consumes the finite aggregate replay descriptor.
+	/// Consumes the finite aggregate replay descriptor or the exact struct
+	/// initializer slots published by ordinary semantic validation.
 	/// </summary>
 	private HirValue? BindAggregate(ExpressionSyntax expression)
 	{
-		if (aggregates is null || !aggregates.Expressions.TryGetValue(expression, out var fact))
-			return null;
+		var fact = aggregates?.Expressions.GetValueOrDefault(expression);
+		if (fact is null)
+		{
+			if (expression is not StructInitializationExpressionSyntax structure
+				|| !context.ResolvedStructInitializers.TryGetValue(structure, out var selected)
+				|| !CaptureOptionPayload(selected.Type))
+				return null;
+
+			fact = new HirAggregateFact(selected.Type.Identity, selected.Ordinals);
+		}
 
 		switch (expression)
 		{
@@ -2386,7 +2466,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			}
 
 			case ArrayReplicationExpressionSyntax replication:
-				if (aggregates.Shapes.GetValueOrDefault(fact.Type) is not HirArrayShape shape
+				if (aggregates?.Shapes.GetValueOrDefault(fact.Type) is not HirArrayShape shape
 					|| BindValue(replication.Value) is not { } repeated)
 					return null;
 
@@ -2397,10 +2477,53 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 	}
 
+	/// <summary>
+	/// Captures the existing single-register-result assembly contract without
+	/// inventing a writeback to the output marker. Only scalar operands and
+	/// lexical output markers are admitted by this finite seam.
+	/// </summary>
+	private HirInlineAsm? BindInlineAsm(AsmExpressionSyntax asm)
+	{
+		if (!context.ResolvedInlineAsm.TryGetValue(asm, out var selected)
+			|| selected.Operands.Length != asm.Operands.Count
+			|| !(IsScalar(selected.Result) || selected.Result.Equals(TypeSymbol.Void)))
+			return null;
+
+		var operands = ImmutableArray.CreateBuilder<HirAsmOperand>();
+		for (var index = 0; index < asm.Operands.Count; index++)
+		{
+			var operand = asm.Operands[index];
+			var type = selected.Operands[index];
+			if (!IsScalar(type))
+				return null;
+
+			if (operand.IsOutput)
+			{
+				if (operand.Expression is not IdentifierExpressionSyntax identifier || FindLocal(identifier.Name) is not { } local
+					|| !local.Type.Equals(type.Identity) || !type.Equals(selected.Result))
+					return null;
+
+				operands.Add(new HirAsmOperand(operand.Name, operand.Constraint, type.Identity, null, local.Id));
+			}
+			else
+			{
+				if (BindValue(operand.Expression) is not { } value || !value.Type.Equals(type.Identity))
+					return null;
+
+				operands.Add(new HirAsmOperand(operand.Name, operand.Constraint, type.Identity, value.Id, null));
+			}
+		}
+
+		return Add(new HirInlineAsm(NextId(), Origin(asm), selected.Result.Identity, asm.Template, operands.ToImmutable(), [.. asm.Clobbers], asm.Options));
+	}
+
 	private HirValue? BindValue(ExpressionSyntax expression)
 	{
 		switch (expression)
 		{
+			case AsmExpressionSyntax asm:
+				return BindInlineAsm(asm);
+
 			case IntegerLiteralExpressionSyntax integer:
 			{
 				var type = TypeSymbol.IntegerLiteralType(integer.Value, integer.LiteralType);
@@ -2979,20 +3102,37 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 		if (!context.ResolvedCalls.TryGetValue(call, out var selected)
 			|| selected.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
-			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension || constructs || delegates ? 1 : 0) || selected.IsVariadic || selected.IsExtern
+			|| selected.DeclaredParameterStart != (selected.IsInstanceExtension || constructs || delegates ? 1 : 0) || selected.IsVariadic && selection is not { IsNative: true }
 			|| (constructs || delegates) && selected.CallableKind != CallableKind.Free
-			|| selected.IsNativeAbi || selected.IsUnsafeBody || selected.RequiresNoAliasPrecondition
-			|| selected.IntrinsicName is not null || selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
+			|| selected.IsUnsafeBody && selection is not { IsNative: true } || selected.RequiresNoAliasPrecondition
+			|| selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
 			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType) : IsReturnStorage(selected.ReturnType))
-			|| context.GetEffectiveCallArguments(call).Count != selected.TotalDeclaredParameterCount)
+			|| context.GetEffectiveCallArguments(call).Count != selection?.Arguments.Length)
 			return null;
 
 		if (selection is null || selection.Kind != selected.CallableKind
-			|| selection.Arguments.Length != selected.TotalDeclaredParameterCount || selection.ReceiverParameterCount != selected.DeclaredParameterStart)
+			|| selected.IntrinsicName != selection.Intrinsic?.Operation
+			|| selection.Intrinsic is { } intrinsic && !intrinsic.Matches(selection)
+			|| selection.IsVariadic != selected.IsVariadic || selection.Arguments.Length < selected.TotalDeclaredParameterCount
+			|| !selection.IsVariadic && selection.Arguments.Length != selected.TotalDeclaredParameterCount
+			|| selection.ReceiverParameterCount != selected.DeclaredParameterStart)
 			return null;
 
+		AbiSignatureIdentity? nativeAbi = null;
+		if (selection.IsNative)
+		{
+			if (!(selected.IsExtern || selected.IsNativeAbi) || constructs || delegates || selected.DeclaredParameterStart != 0
+				|| selected.IntrinsicName is not null || (selected.CallingConvention ?? "C") != "C"
+				|| !context.AbiPlans.TryGetSignature(selected.ReturnType, selected.Parameters.Select(parameter => parameter.Type).ToArray(),
+					AbiSignatureKind.Native, selected.CallingConvention, selected.IsVariadic, out var nativePlan))
+				return null;
+
+			nativeAbi = nativePlan.Identity;
+		}
+
 		var defaults = context.GetSelectedCallDefaults(call);
-		if (call.WrittenArgumentCount + defaults.Count != selected.TotalDeclaredParameterCount)
+		if (selection.IsVariadic ? defaults.Count != 0 || call.WrittenArgumentCount < selected.TotalDeclaredParameterCount
+			: call.WrittenArgumentCount + defaults.Count != selected.TotalDeclaredParameterCount)
 			return null;
 
 		HirOperationId? receiverPlace = null;
@@ -3059,8 +3199,24 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			arguments.Add(argument.Id);
 		}
 
+		var variadicConversions = ImmutableArray.CreateBuilder<AbiScalarConversion>();
+		for (var index = selected.TotalDeclaredParameterCount; index < selection.Arguments.Length; index++)
+		{
+			if (selection.Arguments[index].Conversion is not { Kind: CallArgumentConversionKind.Variadic, Source: { } source, Target: null }
+				|| !ScalarPrimitiveFacts.IsScalar(source)
+				|| BindValue(call.Arguments[index]) is not { } argument || !argument.Type.Equals(source))
+				return null;
+
+			arguments.Add(argument.Id);
+			variadicConversions.Add(AbiPlanService.GetVariadicScalarConversion(source));
+		}
+
 		var result = delegates ? TypeSymbol.Void.Identity : selected.ReturnType.Identity;
-		var operation = Add(new HirCall(NextId(), Origin(call), result, selection, arguments.ToImmutable(), receiverPlace));
+		var operation = Add(new HirCall(NextId(), Origin(call), result, selection, arguments.ToImmutable(), receiverPlace)
+		{
+			NativeAbi = nativeAbi,
+			VariadicConversions = variadicConversions.ToImmutable()
+		});
 		if (!_calls.TryAdd(call, operation.Id))
 			return null;
 
@@ -3178,7 +3334,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 
 		var operation = Add(new HirCall(NextId(), Origin(call), target.ReturnType.Identity, selection, arguments.ToImmutable(),
-			DelegateValue: callable.Id));
+			DelegateValue: callable.Id) { NativeAbi = ((HirDelegateShape)_shapes[target.Identity]).NativeAbi });
 		return _calls.TryAdd(call, operation.Id) ? operation : null;
 	}
 }

@@ -93,7 +93,11 @@ public sealed partial class BindingContext
 
 			var receiver = receiverParameter is null ? null : new HirReceiver(receiverParameter.Identity, PassingMode(receiverParameter),
 				new HirOrigin(file.FilePath, call.Span), receiverSource ?? new HirReceiverSource(HirReceiverKind.Unclassified, null, null, null));
-			var candidate = new HirCallSelection(signature, kind, receiverCount, isDelegate, isNative, isVariadic, call.WrittenArgumentCount, operands.MoveToImmutable(), receiver);
+			var candidate = new HirCallSelection(signature, kind, receiverCount, isDelegate, isNative, isVariadic, call.WrittenArgumentCount, operands.MoveToImmutable(), receiver)
+			{
+				Intrinsic = target is FunctionSymbol { IntrinsicName: { } operation } intrinsic
+					? new HirIntrinsicSelection(identity, operation, intrinsic.SafetyTier) : null
+			};
 			if (candidate.IsValid())
 				selection = candidate;
 		}
