@@ -52,8 +52,8 @@ internal sealed record MirCleanupAction(HirRegionId Scope, MirBlockId Entry, Hir
 	internal bool IsCounted { get; init; }
 
 	/// <summary>
-	/// The owner uses a common ordered stack of capture-free registrations.
-	/// Each execution pushes this action identity, not an independent count.
+	/// The owner uses a common ordered stack of registrations.
+	/// Each execution pushes this action identity and its evaluated snapshots.
 	/// </summary>
 	internal bool IsStacked { get; init; }
 }

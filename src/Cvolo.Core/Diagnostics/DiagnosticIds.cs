@@ -189,6 +189,12 @@ public static class DiagnosticIds
 	/// <summary>`break` requires a label in this version.</summary>
 	public const string BreakRequiresLabel = "CVL1066";
 
+	/// <summary>
+	/// Dynamic defer snapshot transport is not yet available for this capture type.
+	/// This is an implementation-readiness diagnostic, not a new capture policy.
+	/// </summary>
+	public const string DynamicDeferCaptureUnsupported = "CVL1068";
+
 	/// <summary>The unstructured iteration statement 'break' or 'continue' can only be executed inside an active loop body context.</summary>
 	public const string LoopControlOutsideLoop = "CVL1070";
 

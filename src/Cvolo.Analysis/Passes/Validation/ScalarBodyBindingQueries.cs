@@ -475,6 +475,11 @@ internal static class ScalarBodyBindingQueries
 	private static BlockFact? CaptureBlock(BindingContext context, BlockStatementSyntax block, SymbolTable scope,
 		List<BinaryExpressionSyntax> binaries, List<VariableDeclarationSyntax> declarations, CallCapture calls)
 	{
+		// Invocation slots have selected types supplied by the registration,
+		// not ordinary declaration initializers. The full binder owns them.
+		if (block.DeferredAction is { Stack: not null, Captures.Count: > 0 })
+			return null;
+
 		var parentNames = calls.Names;
 		calls.Names = new Dictionary<string, StorageType>(parentNames, StringComparer.Ordinal);
 		try

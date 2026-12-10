@@ -1041,7 +1041,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				break;
 			}
 
-			if (!found || owner != scope && site.Captures.Count != 0)
+			if (!found)
 				return null;
 		}
 
@@ -1053,7 +1053,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					|| ownershipReady && IsOwnedStorage(local.Type)))
 				return null;
 
+			if (owner != scope && !ScalarPrimitiveFacts.IsScalar(local.Type))
+				return null;
+
 			captures.Add(local.Id);
+		}
+
+		if (site.Stack is not null && site.Captures.Count != 0)
+		{
+			// The adapter's exit slot declarations describe popped storage,
+			// not new HIR locals. Retain the original snapshot identities.
+			if (!action.Statements.Take(site.Captures.Count).OfType<VariableDeclarationSyntax>()
+				.Select(slot => slot.Name).SequenceEqual(site.Captures))
+				return null;
+
+			action = new BlockStatementSyntax(action.Span, action.Statements.Skip(site.Captures.Count).ToArray());
 		}
 
 		var region = BindRegion(action, NewRegion());

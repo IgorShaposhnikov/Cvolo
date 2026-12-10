@@ -576,6 +576,43 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 	}
 
+	/// <summary>
+	/// Cross-scope snapshot operands are established at registration and
+	/// read through the matching dynamic invocation, even for a sole site.
+	/// </summary>
+	[Theory]
+	[InlineData("Run", 2)]
+	[InlineData("Single", 1)]
+	public void TargetedDeferSnapshotsUseOwnerStack(string function, int sites)
+	{
+		var (hir, graph) = Lower("Defer/BoundTargetedDeferSnapshots.cvl", function);
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(sites, defers.Length);
+		Assert.All(graph.CleanupActions, action =>
+		{
+			Assert.True(action.IsStacked);
+			Assert.False(action.IsCounted);
+		});
+		var dispatches = graph.Blocks.Select(block => block.Terminator).OfType<MirDeferDispatch>().ToArray();
+		Assert.NotEmpty(dispatches);
+		Assert.All(dispatches, dispatch => Assert.Equal(sites, dispatch.Arms.Length));
+		foreach (var defer in defers)
+		{
+			var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDeferRegister>()
+				.Any(register => register.Action == defer.Action.Id));
+			var registration = Assert.Single(block.Instructions.OfType<MirDeferRegister>(), register => register.Action == defer.Action.Id);
+			Assert.NotEqual(defer.Scope, block.Scope);
+			Assert.NotEmpty(registration.Snapshots);
+			Assert.Equal(defer.Captures.ToArray(), registration.Snapshots.Select(snapshot => snapshot.Local).ToArray());
+			Assert.All(registration.Snapshots, snapshot =>
+			{
+				Assert.Equal(block.Id, snapshot.Value.Block);
+				Assert.Contains(graph.Blocks.SelectMany(candidate => candidate.Instructions.OfType<MirDeferCaptureAddress>()),
+					address => address.Action == defer.Action.Id && address.Local == snapshot.Local);
+			});
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

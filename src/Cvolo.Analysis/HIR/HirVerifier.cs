@@ -1396,7 +1396,7 @@ internal static class HirVerifier
 					return false;
 
 				if (body.GetOperation(statement) is HirDefer registration
-					&& ((!registration.IsTargeted || registration.Captures.Length != 0) && registration.Scope != region.Id
+					&& ((!registration.IsTargeted || registration.Captures.Any(capture => Local(capture) is not { } captured || !IsScalar(captured.Type))) && registration.Scope != region.Id
 						|| registration.Captures.Length > preceding.Count
 						|| !preceding.TakeLast(registration.Captures.Length).Select(body.GetOperation)
 							.OfType<HirDeclaration>().Where(declaration => declaration.Initializer is { } value

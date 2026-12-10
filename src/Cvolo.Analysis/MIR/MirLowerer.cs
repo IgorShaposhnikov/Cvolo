@@ -69,8 +69,8 @@ internal sealed class MirLowerer
 			.ToDictionary(group => group.Key, group => group.Count());
 		foreach (var (owner, candidates) in _dynamicDefers.ToArray())
 		{
-			// Mixed lexical/captured registrations need the same ordered
-			// activation representation before this owner can be admitted.
+			// Captures requiring ownership transport remain unavailable in
+			// dynamic groups until their activation cleanup is represented.
 			if (candidates.Count != actionCounts[owner] || !candidates.Any(candidate => candidate.Variable))
 				_dynamicDefers.Remove(owner);
 		}
@@ -114,7 +114,7 @@ internal sealed class MirLowerer
 	}
 
 	/// <summary>
-	/// Collects capture-free actions by lexical owner before
+	/// Collects capture-free and scalar snapshot actions by lexical owner before
 	/// lowering any exit. A sole variable site can use a count; multiple
 	/// sites require one ordered stack, including unconditional sites.
 	/// </summary>
@@ -125,7 +125,7 @@ internal sealed class MirLowerer
 		{
 			switch (_source.GetOperation(id))
 			{
-				case HirDefer defer when defer.Captures.IsEmpty:
+				case HirDefer defer when defer.Captures.All(capture => ScalarPrimitiveFacts.IsScalar(_source.Locals[capture.Ordinal].Type)):
 					var owner = ancestors.FindIndex(frame => frame.Scope == defer.Scope);
 					if (owner >= 0)
 					{
@@ -135,7 +135,8 @@ internal sealed class MirLowerer
 							_dynamicDefers.Add(defer.Scope, candidates);
 						}
 
-						candidates.Add((defer, ancestors.Skip(owner + 1).Any(frame => frame.Variable)));
+						candidates.Add((defer, ancestors.Skip(owner + 1).Any(frame => frame.Variable)
+							|| defer.Scope != region.Id && !defer.Captures.IsEmpty));
 					}
 					break;
 
@@ -205,10 +206,11 @@ internal sealed class MirLowerer
 		_exitFrames.Add(frame);
 		if (_dynamicDefers.TryGetValue(region.Id, out var candidates))
 		{
+			var useCount = candidates.Count == 1 && candidates[0].Defer.Captures.IsEmpty;
 			foreach (var (defer, _) in candidates)
 			{
 				var action = CreateCleanup(defer.Action, defer.Scope, defer.Id, defer.Origin,
-					isCounted: candidates.Count == 1, isStacked: candidates.Count > 1);
+					isCounted: useCount, isStacked: !useCount);
 				frame.Actions.Add(action);
 				_dynamicActions.Add(defer.Id, action);
 			}
@@ -339,13 +341,13 @@ internal sealed class MirLowerer
 
 	/// <summary>
 	/// A targeted action belongs to the selected enclosing activation.
-	/// Cross-scope captures remain unsupported until their lifetime is
-	/// represented. The graph verifier rejects non-dominating or repeated
-	/// registrations rather than making them unconditional.
+	/// A cross-scope scalar capture is admissible only through an ordered
+	/// registration stack whose snapshot lifetime is independent of the child.
 	/// </summary>
 	private void RegisterDefer(HirDefer defer, HirRegionId scope)
 	{
-		if (_cleanupDepth != 0 || defer.Scope != scope && (!defer.IsTargeted || !defer.Captures.IsEmpty))
+		if (_cleanupDepth != 0 || defer.Scope != scope && (!defer.IsTargeted
+			|| !defer.Captures.IsEmpty && !_dynamicActions.ContainsKey(defer.Id)))
 			throw Unsupported(defer);
 
 		var frame = _exitFrames.LastOrDefault(candidate => candidate.Scope == defer.Scope);

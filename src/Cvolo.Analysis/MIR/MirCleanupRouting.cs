@@ -78,7 +78,7 @@ internal sealed class MirCleanupRouting
 			var counted = group.Count(action => action.IsCounted);
 			var stacked = group.Count(action => action.IsStacked);
 			if (counted != 0 && (group.Count() != 1 || stacked != 0)
-				|| stacked != 0 && (stacked < 2 || stacked != group.Count())
+				|| stacked != 0 && stacked != group.Count()
 				|| group.Any(action => (action.IsCounted || action.IsStacked) && action.Registration is null))
 				return null;
 		}
@@ -112,8 +112,10 @@ internal sealed class MirCleanupRouting
 					|| !MirScopeTransitions.ExitPath(scopes, block.Scope).Contains(owner)
 					|| register.Captures.IsDefault || register.Captures.Distinct().Count() != register.Captures.Length
 					|| register.Snapshots.IsDefault || register.Snapshots.Any(snapshot => snapshot is null)
-					|| (owner != block.Scope || action.IsCounted || action.IsStacked) && !register.Captures.IsEmpty
-					|| action.IsCounted && owner == block.Scope
+					|| action.IsCounted && (owner == block.Scope || !register.Captures.IsEmpty)
+					|| action.IsStacked && (register.Snapshots.Length != register.Captures.Length
+						|| groups[owner].Count() == 1 && register.Captures.IsEmpty)
+					|| owner != block.Scope && !action.IsStacked && !register.Captures.IsEmpty
 					|| !registrations.TryAdd(register.Action, (block.Id, register)))
 					return null;
 			}

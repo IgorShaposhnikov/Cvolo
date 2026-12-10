@@ -85,6 +85,24 @@ public sealed class DeferTests : CompilerTestBase
 		Assert.Equal("10\n10\n21\n30\n10\n21\n32\n40", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// The actual captured values survive their child scopes and are
+	/// consumed in reverse registration order, not reverse site order.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TargetedDeferPreservesEachSnapshot(string optimization)
+	{
+		const string name = "BoundTargetedDeferSnapshots";
+		var file = $"Defer/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n21\n100\n10\n30\n102\n32\n21\n100\n10\n40\n7\n2\n1\n0\n7", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("DeferLabelNotFound", "CVL1061", "`defer Nope { ... }` refers to a label `Nope` not in scope")]
 	[InlineData("BreakLabelNotFound", "CVL1061", "`break Nope;` refers to a label `Nope` not in scope")]

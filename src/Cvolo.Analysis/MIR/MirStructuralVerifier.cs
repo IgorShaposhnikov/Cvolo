@@ -640,7 +640,7 @@ internal static class MirStructuralVerifier
 						&& pending.Empty.ExitedScopes.IsEmpty && pending.Empty.EnteredScopes.IsEmpty;
 
 				case MirDeferDispatch dispatch:
-					return dispatch.Owner == block.Scope && !dispatch.Arms.IsDefaultOrEmpty && dispatch.Arms.Length > 1
+					return dispatch.Owner == block.Scope && !dispatch.Arms.IsDefaultOrEmpty
 						&& dispatch.Arms.All(arm => arm is not null && VerifyEdge(arm.Edge)
 							&& arm.Edge.ExitedScopes.IsEmpty && arm.Edge.EnteredScopes.IsEmpty)
 						&& dispatch.Arms.Select(arm => arm.Action).Distinct().Count() == dispatch.Arms.Length
