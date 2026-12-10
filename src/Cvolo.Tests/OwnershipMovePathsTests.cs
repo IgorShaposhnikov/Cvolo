@@ -81,6 +81,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		Assert.Equal("drop=2\ndrop=3\ndrop=1\nafter-array\ndrop=4\nafter-value\ndrop=5\nafter-discard", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// The independent native trace distinguishes early return from a
+	/// path that actually activates the later resource.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ExitStorageCleanupPreservesNativeTrace(string optimization)
+	{
+		const string name = "BoundExitStorageCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("2\n1\n10\n3\n1\n20", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("LiveLocalReassignment")]
 	[InlineData("LiveFieldReassignment")]

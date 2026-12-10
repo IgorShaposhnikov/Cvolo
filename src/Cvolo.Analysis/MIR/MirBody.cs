@@ -473,6 +473,20 @@ internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminat
 
 internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin);
 
+/// <summary>
+/// Identifies a normal scope exit by its actual source and successor.
+/// A null target identifies the final return, never an abort.
+/// </summary>
+internal readonly record struct MirExitSite(MirBlockId Source, MirBlockId? Target);
+
+/// <summary>
+/// Symbolic live-only cleanup for an activated storage slot. A value
+/// may already have moved or be partially initialized; elaboration
+/// must test its actual state before destroying any payload. Heap
+/// backing additionally requires the selected allocation release.
+/// </summary>
+internal sealed record MirLocalCleanup(HirLocalId Local, bool ReleasesBacking);
+
 internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);
 
 /// <summary>
@@ -486,6 +500,14 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 {
 	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } = ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
 	internal ImmutableArray<MirCleanupAction> CleanupActions { get; init; } = [];
+
+	/// <summary>
+	/// Ordered nonempty storage obligations on actual normal exits.
+	/// Computed using activation-aware flow, not every declaration in
+	/// a lexical region. Empty exits have no entry.
+	/// </summary>
+	internal ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> ExitCleanup { get; init; }
+		= ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 	internal HirLocalId? Receiver { get; init; }
 	internal TypeIdentity? ConstructorOwner { get; init; }
 	internal TypeIdentity? DestructorOwner { get; init; }

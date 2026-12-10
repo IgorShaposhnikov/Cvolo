@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
@@ -358,6 +359,50 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		{
 			Assert.IsType<MirInvoke>(Value(graph, discard.Value));
 		}
+	}
+
+	/// <summary>
+	/// Early and normal returns discharge the storage actually activated
+	/// on their own path, not the entire lexical declaration list.
+	/// </summary>
+	[Fact]
+	public void ExitCleanupContainsOnlyActivatedStorage()
+	{
+		var (_, graph) = Lower("BoundExitStorageCleanup", "Calculate");
+		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, returns.Length);
+		var plans = returns.Select(block => graph.ExitCleanup[new MirExitSite(block.Id, null)]
+			.Select(cleanup => graph.Locals[cleanup.Local.Ordinal].Name).ToArray()).ToArray();
+		Assert.Contains(plans, plan => plan.SequenceEqual(new[] { "inner", "first" }));
+		Assert.Contains(plans, plan => plan.SequenceEqual(new[] { "later", "first" }));
+	}
+
+	/// <summary>
+	/// An immutable exit plan cannot omit, duplicate, reorder or
+	/// substitute a local that was not activated on that path.
+	/// </summary>
+	[Theory]
+	[InlineData("missing")]
+	[InlineData("duplicate")]
+	[InlineData("reverse")]
+	[InlineData("inactive")]
+	[InlineData("backing")]
+	public void RejectsMalformedExitCleanup(string fault)
+	{
+		var (_, graph) = Lower("BoundExitStorageCleanup", "Calculate");
+		var early = Assert.Single(graph.ExitCleanup, pair => pair.Value.Any(cleanup => graph.Locals[cleanup.Local.Ordinal].Name == "inner"));
+		var later = Assert.Single(graph.Locals, local => local.Name == "later");
+		var plan = fault switch
+		{
+			"missing" => early.Value.RemoveAt(0),
+			"duplicate" => early.Value.Add(early.Value[0]),
+			"reverse" => early.Value.Reverse().ToImmutableArray(),
+			"inactive" => early.Value.SetItem(0, new MirLocalCleanup(later.Id, false)),
+			"backing" => early.Value.SetItem(0, early.Value[0] with { ReleasesBacking = true }),
+			_ => throw new ArgumentOutOfRangeException(nameof(fault))
+		};
+		Assert.False(MirStructuralVerifier.IsValid(graph with { ExitCleanup = graph.ExitCleanup.SetItem(early.Key, plan) }));
+		Assert.False(MirStructuralVerifier.IsValid(graph with { ExitCleanup = graph.ExitCleanup.Remove(early.Key) }));
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
