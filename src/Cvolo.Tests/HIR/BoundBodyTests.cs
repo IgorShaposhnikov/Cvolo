@@ -2518,7 +2518,7 @@ public sealed class BoundBodyTests : CompilerTestBase
 	[Fact]
 	public void DeferBodyRetainsRegistrationAndSnapshots()
 	{
-		var (_, context) = AnalyzeProject("Defer/BoundDeferRegistration.cvl");
+		var (_, context) = AnalyzeProject("Defer/BoundDeferRegistration.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
 		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
@@ -2563,7 +2563,7 @@ public sealed class BoundBodyTests : CompilerTestBase
 	[InlineData("Captured", false)]
 	public void DeferRetainsTargetAndOwnedSnapshot(string name, bool targeted)
 	{
-		var (_, context) = AnalyzeProject("Defer/BoundDeferTargets.cvl");
+		var (_, context) = AnalyzeProject("Defer/BoundDeferTargets.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
 		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
@@ -2611,7 +2611,7 @@ public sealed class BoundBodyTests : CompilerTestBase
 	[Fact]
 	public void CheckedResultRetainsRegisteredDeferActions()
 	{
-		var (_, context) = AnalyzeProject("Finally/BoundResultErrorDefers.cvl");
+		var (_, context) = AnalyzeProject("Finally/BoundResultErrorDefers.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Run");
 		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
@@ -2631,7 +2631,7 @@ public sealed class BoundBodyTests : CompilerTestBase
 		{
 			Operations = body.Operations.SetItem(steps[2].Id.Ordinal, steps[2] with
 			{
-				ErrorDefers = steps[2].ErrorDefers.Reverse().ToImmutableArray()
+				ErrorDefers = [.. steps[2].ErrorDefers.Reverse()]
 			})
 		}));
 		Assert.False(HirVerifier.IsValid(body with
