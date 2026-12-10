@@ -838,6 +838,18 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	private LLVMValueRef EmitAssignment(BinaryExpressionSyntax bin)
 	{
+		if (BindingContext.ResolvedAssignments.TryGetValue(bin, out var selected)
+			&& selected.DestinationType is ArrayTypeSymbol array
+			&& selected.SourceMovePath is { Depth: 0 } source && selected.DestinationMovePath is { Depth: 0 } destination
+			&& selected.MovePathRelation == MovePathRelation.Disjoint && cleanup.TypeRequiresDestruction(array))
+		{
+			var (payload, state) = cleanup.StageArrayOwner(Function, source.Root, array);
+			cleanup.EmitGuardedByLiveFlag(Function, destination.Root,
+				() => cleanup.EmitTrackedReplacementCleanup(Function, Function.Locals[destination.Root], array, destination.Root));
+			cleanup.InstallArrayOwner(Function, destination.Root, array, payload, state);
+			return payload;
+		}
+
 		if (bin.Right is BinaryExpressionSyntax compound
 			&& ReferenceEquals(compound.Left, bin.Left)
 			&& IsCompoundBinaryOperator(compound.Operator))

@@ -1061,7 +1061,7 @@ internal static class MirStructuralVerifier
 					(DestinationOwnershipState.Unavailable, DestinationCleanupPlan.None) => true,
 					(DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive) => true,
 					(DestinationOwnershipState.Partial, DestinationCleanupPlan.ProjectionAware) => shape is HirStructShape { Destructor: null },
-					(DestinationOwnershipState.Conditional, DestinationCleanupPlan.ConditionalProjectionAware) => destination is MirIndexAddress,
+					(DestinationOwnershipState.Conditional, DestinationCleanupPlan.ConditionalProjectionAware) => destination is MirIndexAddress || shape is HirArrayShape,
 					(null, DestinationCleanupPlan.ConditionalProjectionAware) => true,
 					_ => false
 				};

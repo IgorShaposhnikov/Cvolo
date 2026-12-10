@@ -332,6 +332,19 @@ internal sealed class StatementEmitter(
 	/// </summary>
 	private void EmitVariableDeclaration(VariableDeclarationSyntax varDecl)
 	{
+		// A whole fixed-array owner carries its actual slot state, including
+		// holes. Handle it before ordinary value loading or move bookkeeping.
+		if (BindingContext.ResolvedDeclarationMoves.TryGetValue(varDecl, out var arrayMove)
+			&& arrayMove.Depth == 0 && Function.VariableTypes.TryGetValue(arrayMove.Root, out var arraySource)
+			&& arraySource is ArrayTypeSymbol arrayType && cleanup.TypeRequiresDestruction(arrayType))
+		{
+			var (payload, state) = cleanup.StageArrayOwner(Function, arrayMove.Root, arrayType);
+			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(arrayType), varDecl.Name);
+			Function.VariableTypes[varDecl.Name] = arrayType;
+			cleanup.InstallArrayOwner(Function, varDecl.Name, arrayType, payload, state);
+			return;
+		}
+
 		// Record field-level source moves so projection-aware cleanup skips the moved-from field.
 		if (BindingContext.ResolvedDeclarationMoves.TryGetValue(varDecl, out var declarationMove))
 		{

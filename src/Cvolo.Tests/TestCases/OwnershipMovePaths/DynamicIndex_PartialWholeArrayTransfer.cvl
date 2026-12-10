@@ -1,6 +1,8 @@
-// Moving slot 0 and replacing slot 1 leaves the array partially unavailable.
-// Transferring the whole array would lose the per-element ownership information.
-// Expected: CVL4217 on the whole-array transfer.
+/// <summary>
+/// Feature: D09/P05 transfers a partial array after a dynamic move and
+/// replacement of a different slot, retaining exactly the remaining owner.
+/// Previously rejected with CVL4217 before state transport was supported.
+/// </summary>
 
 using System;
 

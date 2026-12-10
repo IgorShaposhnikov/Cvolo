@@ -2313,6 +2313,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return plan.DestinationCleanupPlan == (plan.DestinationOwnershipState == DestinationOwnershipState.Unavailable
 				? DestinationCleanupPlan.None : DestinationCleanupPlan.TagAwareUnionCleanup);
 
+		if (_shapes.GetValueOrDefault(type) is HirArrayShape)
+			return plan.DestinationOwnershipState == DestinationOwnershipState.Conditional
+				&& plan.DestinationCleanupPlan == DestinationCleanupPlan.ConditionalProjectionAware;
+
 		return (plan.DestinationOwnershipState, plan.DestinationCleanupPlan) is
 			(DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive)
 			or (DestinationOwnershipState.Unavailable, DestinationCleanupPlan.None)

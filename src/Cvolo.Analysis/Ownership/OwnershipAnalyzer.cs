@@ -337,7 +337,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 
 		var arrayName = arrayPath.ToString();
-		if (!MayContainUnavailableElements(arrayName))
+		if (!MayContainUnavailableElements(arrayName) || HasLiveProof(arrayName, indexKey))
 			return;
 
 		Report(idx, $"Cannot access element '{arrayName}[{indexKey}]': its liveness is not proven by an IsLive true branch.",
@@ -465,23 +465,26 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 		}
 
-		// A whole-array move is legal only when every source element is provably live and the
-		// source is a directly owned local. Otherwise transferring the array would lose the
-		// frame-local per-element liveness metadata, so fail closed.
+		// Direct local arrays carry their actual slot state to the new owner.
+		// Indirect storage still requires a separate verified transport.
 		if (ResolveType(v.Initializer, scope) is ArrayTypeSymbol { } wholeArraySource
 			&& OwnershipTypeFacts.NeedsDestruction(wholeArraySource.ElementType, context))
 		{
 			var wholeArrayPath = MovePathBuilder.TryBuild(v.Initializer);
 			if (wholeArrayPath is null
-				|| !IsUniformLiveLocalArray(wholeArrayPath, wholeArraySource, scope))
+				|| !IsDirectArrayOwner(wholeArrayPath, scope))
 			{
-				Report(v.Initializer, "Whole-array ownership transfer requires a uniformly live local array.",
+				Report(v.Initializer, "Whole-array ownership transfer requires an available directly owned local array.",
 					DiagnosticIds.DynamicIndexOwnershipUnsupported);
 				return;
 			}
 
-			// The emitter must clear the source's element flags along with its root live flag.
+			TransferArrayFacts(wholeArrayPath, root, wholeArraySource, scope);
 			context.ResolvedDeclarationMoves[v] = wholeArrayPath;
+			RecordWholeOwnerMove(v.Initializer, wholeArrayPath, scope);
+			MarkMoved(wholeArrayPath);
+			InvalidateProofsFor(wholeArrayPath.Root);
+			return;
 		}
 
 		// Initializing an owned local from a runtime-selected array element transfers ownership
@@ -652,11 +655,12 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			if (wholeArraySourcePath is null
 				|| destPath is null
 				|| ResolveType(bin.Left, scope) is not ArrayTypeSymbol { } wholeArrayAssignDest
-				|| !IsUniformLiveLocalArray(wholeArraySourcePath, wholeArrayAssignSource, scope)
-				|| !IsUniformLiveLocalArray(destPath, wholeArrayAssignDest, scope)
+				|| !IsDirectArrayOwner(wholeArraySourcePath, scope)
+				|| !IsDirectArrayStorage(destPath, scope)
+				|| !wholeArrayAssignSource.Equals(wholeArrayAssignDest)
 				|| wholeArraySourcePath.Root == destPath.Root)
 			{
-				Report(bin.Right, "Whole-array ownership transfer requires uniformly live local arrays.",
+				Report(bin.Right, "Whole-array ownership transfer requires distinct directly owned local arrays.",
 					DiagnosticIds.DynamicIndexOwnershipUnsupported);
 				return;
 			}
@@ -717,7 +721,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			&& destPath is { Depth: 1 } && destPath.Root == arrayRoot.Name
 			&& destPath.Steps[0].Kind == ProjectionStepKind.FixedIndex
 			&& scope.Lookup(arrayRoot.Name) is VariableSymbol { IsGlobal: false, Origin: OriginKind.Local, Type: ArrayTypeSymbol };
-		var destState = trackedFixedElement || destinationRegion is not null
+		var destState = trackedFixedElement || destinationRegion is not null || destType is ArrayTypeSymbol && destPath is { Depth: 0 }
 			? DestinationOwnershipState.Conditional
 			: ComputeDestinationState(destPath);
 		var relation = MovePathRelation.None;
@@ -752,11 +756,18 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 		if (destPath is not null)
 		{
-			// Installing a complete value restores all of its owned descendants.
-			foreach (var descendant in _state.Keys.Where(destPath.IsStrictAncestorOf).ToArray())
-				_state.Remove(descendant);
+			if (destType is ArrayTypeSymbol array && sourcePath is { Depth: 0 } && sourceIsMove)
+			{
+				TransferArrayFacts(sourcePath, destPath, array, scope);
+			}
+			else
+			{
+				// Installing a complete value restores all of its owned descendants.
+				foreach (var descendant in _state.Keys.Where(destPath.IsStrictAncestorOf).ToArray())
+					_state.Remove(descendant);
 
-			_state[destPath] = OwnershipState.Live;
+				_state[destPath] = OwnershipState.Live;
+			}
 		}
 		// A dynamic destination intentionally leaves static per-element state untouched: the
 		// runtime flag is authoritative for that slot, and claiming all candidates Live would
@@ -1055,6 +1066,48 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	/// Whole-array transfers are permitted only under this proof so the destination's element
 	/// flags can be inherited without losing metadata.
 	/// </summary>
+	private static bool IsDirectArrayStorage(MovePath path, SymbolTable scope)
+	{
+		return path.Depth == 0 && scope.Lookup(path.Root) is VariableSymbol
+		{
+			IsGlobal: false, Origin: OriginKind.Local, Type: ArrayTypeSymbol
+		};
+	}
+
+	/// <summary>
+	/// A partial or empty array still owns its backing and logical state.
+	/// A moved root does not, regardless of the old slot flags.
+	/// </summary>
+	private bool IsDirectArrayOwner(MovePath path, SymbolTable scope)
+	{
+		return IsDirectArrayStorage(path, scope)
+			&& (!_state.TryGetValue(path, out var state) || state is not (OwnershipState.Moved or OwnershipState.Disposed));
+	}
+
+	/// <summary>
+	/// Retains definite slot facts on the new root and conservatively
+	/// requires fresh liveness evidence when the source was nonuniform.
+	/// Runtime flags, not this sequential analysis, govern actual cleanup.
+	/// </summary>
+	private void TransferArrayFacts(MovePath source, MovePath destination, ArrayTypeSymbol type, SymbolTable scope)
+	{
+		var uniform = IsUniformLiveLocalArray(source, type, scope);
+		var descendants = _state.Where(pair => source.IsStrictAncestorOf(pair.Key)).ToArray();
+		foreach (var path in _state.Keys.Where(destination.IsPrefixOf).ToArray())
+		{
+			_state.Remove(path);
+		}
+
+		_state[destination] = OwnershipState.Live;
+		foreach (var (path, state) in descendants)
+		{
+			_state[new MovePath(destination.Root, path.Steps.ToArray())] = state;
+		}
+
+		if (!uniform)
+			_arraysWithPotentiallyUnavailableElements.Add(destination.Root);
+	}
+
 	private bool IsUniformLiveLocalArray(MovePath path, ArrayTypeSymbol arrayType, SymbolTable scope)
 	{
 		if (path.Depth != 0

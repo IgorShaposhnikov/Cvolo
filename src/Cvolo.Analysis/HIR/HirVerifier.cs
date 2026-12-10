@@ -946,6 +946,12 @@ internal static class HirVerifier
 							? DestinationCleanupPlan.None : DestinationCleanupPlan.TagAwareUnionCleanup))
 							return false;
 					}
+					else if (body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is HirArrayShape)
+					{
+						if (ownedReplacement.PreviousState != DestinationOwnershipState.Conditional
+							|| ownedReplacement.Cleanup != DestinationCleanupPlan.ConditionalProjectionAware)
+							return false;
+					}
 					else if ((ownedReplacement.PreviousState, ownedReplacement.Cleanup) is not
 						((DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive)
 						or (DestinationOwnershipState.Unavailable, DestinationCleanupPlan.None)
@@ -955,7 +961,7 @@ internal static class HirVerifier
 					}
 
 					if (ownedReplacement.Cleanup == DestinationCleanupPlan.ProjectionAware
-						&& body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: null })
+						&& body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not (HirStructShape { Destructor: null } or HirArrayShape))
 						return false;
 
 					break;
