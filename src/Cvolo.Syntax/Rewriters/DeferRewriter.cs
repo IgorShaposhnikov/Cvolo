@@ -329,7 +329,11 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			result.Add(new BlockStatementSyntax(block.Span, defers.Select(CloneNode).ToList()));
 		}
 
-		return new BlockStatementSyntax(block.Span, result);
+		return new BlockStatementSyntax(block.Span, result)
+		{
+			DeferredAction = block.DeferredAction,
+			IsDeferRegistration = block.IsDeferRegistration
+		};
 	}
 
 	/// <summary>
@@ -378,6 +382,15 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 				nextCaptureName: () => $"__defer_cap_{_tempCounter++}", captureDecls: []);
 			substitutedBody = (SyntaxNode)captureRewriter.Rewrite(defer.Body);
 			result.AddRange(captureRewriter.CaptureDeclarations);
+
+			// Keep the registration site even when there are no captures.
+			// Legacy execution still uses the exit copies; HIR consumes one
+			// selected bound action and discards those duplicated splice sites.
+			var site = new DeferSite(captureRewriter.CaptureDeclarations.Select(declaration => declaration.Name).ToArray(), defer.TargetLabel);
+			result.Add(new BlockStatementSyntax(defer.Span, []) { DeferredAction = site, IsDeferRegistration = true });
+			substitutedBody = substitutedBody is BlockStatementSyntax action
+				? new BlockStatementSyntax(action.Span, action.Statements) { DeferredAction = site }
+				: new BlockStatementSyntax(substitutedBody.Span, [substitutedBody]) { DeferredAction = site };
 		}
 
 		_registryStack[anchorIndex].Defers.Add(substitutedBody);
@@ -698,7 +711,11 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		{
 			ExpressionStatementSyntax exprStmt => new ExpressionStatementSyntax(exprStmt.Span, CloneExpression(exprStmt.Expression)),
 			ReturnStatementSyntax ret => new ReturnStatementSyntax(ret.Span, ret.Expression != null ? CloneExpression(ret.Expression) : null),
-			BlockStatementSyntax block => new BlockStatementSyntax(block.Span, block.Statements.Select(CloneNode).ToList()),
+			BlockStatementSyntax block => new BlockStatementSyntax(block.Span, block.Statements.Select(CloneNode).ToList())
+			{
+				DeferredAction = block.DeferredAction,
+				IsDeferRegistration = block.IsDeferRegistration
+			},
 			IfStatementSyntax ifStmt => CloneIf(ifStmt),
 			WhileStatementSyntax whileStmt => new WhileStatementSyntax(whileStmt.Span, CloneExpression(whileStmt.Condition), CloneNode(whileStmt.Body), whileStmt.Label),
 			ForStatementSyntax forStmt => new ForStatementSyntax(forStmt.Span, CloneVarDecl(forStmt.Initializer), CloneExpression(forStmt.Condition), CloneExpression(forStmt.Increment), CloneNode(forStmt.Body), forStmt.Label),

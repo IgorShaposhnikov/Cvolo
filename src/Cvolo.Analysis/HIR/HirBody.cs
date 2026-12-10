@@ -481,6 +481,14 @@ internal sealed record HirCompoundAssignment(HirOperationId Id, HirOrigin Origin
 	TypeIdentity OperationType, string Operator, BuiltinBinaryOperatorKind Builtin, BinaryNumericConversionKind LeftConversion,
 	HirIntegerEdgeChecks EdgeChecks, bool UseUnsignedIntegerSemantics) : HirOperation(Id, Origin);
 internal sealed record HirBlock(HirOperationId Id, HirOrigin Origin, HirRegion Body, bool IsBreakTarget, bool IsUnsafe = false) : HirOperation(Id, Origin);
+
+/// <summary>
+/// Registers a deferred action on the executed path. Captures identify
+/// immutable snapshots initialized at this site; the action is a distinct
+/// lexical region invoked by exit elaboration in reverse registration order.
+/// </summary>
+internal sealed record HirDefer(HirOperationId Id, HirOrigin Origin, HirRegionId Scope,
+	ImmutableArray<HirLocalId> Captures, HirRegion Action) : HirOperation(Id, Origin);
 internal sealed record HirIf(HirOperationId Id, HirOrigin Origin, HirOperationId Condition, HirRegion Then, HirRegion? Else) : HirOperation(Id, Origin)
 {
 	/// <summary>

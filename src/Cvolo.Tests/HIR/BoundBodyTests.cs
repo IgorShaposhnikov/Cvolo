@@ -2510,4 +2510,47 @@ public sealed class BoundBodyTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("10\n1\n2\n5\n3\n4", output.Trim().Replace("\r\n", "\n"));
 	}
+
+	/// <summary>
+	/// Legacy exit copies do not become eager HIR calls. Each registration
+	/// owns one action and captures the snapshot from its own region.
+	/// </summary>
+	[Fact]
+	public void DeferBodyRetainsRegistrationAndSnapshots()
+	{
+		var (_, context) = AnalyzeProject("Defer/BoundDeferRegistration.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		Assert.True(HirVerifier.IsValid(body));
+
+		var outer = Assert.Single(body.Root.Statements.Select(body.GetOperation).OfType<HirDefer>());
+		var branch = Assert.Single(body.Operations.OfType<HirIf>());
+		var inner = Assert.Single(branch.Then.Statements.Select(body.GetOperation).OfType<HirDefer>());
+		Assert.Equal(body.Root.Id, outer.Scope);
+		Assert.Equal(branch.Then.Id, inner.Scope);
+		Assert.NotEqual(Assert.Single(outer.Captures), Assert.Single(inner.Captures));
+		Assert.Equal(2, body.Operations.OfType<HirDefer>().Count());
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(outer.Id.Ordinal, outer with { Scope = inner.Scope })
+		}));
+		Assert.False(HirVerifier.IsValid(body with
+		{
+			Operations = body.Operations.SetItem(inner.Id.Ordinal, inner with { Captures = outer.Captures })
+		}));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DeferRegistrationPreservesNativeExitOrder(string optimization)
+	{
+		const string file = "Defer/BoundDeferRegistration.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundDeferRegistration", "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("2\n9\n1\n3\n4", output.Trim().Replace("\r\n", "\n"));
+	}
 }

@@ -27,6 +27,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Stack<Dictionary<string, HirLocal>> _scopes = new();
 	private readonly Stack<(HirRegionId Region, string? Label, bool IsLoop)> _targets = new();
 	private readonly Stack<HirRegionId> _switchTargets = new();
+	private readonly Dictionary<DeferSite, BlockStatementSyntax> _deferActions = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
 	private int _regionCount;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
@@ -81,8 +83,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			initializer = Add(new HirExpressionStatement(NextId(), Origin(delegation), invocation.Id)).Id;
 		}
 
+		if (!PrepareDeferActions(declaration.Body))
+			return null;
+
 		var root = BindRegion(declaration.Body, NewRegion(), nested: false, prefix: initializer);
-		if (root is null)
+		if (root is null || _boundDefers.Count != _deferActions.Count)
 			return null;
 
 		var signature = Signature(callable);
@@ -735,6 +740,70 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Finds the already validated legacy copy of each local defer action.
+	/// Targeted registration and checked-error edges require their own
+	/// activation contracts and are not published through this finite seam.
+	/// </summary>
+	private bool PrepareDeferActions(BlockStatementSyntax body)
+	{
+		var registrations = new HashSet<DeferSite>(ReferenceEqualityComparer.Instance);
+		var pending = new Stack<SyntaxNode>();
+		var containsTry = false;
+		pending.Push(body);
+		while (pending.TryPop(out var node))
+		{
+			if (node is LambdaExpressionSyntax)
+				continue;
+
+			containsTry |= node is TryStatementSyntax;
+			if (node is BlockStatementSyntax { DeferredAction: { } site } block)
+			{
+				if (site.TargetLabel is not null)
+					return false;
+
+				if (block.IsDeferRegistration)
+				{
+					if (block.Statements.Count != 0 || !registrations.Add(site))
+						return false;
+				}
+				else
+				{
+					_deferActions.TryAdd(site, block);
+				}
+			}
+
+			foreach (var child in node.GetChildren().Reverse())
+				pending.Push(child);
+		}
+
+		return !(containsTry && registrations.Count > 0) && registrations.SetEquals(_deferActions.Keys);
+	}
+
+	/// <summary>
+	/// Binds the selected action once at its registration, with explicit
+	/// snapshot identities. The action region is not executed at this point.
+	/// </summary>
+	private HirOperationId? BindDefer(BlockStatementSyntax registration, HirRegionId scope)
+	{
+		if (registration.DeferredAction is not { } site || !_deferActions.TryGetValue(site, out var action)
+			|| !_boundDefers.Add(site))
+			return null;
+
+		var captures = ImmutableArray.CreateBuilder<HirLocalId>();
+		foreach (var name in site.Captures)
+		{
+			if (FindLocal(name) is not { IsMutable: false, IsParameter: false } local
+				|| !ScalarPrimitiveFacts.IsScalar(local.Type))
+				return null;
+
+			captures.Add(local.Id);
+		}
+
+		var region = BindRegion(action, NewRegion());
+		return region is null ? null : Add(new HirDefer(NextId(), Origin(registration), scope, captures.ToImmutable(), region)).Id;
+	}
+
+	/// <summary>
 	/// Binds a lexical region using already selected child operations. Branch
 	/// bodies must be blocks, matching the scope boundaries of validation.
 	/// </summary>
@@ -751,6 +820,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			foreach (var statement in block.Statements)
 			{
+				if (statement is BlockStatementSyntax { DeferredAction: { } site } deferred)
+				{
+					if (deferred.IsDeferRegistration)
+					{
+						if (BindDefer(deferred, id) is not { } registration)
+							return null;
+
+						statements.Add(registration);
+					}
+					else if (!_deferActions.ContainsKey(site))
+					{
+						return null;
+					}
+
+					continue;
+				}
+
 				if (BindStatement(statement) is not { } operation)
 					return null;
 

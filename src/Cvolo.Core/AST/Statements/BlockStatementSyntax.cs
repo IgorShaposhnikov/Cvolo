@@ -9,5 +9,19 @@ public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode
 
 	public IReadOnlyList<SyntaxNode> Statements { get; } = statements;
 
+	/// <summary>
+	/// Connects the original registration position to its legacy exit copies.
+	/// It is syntax provenance only; the bound body owns the executable plan.
+	/// </summary>
+	public DeferSite? DeferredAction { get; init; }
+
+	public bool IsDeferRegistration { get; init; }
+
 	public override IEnumerable<SyntaxNode> GetChildren() => Statements;
 }
+
+/// <summary>
+/// Identity shared by one source defer and its legacy splices. Capture
+/// names designate the snapshots produced at the registration position.
+/// </summary>
+public sealed record DeferSite(IReadOnlyList<string> Captures, string? TargetLabel);

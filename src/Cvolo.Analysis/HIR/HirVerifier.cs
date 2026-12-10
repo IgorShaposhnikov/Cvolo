@@ -917,6 +917,15 @@ internal static class HirVerifier
 					break;
 				}
 
+				case HirDefer defer:
+					if (!ReferenceEquals(defer.Scope.Revision, body.Revision) || defer.Scope.Ordinal < 0
+						|| defer.Captures.Distinct().Count() != defer.Captures.Length
+						|| defer.Captures.Any(capture => Local(capture) is not { IsParameter: false, IsMutable: false } local
+							|| !IsScalar(local.Type)) || !CheckRegion(defer.Action, index))
+						return false;
+
+					break;
+
 				case HirBlock block:
 					if (block.IsUnsafe && block.IsBreakTarget || !CheckRegion(block.Body, index))
 						return false;
@@ -1110,14 +1119,23 @@ internal static class HirVerifier
 				return false;
 
 			var previous = -1;
+			var preceding = new List<HirOperationId>();
 			foreach (var statement in region.Statements)
 			{
 				if (!ReferenceEquals(statement.Revision, body.Revision) || statement.Ordinal <= previous
 					|| statement.Ordinal >= owner || body.Operations[statement.Ordinal] is HirValue or HirPlace)
 					return false;
 
+				if (body.GetOperation(statement) is HirDefer registration
+					&& (registration.Scope != region.Id || registration.Captures.Length > preceding.Count
+						|| !preceding.TakeLast(registration.Captures.Length).Select(body.GetOperation)
+							.OfType<HirDeclaration>().Where(declaration => declaration.Initializer is not null)
+							.Select(declaration => declaration.Local).SequenceEqual(registration.Captures)))
+					return false;
+
 				uses[statement.Ordinal]++;
 				previous = statement.Ordinal;
+				preceding.Add(statement);
 			}
 
 			var cleanup = region.Statements.Select(statement => body.GetOperation(statement)).OfType<HirDeclaration>()
@@ -1844,6 +1862,7 @@ internal static class HirVerifier
 		var visible = new HashSet<HirLocalId>(declared);
 		var targets = new Dictionary<HirRegionId, bool>();
 		var unsafeDepth = body.AllowsUnsafe ? 1 : 0;
+		var deferDepth = 0;
 		return VisitRegion(body.Root) && declared.Count == body.Locals.Length;
 
 		bool VisitRegion(HirRegion region, bool? isLoopTarget = null, bool isTryBody = false)
@@ -1985,8 +2004,32 @@ internal static class HirVerifier
 			}
 		}
 
+		bool VisitDefer(HirDefer defer)
+		{
+			if (deferDepth != 0 || !defer.Captures.All(visible.Contains))
+				return false;
+
+			var outer = visible.ToArray();
+			visible.Clear();
+			visible.UnionWith(defer.Captures);
+			deferDepth++;
+			try
+			{
+				return VisitRegion(defer.Action);
+			}
+			finally
+			{
+				deferDepth--;
+				visible.Clear();
+				visible.UnionWith(outer);
+			}
+		}
+
 		bool Visit(HirOperationId id)
 		{
+			if (deferDepth > 0 && body.GetOperation(id) is HirReturn or HirJump or HirTry)
+				return false;
+
 			return body.GetOperation(id) switch
 			{
 				HirLocalReference reference => visible.Contains(reference.Local),
@@ -2048,6 +2091,7 @@ internal static class HirVerifier
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),
 				HirBlock block => VisitBlock(block),
+				HirDefer defer => VisitDefer(defer),
 				HirIf branch => VisitIf(branch),
 				HirSwitch dispatch => VisitSwitch(dispatch),
 				HirWhile loop => Visit(loop.Condition) && VisitRegion(loop.Body, true),
