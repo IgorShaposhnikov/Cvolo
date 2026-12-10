@@ -62,6 +62,28 @@ public sealed partial class BindingContext
 	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<OperatorDeclarationSyntax, FunctionSymbol> _declaredOperatorSymbols = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Retains the selected associated callable under its written operator declaration.
+	/// The temporary function adapter is never the declaration identity.
+	/// </summary>
+	internal void RegisterDeclaredOperator(OperatorDeclarationSyntax declaration, FunctionSymbol symbol)
+	{
+		_declaredOperatorSymbols.Add(declaration, symbol);
+	}
+
+	internal void PublishOperatorHir(OperatorDeclarationSyntax declaration, FunctionDeclarationSyntax wrapper)
+	{
+		if (CurrentUnit is null || GetBodyBindingObservation(wrapper) is not { HasNewErrors: false }
+			|| !_declaredOperatorSymbols.TryGetValue(declaration, out var callable)
+			|| !ReferenceEquals(callable.DeclaringUnit, CurrentUnit))
+			return;
+
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
+		if (builder.Build(wrapper, callable) is { } publication)
+			RegisterHirPublication(declaration, publication);
+	}
 
 	/// <summary>
 	/// Records the original destructor declaration rather than its temporary
@@ -456,6 +478,11 @@ public sealed partial class BindingContext
 							Finalize(method, dependent || method.GenericParameters.Count != 0);
 						}
 
+						foreach (var declaredOperator in extension.Operators.Where(declaration => declaration.HasBody))
+						{
+							Finalize(declaredOperator, dependent);
+						}
+
 						foreach (var constructor in extension.Constructors.Where(constructor => !constructor.IsDeclarationOnly))
 						{
 							Finalize(constructor, dependent);
@@ -496,10 +523,32 @@ public sealed partial class BindingContext
 
 	/// <summary>
 	/// Returns the concrete binding product or its explicit non-executable
-	/// source status. No recovery or dependent type is invented.
+	/// status. A rejected generated body cannot reuse an earlier publication.
+	/// No recovery or dependent type is invented.
 	/// </summary>
 	internal HirBodyResult? GetHirBodyResult(SyntaxNode declaration)
 	{
+		if (FindGeneratedFunctionSymbol(declaration) is { } generated)
+		{
+			var state = GetMonomorphizationState(generated);
+			if (state is MonomorphizationState.Rejected or MonomorphizationState.Invalidated)
+			{
+				RemoveHirPublication(declaration);
+				if (!_unavailableHirBodies.TryGetValue(declaration, out var unavailable)
+					&& generated.DeclaringUnit is { } unit && FileContexts.TryGetValue(unit, out var file))
+				{
+					unavailable = new HirUnavailableBody(new HirBodyRevision(), new HirOrigin(file.FilePath, declaration.Span),
+						HirUnavailableBodyKind.RejectedSpecialization, []);
+					_unavailableHirBodies[declaration] = unavailable;
+				}
+
+				return unavailable;
+			}
+
+			if (state != MonomorphizationState.Ready)
+				return null;
+		}
+
 		if (_hirBodies.TryGetValue(declaration, out var publication))
 			return new HirConcreteBody(publication.Body);
 
@@ -508,7 +557,7 @@ public sealed partial class BindingContext
 
 	internal HirBody? GetHirBody(SyntaxNode declaration)
 	{
-		return _hirBodies.GetValueOrDefault(declaration)?.Body;
+		return (GetHirBodyResult(declaration) as HirConcreteBody)?.Body;
 	}
 
 	internal HirCall? GetHirCall(CallExpressionSyntax call)

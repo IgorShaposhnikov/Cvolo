@@ -15,7 +15,8 @@ internal enum HirUnavailableBodyKind
 {
 	Recovery,
 	Dependent,
-	Unrepresented
+	Unrepresented,
+	RejectedSpecialization
 }
 
 /// <summary>

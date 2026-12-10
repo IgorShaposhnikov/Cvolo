@@ -2054,7 +2054,7 @@ public sealed class BoundBodyTests : CompilerTestBase
 	[Fact]
 	public void UserBinaryBodyRetainsSelectedCallableAndConversion()
 	{
-		var (_, context) = AnalyzeProject("BinaryBinding/Operators/BoundOperatorBody.cvl");
+		var (units, context) = AnalyzeProject("BinaryBinding/Operators/BoundOperatorBody.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == "Calculate");
 		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
@@ -2065,6 +2065,17 @@ public sealed class BoundBodyTests : CompilerTestBase
 		var selected = Assert.Single(context.ResolvedBinaryExpressions.Values, operation => operation.IsUserDefined && operation.Operator == "*");
 		Assert.Equal(context.GetSelectedCallableIdentity(selected.OperatorOverload!), multiplication.Signature.Callable);
 		Assert.NotEqual(addition.Signature.Callable, multiplication.Signature.Callable);
+		var unit = Assert.Single(units!, candidate => Path.GetFileName(candidate.Context.FilePath) == "BoundOperatorBody.cvl");
+		var extension = Assert.Single(unit.Members.OfType<ExtensionDeclarationSyntax>());
+		foreach (var invocation in new[] { addition, multiplication })
+		{
+			var source = Assert.Single(extension.Operators, candidate => candidate.Operator == invocation.Operator);
+			var operatorBody = Assert.IsType<HirBody>(context.GetHirBody(source));
+			Assert.True(HirVerifier.IsValid(operatorBody));
+			Assert.Equal(invocation.Signature.Callable, operatorBody.Signature.Callable);
+			Assert.Equal(invocation.Signature.ReturnType, operatorBody.Signature.ReturnType);
+		}
+
 		Assert.Equal(addition.Type, multiplication.Type);
 		Assert.Equal(TypeSymbol.Float.Identity, multiplication.Signature.Parameters[1].Type);
 		var conversion = Assert.IsType<HirFloatingConversion>(body.GetOperation(multiplication.Right));
