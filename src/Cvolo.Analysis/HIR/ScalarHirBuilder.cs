@@ -1403,6 +1403,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| selected.LeftType is not { } leftType)
 			return null;
 
+		if (assignment.Left is MemberAccessExpressionSyntax member
+			&& context.ResolvedUnionPlaces.TryGetValue(member, out var variant)
+			&& IsOwnedTaggedStorage(variant.Owner))
+			return BindOwnedVariantStore(assignment, member, variant.Owner);
+
 		if (OwnershipTypeFacts.NeedsDestruction(leftType, context))
 			return BindOwnedReplacement(assignment, leftType.Identity);
 
@@ -1415,20 +1420,31 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		if (place is HirUnionPayloadPlace payload)
-		{
-			if (IsOwnedTaggedStorage(payload.Owner))
-			{
-				if (!ownershipReady || _operations[payload.Receiver.Ordinal] is not HirLocalPlace root
-					|| _locals[root.Local.Ordinal].IsParameter)
-					return null;
-
-				return Add(new HirUnionStore(NextId(), Origin(assignment), place.Id, value.Id) { TagAwareCleanup = true });
-			}
-
-			return Add(new HirUnionStore(NextId(), Origin(assignment), place.Id, value.Id));
-		}
+			return IsOwnedTaggedStorage(payload.Owner) ? null : Add(new HirUnionStore(NextId(), Origin(assignment), place.Id, value.Id));
 
 		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id));
+	}
+
+	/// <summary>
+	/// A selected variant store replaces the entire owned union. The receiver
+	/// and logical payload slot are fixed before the source is materialized.
+	/// </summary>
+	private HirUnionStore? BindOwnedVariantStore(BinaryExpressionSyntax syntax, MemberAccessExpressionSyntax member, TypeIdentity owner)
+	{
+		if (!ownershipReady || member.Expression is not IdentifierExpressionSyntax receiver
+			|| FindLocal(receiver.Name) is not { IsMutable: true, IsParameter: false } local || !local.Type.Equals(owner)
+			|| !context.ResolvedAssignments.TryGetValue(syntax, out var plan)
+			|| !plan.DestinationType.Identity.Equals(owner) || plan.DestinationMovePath is not { Depth: 0 } path
+			|| path.Root != receiver.Name || plan.ReplacementKind != ReplacementKind.TagAwareUnionReplace
+			|| plan.DestinationCleanupPlan != DestinationCleanupPlan.TagAwareUnionCleanup
+			|| BindPlace(member) is not HirUnionPayloadPlace { IsWritable: true } place)
+			return null;
+
+		var value = IsOwnedStorage(place.Type) ? BindOwnedValue(syntax.Right, place.Type) : BindValue(syntax.Right);
+		if (value is null || !value.Type.Equals(place.Type))
+			return null;
+
+		return Add(new HirUnionStore(NextId(), Origin(syntax), place.Id, value.Id) { TagAwareCleanup = true });
 	}
 
 	/// <summary>

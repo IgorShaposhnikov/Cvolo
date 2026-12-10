@@ -114,7 +114,7 @@ internal static class HirVerifier
 
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
 					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
-						or HirOptionValue or HirResultValue or HirUnionValue))
+						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -751,10 +751,11 @@ internal static class HirVerifier
 				case HirUnionStore store:
 					if (Use(store.Place) is not HirUnionPayloadPlace { IsWritable: true } replacement
 						|| Operand(store.Value) is not { } newPayload || !replacement.Type.Equals(newPayload.Type)
-						|| store.Value.Ordinal >= store.Place.Ordinal
+						|| (store.TagAwareCleanup ? store.Place.Ordinal >= store.Value.Ordinal : store.Value.Ordinal >= store.Place.Ordinal)
 						|| store.TagAwareCleanup != IsOwned(body, replacement.Owner)
 						|| store.TagAwareCleanup && (body.GetOperation(replacement.Receiver) is not HirLocalPlace variantRoot
-							|| Local(variantRoot.Local) is not { IsParameter: false }))
+							|| Local(variantRoot.Local) is not { IsParameter: false }
+							|| newPayload is HirOwnedMove payloadMove && GetOwnedRoot(body, (HirPlace)body.GetOperation(payloadMove.Place)) == variantRoot.Local))
 						return false;
 
 					break;

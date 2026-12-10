@@ -40,6 +40,8 @@ int CalculateUnion()
 	var Choice value = Choice { Item: Resource { Id: 1 } };
 	value = Choice { Item: Resource { Id: Payload() } };
 	value.Code = 7;
+	value.Item = Resource { Id: 5 };
+	value.Code = 8;
 	return 0;
 }
 

@@ -595,6 +595,17 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		var destPath = ResolveMovePath(bin.Left);
 		var destType = ResolveType(bin.Left, scope);
 
+		// A variant write replaces the complete tagged owner, even when the
+		// selected payload itself is copyable. Preserve its root cleanup plan.
+		if (bin.Left is MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax receiver } member
+			&& scope.Lookup(receiver.Name) is VariableSymbol { IsGlobal: false, Type: UnionTypeSymbol { IsUnsafe: false } union }
+			&& OwnershipTypeFacts.IsResourceOwningUnion(union, context)
+			&& union.FindField(member.MemberName) is not null)
+		{
+			destPath = new MovePath(receiver.Name);
+			destType = union;
+		}
+
 		// Assignment through a borrowed 'ref'/'refvar' local targets the referenced storage, so the
 		// effective destination type is the referent's type and the effective move path is the
 		// borrowed owner's path (§17).

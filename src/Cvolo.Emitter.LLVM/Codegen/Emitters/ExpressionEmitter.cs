@@ -980,6 +980,17 @@ internal sealed class ExpressionEmitter(
 
 		var rTy = expressionTypes.Resolve(bin.Right);
 
+		if (bin.Left is MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax receiver } variant
+			&& BindingContext.ResolvedAssignments.TryGetValue(bin, out var variantPlan)
+			&& variantPlan.ReplacementKind == ReplacementKind.TagAwareUnionReplace
+			&& variantPlan.DestinationMovePath is { Depth: 0 } variantPath && variantPath.Root == receiver.Name
+			&& variantPlan.DestinationType is UnionTypeSymbol taggedOwner
+			&& Function.Locals.TryGetValue(receiver.Name, out var ownerPtr)
+			&& !(bin.Right is CallExpressionSyntax variantCall && expressionTypes.IsConstructorCall(variantCall, rTy)))
+		{
+			return EmitOwnedVariantStore(bin, variant, taggedOwner, ownerPtr, rTy);
+		}
+
 		// 2. Handle in-place constructor assignments (e.g. x = Resource(10) or arr[0] = Resource(100))
 		// Must be checked BEFORE evaluating bin.Right to prevent void-store LLVM crashes.
 		if (bin.Right is CallExpressionSyntax ctorCall && expressionTypes.IsConstructorCall(ctorCall, rTy))
@@ -1438,6 +1449,30 @@ internal sealed class ExpressionEmitter(
 		}
 
 		throw new InvalidOperationException("Invalid target assignment");
+	}
+
+	/// <summary>
+	/// Replaces a bound tagged owner without dropping the newly selected
+	/// payload or evaluating the source twice. Publish the tag after storage.
+	/// </summary>
+	private LLVMValueRef EmitOwnedVariantStore(BinaryExpressionSyntax syntax, MemberAccessExpressionSyntax variant,
+		UnionTypeSymbol owner, LLVMValueRef ownerPtr, TypeSymbol sourceType)
+	{
+		var (payloadPtr, payloadType, _, _) = aggregates.GetFieldPointer(variant);
+		var value = Emit(syntax.Right);
+		if (value.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind
+			&& sourceType is StructTypeSymbol or ArrayTypeSymbol or UnionTypeSymbol { IsNpoEligible: false })
+			value = Builder.BuildLoad2(LowerType(sourceType), value, "variant_stage");
+
+		value = coercion.CoerceIntegerWidth(value, sourceType, payloadType);
+		value = coercion.CoerceFloatWidth(value, sourceType, payloadType);
+		EmitOwnershipPreStoreCleanup(syntax, ownerPtr, owner, variant.MemberName);
+		Builder.BuildStore(value, payloadPtr);
+
+		var ordinal = codegen.AggregateLayout.GetFieldIndex(owner, variant.MemberName);
+		var tagPtr = codegen.GetUnionTagPointer(LowerType(owner), ownerPtr, "variant_publish");
+		Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, (ulong)ordinal), tagPtr);
+		return value;
 	}
 
 	/// <summary>

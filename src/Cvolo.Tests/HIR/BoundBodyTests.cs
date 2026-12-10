@@ -2474,8 +2474,15 @@ public sealed class BoundBodyTests : CompilerTestBase
 		if (name == "CalculateUnion")
 		{
 			Assert.Equal(2, body.Operations.OfType<HirUnionValue>().Count());
-			var store = Assert.Single(body.Operations.OfType<HirUnionStore>());
-			Assert.True(store.TagAwareCleanup);
+			var stores = body.Operations.OfType<HirUnionStore>().ToArray();
+			Assert.Equal(3, stores.Length);
+			Assert.All(stores, store =>
+			{
+				Assert.True(store.TagAwareCleanup);
+				Assert.True(store.Place.Ordinal < store.Value.Ordinal);
+			});
+
+			var store = stores[0];
 			Assert.False(HirVerifier.IsValid(body with
 			{
 				Operations = body.Operations.SetItem(store.Id.Ordinal, store with { TagAwareCleanup = false })
@@ -2501,6 +2508,6 @@ public sealed class BoundBodyTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary("BoundOwnedTagged", "OwnershipMovePaths");
 		Assert.Equal(0, runCode);
-		Assert.Equal("10\n1\n2\n3\n4", output.Trim().Replace("\r\n", "\n"));
+		Assert.Equal("10\n1\n2\n5\n3\n4", output.Trim().Replace("\r\n", "\n"));
 	}
 }
