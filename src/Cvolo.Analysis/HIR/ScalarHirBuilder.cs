@@ -1135,12 +1135,28 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirOperationId? BindStatement(SyntaxNode statement)
 	{
+		if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax catcher } assignment }
+			&& context.GetCatchExpressionPlan(catcher) is { } catchPlan)
+		{
+			return BindCatchAssignment(statement, assignment, catcher, catchPlan);
+		}
+
 		switch (statement)
 		{
 			case VariableDeclarationSyntax declaration:
 			{
 				if (!context.VariableSymbols.TryGetValue(declaration, out var symbol))
-					return null;
+				{
+					// Selected catch lowering validates the written destination
+					// through its projected declaration in the same lexical scope.
+					if (declaration.Initializer is not CatchExpressionSyntax catchInitializer
+						|| context.GetCatchExpressionPlan(catchInitializer) is not { Seam: HirCatchSeam.Declaration } declarationPlan
+						|| context.GetExecutableCatchStatements(declaration) is not { Count: 3 } projection
+						|| projection[1] is not VariableDeclarationSyntax projected || projected.Name != declaration.Name
+						|| !context.VariableSymbols.TryGetValue(projected, out symbol)
+						|| !symbol.Type.Identity.Equals(declarationPlan.Shape.Ok.Payload))
+						return null;
+				}
 
 				if (symbol.IsHeapAllocated)
 					return BindHeapDeclaration(declaration, symbol);
@@ -2006,6 +2022,49 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			_scopes.Pop();
 		}
+	}
+
+	/// <summary>
+	/// Consumes the already checked catch dispatch for a scalar local store
+	/// or discard. Both branches of a store must select identity assignment;
+	/// differing branch conversions and owned payloads remain separate plans.
+	/// </summary>
+	private HirOperationId? BindCatchAssignment(SyntaxNode statement, BinaryExpressionSyntax assignment, CatchExpressionSyntax catcher, HirCatchExpressionPlan plan)
+	{
+		if (plan.HasHandlerBinding || !ScalarPrimitiveFacts.IsScalar(plan.Shape.Ok.Payload)
+			|| context.GetExecutableCatchStatements(statement) is not { Count: 2 } projection
+			|| projection[1] is not IfStatementSyntax dispatch
+			|| assignment.Left is not IdentifierExpressionSyntax destination)
+			return null;
+
+		if (plan.Seam == HirCatchSeam.Discard && destination.Name == "_" && dispatch.ElseClause is null)
+		{
+			if (BindCatchValue(catcher) is not { } discarded)
+				return null;
+
+			return Add(new HirDiscard(NextId(), Origin(statement), discarded.Id)).Id;
+		}
+
+		if (plan.Seam != HirCatchSeam.Assignment || FindLocal(destination.Name) is not { IsMutable: true } local
+			|| !local.Type.Equals(plan.Shape.Ok.Payload) || dispatch.ElseClause is null
+			|| dispatch.ThenStatement is not BlockStatementSyntax thenBlock
+			|| !MatchesCatchStore(thenBlock, local.Type) || !MatchesCatchStore(dispatch.ElseClause.Body, local.Type)
+			|| BindCatchValue(catcher) is not { } value
+			|| BindPlace(destination) is not HirLocalPlace { IsWritable: true } place || !place.Type.Equals(value.Type))
+			return null;
+
+		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id)).Id;
+	}
+
+	private bool MatchesCatchStore(BlockStatementSyntax block, TypeIdentity destination)
+	{
+		return block.Statements.Count == 1
+			&& block.Statements[0] is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment }
+			&& context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) && selected.IsSuccess
+			&& selected.BuiltinOperatorKind == BuiltinBinaryOperatorKind.Assignment
+			&& selected.LeftConversion is { IsIdentity: true } && selected.RightConversion is { IsIdentity: true }
+			&& selected.LeftType?.Identity.Equals(destination) == true && selected.RightType?.Identity.Equals(destination) == true
+			&& !context.ResolvedValueConversions.ContainsKey(assignment);
 	}
 
 	/// <summary>
@@ -3507,7 +3566,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		AbiSignatureIdentity? nativeAbi = null;
 		if (selection.IsNative)
 		{
-			if (!(selected.IsExtern || selected.IsNativeAbi) || constructs || delegates || selected.DeclaredParameterStart != 0
+			if (!(selected.IsExtern || selected.IsNativeAbi || selected.IsExported) || constructs || delegates || selected.DeclaredParameterStart != 0
 				|| selected.IntrinsicName is not null || (selected.CallingConvention ?? "C") != "C"
 				|| !context.AbiPlans.TryGetSignature(selected.ReturnType, selected.Parameters.Select(parameter => parameter.Type).ToArray(),
 					AbiSignatureKind.Native, selected.CallingConvention, selected.IsVariadic, out var nativePlan))

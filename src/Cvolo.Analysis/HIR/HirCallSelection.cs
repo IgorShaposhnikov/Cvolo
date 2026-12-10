@@ -94,9 +94,16 @@ internal sealed record HirCallSelection(HirSignature Signature, CallableKind Kin
 	/// </summary>
 	internal HirGlobalStorage? DelegateGlobal { get; init; }
 
+	/// <summary>
+	/// A safe call to a source-defined export uses the native ABI but does
+	/// not acquire the unsafe caller contract of a foreign invocation.
+	/// </summary>
+	internal bool IsSafeExportCall { get; init; }
+
 	internal bool IsValid()
 	{
 		if (ReceiverParameterCount is < 0 or > 1 || IsDelegate && ReceiverParameterCount != 0
+			|| IsSafeExportCall && (!IsNative || IsDelegate || IsVariadic || Kind != CallableKind.Free || ReceiverParameterCount != 0)
 			|| DelegateGlobal is { } global && (!IsDelegate || !global.Type.Equals(Signature.Callable))
 			|| Kind == CallableKind.Associated && ReceiverParameterCount != 0
 			|| (ReceiverParameterCount == 1) != (Receiver is not null)

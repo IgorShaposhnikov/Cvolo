@@ -97,6 +97,8 @@ public sealed partial class BindingContext
 			var candidate = new HirCallSelection(signature, kind, receiverCount, isDelegate, isNative, isVariadic, call.WrittenArgumentCount, operands.MoveToImmutable(), receiver)
 			{
 				DelegateGlobal = delegateGlobal,
+				IsSafeExportCall = target is FunctionSymbol { IsExported: true, IsExtern: false, IsNativeAbi: false } exported
+					&& exported.SafetyTier != SafetyTier.Unsafe,
 				Intrinsic = target is FunctionSymbol { IntrinsicName: { } operation } intrinsic
 					? new HirIntrinsicSelection(identity, operation, intrinsic.SafetyTier) : null
 			};

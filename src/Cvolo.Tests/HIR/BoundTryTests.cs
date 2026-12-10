@@ -230,6 +230,20 @@ public sealed class BoundTryTests : CompilerTestBase
 		Assert.Equal("5", Assert.Single(plan.Selection!.Arguments.Where(argument => argument.Default is not null)).Default!.Value);
 		Assert.Single(call.Arguments);
 		Assert.Equal(2, context.GetEffectiveCallArguments(call).Count);
+
+		var body = Assert.IsType<HirBody>(context.GetHirBody(main));
+		Assert.True(HirVerifier.IsValid(body));
+		var catches = body.Operations.OfType<HirCatchValue>().ToArray();
+		Assert.Equal(3, catches.Length);
+		Assert.All(catches, value =>
+		{
+			Assert.Equal(TypeSymbol.Int.Identity, value.Type);
+			Assert.IsType<HirCall>(body.GetOperation(value.Operand));
+			Assert.IsType<HirCall>(body.GetOperation(value.Fallback));
+		});
+		Assert.Contains(body.Operations.OfType<HirDeclaration>(), local => local.Initializer == catches[0].Id);
+		Assert.Contains(body.Operations.OfType<HirAssignment>(), store => store.Value == catches[1].Id);
+		Assert.Contains(body.Operations.OfType<HirDiscard>(), discard => discard.Value == catches[2].Id);
 	}
 
 }

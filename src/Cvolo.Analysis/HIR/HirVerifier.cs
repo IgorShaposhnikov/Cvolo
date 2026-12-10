@@ -2608,7 +2608,7 @@ internal static class HirVerifier
 				HirNativeFunctionAddress => unsafeDepth > 0,
 				HirInlineAsm assembly => unsafeDepth > 0 && assembly.Operands.All(operand => operand.Input is { } input
 					? Visit(input) : operand.Output is { } output && visible.Contains(output)),
-				HirCall call => (!call.Selection.IsNative || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
+				HirCall call => (!call.Selection.IsNative || call.Selection.IsSafeExportCall || unsafeDepth > 0) && (call.ReceiverPlace is null || Visit(call.ReceiverPlace.Value))
 					&& (call.DelegateValue is null || Visit(call.DelegateValue.Value)) && call.Arguments.All(Visit),
 				HirAssignment assignment => Visit(assignment.Value) && Visit(assignment.Place),
 				HirOwnedReplace replacement => Visit(replacement.Place) && Visit(replacement.Value),
