@@ -752,6 +752,41 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.Contains(typeof(HirResultShape), shapes);
 	}
 
+	/// <summary>
+	/// Registration and extraction must agree on the complete recursive
+	/// field-state domain; malformed masks cannot be accepted.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void TargetedDeferCarriesNestedFieldState(bool corruptRegistration)
+	{
+		var (hir, graph) = Lower("Defer/BoundTargetedDeferNestedFields.cvl", "Run");
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var capture = Assert.Single(defer.OwnerCaptures);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDeferRegister>().Any());
+		var register = Assert.Single(block.Instructions.OfType<MirDeferRegister>());
+		var snapshot = Assert.Single(register.Snapshots);
+		Assert.Equal(capture.Destination, snapshot.Destination);
+		Assert.Equal(4, snapshot.FieldStateCount);
+		var entry = graph.Blocks[Assert.Single(graph.CleanupActions).Entry.Ordinal];
+		var take = Assert.IsType<MirTakeDeferOwner>(entry.Instructions[1]);
+		Assert.Equal(snapshot.FieldStateCount, take.FieldStateCount);
+		if (corruptRegistration)
+		{
+			var replacement = register with { Snapshots = [snapshot with { FieldStateCount = 0 }] };
+			block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(register), replacement) };
+			graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) };
+		}
+		else
+		{
+			entry = entry with { Instructions = entry.Instructions.SetItem(1, take with { FieldStateCount = 3 }) };
+			graph = graph with { Blocks = graph.Blocks.SetItem(entry.Id.Ordinal, entry) };
+		}
+
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

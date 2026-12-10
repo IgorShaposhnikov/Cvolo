@@ -312,6 +312,16 @@ internal sealed class StatementEmitter(
 				continue;
 			}
 
+			if (types[index] is StructTypeSymbol structure && cleanup.GetStructFieldStateCount(structure) > 0)
+			{
+				var (payload, state) = cleanup.StageStructOwner(Function, name, structure);
+				Builder.BuildStore(payload, field);
+				var stateField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero,
+					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)stateIndex++) }, "defer_capture_field_state");
+				Builder.BuildStore(state, stateField);
+				continue;
+			}
+
 			var value = Builder.BuildLoad2(codegen.Types.Lower(types[index]), Function.Locals[name], "defer_capture");
 			Builder.BuildStore(value, field);
 			if (cleanup.TypeRequiresDestruction(types[index]))
@@ -322,8 +332,8 @@ internal sealed class StatementEmitter(
 	}
 
 	/// <summary>
-	/// The same layout is used by push and pop. Direct owning arrays carry
-	/// their logical element mask alongside the staged payload.
+	/// The same layout is used by push and pop. Direct owning arrays and
+	/// supported struct trees carry their logical mask alongside the payload.
 	/// </summary>
 	private LLVMTypeRef GetDeferNodeType(LLVMTypeRef pointerType, TypeSymbol[] types)
 	{
@@ -333,6 +343,8 @@ internal sealed class StatementEmitter(
 		{
 			if (type is ArrayTypeSymbol array && cleanup.TypeRequiresDestruction(array))
 				fields.Add(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Size));
+			else if (cleanup.GetStructFieldStateCount(type) is var count && count > 0)
+				fields.Add(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)count));
 		}
 
 		return LLVMTypeRef.CreateStruct(fields.ToArray(), false);
@@ -421,6 +433,14 @@ internal sealed class StatementEmitter(
 				var state = Builder.BuildLoad2(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Size), stateField, "defer_array_state");
 				var payload = Builder.BuildLoad2(codegen.Types.Lower(array), field, "defer_array_payload");
 				cleanup.InstallArrayOwner(Function, name, array, payload, state);
+			}
+			else if (types[index] is StructTypeSymbol structure && cleanup.GetStructFieldStateCount(structure) is var count && count > 0)
+			{
+				var stateField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero,
+					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)stateIndex++) }, "defer_snapshot_field_state");
+				var state = Builder.BuildLoad2(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)count), stateField, "defer_struct_state");
+				var payload = Builder.BuildLoad2(codegen.Types.Lower(structure), field, "defer_struct_payload");
+				cleanup.InstallStructOwner(Function, name, structure, payload, state);
 			}
 			else if (cleanup.TypeRequiresDestruction(types[index]))
 			{
@@ -647,6 +667,21 @@ internal sealed class StatementEmitter(
 			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(returnedArray), varDecl.Name);
 			Function.VariableTypes[varDecl.Name] = returnedArray;
 			cleanup.InstallArrayOwner(Function, varDecl.Name, returnedArray, payload, state);
+			return;
+		}
+
+		// A direct struct move into a registration snapshot must retain its
+		// field state before the snapshot is itself moved into the activation.
+		if (BindingContext.ResolvedDeclarationMoves.TryGetValue(varDecl, out var structMove)
+			&& structMove.Depth == 0 && Function.VariableTypes.TryGetValue(structMove.Root, out var structSource)
+			&& structSource is StructTypeSymbol structure && cleanup.GetStructFieldStateCount(structure) > 0
+			&& !Function.HeapAllocatedVars.Contains(structMove.Root) && cleanup.HasStructFieldState(Function, structMove.Root, structure)
+			&& BindingContext.VariableSymbols.TryGetValue(varDecl, out var destination) && destination.Type.Equals(structure))
+		{
+			var (payload, state) = cleanup.StageStructOwner(Function, structMove.Root, structure);
+			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(structure), varDecl.Name);
+			Function.VariableTypes[varDecl.Name] = structure;
+			cleanup.InstallStructOwner(Function, varDecl.Name, structure, payload, state);
 			return;
 		}
 

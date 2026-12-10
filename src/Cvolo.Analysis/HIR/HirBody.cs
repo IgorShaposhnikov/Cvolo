@@ -642,7 +642,7 @@ internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destin
 	/// </summary>
 	internal static bool SupportsTransport(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		if (IsWholeResource(type))
+		if (IsWholeResource(type) || GetFieldStateCount(type, shapes) > 0)
 			return true;
 
 		return shapes.GetValueOrDefault(type) switch
@@ -666,6 +666,41 @@ internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destin
 		{
 			return candidate.Equals(TypeSymbol.Void.Identity) || ScalarPrimitiveFacts.IsScalar(candidate)
 				|| shapes.GetValueOrDefault(candidate) is HirEnumShape || IsWholeResource(candidate);
+		}
+	}
+
+	/// <summary>
+	/// Counts independently tracked owning fields in declaration preorder.
+	/// Only finite scalar/resource struct trees are admitted. A custom
+	/// destructor is a whole-resource leaf, not a source of child flags.
+	/// </summary>
+	internal static int GetFieldStateCount(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return Count(type) ?? 0;
+
+		int? Count(TypeIdentity candidate)
+		{
+			if (ScalarPrimitiveFacts.IsScalar(candidate))
+				return 0;
+
+			if (shapes.GetValueOrDefault(candidate) is not HirStructShape structure)
+				return null;
+
+			if (structure.Destructor is not null)
+				return structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)) ? 0 : null;
+
+			var count = 0;
+			foreach (var field in structure.Fields)
+			{
+				var childCount = Count(field.Type);
+				if (childCount is null)
+					return null;
+
+				if (childCount.Value > 0 || shapes.GetValueOrDefault(field.Type) is HirStructShape { Destructor: not null })
+					count += 1 + childCount.Value;
+			}
+
+			return count;
 		}
 	}
 }

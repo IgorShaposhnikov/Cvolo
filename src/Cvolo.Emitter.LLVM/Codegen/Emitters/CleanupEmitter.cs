@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -613,8 +614,18 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// </summary>
 	public void InitializeFieldOwnership(FunctionCodegenContext function, string path, TypeSymbol type)
 	{
+		foreach (var child in GetFieldOwnershipPaths(path, type))
+			SetLiveFlag(function, child, true);
+	}
+
+	/// <summary>
+	/// Returns the same field-state domain used for initialization, staging
+	/// and restoration. A destructor-owning struct is an opaque leaf.
+	/// </summary>
+	private IEnumerable<string> GetFieldOwnershipPaths(string path, TypeSymbol type)
+	{
 		if (type is not StructTypeSymbol structure || BindingContext.Destructors.ContainsKey(structure.Identity))
-			return;
+			yield break;
 
 		foreach (var field in structure.Fields)
 		{
@@ -622,8 +633,140 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 				continue;
 
 			var child = $"{path}.{field.Name}";
-			SetLiveFlag(function, child, true);
-			InitializeFieldOwnership(function, child, field.Type);
+			yield return child;
+			foreach (var descendant in GetFieldOwnershipPaths(child, field.Type))
+				yield return descendant;
+		}
+	}
+
+	/// <summary>
+	/// Returns the mask extent for the supported finite struct transport.
+	/// Other aggregate families keep their existing transport contracts.
+	/// </summary>
+	public int GetStructFieldStateCount(TypeSymbol type)
+	{
+		if (type is not StructTypeSymbol structure || !SupportsTransport(structure))
+			return 0;
+
+		return GetFieldOwnershipPaths("", structure).Count();
+
+		bool SupportsTransport(TypeSymbol candidate)
+		{
+			if (ScalarPrimitiveFacts.IsScalar(candidate.Identity))
+				return true;
+
+			if (candidate is not StructTypeSymbol nested)
+				return false;
+
+			if (BindingContext.Destructors.ContainsKey(nested.Identity))
+				return nested.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity));
+
+			return nested.Fields.All(field => SupportsTransport(field.Type));
+		}
+	}
+
+	/// <summary>
+	/// Limits direct moves to storage with established runtime field flags.
+	/// Other storage forms do not yet have this field-state contract.
+	/// </summary>
+	public bool HasStructFieldState(FunctionCodegenContext function, string root, StructTypeSymbol type)
+	{
+		return function.LiveFlags.ContainsKey(root) && GetFieldOwnershipPaths(root, type).All(function.LiveFlags.ContainsKey);
+	}
+
+	/// <summary>
+	/// Stages only live subobjects alongside the actual runtime field
+	/// mask. Unavailable bytes in the staging slot are representation
+	/// filler, not newly initialized Cvolo values.
+	/// </summary>
+	public (LLVMValueRef Payload, LLVMValueRef State) StageStructOwner(FunctionCodegenContext function, string root, StructTypeSymbol type)
+	{
+		var paths = GetFieldOwnershipPaths(root, type).ToArray();
+		var stateType = LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)paths.Length);
+		var state = memory.BuildEntryAlloca(stateType, "struct_move_state");
+		var layout = codegen.Types.Lower(type);
+		var staged = memory.BuildEntryAlloca(layout, "struct_move_payload");
+		Builder.BuildStore(LLVMValueRef.CreateConstNull(layout), staged);
+
+		for (var index = 0; index < paths.Length; index++)
+		{
+			var flag = Builder.BuildLoad2(LLVMTypeRef.Int1, function.LiveFlags[paths[index]], "struct_field_live");
+			var slot = GetStructStateSlot(stateType, state, index);
+			Builder.BuildStore(flag, slot);
+		}
+
+		CopyLiveStructFields(function, root, type, function.Locals[root], staged);
+		foreach (var path in paths)
+			SetLiveFlag(function, path, false);
+
+		SetLiveFlag(function, root, false);
+		return (Builder.BuildLoad2(layout, staged, "struct_move_value"), Builder.BuildLoad2(stateType, state, "struct_move_mask"));
+	}
+
+	/// <summary>
+	/// Restores the captured mask before any action reads or destroys its
+	/// invocation-local owner.
+	/// </summary>
+	public void InstallStructOwner(FunctionCodegenContext function, string root, StructTypeSymbol type, LLVMValueRef payload, LLVMValueRef state)
+	{
+		var paths = GetFieldOwnershipPaths(root, type).ToArray();
+		var stateType = LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)paths.Length);
+		var stateStorage = memory.BuildEntryAlloca(stateType, "struct_install_state");
+		Builder.BuildStore(state, stateStorage);
+		Builder.BuildStore(payload, function.Locals[root]);
+		for (var index = 0; index < paths.Length; index++)
+		{
+			var slot = GetStructStateSlot(stateType, stateStorage, index);
+			var flag = Builder.BuildLoad2(LLVMTypeRef.Int1, slot, "struct_field_state");
+			Builder.BuildStore(flag, GetOrCreateLiveFlag(function, paths[index]));
+		}
+
+		SetLiveFlag(function, root, true);
+	}
+
+	/// <summary>
+	/// Addresses a logical field-state slot, not a payload field.
+	/// </summary>
+	private LLVMValueRef GetStructStateSlot(LLVMTypeRef stateType, LLVMValueRef state, int index)
+	{
+		return Builder.BuildGEP2(stateType, state, new[]
+		{
+			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
+			LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)index)
+		}, "struct_state_slot");
+	}
+
+	/// <summary>
+	/// Recurses only through available owning parents. A custom destructor's
+	/// payload is copied atomically, preserving its whole-owner contract.
+	/// </summary>
+	private void CopyLiveStructFields(FunctionCodegenContext function, string path, StructTypeSymbol type, LLVMValueRef source, LLVMValueRef destination)
+	{
+		var layout = codegen.Types.Lower(type);
+		if (BindingContext.Destructors.ContainsKey(type.Identity))
+		{
+			Builder.BuildStore(Builder.BuildLoad2(layout, source, "struct_move_leaf"), destination);
+			return;
+		}
+
+		foreach (var field in type.Fields)
+		{
+			var child = $"{path}.{field.Name}";
+			var indices = new[]
+			{
+				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
+				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)codegen.AggregateLayout.GetFieldIndex(type, field.Name))
+			};
+			var from = Builder.BuildGEP2(layout, source, indices, "struct_move_source");
+			var to = Builder.BuildGEP2(layout, destination, indices, "struct_move_destination");
+			if (field.Type is StructTypeSymbol nested && TypeRequiresDestruction(nested))
+			{
+				EmitGuardedByLiveFlag(function, child, () => CopyLiveStructFields(function, child, nested, from, to));
+			}
+			else
+			{
+				Builder.BuildStore(Builder.BuildLoad2(codegen.Types.Lower(field.Type), from, "struct_move_field"), to);
+			}
 		}
 	}
 

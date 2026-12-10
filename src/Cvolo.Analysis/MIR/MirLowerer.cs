@@ -385,7 +385,11 @@ internal sealed class MirLowerer
 					? new OwnershipArrayStatePlan(array.Type, array.Element, array.Extent) : null;
 				value = _builder.AppendValue(new MirStageMove(defer.Origin, local.Type, address, false) { ArrayState = arrayState });
 			}
-			snapshots.Add(new MirDeferSnapshot(capture, value) { Destination = transfer?.Destination });
+			snapshots.Add(new MirDeferSnapshot(capture, value)
+			{
+				Destination = transfer?.Destination,
+				FieldStateCount = transfer is null ? 0 : HirDeferOwnerCapture.GetFieldStateCount(local.Type, _source.StorageShapes)
+			});
 		}
 
 		_builder.Append(new MirDeferRegister(defer.Origin, defer.Id, action.Plan.Scope, defer.Captures)
@@ -529,7 +533,10 @@ internal sealed class MirLowerer
 				{
 					var local = _source.Locals[capture.Destination.Ordinal];
 					_builder.Append(new MirStorageBegin(local.Origin, local.Id));
-					var value = _builder.AppendValue(new MirTakeDeferOwner(defer.Origin, local.Type, action.Plan.Scope, capture.Source));
+					var value = _builder.AppendValue(new MirTakeDeferOwner(defer.Origin, local.Type, action.Plan.Scope, capture.Source)
+					{
+						FieldStateCount = HirDeferOwnerCapture.GetFieldStateCount(local.Type, _source.StorageShapes)
+					});
 					_builder.Append(new MirInitialize(local.Origin, local.Id, value));
 				}
 			}
