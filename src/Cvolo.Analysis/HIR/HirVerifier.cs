@@ -137,7 +137,7 @@ internal static class HirVerifier
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
-				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional)))
+				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue)))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -172,7 +172,7 @@ internal static class HirVerifier
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
 					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }
-						or HirDiscard or HirExpressionStatement or HirConditional))
+						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -412,7 +412,9 @@ internal static class HirVerifier
 					if (Operand(catcher.Operand) is not { } caught || body.StorageShapes.GetValueOrDefault(caught.Type) is not HirResultShape caughtShape
 						|| !catcher.Type.Equals(caughtShape.Ok.Payload) || catcher.Type.Equals(TypeSymbol.Void.Identity)
 						|| Operand(catcher.Fallback) is not { } recovery || !recovery.Type.Equals(catcher.Type)
-						|| catcher.Operand.Ordinal >= catcher.Fallback.Ordinal)
+						|| catcher.Operand.Ordinal >= catcher.Fallback.Ordinal
+						|| IsOwned(body, caught.Type) && (!IsWholeFallbackPayload(body, caughtShape.Ok.Payload)
+							|| IsOwned(body, caughtShape.Err.Payload) || !IsFreshFallbackCall(body, caught) || !IsFreshFallbackCall(body, recovery)))
 						return false;
 
 					break;
@@ -2311,6 +2313,10 @@ internal static class HirVerifier
 		if (body.StorageShapes.GetValueOrDefault(left.Type) is not HirOptionShape option)
 			return false;
 
+		if (IsOwned(body, left.Type) && (option.IsNpo || !IsWholeFallbackPayload(body, option.Payload)
+			|| !IsFreshFallbackCall(body, left) || !IsFreshFallbackCall(body, right)))
+			return false;
+
 		if (operation.RightConversion == CoalesceRightConversion.Payload)
 		{
 			if (!right.Type.Equals(option.Payload))
@@ -2328,6 +2334,26 @@ internal static class HirVerifier
 			CoalesceResultMode.PreserveOptionalOrFallback => operation.Type.Equals(left.Type),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// The existing consuming tagged-result seam carries whole payloads,
+	/// not partial child masks. A custom destructor requires whole ownership.
+	/// </summary>
+	private static bool IsWholeFallbackPayload(HirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } structure
+			&& structure.Fields.All(field => !IsOwned(body, field.Type));
+	}
+
+	/// <summary>
+	/// A fresh internal call produces a temporary owner independently of
+	/// the caller's local owners. Restrict the lazy fallback to simple
+	/// scalar inputs until alternative argument consumption is analyzed.
+	/// </summary>
+	private static bool IsFreshFallbackCall(HirBody body, HirValue value)
+	{
+		return value is HirCall && IsConditionalOwner(body, value);
 	}
 
 	private static bool IsValidDefault(HirBody body, HirDefault argument)

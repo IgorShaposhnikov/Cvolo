@@ -2392,7 +2392,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		return plan.SourceOwnershipAction == SourceOwnershipAction.Copy && plan.SourceMovePath is null
 			&& plan.MovePathRelation == MovePathRelation.None && source is StructInitializationExpressionSyntax
-				or ParenthesizedStructInitializerExpressionSyntax or CallExpressionSyntax or TernaryExpressionSyntax;
+				or ParenthesizedStructInitializerExpressionSyntax or CallExpressionSyntax or TernaryExpressionSyntax
+				or CoalesceExpressionSyntax or CatchExpressionSyntax;
 	}
 
 	/// <summary>
@@ -2867,6 +2868,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			IndexExpressionSyntax index => BindOwnedMove(index),
 			CallExpressionSyntax call => BindCall(call),
 			TernaryExpressionSyntax conditional => BindValue(conditional),
+			CoalesceExpressionSyntax coalesce => BindCoalesce(coalesce),
+			CatchExpressionSyntax catcher => BindCatchValue(catcher),
 			_ => null
 		};
 

@@ -978,6 +978,69 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(join.Id.Ordinal, join) }, out _));
 	}
 
+	/// <summary>
+	/// Fresh tagged owners have exactly one consumption on either edge:
+	/// transfer the active payload or whole Option, or discard the absent
+	/// or failed temporary before evaluating its replacement.
+	/// </summary>
+	[Theory]
+	[InlineData("ExtractOwner", false, false)]
+	[InlineData("PreserveOwner", false, true)]
+	[InlineData("WrapOwner", false, true)]
+	[InlineData("RecoverOwner", true, false)]
+	public void FreshTaggedFallbackConsumesSelectedOwner(string name, bool isResult, bool preservesOption)
+	{
+		var (hir, graph) = Lower("BoundOwnedFallback", name);
+		MirValueId operand;
+		MirEdge present;
+		MirEdge absent;
+		if (isResult)
+		{
+			Assert.Single(hir.Operations.OfType<HirCatchValue>());
+			var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+			operand = branch.Result;
+			present = branch.Ok;
+			absent = branch.Err;
+		}
+		else
+		{
+			Assert.Single(hir.Operations.OfType<HirCoalesce>());
+			var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+			operand = branch.Option;
+			present = branch.Some;
+			absent = branch.None;
+		}
+
+		Assert.IsType<MirInvoke>(Value(graph, operand));
+		var success = graph.Blocks[present.Target.Ordinal];
+		var failure = graph.Blocks[absent.Target.Ordinal];
+		var successEdge = Assert.IsType<MirGoto>(success.Terminator).Edge;
+		var failureEdge = Assert.IsType<MirGoto>(failure.Terminator).Edge;
+		var selected = Assert.Single(successEdge.Arguments);
+		if (preservesOption)
+			Assert.Equal(operand, selected);
+		else if (isResult)
+			Assert.Equal(operand, Assert.IsType<MirResultPayload>(Value(graph, selected)).Result);
+		else
+			Assert.Equal(operand, Assert.IsType<MirOptionPayload>(Value(graph, selected)).Option);
+
+		Assert.Empty(success.Instructions.OfType<MirInvoke>());
+		var discarded = Assert.Single(failure.Instructions.OfType<MirDiscardOwner>());
+		var fallback = Assert.Single(failure.Instructions.OfType<MirInvoke>());
+		Assert.Equal(operand, discarded.Value);
+		Assert.True(failure.Instructions.IndexOf(discarded) < failure.Instructions.IndexOf(fallback));
+		Assert.Equal(successEdge.Target, failureEdge.Target);
+		var join = graph.Blocks[successEdge.Target.Ordinal];
+		var parameter = Assert.IsType<MirBlockParameter>(join.Instructions[0]);
+		Assert.True(MirTypeContracts.IsOwned(parameter.Type, graph.StorageShapes));
+
+		// Discarding a live owner must not be silently replaced with a
+		// second consumption of the later fallback.
+		var invalid = discarded with { Value = new MirValueId(failure.Id, failure.Instructions.IndexOf(fallback)) };
+		failure = failure with { Instructions = failure.Instructions.SetItem(failure.Instructions.IndexOf(discarded), invalid) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(failure.Id.Ordinal, failure) }, out _));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

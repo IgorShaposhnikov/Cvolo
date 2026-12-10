@@ -90,6 +90,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Fresh Option and Result fallback paths transfer a selected owner
+	/// without destroying its payload twice or evaluating a skipped call.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FreshTaggedFallbackDestroysSelectedOwnerOnce(string optimization)
+	{
+		const string name = "BoundOwnedFallback";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\n10\n20\n2\n10\n1\n10\n30\n3\n10\n1\n10\n20\n2\n40\n4\n40\n20\n2", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Direct calls and returns transport actual array state with one stable
 	/// internal ABI for fully-live and partial callers.
 	/// </summary>
