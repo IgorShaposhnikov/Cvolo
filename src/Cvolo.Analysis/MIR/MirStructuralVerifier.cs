@@ -214,11 +214,13 @@ internal static class MirStructuralVerifier
 				return false;
 		}
 
-		if (inferredTransfers is not null && (elaborated || body.AllowsUnsafe || !body.CleanupActions.IsEmpty
+		if (inferredTransfers is not null && (elaborated || body.AllowsUnsafe
+			|| body.CleanupActions.Any(action => action.IsCounted || action.IsStacked || action.Registration is null)
 			|| body.Scopes.Any(scope => scope.IsUnsafe)
 			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
 				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
 					or MirLocalAddress or MirFieldAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
+					or MirDeferRegister or MirDeferCaptureAddress or MirCleanupValue
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
 					or MirIntegerConstant or MirBooleanConstant or MirEnumConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
 					or MirStructValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke))
@@ -781,6 +783,12 @@ internal static class MirStructuralVerifier
 				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
 					|| !scopePath.Any(scope => scopes[scope].OwnedCleanup.Contains(reservation.Local)) || IsOwned(reservation.Type))
 					return false;
+
+				// Cleanup continuations preserve the already evaluated return
+				// operand. The routing verifier checks its invocation and type;
+				// activation analysis checks its restored, exact origin set.
+				if (resultValue is MirCleanupValue)
+					return !IsOwned(resultValue.Type);
 
 				// Composite formation is checked by the typed operands and
 				// the complete evaluated origin set in activation analysis.

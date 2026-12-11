@@ -130,14 +130,17 @@ internal sealed class MirLowerer
 	/// Infers finite reference and descriptor transfers from an unpublished typed body.
 	/// No source selection is supplied. The converged reservations become
 	/// ordinary checked HIR claims only after a second, strict lowering.
-	/// While and for loops use the ordinary fixed point. Cleanup actions
-	/// and calls without closed definition evidence remain excluded.
+	/// While and for loops use the ordinary fixed point. Lexical scalar
+	/// defer captures use the existing cleanup continuation. Dynamic actions,
+	/// checked try and calls without closed definition evidence remain excluded.
 	/// </summary>
 	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, MirCallEffects? effects = null)
 	{
 		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
-			|| source.Operations.Any(operation => operation is HirForeach or HirDefer or HirTry)
+			|| source.Operations.Any(operation => operation is HirForeach or HirTry
+				|| operation is HirDefer defer && (defer.IsTargeted || !defer.OwnerCaptures.IsEmpty
+					|| defer.Captures.Any(capture => !ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type))))
 			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 			return null;

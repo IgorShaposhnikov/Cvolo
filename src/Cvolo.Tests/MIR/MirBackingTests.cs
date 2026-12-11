@@ -350,6 +350,44 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Staged reference origins survive both lexical defer continuations.
+	/// Action-local backing is released on its own exit, not transferred
+	/// with the return or cleaned again in the callable epilogue.
+	/// </summary>
+	[Fact]
+	public void LexicalDeferPreservesStagedHeapReturn()
+	{
+		var (hir, graph) = Lower("Memory/InferredDeferHeapReturnCleanup.cvl", "Build");
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(2, defers.Length);
+		Assert.Equal(2, graph.CleanupActions.Length);
+		var returnedBlock = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(returnedBlock.Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		var resumed = Assert.IsType<MirCleanupValue>(Instruction(graph, returned.Value!.Value));
+		var last = Assert.IsType<MirEnterCleanup>(graph.Blocks[resumed.Invocation.Ordinal].Terminator);
+		Assert.Equal(defers[0].Action.Id, last.Action);
+		var earlier = Assert.IsType<MirCleanupValue>(Instruction(graph, last.Staged!.Value));
+		var first = Assert.IsType<MirEnterCleanup>(graph.Blocks[earlier.Invocation.Ordinal].Terminator);
+		Assert.Equal(defers[1].Action.Id, first.Action);
+		Assert.IsType<MirRead>(Instruction(graph, first.Staged!.Value));
+
+		var selected = Assert.Single(returned.TransferredBackings);
+		var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]);
+		Assert.Equal("selected", hir.Locals[owner.Local.Ordinal].Name);
+		var unrelated = Assert.Single(hir.Locals, local => local.Name == "unrelated");
+		Assert.Equal(unrelated.Id, Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		foreach (var name in new[] { "outerResource", "innerResource" })
+		{
+			var local = Assert.Single(hir.Locals, candidate => candidate.Name == name);
+			Assert.Single(graph.ExitCleanup.Where(pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local.Id && step.ReleasesBacking)));
+		}
+
+		var omitted = returned with { TransferredBackings = [] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(returnedBlock.Id.Ordinal, returnedBlock with { Terminator = omitted }) }));
+	}
+
+	/// <summary>
 	/// Pure descriptor copies after a conflicting rebind execute on
 	/// the original predecessor, with separate lexical identities.
 	/// Neither alternative may transfer the other reservation.

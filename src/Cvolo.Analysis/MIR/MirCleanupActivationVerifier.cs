@@ -613,6 +613,13 @@ internal static class MirCleanupActivationVerifier
 			case MirInstallReplacement install:
 				return IsConfinedStore(install.Destination, install.Staged);
 
+			case MirDeferRegister registration:
+				// The bounded transfer proof admits scalar snapshots only.
+				// Captured descriptors or owners need an independent retention
+				// contract for the action's registration and invocation storage.
+				return registration.Captures.All(capture => ScalarPrimitiveFacts.IsScalar(body.Locals[capture.Ordinal].Type))
+					&& registration.Snapshots.All(snapshot => snapshot.Destination is null);
+
 			case MirHeapInitializeField field:
 				// Heap objects admitted by the transfer contract contain
 				// scalar payloads, not independently retained descriptors.
