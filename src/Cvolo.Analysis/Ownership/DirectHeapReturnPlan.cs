@@ -76,7 +76,10 @@ internal static class DirectHeapReturnPlan
 				return null;
 		}
 
+		// A proved None-only nullable result escapes no backing at all.
+		// It must not fall back to blanket heap retention.
 		return returns.Values.Any(selected => selected.Count > 0)
+			|| returns.Count > 0 && callable.ReturnType is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: true }
 			? new System.Collections.ObjectModel.ReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(returns) : null;
 
 		bool BindExit(SyntaxNode node)
@@ -142,7 +145,8 @@ internal static class DirectHeapReturnPlan
 					return true;
 				}
 
-				if (type is UnionTypeSymbol { IsUnsafe: false, IsNpoEligible: false } union
+				if (type is UnionTypeSymbol { IsUnsafe: false } union
+					&& (!union.IsNpoEligible || union.IsCanonicalOption)
 					&& aggregate.Initializers.Count == 1
 					&& context.ResolvedTaggedInitializers.TryGetValue(aggregate.Initializers[0], out var variant)
 					&& variant.Type.Equals(union))

@@ -25,7 +25,7 @@ internal static class HirVerifier
 		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent
 			|| !(IsReturnStorage(body, body.Signature.ReturnType)
 				|| body.LambdaOrigin is null && body.ForwardingThunk is null
-					&& IsReferenceReturnStorage(body, body.Signature.ReturnType))
+					&& (IsReferenceReturnStorage(body, body.Signature.ReturnType) || IsNullableBackingReturn(body)))
 			|| !MatchesArrayState(body, body.Signature.ReturnType, body.Signature.ReturnArrayState)
 			|| body.Locals.Length < body.Signature.Parameters.Length
 			|| body.Specialization is { } specialization && (specialization.IsDependent
@@ -1393,7 +1393,8 @@ internal static class HirVerifier
 					if (ret.Value is { } returned)
 					{
 						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
-							|| !ret.TransferredBackings.IsEmpty && !MatchesBackingReturn(body, result, ret.TransferredBackings)
+							|| (!ret.TransferredBackings.IsEmpty || body.StorageShapes.GetValueOrDefault(result.Type) is HirOptionShape { IsNpo: true })
+								&& !MatchesBackingReturn(body, result, ret.TransferredBackings)
 							|| ret.TransferredBackings.IsEmpty && body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
 								&& !MatchesReferenceReturn(body, result))
 							return false;
@@ -2325,6 +2326,24 @@ internal static class HirVerifier
 		{
 			return body.GetOperation(operand) is HirValue child && Collect(child);
 		}
+	}
+
+	/// <summary>
+	/// Nullable returns are restricted to direct formation in ordinary
+	/// definitions. Each return, including None, is independently
+	/// checked against its exact backing set in the operation verifier.
+	/// </summary>
+	private static bool IsNullableBackingReturn(HirBody body)
+	{
+		return body.Receiver is null && body.NativeExport is null
+			&& body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirOptionShape { IsNpo: true } option
+			&& body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape reference
+			&& IsReferenceResultReferent(body, reference.Referent)
+			&& body.Operations.OfType<HirReturn>().Any()
+			&& body.Operations.OfType<HirReturn>().All(returned => returned.Value is { } value
+				&& ReferenceEquals(value.Revision, body.Revision)
+				&& value.Ordinal >= 0 && value.Ordinal < body.Operations.Length
+				&& body.Operations[value.Ordinal] is HirOptionValue);
 	}
 
 	private static bool MatchesReferenceReturn(HirBody body, HirValue value)

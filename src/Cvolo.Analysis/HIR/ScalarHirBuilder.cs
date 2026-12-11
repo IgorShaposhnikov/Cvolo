@@ -70,7 +70,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| receiverCount == 1 && callable.Parameters[0].Type is not PointerTypeSymbol
 			|| isDestructor && (isConstructor || !CaptureDestructorReceiver(callable))
 			|| callable.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| !(isConstructor ? CaptureConstructionStorage(callable.ReturnType) : _referenceReturn is not null || IsReturnStorage(callable.ReturnType))
+			|| !(isConstructor ? CaptureConstructionStorage(callable.ReturnType) : _referenceReturn is not null
+				|| IsReturnStorage(callable.ReturnType) || CaptureNullableBackingReturn(callable.ReturnType))
 			|| isConstructor && (callable.Parameters[0].Type is not PointerTypeSymbol { IsMutable: true } destination
 				|| !destination.ReferencedType.Equals(callable.ReturnType))
 			|| delegation is not null && !isConstructor)
@@ -686,6 +687,21 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			HirStructShape { Destructor: null } structure => structure.Fields.All(field => IsReferenceResultReferent(field.Type)),
 			_ => false
 		});
+	}
+
+	/// <summary>
+	/// Admits only checked direct heap-return definitions for NPO.
+	/// General nullable call results and forwarding bodies still need
+	/// their own returned provenance contract.
+	/// </summary>
+	private bool CaptureNullableBackingReturn(TypeSymbol type)
+	{
+		return _directHeapReturns is not null
+			&& type is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: true }
+			&& CaptureOption(type)
+			&& _shapes[type.Identity] is HirOptionShape option
+			&& _shapes.GetValueOrDefault(option.Payload) is HirReferenceShape reference
+			&& IsReferenceResultReferent(reference.Referent);
 	}
 
 	private bool IsReturnStorage(TypeSymbol type)

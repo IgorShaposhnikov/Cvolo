@@ -46,6 +46,28 @@ unbound Option<SingleReference> BuildOptional(bool some)
 	return Option<SingleReference> { None: void };
 }
 
+unbound Option<ref Point> BuildNullable(bool some)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	if (some)
+	{
+		return Option<ref Point> { Some: firstAlias };
+	}
+
+	return Option<ref Point> { None: void };
+}
+
+unbound Option<ref Point> BuildAbsent()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	return Option<ref Point> { None: void };
+}
+
 int main()
 {
 	return 0;

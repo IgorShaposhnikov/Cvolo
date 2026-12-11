@@ -171,6 +171,8 @@ public sealed class MirBackingTests : CompilerTestBase
 	[Theory]
 	[InlineData("BuildPair", 2)]
 	[InlineData("BuildOptional", 1)]
+	[InlineData("BuildNullable", 1)]
+	[InlineData("BuildAbsent", 0)]
 	public void AggregateReturnsTransferDistinctActiveBackings(string function, int count)
 	{
 		var (hir, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", function);
@@ -196,7 +198,19 @@ public sealed class MirBackingTests : CompilerTestBase
 				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
 
 			if (selected.Length == 0)
+			{
+				if (graph.StorageShapes.GetValueOrDefault(graph.Signature.ReturnType) is HirOptionShape { IsNpo: true })
+				{
+					Assert.False(graph.DropRecipes.ContainsKey(graph.Signature.ReturnType));
+					var reservationBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirHeapReserve>().Any());
+					var reserve = reservationBlock.Instructions.OfType<MirHeapReserve>().First();
+					var extra = returned with { TransferredBackings = [new MirPlaceId(reservationBlock.Id, reservationBlock.Instructions.IndexOf(reserve))] };
+					var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = extra }) };
+					Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+				}
+
 				continue;
+			}
 
 			var omitted = returned with { TransferredBackings = returned.TransferredBackings.RemoveAt(0) };
 			var duplicate = returned with { TransferredBackings = returned.TransferredBackings.Add(returned.TransferredBackings[0]) };

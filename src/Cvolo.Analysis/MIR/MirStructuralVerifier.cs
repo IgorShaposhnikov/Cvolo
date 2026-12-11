@@ -743,6 +743,8 @@ internal static class MirStructuralVerifier
 						&& returned.TransferredBackings.Distinct().Count() == returned.TransferredBackings.Length
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
+								&& (body.StorageShapes.GetValueOrDefault(value.Type) is not HirOptionShape { IsNpo: true }
+									|| value is MirTaggedValue)
 								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
 							: returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 

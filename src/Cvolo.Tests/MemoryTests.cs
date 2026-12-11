@@ -93,6 +93,10 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
+	[InlineData("BoundAggregateHeapReturn", "BuildNullable", 2)]
+	[InlineData("BoundAggregateHeapReturn", "BuildAbsent", 1)]
+	[InlineData("NullableHeapReturnCleanup", "Build", 2)]
+	[InlineData("NullableHeapReturnCleanup", "Absent", 1)]
 	public void PostBindingLoweringPreservesBackingTransferPlan(string name, string functionName, int returnCount)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
@@ -121,7 +125,7 @@ public sealed class MemoryTests : CompilerTestBase
 			}
 		}
 
-		if (functionName == "BuildOptional")
+		if (functionName is "BuildOptional" or "BuildNullable" or "BuildAbsent" or "Absent" || name == "NullableHeapReturnCleanup")
 			Assert.Single(plan.Values, owners => owners.Count == 0);
 
 		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
@@ -143,17 +147,18 @@ public sealed class MemoryTests : CompilerTestBase
 	/// branches are destroyed in reverse acquisition order.
 	/// </summary>
 	[Theory]
-	[InlineData("-O0")]
-	[InlineData("-O3")]
-	public void TaggedHeapReturnDischargesUnrelatedOwners(string optimization)
+	[InlineData("TaggedHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0")]
+	[InlineData("TaggedHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
+	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
+	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
+	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
-		const string name = "TaggedHeapReturnCleanup";
 		var file = $"Memory/{name}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary(name, "Memory");
 		Assert.Equal(0, runCode);
-		Assert.Equal("90\n80\n10\n90\n80\n0", output.Replace("\r\n", "\n").Trim());
+		Assert.Equal(expected, output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>

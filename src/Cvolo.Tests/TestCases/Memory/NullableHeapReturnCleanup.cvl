@@ -1,0 +1,66 @@
+/// <summary>
+/// Feature: A nullable reference result transfers only its active
+/// backing. None, including a None-only function, retains no allocation.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Option<ref Point> Build(bool some)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource first = heap Resource { Id: 80 };
+	var Resource second = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	if (some)
+	{
+		return Option<ref Point> { Some: selectedAlias };
+	}
+
+	return Option<ref Point> { None: void };
+}
+
+unbound Option<ref Point> Absent()
+{
+	var Resource unrelated = heap Resource { Id: 70 };
+	return Option<ref Point> { None: void };
+}
+
+int main()
+{
+	var some = Build(true);
+	if (some is Some value)
+	{
+		Console.WriteLine(value.X);
+	}
+
+	var none = Build(false);
+	if (none is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	var absent = Absent();
+	if (absent is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}
