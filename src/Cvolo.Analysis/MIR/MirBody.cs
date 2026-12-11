@@ -28,8 +28,8 @@ internal abstract record MirInstruction(HirOrigin Origin);
 
 /// <summary>
 /// The instruction ordinal identifies its evaluated result. The initial
-/// scalar slice keeps temporaries within their defining block. A void
-/// invocation has no usable result.
+/// graph permits uses of dominating definitions and typed edge arguments.
+/// A void invocation has no usable result.
 /// </summary>
 internal abstract record MirValueInstruction(HirOrigin Origin, TypeIdentity Type) : MirInstruction(Origin);
 
@@ -38,6 +38,22 @@ internal abstract record MirPlaceInstruction(HirOrigin Origin, TypeIdentity Type
 internal sealed record MirIntegerConstant(HirOrigin Origin, TypeIdentity Type, ulong Value) : MirValueInstruction(Origin, Type);
 internal sealed record MirBooleanConstant(HirOrigin Origin, TypeIdentity Type, bool Value) : MirValueInstruction(Origin, Type);
 internal sealed record MirFloatingConstant(HirOrigin Origin, TypeIdentity Type, ulong Bits) : MirValueInstruction(Origin, Type);
+/// <summary>
+/// A typed merge value is supplied by every incoming edge. It is never
+/// initialized with a synthesized default.
+/// </summary>
+internal sealed record MirBlockParameter(HirOrigin Origin, TypeIdentity Type) : MirValueInstruction(Origin, Type);
+
+internal sealed record MirEnumConstant(HirOrigin Origin, TypeIdentity Type, int VariantOrdinal) : MirValueInstruction(Origin, Type);
+internal sealed record MirEnumTest(HirOrigin Origin, MirValueId Operand, int VariantOrdinal) : MirValueInstruction(Origin, TypeSymbol.Bool.Identity);
+internal sealed record MirResultValue(HirOrigin Origin, TypeIdentity Type, int VariantOrdinal, MirValueId? Payload) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Reads only the active alternative established by the incoming Result
+/// branch for this exact value. Owning extraction is a separate contract.
+/// </summary>
+internal sealed record MirResultPayload(HirOrigin Origin, TypeIdentity Type, MirValueId Result, int VariantOrdinal) : MirValueInstruction(Origin, Type);
+
 internal sealed record MirCharacterConstant(HirOrigin Origin, TypeIdentity Type, char Value) : MirValueInstruction(Origin, Type);
 internal sealed record MirDefaultConstant(HirOrigin Origin, TypeIdentity Type, BoundDefaultArgument Value) : MirValueInstruction(Origin, Type);
 
@@ -68,11 +84,19 @@ internal sealed record MirStore(HirOrigin Origin, MirPlaceId Place, MirValueId V
 /// inner to outer; entry order is outer to inner. These are structural
 /// scope transitions, not proof of resource cleanup.
 /// </summary>
-internal sealed record MirEdge(MirBlockId Target, ImmutableArray<HirRegionId> ExitedScopes, ImmutableArray<HirRegionId> EnteredScopes);
+internal sealed record MirEdge(MirBlockId Target, ImmutableArray<HirRegionId> ExitedScopes, ImmutableArray<HirRegionId> EnteredScopes)
+{
+	internal ImmutableArray<MirValueId> Arguments { get; init; } = [];
+}
 
 internal abstract record MirTerminator(HirOrigin Origin);
 internal sealed record MirGoto(HirOrigin Origin, MirEdge Edge) : MirTerminator(Origin);
 internal sealed record MirBranch(HirOrigin Origin, MirValueId Condition, MirEdge WhenTrue, MirEdge WhenFalse) : MirTerminator(Origin);
+/// <summary>
+/// Inspects the logical Result tag once. Both successors retain the
+/// same evaluated operand identity; this is not exception unwinding.
+/// </summary>
+internal sealed record MirResultBranch(HirOrigin Origin, MirValueId Result, MirEdge Ok, MirEdge Err) : MirTerminator(Origin);
 internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin);
 
 internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);
@@ -84,7 +108,10 @@ internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray
 /// </summary>
 internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision SourceRevision, HirSignature Signature,
 	int NativeIntegerBits, ImmutableArray<HirLocal> Locals, HirRegionId RootScope, ImmutableArray<MirScope> Scopes,
-	MirBlockId Entry, ImmutableArray<MirBlock> Blocks);
+	MirBlockId Entry, ImmutableArray<MirBlock> Blocks)
+{
+	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } = ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
+}
 
 internal abstract record MirLoweringResult;
 internal sealed record MirLoweredBody(MirBody Body) : MirLoweringResult;

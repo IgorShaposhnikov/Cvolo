@@ -1,0 +1,243 @@
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Tests.Core;
+
+namespace Cvolo.Tests.MIR;
+
+public sealed class MirResultTests : CompilerTestBase
+{
+	private const string ResultFile = "TryCatch/BoundResultBody.cvl";
+
+	/// <summary>
+	/// Whole Result transport retains the selected nominal result and never
+	/// introduces an implicit checked branch in a raw return.
+	/// </summary>
+	[Fact]
+	public void ResultConstructionAndRawForwarding()
+	{
+		var (producerHir, producer) = Lower(ResultFile, "ProduceBoundResult");
+		var shape = Assert.Single(producer.StorageShapes.Values.OfType<HirResultShape>());
+		var variants = producer.Blocks.SelectMany(block => block.Instructions.OfType<MirResultValue>()).ToArray();
+		Assert.Equal(2, variants.Length);
+		Assert.All(variants, variant => Assert.Equal(shape.Type, variant.Type));
+		var error = Assert.Single(variants, variant => variant.VariantOrdinal == shape.Err.Ordinal);
+		var errorValue = Assert.IsType<MirEnumConstant>(Instruction(producer, error.Payload!.Value));
+		Assert.Equal(shape.Err.Payload, errorValue.Type);
+		var enumeration = Assert.IsType<HirEnumShape>(producer.StorageShapes[errorValue.Type]);
+		Assert.Equal(3L, enumeration.Values[errorValue.VariantOrdinal]);
+		Assert.Equal(producerHir.Signature.ReturnType, producer.Signature.ReturnType);
+
+		var (forwardHir, forward) = Lower(ResultFile, "ForwardBoundResult");
+		var entry = Assert.Single(forward.Blocks);
+		var call = Assert.Single(entry.Instructions.OfType<MirInvoke>());
+		Assert.Same(Assert.Single(forwardHir.Operations.OfType<HirCall>()).Selection, call.Selection);
+		Assert.Equal(forward.Signature.ReturnType, call.Type);
+		Assert.Same(call, Instruction(forward, Assert.IsType<MirReturn>(entry.Terminator).Value!.Value));
+		Assert.Empty(entry.Instructions.OfType<MirResultPayload>());
+	}
+
+	/// <summary>
+	/// Catch branches on the single complete invocation. The Err fallback
+	/// executes only on its edge; the Ok payload is read only under its guard.
+	/// The result join has one actual incoming operand from each predecessor.
+	/// </summary>
+	[Fact]
+	public void CatchExpressionUsesGuardedPayloadAndTypedJoin()
+	{
+		var (hir, graph) = Lower(ResultFile, "RecoverBoundResult");
+		var entry = graph.Blocks[graph.Entry.Ordinal];
+		var branch = Assert.IsType<MirResultBranch>(entry.Terminator);
+		var selected = Assert.Single(entry.Instructions.OfType<MirInvoke>());
+		Assert.Same(selected, Instruction(graph, branch.Result));
+		Assert.Equal("5", Assert.IsType<MirDefaultConstant>(Instruction(graph, selected.Arguments[1])).Value.Value);
+
+		var source = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		Assert.Same(Assert.IsType<HirCall>(hir.GetOperation(source.Operand)).Selection, selected.Selection);
+		var shape = Assert.IsType<HirResultShape>(graph.StorageShapes[selected.Type]);
+
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var payload = Assert.Single(ok.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(shape.Ok.Ordinal, payload.VariantOrdinal);
+		Assert.Equal(branch.Result, payload.Result);
+		Assert.Empty(ok.Instructions.OfType<MirInvoke>());
+		Assert.Empty(err.Instructions.OfType<MirResultPayload>());
+
+		var fallback = Assert.Single(err.Instructions.OfType<MirInvoke>());
+		Assert.Same(Assert.IsType<HirCall>(hir.GetOperation(source.Fallback)).Selection, fallback.Selection);
+		var okEdge = Assert.IsType<MirGoto>(ok.Terminator).Edge;
+		var errEdge = Assert.IsType<MirGoto>(err.Terminator).Edge;
+		Assert.Equal(okEdge.Target, errEdge.Target);
+		Assert.Same(payload, Instruction(graph, Assert.Single(okEdge.Arguments)));
+		Assert.Same(fallback, Instruction(graph, Assert.Single(errEdge.Arguments)));
+		var join = graph.Blocks[okEdge.Target.Ordinal];
+		var merged = Assert.IsType<MirBlockParameter>(Assert.Single(join.Instructions));
+		Assert.Equal(TypeSymbol.Int.Identity, merged.Type);
+		Assert.Same(merged, Instruction(graph, Assert.IsType<MirReturn>(join.Terminator).Value!.Value));
+	}
+
+	/// <summary>
+	/// A checked branch proof must name the actual Result, variant and edge.
+	/// Joins require available, correctly typed incoming operands rather
+	/// than arbitrary instructions from sibling branches.
+	/// </summary>
+	[Theory]
+	[InlineData("wrong-variant")]
+	[InlineData("missing-tag-guard")]
+	[InlineData("missing-join-argument")]
+	[InlineData("wrong-join-type")]
+	[InlineData("non-dominating-join-argument")]
+	[InlineData("stale-result-operand")]
+	public void RejectsInvalidResultGraph(string fault)
+	{
+		var (_, graph) = Lower(ResultFile, "RecoverBoundResult");
+		var entry = graph.Blocks[graph.Entry.Ordinal];
+		var branch = Assert.IsType<MirResultBranch>(entry.Terminator);
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var payload = Assert.Single(ok.Instructions.OfType<MirResultPayload>());
+		var outgoing = Assert.IsType<MirGoto>(ok.Terminator);
+		var errOutgoing = Assert.IsType<MirGoto>(err.Terminator);
+		var result = Assert.IsType<MirInvoke>(Instruction(graph, branch.Result));
+		var shape = Assert.IsType<HirResultShape>(graph.StorageShapes[result.Type]);
+
+		switch (fault)
+		{
+			case "wrong-variant":
+				ok = ok with { Instructions = ok.Instructions.SetItem(ok.Instructions.IndexOf(payload), payload with { VariantOrdinal = shape.Err.Ordinal }) };
+				break;
+
+			case "missing-tag-guard":
+			{
+				var condition = new MirValueId(entry.Id, entry.Instructions.Length);
+				entry = entry with
+				{
+					Instructions = entry.Instructions.Add(new MirBooleanConstant(branch.Origin, TypeSymbol.Bool.Identity, true)),
+					Terminator = new MirBranch(branch.Origin, condition, branch.Ok, branch.Err)
+				};
+				break;
+			}
+
+			case "missing-join-argument":
+				ok = ok with { Terminator = outgoing with { Edge = outgoing.Edge with { Arguments = [] } } };
+				break;
+
+			case "wrong-join-type":
+				ok = ok with { Terminator = outgoing with { Edge = outgoing.Edge with { Arguments = [branch.Result] } } };
+				break;
+
+			case "non-dominating-join-argument":
+				ok = ok with { Terminator = outgoing with { Edge = outgoing.Edge with { Arguments = errOutgoing.Edge.Arguments } } };
+				break;
+
+			case "stale-result-operand":
+			{
+				var stale = new MirValueId(new MirBlockId(new MirGraphRevision(), entry.Id.Ordinal), branch.Result.Ordinal);
+				ok = ok with { Instructions = ok.Instructions.SetItem(ok.Instructions.IndexOf(payload), payload with { Result = stale }) };
+				break;
+			}
+
+			default:
+				throw new ArgumentOutOfRangeException(nameof(fault));
+		}
+
+		graph = graph with { Blocks = graph.Blocks.SetItem(entry.Id.Ordinal, entry).SetItem(ok.Id.Ordinal, ok) };
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
+	/// Each checked step retains its invocation. Raw Result destinations
+	/// have no failure edge; checked Errs of one nominal type share dispatch,
+	/// leaving the try scope before catch and finally.
+	/// </summary>
+	[Fact]
+	public void CheckedAndRawStepsShareOnlyNominalErrorDispatch()
+	{
+		var (hir, graph) = Lower("TryCatch/BoundResultSelection.cvl", "main");
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var steps = attempt.Body.Statements.Select(id => Assert.IsType<HirTryStep>(hir.GetOperation(id))).ToArray();
+		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
+		var guards = graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>().ToArray();
+		Assert.Equal(5, calls.Length);
+		Assert.Equal(3, guards.Length);
+
+		foreach (var step in steps)
+		{
+			var call = Assert.Single(calls, candidate => ReferenceEquals(candidate.Selection, step.Selection.Selection));
+			var guard = guards.SingleOrDefault(candidate => ReferenceEquals(Instruction(graph, candidate.Result), call));
+			if (step.Selection.Disposition == HirResultDisposition.Raw)
+				Assert.Null(guard);
+			else
+				Assert.NotNull(guard);
+		}
+
+		var dispatchTargets = new List<MirBlockId>();
+		foreach (var guard in guards)
+		{
+			var error = graph.Blocks[guard.Err.Target.Ordinal];
+			var payload = Assert.Single(error.Instructions.OfType<MirResultPayload>());
+			Assert.Equal(Assert.Single(attempt.ErrorAlternatives), payload.Type);
+			var edge = Assert.IsType<MirGoto>(error.Terminator).Edge;
+			Assert.Equal(attempt.Body.Id, Assert.Single(edge.ExitedScopes));
+			Assert.Same(payload, Instruction(graph, Assert.Single(edge.Arguments)));
+			dispatchTargets.Add(edge.Target);
+		}
+
+		var dispatch = graph.Blocks[Assert.Single(dispatchTargets.Distinct()).Ordinal];
+		var test = Assert.Single(dispatch.Instructions.OfType<MirEnumTest>());
+		Assert.Equal(Assert.Single(attempt.Catches).Pattern.VariantOrdinal, test.VariantOrdinal);
+		var parameter = Assert.IsType<MirBlockParameter>(Instruction(graph, test.Operand));
+		Assert.Equal(Assert.Single(attempt.ErrorAlternatives), parameter.Type);
+		var selection = Assert.IsType<MirBranch>(dispatch.Terminator);
+		Assert.Equal(Assert.Single(attempt.Catches).Body.Id, graph.Blocks[selection.WhenTrue.Target.Ordinal].Scope);
+
+		var cleanup = Assert.Single(graph.Blocks, block => block.Scope == attempt.Finally!.Id);
+		var unmatched = graph.Blocks[selection.WhenFalse.Target.Ordinal];
+		Assert.Equal(cleanup.Id, Assert.IsType<MirGoto>(unmatched.Terminator).Edge.Target);
+		Assert.Single(cleanup.Instructions.OfType<MirStore>());
+	}
+
+	/// <summary>
+	/// Inner and outer catches initialize separate lexical bindings from
+	/// their actual Err values, with distinct finally regions.
+	/// </summary>
+	[Fact]
+	public void NestedTryRegionsKeepBindingsAndFinally()
+	{
+		var (hir, graph) = Lower("TryCatch/BoundTryRegions.cvl", "EvaluateTryRegions");
+		var attempts = hir.Operations.OfType<HirTry>().ToArray();
+		Assert.Equal(2, attempts.Length);
+		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirResultBranch));
+		foreach (var attempt in attempts)
+		{
+			var handler = Assert.Single(attempt.Catches);
+			var binding = handler.Binding!.Value;
+			var block = Assert.Single(graph.Blocks, candidate => candidate.Scope == handler.Body.Id);
+			var initialization = Assert.Single(block.Instructions.OfType<MirInitialize>());
+			Assert.Equal(binding, initialization.Local);
+			Assert.Equal(hir.Locals[binding.Ordinal].Type, Assert.IsType<MirBlockParameter>(Instruction(graph, initialization.Value)).Type);
+			var cleanup = Assert.Single(graph.Blocks, candidate => candidate.Scope == attempt.Finally!.Id);
+			Assert.Single(cleanup.Instructions.OfType<MirStore>());
+		}
+	}
+
+	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
+	{
+		var (_, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var result = MirLowerer.Lower(input);
+		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+		var graph = Assert.IsType<MirLoweredBody>(result).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph));
+		return (input.Body, graph);
+	}
+
+	private static MirInstruction Instruction(MirBody graph, MirValueId id)
+	{
+		Assert.Same(graph.Revision, id.Block.Revision);
+		return graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal];
+	}
+}
