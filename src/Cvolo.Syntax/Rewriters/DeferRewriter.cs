@@ -90,6 +90,13 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			}
 		}
 
+		// A catch surviving the first rewriter is a selected statement seam.
+		// Its arrow tail produces the handler value rather than leaving the
+		// enclosing callable. The admitted body has no deferred actions of
+		// its own, so keep it intact instead of splicing outer exit actions.
+		if (node is CatchExpressionSyntax catcher && catcher.Lambda is not null)
+			return catcher;
+
 		if (node is TryStatementSyntax attempt)
 			return RewriteSelectedTry(attempt);
 

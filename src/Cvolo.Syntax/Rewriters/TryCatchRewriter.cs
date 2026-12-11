@@ -132,8 +132,8 @@ public sealed class TryCatchRewriter(
 		// Targeted defer registrations retain their lexical owner in the
 		// shared registry. A checked error exits only the try body, not
 		// an enclosing labeled activation with pending registrations.
-		if (attempts.Length == 0 || nodes.Any(node => node is CatchExpressionSyntax or LambdaExpressionSyntax
-			|| node is DeferStatementSyntax deferred && Descendants(deferred).OfType<TryStatementSyntax>().Any()))
+		if (attempts.Length == 0 || nodes.Any(node => node is LambdaExpressionSyntax
+			|| node is DeferStatementSyntax or CatchExpressionSyntax && Descendants(node).OfType<TryStatementSyntax>().Any()))
 			return false;
 
 		// The legacy ownership traversal does not yet model switch or unsafe
@@ -150,7 +150,7 @@ public sealed class TryCatchRewriter(
 			var bodyNodes = Descendants(attempt).ToArray();
 			// Labeled exits still use the legacy flow solver. Ordinary
 			// defers are captured by the shared registry at each potential step.
-			if (bodyNodes.Any(node => node is BreakStatementSyntax { TargetLabel: not null }
+			if (bodyNodes.Any(node => node is CatchExpressionSyntax or BreakStatementSyntax { TargetLabel: not null }
 				|| node is ContinueStatementSyntax { Label: not null }))
 				return false;
 
@@ -167,9 +167,10 @@ public sealed class TryCatchRewriter(
 
 	/// <summary>
 	/// Retains complete statement seams in concrete lexical blocks, including
-	/// branches and loop bodies. Literal non-return seams can coexist with
-	/// enclosing defers: no catch is cloned into a cleanup or rewritten as an
-	/// inferred return temporary. Other compositions retain the legacy route.
+	/// branches and loop bodies. Disjoint selected try regions may coexist.
+	/// Non-return seams can coexist with enclosing defers when their arrow
+	/// body has only its terminal value return and no cleanup registrations.
+	/// Catch occurrences inside a try or cleanup retain the legacy route.
 	/// </summary>
 	private static IReadOnlyList<SyntaxNode> SelectDeferredCatchSeams(FunctionDeclarationSyntax function)
 	{
@@ -177,7 +178,8 @@ public sealed class TryCatchRewriter(
 			return [];
 
 		var nodes = Descendants(function.Body).ToArray();
-		if (nodes.Any(node => node is TryStatementSyntax or LambdaExpressionSyntax))
+		if (nodes.Any(node => node is LambdaExpressionSyntax)
+			|| nodes.OfType<TryStatementSyntax>().Any() && !CanDeferToBinding(function))
 			return [];
 
 		var seams = nodes.OfType<BlockStatementSyntax>().SelectMany(block => block.Statements)
@@ -189,11 +191,24 @@ public sealed class TryCatchRewriter(
 			return [];
 
 		var defers = nodes.OfType<DeferStatementSyntax>().ToArray();
-		if (defers.Length > 0 && (seams.Any(statement => statement is ReturnStatementSyntax || GetCatchSeam(statement)!.Lambda is not null)
+		if (defers.Length > 0 && (seams.Any(statement => statement is ReturnStatementSyntax
+			|| GetCatchSeam(statement)!.Lambda is { } lambda && !HasIsolatedCatchTail(lambda.Body))
 			|| defers.Any(defer => Descendants(defer).OfType<CatchExpressionSyntax>().Any())))
 			return [];
 
 		return seams;
+	}
+
+	/// <summary>
+	/// A terminal arrow return is a value boundary, not a callable exit.
+	/// Other source transfers and handler-local defer sites still require
+	/// their own cleanup composition before the selected seam can be used.
+	/// </summary>
+	private static bool HasIsolatedCatchTail(BlockStatementSyntax body)
+	{
+		return body.Statements.LastOrDefault() is ReturnStatementSyntax { Expression: not null }
+			&& Descendants(body).OfType<ReturnStatementSyntax>().Count() == 1
+			&& !Descendants(body).Any(node => node is DeferStatementSyntax or BreakStatementSyntax or ContinueStatementSyntax);
 	}
 
 	/// <summary>

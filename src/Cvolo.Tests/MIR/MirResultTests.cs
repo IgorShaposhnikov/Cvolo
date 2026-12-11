@@ -294,7 +294,7 @@ public sealed class MirResultTests : CompilerTestBase
 	[InlineData("WithDefer", false)]
 	public void CatchSeamsPreserveLexicalActivation(string name, bool loop)
 	{
-		var (hir, graph) = Lower("TryCatch/BoundCatchLexicalScopes.cvl", name);
+		var (hir, graph) = Lower("TryCatch/BoundCatchLexicalScopes.cvl", name, prepareExecution: true);
 		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
 		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
 		var source = graph.Blocks[branch.Result.Block.Ordinal];
@@ -325,9 +325,61 @@ public sealed class MirResultTests : CompilerTestBase
 		}
 	}
 
-	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
+	/// <summary>
+	/// The outer defer has one registration and never runs while a selected
+	/// arrow handler produces its result or completes a discarded fallback.
+	/// </summary>
+	[Theory]
+	[InlineData("ArrowValue", false)]
+	[InlineData("ArrowDiscard", true)]
+	public void ArrowCatchDoesNotLeaveEnclosingDeferScope(string name, bool discarded)
 	{
-		var (_, context) = AnalyzeProject(file);
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", name, prepareExecution: true);
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var handler = discarded
+			? Assert.Single(hir.Operations.OfType<HirCatchDiscard>()).Handler
+			: Assert.IsType<HirRegion>(Assert.Single(hir.Operations.OfType<HirCatchValue>()).Handler);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		Assert.Equal(handler.Id, err.Scope);
+		Assert.Single(err.Instructions.OfType<MirResultPayload>());
+		Assert.Empty(err.Instructions.OfType<MirDeferRegister>());
+		var edge = Assert.IsType<MirGoto>(err.Terminator).Edge;
+		Assert.Contains(handler.Id, edge.ExitedScopes);
+		Assert.DoesNotContain(defer.Scope, edge.ExitedScopes);
+		Assert.Equal(discarded ? 0 : 1, edge.Arguments.Length);
+		Assert.Equal(defer.Scope, graph.Blocks[edge.Target.Ordinal].Scope);
+		Assert.DoesNotContain(handler.Statements, id => hir.GetOperation(id) is HirReturn or HirDefer);
+		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>());
+	}
+
+	/// <summary>
+	/// A checked try and a later explicit catch share the bound invocation
+	/// contract but not their error destinations or lexical cleanup scopes.
+	/// </summary>
+	[Fact]
+	public void DisjointTryAndCatchKeepDistinctResultEdges()
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", "Mixed", prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var step = Assert.Single(hir.Operations.OfType<HirTryStep>());
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var guards = graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>().ToArray();
+		Assert.Equal(2, guards.Length);
+		var checkedEdge = Assert.Single(guards, guard => ReferenceEquals(
+			Assert.IsType<MirInvoke>(Instruction(graph, guard.Result)).Selection, step.Selection.Selection));
+		var explicitEdge = Assert.Single(guards, guard => ReferenceEquals(
+			Assert.IsType<MirInvoke>(Instruction(graph, guard.Result)).Selection, Assert.IsType<HirCall>(hir.GetOperation(catcher.Operand)).Selection));
+		Assert.NotEqual(checkedEdge.Result, explicitEdge.Result);
+		Assert.Equal(attempt.Body.Id, graph.Blocks[checkedEdge.Result.Block.Ordinal].Scope);
+		Assert.Equal(hir.Root.Id, graph.Blocks[explicitEdge.Result.Block.Ordinal].Scope);
+		Assert.NotEqual(checkedEdge.Err.Target, explicitEdge.Err.Target);
+		Assert.Contains(graph.Blocks, block => block.Scope == attempt.Finally!.Id);
+	}
+
+	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
+	{
+		var (_, context) = AnalyzeProject(file, prepareExecution);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));

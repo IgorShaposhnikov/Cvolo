@@ -1,0 +1,119 @@
+/// <summary>
+/// Feature: Selected arrow catch and disjoint checked try preserve their
+/// own value and error boundaries across enclosing defer and finally.
+/// </summary>
+[Error]
+enum CompositionFailure : int
+{
+	Failed = 1
+}
+
+global var int trace = 0;
+
+void Record(int digit)
+{
+	trace = trace * 10 + digit;
+}
+
+Result<int, CompositionFailure> Read(int input)
+{
+	Record(1);
+	if (input < 0)
+	{
+		return Result<int, CompositionFailure> { Err: CompositionFailure.Failed };
+	}
+
+	return Result<int, CompositionFailure> { Ok: input };
+}
+
+int Recover()
+{
+	Record(2);
+	return 7;
+}
+
+int ArrowValue(int input)
+{
+	defer Record(4);
+	int value = Read(input) catch (error) =>
+	{
+		Record(5);
+		return Recover();
+	};
+	Record(3);
+	return value;
+}
+
+void ArrowDiscard(int input)
+{
+	defer Record(4);
+	_ = Read(input) catch (error) =>
+	{
+		Record(5);
+		return Recover();
+	};
+	Record(3);
+}
+
+int Mixed(int input)
+{
+	var int value = 0;
+	try
+	{
+		value = Read(input);
+		Record(6);
+	}
+	catch (CompositionFailure)
+	{
+		Record(5);
+	}
+	finally
+	{
+		Record(8);
+	}
+
+	int recovery = Read(input) catch Recover();
+	return value + recovery;
+}
+
+int main()
+{
+	if (ArrowValue(-1) != 7 || trace != 15234)
+	{
+		return 1;
+	}
+
+	trace = 0;
+	if (ArrowValue(5) != 5 || trace != 134)
+	{
+		return 2;
+	}
+
+	trace = 0;
+	ArrowDiscard(-1);
+	if (trace != 1534)
+	{
+		return 3;
+	}
+
+	trace = 0;
+	ArrowDiscard(5);
+	if (trace != 134)
+	{
+		return 4;
+	}
+
+	trace = 0;
+	if (Mixed(-1) != 7 || trace != 15812)
+	{
+		return 5;
+	}
+
+	trace = 0;
+	if (Mixed(5) != 10 || trace != 1681)
+	{
+		return 6;
+	}
+
+	return 0;
+}

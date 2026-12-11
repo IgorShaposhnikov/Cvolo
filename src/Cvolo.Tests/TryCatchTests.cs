@@ -160,6 +160,22 @@ public sealed class TryCatchTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Arrow recovery does not run outer defers early or twice. A disjoint
+	/// checked try completes its finally before the next explicit catch.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CatchCleanupCompositionPreservesExitOrder(string optimization)
+	{
+		const string file = "TryCatch/BoundCatchCleanupComposition.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundCatchCleanupComposition", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
 	[Fact]
 	public void CatchExpressionRejectsAnUnattributedResultLookalike()
 	{
