@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
@@ -2162,6 +2163,69 @@ public sealed class MirOwnershipTests : CompilerTestBase
 				Assert.Equal(MirArrayStateFlow.Availability.Unknown, returned.At(0));
 			}
 		}
+	}
+
+	/// <summary>
+	/// Each concrete generic signature retains the actual substituted
+	/// element identity and private slot-state transport. Different caller
+	/// masks do not create another ABI or specialize the callable again.
+	/// </summary>
+	[Fact]
+	public void GenericArrayCallsRetainConcreteStateContracts()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/GenericArrayOwnershipTransport.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var (_, caller) = Lower(context, "main");
+		var plans = new List<OwnershipArrayStatePlan>();
+		var abiPlans = new List<AbiSignaturePlan>();
+		foreach (var name in new[] { "Relay<int>", "Relay<long>" })
+		{
+			var symbol = context.MonomorphizedFunctions[name];
+			Assert.Equal(MonomorphizationState.Ready, context.GetMonomorphizationState(symbol));
+			var declaration = Assert.Single(context.MonomorphizedFunctionDecls,
+				candidate => ReferenceEquals(context.GetGeneratedFunctionSymbol(candidate), symbol));
+			var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+			var result = MirLowerer.Lower(input);
+			Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+			var graph = Assert.IsType<MirLoweredBody>(result).Body;
+			Assert.True(MirStructuralVerifier.IsValid(graph));
+
+			var plan = Assert.IsType<OwnershipArrayStatePlan>(graph.Signature.ReturnArrayState);
+			Assert.Equal(2, plan.Extent);
+			Assert.False(plan.Type.IsDependent);
+			Assert.False(plan.Element.IsDependent);
+			Assert.Equal(plan, Assert.Single(graph.Signature.Parameters).ArrayState);
+			Assert.Equal(plan, input.Body.Signature.ReturnArrayState);
+			Assert.Equal(symbol.ReturnType.Identity, plan.Type);
+
+			var parameterTypes = symbol.Parameters.Select(parameter => parameter.Type).ToArray();
+			Assert.True(context.AbiPlans.TryGetSignature(symbol.ReturnType, parameterTypes, AbiSignatureKind.Internal, null, false, out var abi));
+			Assert.Equal(plan, abi.Return.OwnershipState);
+			Assert.Equal(plan, Assert.Single(abi.Parameters).OwnershipState);
+			Assert.True(context.AbiPlans.TryGetSignature(symbol.ReturnType, parameterTypes, AbiSignatureKind.Internal, null, false, out var repeated));
+			Assert.True(abi.IsCompatibleWith(repeated));
+			Assert.False(context.AbiPlans.TryGetSignature(symbol.ReturnType, parameterTypes, AbiSignatureKind.SafeDelegateThunk, null, false, out _));
+			abiPlans.Add(abi);
+			plans.Add(plan);
+
+			var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+			Assert.Equal(plan, Assert.IsType<MirStageMove>(Value(graph, returned.Value!.Value)).ArrayState);
+
+			var calls = caller.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>())
+				.Where(call => call.Selection.Signature.Callable.Equals(graph.Signature.Callable)).ToArray();
+			Assert.Equal(name == "Relay<int>" ? 2 : 1, calls.Length);
+			foreach (var call in calls)
+			{
+				Assert.Equal(plan, call.Selection.Signature.ReturnArrayState);
+				Assert.Equal(plan, Assert.Single(call.Selection.Signature.Parameters).ArrayState);
+				Assert.Equal(plan, Assert.IsType<MirStageMove>(Value(caller, Assert.Single(call.Arguments))).ArrayState);
+			}
+		}
+
+		Assert.NotEqual(plans[0].Element, plans[1].Element);
+		Assert.NotEqual(plans[0].Type, plans[1].Type);
+		Assert.False(abiPlans[0].IsCompatibleWith(abiPlans[1]));
+		Assert.NotEqual(abiPlans[0].Return.ObjectSize, abiPlans[1].Return.ObjectSize);
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)

@@ -1,0 +1,66 @@
+/// <summary>
+/// Feature: E04 preserves the logical state of direct owning arrays
+/// across concrete generic call and return boundaries. Two element
+/// layouts use their own transport; full and partial int callers share
+/// the same specialization. Each live element is destroyed once.
+/// </summary>
+using System;
+
+struct Resource<T>
+{
+    int Id;
+    T Value;
+}
+
+extension Resource<T>
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+Resource<T>[2] Relay<T>(Resource<T>[2] items)
+{
+    return items;
+}
+
+int main()
+{
+    var Resource<int>[2] partial =
+    {
+        Resource<int> { Id = 1, Value = 10 },
+        Resource<int> { Id = 2, Value = 20 }
+    };
+    {
+        Resource<int> taken = partial[1];
+    }
+
+    var Resource<int>[2] received = Relay<int>(partial);
+    if (!received.IsLive(0) || received.IsLive(1))
+        return 1;
+
+    var Resource<int>[2] full =
+    {
+        Resource<int> { Id = 3, Value = 30 },
+        Resource<int> { Id = 4, Value = 40 }
+    };
+    var Resource<int>[2] receivedFull = Relay<int>(full);
+    if (!receivedFull.IsLive(0) || !receivedFull.IsLive(1))
+        return 2;
+
+    {
+        Resource<int> taken = receivedFull[1];
+    }
+
+    var Resource<long>[2] wide =
+    {
+        Resource<long> { Id = 5, Value = 50L },
+        Resource<long> { Id = 6, Value = 60L }
+    };
+    var Resource<long>[2] receivedWide = Relay<long>(wide);
+    if (!receivedWide.IsLive(0) || !receivedWide.IsLive(1))
+        return 3;
+
+    return 0;
+}

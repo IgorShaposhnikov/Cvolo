@@ -186,7 +186,10 @@ public sealed class AbiPlanService(TypeLayoutService layout, Func<TypeSymbol, bo
 	/// </summary>
 	public OwnershipArrayStatePlan? GetOwnershipArrayState(TypeSymbol type)
 	{
-		return type is ArrayTypeSymbol { Size: > 0 } array && needsDestruction?.Invoke(array.ElementType) == true
+		return type is ArrayTypeSymbol { Size: > 0 } array
+			&& !array.Identity.IsDependent && !array.ElementType.Identity.IsDependent
+			&& array.OpenApplication is null && array.ElementType.OpenApplication is null
+			&& needsDestruction?.Invoke(array.ElementType) == true
 			? new OwnershipArrayStatePlan(array.Identity, array.ElementType.Identity, array.Size) : null;
 	}
 
