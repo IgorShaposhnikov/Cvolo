@@ -1028,6 +1028,9 @@ internal sealed class StatementEmitter(
 			Builder.BuildBr(mergeBlock);
 
 		Builder.PositionAtEnd(elseBlock);
+		if (ifStmt.Condition is IsPatternExpressionSyntax successGuard && BindingContext.GetDiscardedCatchSuccessOwner(successGuard) is { } successOwner)
+			cleanup.EmitScopeCleanup(Function, [successOwner]);
+
 		if (ifStmt.ElseClause is not null)
 			EmitStatement(ifStmt.ElseClause.Body);
 		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)

@@ -234,7 +234,7 @@ public sealed class BoundTryTests : CompilerTestBase
 		var body = Assert.IsType<HirBody>(context.GetHirBody(main));
 		Assert.True(HirVerifier.IsValid(body));
 		var catches = body.Operations.OfType<HirCatchValue>().ToArray();
-		Assert.Equal(3, catches.Length);
+		Assert.Equal(2, catches.Length);
 		Assert.All(catches, value =>
 		{
 			Assert.Equal(TypeSymbol.Int.Identity, value.Type);
@@ -243,7 +243,11 @@ public sealed class BoundTryTests : CompilerTestBase
 		});
 		Assert.Contains(body.Operations.OfType<HirDeclaration>(), local => local.Initializer == catches[0].Id);
 		Assert.Contains(body.Operations.OfType<HirAssignment>(), store => store.Value == catches[1].Id);
-		Assert.Contains(body.Operations.OfType<HirDiscard>(), discard => discard.Value == catches[2].Id);
+		var discarded = Assert.Single(body.Operations.OfType<HirCatchDiscard>());
+		Assert.Null(discarded.ErrorBinding);
+		Assert.IsType<HirCall>(body.GetOperation(discarded.Operand));
+		var handler = Assert.IsType<HirExpressionStatement>(body.GetOperation(Assert.Single(discarded.Handler.Statements)));
+		Assert.IsType<HirCall>(body.GetOperation(handler.Value));
 	}
 
 }

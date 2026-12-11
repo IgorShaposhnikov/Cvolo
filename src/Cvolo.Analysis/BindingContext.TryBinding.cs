@@ -162,6 +162,27 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Identifies the selected discard's unused success owner. A value
+	/// destination consumes its payload instead, so must not be destroyed here.
+	/// </summary>
+	public string? GetDiscardedCatchSuccessOwner(IsPatternExpressionSyntax guard)
+	{
+		foreach (var execution in _executableCatchSeams.Values)
+		{
+			if (!ReferenceEquals(execution.Guard, guard) || execution.SuccessPayload is not null)
+				continue;
+
+			if (VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
+				&& result.FindField("Ok") is { } success && OwnershipTypeFacts.NeedsDestruction(success.Type, this))
+				return execution.Temporary.Name;
+
+			break;
+		}
+
+		return null;
+	}
+
+	/// <summary>
 	/// Returns the exact validated dispatch for a written catch occurrence.
 	/// The selected guard carries the error binding, and its body retains
 	/// the already checked handler statements and boundary conversion.

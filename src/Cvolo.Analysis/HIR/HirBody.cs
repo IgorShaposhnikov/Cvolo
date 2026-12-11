@@ -286,11 +286,12 @@ internal sealed record HirCatchValue(HirOperationId Id, HirOrigin Origin, TypeId
 }
 
 /// <summary>
-/// A discarded catch runs only its selected Err handler. There is no
-/// value continuation and no fabricated success or fallback payload.
+/// A discarded catch runs only its selected Err handler and consumes
+/// any unused success owner. There is no value continuation or fabricated
+/// success or fallback payload.
 /// </summary>
 internal sealed record HirCatchDiscard(HirOperationId Id, HirOrigin Origin, HirOperationId Operand,
-	HirRegion Handler, HirLocalId ErrorBinding) : HirOperation(Id, Origin);
+	HirRegion Handler, HirLocalId? ErrorBinding) : HirOperation(Id, Origin);
 
 /// <summary>
 /// A selected call evaluates its receiver place before the written arguments.

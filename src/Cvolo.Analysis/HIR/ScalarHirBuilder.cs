@@ -1283,7 +1283,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" }, Right: CatchExpressionSyntax discarded } } => discarded,
 			_ => null
 		};
-		if (discardedCatch is not null && context.GetCatchExpressionPlan(discardedCatch) is { Seam: HirCatchSeam.Discard, HasHandlerBinding: true } discardPlan)
+		if (discardedCatch is not null && context.GetCatchExpressionPlan(discardedCatch) is { Seam: HirCatchSeam.Discard } discardPlan)
 			return BindCatchDiscard(discardedCatch, discardPlan);
 
 		if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax catcher } catchAssignment }
@@ -2195,14 +2195,6 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| projection[1] is not IfStatementSyntax dispatch
 			|| assignment.Left is not IdentifierExpressionSyntax destination)
 			return null;
-
-		if (plan.Seam == HirCatchSeam.Discard && destination.Name == "_" && dispatch.ElseClause is null)
-		{
-			if (BindCatchValue(catcher) is not { } discarded)
-				return null;
-
-			return Add(new HirDiscard(NextId(), Origin(statement), discarded.Id)).Id;
-		}
 
 		if (plan.Seam != HirCatchSeam.Assignment || FindLocal(destination.Name) is not { IsMutable: true } local
 			|| !local.Type.Equals(plan.Shape.Ok.Payload) || dispatch.ElseClause is null
@@ -3529,19 +3521,48 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Retains the selected side-effect-only handler and its bound error.
-	/// The validated projection omits the terminal value expression when
-	/// there is no destination, preserving the existing discard contract.
+	/// Retains the selected side-effect-only handler and optional Err binding.
+	/// The validated projection omits the arrow's terminal value expression
+	/// when there is no destination. A literal fallback retains its effects.
 	/// </summary>
 	private HirOperationId? BindCatchDiscard(CatchExpressionSyntax syntax, HirCatchExpressionPlan plan)
 	{
-		if (syntax.Lambda is not { } lambda || BindValue(syntax.Operand) is not { } operand
+		if (BindValue(syntax.Operand) is not { } operand
 			|| _shapes.GetValueOrDefault(operand.Type) is not HirResultShape shape || shape != plan.Shape
-			|| IsOwnedStorage(shape.Type)
 			|| (plan.Selection is not null && (operand is not HirCall call || !ReferenceEquals(call.Selection, plan.Selection)))
 			|| context.GetExecutableCatchDispatch(syntax) is not { Condition: IsPatternExpressionSyntax guard, ThenStatement: BlockStatementSyntax handler, ElseClause: null }
-			|| guard.BoundName != lambda.ErrorName || !context.ResolvedVariantTests.TryGetValue(guard, out var selected)
-			|| !selected.Type.Identity.Equals(shape.Type) || selected.Ordinal != shape.Err.Ordinal
+			|| !context.ResolvedVariantTests.TryGetValue(guard, out var selected)
+			|| !selected.Type.Identity.Equals(shape.Type) || selected.Ordinal != shape.Err.Ordinal)
+			return null;
+
+		if (!plan.HasHandlerBinding)
+		{
+			if (syntax.Lambda is not null || guard.BoundName is not null || selected.Binding is not null
+				|| handler.Statements is not [ExpressionStatementSyntax projected] || !ReferenceEquals(projected.Expression, syntax.Fallback))
+				return null;
+
+			var regionId = NewRegion();
+			HirOperationId? statement;
+			if (projected.Expression is CallExpressionSyntax or OptionalChainExpressionSyntax)
+			{
+				statement = BindStatement(projected);
+			}
+			else
+			{
+				if (BindValue(projected.Expression) is not { } fallback || !IsDiscardableCallResult(fallback))
+					return null;
+
+				statement = Add(new HirDiscard(NextId(), Origin(projected), fallback.Id)).Id;
+			}
+
+			if (statement is not { } action)
+				return null;
+
+			var region = new HirRegion(regionId, Origin(handler), [action]);
+			return Add(new HirCatchDiscard(NextId(), Origin(syntax), operand.Id, region, null)).Id;
+		}
+
+		if (syntax.Lambda is not { } lambda || guard.BoundName != lambda.ErrorName
 			|| selected.Binding is not { } errorType || !errorType.Identity.Equals(shape.Err.Payload)
 			|| !CaptureOptionPayload(errorType))
 			return null;

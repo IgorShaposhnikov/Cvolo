@@ -164,6 +164,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A discarded owning catch consumes the actual success before the
+	/// next statement, or the unbound error before recovery.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwningCatchDiscardPreservesCleanupOrder(string optimization)
+	{
+		const string name = "BoundOwningCatchDiscard";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\n90\n10\n2\n20\n3\n90\n10\n1\n90\n10\n2\n20\n3\n90\n30\n4\n90\n30\n40\n90\n30\n4\n90\n30\n40\n90",
+			output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The checked success temporary drops before subsequent work.
 	/// Raw results survive until lexical cleanup; Err skips the rest
 	/// of the try and preserves the registered defer/finally order.

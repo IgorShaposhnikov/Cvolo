@@ -172,7 +172,7 @@ internal static class HirVerifier
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
 					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }
-						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirTryStep))
+						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirCatchDiscard or HirTryStep))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -436,9 +436,12 @@ internal static class HirVerifier
 				case HirCatchDiscard discardedCatch:
 					if (Operand(discardedCatch.Operand) is not { } discardedResult
 						|| body.StorageShapes.GetValueOrDefault(discardedResult.Type) is not HirResultShape discardShape
-						|| IsOwned(body, discardedResult.Type)
-						|| Local(discardedCatch.ErrorBinding) is not { IsParameter: false, IsMutable: true } discardedError
-						|| !discardedError.Type.Equals(discardShape.Err.Payload)
+						|| IsOwned(body, discardedResult.Type) && (!IsFreshFallbackCall(body, discardedResult)
+							|| !IsWholeErrorPayload(body, discardShape.Err.Payload)
+							|| IsOwned(body, discardShape.Ok.Payload) && !IsWholeFallbackPayload(body, discardShape.Ok.Payload))
+						|| discardedCatch.ErrorBinding is { } discardBinding
+							&& (Local(discardBinding) is not { IsParameter: false, IsMutable: true } discardedError
+								|| !discardedError.Type.Equals(discardShape.Err.Payload) || IsOwned(body, discardedError.Type))
 						|| !CheckRegion(discardedCatch.Handler, index)
 						|| discardedCatch.Handler.Statements.Any(statement => statement.Ordinal <= discardedCatch.Operand.Ordinal))
 						return false;
@@ -2857,11 +2860,17 @@ internal static class HirVerifier
 
 		bool VisitCatchDiscard(HirCatchDiscard catcher)
 		{
-			if (!Visit(catcher.Operand) || !declared.Add(catcher.ErrorBinding) || !visible.Add(catcher.ErrorBinding))
+			if (!Visit(catcher.Operand))
+				return false;
+
+			if (catcher.ErrorBinding is not { } binding)
+				return VisitRegion(catcher.Handler);
+
+			if (!declared.Add(binding) || !visible.Add(binding))
 				return false;
 
 			var valid = VisitRegion(catcher.Handler);
-			visible.Remove(catcher.ErrorBinding);
+			visible.Remove(binding);
 			return valid;
 		}
 

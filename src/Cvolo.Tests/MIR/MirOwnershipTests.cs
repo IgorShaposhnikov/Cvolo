@@ -1502,6 +1502,53 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(catcher.Id.Ordinal, malformed) }));
 	}
 
+	/// <summary>
+	/// The unused success owner is consumed on Ok. Err either consumes the
+	/// unbound container before recovery or initializes the actual scalar
+	/// binding. No branch transports a discarded fallback to a value join.
+	/// </summary>
+	[Theory]
+	[InlineData("DiscardUnbound", false)]
+	[InlineData("IgnoreUnbound", false)]
+	[InlineData("DiscardBound", true)]
+	[InlineData("IgnoreBound", true)]
+	public void OwningCatchDiscardConsumesActualBranch(string name, bool bound)
+	{
+		var (hir, graph) = Lower("BoundOwningCatchDiscard", name);
+		var source = Assert.Single(hir.Operations.OfType<HirCatchDiscard>());
+		Assert.Equal(bound, source.ErrorBinding.HasValue);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		Assert.Equal(branch.Result, Assert.Single(ok.Instructions.OfType<MirDiscardOwner>()).Value);
+		Assert.Empty(ok.Instructions.OfType<MirResultPayload>());
+		var success = Assert.IsType<MirGoto>(ok.Terminator).Edge;
+		Assert.Empty(success.Arguments);
+
+		if (bound)
+		{
+			var payload = Assert.Single(err.Instructions.OfType<MirResultPayload>());
+			Assert.Equal(branch.Result, payload.Result);
+			Assert.Contains(err.Instructions.OfType<MirInitialize>(), initialize => initialize.Local == source.ErrorBinding);
+		}
+		else
+		{
+			var discard = Assert.Single(err.Instructions.OfType<MirDiscardOwner>());
+			Assert.Equal(branch.Result, discard.Value);
+			var recovery = Assert.Single(err.Instructions.OfType<MirInvoke>());
+			Assert.True(err.Instructions.IndexOf(discard) < err.Instructions.IndexOf(recovery));
+			Assert.Empty(err.Instructions.OfType<MirResultPayload>());
+		}
+
+		var failure = Assert.IsType<MirGoto>(err.Terminator).Edge;
+		Assert.Equal(success.Target, failure.Target);
+		Assert.Empty(failure.Arguments);
+		Assert.Empty(graph.Blocks[success.Target.Ordinal].Instructions.OfType<MirBlockParameter>());
+
+		var malformed = ok with { Instructions = ok.Instructions.RemoveAt(ok.Instructions.IndexOf(Assert.Single(ok.Instructions.OfType<MirDiscardOwner>()))) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, malformed) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

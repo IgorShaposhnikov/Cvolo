@@ -1506,26 +1506,44 @@ internal sealed class MirLowerer
 
 	/// <summary>
 	/// A discarded Result takes the actual Err edge into a lexical handler.
-	/// The success edge skips the handler without extracting the Ok value.
+	/// An owned success is consumed without extracting an unused Ok payload.
+	/// An unbound owned error is consumed before the fallback runs.
 	/// </summary>
 	private void LowerCatchDiscard(HirCatchDiscard catcher)
 	{
 		var operand = (HirValue)_source.GetOperation(catcher.Operand);
 		if (_source.StorageShapes.GetValueOrDefault(operand.Type) is not HirResultShape shape
-			|| IsOwned(shape.Type) || !MirTypeContracts.SupportsValue(shape.Type, _source.StorageShapes))
+			|| !MirTypeContracts.SupportsValue(shape.Type, _source.StorageShapes))
 			throw Unsupported(catcher);
 
 		var result = LowerValue(catcher.Operand);
 		var scope = _builder.CurrentScope;
+		var owned = IsOwned(shape.Type);
 		_builder.AddScope(catcher.Handler, scope);
 		var err = _builder.CreateBlock(catcher.Handler.Id);
 		var join = _builder.CreateBlock(scope);
-		_builder.Terminate(new MirResultBranch(catcher.Origin, result, _builder.Edge(join), _builder.Edge(err)));
+		var ok = owned ? _builder.CreateBlock(scope) : join;
+		_builder.Terminate(new MirResultBranch(catcher.Origin, result, _builder.Edge(ok), _builder.Edge(err)));
+
+		if (owned)
+		{
+			_builder.SelectBlock(ok);
+			_builder.Append(new MirDiscardOwner(catcher.Origin, result));
+			Goto(catcher.Origin, join);
+		}
 
 		_builder.SelectBlock(err);
-		var error = _builder.AppendValue(new MirResultPayload(catcher.Origin, shape.Err.Payload, result, shape.Err.Ordinal));
-		_builder.Append(new MirStorageBegin(catcher.Origin, catcher.ErrorBinding));
-		_builder.Append(new MirInitialize(catcher.Origin, catcher.ErrorBinding, error));
+		if (catcher.ErrorBinding is { } binding)
+		{
+			var error = _builder.AppendValue(new MirResultPayload(catcher.Origin, shape.Err.Payload, result, shape.Err.Ordinal));
+			_builder.Append(new MirStorageBegin(catcher.Origin, binding));
+			_builder.Append(new MirInitialize(catcher.Origin, binding, error));
+		}
+		else if (owned)
+		{
+			_builder.Append(new MirDiscardOwner(catcher.Origin, result));
+		}
+
 		LowerRegion(catcher.Handler);
 		if (_builder.Current is not null)
 			Goto(catcher.Origin, join);

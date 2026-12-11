@@ -1,0 +1,112 @@
+/// <summary>
+/// Feature: Discarded Result catch consumes only the actual resource
+/// variant and executes recovery only on Err, with no value continuation.
+/// </summary>
+using System;
+
+struct DiscardResource
+{
+    int Id;
+}
+
+extension DiscardResource
+{
+    ~DiscardResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+[Error]
+union DiscardFailure
+{
+    DiscardResource Item;
+    int Code;
+}
+
+[Error]
+enum DiscardCode : int
+{
+    Failed = 1
+}
+
+Result<DiscardResource, DiscardFailure> ReadUnbound(bool success)
+{
+    Console.WriteLine(10);
+    if (success)
+    {
+        return Result<DiscardResource, DiscardFailure> { Ok: DiscardResource { Id: 1 } };
+    }
+
+    return Result<DiscardResource, DiscardFailure> { Err: DiscardFailure { Item: DiscardResource { Id: 2 } } };
+}
+
+DiscardResource RecoverOwner()
+{
+    Console.WriteLine(20);
+    return DiscardResource { Id: 3 };
+}
+
+Result<DiscardResource, DiscardCode> ReadBound(bool success)
+{
+    Console.WriteLine(30);
+    if (success)
+    {
+        return Result<DiscardResource, DiscardCode> { Ok: DiscardResource { Id: 4 } };
+    }
+
+    return Result<DiscardResource, DiscardCode> { Err: DiscardCode.Failed };
+}
+
+void RecoverCode(DiscardCode error)
+{
+    if (error == DiscardCode.Failed)
+    {
+        Console.WriteLine(40);
+    }
+}
+
+void DiscardUnbound(bool success)
+{
+    _ = ReadUnbound(success) catch RecoverOwner();
+    Console.WriteLine(90);
+}
+
+void IgnoreUnbound(bool success)
+{
+    ReadUnbound(success) catch RecoverOwner();
+    Console.WriteLine(90);
+}
+
+void DiscardBound(bool success)
+{
+    _ = ReadBound(success) catch (error) =>
+    {
+        RecoverCode(error);
+        return RecoverOwner();
+    };
+    Console.WriteLine(90);
+}
+
+void IgnoreBound(bool success)
+{
+    ReadBound(success) catch (error) =>
+    {
+        RecoverCode(error);
+        return RecoverOwner();
+    };
+    Console.WriteLine(90);
+}
+
+int main()
+{
+    DiscardUnbound(true);
+    DiscardUnbound(false);
+    IgnoreUnbound(true);
+    IgnoreUnbound(false);
+    DiscardBound(true);
+    DiscardBound(false);
+    IgnoreBound(true);
+    IgnoreBound(false);
+    return 0;
+}
