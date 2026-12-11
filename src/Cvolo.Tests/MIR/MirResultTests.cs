@@ -551,6 +551,44 @@ public sealed class MirResultTests : CompilerTestBase
 		Assert.Empty(err.Instructions.OfType<MirStore>().Where(item => item.Origin == assignment.Origin));
 	}
 
+	/// <summary>
+	/// A shared finally can select an explicit Result recovery on each
+	/// actual invocation without creating a second outer error dispatch.
+	/// Both try outcomes use the same cleanup graph and resume route.
+	/// </summary>
+	[Fact]
+	public void ExplicitCatchInsideFinallySharesCleanupGraph()
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", "FinallyExplicit", prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var cleanup = Assert.IsType<HirRegion>(attempt.Finally);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var call = Assert.IsType<HirCall>(hir.GetOperation(catcher.Operand));
+		var step = Assert.Single(hir.Operations.OfType<HirTryStep>());
+		var branches = graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>().ToArray();
+		Assert.Equal(2, branches.Length);
+		Assert.NotEqual(Assert.IsType<HirResultShape>(hir.StorageShapes[call.Type]).Err.Payload,
+			Assert.Single(attempt.ErrorAlternatives));
+		Assert.Equal(step.Selection.Shape.Err.Payload, Assert.Single(attempt.ErrorAlternatives));
+
+		var plan = Assert.Single(graph.CleanupActions, action => action.Scope == cleanup.Id);
+		var recovery = Assert.Single(branches, branch =>
+			ReferenceEquals(Assert.IsType<MirInvoke>(Instruction(graph, branch.Result)).Selection, call.Selection));
+		Assert.Equal(plan.Entry, recovery.Result.Block);
+		var ok = Assert.IsType<MirGoto>(graph.Blocks[recovery.Ok.Target.Ordinal].Terminator).Edge;
+		var err = Assert.IsType<MirGoto>(graph.Blocks[recovery.Err.Target.Ordinal].Terminator).Edge;
+		Assert.Equal(ok.Target, err.Target);
+		Assert.Empty(err.ExitedScopes);
+		var join = graph.Blocks[err.Target.Ordinal];
+		Assert.Equal(cleanup.Id, join.Scope);
+		Assert.IsType<MirBlockParameter>(join.Instructions[0]);
+		var resume = Assert.IsType<MirResumeCleanup>(join.Terminator);
+		Assert.Equal(cleanup.Id, resume.Action);
+		Assert.Equal(2, resume.Routes.Length);
+		Assert.All(resume.Routes, route => Assert.Equal(cleanup.Id,
+			Assert.IsType<MirEnterCleanup>(graph.Blocks[route.Invocation.Ordinal].Terminator).Action));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution);

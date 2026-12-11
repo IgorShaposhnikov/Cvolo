@@ -161,11 +161,13 @@ public sealed class TryCatchRewriter(
 				|| node is ContinueStatementSyntax { Label: not null }))
 				return false;
 
-			// Explicit catches consume their own Result, not a checked
-			// alternative. Scalar return seams use the callable's existing
-			// return staging; cloned finally occurrences still need distinct
-			// execution identities.
-			if (attempt.FinallyBody is { } finalBody && Descendants(finalBody).OfType<CatchExpressionSyntax>().Any())
+			// An explicit catch in a shared finally consumes its own Result.
+			// Keep cloned finally occurrences on the legacy route until each
+			// generated copy has its own selected execution identity.
+			if (attempt.FinallyBody is { } finalBody
+				&& Descendants(finalBody).OfType<CatchExpressionSyntax>().Any()
+				&& (bodyNodes.Any(node => node is ReturnStatementSyntax or BreakStatementSyntax or ContinueStatementSyntax)
+					|| Descendants(finalBody).OfType<CatchExpressionSyntax>().Any(catcher => catcher.Lambda is not null)))
 				return false;
 
 			if (function.ReturnType == "void" && bodyNodes.Any(node => node is ReturnStatementSyntax { Expression: CatchExpressionSyntax }))

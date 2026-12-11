@@ -227,6 +227,28 @@ int AssignArrow(int input)
 	return value;
 }
 
+int FinallyExplicit(int input, int cleanupInput)
+{
+	var int value = 0;
+	try
+	{
+		value = Read(input);
+		Record(6);
+	}
+	catch (CompositionFailure)
+	{
+		Record(5);
+	}
+	finally
+	{
+		int recovered = ReadExplicit(cleanupInput) catch Recover();
+		value = value + recovered;
+		Record(8);
+	}
+
+	return value;
+}
+
 int main()
 {
 	if (ArrowValue(-1) != 7 || trace != 15234)
@@ -374,6 +396,30 @@ int main()
 	if (AssignArrow(5) != 5 || trace != 134)
 	{
 		return 24;
+	}
+
+	trace = 0;
+	if (FinallyExplicit(5, 3) != 8 || trace != 1618)
+	{
+		return 25;
+	}
+
+	trace = 0;
+	if (FinallyExplicit(-1, 3) != 3 || trace != 1518)
+	{
+		return 26;
+	}
+
+	trace = 0;
+	if (FinallyExplicit(5, -1) != 12 || trace != 16128)
+	{
+		return 27;
+	}
+
+	trace = 0;
+	if (FinallyExplicit(-1, -1) != 7 || trace != 15128)
+	{
+		return 28;
 	}
 
 	return 0;
