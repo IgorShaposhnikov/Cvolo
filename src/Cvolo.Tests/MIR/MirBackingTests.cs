@@ -131,6 +131,36 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Terminal cleanup is derived from converged origins and published
+	/// reservations, independently of any previously elaborated plan.
+	/// A forged claim must not publish even a partial exit plan.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundHeapReturn", "Choose")]
+	[InlineData("LoopRecoveredHeapReturnCleanup", "RunEarly")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "RetainSibling")]
+	[InlineData("LexicalHeapReturnCleanup", "Absent")]
+	public void ConvergedReturnCleanupChecksActualReservations(string fixture, string function)
+	{
+		var (_, graph) = Lower($"Memory/{fixture}.cvl", function);
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out var actual));
+		Assert.Equal(graph.ExitCleanup.Count, actual.Count);
+		Assert.All(graph.ExitCleanup, pair => Assert.Equal(pair.Value.ToArray(), actual[pair.Key].ToArray()));
+
+		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirReturn))
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var released = Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Take(1));
+			var reservation = released.Reservation!.Value;
+			var forged = returned with { TransferredBackings = returned.TransferredBackings.Add(reservation) };
+			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = forged }) };
+			Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalid, scopes, out var rejected));
+			Assert.Empty(rejected);
+		}
+	}
+
+	/// <summary>
 	/// A correct returned origin does not authorize an earlier store of
 	/// the same descriptor into external storage. Exercise the actual
 	/// activation analysis independently of the published cleanup plan.
