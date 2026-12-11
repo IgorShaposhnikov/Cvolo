@@ -19,6 +19,10 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		.Where(pair => pair.Value is HirStructShape).ToDictionary(pair => pair.Key,
 			pair => OwnershipStructStatePlan.Create(pair.Key, body.StorageShapes));
 
+	private readonly ILookup<HirRegionId, HirLocalId> _declaredStorage = body.Blocks
+		.SelectMany(block => block.Instructions.OfType<MirStorageBegin>().Select(begin => (block.Scope, begin.Local)))
+		.ToLookup(item => item.Scope, item => item.Local);
+
 	internal enum Availability
 	{
 		Unknown,
@@ -134,6 +138,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		/// </summary>
 		internal ImmutableDictionary<MirBlockId, Mask> Suspended { get; init; } = ImmutableDictionary<MirBlockId, Mask>.Empty;
 
+		/// <summary>
+		/// Origin facts share the same reachable program points and joins
+		/// as the ownership domain, not a second source traversal.
+		/// </summary>
+		internal MirReferenceOrigins Origins { get; init; } = MirReferenceOrigins.Empty;
+
 		internal static Snapshot Empty => new(ImmutableDictionary<HirLocalId, Mask>.Empty, ImmutableDictionary<MirValueId, Mask>.Empty);
 
 		internal Snapshot Join(Snapshot other)
@@ -148,7 +158,8 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			{
 				PendingCaptures = pending,
 				Exposed = Exposed.Union(other.Exposed),
-				Suspended = JoinFacts(Suspended, other.Suspended, retainUnknown: true)
+				Suspended = JoinFacts(Suspended, other.Suspended, retainUnknown: true),
+				Origins = Origins.Join(other.Origins)
 			};
 		}
 
@@ -156,7 +167,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		{
 			return SameFacts(Locals, other.Locals) && SameFacts(Values, other.Values)
 				&& SameFacts(PendingCaptures, other.PendingCaptures) && Exposed.SetEquals(other.Exposed)
-				&& SameFacts(Suspended, other.Suspended);
+				&& SameFacts(Suspended, other.Suspended) && Origins.Equivalent(other.Origins);
 		}
 
 		private static ImmutableDictionary<TKey, Mask> JoinFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right, bool retainUnknown = false) where TKey : notnull
@@ -203,6 +214,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// </summary>
 	internal Snapshot Suspend(MirBlockId invocation, MirValueId value, Snapshot state)
 	{
+		state = state with { Origins = state.Origins.Suspend(invocation, value) };
 		if (Instruction(value) is not MirValueInstruction instruction || !TracksState(instruction.Type))
 			return state;
 
@@ -221,6 +233,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		var pending = state.PendingCaptures;
 		var exposed = state.Exposed;
 		var suspended = state.Suspended;
+		var origins = state.Origins;
 		var id = new MirValueId(block.Id, ordinal);
 		var instruction = block.Instructions[ordinal];
 		switch (instruction)
@@ -439,6 +452,14 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				Expose(slice.Local);
 				break;
 
+			case MirBorrow { IsMutable: true } borrow when IsIndirect(borrow.Place):
+				ExposeOrigins(borrow.Place);
+				break;
+
+			case MirRawAddress address when IsIndirect(address.Place):
+				ExposeOrigins(address.Place);
+				break;
+
 			case MirCleanupValue resumed when TracksState(resumed.Type):
 			{
 				if (!suspended.TryGetValue(resumed.Invocation, out var mask))
@@ -468,15 +489,42 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		}
 
 		if (MayInvokeEffect(block, ordinal))
-			locals = InvalidateExposed(locals, exposed);
+		{
+			var target = instruction switch
+			{
+				MirStore store => state.Origins.Resolve(body, store.Place),
+				MirInstallReplacement install => state.Origins.Resolve(body, install.Destination),
+				_ => null
+			};
+			locals = InvalidateExposed(locals, target is null ? exposed : exposed.Intersect(target));
+		}
 
 		foreach (var operand in consumed)
 		{
 			values = values.Remove(operand);
 		}
 
-		state = new Snapshot(locals, values) { PendingCaptures = pending, Exposed = exposed, Suspended = suspended };
+		state = new Snapshot(locals, values)
+		{
+			PendingCaptures = pending,
+			Exposed = exposed,
+			Suspended = suspended,
+			Origins = origins.Apply(body, block, ordinal)
+		};
 		return true;
+
+		void ExposeOrigins(MirPlaceId place)
+		{
+			if (origins.Resolve(body, place) is not { } roots)
+				return;
+
+			foreach (var root in roots)
+			{
+				var type = body.Locals[root.Ordinal].Type;
+				if (IsArray(type) || HasFieldState(type))
+					Expose(root);
+			}
+		}
 
 		void Expose(HirLocalId local)
 		{
@@ -531,7 +579,14 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				values = values.SetItem(parameter, state.Values.GetValueOrDefault(edge.Arguments[index], Mask.Unknown));
 		}
 
-		return new Snapshot(locals, values) { PendingCaptures = state.PendingCaptures, Exposed = exposed, Suspended = state.Suspended };
+		var ended = edge.ExitedScopes.SelectMany(scope => _declaredStorage[scope]).ToImmutableHashSet();
+		return new Snapshot(locals, values)
+		{
+			PendingCaptures = state.PendingCaptures,
+			Exposed = exposed,
+			Suspended = state.Suspended,
+			Origins = state.Origins.Follow(edge, ended)
+		};
 	}
 
 	/// <summary>
@@ -582,6 +637,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke or MirIteratorInvoke
 				or MirConstruct or MirConstructInto or MirIntrinsic or MirInlineAsm or MirFormatPart => true,
 			MirStore store => IsIndirect(store.Place),
+			MirInstallReplacement install => IsIndirect(install.Destination),
 			_ => false
 		};
 	}
