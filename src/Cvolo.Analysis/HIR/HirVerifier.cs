@@ -154,10 +154,12 @@ internal static class HirVerifier
 							|| !sinkCall.Arguments.Contains(id)))
 					return null;
 
-				// Heap backing is unique in this finite seam. Only access to
-				// scalar fields or slice elements/length is represented.
+				// Heap backing remains a unique allocation obligation. A
+				// checked borrow of an object creates a reference, not a
+				// second owner. Its lifetime is verified by the MIR flow.
 				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }
 					&& operation is not HirFieldPlace
+					&& !(operation is HirBorrow && body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirStructShape { Destructor: null })
 					|| used is HirLocalReference heapValue && Local(heapValue.Local) is { IsHeapAllocated: true }
 					&& operation is not (HirSliceIndexPlace or HirSliceLength))
 					return null;

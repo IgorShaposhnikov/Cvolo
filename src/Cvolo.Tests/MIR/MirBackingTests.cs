@@ -409,7 +409,10 @@ public sealed class MirBackingTests : CompilerTestBase
 		var (_, context) = AnalyzeProject(file);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
-		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var published = context.GetHirBodyResult(declaration);
+		Assert.True(published is HirConcreteBody, published is HirUnavailableBody unavailableHir
+			? $"HIR unavailable for {function}: {unavailableHir.Kind}." : $"No HIR publication for {function}.");
+		var input = Assert.IsType<HirConcreteBody>(published);
 		var result = MirLowerer.Lower(input);
 		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
 		var graph = Assert.IsType<MirLoweredBody>(result).Body;
