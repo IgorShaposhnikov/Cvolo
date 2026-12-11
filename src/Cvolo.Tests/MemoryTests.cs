@@ -79,7 +79,8 @@ public sealed class MemoryTests : CompilerTestBase
 		var plan = context.GetDirectHeapReturnPlan(function);
 		Assert.NotNull(plan);
 		Assert.Equal(2, plan!.Count);
-		Assert.Equal(new[] { "first", "second" }, plan.Values.SelectMany(owners => owners).Select(owner => owner.Name).Order().ToArray());
+		Assert.All(plan.Values, selection => Assert.Null(selection.ElseBackings));
+		Assert.Equal(new[] { "first", "second" }, plan.Values.SelectMany(selection => selection.Backings).Select(owner => owner.Name).Order().ToArray());
 	}
 
 	/// <summary>
