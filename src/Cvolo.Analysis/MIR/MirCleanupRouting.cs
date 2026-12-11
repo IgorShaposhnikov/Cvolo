@@ -207,7 +207,7 @@ internal sealed class MirCleanupRouting
 			}
 		}
 
-		if (resumes.Count != actions.Count || registrations.Count != actions.Values.Count(action => action.Registration.HasValue)
+		if (registrations.Count != actions.Values.Count(action => action.Registration.HasValue)
 			|| finallyActivations.Count != actions.Values.Count(action => action.Registration is null))
 			return null;
 
@@ -256,7 +256,52 @@ internal sealed class MirCleanupRouting
 		var continuations = new HashSet<MirBlockId>();
 		foreach (var action in actions.Values)
 		{
-			var (resumeBlock, resume) = resumes[action.Scope];
+			var entries = invocations.Where(pair => pair.Value.Action == action.Scope).ToArray();
+			if (entries.Length == 0)
+				return null;
+
+			// Every edge leaving an action scope was checked above. Without
+			// a resume, an invocation can only remain in the action or abort;
+			// neither outcome may manufacture a continuation.
+			if (!resumes.TryGetValue(action.Scope, out var completion))
+			{
+				foreach (var (invocation, enter) in entries)
+				{
+					if (!routed.Add(invocation)
+						|| !action.IsCounted && !action.IsStacked && registrations.TryGetValue(action.Scope, out var registration) && !flow.Dominates(registration.Block, invocation)
+						|| finallyActivations.TryGetValue(action.Scope, out var activation) && !flow.Dominates(activation, invocation))
+						return null;
+
+					if (!action.IsCounted && !action.IsStacked)
+						continue;
+
+					if (flow.Predecessors(invocation) is not { Count: 1 } incoming)
+						return null;
+
+					var check = body.Blocks[incoming[0].Ordinal];
+					var empty = check.Terminator switch
+					{
+						MirDeferPending pending when action.IsCounted && pending.Action == action.Scope && pending.Pending.Target == invocation => pending.Empty,
+						MirDeferDispatch dispatch when action.IsStacked && dispatch.Arms.Any(arm => arm.Action == action.Scope && arm.Edge.Target == invocation) => dispatch.Empty,
+						_ => null
+					};
+					if (empty is null)
+						return null;
+
+					if (enter.Staged is { } staged)
+					{
+						if (staged != new MirValueId(check.Id, 0) || check.Instructions.Length != 1
+							|| check.Instructions[0] is not MirBlockParameter || !empty.Arguments.SequenceEqual(new[] { staged }))
+							return null;
+					}
+					else if (!check.Instructions.IsEmpty || !empty.Arguments.IsEmpty)
+						return null;
+				}
+
+				continue;
+			}
+
+			var (resumeBlock, resume) = completion;
 			foreach (var route in resume.Routes)
 			{
 				var target = route.Continuation.Target;

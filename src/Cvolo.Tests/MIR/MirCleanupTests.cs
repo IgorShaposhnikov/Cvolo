@@ -835,6 +835,29 @@ public sealed class MirCleanupTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// A proven endless cleanup has no normal resume or staged-value
+	/// reload. A conditional registration still has its empty drain edge.
+	/// </summary>
+	[Theory]
+	[InlineData("EndlessDefer", false)]
+	[InlineData("EndlessFinally", false)]
+	[InlineData("ConditionalEndlessDefer", true)]
+	public void NonreturningCleanupHasNoResume(string name, bool conditional)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		var action = Assert.Single(graph.CleanupActions);
+		var loop = Assert.Single(hir.Operations.OfType<HirWhile>());
+		var invokes = graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>().ToArray();
+		Assert.NotEmpty(invokes);
+		Assert.All(invokes, invocation => Assert.Equal(action.Scope, invocation.Action));
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		Assert.Empty(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirCleanupValue>());
+		Assert.DoesNotContain(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		Assert.Equal(conditional ? 1 : 0, graph.Blocks.Count(block => block.Terminator is MirReturn));
+		Assert.Equal(conditional, action.IsCounted);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

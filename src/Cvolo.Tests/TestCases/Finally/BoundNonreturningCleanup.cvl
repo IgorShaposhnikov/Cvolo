@@ -1,0 +1,82 @@
+/// <summary>
+/// Feature: Nonreturning cleanup retains the actual loop and staged
+/// invocation without a normal continuation. Empty targeted drains return.
+/// </summary>
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+global var int trace = 0;
+
+void Record()
+{
+	trace = 1;
+}
+
+Result<int, Failure> Read(int input)
+{
+	if (input < 0)
+	{
+		return Result<int, Failure> { Err: Failure.Failed };
+	}
+
+	return Result<int, Failure> { Ok: input };
+}
+
+int EndlessDefer()
+{
+	defer
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+
+	return 7;
+}
+
+void EndlessFinally(int input)
+{
+	try
+	{
+		_ = Read(input);
+	}
+	catch (Failure)
+	{
+		Record();
+	}
+	finally
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+}
+
+int ConditionalEndlessDefer(bool enabled)
+{
+	outer:
+	{
+		if (enabled)
+		{
+			defer outer
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+		}
+
+		return 9;
+	}
+}
+
+int main()
+{
+	return 0;
+}
