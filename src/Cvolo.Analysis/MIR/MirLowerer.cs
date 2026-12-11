@@ -1012,7 +1012,8 @@ internal sealed class MirLowerer
 	private MirValueId LowerCoalesce(HirCoalesce coalesce)
 	{
 		var type = ((HirValue)_source.GetOperation(coalesce.Left)).Type;
-		if (_source.StorageShapes.GetValueOrDefault(type) is not HirOptionShape { IsNpo: false } shape)
+		if (_source.StorageShapes.GetValueOrDefault(type) is not HirOptionShape shape
+			|| shape.IsNpo && coalesce.Mode != CoalesceResultMode.PreserveOptionalOrFallback)
 			throw Unsupported(coalesce);
 
 		var option = LowerValue(coalesce.Left);
@@ -1160,7 +1161,7 @@ internal sealed class MirLowerer
 		var local = initializer switch
 		{
 			HirDeclaration declaration => _source.Locals[declaration.Local.Ordinal],
-			HirHeapDeclaration allocation => _source.Locals[allocation.Local.Ordinal],
+			HirHeapDeclaration heap => _source.Locals[heap.Local.Ordinal],
 			_ => throw Unsupported(initializer)
 		};
 		var cleanup = local.IsHeapAllocated || IsOwned(local.Type)

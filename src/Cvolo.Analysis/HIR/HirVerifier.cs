@@ -2275,7 +2275,7 @@ internal static class HirVerifier
 
 		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity)
 			|| body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirEnumShape or HirArrayShape
-				or HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape;
+				or HirOptionShape or HirResultShape or HirUnionShape;
 	}
 
 	/// <summary>
@@ -2330,7 +2330,8 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsValidCoalesce(HirBody body, HirCoalesce operation, HirValue left, HirValue right)
 	{
-		if (body.StorageShapes.GetValueOrDefault(left.Type) is not HirOptionShape option)
+		if (body.StorageShapes.GetValueOrDefault(left.Type) is not HirOptionShape option
+			|| option.IsNpo && operation.Mode != CoalesceResultMode.PreserveOptionalOrFallback)
 			return false;
 
 		if (IsOwned(body, left.Type) && (option.IsNpo || !IsWholeFallbackPayload(body, option.Payload)

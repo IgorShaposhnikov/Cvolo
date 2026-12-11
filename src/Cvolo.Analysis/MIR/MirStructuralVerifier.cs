@@ -703,7 +703,7 @@ internal static class MirStructuralVerifier
 
 				case MirOptionBranch optional:
 					return Value(optional.Option, block.Instructions.Length) is { } option
-						&& body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape { IsNpo: false }
+						&& body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape
 						&& optional.Some.Target != optional.None.Target && VerifyEdge(optional.Some) && VerifyEdge(optional.None);
 
 				case MirTrap trap:

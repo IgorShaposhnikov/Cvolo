@@ -329,6 +329,62 @@ public sealed class MirScalarControlTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(then.Id.Ordinal, invalid) }));
 	}
 
+	/// <summary>
+	/// NPO is a logical Option through local lazy joins. An existing
+	/// reference is preserved on Some; a fallback loan is formed only
+	/// on None, without treating its payload as an owning value.
+	/// </summary>
+	[Theory]
+	[InlineData("PreserveNpo", false)]
+	[InlineData("WrapNpo", true)]
+	public void NpoFallbackRetainsLogicalOptionAndLazyLoan(string name, bool wrap)
+	{
+		var (hir, graph) = Lower("Coalesce/BoundNpoFallback/BoundNpoFallback.cvl", name);
+		var source = Assert.Single(hir.Operations.OfType<HirCoalesce>());
+		Assert.Equal(CoalesceResultMode.PreserveOptionalOrFallback, source.Mode);
+		var shape = Assert.IsType<HirOptionShape>(graph.StorageShapes[source.Type]);
+		Assert.True(shape.IsNpo);
+		var guard = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[guard.Some.Target.Ordinal];
+		var none = graph.Blocks[guard.None.Target.Ordinal];
+		var present = Assert.IsType<MirGoto>(some.Terminator).Edge;
+		var absent = Assert.IsType<MirGoto>(none.Terminator).Edge;
+		Assert.Equal(guard.Option, Assert.Single(present.Arguments));
+		Assert.Equal(present.Target, absent.Target);
+		Assert.Empty(some.Instructions);
+		var fallback = Assert.IsType<MirTaggedValue>(Value(graph, Assert.Single(absent.Arguments)));
+		Assert.Equal(shape.SomeOrdinal, fallback.VariantOrdinal);
+		Assert.Equal(shape.Type, fallback.Type);
+		Assert.Equal(none.Id, fallback.Payload!.Value.Block);
+		Assert.IsType<MirBorrow>(Value(graph, fallback.Payload.Value));
+		Assert.Equal(wrap ? CoalesceRightConversion.Payload : CoalesceRightConversion.Optional, source.RightConversion);
+		Assert.Equal(source.Type, Assert.IsType<MirBlockParameter>(graph.Blocks[present.Target.Ordinal].Instructions[0]).Type);
+		Assert.DoesNotContain(graph.Blocks.SelectMany(block => block.Instructions), instruction => instruction is MirDiscardOwner or MirOptionPayload);
+
+		var invalid = guard with { Some = guard.None };
+		var header = Assert.Single(graph.Blocks, block => block.Terminator == guard);
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(header.Id.Ordinal, header with { Terminator = invalid }) }));
+	}
+
+	/// <summary>
+	/// Conditional NPO values carry the selected Option, not a loaded
+	/// referent or a fabricated default on the unselected path.
+	/// </summary>
+	[Fact]
+	public void NpoConditionalRetainsSelectedReferenceValue()
+	{
+		var (hir, graph) = Lower("Coalesce/BoundNpoFallback/BoundNpoFallback.cvl", "SelectNpo");
+		var source = Assert.Single(hir.Operations.OfType<HirConditional>());
+		Assert.True(Assert.IsType<HirOptionShape>(graph.StorageShapes[source.Type]).IsNpo);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var present = Assert.IsType<MirGoto>(graph.Blocks[branch.WhenTrue.Target.Ordinal].Terminator).Edge;
+		var absent = Assert.IsType<MirGoto>(graph.Blocks[branch.WhenFalse.Target.Ordinal].Terminator).Edge;
+		Assert.Equal(present.Target, absent.Target);
+		Assert.Equal(source.Type, Assert.IsType<MirBlockParameter>(graph.Blocks[present.Target.Ordinal].Instructions[0]).Type);
+		Assert.Equal(source.Type, Assert.IsType<MirRead>(Value(graph, Assert.Single(present.Arguments))).Type);
+		Assert.Equal(source.Type, Assert.IsType<MirRead>(Value(graph, Assert.Single(absent.Arguments))).Type);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);

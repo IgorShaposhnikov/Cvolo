@@ -3478,10 +3478,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!context.ResolvedCoalesceExpressions.TryGetValue(syntax, out var selected) || !selected.IsSuccess
 			|| selected.OptionType is not { } option || !CaptureOption(option)
 			|| selected.LeftType is not { } leftType || selected.RightType is not { } rightType
-			|| selected.ResultType is not { } result || !IsReturnStorage(result)
+			|| selected.ResultType is not { } result
 			|| selected.Mode is not { } mode || selected.RightConversion is not { } conversion
-			|| BindValue(syntax.Left) is not { } left || !left.Type.Equals(leftType.Identity)
-			|| BindValue(syntax.Right) is not { } right || !right.Type.Equals(rightType.Identity))
+			|| !(IsReturnStorage(result) || option.IsNpoEligible && result.Identity.Equals(option.Identity)
+				&& mode == CoalesceResultMode.PreserveOptionalOrFallback)
+			|| BindValue(syntax.Left) is not { } left || !left.Type.Equals(leftType.Identity))
+			return null;
+
+		var right = option.IsNpoEligible && conversion == CoalesceRightConversion.Payload && syntax.Right is BorrowExpressionSyntax borrow
+			? BindBorrow(borrow, rightType.Identity) : BindValue(syntax.Right);
+		if (right is null || !right.Type.Equals(rightType.Identity))
 			return null;
 
 		return Add(new HirCoalesce(NextId(), Origin(syntax), result.Identity, left.Id, right.Id, mode, conversion));

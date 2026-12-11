@@ -1,0 +1,54 @@
+/// <summary>
+/// Feature: Local NPO Option joins retain references and form fallback
+/// loans only on the absent edge, including contextual Option wrapping.
+/// </summary>
+bool PreserveNpo(bool present)
+{
+    var int payload = 7;
+    var int fallback = 9;
+    Option<ref int> some = Option<ref int> { Some: ref payload };
+    Option<ref int> none = Option<ref int> { None: void };
+    Option<ref int> left = present ? some : none;
+    Option<ref int> result = left ?? Option<ref int> { Some: ref fallback };
+    return result is Some;
+}
+
+bool WrapNpo(bool present)
+{
+    var int payload = 7;
+    var int fallback = 9;
+    Option<ref int> some = Option<ref int> { Some: ref payload };
+    Option<ref int> none = Option<ref int> { None: void };
+    Option<ref int> left = present ? some : none;
+    Option<ref int> result = left ?? ref fallback;
+    return result is Some;
+}
+
+bool SelectNpo(bool present)
+{
+    var int payload = 7;
+    Option<ref int> some = Option<ref int> { Some: ref payload };
+    Option<ref int> none = Option<ref int> { None: void };
+    Option<ref int> result = present ? some : none;
+    return result is Some;
+}
+
+int main()
+{
+    if (!PreserveNpo(true) || !PreserveNpo(false))
+    {
+        return 1;
+    }
+
+    if (!WrapNpo(true) || !WrapNpo(false))
+    {
+        return 2;
+    }
+
+    if (!SelectNpo(true) || SelectNpo(false))
+    {
+        return 3;
+    }
+
+    return 0;
+}
