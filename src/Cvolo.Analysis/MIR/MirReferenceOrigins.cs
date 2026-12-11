@@ -23,21 +23,58 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 
 	/// <summary>
 	/// A composite retains logical field, element or variant identities.
-	/// Its summary is used only for whole-value retention, never as the
-	/// referent of a particular selected component.
+	/// Its summary is used only for whole-value retention, never as an
+	/// exact referent of a particular selected component.
 	/// </summary>
 	internal ImmutableDictionary<int, MirOriginFact>? Components { get; init; }
 
+	/// <summary>
+	/// Possible dependencies that could not be attributed to a logical
+	/// component. These may facts survive projection and partial writes,
+	/// but never establish a complete target set or a direct loan.
+	/// </summary>
+	private MirOriginFact? Unprojected { get; init; }
+
 	internal static MirOriginFact Composite(ImmutableDictionary<int, MirOriginFact> components, bool complete = true)
 	{
+		return Composite(components, complete, null);
+	}
+
+	private static MirOriginFact Composite(ImmutableDictionary<int, MirOriginFact> components, bool complete, MirOriginFact? unprojected)
+	{
+		if (unprojected is { Roots.IsEmpty: true, MayBeExpired: false })
+			unprojected = null;
+
 		var roots = components.Values.SelectMany(fact => fact.Roots).ToImmutableHashSet();
-		return new MirOriginFact(roots, complete && components.Values.All(fact => fact.IsComplete),
-			components.Values.Any(fact => fact.MayBeExpired)) { Components = components };
+		if (unprojected is not null)
+			roots = roots.Union(unprojected.Roots);
+
+		return new MirOriginFact(roots, complete && unprojected is null && components.Values.All(fact => fact.IsComplete),
+			components.Values.Any(fact => fact.MayBeExpired) || unprojected?.MayBeExpired == true)
+		{
+			Components = components,
+			Unprojected = unprojected
+		};
+	}
+
+	private MirOriginFact Component(int ordinal)
+	{
+		return Components?.GetValueOrDefault(ordinal) ?? Unknown;
 	}
 
 	internal MirOriginFact Select(int ordinal)
 	{
-		return Components?.GetValueOrDefault(ordinal) ?? Unknown;
+		var component = Component(ordinal);
+		var unprojected = Unattributed();
+		return unprojected is null ? component : component.Join(unprojected);
+	}
+
+	private MirOriginFact? Unattributed()
+	{
+		if (Components is not null)
+			return Unprojected;
+
+		return Roots.IsEmpty && !MayBeExpired ? null : new MirOriginFact(Roots, false, MayBeExpired);
 	}
 
 	internal MirOriginFact Join(MirOriginFact other)
@@ -45,8 +82,11 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 		if (Components is not null || other.Components is not null)
 		{
 			var keys = (Components?.Keys ?? Enumerable.Empty<int>()).Union(other.Components?.Keys ?? Enumerable.Empty<int>());
-			var components = keys.ToImmutableDictionary(key => key, key => Select(key).Join(other.Select(key)));
-			return Composite(components, IsComplete && other.IsComplete);
+			var components = keys.ToImmutableDictionary(key => key, key => Component(key).Join(other.Component(key)));
+			var left = Unattributed();
+			var right = other.Unattributed();
+			var unprojected = left is null ? right : right is null ? left : left.Join(right);
+			return Composite(components, IsComplete && other.IsComplete, unprojected);
 		}
 
 		return new MirOriginFact(Roots.Union(other.Roots), IsComplete && other.IsComplete, MayBeExpired || other.MayBeExpired)
@@ -66,7 +106,7 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 
 		var ordinal = path[index].Ordinal;
 		var components = Components ?? ImmutableDictionary<int, MirOriginFact>.Empty;
-		return Composite(components.SetItem(ordinal, Select(ordinal).Replace(path, index + 1, value)), IsComplete);
+		return Composite(components.SetItem(ordinal, Component(ordinal).Replace(path, index + 1, value)), IsComplete, Unattributed());
 	}
 
 	internal MirOriginFact EndStorage(ImmutableHashSet<HirLocalId> ended, ImmutableHashSet<HirLocalId> stackEnded)
@@ -75,7 +115,8 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 			return this;
 
 		if (Components is not null)
-			return Composite(Components.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.EndStorage(ended, stackEnded)), IsComplete);
+			return Composite(Components.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.EndStorage(ended, stackEnded)),
+				IsComplete, Unprojected?.EndStorage(ended, stackEnded));
 
 		// An actual backing release expires a reference just as ending
 		// stack storage does. A lexical slot ending without a proved
@@ -86,6 +127,9 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 	internal bool Equivalent(MirOriginFact other)
 	{
 		if (IsComplete != other.IsComplete || MayBeExpired != other.MayBeExpired || DirectLoan != other.DirectLoan || !Roots.SetEquals(other.Roots))
+			return false;
+
+		if (Unprojected is null ? other.Unprojected is not null : other.Unprojected is null || !Unprojected.Equivalent(other.Unprojected))
 			return false;
 
 		if (Components is null || other.Components is null)

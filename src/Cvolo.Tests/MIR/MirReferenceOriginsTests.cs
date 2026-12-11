@@ -172,6 +172,79 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Joining a structured value with an unattributed dependency must
+	/// retain both whole-value roots and the possibility of expiry.
+	/// Projection may retain additional possible roots but cannot
+	/// manufacture a complete target set from unattributed evidence.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void CompositeJoinPreservesUnattributedDependencies(bool expired)
+	{
+		var body = Lower();
+		var first = body.Locals[0].Id;
+		var second = body.Locals[1].Id;
+		var left = new MirOriginFact(ImmutableHashSet.Create(first));
+		var right = new MirOriginFact(ImmutableHashSet.Create(second), false, expired);
+		var composite = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, left).Add(1, MirOriginFact.Independent));
+		var joined = composite.Join(right);
+		Assert.False(joined.IsComplete);
+		Assert.Equal(expired, joined.MayBeExpired);
+		Assert.True(joined.Roots.SetEquals(new[] { first, second }));
+		Assert.True(joined.Select(0).Roots.SetEquals(new[] { first, second }));
+		Assert.Equal(second, Assert.Single(joined.Select(1).Roots));
+		Assert.False(joined.Select(0).IsComplete);
+		Assert.False(joined.Select(1).IsComplete);
+		Assert.True(joined.Equivalent(right.Join(composite)));
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+		Assert.True(joined.Join(MirOriginFact.Unknown).Equivalent(composite.Join(right.Join(MirOriginFact.Unknown))));
+
+		var type = body.Locals[0].Type;
+		var updated = joined.Replace([new MirLogicalProjection(MirProjectionKind.Field, 0, type)], 0, MirOriginFact.Independent);
+		Assert.Equal(second, Assert.Single(updated.Roots));
+		Assert.False(updated.IsComplete);
+		Assert.Equal(expired, updated.MayBeExpired);
+		Assert.Equal(second, Assert.Single(updated.Select(0).Roots));
+
+		var ended = ImmutableHashSet.Create(second);
+		var afterExit = updated.EndStorage(ended, ended);
+		Assert.Empty(afterExit.Roots);
+		Assert.True(afterExit.MayBeExpired);
+		Assert.True(afterExit.Select(1).MayBeExpired);
+		Assert.False(afterExit.IsComplete);
+		Assert.True(afterExit.Equivalent(afterExit.EndStorage(ended, ended)));
+
+		var replacement = updated.Replace([], 0, MirOriginFact.Independent);
+		Assert.True(replacement.Equivalent(MirOriginFact.Independent));
+	}
+
+	/// <summary>
+	/// A partial write to an opaque value can replace the selected
+	/// component, but cannot assign unattributed dependencies to that
+	/// component and then erase them. Whole replacement can do so.
+	/// </summary>
+	[Fact]
+	public void PartialWriteRetainsOpaqueBackingAndExpiry()
+	{
+		var body = Lower();
+		var root = body.Locals[0].Id;
+		var type = body.Locals[0].Type;
+		var opaque = new MirOriginFact(ImmutableHashSet.Create(root), false, true);
+		var path = ImmutableArray.Create(new MirLogicalProjection(MirProjectionKind.Field, 0, type),
+			new MirLogicalProjection(MirProjectionKind.Field, 1, type));
+		var updated = opaque.Replace(path, 0, MirOriginFact.Independent);
+		Assert.Equal(root, Assert.Single(updated.Roots));
+		Assert.True(updated.MayBeExpired);
+		Assert.True(updated.Select(0).Select(1).MayBeExpired);
+		Assert.False(updated.Select(0).Select(1).IsComplete);
+		Assert.Equal(root, Assert.Single(updated.Select(0).Select(1).Roots));
+		Assert.True(updated.Equivalent(updated.Join(updated)));
+		Assert.True(updated.Replace(path, 0, MirOriginFact.Independent).Equivalent(updated));
+		Assert.True(updated.Replace([], 0, MirOriginFact.Independent).Equivalent(MirOriginFact.Independent));
+	}
+
+	/// <summary>
 	/// Existing NPO and bound-method formations retain their actual
 	/// borrowed local through construction and local descriptor storage.
 	/// </summary>
