@@ -1633,9 +1633,6 @@ internal sealed class MirLowerer
 	/// </summary>
 	private void LowerTry(HirTry attempt, HirRegionId scope)
 	{
-		if (attempt.ErrorAlternatives.IsEmpty)
-			throw Unsupported(attempt);
-
 		var control = attempt.ControlScope;
 		_builder.AddScope(control, attempt.Origin, scope);
 		_builder.AddScope(attempt.Body, control);

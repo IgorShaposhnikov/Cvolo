@@ -1237,6 +1237,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			HirReturn or HirJump => true,
 			HirBlock { IsBreakTarget: false } block => EndsInTransfer(block.Body),
 			HirIf { Else: { } alternative } branch => EndsInTransfer(branch.Then) && EndsInTransfer(alternative),
+			HirTry attempt => EndsInTransfer(attempt.Body) && attempt.Catches.All(handler => EndsInTransfer(handler.Body))
+				&& attempt.ErrorAlternatives.All(error => attempt.Catches.Any(handler => handler.Pattern.VariantOrdinal is null
+					&& (handler.Pattern.Error is null || handler.Pattern.Error.Equals(error)))),
 			_ => false
 		};
 
@@ -1926,13 +1929,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_scopes.Pop();
 		}
 
-		// Preserve the selected nominal dispatch contract. A dead step
-		// introducing the only occurrence of an error alternative still
-		// requires unreachable-handler projection before it can be omitted.
+		// Project the selected dispatch onto the checked steps that remain
+		// executable. Preserve their nominal identities and first-use order.
 		var reachableErrors = statements.Select(id => _operations[id.Ordinal]).OfType<HirTryStep>()
 			.Where(step => step.Selection.Disposition != HirResultDisposition.Raw)
-			.Select(step => step.Selection.Shape.Err.Payload).Distinct();
-		if (!reachableErrors.SequenceEqual(plan.ErrorAlternatives))
+			.Select(step => step.Selection.Shape.Err.Payload).Distinct().ToImmutableArray();
+		if (reachableErrors.Any(error => !plan.ErrorAlternatives.Contains(error)))
 			return null;
 
 		var ownedCleanup = statements.Select(id => _operations[id.Ordinal]).Select(operation => operation switch
@@ -1951,6 +1953,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			if (pattern.Origin != Origin(clause) || pattern.Binding != clause.BindingName
 				|| pattern.Error is { } error && !plan.ErrorAlternatives.Contains(error))
 				return null;
+
+			if (reachableErrors.IsEmpty || pattern.Error is { } selectedError && !reachableErrors.Contains(selectedError))
+				continue;
 
 			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 			try
@@ -1982,7 +1987,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (syntax.FinallyBody is not null && cleanup is null)
 			return null;
 
-		return Add(new HirTry(NextId(), Origin(syntax), controlScope, body, catches.ToImmutable(), cleanup, plan.ErrorAlternatives)).Id;
+		return Add(new HirTry(NextId(), Origin(syntax), controlScope, body, catches.ToImmutable(), cleanup, reachableErrors)).Id;
 	}
 
 	/// <summary>

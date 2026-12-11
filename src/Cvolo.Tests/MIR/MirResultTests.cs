@@ -609,6 +609,25 @@ public sealed class MirResultTests : CompilerTestBase
 		Assert.Single(graph.CleanupActions, action => action.Scope == attempt.Finally!.Id);
 	}
 
+	/// <summary>
+	/// Unreachable checked steps and their exclusive handlers introduce no
+	/// executable storage or dispatch; the actual finally still runs.
+	/// </summary>
+	[Theory]
+	[InlineData("DeadNominalHandler", 1)]
+	[InlineData("DeadAllHandlers", 0)]
+	public void CheckedTryProjectsReachableNominalHandlers(string name, int errors)
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", name, prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		Assert.Equal(errors, attempt.ErrorAlternatives.Length);
+		Assert.Equal(errors, attempt.Catches.Length);
+		Assert.Equal(errors, hir.Operations.OfType<HirTryStep>().Count());
+		Assert.Empty(hir.Locals.Where(local => !local.IsParameter));
+		Assert.Equal(errors, graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>().Count());
+		Assert.Single(graph.CleanupActions, action => action.Scope == attempt.Finally!.Id);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution);
