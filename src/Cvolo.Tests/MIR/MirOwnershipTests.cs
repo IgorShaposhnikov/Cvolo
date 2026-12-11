@@ -20,15 +20,26 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("OwnershipMovePaths/NonEmptyDestructorChildCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
 		foreach (var (name, expected) in new[] { ("Parent", true), ("OpaqueParent", false) })
 		{
 			var owner = context.StructTypes.Values.Single(type => type.Name == name);
 			var symbol = context.Destructors[owner.Identity];
 			var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
 			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
-			Assert.Equal(expected, MirCallEffects.PreservesDestructorChildren(body));
+			Assert.False(MirCallEffects.PreservesDestructorChildren(body));
+			Assert.Equal(expected, MirCallEffects.PreservesDestructorChildren(body, effects));
+			Assert.Equal(expected, effects.HasDestructorChildAuthority(body));
 			Assert.Equal(expected, context.HasAutomaticDestructorChildren(symbol));
-			var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(new HirConcreteBody(body))).Body;
+			var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(new HirConcreteBody(body), effects)).Body;
+			Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+			if (expected)
+			{
+				Assert.False(MirStructuralVerifier.IsValid(graph));
+				var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
+				Assert.Equal(2, calls.Length);
+				Assert.All(calls, call => Assert.False(effects.PreservesLocalFacts(graph, call)));
+			}
 			Assert.Equal(expected, graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>()
 				.Any(returned => returned.CleanupOperations.Any(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)));
 		}
@@ -2089,8 +2100,9 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		var symbol = context.Destructors[owner.Identity];
 		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
-		var definition = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
-		Assert.True(MirStructuralVerifier.IsValid(definition));
+		var effects = MirCallEffects.Analyze(context);
+		var definition = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(definition, effects));
 		var returns = definition.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
 		Assert.Equal(returnCount, returns.Length);
 		var shape = Assert.IsType<HirStructShape>(definition.StorageShapes[owner.Identity]);
@@ -2113,17 +2125,16 @@ public sealed class MirOwnershipTests : CompilerTestBase
 
 			var missing = returned with { CleanupOperations = returned.CleanupOperations.RemoveAt(0) };
 			var invalid = definition with { Blocks = definition.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = missing }) };
-			Assert.False(MirStructuralVerifier.IsValid(invalid));
+			Assert.False(MirStructuralVerifier.IsValid(invalid, effects));
 			var wrong = returned.CleanupOperations.SetItem(0, children[0] with { Receiver = null });
 			invalid = definition with { Blocks = definition.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = returned with { CleanupOperations = wrong } }) };
-			Assert.False(MirStructuralVerifier.IsValid(invalid));
+			Assert.False(MirStructuralVerifier.IsValid(invalid, effects));
 		}
 
 		var callerDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == caller);
 		var callerInput = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(callerDeclaration));
 		var opaque = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(callerInput)).Body;
 		Assert.Equal(2, opaque.DropRecipes[owner.Identity].Count(step => step.Kind == MirDropStepKind.RequiresChildAuthority));
-		var effects = MirCallEffects.Analyze(context);
 		var proved = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(callerInput, effects)).Body;
 		Assert.True(MirStructuralVerifier.IsValid(proved, effects));
 		Assert.False(MirStructuralVerifier.IsValid(proved));

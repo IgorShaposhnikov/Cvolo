@@ -155,13 +155,36 @@ public sealed partial class BindingContext
 		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)
 			return;
 
-		if (!callable.IsExtern && !callable.IsNativeAbi && !declaration.IsBuiltin && !declaration.IsDeclarationOnly
-			&& HasLocalEffectImplementation(callable.DeclaringUnit) && MirCallEffects.PreservesDestructorChildren(publication.Body))
-		{
-			_checkedDestructorChildren.Add(callable);
-		}
-
 		RegisterHirPublication(declaration, publication);
+	}
+
+	/// <summary>
+	/// Complete child authority after all source callees have been checked.
+	/// Declaration order must not affect the destructor's epilogue proof.
+	/// Empty definitions outside the finite HIR seam retain their prior
+	/// source compatibility path.
+	/// </summary>
+	internal void CompleteDestructorChildAuthority()
+	{
+		if (Diagnostics.HasErrors)
+			return;
+
+		var pending = GetPublishedDestructorDeclarations().Where(declaration =>
+			FindDeclaredDestructor(declaration) is { } symbol && !_checkedDestructorChildren.Contains(symbol)
+			&& GetHirBody(declaration) is { DestructorOwner: { } owner } body
+			&& body.StorageShapes.GetValueOrDefault(owner) is HirStructShape shape
+			&& shape.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes))).ToArray();
+		if (pending.Length == 0)
+			return;
+
+		var effects = MirCallEffects.Analyze(this);
+		foreach (var declaration in pending)
+		{
+			var symbol = FindDeclaredDestructor(declaration)!;
+			var body = GetHirBody(declaration)!;
+			if (effects.HasDestructorChildAuthority(body))
+				_checkedDestructorChildren.Add(symbol);
+		}
 	}
 
 	/// <summary>

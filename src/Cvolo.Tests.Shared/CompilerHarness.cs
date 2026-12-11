@@ -32,10 +32,18 @@ public sealed class CompilerHarness
 		var parser = new AntlrSyntaxParser();
 		var binder = new Binder();
 
+		var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+		var baseSources = project.BaseSourceFiles.Select(Path.GetFullPath).ToHashSet(pathComparer);
+		var systemSources = project.SystemSourceFiles.Select(Path.GetFullPath).ToHashSet(pathComparer);
 		foreach (var file in project.SourceFiles)
 		{
 			var sourceCode = File.ReadAllText(file);
-			var context = new CompilationContext(sourceCode, file);
+			var sourcePath = Path.GetFullPath(file);
+			var context = new CompilationContext(sourceCode, file)
+			{
+				Origin = baseSources.Contains(sourcePath) ? SourceOrigin.BaseSdk
+					: systemSources.Contains(sourcePath) ? SourceOrigin.SystemSdk : SourceOrigin.Project
+			};
 			var ast = parser.Parse(context);
 			if (ast is null)
 				continue;

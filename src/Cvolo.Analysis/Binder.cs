@@ -84,6 +84,7 @@ public sealed class Binder
 		RunPass("validation", () =>
 		{
 			new ValidationPass(_context).Process(units);
+			_context.CompleteDestructorChildAuthority();
 			if (!_context.Diagnostics.HasErrors && _context.HasNonEmptyDestructorChildAuthority)
 				new DestructorValidator(_context).ValidateDepth(units, checkedBodies: true);
 		});

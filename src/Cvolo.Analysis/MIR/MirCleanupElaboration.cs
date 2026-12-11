@@ -21,7 +21,7 @@ internal sealed record MirBoundCleanupStep(MirDropStep Step, HirRegionId Scope, 
 /// selected successor, after staging its operands and before entering the
 /// target. This is logical elaboration, not an effect-verified LLVM plan.
 /// </summary>
-internal sealed class MirCleanupElaboration(MirBody body)
+internal sealed class MirCleanupElaboration(MirBody body, MirCallEffects? effects = null)
 {
 	private readonly Dictionary<HirLocalId, MirPlaceId> _reservations = body.Blocks
 		.SelectMany(block => block.Instructions.Select((instruction, ordinal) => (block.Id, ordinal, instruction)))
@@ -164,7 +164,7 @@ internal sealed class MirCleanupElaboration(MirBody body)
 	private void AppendDestructorChildren(ImmutableArray<MirBoundCleanupStep>.Builder operations, HirOrigin origin)
 	{
 		if (body.DestructorOwner is not { } owner || body.Receiver is not { } receiver
-			|| !MirCallEffects.PreservesDestructorChildren(body))
+			|| !MirCallEffects.PreservesDestructorChildren(body, effects))
 			return;
 
 		var structure = (HirStructShape)body.StorageShapes[owner];
