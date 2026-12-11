@@ -121,6 +121,42 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 		return Composite(components.SetItem(ordinal, Component(ordinal).Replace(path, index + 1, value)), IsComplete, Unattributed());
 	}
 
+	/// <summary>
+	/// Retains possible old and new dependencies when a write may select
+	/// this component. Unknown paths never establish a must dependency.
+	/// </summary>
+	internal MirOriginFact WeakReplace(ImmutableArray<MirLogicalProjection> path, int index, MirOriginFact value)
+	{
+		if (index == path.Length)
+			return Join(value);
+
+		if (path[index].Kind == MirProjectionKind.DynamicIndex)
+		{
+			var components = Components ?? ImmutableDictionary<int, MirOriginFact>.Empty;
+			var updated = components.ToImmutableDictionary(pair => pair.Key,
+				pair => pair.Value.WeakReplace(path, index + 1, value));
+			// Sparse or unknown elements may also be selected. Keep the
+			// new dependency without inventing a particular element.
+			var incoming = new MirOriginFact(value.Roots, false, value.MayBeExpired);
+			var previous = Unattributed();
+			return Composite(updated, false, previous is null ? incoming : previous.Join(incoming));
+		}
+
+		var ordinal = path[index].Ordinal;
+		var fields = Components ?? ImmutableDictionary<int, MirOriginFact>.Empty;
+		return Composite(fields.SetItem(ordinal, Component(ordinal).WeakReplace(path, index + 1, value)), IsComplete, Unattributed());
+	}
+
+	/// <summary>
+	/// A write with no exact logical path can affect any component.
+	/// Preserve old may dependencies and the possible incoming value,
+	/// but discard exact identity and must-retention evidence.
+	/// </summary>
+	internal MirOriginFact HavocWrite(MirOriginFact value)
+	{
+		return Join(new MirOriginFact(value.Roots, false, value.MayBeExpired));
+	}
+
 	internal MirOriginFact EndStorage(ImmutableHashSet<HirLocalId> ended, ImmutableHashSet<HirLocalId> stackEnded)
 	{
 		if (!Roots.Overlaps(ended))
@@ -431,41 +467,93 @@ internal sealed record MirReferenceOrigins(
 	}
 
 	/// <summary>
-	/// A direct fixed logical path selects the contents, not the address
-	/// origin. Indirect or dynamic selection lacks exact content identity.
+	/// A complete, unexpired direct loan can resolve an indirect place
+	/// to the actual captured logical path. Root identity alone is not
+	/// evidence of a particular field or evaluated index.
+	/// </summary>
+	private MirDirectPlace? ExactPlace(MirBody body, MirPlaceId place)
+	{
+		return MirDirectPlace.Resolve(body, place, dereference =>
+		{
+			var origin = Get(Values, dereference.Reference);
+			if (origin is not { IsComplete: true, MayBeExpired: false, DirectLoan: { } site }
+				|| Value(body, site) is not MirBorrow borrow
+				|| MirDirectPlace.Resolve(body, borrow.Place) is not { } direct
+				|| !origin.Roots.SetEquals([direct.Local])
+				|| !((MirPlaceInstruction)Instruction(body, borrow.Place)).Type.Equals(dereference.Type))
+				return null;
+
+			return direct;
+		});
+	}
+
+	/// <summary>
+	/// Selects current contents rather than the address dependency.
+	/// A dynamic selection retains possible dependencies without
+	/// claiming that a specific element was selected.
 	/// </summary>
 	private MirOriginFact ReadPlace(MirBody body, MirPlaceId place)
 	{
-		if (MirDirectPlace.Resolve(body, place) is not { HasDynamicIndex: false } direct)
-			return MirOriginFact.Unknown;
-
-		var fact = Get(Locals, direct.Local);
-		foreach (var projection in direct.Projections)
+		if (ExactPlace(body, place) is { } direct)
 		{
-			fact = fact.Select(projection.Ordinal);
+			var fact = Get(Locals, direct.Local);
+			foreach (var projection in direct.Projections)
+			{
+				if (projection.Kind == MirProjectionKind.DynamicIndex)
+					return new MirOriginFact(fact.Roots, false, fact.MayBeExpired);
+
+				fact = fact.Select(projection.Ordinal);
+			}
+
+			return fact;
 		}
 
-		return fact;
+		var result = MirOriginFact.Unknown;
+		foreach (var target in PossibleTargets(body, place, ExposedStorage))
+		{
+			var fact = Get(Locals, target);
+			result = result.Join(new MirOriginFact(fact.Roots, false, fact.MayBeExpired));
+		}
+
+		return result;
 	}
 
 	private MirReferenceOrigins WritePlace(MirBody body, MirPlaceId place, MirOriginFact value)
 	{
-		if (MirDirectPlace.Resolve(body, place) is { } direct)
+		if (!CarriesOrigin(body, ((MirPlaceInstruction)Instruction(body, place)).Type))
+			return this;
+
+		if (ExactPlace(body, place) is { } direct)
 		{
-			if (!CarriesOrigin(body, ((MirPlaceInstruction)Instruction(body, place)).Type))
-				return this;
-
-			if (direct.HasDynamicIndex)
-				return this with { Locals = Locals.Remove(direct.Local) };
-
-			var fact = Get(Locals, direct.Local).Replace(direct.Projections, 0, value);
+			var previous = Get(Locals, direct.Local);
+			var fact = direct.HasDynamicIndex ? previous.WeakReplace(direct.Projections, 0, value)
+				: previous.Replace(direct.Projections, 0, value);
 			return this with { Locals = Set(Locals, direct.Local, fact) };
 		}
 
-		// Do not substitute a may-target root for an exact projection.
-		// Invalidate all potential local contents when the target is opaque.
-		var targets = PossibleTargets(body, place, ExposedStorage);
-		return this with { Locals = Locals.RemoveRange(targets) };
+		// An exhaustive may-target set narrows affected roots, not their
+		// projections. Every possible target retains both the old and
+		// incoming dependencies; unknown alternatives include exposure.
+		var locals = Locals;
+		foreach (var target in PossibleTargets(body, place, ExposedStorage))
+		{
+			var root = body.Locals[target.Ordinal];
+			if (!CarriesOrigin(body, root.Type))
+				continue;
+
+			var previous = Get(Locals, target);
+			var path = MirDirectPlace.Resolve(body, place, dereference =>
+			{
+				// Equal complete root and referent types identify the
+				// whole root within the finite by-value shape domain.
+				return root.Type.Equals(dereference.Type)
+					? new MirDirectPlace(body.Revision, target, root.Type, []) : null;
+			});
+			var fact = path is null ? previous.HavocWrite(value) : previous.WeakReplace(path.Projections, 0, value);
+			locals = Set(locals, target, fact);
+		}
+
+		return this with { Locals = locals };
 	}
 
 	/// <summary>

@@ -283,6 +283,119 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A weak update of either possible field preserves both old and
+	/// new edges. The untouched sibling keeps its exact dependency.
+	/// </summary>
+	[Fact]
+	public void WeakFieldUpdatesOverapproximateConcreteAlternatives()
+	{
+		var body = Lower();
+		var a = new MirOriginFact(ImmutableHashSet.Create(body.Locals[0].Id));
+		var b = new MirOriginFact(ImmutableHashSet.Create(body.Locals[1].Id));
+		var c = new MirOriginFact(ImmutableHashSet.Create(body.Locals[2].Id));
+		var previous = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, a).Add(1, b));
+		var type = body.Locals[0].Type;
+		var left = ImmutableArray.Create(new MirLogicalProjection(MirProjectionKind.Field, 0, type));
+		var right = ImmutableArray.Create(new MirLogicalProjection(MirProjectionKind.Field, 1, type));
+
+		var first = previous.WeakReplace(left, 0, c);
+		var second = previous.WeakReplace(right, 0, c);
+		Assert.True(first.Select(0).Roots.SetEquals(a.Roots.Union(c.Roots)));
+		Assert.True(first.Select(1).Equivalent(b));
+		Assert.True(second.Select(0).Equivalent(a));
+		Assert.True(second.Select(1).Roots.SetEquals(b.Roots.Union(c.Roots)));
+		Assert.Empty(first.Select(0).RequiredRoots);
+		Assert.True(first.Equivalent(previous.Join(previous.Replace(left, 0, c))));
+		Assert.True(second.Equivalent(previous.Join(previous.Replace(right, 0, c))));
+		Assert.True(first.Equivalent(first.WeakReplace(left, 0, c)));
+
+		var dynamic = ImmutableArray.Create(new MirLogicalProjection(MirProjectionKind.DynamicIndex, -1, type));
+		var array = previous.WeakReplace(dynamic, 0, c);
+		Assert.True(array.Roots.SetEquals(a.Roots.Union(b.Roots).Union(c.Roots)));
+		Assert.True(array.Select(0).Roots.IsSupersetOf(a.Roots.Union(c.Roots)));
+		Assert.True(array.Select(1).Roots.IsSupersetOf(b.Roots.Union(c.Roots)));
+		Assert.True(array.Select(2).Roots.IsSupersetOf(c.Roots));
+		Assert.False(array.Select(2).IsComplete);
+
+		var unknown = previous.HavocWrite(c with { MayBeExpired = true });
+		Assert.True(unknown.Roots.SetEquals(array.Roots));
+		Assert.True(unknown.Select(0).MayBeExpired);
+		Assert.True(unknown.Select(1).MayBeExpired);
+		Assert.False(unknown.IsComplete);
+		Assert.Empty(unknown.RequiredRoots);
+	}
+
+	/// <summary>
+	/// Exercises the actual transfer over typed MIR addresses and stores.
+	/// The additional internal target represents a may-alias alternative,
+	/// not a new source permission for writing through readonly references.
+	/// </summary>
+	[Theory]
+	[InlineData(true, true)]
+	[InlineData(false, true)]
+	[InlineData(false, false)]
+	public void IndirectDescriptorWritesRetainPossibleDependencies(bool exact, bool complete)
+	{
+		var body = Lower("NPO/BoundNullablePatterns.cvl", "Dispatch");
+		var source = Assert.Single(body.Blocks, block => block.Instructions.OfType<MirTaggedValue>().Any());
+		var formed = Assert.Single(source.Instructions.OfType<MirTaggedValue>());
+		var shape = Assert.IsType<HirOptionShape>(body.StorageShapes[formed.Type]);
+		var borrow = Assert.Single(source.Instructions.OfType<MirBorrow>(), loan =>
+			((MirPlaceInstruction)body.Blocks[loan.Place.Block.Ordinal].Instructions[loan.Place.Ordinal]).Type.Equals(formed.Type));
+		var root = Assert.IsType<MirLocalAddress>(body.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]).Local;
+		var reference = new MirValueId(source.Id, source.Instructions.IndexOf(borrow));
+		var incomingId = new MirValueId(source.Id, source.Instructions.IndexOf(formed));
+		var inner = body.Locals.First(local => !local.Type.Equals(formed.Type)).Id;
+		var alternative = new HirLocalId(body.SourceRevision, body.Locals.Length);
+		var place = new MirPlaceId(source.Id, source.Instructions.Length);
+		var updated = source with
+		{
+			Instructions = source.Instructions.Add(new MirDereferenceAddress(borrow.Origin, formed.Type, true, reference))
+				.Add(new MirStore(formed.Origin, place, incomingId))
+				.Add(new MirRead(formed.Origin, formed.Type, place))
+		};
+		body = body with
+		{
+			Locals = body.Locals.Add(body.Locals[root.Ordinal] with { Id = alternative }),
+			Blocks = body.Blocks.SetItem(source.Id.Ordinal, updated)
+		};
+
+		var old = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(shape.SomeOrdinal,
+			new MirOriginFact(ImmutableHashSet.Create(root))));
+		var incoming = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(shape.SomeOrdinal,
+			new MirOriginFact(ImmutableHashSet.Create(inner))));
+		var targets = exact || !complete ? ImmutableHashSet.Create(root) : ImmutableHashSet.Create(root, alternative);
+		var address = new MirOriginFact(targets, complete) { DirectLoan = exact ? reference : null };
+		var origins = MirReferenceOrigins.Empty with
+		{
+			Locals = MirReferenceOrigins.Empty.Locals.Add(root, old).Add(alternative, old),
+			Values = MirReferenceOrigins.Empty.Values.Add(reference, address).Add(incomingId, incoming),
+			ExposedStorage = ImmutableHashSet.Create(alternative)
+		};
+
+		var storeOrdinal = place.Ordinal + 1;
+		origins = origins.Apply(body, updated, storeOrdinal);
+		if (exact)
+		{
+			Assert.True(origins.Locals[root].Equivalent(incoming));
+			Assert.True(origins.Locals[alternative].Equivalent(old));
+		}
+		else
+		{
+			Assert.True(origins.Locals[root].Select(shape.SomeOrdinal).Roots.SetEquals(old.Roots.Union(incoming.Roots)));
+			Assert.True(origins.Locals[alternative].Select(shape.SomeOrdinal).Roots.SetEquals(old.Roots.Union(incoming.Roots)));
+			Assert.Empty(origins.Locals[root].RequiredRoots);
+			Assert.Empty(origins.Locals[alternative].RequiredRoots);
+		}
+
+		var readOrdinal = storeOrdinal + 1;
+		origins = origins.Apply(body, updated, readOrdinal);
+		var read = origins.Values[new MirValueId(source.Id, readOrdinal)];
+		Assert.True(exact ? read.Equivalent(incoming) : read.Roots.SetEquals(old.Roots.Union(incoming.Roots)));
+		Assert.Equal(exact, read.IsComplete);
+	}
+
+	/// <summary>
 	/// Existing NPO and bound-method formations retain their actual
 	/// borrowed local through construction and local descriptor storage.
 	/// </summary>
