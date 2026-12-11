@@ -105,6 +105,15 @@ internal sealed class FunctionEmitter(
 					Function,
 					[.. Function.Locals.Keys],
 					skipHeapFree: Function.OwnershipTransferFunction);
+				// Put the P02 epilogue in the definition, not at call sites,
+				// so imported compiled callers cannot duplicate it.
+				if (functionSymbol is not null && BindingContext.HasAutomaticDestructorChildren(functionSymbol)
+					&& functionSymbol.Parameters.Count == 1
+					&& functionSymbol.Parameters[0].Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol owner })
+				{
+					cleanup.EmitDestructorChildren(llvmFunction.GetParam(0), owner);
+				}
+
 				Builder.BuildRetVoid();
 			}
 			else

@@ -7,6 +7,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	private const string Category = "OwnershipMovePaths";
 
 	/// <summary>
+	/// A checked empty user destructor cannot consume children. The
+	/// P02 epilogue destroys them in declaration order on scope exit,
+	/// replacement and by-value transfer.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void EmptyDestructorDischargesRemainingChildrenOnce(string optimization)
+	{
+		const string name = "EmptyDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n10\n3\n4\n11\n5\n6\n12\n7\n8\n13", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Each selected arm creates one owner, and its final boundary
 	/// destroys it once without evaluating the other arm.
 	/// </summary>

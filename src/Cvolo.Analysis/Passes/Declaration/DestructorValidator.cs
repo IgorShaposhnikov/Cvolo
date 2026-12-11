@@ -143,8 +143,10 @@ internal sealed class DestructorValidator(BindingContext context)
 
 	/// <summary>
 	/// Computes the maximum cleanup-recursion depth reachable from <paramref name="type"/> through
-	/// owned fields. A struct with its own destructor is a base case because that destructor takes
-	/// responsibility for the complete payload. The path set is a defensive cycle guard.
+	/// owned fields. A custom destructor is a base case only while its
+	/// legacy payload responsibility is retained. For an eligible empty
+	/// local body the P02 epilogue also descends into its children.
+	/// The path set is a defensive cycle guard.
 	/// </summary>
 	private int DestructorDepth(TypeSymbol type, HashSet<TypeIdentity> path)
 	{
@@ -184,8 +186,9 @@ internal sealed class DestructorValidator(BindingContext context)
 
 		if (type is StructTypeSymbol structType)
 		{
-			// A struct with its own destructor takes responsibility for its whole payload.
-			if (HasOwnDestructor(structType))
+			// Include the prospective child depth before body validation.
+			if (context.Destructors.TryGetValue(structType.Identity, out var destructor)
+				&& !context.IsEmptyLocalDestructor(destructor))
 				return 0;
 
 			var fields = structType.Fields.Where(f => DestructorNeedsCleanup(f.Type)).ToList();

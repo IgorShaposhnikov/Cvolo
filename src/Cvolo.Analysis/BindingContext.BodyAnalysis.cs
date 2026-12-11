@@ -62,6 +62,7 @@ public sealed partial class BindingContext
 	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<FunctionSymbol> _checkedEmptyDestructors = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<OperatorDeclarationSyntax, FunctionSymbol> _declaredOperatorSymbols = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
@@ -100,6 +101,30 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Declaration-time upper bound for the P02 epilogue. Only an
+	/// actual local empty source definition is eligible. The depth check
+	/// runs before body validation, so this is not yet cleanup authority.
+	/// </summary>
+	internal bool IsEmptyLocalDestructor(FunctionSymbol callable)
+	{
+		return !callable.IsExtern && !callable.IsNativeAbi && HasLocalEffectImplementation(callable.DeclaringUnit)
+			&& _declaredDestructorSymbols.Any(pair => ReferenceEquals(pair.Value, callable)
+				&& !pair.Key.IsBuiltin && !pair.Key.IsDeclarationOnly && pair.Key.Body.Statements.Count == 0);
+	}
+
+	/// <summary>
+	/// The checked empty body cannot consume, replace, expose or manually
+	/// destroy a child. Its normal epilogue owns all remaining live
+	/// children of the whole live receiver. Imported declarations and
+	/// arbitrary destructor bodies do not receive this bounded authority.
+	/// </summary>
+	public bool HasAutomaticDestructorChildren(FunctionSymbol callable)
+	{
+		return !Diagnostics.HasErrors && _checkedEmptyDestructors.Contains(callable)
+			&& IsEmptyLocalDestructor(callable);
+	}
+
+	/// <summary>
 	/// Publishes the checked destructor body under its original declaration.
 	/// The registered lifecycle symbol, not a spelling such as ~T, identifies it.
 	/// </summary>
@@ -109,6 +134,12 @@ public sealed partial class BindingContext
 			|| FindDeclaredDestructor(declaration) is not { } callable
 			|| !ReferenceEquals(callable.DeclaringUnit, CurrentUnit))
 			return;
+
+		// Retain the exact checked identity even when its owning receiver
+		// shape is not yet representable in the HIR migration seam.
+		_checkedEmptyDestructors.Remove(callable);
+		if (IsEmptyLocalDestructor(callable) && GetExecutableBody(wrapper.Body).Statements.Count == 0)
+			_checkedEmptyDestructors.Add(callable);
 
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit].FilePath);
 		if (builder.Build(wrapper, callable, isDestructor: true) is not { } publication)

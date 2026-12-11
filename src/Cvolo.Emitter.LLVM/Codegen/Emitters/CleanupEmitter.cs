@@ -868,7 +868,18 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	}
 
 	/// <summary>
-	/// Drops every resource-owning field of a struct that has no destructor of its own.
+	/// Emits remaining child obligations of a whole live receiver
+	/// after its checked user destructor body. Children are not separate
+	/// frame locals; the caller holds the exact destructor authority.
+	/// </summary>
+	public void EmitDestructorChildren(LLVMValueRef receiver, StructTypeSymbol owner)
+	{
+		EmitNestedFieldDestruction(receiver, owner, "destructor_children", "destructor_children", null);
+	}
+
+	/// <summary>
+	/// Drops resource-owning fields in logical declaration order.
+	/// A custom destructor calls this only from an admitted epilogue.
 	/// </summary>
 	private void EmitNestedFieldDestruction(LLVMValueRef valuePtr, StructTypeSymbol structType, string name, string path, FunctionCodegenContext? function)
 	{
