@@ -308,6 +308,41 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Rebound reference slots transfer the evaluated owner on each
+	/// return. A join with equal origins remains precise and a copied
+	/// descriptor retains the original allocation across a rebind.
+	/// </summary>
+	[Theory]
+	[InlineData("Choose", 2, 1)]
+	[InlineData("Join", 1, 1)]
+	[InlineData("Snapshot", 1, 0)]
+	public void ReboundHeapReturnUsesEvaluatedBacking(string function, int exitCount, int firstOwner)
+	{
+		var (hir, graph) = Lower("Memory/ReboundHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var expected = exitCount == 2 ? new[] { owners[firstOwner].Local, owners[0].Local } : new[] { owners[firstOwner].Local };
+		Assert.Equal(expected, hir.Operations.OfType<HirReturn>().Select(returned => Assert.Single(returned.TransferredBackings)));
+		Assert.NotEmpty(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirRebindReference>());
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(exitCount, exits.Length);
+		foreach (var block in exits)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			Assert.IsType<MirRead>(Instruction(graph, returned.Value!.Value));
+			var reservation = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
+			Assert.Equal(owners.Reverse().Where(candidate => candidate.Local != owner.Local).Select(candidate => (HirLocalId?)candidate.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
+				.Single(item => item.instruction is MirHeapReserve reserve && reserve.Local == owners.Single(candidate => candidate.Local != owner.Local && candidate.Local != owners[2].Local).Local);
+			var substituted = returned with { TransferredBackings = [new MirPlaceId(wrong.candidate.Id, wrong.ordinal)] };
+			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = substituted }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+		}
+	}
+
+	/// <summary>
 	/// A returned aggregate transfers the exact distinct dependencies
 	/// of its fields or selected variant, not every possible payload.
 	/// </summary>

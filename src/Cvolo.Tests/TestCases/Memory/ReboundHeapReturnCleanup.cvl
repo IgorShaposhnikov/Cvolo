@@ -1,0 +1,96 @@
+/// <summary>
+/// Feature: Exact heap backing follows evaluated reference slot rebindings.
+/// Terminating branches do not pollute continuing paths, equal origins
+/// survive a join, and a copied descriptor retains its original origin.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound refvar Point Choose(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+		return cursor;
+	}
+
+	return cursor;
+}
+
+unbound refvar Point Join(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+	}
+	else
+	{
+		cursor = refvar second;
+	}
+
+	return cursor;
+}
+
+unbound refvar Point Snapshot()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	refvar copied = cursor;
+	cursor = refvar second;
+	return copied;
+}
+
+unbound refvar Point Ambiguous(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+	}
+
+	return cursor;
+}
+
+int main()
+{
+	refvar first = Choose(true);
+	Console.WriteLine(first.X);
+	refvar second = Choose(false);
+	Console.WriteLine(second.X);
+	refvar third = Join(true);
+	Console.WriteLine(third.X);
+	refvar fourth = Join(false);
+	Console.WriteLine(fourth.X);
+	refvar fifth = Snapshot();
+	Console.WriteLine(fifth.X);
+	return 0;
+}

@@ -84,6 +84,37 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Each evaluated reference retains its actual backing after rebind;
+	/// the unrelated resource is released on every return.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ReboundHeapReturnReleasesUnrelatedOwners(string optimization)
+	{
+		const string name = "ReboundHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n20\n90\n10\n90\n20\n90\n20\n90\n10", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// A conflicting join has no exact static return selection.
+	/// Do not silently transfer both possible owners.
+	/// </summary>
+	[Fact]
+	public void ConflictingRebindDoesNotProduceExactTransfer()
+	{
+		var (_, context) = AnalyzeProject("Memory/ReboundHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Ambiguous");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
 	/// The selection is bound to the actual declaration and return
 	/// syntax. The source compatibility plan does not authorize
 	/// arbitrary aliases or callback-mediated escapes.
@@ -118,6 +149,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("LexicalHeapReturnCleanup", "Absent", 1)]
 	[InlineData("DefaultHeapReturnCleanup", "Build", 2)]
 	[InlineData("DefaultHeapReturnCleanup", "Absent", 1)]
+	[InlineData("ReboundHeapReturnCleanup", "Choose", 2)]
+	[InlineData("ReboundHeapReturnCleanup", "Join", 1)]
+	[InlineData("ReboundHeapReturnCleanup", "Snapshot", 1)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]

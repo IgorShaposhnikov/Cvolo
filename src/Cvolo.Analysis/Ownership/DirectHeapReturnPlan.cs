@@ -19,11 +19,11 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// <summary>
 /// A bounded compatibility proof for direct unbound heap returns before
 /// escaping backing is represented by HIR/MIR. Fresh objects in lexical
-/// blocks, scalar literal initialization, readonly aliases, scalar condition
-/// parameters and immutable aggregate descriptors are admitted.
+/// blocks, scalar literal initialization, exact reference slot rebindings,
+/// scalar condition parameters and immutable aggregate descriptors are admitted.
 /// Direct field borrows retain the enclosing allocation, not a field-sized
 /// allocation. Only active initializer fields contribute backing obligations.
-/// Calls, mutation, repeated activation and captures remain opaque.
+/// Calls, referent mutation, repeated activation and captures remain opaque.
 /// The selected declaration is the owner, not the reference result type.
 /// </summary>
 internal static class DirectHeapReturnPlan
@@ -39,7 +39,8 @@ internal static class DirectHeapReturnPlan
 
 		var parameters = callable.Parameters.Select(parameter => parameter.Name).ToHashSet(StringComparer.Ordinal);
 		var owners = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
-		var aliases = new Dictionary<string, (VariableDeclarationSyntax Owner, TypeSymbol Referent)>(StringComparer.Ordinal);
+		var aliases = new Dictionary<string, (VariableDeclarationSyntax Owner, PointerTypeSymbol Type)>(StringComparer.Ordinal);
+		var rebindable = new Dictionary<string, PointerTypeSymbol>(StringComparer.Ordinal);
 		var descriptors = new Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)>(StringComparer.Ordinal);
 		var returns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
 		// Legacy code generation still indexes local storage by name.
@@ -58,13 +59,16 @@ internal static class DirectHeapReturnPlan
 			if (!names.Add(declaration.Name) || !context.VariableSymbols.TryGetValue(declaration, out var local))
 				return false;
 
-			if (local.Type is PointerTypeSymbol { IsMutable: false } aliasType && !local.IsMutable && !local.IsHeapAllocated)
+			if (local.Type is PointerTypeSymbol aliasType && !local.IsHeapAllocated)
 			{
 				if (declaration.Initializer is not { } operand
 					|| ResolveReference(operand, aliasType) is not { } origin)
 					return false;
 
 				aliases.Add(declaration.Name, origin);
+				if (local.IsMutable)
+					rebindable.Add(declaration.Name, aliasType);
+
 				return true;
 			}
 
@@ -124,6 +128,7 @@ internal static class DirectHeapReturnPlan
 				{
 					owners.Remove(name);
 					aliases.Remove(name);
+					rebindable.Remove(name);
 					descriptors.Remove(name);
 				}
 			}
@@ -156,9 +161,19 @@ internal static class DirectHeapReturnPlan
 					return returns.TryAdd(returned, new HeapReturnSelection(Order(selected)));
 				}
 
+				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax slot } assignment }
+					when rebindable.TryGetValue(slot.Name, out var reference)
+						&& context.ResolvedReferenceRebinds.Contains(assignment):
+				{
+					if (ResolveReference(assignment.Right, reference) is not { } origin)
+						return false;
+
+					aliases[slot.Name] = origin;
+					return true;
+				}
+
 				case IfStatementSyntax { Condition: IdentifierExpressionSyntax condition } branch:
-					return parameters.Contains(condition.Name) && BindExit(branch.ThenStatement)
-						&& (branch.ElseClause is null || BindExit(branch.ElseClause.Body));
+					return parameters.Contains(condition.Name) && BindBranch(branch);
 
 				case BlockStatementSyntax { DeferredAction: null, IsFinallyExitCopy: false } block:
 					return BindBlock(block);
@@ -166,6 +181,68 @@ internal static class DirectHeapReturnPlan
 				default:
 					return false;
 			}
+		}
+
+		// The same source return must have one exact allocation set.
+		// A terminating predecessor does not contribute to the join.
+		// Disagreement forgets the slot's origin, but a later exact rebind
+		// can establish it again. Never union distinct owner obligations.
+		bool BindBranch(IfStatementSyntax branch)
+		{
+			var slots = rebindable.Keys.ToArray();
+			var entry = Capture();
+			if (!BindExit(branch.ThenStatement))
+				return false;
+
+			var then = Capture();
+			Restore(entry);
+			if (branch.ElseClause is { } alternative && !BindExit(alternative.Body))
+				return false;
+
+			var otherwise = Capture();
+			var thenFallsThrough = !Terminates(branch.ThenStatement);
+			var elseFallsThrough = branch.ElseClause is null || !Terminates(branch.ElseClause.Body);
+			foreach (var slot in slots)
+			{
+				aliases.Remove(slot);
+				if (thenFallsThrough && then.TryGetValue(slot, out var left)
+					&& (!elseFallsThrough || otherwise.TryGetValue(slot, out var right) && left == right))
+				{
+					aliases.Add(slot, left);
+				}
+				else if (!thenFallsThrough && elseFallsThrough && otherwise.TryGetValue(slot, out var remaining))
+				{
+					aliases.Add(slot, remaining);
+				}
+			}
+
+			return true;
+
+			Dictionary<string, (VariableDeclarationSyntax Owner, PointerTypeSymbol Type)> Capture()
+			{
+				return slots.Where(aliases.ContainsKey).ToDictionary(slot => slot, slot => aliases[slot], StringComparer.Ordinal);
+			}
+
+			void Restore(Dictionary<string, (VariableDeclarationSyntax Owner, PointerTypeSymbol Type)> facts)
+			{
+				foreach (var slot in slots)
+				{
+					aliases.Remove(slot);
+					if (facts.TryGetValue(slot, out var origin))
+						aliases.Add(slot, origin);
+				}
+			}
+		}
+
+		static bool Terminates(SyntaxNode node)
+		{
+			return node switch
+			{
+				ReturnStatementSyntax => true,
+				BlockStatementSyntax block => block.Statements.Any(Terminates),
+				IfStatementSyntax { ElseClause: { } alternative } branch => Terminates(branch.ThenStatement) && Terminates(alternative.Body),
+				_ => false
+			};
 		}
 
 		// Repeated references transfer an allocation once; declaration
@@ -178,10 +255,11 @@ internal static class DirectHeapReturnPlan
 		// Keep the allocation identity separate from the type of the
 		// selected referent. Indirect and reference-bearing projections
 		// cannot establish direct heap storage.
-		(VariableDeclarationSyntax Owner, TypeSymbol Referent)? ResolveReference(ExpressionSyntax expression, PointerTypeSymbol reference)
+		(VariableDeclarationSyntax Owner, PointerTypeSymbol Type)? ResolveReference(ExpressionSyntax expression, PointerTypeSymbol reference)
 		{
-			if (expression is IdentifierExpressionSyntax alias && !reference.IsMutable
-				&& aliases.TryGetValue(alias.Name, out var retained) && retained.Referent.Equals(reference.ReferencedType))
+			if (expression is IdentifierExpressionSyntax alias && aliases.TryGetValue(alias.Name, out var retained)
+				&& retained.Type.Equals(reference) && owners.TryGetValue(retained.Owner.Name, out var active)
+				&& ReferenceEquals(active, retained.Owner))
 				return retained;
 
 			if (expression is not BorrowExpressionSyntax borrow || borrow.IsMutable != reference.IsMutable
@@ -201,7 +279,7 @@ internal static class DirectHeapReturnPlan
 				referent = field.Type;
 			}
 
-			return referent.Equals(reference.ReferencedType) ? (owner, referent) : null;
+			return referent.Equals(reference.ReferencedType) ? (owner, reference) : null;
 		}
 
 		bool Collect(ExpressionSyntax expression, TypeSymbol type, HashSet<VariableDeclarationSyntax> selected)

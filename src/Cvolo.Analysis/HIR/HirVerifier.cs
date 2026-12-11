@@ -2283,21 +2283,37 @@ internal static class HirVerifier
 			return false;
 
 		var retained = new HashSet<HirLocalId>();
-		return Collect(value, retained) && selected.SetEquals(retained);
+		var requiresFlow = false;
+		if (!Collect(value, retained))
+			return false;
+
+		// HIR checks lexical identities and statically formed dependencies.
+		// An evaluated mutable slot needs the existing MIR activation
+		// proof of complete, unexpired and exact returned origins.
+		return requiresFlow ? retained.IsSubsetOf(selected) && selected.Count > 0 : selected.SetEquals(retained);
 
 		bool Collect(HirValue current, HashSet<HirLocalId> dependencies)
 		{
-			// Follow only earlier immutable descriptor initializations.
-			// Copying a descriptor retains the backing, not its own slot.
+			// Follow earlier immutable descriptor initializations.
+			// Mutable reference slots are evaluated by MIR dataflow;
+			// copying their value must not retain the descriptor storage.
 			while (current is HirLocalReference alias)
 			{
 				if (!ReferenceEquals(alias.Local.Revision, body.Revision) || alias.Local.Ordinal < 0 || alias.Local.Ordinal >= body.Locals.Length)
 					return false;
 
 				var local = body.Locals[alias.Local.Ordinal];
-				if (local.IsParameter || local.IsMutable || local.IsHeapAllocated || IsOwned(body, local.Type)
-					|| !local.Type.Equals(alias.Type) || body.StorageShapes.GetValueOrDefault(alias.Type) is HirReferenceShape { IsMutable: true })
+				if (local.IsParameter || local.IsHeapAllocated || IsOwned(body, local.Type) || !local.Type.Equals(alias.Type))
 					return false;
+
+				if (local.IsMutable)
+				{
+					if (body.StorageShapes.GetValueOrDefault(alias.Type) is not HirReferenceShape)
+						return false;
+
+					requiresFlow = true;
+					return true;
+				}
 
 				var declarations = body.Operations.OfType<HirDeclaration>().Where(declaration => declaration.Local == alias.Local).Take(2).ToArray();
 				if (declarations.Length != 1 || declarations[0].Id.Ordinal >= alias.Id.Ordinal

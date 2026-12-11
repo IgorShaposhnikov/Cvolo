@@ -788,8 +788,8 @@ internal static class MirStructuralVerifier
 						&& MirDirectPlace.Resolve(body, borrow.Place) is { } direct
 						&& direct.Local == reservation.Local && direct.RootType.Equals(reservation.Type)
 						&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field),
-					MirRead read when !reference.IsMutable => Place(read.Place, use) is MirLocalAddress slot
-						&& GetLocal(slot.Local) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false }
+					MirRead read => Place(read.Place, use) is MirLocalAddress slot
+						&& GetLocal(slot.Local) is { IsParameter: false, IsHeapAllocated: false }
 						&& slot.Type.Equals(resultValue.Type),
 					_ => false
 				};
