@@ -488,6 +488,18 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Bounded source compatibility plans identify the exact allocation
+	/// declaration transferred by each admitted direct heap return.
+	/// Missing plans do not authorize changing the legacy escape behavior.
+	/// </summary>
+	internal Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, VariableDeclarationSyntax>> DirectHeapReturnPlans { get; } = new(ReferenceEqualityComparer.Instance);
+
+	public IReadOnlyDictionary<ReturnStatementSyntax, VariableDeclarationSyntax>? GetDirectHeapReturnPlan(FunctionDeclarationSyntax function)
+	{
+		return DirectHeapReturnPlans.GetValueOrDefault(function);
+	}
+
+	/// <summary>
 	/// Returns a validated consuming projection, not an ordinary read.
 	/// Cleanup uses this selection to suppress destruction of the moved source.
 	/// </summary>

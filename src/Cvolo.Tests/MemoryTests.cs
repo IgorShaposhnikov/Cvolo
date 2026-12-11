@@ -40,6 +40,41 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// The two return edges select different backing owners. Every
+	/// unrelated heap object is destroyed on both paths.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DirectHeapReturnDischargesUnrelatedOwners(string optimization)
+	{
+		const string name = "DirectHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n10\n90\n20", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// The selection is bound to the actual declaration and return
+	/// syntax. The source compatibility plan does not authorize
+	/// arbitrary aliases or callback-mediated escapes.
+	/// </summary>
+	[Fact]
+	public void DirectHeapReturnSelectsExactAllocationPerEdge()
+	{
+		var (_, context) = AnalyzeProject("Memory/DirectHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Choose");
+		var plan = context.GetDirectHeapReturnPlan(function);
+		Assert.NotNull(plan);
+		Assert.Equal(2, plan!.Count);
+		Assert.Equal(new[] { "first", "second" }, plan.Values.Select(owner => owner.Name).Order().ToArray());
+	}
+
 	[Theory]
 	[InlineData("MoveFail", "Use of moved variable 'r1'")]
 	[InlineData("BorrowFail", "Cannot borrow 'p' because an incompatible borrow is already active")]

@@ -1,5 +1,6 @@
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Emitter.LLVM.Codegen.ControlFlow;
 using LLVMSharp.Interop;
@@ -90,6 +91,12 @@ internal sealed class FunctionCodegenContext
 	/// the corresponding cleanup behavior on exits.
 	/// </summary>
 	public bool OwnershipTransferFunction { get; set; }
+
+	/// <summary>
+	/// Exact return-edge selections supplied by the ownership pass for
+	/// the bounded direct heap return compatibility path.
+	/// </summary>
+	public IReadOnlyDictionary<ReturnStatementSyntax, VariableDeclarationSyntax>? DirectHeapReturnPlan { get; set; }
 	/// <summary>Hidden native ABI sret destination for the current function, when present.</summary>
 	public LLVMValueRef? NativeSRetPointer { get; set; }
 	/// <summary>Resolved native ABI signature plan for the current function, when it crosses a native boundary.</summary>

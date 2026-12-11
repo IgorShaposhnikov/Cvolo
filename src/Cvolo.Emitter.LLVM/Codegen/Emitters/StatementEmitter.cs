@@ -526,6 +526,16 @@ internal sealed class StatementEmitter(
 			var value = emitExpression(ret.Expression);
 			var type = expressionTypes.Resolve(ret.Expression);
 
+			// A selected direct heap return transfers this allocation on
+			// the executed edge, not every backing owner in the frame.
+			if (Function.DirectHeapReturnPlan?.TryGetValue(ret, out var backing) == true)
+			{
+				if (!Function.HeapAllocatedVars.Contains(backing.Name) || !Function.LiveFlags.ContainsKey(backing.Name))
+					throw new InvalidOperationException("Selected heap return has no acquired backing owner.");
+
+				cleanup.SetLiveFlag(Function, backing.Name, false);
+			}
+
 			// A returned whole owner is already selected as consumed by
 			// ownership analysis. Transfer it before exiting the scope so
 			// cleanup cannot destroy the caller's newly acquired resource.
