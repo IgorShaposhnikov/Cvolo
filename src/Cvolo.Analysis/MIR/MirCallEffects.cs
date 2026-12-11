@@ -8,21 +8,24 @@ using Cvolo.Core.AST.Declarations;
 namespace Cvolo.Analysis.MIR;
 
 /// <summary>
-/// Revision-local evidence that a selected source callable cannot change
-/// caller storage on its normal continuation. The initial supported subset
-/// is closed scalar bodies with private locals and direct calls to other
-/// members of the same verified set. This does not assert termination,
-/// absence of traps, general purity or an external artifact contract.
+/// Revision-local may-write evidence for closed source bodies. The
+/// supported subset has private scalar locals, stable borrowed parameter
+/// slots and direct selected calls. Writes are summarized by the source
+/// parameter ordinal, not linkage name or physical address. This is
+/// not a termination, escape, general purity or artifact-trust proof.
 /// </summary>
 internal sealed class MirCallEffects
 {
-	private readonly ImmutableDictionary<TypeIdentity, MirBody> _preserving;
+	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
 	private readonly ImmutableHashSet<HirBodyRevision> _sources;
+	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
 
-	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> preserving, ImmutableHashSet<HirBodyRevision> sources)
+	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableHashSet<HirBodyRevision> sources,
+		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes)
 	{
-		_preserving = preserving;
+		_candidates = candidates;
 		_sources = sources;
+		_writes = writes;
 	}
 
 	/// <summary>
@@ -63,7 +66,7 @@ internal sealed class MirCallEffects
 
 		// Greatest closed subset of the locally verified candidates.
 		// Recursive SCCs are permitted: any normally returning execution
-		// uses only private scalar storage. An opaque dependency removes
+		// uses only private storage or the admitted parameter accesses. An opaque dependency removes
 		// every transitive caller, without an arbitrary iteration limit.
 		bool changed;
 		do
@@ -81,7 +84,36 @@ internal sealed class MirCallEffects
 		}
 		while (changed);
 
-		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable());
+		// A second, ascending fixed point propagates possible writes
+		// through the actual argument-to-parameter mapping. Recursive
+		// components start with their local writes, not opaque effects.
+		var writes = candidates.ToDictionary(pair => pair.Key, pair => DirectWrites(pair.Value));
+		do
+		{
+			changed = false;
+			foreach (var (identity, graph) in candidates)
+			{
+				var next = writes[identity];
+				foreach (var call in graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()))
+				{
+					foreach (var ordinal in writes[call.Selection.Signature.Callable])
+					{
+						var target = ReferenceTarget(graph, call.Arguments[ordinal]);
+						if (target is >= 0)
+							next = next.Add(target.Value);
+					}
+				}
+
+				if (!next.SetEquals(writes[identity]))
+				{
+					writes[identity] = next;
+					changed = true;
+				}
+			}
+		}
+		while (changed);
+
+		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary());
 	}
 
 	/// <summary>
@@ -91,7 +123,17 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal bool PreservesLocalFacts(MirBody caller, MirInvoke call)
 	{
-		return _sources.Contains(caller.SourceRevision) && Matches(_preserving, call);
+		return WrittenParameters(caller, call) is { IsEmpty: true };
+	}
+
+	/// <summary>
+	/// Null is an opaque call; an empty set preserves caller storage.
+	/// A nonempty set permits targeted invalidation of evaluated arguments.
+	/// </summary>
+	internal ImmutableHashSet<int>? WrittenParameters(MirBody caller, MirInvoke call)
+	{
+		return _sources.Contains(caller.SourceRevision) && Matches(_candidates, call)
+			? _writes[call.Selection.Signature.Callable] : null;
 	}
 
 	private static bool Matches(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, MirInvoke call)
@@ -110,9 +152,9 @@ internal sealed class MirCallEffects
 
 	/// <summary>
 	/// Fails closed for every operation outside the proved scalar family.
-	/// In particular global storage, reference and raw access, allocation,
-	/// destructor, delegate invocation, formatting and foreign calls
-	/// cannot contribute a preserving summary in this subset.
+	/// Global storage, raw access, allocation, destructor, delegate
+	/// invocation, formatting and foreign calls remain opaque. Stable
+	/// reference parameters may access scalar contents or scalar fields.
 	/// </summary>
 	private static bool IsCandidate(MirBody body)
 	{
@@ -120,9 +162,11 @@ internal sealed class MirCallEffects
 			|| body.ConstructorOwner is not null || body.DestructorOwner is not null || body.LambdaOrigin is not null
 			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty || !body.ExitCleanup.IsEmpty
 			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
-			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type))
+			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)
+				&& !(local.IsParameter && local.Id.Ordinal < body.Signature.Parameters.Length
+					&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape))
 			|| !(ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType) || body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
-			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type)))
+			|| body.Signature.Parameters.Any(parameter => !IsSupportedParameter(body, parameter)))
 			return false;
 
 		foreach (var block in body.Blocks)
@@ -140,23 +184,101 @@ internal sealed class MirCallEffects
 		return true;
 	}
 
+	private static bool IsSupportedParameter(MirBody body, HirParameter parameter)
+	{
+		return parameter.PassingMode switch
+		{
+			HirPassingMode.Value => ScalarPrimitiveFacts.IsScalar(parameter.Type),
+			HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference =>
+				body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+				&& (ScalarPrimitiveFacts.IsScalar(reference.Referent) || body.StorageShapes.GetValueOrDefault(reference.Referent) is HirStructShape),
+			_ => false
+		};
+	}
+
 	private static bool IsLocalOperation(MirBody body, MirInstruction instruction)
 	{
 		return instruction switch
 		{
 			MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant
-				or MirDefaultConstant or MirFormDefault or MirBlockParameter or MirStorageBegin or MirInitialize
-				or MirIntegerConvert or MirFloatingConvert or MirScalarUnary or MirScalarBinary or MirLocalAddress => true,
-			MirRead read => IsDirectLocal(body, read.Place),
-			MirStore store => IsDirectLocal(body, store.Place),
+				or MirDefaultConstant or MirFormDefault or MirBlockParameter or MirIntegerConvert or MirFloatingConvert
+				or MirScalarUnary or MirScalarBinary => instruction is MirValueInstruction value && ScalarPrimitiveFacts.IsScalar(value.Type),
+			MirStorageBegin begin => ScalarPrimitiveFacts.IsScalar(body.Locals[begin.Local.Ordinal].Type),
+			MirInitialize initialize => ScalarPrimitiveFacts.IsScalar(body.Locals[initialize.Local.Ordinal].Type),
+			MirLocalAddress => true,
+			MirDereferenceAddress dereference => ReferenceTarget(body, dereference.Reference).HasValue,
+			MirFieldAddress field => PlaceTarget(body, field.Receiver).HasValue,
+			MirBorrow borrow => PlaceTarget(body, borrow.Place).HasValue,
+			MirQualifyReference qualify => ReferenceTarget(body, qualify.Operand).HasValue,
+			MirRead read when body.StorageShapes.GetValueOrDefault(read.Type) is HirReferenceShape => ParameterSlot(body, read.Place).HasValue,
+			MirRead read => ScalarPrimitiveFacts.IsScalar(read.Type) && PlaceTarget(body, read.Place).HasValue,
+			MirStore store => Instruction(body, store.Place) is MirPlaceInstruction place
+				&& ScalarPrimitiveFacts.IsScalar(place.Type) && PlaceTarget(body, store.Place).HasValue,
 			MirIntrinsic intrinsic => intrinsic.Selection.Intrinsic is { } selected && selected.Matches(intrinsic.Selection),
-			MirInvoke => true,
+			MirInvoke call => call.Arguments.Length == call.Selection.Signature.Parameters.Length
+				&& call.Selection.Signature.Parameters.Select((parameter, index) => (parameter, index)).All(entry =>
+					entry.parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(entry.parameter.Type)
+					|| (entry.parameter.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+						&& ReferenceTarget(body, call.Arguments[entry.index]).HasValue),
 			_ => false
 		};
 	}
 
-	private static bool IsDirectLocal(MirBody body, MirPlaceId place)
+	private static ImmutableHashSet<int> DirectWrites(MirBody body)
 	{
-		return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal] is MirLocalAddress;
+		var writes = ImmutableHashSet.CreateBuilder<int>();
+		foreach (var store in body.Blocks.SelectMany(block => block.Instructions.OfType<MirStore>()))
+		{
+			var target = PlaceTarget(body, store.Place);
+			if (target is >= 0)
+				writes.Add(target.Value);
+		}
+
+		return writes.ToImmutable();
+	}
+
+	/// <summary>
+	/// Resolves only stable parameter descriptor reads, qualifications
+	/// and reborrows. No reference slot mutation or phi of references
+	/// is admitted. Minus one denotes private scalar storage.
+	/// </summary>
+	private static int? ReferenceTarget(MirBody body, MirValueId value)
+	{
+		return Instruction(body, value) switch
+		{
+			MirRead read => ParameterSlot(body, read.Place),
+			MirQualifyReference qualify => ReferenceTarget(body, qualify.Operand),
+			MirBorrow borrow => PlaceTarget(body, borrow.Place),
+			_ => null
+		};
+	}
+
+	private static int? PlaceTarget(MirBody body, MirPlaceId place)
+	{
+		return Instruction(body, place) switch
+		{
+			MirLocalAddress local when ScalarPrimitiveFacts.IsScalar(local.Type) => -1,
+			MirDereferenceAddress dereference => ReferenceTarget(body, dereference.Reference),
+			MirFieldAddress field => PlaceTarget(body, field.Receiver),
+			_ => null
+		};
+	}
+
+	private static int? ParameterSlot(MirBody body, MirPlaceId place)
+	{
+		return Instruction(body, place) is MirLocalAddress local
+			&& local.Local.Ordinal < body.Signature.Parameters.Length
+			&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape
+			? local.Local.Ordinal : null;
+	}
+
+	private static MirInstruction Instruction(MirBody body, MirPlaceId place)
+	{
+		return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
+	}
+
+	private static MirInstruction Instruction(MirBody body, MirValueId value)
+	{
+		return body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
 	}
 }

@@ -1,0 +1,33 @@
+/// <summary>
+/// Feature: Transitive may-write summaries retain the source parameter
+/// ordinal of a selected mutable reference. Independent caller storage
+/// is not a possible target of a complete argument origin.
+/// </summary>
+struct Pair
+{
+    int X;
+    int Y;
+}
+
+void Update(refvar Pair item)
+{
+    item.X = 5;
+}
+
+void Forward(refvar Pair first, refvar Pair second)
+{
+    Update(refvar second);
+}
+
+int Calculate()
+{
+    var Pair first(X: 1, Y: 2);
+    var Pair second(X: 3, Y: 4);
+    Forward(refvar first, refvar second);
+    return first.X + second.X - 6;
+}
+
+int main()
+{
+    return Calculate();
+}

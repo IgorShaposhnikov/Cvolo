@@ -546,15 +546,26 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 		if (MayInvokeEffect(block, ordinal))
 		{
-			var targets = instruction switch
+			var writes = instruction is MirInvoke call ? effects?.WrittenParameters(body, call) : null;
+			if (instruction is MirInvoke invocation && writes is not null)
 			{
-				MirStore store => state.Origins.PossibleTargets(body, store.Place, exposed),
-				MirInstallReplacement install => state.Origins.PossibleTargets(body, install.Destination, exposed),
-				_ => exposed
-			};
-			locals = InvalidateExposed(locals, targets);
-			if (instruction is not (MirStore or MirInstallReplacement))
-				origins = origins.InvalidateExposedStorage();
+				var possible = exposed.Union(origins.ExposedStorage);
+				var targets = writes.SelectMany(parameter => origins.PossibleValueTargets(invocation.Arguments[parameter], possible)).ToImmutableHashSet();
+				locals = InvalidateExposed(locals, targets);
+				origins = origins.InvalidateStorage(targets);
+			}
+			else
+			{
+				var targets = instruction switch
+				{
+					MirStore store => state.Origins.PossibleTargets(body, store.Place, exposed),
+					MirInstallReplacement install => state.Origins.PossibleTargets(body, install.Destination, exposed),
+					_ => exposed
+				};
+				locals = InvalidateExposed(locals, targets);
+				if (instruction is not (MirStore or MirInstallReplacement))
+					origins = origins.InvalidateExposedStorage();
+			}
 		}
 
 		foreach (var operand in consumed)
