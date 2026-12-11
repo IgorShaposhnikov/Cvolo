@@ -1018,7 +1018,8 @@ internal static class HirVerifier
 
 				case HirTry attempt:
 				{
-					if (!CheckRegion(attempt.Body, index))
+					if (!ReferenceEquals(attempt.ControlScope.Revision, body.Revision) || attempt.ControlScope.Ordinal < 0
+						|| !regionIds.Add(attempt.ControlScope) || !CheckRegion(attempt.Body, index))
 						return false;
 
 					var errors = new List<TypeIdentity>();
@@ -1191,7 +1192,8 @@ internal static class HirVerifier
 					break;
 
 				case HirFor loop:
-					if (Use(loop.Initializer) is not HirDeclaration || Operand(loop.Condition) is not { } forTest
+					if (!ReferenceEquals(loop.InitializerScope.Revision, body.Revision) || loop.InitializerScope.Ordinal < 0
+						|| !regionIds.Add(loop.InitializerScope) || Use(loop.Initializer) is not HirDeclaration || Operand(loop.Condition) is not { } forTest
 						|| !forTest.Type.Equals(TypeSymbol.Bool.Identity) || !CheckRegion(loop.Body, index)
 						|| !IsLoopIncrement(Use(loop.Increment)) || loop.Initializer.Ordinal >= loop.Condition.Ordinal
 						|| loop.Condition.Ordinal >= loop.Increment.Ordinal

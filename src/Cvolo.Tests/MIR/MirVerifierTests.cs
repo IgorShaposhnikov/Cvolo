@@ -160,14 +160,12 @@ public sealed class MirVerifierTests : CompilerTestBase
 	/// Guarded or not yet lowered operation families remain explicitly
 	/// unavailable; no partially constructed graph is published.
 	/// </summary>
-	[Theory]
-	[InlineData("DefaultFunctionParameters/ScalarNumericBoundBody.cvl", "Calculate")]
-	[InlineData("DefiniteAssignment/StructuredBoundBody.cvl", "Calculate")]
-	public void UnsupportedFamiliesDoNotPublishGraph(string file, string name)
+	[Fact]
+	public void UnsupportedFamiliesDoNotPublishGraph()
 	{
-		var (_, context) = AnalyzeProject(file);
+		var (_, context) = AnalyzeProject("DefaultFunctionParameters/ScalarNumericBoundBody.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		var result = Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(input));
 		Assert.Equal(MirUnavailableKind.UnsupportedOperation, result.Kind);

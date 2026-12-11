@@ -20,6 +20,7 @@ internal sealed class MirBuilder(HirBody source)
 	private readonly MirGraphRevision _revision = new();
 	private readonly List<Draft> _blocks = [];
 	private readonly Dictionary<HirRegionId, MirScope> _scopes = [];
+	private readonly List<MirCleanupAction> _cleanupActions = [];
 	private Draft? _current;
 	private bool _frozen;
 
@@ -28,15 +29,30 @@ internal sealed class MirBuilder(HirBody source)
 
 	internal void AddScope(HirRegion region, HirRegionId? parent)
 	{
+		AddScope(region.Id, region.Origin, parent);
+	}
+
+	internal void AddScope(HirRegionId id, HirOrigin origin, HirRegionId? parent)
+	{
 		RequireMutable();
-		if (!ReferenceEquals(region.Id.Revision, source.Revision)
+		if (!ReferenceEquals(id.Revision, source.Revision)
 			|| parent is { } enclosing && !_scopes.ContainsKey(enclosing)
-			|| parent is null && region.Id != source.Root.Id)
+			|| parent is null && id != source.Root.Id)
 		{
 			throw new InvalidOperationException("Invalid MIR lexical scope.");
 		}
 
-		_scopes.Add(region.Id, new MirScope(region.Id, parent, region.Origin));
+		_scopes.Add(id, new MirScope(id, parent, origin));
+	}
+
+	internal void AddCleanupAction(MirCleanupAction action)
+	{
+		RequireMutable();
+		if (GetBlock(action.Entry).Scope != action.Scope || !_scopes.ContainsKey(action.Scope)
+			|| _cleanupActions.Any(existing => existing.Scope == action.Scope))
+			throw new InvalidOperationException("Invalid or duplicate MIR cleanup action.");
+
+		_cleanupActions.Add(action);
 	}
 
 	internal MirBlockId CreateBlock(HirRegionId scope)
@@ -114,7 +130,9 @@ internal sealed class MirBuilder(HirBody source)
 		return new MirBody(_revision, source.Revision, source.Signature, source.NativeIntegerBits, source.Locals,
 			source.Root.Id, _scopes.Values.ToImmutableArray(), entry, blocks.MoveToImmutable())
 		{
-			StorageShapes = source.StorageShapes
+			StorageShapes = source.StorageShapes,
+			CleanupActions = _cleanupActions.ToImmutableArray(),
+			GlobalStorage = source.GlobalStorage
 		};
 	}
 

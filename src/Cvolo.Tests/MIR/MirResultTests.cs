@@ -194,7 +194,11 @@ public sealed class MirResultTests : CompilerTestBase
 
 		var cleanup = Assert.Single(graph.Blocks, block => block.Scope == attempt.Finally!.Id);
 		var unmatched = graph.Blocks[selection.WhenFalse.Target.Ordinal];
-		Assert.Equal(cleanup.Id, Assert.IsType<MirGoto>(unmatched.Terminator).Edge.Target);
+		var invocation = Assert.IsType<MirEnterCleanup>(unmatched.Terminator);
+		Assert.Equal(cleanup.Id, invocation.Entry.Target);
+		Assert.Null(invocation.Staged);
+		var resumed = Assert.IsType<MirResumeCleanup>(cleanup.Terminator);
+		Assert.Contains(resumed.Routes, route => route.Invocation == unmatched.Id);
 		Assert.Single(cleanup.Instructions.OfType<MirStore>());
 	}
 

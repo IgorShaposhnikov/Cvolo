@@ -91,13 +91,15 @@ internal sealed class MirControlFlow
 		return new MirControlFlow(predecessors, dominators);
 	}
 
-	private static IEnumerable<MirEdge> Successors(MirTerminator terminator)
+	internal static IEnumerable<MirEdge> Successors(MirTerminator terminator)
 	{
 		return terminator switch
 		{
 			MirGoto jump => [jump.Edge],
 			MirBranch branch => [branch.WhenTrue, branch.WhenFalse],
 			MirResultBranch result => [result.Ok, result.Err],
+			MirEnterCleanup cleanup => [cleanup.Entry],
+			MirResumeCleanup resume when !resume.Routes.IsDefault => resume.Routes.Select(route => route is null ? null! : route.Continuation),
 			_ => []
 		};
 	}

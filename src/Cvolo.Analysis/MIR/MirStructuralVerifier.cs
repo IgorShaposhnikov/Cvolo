@@ -21,6 +21,11 @@ internal static class MirStructuralVerifier
 			return false;
 		}
 
+		if (body.GlobalStorage.Any(pair => !pair.Key.Equals(pair.Value.Identity) || !pair.Key.IsNominalDeclaration
+			|| !ReferenceEquals(pair.Key.Universe, body.Signature.Callable.Universe) || string.IsNullOrWhiteSpace(pair.Value.QualifiedName)
+			|| pair.Value.IsForeign || pair.Value.ForeignLinkage is not null || !MirTypeContracts.SupportsValue(pair.Value.Type, body.StorageShapes)))
+			return false;
+
 		var scopes = new Dictionary<HirRegionId, MirScope>();
 		foreach (var scope in body.Scopes)
 		{
@@ -81,7 +86,11 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var flow = MirControlFlow.Create(body);
-		return flow is not null && body.Blocks.All(VerifyBlock);
+		if (flow is null)
+			return false;
+
+		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
+		return cleanup is not null && body.Blocks.All(VerifyBlock) && MirCleanupActivationVerifier.IsValid(body, scopes);
 
 		bool OriginIsValid(HirOrigin origin)
 		{
@@ -113,6 +122,17 @@ internal static class MirStructuralVerifier
 					case MirStorageBegin:
 						break;
 
+					case MirFinallyActivate:
+						break;
+
+					case MirDeferRegister registration when !registration.Captures.IsDefault
+						&& registration.Captures.All(capture => GetLocal(capture) is { IsParameter: false, IsMutable: false }
+							&& LocalAvailable(capture, index)):
+						break;
+
+					case MirCleanupValue staged when cleanup!.IsContinuationValue(block.Id, index, staged):
+						break;
+
 					case MirInitialize initialize when LocalAvailable(initialize.Local, index)
 						&& GetLocal(initialize.Local) is { IsParameter: false } local && Value(initialize.Value, index) is { } initial
 						&& initial.Type.Equals(local.Type):
@@ -120,6 +140,9 @@ internal static class MirStructuralVerifier
 
 					case MirLocalAddress address when GetLocal(address.Local) is { } addressed && LocalAvailable(address.Local, index)
 						&& addressed.Type.Equals(address.Type) && addressed.IsMutable == address.IsWritable:
+						break;
+
+					case MirGlobalAddress address when ValidGlobal(address):
 						break;
 
 					case MirRead read when Place(read.Place, index) is { } readPlace && readPlace.Type.Equals(read.Type):
@@ -202,6 +225,13 @@ internal static class MirStructuralVerifier
 						&& body.StorageShapes.GetValueOrDefault(tagged.Type) is HirResultShape
 						&& resultBranch.Ok.Target != resultBranch.Err.Target && VerifyEdge(resultBranch.Ok) && VerifyEdge(resultBranch.Err);
 
+				case MirEnterCleanup enter:
+					return (enter.Staged is not { } staged || Value(staged, block.Instructions.Length) is not null)
+						&& VerifyEdge(enter.Entry);
+
+				case MirResumeCleanup resume:
+					return !resume.Routes.IsDefaultOrEmpty && resume.Routes.All(route => VerifyEdge(route.Continuation));
+
 				case MirReturn returned:
 					return !returned.ExitedScopes.IsDefault && returned.ExitedScopes.SequenceEqual(scopePath)
 						&& (returned.Value is { } result
@@ -245,6 +275,7 @@ internal static class MirStructuralVerifier
 			bool LocalAvailable(HirLocalId id, int use)
 			{
 				return GetLocal(id) is { } local && scopePath.Contains(declarations[id])
+					&& cleanup!.AllowsLocal(scopePath, declarations[id], id)
 					&& (local.IsParameter || declarationSites.TryGetValue(id, out var site) && Available(site.Block, site.Ordinal, use));
 			}
 
@@ -257,9 +288,21 @@ internal static class MirStructuralVerifier
 
 			MirPlaceInstruction? Place(MirPlaceId id, int use)
 			{
-				return Available(id.Block, id.Ordinal, use)
-					&& body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] is MirLocalAddress address
-					&& LocalAvailable(address.Local, use) ? address : null;
+				if (!Available(id.Block, id.Ordinal, use))
+					return null;
+
+				return body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] switch
+				{
+					MirLocalAddress address when LocalAvailable(address.Local, use) => address,
+					MirGlobalAddress address when ValidGlobal(address) => address,
+					_ => null
+				};
+			}
+
+			bool ValidGlobal(MirGlobalAddress address)
+			{
+				return body.GlobalStorage.TryGetValue(address.Global, out var global) && global.Type.Equals(address.Type)
+					&& global.IsMutable == address.IsWritable;
 			}
 
 			bool Before(MirValueId earlier, MirValueId later)

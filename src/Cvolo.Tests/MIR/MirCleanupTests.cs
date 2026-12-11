@@ -1,0 +1,393 @@
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Tests.Core;
+
+namespace Cvolo.Tests.MIR;
+
+public sealed class MirCleanupTests : CompilerTestBase
+{
+	private const string ErrorDefers = "Finally/BoundResultErrorDefers.cvl";
+	private const string ReturnCleanup = "Finally/BoundMirCleanupReturn.cvl";
+
+	/// <summary>
+	/// The actual checked failure route executes only actions registered
+	/// before that step. A normal path executes every registration, in LIFO
+	/// order. Each source action has one graph body across all exits.
+	/// </summary>
+	[Theory]
+	[InlineData(1)]
+	[InlineData(2)]
+	[InlineData(3)]
+	public void CheckedErrorDischargesOnlyActivatedDefers(int activeCount)
+	{
+		var (hir, graph) = Lower(ErrorDefers, "Run");
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var defers = attempt.Body.Statements.Select(hir.GetOperation).OfType<HirDefer>().ToArray();
+		Assert.Equal(3, defers.Length);
+
+		var registrations = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>()).ToArray();
+		Assert.Equal(defers.Length, registrations.Length);
+		foreach (var defer in defers)
+		{
+			var registered = Assert.Single(registrations, registration => registration.Registration == defer.Id);
+			Assert.Equal(defer.Action.Id, registered.Action);
+			Assert.Equal(defer.Captures.ToArray(), registered.Captures.ToArray());
+			Assert.Single(graph.CleanupActions, action => action.Scope == defer.Action.Id);
+		}
+
+		var choices = activeCount switch
+		{
+			1 => new[] { false },
+			2 => new[] { true, false },
+			_ => new[] { true, true }
+		};
+		var path = Trace(graph, choices, []);
+		var expected = defers.Take(activeCount).Reverse().Select(defer => defer.Action.Id).Append(attempt.Finally!.Id);
+		Assert.Equal(expected, path.Cleanups.Select(item => item.Enter.Action));
+
+		foreach (var invocation in path.Cleanups.Take(activeCount))
+		{
+			if (activeCount < defers.Length)
+				Assert.NotNull(invocation.Enter.Staged);
+			else
+				Assert.Null(invocation.Enter.Staged);
+		}
+
+		Assert.Null(path.Cleanups[^1].Enter.Staged);
+		Assert.Equal(activeCount < defers.Length ? 2 : 1, path.Calls.Count(call =>
+			call.Block.Scope == attempt.Finally!.Id || call.Block.Scope == Assert.Single(attempt.Catches).Body.Id));
+		Assert.Null(path.Return.Value);
+	}
+
+	/// <summary>
+	/// A return expression is read before finally and defer. The very same
+	/// staged value travels through both action continuations. The normal
+	/// error handler path enters finally with no fabricated return value.
+	/// </summary>
+	[Fact]
+	public void ReturnAndNormalContinuationShareFinallyAndDefer()
+	{
+		var (hir, graph) = Lower(ReturnCleanup, "Compute");
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var expected = new[] { attempt.Finally!.Id, defer.Action.Id };
+
+		var success = Trace(graph, [true], []);
+		Assert.Equal(expected, success.Cleanups.Select(item => item.Enter.Action));
+		var finallyEntry = success.Cleanups[0];
+		var staged = finallyEntry.Enter.Staged!.Value;
+		Assert.IsType<MirRead>(Instruction(graph, staged));
+		Assert.Equal(finallyEntry.Block.Id, staged.Block);
+
+		var deferEntry = success.Cleanups[1];
+		var afterFinally = Assert.IsType<MirCleanupValue>(Instruction(graph, deferEntry.Enter.Staged!.Value));
+		Assert.Equal(finallyEntry.Block.Id, afterFinally.Invocation);
+		var afterDefer = Assert.IsType<MirCleanupValue>(Instruction(graph, success.Return.Value!.Value));
+		Assert.Equal(deferEntry.Block.Id, afterDefer.Invocation);
+
+		var failure = Trace(graph, [false], [true]);
+		Assert.Equal(expected, failure.Cleanups.Select(item => item.Enter.Action));
+		Assert.Null(failure.Cleanups[0].Enter.Staged);
+		Assert.IsType<MirRead>(Instruction(graph, failure.Cleanups[1].Enter.Staged!.Value));
+		Assert.IsType<MirCleanupValue>(Instruction(graph, failure.Return.Value!.Value));
+
+		foreach (var action in graph.CleanupActions)
+		{
+			var entry = graph.Blocks[action.Entry.Ordinal];
+			Assert.Single(entry.Instructions.OfType<MirInvoke>());
+			var resume = Assert.IsType<MirResumeCleanup>(entry.Terminator);
+			Assert.True(resume.Routes.Length >= 2);
+		}
+	}
+
+	/// <summary>
+	/// Cleanup routes are revision-local, have exactly one matching resume,
+	/// and deliver the actual staged type. A missing defer registration
+	/// cannot be treated as a harmless no-op.
+	/// </summary>
+	[Theory]
+	[InlineData("missing-route")]
+	[InlineData("stale-route")]
+	[InlineData("wrong-stage-type")]
+	[InlineData("missing-registration")]
+	public void RejectsMalformedCleanupRoutes(string fault)
+	{
+		var (hir, graph) = Lower(ReturnCleanup, "Compute");
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var action = Assert.Single(graph.CleanupActions, candidate => candidate.Scope == attempt.Finally!.Id);
+		var block = graph.Blocks[action.Entry.Ordinal];
+		var resume = Assert.IsType<MirResumeCleanup>(block.Terminator);
+		var stagedRoute = Assert.Single(resume.Routes, route => Assert.IsType<MirEnterCleanup>(
+			graph.Blocks[route.Invocation.Ordinal].Terminator).Staged is not null);
+
+		switch (fault)
+		{
+			case "missing-route":
+				block = block with { Terminator = resume with { Routes = resume.Routes.Remove(stagedRoute) } };
+				break;
+
+			case "stale-route":
+			{
+				var stale = new MirBlockId(new MirGraphRevision(), stagedRoute.Invocation.Ordinal);
+				block = block with { Terminator = resume with { Routes = resume.Routes.SetItem(resume.Routes.IndexOf(stagedRoute), stagedRoute with { Invocation = stale }) } };
+				break;
+			}
+
+			case "wrong-stage-type":
+			{
+				var target = graph.Blocks[stagedRoute.Continuation.Target.Ordinal];
+				var value = Assert.IsType<MirCleanupValue>(target.Instructions[0]);
+				target = target with { Instructions = target.Instructions.SetItem(0, value with { Type = TypeSymbol.Bool.Identity }) };
+				graph = graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, target) };
+				break;
+			}
+
+			case "missing-registration":
+			{
+				var registration = graph.Blocks.SelectMany(candidate => candidate.Instructions.OfType<MirDeferRegister>()).Single();
+				var registrationBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(registration));
+				registrationBlock = registrationBlock with
+				{
+					Instructions = registrationBlock.Instructions.SetItem(registrationBlock.Instructions.IndexOf(registration),
+						new MirIntegerConstant(registration.Origin, TypeSymbol.Int.Identity, 0))
+				};
+				graph = graph with { Blocks = graph.Blocks.SetItem(registrationBlock.Id.Ordinal, registrationBlock) };
+				break;
+			}
+
+			default:
+				throw new ArgumentOutOfRangeException(nameof(fault));
+		}
+
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) };
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
+	/// The same source fixture provides an independent legacy execution
+	/// oracle until the verified native MIR cutover.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ReturnCleanupPreservesNativeExecution(string optimization)
+	{
+		var (exitCode, stdout, stderr) = RunCompiler(ReturnCleanup, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, ReturnCleanup);
+		var (runCode, _) = ExecuteBinary("BoundMirCleanupReturn", "Finally");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// The actual while fixture has a continue on its first success, a
+	/// break on its second success and a separate checked-error break.
+	/// Every transfer runs the same finally body before reaching the
+	/// loop test or exit, without staging an unrelated value.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void LoopExitRunsFinallyBeforeItsActualDestination(bool checkedSuccess)
+	{
+		var (hir, graph) = Lower("Finally/BoundResultCleanupOnExit.cvl", "Iterate");
+		var loop = Assert.Single(hir.Operations.OfType<HirWhile>());
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var test = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch candidate && candidate.Origin == loop.Origin);
+		var branch = Assert.IsType<MirBranch>(test.Terminator);
+		var exit = branch.WhenFalse.Target;
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.Equal(attempt.Finally!.Id, action.Scope);
+		var cleanup = graph.Blocks[action.Entry.Ordinal];
+		var resume = Assert.IsType<MirResumeCleanup>(cleanup.Terminator);
+		Assert.Equal(3, resume.Routes.Length);
+		Assert.All(resume.Routes, route => Assert.Null(Assert.IsType<MirEnterCleanup>(graph.Blocks[route.Invocation.Ordinal].Terminator).Staged));
+		var destinations = resume.Routes.Select(route => Assert.IsType<MirGoto>(graph.Blocks[route.Continuation.Target.Ordinal].Terminator).Edge).ToArray();
+		Assert.Single(destinations, edge => edge.Target == test.Id);
+		Assert.Equal(2, destinations.Count(edge => edge.Target == exit));
+		Assert.All(destinations, edge => Assert.Contains(loop.Body.Id, edge.ExitedScopes));
+		Assert.Contains(cleanup.Instructions, instruction => instruction is MirGlobalAddress);
+
+		var path = checkedSuccess ? Trace(graph, [true, true], [true, true, true, false])
+			: Trace(graph, [false], [true]);
+		Assert.Equal(checkedSuccess ? 2 : 1, path.Cleanups.Count);
+		Assert.All(path.Cleanups, item => Assert.Equal(action.Scope, item.Enter.Action));
+	}
+
+	/// <summary>
+	/// Each loop activation registers and discharges its own defer.
+	/// Continue reaches the increment only after finally and defer;
+	/// break leaves the initializer scope without running the increment.
+	/// </summary>
+	[Fact]
+	public void ForIterationRunsItsCleanupBeforeContinueAndBreak()
+	{
+		var (hir, graph) = Lower("Finally/BoundMirLoopCleanup.cvl", "Iterate");
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		Assert.DoesNotContain(loop.Body.Statements.Select(hir.GetOperation), operation => operation is HirBlock block && block.Body.Statements.IsEmpty);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var increment = Assert.Single(graph.Blocks, block => block.Scope == loop.InitializerScope
+			&& block.Instructions.OfType<MirStore>().Any(store => store.Origin == hir.GetOperation(loop.Increment).Origin));
+		var path = Trace(graph, [true, true], [true, true, true, false]);
+		Assert.Equal(new[] { attempt.Finally!.Id, defer.Action.Id, attempt.Finally.Id, defer.Action.Id },
+			path.Cleanups.Select(item => item.Enter.Action));
+		var deferred = graph.Blocks[Assert.Single(graph.CleanupActions, action => action.Scope == defer.Action.Id).Entry.Ordinal];
+		var resume = Assert.IsType<MirResumeCleanup>(deferred.Terminator);
+		var edges = resume.Routes.Select(route => Assert.IsType<MirGoto>(graph.Blocks[route.Continuation.Target.Ordinal].Terminator).Edge).ToArray();
+		var next = Assert.Single(edges, edge => edge.Target == increment.Id);
+		Assert.Contains(loop.Body.Id, next.ExitedScopes);
+		Assert.DoesNotContain(loop.InitializerScope, next.ExitedScopes);
+		Assert.All(edges.Where(edge => edge.Target != increment.Id), edge => Assert.Contains(loop.InitializerScope, edge.ExitedScopes));
+	}
+
+	/// <summary>
+	/// A continue bypassing an activated defer is invalid even if the
+	/// corresponding scope edge is otherwise well formed. The activation
+	/// verifier follows the real resume route, not all possible continuations.
+	/// </summary>
+	[Fact]
+	public void RejectsSkippedIterationDefer()
+	{
+		var (hir, graph) = Lower("Finally/BoundMirLoopCleanup.cvl", "Iterate");
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var plan = Assert.Single(graph.CleanupActions, action => action.Scope == defer.Action.Id);
+		var resume = Assert.IsType<MirResumeCleanup>(graph.Blocks[plan.Entry.Ordinal].Terminator);
+		var route = Assert.Single(resume.Routes, candidate =>
+			Assert.IsType<MirGoto>(graph.Blocks[candidate.Continuation.Target.Ordinal].Terminator).Edge.Target
+				== graph.Blocks.Single(block => block.Scope == Assert.Single(hir.Operations.OfType<HirFor>()).InitializerScope
+					&& block.Instructions.OfType<MirStore>().Any()).Id);
+		var invocation = graph.Blocks[route.Invocation.Ordinal];
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		var jump = Assert.IsType<MirGoto>(graph.Blocks[route.Continuation.Target.Ordinal].Terminator);
+		var edge = MirScopeTransitions.Between(scopes, invocation.Scope, graph.Blocks[jump.Edge.Target.Ordinal].Scope, jump.Edge.Target);
+		invocation = invocation with { Terminator = new MirGoto(invocation.Terminator.Origin, edge) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(invocation.Id.Ordinal, invocation) };
+		Assert.False(MirCleanupActivationVerifier.IsValid(graph, scopes));
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
+	/// Bypassing finally on a normal catch exit cannot be repaired by
+	/// discharging an unrelated outer defer or by the eventual return.
+	/// </summary>
+	[Fact]
+	public void RejectsSkippedFinallyAtControlScopeExit()
+	{
+		var (hir, graph) = Lower(ReturnCleanup, "Compute");
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var action = Assert.Single(graph.CleanupActions, candidate => candidate.Scope == attempt.Finally!.Id);
+		var activation = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirFinallyActivate>().Any());
+		Assert.Equal(attempt.ControlScope, activation.Scope);
+		Assert.Equal(action.Scope, Assert.Single(activation.Instructions.OfType<MirFinallyActivate>()).Action);
+		Assert.Equal(attempt.ControlScope, graph.Scopes.Single(scope => scope.Id == action.Scope).Parent);
+		var resume = Assert.IsType<MirResumeCleanup>(graph.Blocks[action.Entry.Ordinal].Terminator);
+		var handler = Assert.Single(attempt.Catches);
+		var route = Assert.Single(resume.Routes, candidate => graph.Blocks[candidate.Invocation.Ordinal].Scope == handler.Body.Id
+			&& Assert.IsType<MirEnterCleanup>(graph.Blocks[candidate.Invocation.Ordinal].Terminator).Staged is null);
+		var invocation = graph.Blocks[route.Invocation.Ordinal];
+		var continuation = graph.Blocks[route.Continuation.Target.Ordinal];
+		var next = Assert.IsType<MirGoto>(continuation.Terminator).Edge;
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		var bypass = MirScopeTransitions.Between(scopes, invocation.Scope, graph.Blocks[next.Target.Ordinal].Scope, next.Target);
+		Assert.Contains(attempt.ControlScope, bypass.ExitedScopes);
+		invocation = invocation with { Terminator = new MirGoto(invocation.Terminator.Origin, bypass) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(invocation.Id.Ordinal, invocation) };
+		Assert.False(MirCleanupActivationVerifier.IsValid(graph, scopes));
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
+	/// The native baseline checks exact order and repeated activation
+	/// independently of the MIR graph inspection.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ForCleanupPreservesNativeExecution(string optimization)
+	{
+		const string file = "Finally/BoundMirLoopCleanup.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundMirLoopCleanup", "Finally");
+		Assert.Equal(0, runCode);
+	}
+
+	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
+	{
+		var (_, context) = AnalyzeProject(file, prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var result = MirLowerer.Lower(input);
+		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+		var graph = Assert.IsType<MirLoweredBody>(result).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph));
+		return (input.Body, graph);
+	}
+
+	private sealed record PathTrace(List<(MirBlock Block, MirEnterCleanup Enter)> Cleanups,
+		List<(MirBlock Block, MirInvoke Call)> Calls, MirReturn Return);
+
+	/// <summary>
+	/// Walks only the chosen graph edges, including exact cleanup routes.
+	/// Branch decisions are supplied by the test; this is not an interpreter
+	/// of arithmetic, storage, calls or source semantics.
+	/// </summary>
+	private static PathTrace Trace(MirBody graph, bool[] checkedResults, bool[] conditions)
+	{
+		var results = new Queue<bool>(checkedResults);
+		var predicates = new Queue<bool>(conditions);
+		var active = new Stack<MirBlockId>();
+		var cleanups = new List<(MirBlock Block, MirEnterCleanup Enter)>();
+		var calls = new List<(MirBlock Block, MirInvoke Call)>();
+		var current = graph.Entry;
+		for (var step = 0; step < graph.Blocks.Length * 4; step++)
+		{
+			var block = graph.Blocks[current.Ordinal];
+			calls.AddRange(block.Instructions.OfType<MirInvoke>().Select(call => (block, call)));
+			switch (block.Terminator)
+			{
+				case MirGoto jump:
+					current = jump.Edge.Target;
+					break;
+
+				case MirResultBranch branch:
+					current = results.Dequeue() ? branch.Ok.Target : branch.Err.Target;
+					break;
+
+				case MirBranch branch:
+					current = predicates.Dequeue() ? branch.WhenTrue.Target : branch.WhenFalse.Target;
+					break;
+
+				case MirEnterCleanup enter:
+					active.Push(block.Id);
+					cleanups.Add((block, enter));
+					current = enter.Entry.Target;
+					break;
+
+				case MirResumeCleanup resume:
+					var route = active.Pop();
+					current = Assert.Single(resume.Routes, candidate => candidate.Invocation == route).Continuation.Target;
+					break;
+
+				case MirReturn returned:
+					Assert.Empty(active);
+					Assert.Empty(results);
+					Assert.Empty(predicates);
+					return new PathTrace(cleanups, calls, returned);
+
+				default:
+					throw new InvalidOperationException("Unexpected terminator in scalar cleanup trace.");
+			}
+		}
+
+		throw new InvalidOperationException("Cleanup trace did not reach a return.");
+	}
+
+	private static MirInstruction Instruction(MirBody graph, MirValueId id)
+	{
+		Assert.Same(graph.Revision, id.Block.Revision);
+		return graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal];
+	}
+}

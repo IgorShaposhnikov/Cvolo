@@ -541,7 +541,11 @@ internal sealed record HirCatchRegion(HirCatchPattern Pattern, HirLocalId? Bindi
 /// exits the try. Finally is a cleanup region on every exit, to be elaborated
 /// by MIR using the same cleanup machinery as defer.
 /// </summary>
-internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegion Body,
+/// <summary>
+/// The control scope encloses the success region, dispatch, handlers and
+/// finally, retaining the pending finally obligation until the actual exit.
+/// </summary>
+internal sealed record HirTry(HirOperationId Id, HirOrigin Origin, HirRegionId ControlScope, HirRegion Body,
 	ImmutableArray<HirCatchRegion> Catches, HirRegion? Finally, ImmutableArray<TypeIdentity> ErrorAlternatives) : HirOperation(Id, Origin);
 
 internal sealed record HirAssignment(HirOperationId Id, HirOrigin Origin, HirOperationId Place, HirOperationId Value) : HirOperation(Id, Origin)
@@ -634,7 +638,7 @@ internal sealed record HirWhile(HirOperationId Id, HirOrigin Origin, HirOperatio
 /// The initializer introduces a local in the loop scope. The increment runs
 /// after normal body completion or a continue targeting this loop, not a break.
 /// </summary>
-internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirOperationId Initializer, HirOperationId Condition,
+internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirRegionId InitializerScope, HirOperationId Initializer, HirOperationId Condition,
 	HirRegion Body, HirOperationId Increment) : HirOperation(Id, Origin);
 
 /// <summary>

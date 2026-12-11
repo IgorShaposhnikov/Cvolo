@@ -24,7 +24,26 @@ internal readonly record struct MirPlaceId(MirBlockId Block, int Ordinal);
 /// </summary>
 internal sealed record MirScope(HirRegionId Id, HirRegionId? Parent, HirOrigin Origin);
 
+/// <summary>
+/// One normalized cleanup body shared by its actual invocation routes.
+/// A registration identifies a defer; a null registration identifies finally.
+/// </summary>
+internal sealed record MirCleanupAction(HirRegionId Scope, MirBlockId Entry, HirOperationId? Registration, HirOrigin Origin);
+
 internal abstract record MirInstruction(HirOrigin Origin);
+
+/// <summary>
+/// Activates finally on entry to its enclosing try control scope. This
+/// obligation survives ordinary Result dispatch into any matching catch.
+/// </summary>
+internal sealed record MirFinallyActivate(HirOrigin Origin, HirRegionId Action) : MirInstruction(Origin);
+
+/// <summary>
+/// Activates the non-targeted deferred action for this lexical scope.
+/// Captures are the immutable snapshots established at registration.
+/// </summary>
+internal sealed record MirDeferRegister(HirOrigin Origin, HirOperationId Registration, HirRegionId Action,
+	ImmutableArray<HirLocalId> Captures) : MirInstruction(Origin);
 
 /// <summary>
 /// The instruction ordinal identifies its evaluated result. The initial
@@ -43,6 +62,12 @@ internal sealed record MirFloatingConstant(HirOrigin Origin, TypeIdentity Type, 
 /// initialized with a synthesized default.
 /// </summary>
 internal sealed record MirBlockParameter(HirOrigin Origin, TypeIdentity Type) : MirValueInstruction(Origin, Type);
+
+/// <summary>
+/// Recovers the actual staged operand on the unique continuation selected
+/// by a cleanup resume. No ordinary value is manufactured for unstaged routes.
+/// </summary>
+internal sealed record MirCleanupValue(HirOrigin Origin, TypeIdentity Type, MirBlockId Invocation) : MirValueInstruction(Origin, Type);
 
 internal sealed record MirEnumConstant(HirOrigin Origin, TypeIdentity Type, int VariantOrdinal) : MirValueInstruction(Origin, Type);
 internal sealed record MirEnumTest(HirOrigin Origin, MirValueId Operand, int VariantOrdinal) : MirValueInstruction(Origin, TypeSymbol.Bool.Identity);
@@ -74,6 +99,11 @@ internal sealed record MirInvoke(HirOrigin Origin, TypeIdentity Type, HirCallSel
 /// Initialize are also distinct: a declaration need not initialize storage.
 /// </summary>
 internal sealed record MirLocalAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, HirLocalId Local) : MirPlaceInstruction(Origin, Type, IsWritable);
+/// <summary>
+/// Addresses the selected internal global storage without resolving its
+/// source name or copying the current value.
+/// </summary>
+internal sealed record MirGlobalAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, TypeIdentity Global) : MirPlaceInstruction(Origin, Type, IsWritable);
 internal sealed record MirRead(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place) : MirValueInstruction(Origin, Type);
 internal sealed record MirStorageBegin(HirOrigin Origin, HirLocalId Local) : MirInstruction(Origin);
 internal sealed record MirInitialize(HirOrigin Origin, HirLocalId Local, MirValueId Value) : MirInstruction(Origin);
@@ -97,6 +127,22 @@ internal sealed record MirBranch(HirOrigin Origin, MirValueId Condition, MirEdge
 /// same evaluated operand identity; this is not exception unwinding.
 /// </summary>
 internal sealed record MirResultBranch(HirOrigin Origin, MirValueId Result, MirEdge Ok, MirEdge Err) : MirTerminator(Origin);
+/// <summary>
+/// Enters a shared action and captures its invocation identity and optional
+/// already evaluated continuation value. The invocation block is the route
+/// identity within this revision; this transfer has no direct normal bypass.
+/// </summary>
+internal sealed record MirEnterCleanup(HirOrigin Origin, HirRegionId Action, MirEdge Entry, MirValueId? Staged) : MirTerminator(Origin);
+
+internal sealed record MirCleanupRoute(MirBlockId Invocation, MirEdge Continuation);
+
+/// <summary>
+/// Continues on the exact route established by the active cleanup invocation,
+/// not on an arbitrary successor. The corresponding continuation recovers
+/// any staged value through MirCleanupValue.
+/// </summary>
+internal sealed record MirResumeCleanup(HirOrigin Origin, HirRegionId Action, ImmutableArray<MirCleanupRoute> Routes) : MirTerminator(Origin);
+
 internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin);
 
 internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);
@@ -111,6 +157,8 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 	MirBlockId Entry, ImmutableArray<MirBlock> Blocks)
 {
 	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } = ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
+	internal ImmutableArray<MirCleanupAction> CleanupActions { get; init; } = [];
+	internal ImmutableDictionary<TypeIdentity, HirGlobalStorage> GlobalStorage { get; init; } = ImmutableDictionary<TypeIdentity, HirGlobalStorage>.Empty;
 }
 
 internal abstract record MirLoweringResult;
