@@ -145,6 +145,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An error is transferred through registered defer actions into the
+	/// named catch owner. The active error payload drops once, before finally.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CheckedErrorOwnerExecutesHandlerCleanup(string optimization)
+	{
+		const string name = "BoundCheckedErrorOwner";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n20\n30\n50\n10\n30\n40\n7\n50", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Direct calls and returns transport actual array state with one stable
 	/// internal ABI for fully-live and partial callers.
 	/// </summary>

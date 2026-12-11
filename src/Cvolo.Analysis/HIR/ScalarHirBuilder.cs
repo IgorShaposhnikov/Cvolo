@@ -1916,6 +1916,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (BindRegion(clause.Body, NewRegion(), nested: false) is not { } handler)
 					return null;
 
+				if (binding is { } owner && IsCleanupLocal(owner))
+					handler = handler with { OwnedCleanup = handler.OwnedCleanup.Add(owner) };
+
 				catches.Add(new HirCatchRegion(pattern, binding, handler));
 			}
 			finally

@@ -1140,6 +1140,41 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, ok) }, out _));
 	}
 
+	/// <summary>
+	/// Err remains an owned value while the success-region defer runs.
+	/// Its continuation forwards the actual error to a handler local
+	/// that participates in lexical destruction before finally.
+	/// </summary>
+	[Fact]
+	public void CheckedErrorOwnerSurvivesCleanupAndBindsHandler()
+	{
+		var (hir, graph) = Lower("BoundCheckedErrorOwner", "RunCheckedErrorOwner", prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var handler = Assert.Single(attempt.Catches);
+		var binding = Assert.IsType<HirLocalId>(handler.Binding);
+		Assert.Equal(binding, Assert.Single(handler.Body.OwnedCleanup));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var payload = Assert.Single(err.Instructions.OfType<MirResultPayload>());
+		Assert.True(MirTypeContracts.IsOwned(payload.Type, graph.StorageShapes));
+		var staged = new MirValueId(err.Id, err.Instructions.IndexOf(payload));
+		var enter = Assert.IsType<MirEnterCleanup>(err.Terminator);
+		Assert.Equal(staged, enter.Staged);
+		var resume = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirCleanupValue>()));
+		Assert.Equal(payload.Type, resume.Type);
+		Assert.Equal(err.Id, resume.Invocation);
+
+		var entry = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirInitialize>().Any(init => init.Local == binding));
+		var parameter = Assert.IsType<MirBlockParameter>(entry.Instructions[0]);
+		Assert.Equal(payload.Type, parameter.Type);
+		Assert.Equal(new MirValueId(entry.Id, 0), Assert.Single(entry.Instructions.OfType<MirInitialize>()).Value);
+		var scope = Assert.Single(graph.Scopes, scope => scope.Id == entry.Scope);
+		Assert.Contains(binding, scope.OwnedCleanup);
+
+		var invalid = scope with { OwnedCleanup = scope.OwnedCleanup.Remove(binding) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Scopes = graph.Scopes.SetItem(graph.Scopes.IndexOf(scope), invalid) }, out _));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

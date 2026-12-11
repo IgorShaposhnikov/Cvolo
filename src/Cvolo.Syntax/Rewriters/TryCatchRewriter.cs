@@ -58,7 +58,7 @@ public sealed class TryCatchRewriter(
 	private readonly Dictionary<IsPatternExpressionSyntax, string> _selectedGuards = new(ReferenceEqualityComparer.Instance);
 	private readonly List<SelectedTryHandler> _selectedHandlers = [];
 	private readonly List<BreakStatementSyntax> _selectedErrorExits = [];
-	private readonly Dictionary<MemberAccessExpressionSyntax, string> _selectedSuccessPayloads = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<MemberAccessExpressionSyntax, string> _selectedConsumedPayloads = new(ReferenceEqualityComparer.Instance);
 	private SelectedTryExecution? _execution;
 
 	private int _tempCounter;
@@ -229,7 +229,7 @@ public sealed class TryCatchRewriter(
 		_selectedGuards.Clear();
 		_selectedHandlers.Clear();
 		_selectedErrorExits.Clear();
-		_selectedSuccessPayloads.Clear();
+		_selectedConsumedPayloads.Clear();
 		_execution = null;
 		try
 		{
@@ -400,7 +400,7 @@ public sealed class TryCatchRewriter(
 				scalarDecls.ToArray(), labeledBlock.Body, _selectedHandlers.ToArray(), tryStmt.FinallyBody)
 			{
 				ErrorExits = _selectedErrorExits.ToArray(),
-				ConsumedSuccessPayloads = new Dictionary<MemberAccessExpressionSyntax, string>(_selectedSuccessPayloads, ReferenceEqualityComparer.Instance)
+				ConsumedPayloads = new Dictionary<MemberAccessExpressionSyntax, string>(_selectedConsumedPayloads, ReferenceEqualityComparer.Instance)
 			};
 			return executionBody;
 		}
@@ -740,10 +740,15 @@ public sealed class TryCatchRewriter(
 		var slotName = slotNames[errType];
 		var tagIndex = tagIndices[errType];
 
+		var errorPayload = MemberField(resName, "Err", _selected is null ? null : operand.Span);
+		if (_selected is not null && operand is CallExpressionSyntax errorCall
+			&& _selected.Steps.TryGetValue(errorCall, out var errorStep) && errorStep.ConsumeOwnedError)
+			_selectedConsumedPayloads.Add(errorPayload, resName);
+
 		var errorStatements = new List<SyntaxNode>
 		{
-			_selected is null ? AssignStatement(span, slotName, MemberField(resName, "Err"))
-				: new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, MemberField(slotName, "Some", operand.Span), "=", MemberField(resName, "Err", operand.Span))),
+			_selected is null ? AssignStatement(span, slotName, errorPayload)
+				: new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, MemberField(slotName, "Some", operand.Span), "=", errorPayload)),
 			AssignStatement(span, tagName, new IntegerLiteralExpressionSyntax(span, (ulong)tagIndex, "int")),
 			AssignStatement(span, failName, new BooleanLiteralExpressionSyntax(span, true)),
 		};
@@ -787,7 +792,7 @@ public sealed class TryCatchRewriter(
 
 		if (successPayload is not null && operand is CallExpressionSyntax checkedCall && _selected is not null
 			&& _selected.Steps.TryGetValue(checkedCall, out var checkedStep) && checkedStep.ConsumeOwnedSuccess)
-			_selectedSuccessPayloads.Add(successPayload, resName);
+			_selectedConsumedPayloads.Add(successPayload, resName);
 
 		// Keep a discarded owning Result in its own full-expression
 		// scope. On Ok it is destroyed before the next step; on Err the
@@ -869,10 +874,15 @@ public sealed class TryCatchRewriter(
 		var body = _selected is null ? RewriteBlock(pattern.Clause.Body) : pattern.Clause.Body;
 		if (pattern.Binding is { } binding)
 		{
+			var slot = slotNames[pattern.ErrorType!];
+			var payload = ErrorPayload(slot, pattern.Clause.Span);
+			if (payload is MemberAccessExpressionSyntax member && _selected is not null
+				&& _selected.Catches.Any(handler => ReferenceEquals(handler.Clause, pattern.Clause) && handler.ConsumeOwnedBinding))
+				_selectedConsumedPayloads.Add(member, slot);
+
 			var statements = new List<SyntaxNode>
 			{
-				new VariableDeclarationSyntax(pattern.Clause.Span, false, ErrorTypeName(pattern.ErrorType!), binding,
-					ErrorPayload(slotNames[pattern.ErrorType!], pattern.Clause.Span)),
+				new VariableDeclarationSyntax(pattern.Clause.Span, false, ErrorTypeName(pattern.ErrorType!), binding, payload),
 			};
 			statements.AddRange(body.Statements);
 			return new BlockStatementSyntax(pattern.Clause.Span, statements);

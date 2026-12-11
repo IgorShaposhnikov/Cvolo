@@ -53,7 +53,7 @@ public sealed partial class BindingContext
 
 		_executableTries[statement] = lowered;
 		_executableResultGuards.UnionWith(lowered.ResultGuards.Keys);
-		foreach (var (payload, owner) in lowered.ConsumedSuccessPayloads)
+		foreach (var (payload, owner) in lowered.ConsumedPayloads)
 		{
 			_consumedResultPayloads.Add(payload, owner);
 		}
@@ -66,7 +66,7 @@ public sealed partial class BindingContext
 	private void RemoveExecutableTryFacts(SelectedTryExecution previous)
 	{
 		_executableResultGuards.ExceptWith(previous.ResultGuards.Keys);
-		foreach (var payload in previous.ConsumedSuccessPayloads.Keys)
+		foreach (var payload in previous.ConsumedPayloads.Keys)
 		{
 			_consumedResultPayloads.Remove(payload);
 		}

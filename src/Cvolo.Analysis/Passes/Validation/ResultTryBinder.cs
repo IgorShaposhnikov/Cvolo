@@ -102,7 +102,8 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			ConsumeOwnedSuccess = disposition == HirResultDisposition.CheckedValue
 				&& ok.Type is StructTypeSymbol resource && OwnershipTypeFacts.HasUserDestructor(resource, context)
 				&& resource.Fields.All(field => !OwnershipTypeFacts.NeedsDestruction(field.Type, context))
-				&& !OwnershipTypeFacts.NeedsDestruction(err.Type, context)
+				&& IsWholeErrorPayload(err.Type),
+			ConsumeOwnedError = !raw && OwnershipTypeFacts.NeedsDestruction(err.Type, context) && IsWholeErrorPayload(err.Type)
 		});
 		return raw ? result : ok.Type;
 	}
@@ -192,8 +193,35 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			coversError = BodyFlowTypeQueries.IsExhaustive(context.SemanticQueries, closed, coveredVariants);
 		}
 
-		_loweringCatches.Add(new SelectedTryCatch(clause, ErrorKey(type), variantName, coversError));
+		_loweringCatches.Add(new SelectedTryCatch(clause, ErrorKey(type), variantName, coversError)
+		{
+			ConsumeOwnedBinding = clause.BindingName is not null && OwnershipTypeFacts.NeedsDestruction(type, context)
+				&& IsWholeErrorPayload(type)
+		});
 		return type;
+	}
+
+	/// <summary>
+	/// Error transport admits whole resources and safe tagged errors with
+	/// whole resource payloads. Partial array or struct masks are not
+	/// carried by the current Result payload ABI.
+	/// </summary>
+	private bool IsWholeErrorPayload(TypeSymbol type)
+	{
+		if (!OwnershipTypeFacts.NeedsDestruction(type, context))
+			return true;
+
+		if (type is UnionTypeSymbol { IsUnsafe: false, IsNpoEligible: false } union)
+			return union.Fields.All(field => field.IsVoidVariant || IsWholeResourceOrCopyable(field.Type));
+
+		return IsWholeResourceOrCopyable(type);
+	}
+
+	private bool IsWholeResourceOrCopyable(TypeSymbol type)
+	{
+		return !OwnershipTypeFacts.NeedsDestruction(type, context)
+			|| type is StructTypeSymbol resource && OwnershipTypeFacts.HasUserDestructor(resource, context)
+				&& resource.Fields.All(field => !OwnershipTypeFacts.NeedsDestruction(field.Type, context));
 	}
 
 	internal SelectedTryLowering? Complete()

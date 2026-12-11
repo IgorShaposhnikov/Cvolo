@@ -1036,10 +1036,12 @@ internal static class HirVerifier
 						|| body.StorageShapes.GetValueOrDefault(resultCall.Type) is not HirResultShape resultShape || resultShape != step.Selection.Shape)
 						return false;
 
-					// Whole-resource Ok transfers are admitted only with a
-					// non-owning error payload and no nested partial-state mask.
+					// Checked Result payload transport has no nested partial
+					// masks. Whole success and whole tagged error owners retain
+					// the existing active-variant responsibility.
 					if (IsOwned(body, resultShape.Type)
-						&& (!IsWholeFallbackPayload(body, resultShape.Ok.Payload) || IsOwned(body, resultShape.Err.Payload)))
+						&& (IsOwned(body, resultShape.Ok.Payload) && !IsWholeFallbackPayload(body, resultShape.Ok.Payload)
+							|| !IsWholeErrorPayload(body, resultShape.Err.Payload)))
 						return false;
 
 					var consumed = step.Selection.Disposition == HirResultDisposition.Raw ? resultShape.Type : resultShape.Ok.Payload;
@@ -1111,7 +1113,9 @@ internal static class HirVerifier
 					foreach (var handler in attempt.Catches)
 					{
 						var pattern = handler.Pattern;
-						if (bare || !CheckRegion(handler.Body, index) || pattern.Origin.FilePath != attempt.Origin.FilePath
+						var incoming = handler.Binding is { } bound && Local(bound) is { } boundLocal && IsOwned(body, boundLocal.Type)
+							? ImmutableArray.Create(bound) : ImmutableArray<HirLocalId>.Empty;
+						if (bare || !CheckRegion(handler.Body, index, incoming) || pattern.Origin.FilePath != attempt.Origin.FilePath
 							|| pattern.Origin.DefaultParameter is not null || (pattern.Binding is null) != (handler.Binding is null))
 							return false;
 
@@ -1144,7 +1148,12 @@ internal static class HirVerifier
 							return false;
 					}
 
-					if (!bare && errors.Any(error => !covered.Contains(error))
+					// A resource error must reach an explicit owning binding.
+					// Discard-only and bare handlers need their own approved
+					// temporary lifetime before they can consume this domain.
+					if (errors.Any(error => IsOwned(body, error) && !attempt.Catches.Any(handler =>
+						error.Equals(handler.Pattern.Error) && handler.Binding is not null && handler.Pattern.VariantOrdinal is null))
+						|| !bare && errors.Any(error => !covered.Contains(error))
 						|| attempt.Finally is { } cleanup && !CheckRegion(cleanup, index))
 						return false;
 
@@ -2367,6 +2376,19 @@ internal static class HirVerifier
 	private static bool IsFreshFallbackCall(HirBody body, HirValue value)
 	{
 		return value is HirCall && IsConditionalOwner(body, value);
+	}
+
+	/// <summary>
+	/// The checked error boundary admits whole resources and tagged errors
+	/// with whole resource variants, not partially available aggregates.
+	/// </summary>
+	private static bool IsWholeErrorPayload(HirBody body, TypeIdentity type)
+	{
+		if (!IsOwned(body, type) || IsWholeFallbackPayload(body, type))
+			return true;
+
+		return body.StorageShapes.GetValueOrDefault(type) is HirUnionShape union
+			&& union.Variants.All(variant => !IsOwned(body, variant.Type) || IsWholeFallbackPayload(body, variant.Type));
 	}
 
 	private static bool IsValidDefault(HirBody body, HirDefault argument)
