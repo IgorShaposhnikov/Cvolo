@@ -589,6 +589,26 @@ public sealed class MirResultTests : CompilerTestBase
 			Assert.IsType<MirEnterCleanup>(graph.Blocks[route.Invocation.Ordinal].Terminator).Action));
 	}
 
+	/// <summary>
+	/// A definite return in the success region does not execute a later
+	/// checked call of the same nominal error type or allocate dead storage.
+	/// The actual checked failure and finally retain their selected edges.
+	/// </summary>
+	[Fact]
+	public void CheckedTryOmitsDeadSuffixWithoutChangingDispatch()
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", "DeadTrySuffix", prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var step = Assert.Single(hir.Operations.OfType<HirTryStep>());
+		Assert.Equal(step.Selection.Shape.Err.Payload, Assert.Single(attempt.ErrorAlternatives));
+		Assert.IsType<HirReturn>(hir.GetOperation(attempt.Body.Statements[^1]));
+		Assert.Empty(attempt.Body.Statements.Select(hir.GetOperation).OfType<HirDeclaration>());
+		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInvoke>(),
+			call => ReferenceEquals(call.Selection, step.Selection.Selection));
+		Assert.Single(graph.CleanupActions, action => action.Scope == attempt.Finally!.Id);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution);

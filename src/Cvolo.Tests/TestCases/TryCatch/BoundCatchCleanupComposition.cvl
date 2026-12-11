@@ -249,6 +249,28 @@ int FinallyExplicit(int input, int cleanupInput)
 	return value;
 }
 
+int DeadTrySuffix(int input)
+{
+	try
+	{
+		defer Record(6);
+		_ = Read(input);
+		return 7;
+		int deadValue = Read(-1);
+		Record(deadValue);
+	}
+	catch (CompositionFailure)
+	{
+		Record(5);
+	}
+	finally
+	{
+		Record(8);
+	}
+
+	return 0;
+}
+
 int main()
 {
 	if (ArrowValue(-1) != 7 || trace != 15234)
@@ -420,6 +442,18 @@ int main()
 	if (FinallyExplicit(-1, -1) != 7 || trace != 15128)
 	{
 		return 28;
+	}
+
+	trace = 0;
+	if (DeadTrySuffix(5) != 7 || trace != 168)
+	{
+		return 29;
+	}
+
+	trace = 0;
+	if (DeadTrySuffix(-1) != 0 || trace != 1658)
+	{
+		return 30;
 	}
 
 	return 0;

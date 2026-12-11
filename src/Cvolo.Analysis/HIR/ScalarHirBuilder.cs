@@ -1917,12 +1917,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				statements.Add(operation.Value);
+				if (LeavesRegion(_operations[operation.Value.Ordinal]))
+					break;
 			}
 		}
 		finally
 		{
 			_scopes.Pop();
 		}
+
+		// Preserve the selected nominal dispatch contract. A dead step
+		// introducing the only occurrence of an error alternative still
+		// requires unreachable-handler projection before it can be omitted.
+		var reachableErrors = statements.Select(id => _operations[id.Ordinal]).OfType<HirTryStep>()
+			.Where(step => step.Selection.Disposition != HirResultDisposition.Raw)
+			.Select(step => step.Selection.Shape.Err.Payload).Distinct();
+		if (!reachableErrors.SequenceEqual(plan.ErrorAlternatives))
+			return null;
 
 		var ownedCleanup = statements.Select(id => _operations[id.Ordinal]).Select(operation => operation switch
 		{

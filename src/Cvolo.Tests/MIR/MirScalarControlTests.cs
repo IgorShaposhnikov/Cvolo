@@ -445,7 +445,7 @@ public sealed class MirScalarControlTests : CompilerTestBase
 	public void UnreachableSuffixDoesNotManufactureStorage(string name, int returns, int calls)
 	{
 		var (hir, graph) = Lower("DefiniteAssignment/BoundUnreachableSuffix.cvl", name);
-		Assert.DoesNotContain(hir.Locals, local => local.Name.StartsWith("dead", StringComparison.Ordinal));
+		Assert.Equal(name == "LoopExit" ? 1 : 0, hir.Locals.Count(local => !local.IsParameter));
 		Assert.Equal(returns, graph.Blocks.Count(block => block.Terminator is MirReturn));
 		Assert.Equal(calls, graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInvoke>().Count());
 		Assert.Equal(hir.Operations.OfType<HirDeclaration>().Count(),
