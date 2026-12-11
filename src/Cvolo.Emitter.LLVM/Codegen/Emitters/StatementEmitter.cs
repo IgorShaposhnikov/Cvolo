@@ -65,24 +65,27 @@ internal sealed class StatementEmitter(
 		}
 
 		var blockVars = new List<string>();
-
-		foreach (var stmt in block.Statements)
+		Function.LexicalBlocks.Push(blockVars);
+		try
 		{
-			if (stmt is VariableDeclarationSyntax v)
+			foreach (var stmt in block.Statements)
 			{
-				blockVars.Add(v.Name);
-			}
+				// A terminated path does not activate subsequent storage.
+				if (Builder.InsertBlock.Terminator.Handle != IntPtr.Zero)
+					break;
 
-			// Skip statements after a terminator (e.g. a `break L;` that already branched).
-			if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
-			{
+				if (stmt is VariableDeclarationSyntax v)
+					blockVars.Add(v.Name);
+
 				EmitStatement(stmt);
 			}
-		}
 
-		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
+			if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
+				cleanup.EmitScopeCleanup(Function, blockVars, skipHeapFree: Function.OwnershipTransferFunction);
+		}
+		finally
 		{
-			cleanup.EmitScopeCleanup(Function, blockVars, skipHeapFree: Function.OwnershipTransferFunction);
+			Function.LexicalBlocks.Pop();
 		}
 	}
 
@@ -97,7 +100,10 @@ internal sealed class StatementEmitter(
 
 		Builder.BuildBr(bodyBlock);
 
-		Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(labeledBlock.Label, endBlock));
+		Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(labeledBlock.Label, endBlock)
+		{
+			EnclosingBlockDepth = Function.LexicalBlocks.Count
+		});
 		Builder.PositionAtEnd(bodyBlock);
 		EmitBlock(labeledBlock.Body);
 		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
@@ -1376,6 +1382,13 @@ internal sealed class StatementEmitter(
 			{
 				if (target.Label == brk.TargetLabel)
 				{
+					if (BindingContext.IsSelectedResultErrorExit(brk) && target.EnclosingBlockDepth is { } depth)
+					{
+						var exited = Function.LexicalBlocks.Take(Function.LexicalBlocks.Count - depth).Reverse();
+						var owners = exited.SelectMany(locals => locals).Where(Function.LiveFlags.ContainsKey).ToArray();
+						cleanup.EmitScopeCleanup(Function, owners, skipHeapFree: Function.OwnershipTransferFunction);
+					}
+
 					Builder.BuildBr(target.BreakBlock);
 					return;
 				}

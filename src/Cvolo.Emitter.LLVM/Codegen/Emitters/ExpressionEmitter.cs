@@ -336,6 +336,9 @@ internal sealed class ExpressionEmitter(
 					var (ptr, type, _, tbaa) = aggregates.GetFieldPointer(m);
 					var instr = Builder.BuildLoad2(LowerType(type), ptr, "member_val");
 					aggregates.ApplyTbaa(tbaa, instr);
+					if (BindingContext.GetConsumedCatchPayloadOwner(m) is { } consumedOwner)
+						cleanup.SetLiveFlag(Function, consumedOwner, false);
+
 					return instr;
 				}
 			case IndexExpressionSyntax idx:
