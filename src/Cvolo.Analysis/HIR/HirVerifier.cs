@@ -2344,7 +2344,7 @@ internal static class HirVerifier
 		{
 			// Typed scalar values carry no backing. Their ordinary operand
 			// verification and the MIR call-effect checks remain mandatory.
-			if (IsScalar(current.Type))
+			if (IsScalar(current.Type) || body.StorageShapes.GetValueOrDefault(current.Type) is HirEnumShape)
 				return true;
 
 			// Follow earlier immutable descriptor initializations.
@@ -2476,7 +2476,7 @@ internal static class HirVerifier
 	/// </summary>
 	internal static bool IsBackingInferenceStorage(HirBody body, TypeIdentity type)
 	{
-		return body.StorageShapes.GetValueOrDefault(type) is (HirReferenceShape or HirStructShape or HirOptionShape or HirUnionShape)
+		return body.StorageShapes.GetValueOrDefault(type) is (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
 			&& IsDescriptor(type);
 
 		bool IsDescriptor(TypeIdentity candidate)
@@ -2485,7 +2485,10 @@ internal static class HirVerifier
 			{
 				HirReferenceShape => IsReferenceReturnStorage(body, candidate),
 				HirStructShape { Destructor: null } structure => structure.Fields.All(field => IsDescriptor(field.Type)),
+				HirEnumShape => true,
 				HirOptionShape option => IsDescriptor(option.Payload),
+				HirResultShape result => (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || IsDescriptor(result.Ok.Payload))
+					&& IsDescriptor(result.Err.Payload),
 				HirUnionShape union => union.Variants.All(variant => variant.Type.Equals(TypeSymbol.Void.Identity) || IsDescriptor(variant.Type)),
 				_ => false
 			});

@@ -220,8 +220,8 @@ internal static class MirStructuralVerifier
 				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
 					or MirLocalAddress or MirFieldAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
-					or MirIntegerConstant or MirBooleanConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
-					or MirStructValue or MirTaggedValue or MirFormDefault or MirInvoke))
+					or MirIntegerConstant or MirBooleanConstant or MirEnumConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
+					or MirStructValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke))
 			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>
 				!returned.HasExactBackingSelection || !returned.TransferredBackings.IsEmpty || returned.Value is null)))
 			return false;

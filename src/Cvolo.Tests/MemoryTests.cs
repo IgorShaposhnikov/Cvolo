@@ -548,6 +548,29 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A canonical Result has an independent plan for both explicit outcomes.
+	/// An unknown call still prevents exact backing selection.
+	/// </summary>
+	[Fact]
+	public void MirInfersResultHeapReturnsWithoutSourceSelection()
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredResultHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal(2, plan.Count);
+		Assert.Equal(";selected", string.Join(";", plan.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)))));
+		Assert.All(plan.Values, selection => Assert.Null(selection.ElseBackings));
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.False(context.HasInferredHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
 	/// The production LLVM adapter consumes an independent projection of
 	/// the verified graph, not the source plan instance. Both original
 	/// and rebuilt callable containers retain the exact syntax identities.
@@ -582,6 +605,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredPredecessorHeapReturnCleanup", "Project")]
 	[InlineData("InferredTaggedHeapReturnCleanup", "Build")]
 	[InlineData("InferredTaggedHeapReturnCleanup", "BuildScalar")]
+	[InlineData("InferredResultHeapReturnCleanup", "Build")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -793,6 +817,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("TaggedHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
 	[InlineData("InferredTaggedHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n7")]
 	[InlineData("InferredTaggedHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n7")]
+	[InlineData("InferredResultHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0")]
+	[InlineData("InferredResultHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

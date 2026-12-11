@@ -1,0 +1,82 @@
+/// <summary>
+/// Feature: Canonical Result returns transfer the backing of the active
+/// Ok payload and release all allocations on an explicit early Err.
+/// </summary>
+using System;
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+struct Point
+{
+	int X;
+}
+
+struct Holder
+{
+	ref Point Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Result<Holder, Failure> Build(bool choose, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource first = heap Resource { Id: 80 };
+	var Resource second = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	if (!choose)
+	{
+		return Result<Holder, Failure> { Err: Failure.Failed };
+	}
+
+	return Result<Holder, Failure> { Ok: Holder { Value: selectedAlias } };
+}
+
+unbound Result<Holder, Failure> Opaque(long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	ref selectedAlias = ref selected;
+	Console.WriteLine(selected.X);
+	return Result<Holder, Failure> { Ok: Holder { Value: selectedAlias } };
+}
+
+int main()
+{
+	long marker = 0;
+	try
+	{
+		val some = Build(true, marker);
+		Console.WriteLine(some.Value.X);
+	}
+	catch (Failure)
+	{
+		Console.WriteLine(-1);
+	}
+
+	try
+	{
+		val none = Build(false, marker);
+		Console.WriteLine(none.Value.X);
+	}
+	catch (Failure)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}
