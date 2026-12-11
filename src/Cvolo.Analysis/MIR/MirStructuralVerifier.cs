@@ -42,7 +42,7 @@ internal static class MirStructuralVerifier
 	/// immutable exit plan, so deleting or changing a plan cannot pass.
 	/// </summary>
 	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false,
-		MirCallEffects? effects = null)
+		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
@@ -214,6 +214,12 @@ internal static class MirStructuralVerifier
 				return false;
 		}
 
+		if (inferredTransfers is not null && (elaborated || body.AllowsUnsafe || !body.CleanupActions.IsEmpty
+			|| body.Scopes.Any(scope => scope.IsUnsafe)
+			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>
+				!returned.HasExactBackingSelection || !returned.TransferredBackings.IsEmpty || returned.Value is null)))
+			return false;
+
 		var flow = MirControlFlow.Create(body);
 		if (flow is null)
 			return false;
@@ -222,7 +228,7 @@ internal static class MirStructuralVerifier
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
 			&& VerifyReplacementSources(body, flow)
 			&& (!elaborated || MirDropRecipes.Matches(body, effects))
-			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects);
+			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers);
 
 		bool VerifyForwardingBody()
 		{

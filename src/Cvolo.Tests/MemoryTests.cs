@@ -63,6 +63,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("CallbackHeapReturnCleanup", "-O3")]
 	[InlineData("ComputedHeapReturnCleanup", "-O0")]
 	[InlineData("ComputedHeapReturnCleanup", "-O3")]
+	[InlineData("InferredHeapReturnCleanup", "-O0")]
+	[InlineData("InferredHeapReturnCleanup", "-O3")]
 	public void DirectHeapReturnDischargesUnrelatedOwners(string name, string optimization)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -234,6 +236,32 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The source adapter excludes non-int/bool parameters. The typed
+	/// MIR inference has no such scalar syntax restriction, but must
+	/// still reject an ambiguous joined origin or an opaque call.
+	/// </summary>
+	[Fact]
+	public void MirInfersDirectHeapReturnWithoutSourceSelection()
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Choose");
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal(2, plan.Count);
+		Assert.Equal(new[] { "first", "second" }, plan.Values.Select(selection => Assert.Single(selection.Backings).Name).Order().ToArray());
+		var body = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function)).Body;
+		Assert.True(Cvolo.Analysis.HIR.HirVerifier.IsValid(body));
+		Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(new Cvolo.Analysis.HIR.HirConcreteBody(body)));
+		foreach (var name in new[] { "Ambiguous", "Opaque" })
+		{
+			var rejected = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+			Assert.Null(context.GetDirectHeapReturnPlan(rejected));
+		}
+	}
+
+	/// <summary>
 	/// The production LLVM adapter consumes an independent projection of
 	/// the verified graph, not the source plan instance. Both original
 	/// and rebuilt callable containers retain the exact syntax identities.
@@ -253,6 +281,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("BoundAggregateHeapReturn", "BuildMaybe")]
 	[InlineData("ConditionalHeapReturnCleanup", "Build")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build")]
+	[InlineData("InferredHeapReturnCleanup", "Choose")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");

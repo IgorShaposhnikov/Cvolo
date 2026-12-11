@@ -22,6 +22,16 @@ internal static class HirVerifier
 {
 	internal static bool IsValid(HirBody body)
 	{
+		return IsValid(body, inferBackingTransfers: false);
+	}
+
+	/// <summary>
+	/// The provisional direct-reference return is a typed operand, not
+	/// a lifetime proof. Only the unpublished inference path can defer
+	/// its backing check; ordinary HIR publication remains strict.
+	/// </summary>
+	internal static bool IsValid(HirBody body, bool inferBackingTransfers)
+	{
 		if (body.NativeIntegerBits is not (32 or 64) || !VerifyStorageShapes(body) || body.Signature.Callable.IsDependent
 			|| !(IsReturnStorage(body, body.Signature.ReturnType)
 				|| body.LambdaOrigin is null && body.ForwardingThunk is null
@@ -1412,6 +1422,8 @@ internal static class HirVerifier
 					{
 						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
 							|| (ret.HasExactBackingSelection || !ret.TransferredBackings.IsEmpty || body.StorageShapes.GetValueOrDefault(result.Type) is HirOptionShape { IsNpo: true })
+								&& !(inferBackingTransfers && ret.HasExactBackingSelection && ret.TransferredBackings.IsEmpty
+									&& IsReferenceReturnStorage(body, result.Type))
 								&& !MatchesBackingReturn(body, result, ret.TransferredBackings)
 							|| !ret.HasExactBackingSelection && ret.TransferredBackings.IsEmpty && body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
 								&& !MatchesReferenceReturn(body, result))

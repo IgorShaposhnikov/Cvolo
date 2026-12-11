@@ -432,6 +432,11 @@ public sealed partial class BindingContext
 	/// </summary>
 	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false, bool isDestructor = false)
 	{
+		if (ownershipReady && specialization is null && !isDestructor && GetDirectHeapReturnPlan(declaration) is null
+			&& callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
+			&& callable.ReturnType is PointerTypeSymbol && TryPublishInferredHeapReturn(declaration, callable, aggregateInputs))
+			return;
+
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);
 		if (builder.Build(declaration, callable, isDestructor: isDestructor) is not { } publication
 			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
@@ -450,6 +455,48 @@ public sealed partial class BindingContext
 		}
 
 		RegisterHirPublication(declaration, publication);
+	}
+
+	/// <summary>
+	/// A failed speculative inference never changes the published body
+	/// or the compatibility plan. On success the legacy emitter adapter
+	/// is populated from the verified MIR reservations, not an AST proof.
+	/// </summary>
+	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs)
+	{
+		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady: true, inferBackingTransfers: true);
+		if (builder.Build(declaration, callable) is not { } provisional
+			|| MirLowerer.InferBackingTransfers(provisional.Body) is not { } inferred)
+			return false;
+
+		var publication = provisional with { Body = inferred.Source };
+		var plan = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		foreach (var block in inferred.Graph.Blocks.Where(block => block.Terminator is MirReturn))
+		{
+			var returned = (MirReturn)block.Terminator;
+			if (returned.SourceReturn is not { } site || !publication.HeapReturnSites.TryGetValue(site, out var identity)
+				|| identity.Arm != ScalarHirBuilder.HeapReturnArm.Single || plan.ContainsKey(identity.Syntax))
+				return false;
+
+			var owners = new List<VariableDeclarationSyntax>();
+			foreach (var reservation in returned.TransferredBackings)
+			{
+				var owner = (MirHeapReserve)inferred.Graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal];
+				if (!publication.HeapOwners.TryGetValue(owner.Local, out var syntax))
+					return false;
+
+				owners.Add(syntax);
+			}
+
+			plan.Add(identity.Syntax, new HeapReturnSelection(owners.AsReadOnly()));
+		}
+
+		if (plan.Count == 0 || plan.Count != publication.HeapReturnSites.Count)
+			return false;
+
+		DirectHeapReturnPlans.Add(declaration, plan.ToImmutable());
+		RegisterHirPublication(declaration, publication);
+		return true;
 	}
 
 	/// <summary>

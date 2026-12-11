@@ -21,7 +21,7 @@ namespace Cvolo.Analysis.HIR;
 /// Only completed ordinary binding or its validated replay may enter here.
 /// This adapter does not select overloads or infer types for unsupported nodes.
 /// </summary>
-internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false)
+internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false, bool inferBackingTransfers = false)
 {
 	private readonly HirBodyRevision _revision = new();
 	private readonly List<HirOperation> _operations = [];
@@ -72,7 +72,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private Publication? Freeze(HirBody body)
 	{
-		if (!HirVerifier.IsValid(body))
+		if (!HirVerifier.IsValid(body, inferBackingTransfers))
 			return null;
 
 		return new Publication(body, _calls.ToImmutableDictionary(ReferenceEqualityComparer.Instance),
@@ -1611,9 +1611,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				var returned = Add(new HirReturn(NextId(), Origin(ret), value?.Id)
 				{
 					TransferredBackings = transferredBackings.ToImmutable(),
-					HasExactBackingSelection = selection is not null
+					HasExactBackingSelection = selection is not null || inferBackingTransfers
 				});
-				if (selection is not null)
+				if (selection is not null || inferBackingTransfers)
 					_heapReturnSites.Add(returned.Id, new HeapReturnSite(ret, HeapReturnArm.Single));
 
 				return returned.Id;
@@ -1700,7 +1700,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!AddLocal(symbol.Name, symbol.Type.Identity, declaration, false, symbol.IsMutable, out var local, isHeapAllocated: true))
 			return null;
 
-		if (_directHeapReturns is not null)
+		if (_directHeapReturns is not null || inferBackingTransfers)
 			_heapOwners.Add(local.Id, declaration);
 
 		return Add(new HirHeapDeclaration(NextId(), Origin(declaration), local.Id, kind, allocated, operand.Id)).Id;

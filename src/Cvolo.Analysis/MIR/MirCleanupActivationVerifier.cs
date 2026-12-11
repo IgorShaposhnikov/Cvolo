@@ -34,7 +34,7 @@ internal static class MirCleanupActivationVerifier
 
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false, MirControlFlow? flow = null,
-		MirCallEffects? effects = null)
+		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		flow ??= MirControlFlow.Create(body);
@@ -369,8 +369,23 @@ internal static class MirCleanupActivationVerifier
 					selected.Add(backing.Reservation);
 				}
 
-				if (selected.Count != returned.TransferredBackings.Length || !selected.SetEquals(returned.TransferredBackings))
+				if (inferredTransfers is not null)
+				{
+					var ordered = roots.OrderBy(root => root.Ordinal).Select(root => backings[root].Reservation).ToImmutableArray();
+					if (inferredTransfers.TryGetValue(block.Id, out var previous))
+					{
+						if (!previous.SequenceEqual(ordered))
+							return false;
+					}
+					else
+					{
+						inferredTransfers.Add(block.Id, ordered);
+					}
+				}
+				else if (selected.Count != returned.TransferredBackings.Length || !selected.SetEquals(returned.TransferredBackings))
+				{
 					return false;
+				}
 
 				backings = backings.RemoveRange(roots);
 			}

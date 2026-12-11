@@ -127,6 +127,55 @@ internal sealed class MirLowerer
 	}
 
 	/// <summary>
+	/// Infers direct reference transfers from an unpublished typed body.
+	/// No source selection is supplied. The converged reservations become
+	/// ordinary checked HIR claims only after a second, strict lowering.
+	/// This initial domain excludes loops, cleanup actions and opaque calls.
+	/// </summary>
+	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source)
+	{
+		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
+			|| source.StorageShapes.GetValueOrDefault(source.Signature.ReturnType) is not HirReferenceShape
+			|| !source.Locals.Any(local => local.IsHeapAllocated)
+			|| source.Operations.Any(operation => operation is HirWhile or HirFor or HirForeach or HirDefer or HirTry)
+			|| !HirVerifier.IsValid(source, inferBackingTransfers: true))
+			return null;
+
+		try
+		{
+			var graph = new MirLowerer(source).Build();
+			var selected = new Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>();
+			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out _, inferredTransfers: selected))
+				return null;
+
+			var returns = new Dictionary<HirOperationId, ImmutableArray<HirLocalId>>();
+			foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn))
+			{
+				var returned = (MirReturn)block.Terminator;
+				if (returned.SourceReturn is not { } site || !selected.TryGetValue(block.Id, out var reservations)
+					|| !returns.TryAdd(site, reservations.Select(reservation =>
+						((MirHeapReserve)graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local).ToImmutableArray()))
+					return null;
+			}
+
+			var sourceReturns = source.Operations.OfType<HirReturn>().ToArray();
+			if (returns.Count != sourceReturns.Length || sourceReturns.Any(returned => !returns.ContainsKey(returned.Id)))
+				return null;
+
+			var checkedSource = source with
+			{
+				Operations = source.Operations.Select(operation => operation is HirReturn returned
+					? returned with { TransferredBackings = returns[returned.Id] } : operation).ToImmutableArray()
+			};
+			return Lower(new HirConcreteBody(checkedSource)) is MirLoweredBody lowered ? (checkedSource, lowered.Body) : null;
+		}
+		catch (UnsupportedOperation)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
 	/// Collects actions with supported capture transport by lexical owner before
 	/// lowering any exit. A sole variable site can use a count; multiple
 	/// sites require one ordered stack, including unconditional sites.

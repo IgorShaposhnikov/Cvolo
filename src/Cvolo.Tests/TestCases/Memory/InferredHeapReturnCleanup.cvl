@@ -1,0 +1,67 @@
+/// <summary>
+/// Feature: MIR infers exact heap transfers for direct reference returns
+/// without the scalar parameter restrictions of the source adapter.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point Choose(bool firstSelected, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+
+	if (firstSelected)
+	{
+		return ref first;
+	}
+
+	return ref second;
+}
+
+unbound refvar Point Ambiguous(bool choose, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar selected = refvar first;
+	if (choose)
+	{
+		selected = refvar second;
+	}
+
+	return selected;
+}
+
+unbound ref Point Opaque(long marker)
+{
+	var Point point = heap Point { X: 10 };
+	Console.WriteLine(point.X);
+	return ref point;
+}
+
+int main()
+{
+	long marker = 0;
+	ref first = Choose(true, marker);
+	Console.WriteLine(first.X);
+	ref second = Choose(false, marker);
+	Console.WriteLine(second.X);
+	return 0;
+}
