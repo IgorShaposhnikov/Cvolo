@@ -1222,13 +1222,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		}
 	}
 
-	private HirRegion? BindTarget(BlockStatementSyntax block, string? label, bool isLoop)
+	private HirRegion? BindTarget(SyntaxNode statement, string? label, bool isLoop)
 	{
 		var id = NewRegion();
 		_targets.Push((id, label, isLoop));
 		try
 		{
-			return BindRegion(block, id);
+			if (statement is BlockStatementSyntax block)
+				return BindRegion(block, id);
+
+			// A bare declaration has no independently validated body scope.
+			if (statement is VariableDeclarationSyntax)
+				return null;
+
+			return BindRegion(new BlockStatementSyntax(statement.Span, [statement]), id);
 		}
 		finally
 		{
@@ -1409,17 +1416,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				return Add(new HirIf(NextId(), Origin(branch), condition.Id, thenRegion, elseRegion)).Id;
 			}
 
-			case WhileStatementSyntax { Body: BlockStatementSyntax loopBlock } loop:
+			case WhileStatementSyntax loop:
 			{
 				if (BindValue(loop.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
-					|| BindTarget(loopBlock, loop.Label, true) is not { } region)
+					|| BindTarget(loop.Body, loop.Label, true) is not { } region)
 					return null;
 
 				return Add(new HirWhile(NextId(), Origin(loop), condition.Id, region)).Id;
 			}
 
-			case ForStatementSyntax { Body: BlockStatementSyntax loopBlock } loop:
-				return BindFor(loop, loopBlock);
+			case ForStatementSyntax loop:
+				return BindFor(loop);
 
 			case ForEachStatementSyntax loop:
 				return BindForeach(loop);
@@ -2147,7 +2154,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// The initializer is visible in the condition, body and increment,
 	/// but the body has its own lexical scope and cannot leak locals.
 	/// </summary>
-	private HirOperationId? BindFor(ForStatementSyntax loop, BlockStatementSyntax block)
+	private HirOperationId? BindFor(ForStatementSyntax loop)
 	{
 		var initializerScope = NewRegion();
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
@@ -2155,7 +2162,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			if (BindStatement(loop.Initializer) is not { } initializer
 				|| BindValue(loop.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
-				|| BindTarget(block, loop.Label, true) is not { } body
+				|| BindTarget(loop.Body, loop.Label, true) is not { } body
 				|| BindForIncrement(loop.Increment) is not { } step)
 				return null;
 

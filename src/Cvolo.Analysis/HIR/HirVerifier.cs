@@ -1258,7 +1258,7 @@ internal static class HirVerifier
 
 				case HirFor loop:
 					if (!ReferenceEquals(loop.InitializerScope.Revision, body.Revision) || loop.InitializerScope.Ordinal < 0
-						|| !regionIds.Add(loop.InitializerScope) || Use(loop.Initializer) is not HirDeclaration || Operand(loop.Condition) is not { } forTest
+						|| !regionIds.Add(loop.InitializerScope) || Use(loop.Initializer) is not (HirDeclaration or HirHeapDeclaration) || Operand(loop.Condition) is not { } forTest
 						|| !forTest.Type.Equals(TypeSymbol.Bool.Identity) || !CheckRegion(loop.Body, index)
 						|| !IsLoopIncrement(Use(loop.Increment)) || loop.Initializer.Ordinal >= loop.Condition.Ordinal
 						|| loop.Condition.Ordinal >= loop.Increment.Ordinal
@@ -2723,12 +2723,17 @@ internal static class HirVerifier
 
 		bool VisitFor(HirFor loop)
 		{
-			var declaration = (HirDeclaration)body.GetOperation(loop.Initializer);
-			if (!Visit(loop.Initializer) || !declared.Add(declaration.Local) || !visible.Add(declaration.Local))
+			var local = body.GetOperation(loop.Initializer) switch
+			{
+				HirDeclaration declaration => declaration.Local,
+				HirHeapDeclaration allocation => allocation.Local,
+				_ => throw new InvalidOperationException("Invalid verified for initializer.")
+			};
+			if (!Visit(loop.Initializer) || !declared.Add(local) || !visible.Add(local))
 				return false;
 
 			var valid = Visit(loop.Condition) && VisitRegion(loop.Body, true) && Visit(loop.Increment);
-			visible.Remove(declaration.Local);
+			visible.Remove(local);
 			return valid;
 		}
 

@@ -759,6 +759,7 @@ internal sealed class StatementEmitter(
 			Function.HeapAllocatedVars.Add(varDecl.Name);
 
 			Builder.BuildStore(val, alloca);
+			cleanup.SetLiveFlag(Function, varDecl.Name, true);
 			return;
 		}
 		else if (varDecl.Initializer is HeapArrayAllocationExpressionSyntax heapArrInit)
@@ -772,6 +773,7 @@ internal sealed class StatementEmitter(
 			Function.HeapAllocatedVars.Add(varDecl.Name); // Register for RAII cleanup!
 
 			Builder.BuildStore(val, alloca);
+			cleanup.SetLiveFlag(Function, varDecl.Name, true);
 			return;
 		}
 

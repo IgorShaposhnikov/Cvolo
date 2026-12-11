@@ -1156,9 +1156,15 @@ internal sealed class MirLowerer
 	/// </summary>
 	private void LowerFor(HirFor loop, HirRegionId scope)
 	{
-		var declaration = (HirDeclaration)_source.GetOperation(loop.Initializer);
-		var cleanup = IsOwned(_source.Locals[declaration.Local.Ordinal].Type)
-			? ImmutableArray.Create(declaration.Local) : ImmutableArray<HirLocalId>.Empty;
+		var initializer = _source.GetOperation(loop.Initializer);
+		var local = initializer switch
+		{
+			HirDeclaration declaration => _source.Locals[declaration.Local.Ordinal],
+			HirHeapDeclaration allocation => _source.Locals[allocation.Local.Ordinal],
+			_ => throw Unsupported(initializer)
+		};
+		var cleanup = local.IsHeapAllocated || IsOwned(local.Type)
+			? ImmutableArray.Create(local.Id) : ImmutableArray<HirLocalId>.Empty;
 		_builder.AddScope(new HirRegion(loop.InitializerScope, loop.Origin, []) { OwnedCleanup = cleanup }, scope);
 		_builder.AddScope(loop.Body, loop.InitializerScope);
 		var initialization = _builder.CreateBlock(loop.InitializerScope);
@@ -1168,7 +1174,11 @@ internal sealed class MirLowerer
 
 		Goto(loop.Origin, initialization);
 		_builder.SelectBlock(initialization);
-		LowerDeclaration(declaration);
+		if (initializer is HirHeapDeclaration allocation)
+			LowerHeapDeclaration(allocation);
+		else
+			LowerDeclaration((HirDeclaration)initializer);
+
 		Goto(loop.Origin, test);
 
 		_builder.SelectBlock(test);

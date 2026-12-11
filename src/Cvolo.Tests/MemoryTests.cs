@@ -23,6 +23,23 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Contains(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Heap backing is freed on actual loop exits rather than retained
+	/// until function return or freed again by a later cleanup.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void HeapLoopLifetime(string optimization)
+	{
+		const string name = "BoundHeapLoops";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+	}
+
 	[Theory]
 	[InlineData("MoveFail", "Use of moved variable 'r1'")]
 	[InlineData("BorrowFail", "Cannot borrow 'p' because an incompatible borrow is already active")]

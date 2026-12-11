@@ -125,6 +125,54 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(heap with { Blocks = heap.Blocks.SetItem(entry.Id.Ordinal, entry) }));
 	}
 
+	/// <summary>
+	/// For initializer backing has a distinct lifetime. Continue retains
+	/// the allocation; exhaustion, break and return release it exactly once.
+	/// </summary>
+	[Theory]
+	[InlineData("RunHeapObjectLoop", false)]
+	[InlineData("RunHeapArrayLoop", true)]
+	public void ForInitializerRetainsBackingOnContinue(string function, bool array)
+	{
+		var (hir, graph) = Lower("Memory/BoundHeapLoops.cvl", function);
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var allocation = Assert.IsType<HirHeapDeclaration>(hir.GetOperation(loop.Initializer));
+		Assert.Equal(array ? HirHeapKind.Array : HirHeapKind.Object, allocation.Kind);
+		var scope = Assert.Single(graph.Scopes, candidate => candidate.Id == loop.InitializerScope);
+		Assert.Equal(allocation.Local, Assert.Single(scope.OwnedCleanup));
+
+		var reserve = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirHeapReserve>()));
+		Assert.Equal(allocation.Local, reserve.Local);
+		var header = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var condition = Assert.IsType<MirBranch>(header.Terminator);
+		var exhausted = Assert.Single(graph.ExitCleanup[new MirExitSite(header.Id, condition.WhenFalse.Target)]);
+		Assert.Equal(allocation.Local, exhausted.Local);
+		Assert.True(exhausted.ReleasesBacking);
+
+		foreach (var jump in hir.Operations.OfType<HirJump>())
+		{
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			if (jump.IsContinue)
+			{
+				Assert.DoesNotContain(loop.InitializerScope, edge.ExitedScopes);
+				Assert.False(graph.ExitCleanup.TryGetValue(new MirExitSite(source.Id, edge.Target), out var cleanup)
+					&& cleanup.Any(step => step.Local == allocation.Local));
+			}
+			else
+			{
+				Assert.Equal(exhausted, Assert.Single(graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)]));
+			}
+		}
+
+		var returned = Assert.Single(graph.ExitCleanup, pair => pair.Key.Target is null && pair.Value.Contains(exhausted));
+		Assert.Single(returned.Value);
+		var returnBlock = graph.Blocks[returned.Key.Source.Ordinal];
+		var release = Assert.Single(Assert.IsType<MirReturn>(returnBlock.Terminator).CleanupOperations,
+			step => step.Step.Kind == MirDropStepKind.ReleaseBacking);
+		Assert.Equal(allocation.Local, release.Local);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string function)
 	{
 		var (_, context) = AnalyzeProject(file);
