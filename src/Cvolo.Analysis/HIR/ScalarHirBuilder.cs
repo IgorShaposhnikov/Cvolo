@@ -1200,6 +1200,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				statements.Add(operation);
+				if (LeavesRegion(_operations[operation.Ordinal]))
+					break;
 			}
 
 			var cleanup = statements.Select(statement => _operations[statement.Ordinal]).Select(operation => operation switch
@@ -1219,6 +1221,28 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			if (nested)
 				_scopes.Pop();
+		}
+	}
+
+	/// <summary>
+	/// Executable regions omit the already validated source suffix after
+	/// a definite transfer. Do not manufacture storage or registrations
+	/// for a scope path that cannot execute. A breakable block may complete
+	/// through its own target, so its terminal jump is not sufficient.
+	/// </summary>
+	private bool LeavesRegion(HirOperation operation)
+	{
+		return operation switch
+		{
+			HirReturn or HirJump => true,
+			HirBlock { IsBreakTarget: false } block => EndsInTransfer(block.Body),
+			HirIf { Else: { } alternative } branch => EndsInTransfer(branch.Then) && EndsInTransfer(alternative),
+			_ => false
+		};
+
+		bool EndsInTransfer(HirRegion region)
+		{
+			return !region.Statements.IsEmpty && LeavesRegion(_operations[region.Statements[^1].Ordinal]);
 		}
 	}
 
@@ -1893,12 +1917,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				statements.Add(operation.Value);
+				if (LeavesRegion(_operations[operation.Value.Ordinal]))
+					break;
 			}
 		}
 		finally
 		{
 			_scopes.Pop();
 		}
+
+		// Preserve the selected nominal dispatch contract. A dead step
+		// introducing the only occurrence of an error alternative still
+		// requires unreachable-handler projection before it can be omitted.
+		var reachableErrors = statements.Select(id => _operations[id.Ordinal]).OfType<HirTryStep>()
+			.Where(step => step.Selection.Disposition != HirResultDisposition.Raw)
+			.Select(step => step.Selection.Shape.Err.Payload).Distinct();
+		if (!reachableErrors.SequenceEqual(plan.ErrorAlternatives))
+			return null;
 
 		var ownedCleanup = statements.Select(id => _operations[id.Ordinal]).Select(operation => operation switch
 		{

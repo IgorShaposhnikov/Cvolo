@@ -749,8 +749,8 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			var exprSpan = ret.Expression.Span;
 			var tempName = $"__defer_ret_{_tempCounter++}";
 			// A lexical finally may mutate the returned identifier. Capture its
-			// value before cleanup and preserve the declared scalar return type
-			// for contextual numeric conversion of literal expressions.
+			// value before cleanup and preserve the declared return type for
+			// selected catch staging and contextual numeric conversions.
 			var selectedCatch = ret.Expression is CatchExpressionSyntax;
 			var declaration = new VariableDeclarationSyntax(exprSpan, false,
 				hasSelectedFinally || selectedCatch ? _returnType : null, tempName, ret.Expression);

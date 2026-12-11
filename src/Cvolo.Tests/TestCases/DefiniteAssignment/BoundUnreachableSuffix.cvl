@@ -1,0 +1,72 @@
+/// <summary>
+/// Feature: Statements following a definite transfer have no executable
+/// storage or effects; reachable return and loop targets remain intact.
+/// </summary>
+global var int trace = 0;
+
+int Read(int digit)
+{
+    trace = trace * 10 + digit;
+    return digit;
+}
+
+int Direct()
+{
+    return 3;
+    int deadValue = Read(9);
+    return deadValue;
+}
+
+int BothBranches(bool first)
+{
+    if (first)
+    {
+        return 4;
+    }
+    else
+    {
+        return 5;
+    }
+
+    int deadValue = Read(9);
+    return deadValue;
+}
+
+int LoopExit(bool skip)
+{
+    var int index = 0;
+    while (index < 2)
+    {
+        if (skip)
+        {
+            index = index + 1;
+            continue;
+            int deadContinue = Read(8);
+        }
+
+        break;
+        int deadBreak = Read(9);
+    }
+
+    return Read(index + 1);
+}
+
+int main()
+{
+    if (Direct() != 3 || BothBranches(true) != 4 || BothBranches(false) != 5 || trace != 0)
+    {
+        return 1;
+    }
+
+    if (LoopExit(true) != 3 || trace != 3)
+    {
+        return 2;
+    }
+
+    if (LoopExit(false) != 1 || trace != 31)
+    {
+        return 3;
+    }
+
+    return 0;
+}

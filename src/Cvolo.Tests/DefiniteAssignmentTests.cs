@@ -48,6 +48,23 @@ public sealed class DefiniteAssignmentTests : CompilerTestBase
 		Assert.Equal(expectedStdout, runStdout.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Unreachable suffixes do not execute calls or affect the reachable
+	/// lexical exit. Verify each optimization level independently.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void UnreachableSuffixPreservesReachableEffects(string optimization)
+	{
+		const string name = "BoundUnreachableSuffix";
+		var fileName = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		var (runCode, _) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+	}
+
 	[Theory]
 	[InlineData("IfElseAllPaths")]
 	[InlineData("SwitchAllPaths")]
