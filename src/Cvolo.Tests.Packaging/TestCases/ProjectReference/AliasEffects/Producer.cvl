@@ -1,0 +1,23 @@
+/// <summary>
+/// Feature: Compiled APIs retain explicit alias assertions while inferred
+/// definition attributes remain private to the verified implementation.
+/// </summary>
+namespace ArtifactAliasLib;
+
+[UnsafeBody]
+[NoAlias]
+public void AssertFunction(refvar int value)
+{
+    value = 42;
+}
+
+[UnsafeBody]
+public void AssertParameter([NoAlias] refvar int value)
+{
+    value = 41;
+}
+
+public void Inferred(refvar int value)
+{
+    value = 7;
+}

@@ -1,0 +1,13 @@
+/// <summary>
+/// Feature: Reject imported explicit NoAlias calls outside unsafe context.
+/// Expected diagnostic: CVL1014.
+/// </summary>
+using ArtifactAliasLib;
+
+int main()
+{
+    var int value = 0;
+    AssertFunction(refvar value);
+    AssertParameter(refvar value);
+    return value;
+}

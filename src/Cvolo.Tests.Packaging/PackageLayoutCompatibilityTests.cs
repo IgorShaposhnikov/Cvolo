@@ -144,6 +144,7 @@ struct Data
 	[InlineData("{\"Format\":null}")]
 	[InlineData("{\"Format\":\"cvolo.package-api.v5\"}")]
 	[InlineData("{\"Format\":\"cvolo.package-api.v999\"}")]
+	[InlineData("{\"Format\":\"cvolo.package-api.v7\"}")]
 	[InlineData("{\"Format\":\"" + PackageApiMetadata.FormatId + "\",\"Format\":\"" + PackageApiMetadata.FormatId + "\"}")]
 	public void Read_RejectsMissingMalformedOrObsoleteApiFormat(string metadata)
 	{
