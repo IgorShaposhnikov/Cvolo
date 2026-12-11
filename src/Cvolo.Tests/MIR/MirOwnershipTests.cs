@@ -564,6 +564,36 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Borrowed fieldless owners retain their independent logical slots.
+	/// A local forwarding body supplies non-retention evidence only while
+	/// its actual implementation and all closed dependencies are present.
+	/// </summary>
+	[Theory]
+	[InlineData("Calculate", 1)]
+	[InlineData("KnownDistinct", 0)]
+	public void OwningZeroSizedLoansRequireClosedCallEvidence(string name, int conflicts)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/CapturedOwningZeroSizedLoans.cvl");
+		var (hir, graph) = Lower(context, name);
+		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(2, loans.Length);
+		Assert.Equal(conflicts, loans[1].ConflictingLoans.Length);
+		Assert.Equal(conflicts, graph.Blocks.Count(block => block.Terminator is MirIndexConflictBranch));
+		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirLiveBranch));
+
+		var effects = MirCallEffects.Analyze(context);
+		var withoutLeaf = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Observe"));
+		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
+		Assert.Equal(2, calls.Length);
+		foreach (var call in calls)
+		{
+			Assert.True(effects.ProvesNonRetainingLoanCall(call.Selection));
+			Assert.False(withoutLeaf.ProvesNonRetainingLoanCall(call.Selection));
+			Assert.False(effects.ProvesNonRetainingLoanCall(call.Selection with { IsNative = true }));
+		}
+	}
+
+	/// <summary>
 	/// Copy arrays capture indices without introducing D09 live-state guards.
 	/// </summary>
 	[Theory]

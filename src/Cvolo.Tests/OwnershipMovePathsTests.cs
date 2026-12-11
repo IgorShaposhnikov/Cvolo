@@ -516,6 +516,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("CapturedProjectedIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedZeroSizedIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedIndexUnknownAliasFail", "CVL4001")]
+	[InlineData("CapturedOwningZeroSizedOpaqueCallFail", "CVL4001")]
+	[InlineData("CapturedOwningZeroSizedKnownConflictFail", "CVL4013")]
 	public void CapturedIndexLoansRejectUnsupportedOverlap(string name, string diagnostic)
 	{
 		var (exitCode, _, stderr) = RunCompiler($"{Category}/{name}.cvl");
@@ -607,6 +609,35 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		{
 			Assert.Equal(0, runCode);
 			Assert.Equal("size=0\ndynamic\nstatic\nsiblings", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
+	/// <summary>
+	/// Owning zero-sized array slots retain independent drop obligations
+	/// across a verified non-retaining call. A conflict aborts before drops.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedOwningZeroSizedLoans", "-O0", false)]
+	[InlineData("CapturedOwningZeroSizedLoans", "-O3", false)]
+	[InlineData("CapturedOwningZeroSizedConflictPanic", "-O0", true)]
+	[InlineData("CapturedOwningZeroSizedConflictPanic", "-O3", true)]
+	public void CapturedOwningZeroSizedLoansExecute(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+			Assert.DoesNotContain("drop-token", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("size=0\ndrop-token\ndrop-token\ndynamic\ndrop-token\ndrop-token\nstatic", output.Replace("\r\n", "\n").Trim());
 		}
 	}
 

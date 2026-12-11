@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -35,6 +37,18 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	private readonly Func<ExpressionSyntax, string?> _getBaseIdentifierName = getBaseIdentifierName;
 	private readonly Func<SafetyTier> _getCurrentTier = getCurrentTier;
 	private BorrowLivenessAnalyzer? _livenessAnalyzer;
+	private MirCallEffects? _loanEffects;
+
+	/// <summary>
+	/// The safety pass sees the completed ordinary binding publications.
+	/// Build the closed call evidence only when a loan actually crosses
+	/// a selected call, and reuse it within this pass instance.
+	/// </summary>
+	private bool ProvesNonRetainingLoanCall(HirCallSelection selection)
+	{
+		_loanEffects ??= MirCallEffects.Analyze(context);
+		return _loanEffects.ProvesNonRetainingLoanCall(selection);
+	}
 
 	/// <summary>
 	/// Provides non-lexical borrow-use scanning over the shared active-reference state.
@@ -193,7 +207,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 		var active = _activeBorrows.Where(loan => loan.BorrowedName == current.Root.Name).ToArray();
 		if (active.Length == 0 || !_parentLocks.TryGetValue(current.Root.Name, out var locked)
 			|| locked.Count != active.Length
-			|| !CapturedIndexLoanDomain.IsClosed(context, function, current.Block, current.Root))
+			|| !CapturedIndexLoanDomain.IsClosed(context, function, current.Block, current.Root, ProvesNonRetainingLoanCall))
 			return false;
 
 		var conflicts = ImmutableArray.CreateBuilder<BorrowExpressionSyntax>();

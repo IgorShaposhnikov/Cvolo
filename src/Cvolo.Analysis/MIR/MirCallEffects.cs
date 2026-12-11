@@ -744,9 +744,27 @@ internal sealed class MirCallEffects
 			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
 	}
 
+	/// <summary>
+	/// The closed scalar operation vocabulary cannot publish a reference
+	/// or retain it across the call. Require an exact, ordinary free-call
+	/// signature and no possible external writes before admitting a
+	/// captured loan argument in the source safety pass.
+	/// </summary>
+	internal bool ProvesNonRetainingLoanCall(HirCallSelection selection)
+	{
+		return selection.Kind == CallableKind.Free && selection.ReceiverParameterCount == 0
+			&& selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			&& Matches(_candidates, selection, hasReceiver: false)
+			&& _writes[selection.Signature.Callable].IsEmpty;
+	}
+
 	private static bool Matches(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, MirInvoke call)
 	{
-		var selected = call.Selection;
+		return Matches(candidates, call.Selection, call.Receiver.HasValue);
+	}
+
+	private static bool Matches(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, HirCallSelection selected, bool hasReceiver)
+	{
 		if (selected.IsNative || selected.IsDelegate || selected.IsVariadic || selected.Intrinsic is not null
 			|| selected.Kind is not (CallableKind.Free or CallableKind.InstanceExtension)
 			|| !candidates.TryGetValue(selected.Signature.Callable, out var target) || target.DestructorOwner is not null)
@@ -759,14 +777,14 @@ internal sealed class MirCallEffects
 
 		if (receiverCount == 1)
 		{
-			if (call.Receiver is null || selected.Receiver is not { } receiver || target.Signature.Parameters.IsEmpty)
+			if (!hasReceiver || selected.Receiver is not { } receiver || target.Signature.Parameters.IsEmpty)
 				return false;
 
 			var parameter = target.Signature.Parameters[0];
 			if (!parameter.Type.Equals(receiver.ParameterType) || parameter.PassingMode != receiver.PassingMode)
 				return false;
 		}
-		else if (call.Receiver is not null || selected.Receiver is not null)
+		else if (hasReceiver || selected.Receiver is not null)
 		{
 			return false;
 		}

@@ -342,7 +342,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Captures a safe reference parameter from its selected type, including
 	/// ordinary bodies that do not have a reusable aggregate binding plan.
-	/// The referent must remain within the admitted non-owning storage domain.
+	/// A fieldless owner may also be described before ownership analysis:
+	/// a borrowed shape does not grant permission to copy or destroy it.
 	/// </summary>
 	private bool CaptureReference(TypeSymbol type)
 	{
@@ -353,7 +354,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| !(CaptureEnum(reference.ReferencedType) || CaptureFixedArray(reference.ReferencedType)
 				|| CaptureOption(reference.ReferencedType) || CaptureOptionPayload(reference.ReferencedType)
 				|| CaptureFormatter(reference.ReferencedType)
-				|| ownershipReady && CaptureOwnedLocal(reference.ReferencedType)))
+				|| ownershipReady && CaptureOwnedLocal(reference.ReferencedType)
+				|| reference.ReferencedType is StructTypeSymbol { Fields.Count: 0 }
+					&& CaptureOwnedLocal(reference.ReferencedType, allowBeforeOwnership: true)))
 			return false;
 
 		_shapes.Add(type.Identity, new HirReferenceShape(type.Identity, reference.ReferencedType.Identity, reference.IsMutable));

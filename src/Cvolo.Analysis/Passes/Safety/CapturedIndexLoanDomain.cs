@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -122,7 +123,8 @@ internal static class CapturedIndexLoanDomain
 		return true;
 	}
 
-	internal static bool IsClosed(BindingContext context, FunctionDeclarationSyntax function, BlockStatementSyntax block, VariableSymbol root)
+	internal static bool IsClosed(BindingContext context, FunctionDeclarationSyntax function, BlockStatementSyntax block, VariableSymbol root,
+		Func<HirCallSelection, bool> provesNonRetainingCall)
 	{
 		if (root.Type is not ArrayTypeSymbol array
 			|| !(ScalarPrimitiveFacts.IsScalar(array.ElementType.Identity) || array.ElementType is StructTypeSymbol))
@@ -140,7 +142,7 @@ internal static class CapturedIndexLoanDomain
 			return false;
 
 		var indices = new HashSet<IndexExpressionSyntax>(ReferenceEqualityComparer.Instance);
-		var referents = new Dictionary<string, TypeSymbol>(StringComparer.Ordinal);
+		var references = new Dictionary<string, PointerTypeSymbol>(StringComparer.Ordinal);
 		foreach (var declaration in declarations)
 		{
 			var borrow = (BorrowExpressionSyntax)declaration.Initializer!;
@@ -151,7 +153,7 @@ internal static class CapturedIndexLoanDomain
 				return false;
 
 			indices.Add(GetIndex(borrow.Expression)!);
-			referents.Add(declaration.Name, target);
+			references.Add(declaration.Name, reference);
 		}
 		var firstBorrow = declarations.Min(declaration => declaration.Span.Start);
 		var ancestors = new List<SyntaxNode>();
@@ -195,7 +197,11 @@ internal static class CapturedIndexLoanDomain
 				}
 				else if (borrowers.Contains(id.Name))
 				{
-					var referent = referents[id.Name];
+					var reference = references[id.Name];
+					if (IsVerifiedReborrowCall(id, reference))
+						return true;
+
+					var referent = reference.ReferencedType;
 					if (referent is StructTypeSymbol)
 					{
 						if (!IsScalarMemberUse(id, referent))
@@ -235,6 +241,26 @@ internal static class CapturedIndexLoanDomain
 			return ancestors.Count >= 3 && ancestors[^2] is BinaryExpressionSyntax { Operator: "=" } assignment
 				&& ReferenceEquals(assignment.Left, index) && ancestors[^3] is ExpressionStatementSyntax
 				&& ancestors.All(node => node is not BorrowExpressionSyntax);
+		}
+
+		// A single explicit reborrow used by a standalone call cannot
+		// create a second retained handle. The actual callee must prove
+		// this property; signature spelling and void alone are not proof.
+		bool IsVerifiedReborrowCall(IdentifierExpressionSyntax identifier, PointerTypeSymbol reference)
+		{
+			if (ancestors.Count < 3 || ancestors[^1] is not BorrowExpressionSyntax borrow
+				|| !ReferenceEquals(borrow.Expression, identifier) || borrow.IsMutable != reference.IsMutable
+				|| ancestors[^2] is not CallExpressionSyntax call
+				|| ancestors[^3] is not ExpressionStatementSyntax statement || !ReferenceEquals(statement.Expression, call)
+				|| context.GetEffectiveCallArguments(call) is not { Count: 1 } arguments
+				|| !ReferenceEquals(arguments[0], borrow)
+				|| context.GetCallSelection(call) is not { Kind: CallableKind.Free, ReceiverParameterCount: 0 } selection
+				|| selection.Arguments.Length != 1
+				|| selection.Arguments[0].Conversion is not { Kind: CallArgumentConversionKind.Dereference, Source: { } source, Target: { } target }
+				|| !target.Equals(reference.Identity) || !source.MatchesReference(target, borrow.IsMutable))
+				return false;
+
+			return provesNonRetainingCall(selection);
 		}
 
 		// Follow the selected field chain until a scalar value is reached.
