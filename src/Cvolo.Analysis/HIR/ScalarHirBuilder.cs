@@ -1238,7 +1238,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return operation switch
 		{
 			HirReturn or HirJump => true,
-			HirWhile loop => HirControlCompletion.IsEndless(loop, _operations),
+			HirWhile loop => HirControlCompletion.IsEndless(loop.Condition, loop.Body.Id, _operations),
+			HirFor loop => HirControlCompletion.IsEndless(loop.Condition, loop.Body.Id, _operations),
 			HirBlock block => EndsInTransfer(block.Body) && (!block.IsBreakTarget || !HasBreak(block.Body.Id)),
 			HirIf { Else: { } alternative } branch => EndsInTransfer(branch.Then) && EndsInTransfer(alternative),
 			HirSwitch dispatch => (dispatch.TrapUnmatched || dispatch.Arms.Any(arm => arm.VariantOrdinal is null))
@@ -1252,7 +1253,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		bool EndsInTransfer(HirRegion region)
 		{
-			return !region.Statements.IsEmpty && LeavesRegion(_operations[region.Statements[^1].Ordinal]);
+			return HirControlCompletion.HasNonreturningFallthrough(region, _operations)
+				|| !region.Statements.IsEmpty && LeavesRegion(_operations[region.Statements[^1].Ordinal]);
 		}
 
 		bool HasBreak(HirRegionId target)

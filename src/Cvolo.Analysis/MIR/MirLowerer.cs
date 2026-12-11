@@ -1260,8 +1260,15 @@ internal sealed class MirLowerer
 		Goto(loop.Origin, test);
 
 		_builder.SelectBlock(test);
-		var condition = LowerValue(loop.Condition);
-		_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+		if (_source.GetOperation(loop.Condition) is HirBoolean { Value: true })
+		{
+			Goto(loop.Origin, body);
+		}
+		else
+		{
+			var condition = LowerValue(loop.Condition);
+			_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+		}
 
 		_jumpTargets.Add(loop.Body.Id, target);
 		_builder.SelectBlock(body);
@@ -1306,7 +1313,9 @@ internal sealed class MirLowerer
 
 			Goto(loop.Origin, test);
 		}
-		_builder.SelectBlock(target.Break!.Value);
+
+		if (target.Break is { } continuation)
+			_builder.SelectBlock(continuation);
 	}
 
 	/// <summary>

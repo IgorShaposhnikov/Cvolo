@@ -201,6 +201,64 @@ void EndlessFinallyWithSuffix(int input)
 	RecordDigit(deadValue);
 }
 
+void EndlessBlockExit()
+{
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		RecordDigit(1);
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void EndlessConditionalExit(bool enabled)
+{
+	if (enabled)
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+	}
+	else
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void EndlessForCleanup()
+{
+	{
+		defer
+		{
+			for (var int index = 0; true; index++)
+			{
+				RecordDigit(index);
+			}
+		}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
 int main()
 {
 	return 0;

@@ -953,6 +953,27 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
 	}
 
+	/// <summary>
+	/// Ordinary fallthrough executes registered cleanup before leaving
+	/// a block. A nonreturning action prevents storage after that block
+	/// or after a conditional whose two arms cannot complete.
+	/// </summary>
+	[Theory]
+	[InlineData("EndlessBlockExit", 0)]
+	[InlineData("EndlessConditionalExit", 0)]
+	[InlineData("EndlessForCleanup", 1)]
+	public void NonreturningScopeExitOmitsFollowingStorage(string name, int locals)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		Assert.Single(graph.CleanupActions);
+		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>(), enter => enter.Action == defer.Action.Id);
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Equal(locals, hir.Locals.Count(local => !local.IsParameter));
+		Assert.Equal(locals, graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStorageBegin>().Count());
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);
