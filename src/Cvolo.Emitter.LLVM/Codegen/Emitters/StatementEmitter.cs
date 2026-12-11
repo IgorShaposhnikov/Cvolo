@@ -620,7 +620,10 @@ internal sealed class StatementEmitter(
 		else
 		{
 			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
-			Builder.BuildRetVoid();
+			if (Function.DestructorEpilogue is { } epilogue)
+				Builder.BuildBr(epilogue);
+			else
+				Builder.BuildRetVoid();
 		}
 	}
 

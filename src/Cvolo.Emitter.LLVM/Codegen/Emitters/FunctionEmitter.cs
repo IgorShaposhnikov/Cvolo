@@ -94,6 +94,15 @@ internal sealed class FunctionEmitter(
 			BindFallbackParameters(llvmFunction, function);
 		}
 
+		StructTypeSymbol? destructorOwner = null;
+		if (functionSymbol is not null && BindingContext.HasAutomaticDestructorChildren(functionSymbol)
+			&& functionSymbol.Parameters.Count == 1
+			&& functionSymbol.Parameters[0].Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol owner })
+		{
+			destructorOwner = owner;
+			Function.DestructorEpilogue = llvmFunction.AppendBasicBlock("destructor_children");
+		}
+
 		EmitDelegatingConstructorCall(mangledName);
 		emitBlock(function.Body);
 
@@ -105,16 +114,10 @@ internal sealed class FunctionEmitter(
 					Function,
 					[.. Function.Locals.Keys],
 					skipHeapFree: Function.OwnershipTransferFunction);
-				// Put the P02 epilogue in the definition, not at call sites,
-				// so imported compiled callers cannot duplicate it.
-				if (functionSymbol is not null && BindingContext.HasAutomaticDestructorChildren(functionSymbol)
-					&& functionSymbol.Parameters.Count == 1
-					&& functionSymbol.Parameters[0].Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol owner })
-				{
-					cleanup.EmitDestructorChildren(llvmFunction.GetParam(0), owner);
-				}
-
-				Builder.BuildRetVoid();
+				if (Function.DestructorEpilogue is { } target)
+					Builder.BuildBr(target);
+				else
+					Builder.BuildRetVoid();
 			}
 			else
 			{
@@ -123,6 +126,15 @@ internal sealed class FunctionEmitter(
 				// an empty, unreachable merge after all arms have returned.
 				Builder.BuildUnreachable();
 			}
+		}
+
+		// The definition owns the P02 epilogue. Every normal exit reaches
+		// it after lexical cleanup; traps and nonreturning paths do not.
+		if (Function.DestructorEpilogue is { } epilogue && destructorOwner is not null)
+		{
+			Builder.PositionAtEnd(epilogue);
+			cleanup.EmitDestructorChildren(llvmFunction.GetParam(0), destructorOwner);
+			Builder.BuildRetVoid();
 		}
 
 		Function.UnsafeDepth = 0;

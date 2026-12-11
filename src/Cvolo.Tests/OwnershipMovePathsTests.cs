@@ -26,6 +26,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The verified nonempty destructor runs before its remaining child
+	/// owners on both explicit return and fallthrough, including replacement.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NonEmptyDestructorDischargesChildrenOnEveryNormalExit(string optimization)
+	{
+		const string name = "NonEmptyDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n99\n1\n2\n20\n3\n4\n30\n99\n5\n6\n40\n99\n7\n8", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Each selected arm creates one owner, and its final boundary
 	/// destroys it once without evaluating the other arm.
 	/// </summary>

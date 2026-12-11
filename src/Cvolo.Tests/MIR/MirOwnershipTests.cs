@@ -12,6 +12,26 @@ namespace Cvolo.Tests.MIR;
 public sealed class MirOwnershipTests : CompilerTestBase
 {
 	/// <summary>
+	/// Child authority is derived from a verified body, not the signature
+	/// or the presence of a custom destructor on a finite receiver shape.
+	/// </summary>
+	[Fact]
+	public void NonEmptyDestructorChildAuthorityRequiresClosedBody()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/NonEmptyDestructorChildCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		foreach (var (name, expected) in new[] { ("Parent", true), ("OpaqueParent", false) })
+		{
+			var owner = context.StructTypes.Values.Single(type => type.Name == name);
+			var symbol = context.Destructors[owner.Identity];
+			var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+			Assert.Equal(expected, MirCallEffects.PreservesDestructorChildren(body));
+			Assert.Equal(expected, context.HasAutomaticDestructorChildren(symbol));
+		}
+	}
+
+	/// <summary>
 	/// Each selected replacement preserves its source state contract,
 	/// exact destination and staged operand through all four phases.
 	/// </summary>

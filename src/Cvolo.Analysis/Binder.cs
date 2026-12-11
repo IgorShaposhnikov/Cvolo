@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using Cvolo.Analysis.Passes;
+using Cvolo.Analysis.Passes.Declaration;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
@@ -80,7 +81,12 @@ public sealed class Binder
 		RunPass("declaration", () => new DeclarationPass(_context).Process(units));
 
 		// Pass 2: Check types, function bodies, and logic
-		RunPass("validation", () => new ValidationPass(_context).Process(units));
+		RunPass("validation", () =>
+		{
+			new ValidationPass(_context).Process(units);
+			if (!_context.Diagnostics.HasErrors && _context.HasNonEmptyDestructorChildAuthority)
+				new DestructorValidator(_context).ValidateDepth(units, checkedBodies: true);
+		});
 
 		// Pass 3: Check logic flow before safety rules
 		RunPass("flow", () => new FlowAnalysisPass(_context).Process(units));

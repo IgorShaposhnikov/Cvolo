@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Dataflow;
+using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -512,6 +513,25 @@ internal sealed class MirCallEffects
 		return _writes[callable].All(ordinal => ordinal == 0);
 	}
 
+	/// <summary>
+	/// Proves that the checked user body leaves the receiver's child owners
+	/// available on every normal exit. The scalar effect vocabulary excludes
+	/// owner consumption, raw access and reference publication. Primitive
+	/// console formatting is admitted without granting external purity.
+	/// Calls, including intrinsics, need independent authority and stay opaque.
+	/// </summary>
+	internal static bool PreservesDestructorChildren(HirBody source)
+	{
+		if (source.DestructorOwner is not { } owner
+			|| source.StorageShapes.GetValueOrDefault(owner) is not HirStructShape structure
+			|| !Equals(structure.Destructor, source.Signature.Callable)
+			|| !structure.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, source.StorageShapes)))
+			return false;
+
+		return MirLowerer.Lower(new HirConcreteBody(source)) is MirLoweredBody lowered
+			&& IsCandidate(lowered.Body, allowChildDestructor: true);
+	}
+
 	private static bool HasScalarDestructorShape(MirBody body, TypeIdentity type)
 	{
 		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape structure
@@ -559,13 +579,13 @@ internal sealed class MirCallEffects
 	/// parameters may access scalar contents or scalar fields. A selected
 	/// destructor is admitted only for its scalar-field receiver.
 	/// </summary>
-	private static bool IsCandidate(MirBody body, bool allowLambda = false)
+	private static bool IsCandidate(MirBody body, bool allowLambda = false, bool allowChildDestructor = false)
 	{
 		if (body.AllowsUnsafe || body.NativeExport is not null
 			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null && !allowLambda
 			|| body.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type)
 				|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
-			|| body.DestructorOwner is { } destructor && !HasScalarDestructorShape(body, destructor)
+			|| body.DestructorOwner is { } destructor && !allowChildDestructor && !HasScalarDestructorShape(body, destructor)
 			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty || !body.ExitCleanup.IsEmpty
 			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
 			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)
@@ -583,6 +603,16 @@ internal sealed class MirCallEffects
 
 			foreach (var instruction in block.Instructions)
 			{
+				if (allowChildDestructor)
+				{
+					if (instruction is MirInvoke or MirDelegateInvoke or MirIntrinsic or MirFunctionDelegate)
+						return false;
+
+					if (instruction is MirFormatSink { Receiver: null, Context: FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine }
+						or MirFormatPart { Selection: HirPrimitiveFormatting } or MirFormatText)
+						continue;
+				}
+
 				if (!IsLocalOperation(body, instruction))
 					return false;
 			}

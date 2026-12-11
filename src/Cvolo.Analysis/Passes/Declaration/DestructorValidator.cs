@@ -64,7 +64,7 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// Generic templates are skipped because their concrete ownership graph is checked after
 	/// instantiation. Pointer fields are excluded because they do not own their pointees.
 	/// </summary>
-	public void ValidateDepth(IEnumerable<CompilationUnitSyntax> units)
+	public void ValidateDepth(IEnumerable<CompilationUnitSyntax> units, bool checkedBodies = false)
 	{
 		foreach (var unit in units)
 		{
@@ -86,7 +86,7 @@ internal sealed class DestructorValidator(BindingContext context)
 				if (!context.StructTypes.TryGetValue(mangledName, out var structType))
 					continue;
 
-				if (DestructorDepth(structType, new HashSet<TypeIdentity>()) > MaxDestructorNestingDepth)
+				if (DestructorDepth(structType, new HashSet<TypeIdentity>(), checkedBodies) > MaxDestructorNestingDepth)
 				{
 					var currentFileContext = context.FileContexts[context.CurrentUnit!];
 					context.Diagnostics.Report(currentFileContext, structDecl.Span, CyclicDestructorDepthError, DiagnosticIds.CyclicDestructorDepthError);
@@ -145,10 +145,11 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// Computes the maximum cleanup-recursion depth reachable from <paramref name="type"/> through
 	/// owned fields. A custom destructor is a base case only while its
 	/// legacy payload responsibility is retained. For an eligible empty
-	/// local body the P02 epilogue also descends into its children.
+	/// local body the P02 epilogue also descends into its children. After
+	/// body validation, the same walk uses the checked child authority.
 	/// The path set is a defensive cycle guard.
 	/// </summary>
-	private int DestructorDepth(TypeSymbol type, HashSet<TypeIdentity> path)
+	private int DestructorDepth(TypeSymbol type, HashSet<TypeIdentity> path, bool checkedBodies)
 	{
 		if (type is ArrayTypeSymbol arr)
 		{
@@ -156,7 +157,7 @@ internal sealed class DestructorValidator(BindingContext context)
 				return 0;
 			if (!path.Add(type.Identity))
 				return 0;
-			var depth = 1 + DestructorDepth(arr.ElementType, path);
+			var depth = 1 + DestructorDepth(arr.ElementType, path, checkedBodies);
 			path.Remove(type.Identity);
 			return depth;
 		}
@@ -167,7 +168,7 @@ internal sealed class DestructorValidator(BindingContext context)
 				return 0;
 			if (!path.Add(type.Identity))
 				return 0;
-			var depth = 1 + DestructorDepth(slice.ElementType, path);
+			var depth = 1 + DestructorDepth(slice.ElementType, path, checkedBodies);
 			path.Remove(type.Identity);
 			return depth;
 		}
@@ -179,16 +180,17 @@ internal sealed class DestructorValidator(BindingContext context)
 				return 0;
 			if (!path.Add(type.Identity))
 				return 0;
-			var depth = 1 + variants.Max(f => DestructorDepth(f.Type, path));
+			var depth = 1 + variants.Max(f => DestructorDepth(f.Type, path, checkedBodies));
 			path.Remove(type.Identity);
 			return depth;
 		}
 
 		if (type is StructTypeSymbol structType)
 		{
-			// Include the prospective child depth before body validation.
+			// Include prospective empty bodies before validation, then use
+			// the actual admitted authority after nonempty bodies are checked.
 			if (context.Destructors.TryGetValue(structType.Identity, out var destructor)
-				&& !context.IsEmptyLocalDestructor(destructor))
+				&& !(checkedBodies ? context.HasCheckedDestructorChildren(destructor) : context.IsEmptyLocalDestructor(destructor)))
 				return 0;
 
 			var fields = structType.Fields.Where(f => DestructorNeedsCleanup(f.Type)).ToList();
@@ -196,7 +198,7 @@ internal sealed class DestructorValidator(BindingContext context)
 				return 0;
 			if (!path.Add(type.Identity))
 				return 0;
-			var result = 1 + fields.Max(f => DestructorDepth(f.Type, path));
+			var result = 1 + fields.Max(f => DestructorDepth(f.Type, path, checkedBodies));
 			path.Remove(type.Identity);
 			return result;
 		}

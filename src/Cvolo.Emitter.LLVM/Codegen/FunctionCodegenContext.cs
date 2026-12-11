@@ -93,6 +93,12 @@ internal sealed class FunctionCodegenContext
 	public bool OwnershipTransferFunction { get; set; }
 
 	/// <summary>
+	/// Shared normal exit for an admitted destructor's remaining children.
+	/// Explicit void returns branch here after their lexical cleanup.
+	/// </summary>
+	public LLVMBasicBlockRef? DestructorEpilogue { get; set; }
+
+	/// <summary>
 	/// Exact return-edge selections supplied by the ownership pass for
 	/// the bounded direct heap return compatibility path.
 	/// </summary>

@@ -1,0 +1,82 @@
+/// <summary>
+/// Feature: Checked nonempty destructor bodies preserve remaining child
+/// authority across normal return and fallthrough; opaque calls do not.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Console.WriteLine(Id);
+		if (Id == 20)
+		{
+			return;
+		}
+
+		Console.WriteLine(99);
+	}
+}
+
+struct OpaqueParent
+{
+	int Id;
+	Child First;
+}
+
+int Observe(int value)
+{
+	return value + 1;
+}
+
+extension OpaqueParent
+{
+	~OpaqueParent()
+	{
+		val observed = Observe(Id);
+	}
+}
+
+void Scope()
+{
+	Parent owner = Parent { Id = 10, First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+void Replace()
+{
+	var Parent owner = Parent { Id = 20, First = Child { Id = 3 }, Second = Child { Id = 4 } };
+	owner = Parent { Id = 30, First = Child { Id = 5 }, Second = Child { Id = 6 } };
+}
+
+void Consume(Parent value)
+{
+}
+
+int main()
+{
+	Scope();
+	Replace();
+	Parent owner = Parent { Id = 40, First = Child { Id = 7 }, Second = Child { Id = 8 } };
+	Consume(owner);
+	return 0;
+}
