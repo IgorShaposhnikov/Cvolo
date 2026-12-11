@@ -1,0 +1,134 @@
+/// <summary>
+/// Feature: Exact backing can be recovered by a checked overwrite
+/// after a non-invariant loop or before an early return in its body.
+/// Ambiguous header reads cannot use the first iteration's proof.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Holder
+{
+	ref Point Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound refvar Point Run(int limit)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	var i = 0;
+	while (i < limit)
+	{
+		var Resource iteration = heap Resource { Id: 70 };
+		cursor = refvar second;
+		i = i + 1;
+		if (i == 1)
+		{
+			continue;
+		}
+
+		if (i == 2)
+		{
+			break;
+		}
+	}
+
+	cursor = refvar first;
+	return cursor;
+}
+
+unbound Holder RunDescriptor(int limit)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Holder descriptor = Holder { Value: firstAlias };
+	for (var i = 0; i < limit; i = i + 1)
+	{
+		var Resource iteration = heap Resource { Id: 80 };
+		descriptor = Holder { Value: secondAlias };
+	}
+
+	descriptor = Holder { Value: secondAlias };
+	return descriptor;
+}
+
+unbound refvar Point RunEarly(int limit, bool early)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	var i = 0;
+	while (i < limit)
+	{
+		var Resource iteration = heap Resource { Id: 60 };
+		cursor = refvar first;
+		if (early)
+		{
+			return cursor;
+		}
+
+		cursor = refvar second;
+		i = i + 1;
+	}
+
+	cursor = refvar second;
+	return cursor;
+}
+
+unbound refvar Point ReadBeforeRebind(bool run, bool early)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	while (run)
+	{
+		if (early)
+		{
+			return cursor;
+		}
+
+		cursor = refvar second;
+	}
+
+	cursor = refvar first;
+	return cursor;
+}
+
+int main()
+{
+	refvar zero = Run(0);
+	Console.WriteLine(zero.X);
+	refvar repeated = Run(5);
+	Console.WriteLine(repeated.X);
+	var emptyDescriptor = RunDescriptor(0);
+	Console.WriteLine(emptyDescriptor.Value.X);
+	var descriptor = RunDescriptor(2);
+	Console.WriteLine(descriptor.Value.X);
+	refvar early = RunEarly(2, true);
+	Console.WriteLine(early.X);
+	refvar exhausted = RunEarly(2, false);
+	Console.WriteLine(exhausted.X);
+	return 0;
+}

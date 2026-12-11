@@ -78,9 +78,10 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// scalar condition parameters and direct aggregate descriptor stores are admitted.
 /// Direct field borrows retain the enclosing allocation, not a field-sized
 /// allocation. Only active initializer fields contribute backing obligations.
-/// While and for loops require invariant outer backing facts at every
-/// continuing or breaking edge; iteration-local activations cannot escape
-/// such edges. A for initializer has a separate enclosing activation.
+/// While and for loops retain invariant outer backing facts and forget
+/// non-invariant slots until an exact overwrite restores their origin.
+/// Iteration-local activations cannot establish an outer loop invariant.
+/// A for initializer has a separate enclosing activation.
 /// Selected scalar payload stores and closed non-retaining calls preserve
 /// backing identity. Opaque calls, ownership-changing mutation and captures are excluded.
 /// The selected declaration is the owner, not the reference result type.
@@ -468,11 +469,11 @@ internal static class DirectHeapReturnPlan
 			}
 		}
 
-		// This is an inductive proof, not a bounded unrolling. Every
-		// continuing edge must preserve the exact entry facts, including
-		// logical components. Break edges use the same invariant so the
-		// zero-iteration and completed-iteration exits agree. Return edges
-		// are checked in their own lexical activation by the normal proof.
+		// The exact-or-unknown domain widens only slots whose entry facts
+		// fail an inductive edge check. Recheck the entire body, including
+		// returns, from the weaker header. Each retry forgets at least one
+		// additional slot, so the proof terminates without an iteration limit.
+		// Zero iterations and all exits agree only on the remaining invariants.
 		bool BindLoop(BlockStatementSyntax body, string? label)
 		{
 			if (body.DeferredAction is not null || body.IsFinallyExitCopy)
@@ -483,39 +484,108 @@ internal static class DirectHeapReturnPlan
 			var aggregateSlots = writableDescriptors.Keys.ToArray();
 			var aggregateEntry = aggregateSlots.Where(descriptors.ContainsKey)
 				.ToDictionary(slot => slot, slot => descriptors[slot], StringComparer.Ordinal);
+			var unknownAliases = slots.Where(slot => !entry.ContainsKey(slot)).ToHashSet(StringComparer.Ordinal);
+			var unknownDescriptors = aggregateSlots.Where(slot => !aggregateEntry.ContainsKey(slot)).ToHashSet(StringComparer.Ordinal);
+			var entryNames = new HashSet<string>(names, StringComparer.Ordinal);
+			var entryReturns = new HashSet<ReturnStatementSyntax>(returns.Keys, ReferenceEqualityComparer.Instance);
+			var entryHasAllocation = hasAllocation;
+			var changedAliases = new HashSet<string>(StringComparer.Ordinal);
+			var changedDescriptors = new HashSet<string>(StringComparer.Ordinal);
 
-			loopInvariants.Push((label, MatchesEntry));
-			try
+			while (true)
 			{
-				return BindBlock(body) && MatchesEntry();
-			}
-			finally
-			{
-				loopInvariants.Pop();
-			}
+				changedAliases.Clear();
+				changedDescriptors.Clear();
+				loopInvariants.Push((label, MatchesEntry));
+				bool valid;
+				try
+				{
+					valid = BindBlock(body) && MatchesEntry();
+				}
+				finally
+				{
+					loopInvariants.Pop();
+				}
 
-			bool MatchesEntry()
-			{
+				if (valid)
+				{
+					foreach (var slot in unknownAliases)
+					{
+						aliases.Remove(slot);
+					}
+
+					foreach (var slot in unknownDescriptors)
+					{
+						descriptors.Remove(slot);
+					}
+
+					return true;
+				}
+
+				if (changedAliases.Count == 0 && changedDescriptors.Count == 0)
+					return false;
+
+				unknownAliases.UnionWith(changedAliases);
+				unknownDescriptors.UnionWith(changedDescriptors);
+
+				// A failed attempt may have recorded returns or allocated names
+				// in the body. None of those proofs survive header widening.
+				names.IntersectWith(entryNames);
+				foreach (var returned in returns.Keys.Where(returned => !entryReturns.Contains(returned)).ToArray())
+				{
+					returns.Remove(returned);
+				}
+
+				hasAllocation = entryHasAllocation;
 				foreach (var slot in slots)
 				{
-					if (entry.TryGetValue(slot, out var initial) != aliases.TryGetValue(slot, out var current) || initial != current)
-						return false;
+					aliases.Remove(slot);
+					if (!unknownAliases.Contains(slot) && entry.TryGetValue(slot, out var initial))
+						aliases.Add(slot, initial);
 				}
 
 				foreach (var slot in aggregateSlots)
 				{
-					if (aggregateEntry.TryGetValue(slot, out var initial) != descriptors.TryGetValue(slot, out var current)
-						|| initial.Fact is not null && !initial.Fact.Equivalent(current.Fact))
-						return false;
+					descriptors.Remove(slot);
+					if (!unknownDescriptors.Contains(slot) && aggregateEntry.TryGetValue(slot, out var initial))
+						descriptors.Add(slot, initial);
+				}
+			}
+
+			bool MatchesEntry()
+			{
+				var matches = true;
+				foreach (var slot in slots)
+				{
+					if (unknownAliases.Contains(slot))
+						continue;
+
+					if (!aliases.TryGetValue(slot, out var current) || entry[slot] != current)
+					{
+						changedAliases.Add(slot);
+						matches = false;
+					}
 				}
 
-				return true;
+				foreach (var slot in aggregateSlots)
+				{
+					if (unknownDescriptors.Contains(slot))
+						continue;
+
+					if (!descriptors.TryGetValue(slot, out var current) || !aggregateEntry[slot].Fact.Equivalent(current.Fact))
+					{
+						changedDescriptors.Add(slot);
+						matches = false;
+					}
+				}
+
+				return matches;
 			}
 		}
 
 		// The initializer executes once and is retained by the header,
 		// increment and body. An independent increment cannot change a
-		// backing fact, so the same invariant proves each continue edge.
+		// backing fact, so the same header proof covers each continue edge.
 		bool BindFor(ForStatementSyntax loop)
 		{
 			if (loop.Body is not BlockStatementSyntax body || !BindDeclaration(loop.Initializer))
@@ -534,7 +604,7 @@ internal static class DirectHeapReturnPlan
 		}
 
 		// A named transfer may cross several loop activations. Conservatively
-		// require the invariant of each crossed frame until the selected
+		// check each crossed frame's remaining invariants until the selected
 		// target is reached. Labels outside this domain are not admitted.
 		bool CheckLoopJump(string? label)
 		{

@@ -161,6 +161,19 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Widening a loop header cannot retain a return proof from the
+	/// first iteration when the selected slot is read before its reset.
+	/// </summary>
+	[Fact]
+	public void LoopReturnBeforeRebindHasNoExactPlan()
+	{
+		var (_, context) = AnalyzeProject("Memory/LoopRecoveredHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "ReadBeforeRebind");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
 	/// A named continue cannot transfer a changed backing fact to an
 	/// outer header, and a backing-changing increment is not scalar control.
 	/// </summary>
@@ -237,6 +250,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ForInvariantHeapReturnCleanup", "Run", 1)]
 	[InlineData("ForInvariantHeapReturnCleanup", "ReturnInitializer", 2)]
 	[InlineData("ForInvariantHeapReturnCleanup", "Nested", 1)]
+	[InlineData("LoopRecoveredHeapReturnCleanup", "Run", 1)]
+	[InlineData("LoopRecoveredHeapReturnCleanup", "RunDescriptor", 1)]
+	[InlineData("LoopRecoveredHeapReturnCleanup", "RunEarly", 2)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
@@ -356,6 +372,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("LoopInvariantHeapReturnCleanup", "-O3", "90\n10\n70\n70\n70\n90\n10\n80\n80\n90\n10\n60\n60\n10\n60\n20\n10")]
 	[InlineData("ForInvariantHeapReturnCleanup", "-O0", "80\n90\n10\n70\n70\n70\n80\n90\n10\n60\n60\n10\n60\n20\n40\n50\n70\n40\n50\n70\n80\n90\n10")]
 	[InlineData("ForInvariantHeapReturnCleanup", "-O3", "80\n90\n10\n70\n70\n70\n80\n90\n10\n60\n60\n10\n60\n20\n40\n50\n70\n40\n50\n70\n80\n90\n10")]
+	[InlineData("LoopRecoveredHeapReturnCleanup", "-O0", "90\n10\n70\n70\n90\n10\n90\n20\n80\n80\n90\n20\n60\n90\n10\n60\n60\n90\n20")]
+	[InlineData("LoopRecoveredHeapReturnCleanup", "-O3", "90\n10\n70\n70\n90\n10\n90\n20\n80\n80\n90\n20\n60\n90\n10\n60\n60\n90\n20")]
 	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
 		var file = $"Memory/{name}.cvl";

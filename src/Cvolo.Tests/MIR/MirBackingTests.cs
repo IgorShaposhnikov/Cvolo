@@ -556,6 +556,59 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A whole overwrite after an ambiguous loop establishes one exact
+	/// backing again. The MIR proof must reject a different reservation.
+	/// </summary>
+	[Theory]
+	[InlineData("Run", 0)]
+	[InlineData("RunDescriptor", 1)]
+	public void LoopOverwriteRecoversExactBacking(string function, int selected)
+	{
+		var (hir, graph) = Lower("Memory/LoopRecoveredHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(4, owners.Length);
+		Assert.Equal(owners[selected].Local, Assert.Single(Assert.Single(hir.Operations.OfType<HirReturn>()).TransferredBackings));
+		Assert.Contains(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == owners[3].Local && step.ReleasesBacking));
+
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(block.Terminator);
+		var reservation = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(owners[selected].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local);
+		Assert.Equal(new[] { owners[2].Local, owners[1 - selected].Local }, returned.CleanupOperations
+			.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local!.Value));
+
+		var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
+			.Single(item => item.instruction is MirHeapReserve reserve && reserve.Local == owners[1 - selected].Local);
+		var invalid = returned with { TransferredBackings = [new MirPlaceId(wrong.candidate.Id, wrong.ordinal)] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = invalid }) }));
+	}
+
+	/// <summary>
+	/// Retrying the loop proof discards speculative return selections
+	/// and proves the early exit from its actual in-body overwrite.
+	/// </summary>
+	[Fact]
+	public void LoopEarlyReturnRecoversBackingBeforeExit()
+	{
+		var (hir, graph) = Lower("Memory/LoopRecoveredHeapReturnCleanup.cvl", "RunEarly");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(4, owners.Length);
+		Assert.Equal(owners.Take(2).Select(owner => owner.Local),
+			hir.Operations.OfType<HirReturn>().Select(returned => Assert.Single(returned.TransferredBackings)));
+		var exits = graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		Assert.Equal(2, exits.Length);
+		foreach (var returned in exits)
+		{
+			var reservation = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local;
+			Assert.DoesNotContain(returned.CleanupOperations, step => step.Local == owner);
+			Assert.Contains(returned.CleanupOperations, step => step.Local == owners[2].Local && step.Step.Kind == MirDropStepKind.ReleaseBacking);
+			if (owner == owners[0].Local)
+				Assert.Contains(returned.CleanupOperations, step => step.Local == owners[3].Local && step.Step.Kind == MirDropStepKind.ReleaseBacking);
+		}
+	}
+
+	/// <summary>
 	/// A return inside a repeated lexical region transfers only its
 	/// current published allocation, never an earlier iteration.
 	/// </summary>
