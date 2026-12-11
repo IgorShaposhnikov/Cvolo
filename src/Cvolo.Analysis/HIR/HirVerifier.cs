@@ -2002,7 +2002,7 @@ internal static class HirVerifier
 		if (!borrow.CapturesIndex)
 			return true;
 
-		if (place is not HirIndexPlace index || !IsOwned(body, index.Type)
+		if (place is not HirIndexPlace index || !(IsOwned(body, index.Type) || ScalarPrimitiveFacts.IsScalar(index.Type))
 			|| body.GetOperation(index.Receiver) is not HirLocalPlace root || !root.IsWritable
 			|| body.Locals[root.Local.Ordinal].IsParameter
 			|| borrow.ConflictingLoans.Distinct().Count() != borrow.ConflictingLoans.Length)

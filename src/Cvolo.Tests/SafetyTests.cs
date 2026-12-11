@@ -8,7 +8,6 @@ public sealed class SafetyTests : CompilerTestBase
 	[InlineData("BorrowLockMoveFail", "Cannot move 'r' while a field borrow is still active")]
 	[InlineData("BorrowLockReassignFail", "Cannot reassign 'r' while a field borrow is still active")]
 	[InlineData("BorrowLockReturnFail", "Cannot move 'r' while a field borrow is still active")]
-	[InlineData("BorrowLockMultiElementFail", "already borrowed; cannot borrow multiple elements")]
 	public void BorrowLockRejections(string caseName, string expectedError)
 	{
 		var fileName = $"Safety/{caseName}.cvl";
@@ -18,6 +17,8 @@ public sealed class SafetyTests : CompilerTestBase
 	}
 
 	[Theory]
+	// INC 11.7 §25.2 / D08.D / P04 supersedes root-wide rejection of distinct slots.
+	[InlineData("BorrowLockMultiElementFail")]
 	[InlineData("BorrowLockSequential")]
 	[InlineData("BorrowLockStructFieldOK")]
 	[InlineData("LifetimeConstrainedReturnOK")]

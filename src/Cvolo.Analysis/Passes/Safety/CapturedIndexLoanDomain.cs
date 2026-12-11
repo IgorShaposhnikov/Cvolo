@@ -12,7 +12,7 @@ namespace Cvolo.Analysis.Passes.Safety;
 
 /// <summary>
 /// Establishes the first closed captured-index domain: direct declaration
-/// loans of one owned local array, in one lexical block, with no retained
+/// loans of one local fixed array, in one lexical block, with no retained
 /// reference, rebind, hidden receiver access or unmodelled control effect.
 /// It only gates newly admitted combinations; it does not weaken the
 /// ordinary safety or ownership checks.
@@ -21,7 +21,8 @@ internal static class CapturedIndexLoanDomain
 {
 	internal static bool IsClosed(BindingContext context, FunctionDeclarationSyntax function, BlockStatementSyntax block, VariableSymbol root)
 	{
-		if (root.Type is not ArrayTypeSymbol { ElementType: StructTypeSymbol element })
+		if (root.Type is not ArrayTypeSymbol array
+			|| !(ScalarPrimitiveFacts.IsScalar(array.ElementType.Identity) || array.ElementType is StructTypeSymbol))
 			return false;
 
 		var declarations = block.Statements.OfType<VariableDeclarationSyntax>()
@@ -81,10 +82,17 @@ internal static class CapturedIndexLoanDomain
 				}
 				else if (borrowers.Contains(id.Name))
 				{
-					if (parent is not MemberAccessExpressionSyntax member || !ReferenceEquals(member.Expression, id)
-						|| element.FindField(member.MemberName) is not { } field || !ScalarPrimitiveFacts.IsScalar(field.Type.Identity)
-						|| !IsScalarUse(member))
+					if (array.ElementType is StructTypeSymbol element)
+					{
+						if (parent is not MemberAccessExpressionSyntax member || !ReferenceEquals(member.Expression, id)
+							|| element.FindField(member.MemberName) is not { } field || !ScalarPrimitiveFacts.IsScalar(field.Type.Identity)
+							|| !IsScalarUse(member, ancestors.Count - 2))
+							return false;
+					}
+					else if (!IsDirectScalarRead(id))
+					{
 						return false;
+					}
 				}
 			}
 
@@ -117,11 +125,37 @@ internal static class CapturedIndexLoanDomain
 				&& ancestors.All(node => node is not BorrowExpressionSyntax);
 		}
 
-		bool IsScalarUse(MemberAccessExpressionSyntax member)
+		// Direct scalar references may be read as values, not retained
+		// in another reference slot or passed to an opaque operation.
+		bool IsDirectScalarRead(IdentifierExpressionSyntax identifier)
+		{
+			var parent = ancestors.LastOrDefault();
+			if (parent is BinaryExpressionSyntax binary)
+			{
+				if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding)
+					|| !binding.IsSuccess || binding.IsUserDefined || binary.Operator == "="
+					|| binding.ResultType is not { } result || !ScalarPrimitiveFacts.IsScalar(result.Identity))
+					return false;
+
+				var conversion = ReferenceEquals(binary.Left, identifier) ? binding.LeftConversion : binding.RightConversion;
+				if (conversion is not { Dereference: true } || !ScalarPrimitiveFacts.IsScalar(conversion.ValueType.Identity))
+					return false;
+			}
+			else if (parent is not (VariableDeclarationSyntax or ReturnStatementSyntax))
+			{
+				return false;
+			}
+
+			return IsScalarUse(identifier, ancestors.Count - 1)
+				&& ancestors.All(node => node is not (StructInitializationExpressionSyntax or ArrayInitializationExpressionSyntax
+					or TernaryExpressionSyntax or BinaryExpressionSyntax { Operator: "=" }));
+		}
+
+		bool IsScalarUse(ExpressionSyntax operand, int start)
 		{
 			// Only value reads and ordinary scalar stores are admitted. Passing
 			// a reference or converting a scalar field to a retained alias is not.
-			for (var index = ancestors.Count - 2; index >= 0; index--)
+			for (var index = start; index >= 0; index--)
 			{
 				var node = ancestors[index];
 				if (node is BorrowExpressionSyntax || node is UnaryExpressionSyntax { Operator: "&" or "*" })
@@ -129,7 +163,7 @@ internal static class CapturedIndexLoanDomain
 
 				if (node is CallExpressionSyntax call)
 				{
-					var argument = index + 1 < ancestors.Count ? ancestors[index + 1] : member;
+					var argument = index + 1 < ancestors.Count ? ancestors[index + 1] : operand;
 					var ordinal = call.Arguments.ToList().IndexOf(argument as ExpressionSyntax);
 					var parameters = context.GetSelectedCallParameterTypes(call);
 					if (ordinal < 0 || parameters is null || ordinal >= parameters.Count

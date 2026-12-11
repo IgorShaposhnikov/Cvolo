@@ -1049,20 +1049,21 @@ internal static class MirStructuralVerifier
 
 				if (borrow.CapturesIndex)
 				{
-					if (borrowed is not MirIndexAddress captured || !IsOwned(captured.Type)
+					if (borrowed is not MirIndexAddress captured || !(IsOwned(captured.Type) || ScalarPrimitiveFacts.IsScalar(captured.Type))
 						|| Place(captured.Receiver, use) is not MirLocalAddress { IsWritable: true } root
 						|| GetLocal(root.Local) is not { IsParameter: false })
 						return false;
 
+					var needsLive = IsOwned(captured.Type);
 					if (borrow.ConflictingLoans.IsEmpty)
-						return HasLiveGuard(block.Id, borrow.Place);
+						return !needsLive || HasLiveGuard(block.Id, borrow.Place);
 
 					return VerifyIndexConflicts(borrow.Place, borrow.IsMutable, borrow.ConflictingLoans, use)
 						&& flow!.Predecessors(block.Id) is { Count: 1 } conflictPredecessors
 						&& body.Blocks[conflictPredecessors[0].Ordinal].Terminator is MirIndexConflictBranch conflict
 						&& conflict.Disjoint.Target == block.Id && conflict.Place == borrow.Place && conflict.IsMutable == borrow.IsMutable
 						&& conflict.ConflictingLoans.SequenceEqual(borrow.ConflictingLoans)
-						&& HasLiveGuard(conflictPredecessors[0], borrow.Place);
+						&& (!needsLive || HasLiveGuard(conflictPredecessors[0], borrow.Place));
 				}
 
 				if (borrowed is not MirIndexAddress index || !IsOwned(index.Type) || Value(index.Index, use) is MirIntegerConstant)
@@ -1081,7 +1082,7 @@ internal static class MirStructuralVerifier
 			bool VerifyIndexConflicts(MirPlaceId place, bool isMutable, ImmutableArray<MirValueId> loans, int use)
 			{
 				if (loans.IsDefaultOrEmpty || loans.Distinct().Count() != loans.Length
-					|| Place(place, use) is not MirIndexAddress index || !IsOwned(index.Type)
+					|| Place(place, use) is not MirIndexAddress index || !(IsOwned(index.Type) || ScalarPrimitiveFacts.IsScalar(index.Type))
 					|| Place(index.Receiver, use) is not MirLocalAddress { IsWritable: true } root
 					|| GetLocal(root.Local) is not { IsParameter: false })
 					return false;

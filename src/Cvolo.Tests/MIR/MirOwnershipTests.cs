@@ -564,6 +564,33 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Copy arrays capture indices without introducing D09 live-state guards.
+	/// </summary>
+	[Theory]
+	[InlineData("Calculate", 1)]
+	[InlineData("KnownDistinct", 0)]
+	[InlineData("ReadOnly", 0)]
+	public void CopyArrayLoansNeedNoAvailabilityGuard(string function, int conflicts)
+	{
+		var (hir, graph) = Lower("CapturedCopyIndexLoans", function);
+		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(2, loans.Length);
+		Assert.Empty(loans[0].ConflictingLoans);
+		Assert.Equal(conflicts, loans[1].ConflictingLoans.Length);
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirLiveBranch>());
+		Assert.Equal(conflicts, graph.Blocks.Select(block => block.Terminator).OfType<MirIndexConflictBranch>().Count());
+		if (conflicts == 0)
+			return;
+
+		var target = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirBorrow>()
+			.Any(borrow => !borrow.ConflictingLoans.IsEmpty));
+		var loan = Assert.Single(target.Instructions.OfType<MirBorrow>());
+		var changed = target with { Instructions = target.Instructions.SetItem(target.Instructions.IndexOf(loan), loan with { ConflictingLoans = [] }) };
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, changed) }, scopes, out _));
+	}
+
+	/// <summary>
 	/// A graph may not remove the selected comparison or substitute an
 	/// unrelated captured value for the earlier loan.
 	/// </summary>

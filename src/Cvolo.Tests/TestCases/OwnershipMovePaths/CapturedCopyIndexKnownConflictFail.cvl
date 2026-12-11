@@ -1,0 +1,11 @@
+/// <summary>
+/// Feature: Incompatible loans of the same known Copy-element slot
+/// remain statically rejected (CVL4013).
+/// </summary>
+int main()
+{
+	var int[3] values = { 10, 20, 30 };
+	refvar first = refvar values[0];
+	ref second = ref values[0];
+	return first + second;
+}

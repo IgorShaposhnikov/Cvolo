@@ -1,9 +1,15 @@
-int Main() {
-    int[3] arr = { 10, 20, 30 };
-    refvar elem0 = ref arr[0];
-    var int v0 = elem0;
-    ref elem1 = ref arr[1]; // INTENTIONAL ERROR: incompatible borrow already active on 'arr'
-    var int v1 = elem1;
-    var int sum = v0 + v1 + elem0;
-    return sum;
+/// <summary>
+/// Feature: INC 11.7 section 25.2 supersedes the historical root-wide
+/// rejection of incompatible loans on distinct Copy-element slots.
+/// Explicit writable storage and mutable borrow preserve capability checks.
+/// </summary>
+int Main()
+{
+	var int[3] arr = { 10, 20, 30 };
+	refvar elem0 = refvar arr[0];
+	var int v0 = elem0;
+	ref elem1 = ref arr[1];
+	var int v1 = elem1;
+	var int sum = v0 + v1 + elem0;
+	return sum;
 }

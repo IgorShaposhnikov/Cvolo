@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Borrowing;
@@ -158,7 +159,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	}
 
 	/// <summary>
-	/// Recognizes the exact owned local backing and the actual evaluated
+	/// Recognizes the exact local backing and the actual evaluated
 	/// index expression. A reference alias is not an eligible backing.
 	/// </summary>
 	private DirectLoan? DirectIndexedLoan(VariableDeclarationSyntax declaration, SymbolTable scope)
@@ -170,8 +171,8 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 				IsGlobal: false, IsHeapAllocated: false, IsMoved: false, IsMutable: true, Origin: OriginKind.Local,
 				Type: ArrayTypeSymbol array
 			} root
-			|| array.ElementType is not StructTypeSymbol
-			|| !OwnershipTypeFacts.NeedsDestruction(array.ElementType, context)
+			|| !(ScalarPrimitiveFacts.IsScalar(array.ElementType.Identity)
+				|| array.ElementType is StructTypeSymbol && OwnershipTypeFacts.NeedsDestruction(array.ElementType, context))
 			|| !context.VariableSymbols.TryGetValue(declaration, out var symbol)
 			|| symbol.Type is not PointerTypeSymbol reference || !reference.ReferencedType.Equals(array.ElementType)
 			|| reference.IsMutable != borrow.IsMutable)

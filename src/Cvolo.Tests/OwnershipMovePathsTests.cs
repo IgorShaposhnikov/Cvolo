@@ -511,12 +511,40 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 
 	[Theory]
 	[InlineData("CapturedIndexKnownConflictFail", "CVL4013")]
+	[InlineData("CapturedCopyIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedIndexUnknownAliasFail", "CVL4001")]
 	public void CapturedIndexLoansRejectUnsupportedOverlap(string name, string diagnostic)
 	{
 		var (exitCode, _, stderr) = RunCompiler($"{Category}/{name}.cvl");
 		Assert.NotEqual(0, exitCode);
 		Assert.Contains(diagnostic, stderr);
+	}
+
+	/// <summary>
+	/// Copy arrays compare captured indices and trap on overlap without owner flags.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedCopyIndexLoans", "-O0", false)]
+	[InlineData("CapturedCopyIndexLoans", "-O3", false)]
+	[InlineData("CapturedCopyIndexConflictPanic", "-O0", true)]
+	[InlineData("CapturedCopyIndexConflictPanic", "-O3", true)]
+	public void CapturedCopyIndexLoansExecute(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("30\n30\n20", output.Replace("\r\n", "\n").Trim());
+		}
 	}
 
 	/// <summary>
