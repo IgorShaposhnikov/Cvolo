@@ -243,6 +243,11 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.Equal(roots[2], Assert.Single(ok.Origins.Locals.Keys));
 		Assert.Equal(roots[1], Assert.Single(err.Origins.Locals.Keys));
 		Assert.True(joined.Equivalent(ok.Join(err)));
+		Assert.False(joined.Origins.Locals.ContainsKey(roots[0]));
+		Assert.False(joined.Origins.Locals[roots[1]].IsComplete);
+		Assert.False(joined.Origins.Locals[roots[2]].IsComplete);
+		Assert.Contains(roots[1], joined.Origins.Locals[roots[1]].Roots);
+		Assert.Contains(roots[2], joined.Origins.Locals[roots[2]].Roots);
 
 		Assert.True(joined.Equivalent(flow.Refine(branch, branch.Ok, joined)));
 		var unrelated = branch with { Result = call.Arguments[0] };
@@ -310,7 +315,11 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	private static MirBody Lower(BindingContext context, string name)
 	{
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
-		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var bound = context.GetHirBodyResult(declaration);
+		Assert.True(bound is HirConcreteBody, bound is HirUnavailableBody unavailableHir
+			? $"HIR for '{name}' is unavailable: {unavailableHir.Kind}; binding: {context.GetBodyBindingObservation(declaration)?.Mode}."
+			: $"Missing HIR for '{name}'.");
+		var input = Assert.IsType<HirConcreteBody>(bound);
 		var result = MirLowerer.Lower(input);
 		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
 		return Assert.IsType<MirLoweredBody>(result).Body;

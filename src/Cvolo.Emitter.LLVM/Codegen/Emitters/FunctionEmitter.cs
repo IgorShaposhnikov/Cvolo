@@ -52,7 +52,7 @@ internal sealed class FunctionEmitter(
 	/// Emits one function definition using the LLVM declaration previously registered under
 	/// <paramref name="mangledName"/>. Bodyless declarations are intentionally ignored.
 	/// </summary>
-	public void EmitBody(FunctionDeclarationSyntax function, string mangledName)
+	public void EmitBody(FunctionDeclarationSyntax function, string mangledName, FunctionSymbol? selectedSymbol = null)
 	{
 		if (!function.HasBody)
 			return;
@@ -63,11 +63,14 @@ internal sealed class FunctionEmitter(
 		var entry = llvmFunction.AppendBasicBlock("entry");
 		Builder.PositionAtEnd(entry);
 
-		setFunction(CreateFunctionContext(mangledName));
+		setFunction(CreateFunctionContext(mangledName, selectedSymbol));
 		BeginDebugScope(function, mangledName, llvmFunction);
 		SeedVisibleGlobals();
 
-		var functionSymbol = BindingContext.Globals.Lookup(mangledName) as FunctionSymbol;
+		// The same concrete generated symbol that declared the ABI must
+		// bind the incoming parameters. Falling back to syntax storage
+		// would store a packed owning array as an ordinary payload.
+		var functionSymbol = selectedSymbol ?? BindingContext.Globals.Lookup(mangledName) as FunctionSymbol;
 		if (functionSymbol is not null)
 		{
 			if (codegen.NativeAbiFunctionPlans.TryGetValue(mangledName, out var nativePlan))
@@ -190,10 +193,10 @@ internal sealed class FunctionEmitter(
 	/// Creates fresh function-local state and initializes safety/ownership flags from the resolved
 	/// semantic function symbol and return type.
 	/// </summary>
-	private FunctionCodegenContext CreateFunctionContext(string mangledName)
+	private FunctionCodegenContext CreateFunctionContext(string mangledName, FunctionSymbol? selectedSymbol)
 	{
 		var context = new FunctionCodegenContext();
-		var functionSymbol = BindingContext.Globals.Lookup(mangledName) as FunctionSymbol
+		var functionSymbol = selectedSymbol ?? BindingContext.Globals.Lookup(mangledName) as FunctionSymbol
 			?? (BindingContext.MonomorphizedFunctions.TryGetValue(mangledName, out var monomorphized)
 				? monomorphized
 				: null);
@@ -356,6 +359,9 @@ internal sealed class FunctionEmitter(
 			parameter.Name = parameterName;
 
 			var typeSymbol = BindingContext.ResolveType(function.Parameters[i].Type)!;
+			if (BindingContext.AbiPlans.GetOwnershipArrayState(typeSymbol) is not null)
+				throw new InvalidOperationException("Owning array parameter requires a selected concrete callable.");
+
 			var llvmType = codegen.Types.Lower(typeSymbol);
 			var ffiType = function.CallingConvention is not null ? lowerFfiType(typeSymbol) : llvmType;
 			var alloca = memory.BuildEntryAlloca(llvmType, parameterName);

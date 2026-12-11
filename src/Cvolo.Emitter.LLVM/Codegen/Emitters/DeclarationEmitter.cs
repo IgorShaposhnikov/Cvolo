@@ -314,7 +314,7 @@ internal sealed class DeclarationEmitter(
 			var isSdkUnit = originalUnit is not null
 				&& BindingContext.FileContexts.TryGetValue(originalUnit, out var originalContext)
 				&& originalContext.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
-			DeclareFunction(instDecl, instDecl.Name, isExternalUnit, isSdkUnit);
+			DeclareFunction(instDecl, instDecl.Name, isExternalUnit, isSdkUnit, symbol);
 		}
 
 		foreach (var decl in BindingContext.MonomorphizedExtensionDecls)
@@ -453,15 +453,18 @@ internal sealed class DeclarationEmitter(
 	/// Declares one Cvolo function signature, attaches existing linkage/attribute policy, and records
 	/// semantic signature metadata required by later function and call emission.
 	/// </summary>
-	private void DeclareFunction(FunctionDeclarationSyntax declaration, string emitName, bool isExternalDeclaration = false, bool forceExternalDefinition = false)
+	private void DeclareFunction(FunctionDeclarationSyntax declaration, string emitName, bool isExternalDeclaration = false, bool forceExternalDefinition = false,
+		FunctionSymbol? selectedSymbol = null)
 	{
 		if (codegen.Globals.ContainsKey(emitName))
 			return;
 
-		var declaredSymbol = emitName == "main" ? null : BindingContext.Globals.Lookup(emitName);
-		var returnTypeSymbol = declaredSymbol is FunctionSymbol { IsExported: true } exportedSymbol
+		// Generated free functions are registered by declaration identity
+		// in the specialization table, not the ordinary global scope.
+		var declaredSymbol = selectedSymbol ?? (emitName == "main" ? null : BindingContext.Globals.Lookup(emitName) as FunctionSymbol);
+		var returnTypeSymbol = selectedSymbol?.ReturnType ?? (declaredSymbol is { IsExported: true } exportedSymbol
 			? exportedSymbol.ReturnType
-			: BindingContext.ResolveType(declaration.ReturnType)!;
+			: BindingContext.ResolveType(declaration.ReturnType)!);
 		var isExported = declaredSymbol is FunctionSymbol { IsExported: true };
 		var isNativeAbi = declaredSymbol is FunctionSymbol { IsNativeAbi: true };
 		var isNativeBoundary = isExported || isNativeAbi;
@@ -475,7 +478,7 @@ internal sealed class DeclarationEmitter(
 			nativePlan = _nativeAggregates.Build(returnTypeSymbol, parameterSymbols, nativeBoundarySymbol.CallingConvention, nativeBoundarySymbol.IsVariadic);
 			codegen.NativeAbiFunctionPlans[emitName] = nativePlan;
 		}
-		else if (BindingContext.Globals.Lookup(emitName) is FunctionSymbol functionSymbol)
+		else if ((declaredSymbol ?? BindingContext.Globals.Lookup(emitName) as FunctionSymbol) is { } functionSymbol)
 		{
 			parameterSymbols = functionSymbol.Parameters.Select(parameter => parameter.Type).ToList();
 		}

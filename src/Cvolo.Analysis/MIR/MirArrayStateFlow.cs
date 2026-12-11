@@ -561,7 +561,21 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			{
 				var targets = CallTargets(invocation, writes, origins, exposed);
 				locals = InvalidateExposed(locals, targets);
-				origins = origins.InvalidateStorage(targets);
+				if (effects?.ResultWrites(body, invocation) is { } outcomes)
+				{
+					// A possible old dependency survives if either
+					// ordinary outcome preserves it. The joined result
+					// must not erase that may fact before discrimination.
+					var ok = CallTargets(invocation, outcomes.Ok, origins, exposed);
+					var err = CallTargets(invocation, outcomes.Err, origins, exposed);
+					var other = targets.Except(ok.Union(err));
+					origins = origins.InvalidateStorage(other);
+					origins = origins.InvalidateStorage(ok).Join(origins.InvalidateStorage(err));
+				}
+				else
+				{
+					origins = origins.InvalidateStorage(targets);
+				}
 			}
 			else
 			{

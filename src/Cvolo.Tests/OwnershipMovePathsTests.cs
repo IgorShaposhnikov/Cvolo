@@ -371,7 +371,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary(name, Category);
-		Assert.Equal(0, runCode);
+		Assert.True(runCode == 0, $"Generic array transport exited with {runCode} ({optimization}). Output:{Environment.NewLine}{output}");
 		Assert.Equal("2\n4\n6\n5\n3\n1", output.Replace("\r\n", "\n").Trim());
 	}
 
