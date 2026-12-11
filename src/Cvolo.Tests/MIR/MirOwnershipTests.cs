@@ -1911,6 +1911,26 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.True(MirArrayStateFlow.Mask.Moved.WeakSet(MirArrayStateFlow.Availability.Live).RootMoved);
 	}
 
+	/// <summary>
+	/// A consumed tagged owner cannot be inspected using its old temporary
+	/// identity, even when the tag operation is independently well typed.
+	/// </summary>
+	[Fact]
+	public void RejectsTagUseAfterOwnerInstallation()
+	{
+		var (_, graph) = Lower("BoundOwnedTagged", "CalculateUnion");
+		var block = Assert.Single(graph.Blocks);
+		var initial = Assert.Single(block.Instructions.OfType<MirInitialize>());
+		var value = Assert.IsType<MirTaggedValue>(Value(graph, initial.Value));
+		var test = new MirVariantTest(value.Origin, initial.Value, value.VariantOrdinal);
+		var altered = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = block.Instructions.Add(test) }) };
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(altered, scopes, out _));
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(altered, out _));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
