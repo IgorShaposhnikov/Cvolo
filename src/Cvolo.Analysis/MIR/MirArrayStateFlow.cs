@@ -407,8 +407,8 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirBeginReplacement begin when Instruction(begin.Destination) is MirDereferenceAddress:
-				if (validate && (ExactBorrowedOwner(begin.Destination, origins) is not { } target
-					|| !IsLiveBorrowedOwner(target, locals)
+				if (validate && (ExactBorrowedOwner(begin.Destination, origins) is not { } beginTarget
+					|| !IsLiveBorrowedOwner(beginTarget, locals)
 					|| begin.PreviousState != DestinationOwnershipState.WholeLive
 					|| begin.Cleanup != DestinationCleanupPlan.WholeLive))
 					return false;
@@ -553,8 +553,8 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirBorrow { IsMutable: true } borrow when IsIndirect(borrow.Place):
-				if (origins.ExactPlace(body, borrow.Place) is { } target && TracksState(target.RootType))
-					Expose(target.Local, forget: false);
+				if (origins.ExactPlace(body, borrow.Place) is { } borrowTarget && TracksState(borrowTarget.RootType))
+					Expose(borrowTarget.Local, forget: false);
 				else
 					ExposeOrigins(borrow.Place);
 

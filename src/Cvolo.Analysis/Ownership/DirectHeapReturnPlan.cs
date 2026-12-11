@@ -35,7 +35,8 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// While and for loops require invariant outer backing facts at every
 /// continuing or breaking edge; iteration-local activations cannot escape
 /// such edges. A for initializer has a separate enclosing activation.
-/// Calls, referent mutation and captures remain opaque.
+/// Selected scalar payload stores preserve backing identity. Calls,
+/// ownership-changing mutation and captures remain opaque.
 /// The selected declaration is the owner, not the reference result type.
 /// </summary>
 internal static class DirectHeapReturnPlan
@@ -321,6 +322,10 @@ internal static class DirectHeapReturnPlan
 					when writableScalars.Contains(scalarSlot.Name):
 					return IsScalarStore(scalarStore);
 
+				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=" } payloadStore }
+					when IsHeapScalarStore(payloadStore):
+					return true;
+
 				case IfStatementSyntax branch:
 					return ScalarType(branch.Condition)?.Equals(TypeSymbol.Bool) == true && BindBranch(branch);
 
@@ -431,6 +436,56 @@ internal static class DirectHeapReturnPlan
 			return assignment is { Operator: "=", Left: IdentifierExpressionSyntax target }
 				&& writableScalars.Contains(target.Name) && scalarLocals.TryGetValue(target.Name, out var type)
 				&& IsSelectedStore(assignment, type) && ScalarType(assignment.Right)?.Equals(type) == true;
+		}
+
+		// The selected scalar assignment changes bytes inside a live
+		// backing, never a reference descriptor or allocation identity.
+		// Restrict the source to independent scalar operands and the
+		// receiver to a known active allocation or its mutable alias.
+		bool IsHeapScalarStore(BinaryExpressionSyntax assignment)
+		{
+			if (context.ResolvedReferenceRebinds.Contains(assignment)
+				|| !context.ResolvedBinaryExpressions.TryGetValue(assignment, out var binding)
+				|| !binding.IsSuccess || binding.IsUserDefined || binding.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
+				|| binding.LeftConversion is not { IsIdentity: true } || binding.RightConversion is not { IsIdentity: true }
+				|| binding.RightType is not { } valueType || !IsControlScalar(valueType)
+				|| ScalarType(assignment.Right)?.Equals(valueType) != true)
+				return false;
+
+			if (assignment.Left is IdentifierExpressionSyntax scalarAlias)
+			{
+				return aliases.TryGetValue(scalarAlias.Name, out var retained) && retained.Type.IsMutable
+					&& retained.Type.ReferencedType.Equals(valueType) && binding.LeftType?.Equals(retained.Type) == true
+					&& owners.TryGetValue(retained.Owner.Name, out var active) && ReferenceEquals(active, retained.Owner);
+			}
+
+			if (assignment.Left is not MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax receiver } member
+				|| !context.ResolvedFieldPlaces.TryGetValue(member, out var field)
+				|| !field.Type.Equals(valueType.Identity) || binding.LeftType?.Equals(valueType) != true)
+				return false;
+
+			TypeSymbol? receiverType;
+			if (aliases.TryGetValue(receiver.Name, out var alias))
+			{
+				if (!alias.Type.IsMutable || !owners.TryGetValue(alias.Owner.Name, out var activeOwner)
+					|| !ReferenceEquals(activeOwner, alias.Owner))
+					return false;
+
+				receiverType = alias.Type.ReferencedType;
+			}
+			else if (owners.TryGetValue(receiver.Name, out var owner)
+				&& context.VariableSymbols[owner] is { IsMutable: true } symbol)
+			{
+				receiverType = symbol.Type;
+			}
+			else
+			{
+				return false;
+			}
+
+			return receiverType is StructTypeSymbol structure && field.Owner.Equals(structure.Identity)
+				&& field.Ordinal >= 0 && field.Ordinal < structure.Fields.Count
+				&& !structure.Fields[field.Ordinal].IsCycleCut && structure.Fields[field.Ordinal].Type.Equals(valueType);
 		}
 
 		// Scalar control is independent of backing only when every operand
