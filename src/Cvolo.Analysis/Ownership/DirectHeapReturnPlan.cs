@@ -36,7 +36,7 @@ internal static class DirectHeapReturnPlan
 		{
 			if (parameters.Contains(declaration.Name) || !owners.TryAdd(declaration.Name, declaration)
 				|| declaration.Initializer is not HeapAllocationExpressionSyntax { Expression: StructInitializationExpressionSyntax initializer }
-				|| !context.VariableSymbols.TryGetValue(declaration, out var local)
+				|| !context.VariableSymbols.TryGetValue(declaration, out var local) || !local.IsHeapAllocated
 				|| local.Type is not StructTypeSymbol structure
 				|| structure.Fields.Any(field => field.IsCycleCut || !field.Type.Equals(TypeSymbol.Int))
 				|| initializer.Initializers.Count != structure.Fields.Count

@@ -214,7 +214,7 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
 		Assert.True(MirCallEffects.Analyze(context).PreservesLocalFacts(graph, call));
 
-		var producer = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "ArtifactLeaf").DeclaringUnit!;
+		var producer = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "ArtifactLeaf").Value.DeclaringUnit!;
 		context.RegisterPackageUnit(producer.Context, "Effect.Producer", "1.0.0", "artifact-fingerprint");
 		context.ExternalPackageUnits.Add(producer);
 		Assert.False(MirCallEffects.Analyze(context).PreservesLocalFacts(graph, call));

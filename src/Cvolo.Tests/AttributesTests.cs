@@ -436,11 +436,11 @@ public sealed class AttributesTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("Attributes/NoAliasMirAccessPaths.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var selected = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "SetConditional");
-		var competing = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "ReadCompeting");
-		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "CallOpaque");
-		var known = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "CallKnown");
-		var relayCompeting = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "RelayCompeting");
+		var selected = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "SetConditional").Value;
+		var competing = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "ReadCompeting").Value;
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "CallOpaque").Value;
+		var known = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "CallKnown").Value;
+		var relayCompeting = Assert.Single(context.DeclaredFunctionSymbols, pair => pair.Key.Name == "RelayCompeting").Value;
 		Assert.False(selected.RequiresNoAliasPrecondition);
 		Assert.Equal(1, Assert.Single(context.AbiPlans.GetDefinitionNoAlias(selected, null)).Index);
 		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(selected, null, isDefinition: false));
