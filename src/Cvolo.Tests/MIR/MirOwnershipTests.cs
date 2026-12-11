@@ -2008,12 +2008,26 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[Fact]
 	public void CustomDestructorRetainsExactChildAuthorityObligations()
 	{
-		var (_, graph) = Lower("BoundDestructorChildAuthority", "Calculate");
-		var outer = Assert.Single(graph.Locals).Type;
-		var shape = Assert.IsType<HirStructShape>(graph.StorageShapes[outer]);
-		var destructor = shape.Destructor;
-		Assert.NotNull(destructor);
-		var recipes = graph.DropRecipes;
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundDestructorChildAuthority.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		// Child authority is still unresolved: the current HIR publication
+		// gate must not admit this body by silently granting child cleanup.
+		Assert.IsType<HirUnavailableBody>(context.GetHirBodyResult(declaration));
+
+		var (_, graph) = Lower(context, "Seed");
+		var parent = context.StructTypes.Values.Single(type => type.Name == "Parent");
+		var outer = parent.Identity;
+		var destructor = context.GetSelectedCallableIdentity(context.Destructors[outer]);
+		var shape = new HirStructShape(outer, parent.Fields.Select(field => new HirStorageField(field.Name, field.Type.Identity)).ToImmutableArray())
+		{
+			Destructor = destructor
+		};
+		// Exercise the internal recipe contract with the actual selected
+		// shape and callable. This is not a source-admission proof.
+		graph = graph with { StorageShapes = graph.StorageShapes.Add(outer, shape) };
+		var recipes = MirDropRecipes.Create(graph);
+		graph = graph with { DropRecipes = recipes };
 		var recipe = recipes[outer];
 		var call = Assert.Single(recipe, step => step.Kind == MirDropStepKind.InvokeDestructor);
 		Assert.Equal(outer, call.Type);
@@ -2068,6 +2082,26 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		};
 		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = instructions }) };
 		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+	}
+
+	/// <summary>
+	/// Removing the comparison from the selected borrow cannot hide a
+	/// previous still-needed loan held by a reference slot. Activation
+	/// verifies the obligation independently of the structural guard check.
+	/// </summary>
+	[Fact]
+	public void ActivationRequiresLiveCapturedLoanComparison()
+	{
+		var (_, graph) = Lower("CapturedIndexLoans", "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBorrow>()
+			.Any(borrow => !borrow.ConflictingLoans.IsEmpty));
+		var borrow = Assert.Single(block.Instructions.OfType<MirBorrow>());
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+
+		var ordinal = block.Instructions.IndexOf(borrow);
+		var altered = block with { Instructions = block.Instructions.SetItem(ordinal, borrow with { ConflictingLoans = [] }) };
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, altered) }, scopes, out _));
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)

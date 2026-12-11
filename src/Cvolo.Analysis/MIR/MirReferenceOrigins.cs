@@ -15,6 +15,13 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 	internal static MirOriginFact Independent => new(ImmutableHashSet<HirLocalId>.Empty);
 
 	/// <summary>
+	/// A single evaluated direct borrow site, retained only when all
+	/// incoming facts agree. A possible origin is not a loan identity.
+	/// Indirect projection and storage expiration invalidate this proof.
+	/// </summary>
+	internal MirValueId? DirectLoan { get; init; }
+
+	/// <summary>
 	/// A composite retains logical field, element or variant identities.
 	/// Its summary is used only for whole-value retention, never as the
 	/// referent of a particular selected component.
@@ -42,7 +49,10 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 			return Composite(components, IsComplete && other.IsComplete);
 		}
 
-		return new MirOriginFact(Roots.Union(other.Roots), IsComplete && other.IsComplete, MayBeExpired || other.MayBeExpired);
+		return new MirOriginFact(Roots.Union(other.Roots), IsComplete && other.IsComplete, MayBeExpired || other.MayBeExpired)
+		{
+			DirectLoan = DirectLoan == other.DirectLoan ? DirectLoan : null
+		};
 	}
 
 	/// <summary>
@@ -74,7 +84,7 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 
 	internal bool Equivalent(MirOriginFact other)
 	{
-		if (IsComplete != other.IsComplete || MayBeExpired != other.MayBeExpired || !Roots.SetEquals(other.Roots))
+		if (IsComplete != other.IsComplete || MayBeExpired != other.MayBeExpired || DirectLoan != other.DirectLoan || !Roots.SetEquals(other.Roots))
 			return false;
 
 		if (Components is null || other.Components is null)
@@ -207,7 +217,10 @@ internal sealed record MirReferenceOrigins(
 			{
 				var fact = instruction switch
 				{
-					MirBorrow borrow => Origin(body, borrow.Place),
+					MirBorrow borrow => Origin(body, borrow.Place) with
+					{
+						DirectLoan = MirDirectPlace.Resolve(body, borrow.Place) is not null ? id : null
+					},
 					MirSliceView view => Origin(body, view.Array),
 					MirQualifyReference qualify => Get(Values, qualify.Operand),
 					MirRead read => ReadPlace(body, read.Place),

@@ -262,6 +262,8 @@ internal static class MirCleanupActivationVerifier
 		// Availability and known stack expiration are checked on the fixed
 		// point, not an incomplete predecessor state encountered at a join.
 		var stackLocals = body.Locals.Where(local => !local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet();
+		var valueLiveness = MirValueLiveness.Analyze(body, transitions);
+		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
 		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
@@ -271,6 +273,11 @@ internal static class MirCleanupActivationVerifier
 			{
 				var instruction = block.Instructions[ordinal];
 				if (checksLifetime && arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, instruction)))
+					return false;
+
+				if (checksLifetime && instruction is MirBorrow { CapturesIndex: true } borrow
+					&& !MirCapturedLoanVerifier.IsValid(body, flow, position, ordinal, borrow, arrays.Origins,
+						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
 					return false;
 
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
@@ -289,7 +296,7 @@ internal static class MirCleanupActivationVerifier
 		// Backward uses are solved over the same reachable positions, with
 		// the invocation-specific edges discovered by the forward analysis.
 		// A consumed temporary must have no ordinary future use.
-		if (!MirValueLiveness.VerifyTransfers(body, transitions, IsOwnedOperand))
+		if (!MirValueLiveness.VerifyTransfers(body, transitions, IsOwnedOperand, valueLiveness))
 			return false;
 
 		if (dynamicActions.IsEmpty && body.Blocks.Any(block => flow.IsReachable(block.Id) && !visited.Contains(block.Id)))

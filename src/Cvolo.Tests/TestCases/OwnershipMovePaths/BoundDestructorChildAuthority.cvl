@@ -28,6 +28,11 @@ extension Parent
 	}
 }
 
+void Seed()
+{
+	Child child = Child { Id = 0 };
+}
+
 void Calculate()
 {
 	Parent owner = Parent { First = Child { Id = 1 }, Second = Child { Id = 2 } };
