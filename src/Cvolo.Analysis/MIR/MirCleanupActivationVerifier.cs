@@ -302,7 +302,8 @@ internal static class MirCleanupActivationVerifier
 						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
 					return false;
 
-				if (exactBackingTransfer && !VerifyBackingTransferCall(body, instruction, arrays.Origins, heapRoots, effects))
+				if (exactBackingTransfer && (!VerifyBackingTransferCall(body, instruction, arrays.Origins, heapRoots, effects)
+					|| !VerifyBackingRetention(body, instruction, arrays.Origins)))
 					return false;
 
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
@@ -548,6 +549,57 @@ internal static class MirCleanupActivationVerifier
 				&& pair.Value.Fields.SetEquals(other.Fields));
 		}
 	}
+	/// <summary>
+	/// Exact return origins are not sufficient if an earlier operation
+	/// published a descriptor outside the activation. The evaluated
+	/// destination must be confined to local value storage; an incomplete
+	/// origin or an external referent cannot establish that confinement.
+	/// Raw address formation and opaque captures have no retention proof.
+	/// </summary>
+	private static bool VerifyBackingRetention(MirBody body, MirInstruction instruction, MirReferenceOrigins origins)
+	{
+		switch (instruction)
+		{
+			case MirStore store:
+				return IsConfinedStore(store.Place, store.Value);
+
+			case MirRebindReference rebind:
+				return IsConfinedStore(rebind.Slot, rebind.Value);
+
+			case MirInstallReplacement install:
+				return IsConfinedStore(install.Destination, install.Staged);
+
+			case MirHeapInitializeField field:
+				// Heap objects admitted by the transfer contract contain
+				// scalar payloads, not independently retained descriptors.
+				return !CarriesOrigin(field.Value);
+
+			case MirRawAddress or MirRawCast or MirRawDereference or MirRawIndex
+				or MirInlineAsm or MirLambda or MirBoundMethodDelegate:
+				return false;
+
+			default:
+				return true;
+		}
+
+		bool CarriesOrigin(MirValueId value)
+		{
+			var operand = (MirValueInstruction)body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
+			return MirReferenceOrigins.CarriesOrigin(body, operand.Type);
+		}
+
+		bool IsConfinedStore(MirPlaceId destination, MirValueId value)
+		{
+			if (!CarriesOrigin(value))
+				return true;
+
+			var targets = origins.Resolve(body, destination);
+			return targets is { IsEmpty: false } && targets.All(target =>
+				!body.Locals[target.Ordinal].IsHeapAllocated
+				&& !body.CaptureSlots.Any(capture => capture.Local == target));
+		}
+	}
+
 	/// <summary>
 	/// An exact backing-transfer body cannot rely on an opaque call
 	/// to keep its allocations private. The bounded source contract

@@ -131,6 +131,38 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A correct returned origin does not authorize an earlier store of
+	/// the same descriptor into external storage. Exercise the actual
+	/// activation analysis independently of the published cleanup plan.
+	/// </summary>
+	[Theory]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "Replace")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "RetainSibling")]
+	public void ExactTransferRejectsExternalDescriptorPublication(string fixture, string function)
+	{
+		var (_, graph) = Lower($"Memory/{fixture}.cvl", function);
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirStore>().Any());
+		var store = Assert.Single(block.Instructions.OfType<MirStore>());
+		var place = store.Place;
+		while (graph.Blocks[place.Block.Ordinal].Instructions[place.Ordinal] is MirFieldAddress field)
+		{
+			place = field.Receiver;
+		}
+
+		var addressBlock = graph.Blocks[place.Block.Ordinal];
+		var address = Assert.IsType<MirLocalAddress>(addressBlock.Instructions[place.Ordinal]);
+		var external = new MirGlobalAddress(address.Origin, address.Type, address.IsWritable, graph.Signature.Callable);
+		var changed = addressBlock with { Instructions = addressBlock.Instructions.SetItem(place.Ordinal, external) };
+		var invalid = graph with { Blocks = graph.Blocks.SetItem(addressBlock.Id.Ordinal, changed) };
+
+		// Keep the actual return and selected backing unchanged. The
+		// mutation affects only the destination of the earlier store.
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalid, scopes, out _));
+	}
+
+	/// <summary>
 	/// Returning an immutable descriptor reads its evaluated referent
 	/// origin, not the descriptor's own local storage identity.
 	/// </summary>
