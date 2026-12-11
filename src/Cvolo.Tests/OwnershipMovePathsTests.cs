@@ -6,6 +6,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 {
 	private const string Category = "OwnershipMovePaths";
 
+	/// <summary>
+	/// Direct calls and returns transport actual array state with one stable
+	/// internal ABI for fully-live and partial callers.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DirectArrayOwnershipTransport(string optimization)
+	{
+		const string name = "DirectArrayOwnershipTransport";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("drop=2\nstate=1,0,1\nstate=1,1,1\ndrop=6\ndrop=5\ndrop=4\ndrop=3\ndrop=1", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("LiveLocalReassignment")]
 	[InlineData("LiveFieldReassignment")]
@@ -53,6 +71,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("IsLive_UserDefinedMethod_Accept")]
 	[InlineData("FixedArray_UniformLiveWholeArrayMove_Accept")]
 	[InlineData("FixedArray_UniformLiveWholeArrayAssignment_Accept")]
+	[InlineData("DynamicIndex_PartialWholeArrayTransfer")]
+	[InlineData("FixedArray_PartialWholeArrayReplacement")]
 	[InlineData("RefvarReplacement")]
 	[InlineData("RefvarFieldReplacement")]
 	[InlineData("RefvarRebind")]
@@ -111,6 +131,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("IsLive_UserDefinedMethod_Accept", "global=1 param=1")]
 	[InlineData("FixedArray_UniformLiveWholeArrayMove_Accept", "end\ndrop=2\ndrop=1")]
 	[InlineData("FixedArray_UniformLiveWholeArrayAssignment_Accept", "drop=4\ndrop=3\nend\ndrop=2\ndrop=1")]
+	[InlineData("DynamicIndex_PartialWholeArrayTransfer", "drop=1\ndrop=2\ndrop=3")]
+	[InlineData("FixedArray_PartialWholeArrayReplacement", "drop=5\ndrop=4\ndrop=3\ndrop=1\ndrop=2")]
 	[InlineData("RefvarReplacement", "drop=1\nend\ndrop=2")]
 	[InlineData("RefvarFieldReplacement", "drop=1\nend\ndrop=3\ndrop=2")]
 	// D06/P02: rebinding a reference does not reorder the owning locals b and a.
@@ -164,6 +186,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("IsLive_UserDefinedMethod_Accept")]
 	[InlineData("FixedArray_UniformLiveWholeArrayMove_Accept")]
 	[InlineData("FixedArray_UniformLiveWholeArrayAssignment_Accept")]
+	[InlineData("DynamicIndex_PartialWholeArrayTransfer")]
+	[InlineData("FixedArray_PartialWholeArrayReplacement")]
 	[InlineData("RefvarReplacement")]
 	[InlineData("RefvarRebind")]
 	public void Ownership_Replacement_Does_Not_Change_Between_Optimization_Levels(string caseName)
@@ -196,7 +220,6 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("DynamicIndex_MoveThenChangedIndexReplacement_ReadFail", "CVL4221")]
 	[InlineData("DynamicIndex_MoveThenConditionalReinitialization_ReadFail", "CVL4221")]
 	[InlineData("DynamicIndex_MultipleMovesThenUnrelatedReplacements_ReadFail", "CVL4221")]
-	[InlineData("DynamicIndex_MoveThenOtherSlotReplacement_WholeArrayTransferFail", "CVL4217")]
 	[InlineData("DynamicIndex_UnguardedReadFail", "CVL4221")]
 	[InlineData("DynamicIndex_StaleIndexFail", "CVL4221")]
 	[InlineData("DynamicIndex_FalseEdgeFail", "CVL4221")]

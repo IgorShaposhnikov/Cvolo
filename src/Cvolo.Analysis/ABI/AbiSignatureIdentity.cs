@@ -1,5 +1,6 @@
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Ownership;
 
 namespace Cvolo.Analysis.ABI;
 
@@ -15,9 +16,11 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 	private readonly bool _isVariadic;
 	private readonly TypeIdentity _returnType;
 	private readonly TypeIdentity[] _parameters;
+	private readonly OwnershipArrayStatePlan? _returnState;
+	private readonly OwnershipArrayStatePlan?[] _parameterStates;
 	private readonly int _hashCode;
 
-	internal AbiSignatureIdentity(TargetContext target, AbiSignatureKind kind, string? callingConvention, bool isVariadic, TypeIdentity returnType, IEnumerable<TypeIdentity> parameters)
+	internal AbiSignatureIdentity(TargetContext target, AbiSignatureKind kind, string? callingConvention, bool isVariadic, TypeIdentity returnType, IEnumerable<TypeIdentity> parameters, OwnershipArrayStatePlan? returnState, IEnumerable<OwnershipArrayStatePlan?> parameterStates)
 	{
 		_target = target;
 		_kind = kind;
@@ -25,6 +28,8 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 		_isVariadic = isVariadic;
 		_returnType = returnType;
 		_parameters = parameters.ToArray();
+		_returnState = returnState;
+		_parameterStates = parameterStates.ToArray();
 
 		var hash = new HashCode();
 		hash.Add(_target);
@@ -32,6 +37,11 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 		hash.Add(_callingConvention, StringComparer.Ordinal);
 		hash.Add(_isVariadic);
 		hash.Add(_returnType);
+		hash.Add(_returnState);
+		foreach (var state in _parameterStates)
+		{
+			hash.Add(state);
+		}
 		hash.Add(AbiSignaturePlan.ContractRevision);
 		foreach (var parameter in _parameters)
 		{
@@ -62,7 +72,9 @@ public sealed class AbiSignatureIdentity : IEquatable<AbiSignatureIdentity>
 			&& string.Equals(_callingConvention, other._callingConvention, StringComparison.Ordinal)
 			&& _isVariadic == other._isVariadic
 			&& _returnType.Equals(other._returnType)
-			&& _parameters.SequenceEqual(other._parameters);
+			&& _parameters.SequenceEqual(other._parameters)
+			&& Equals(_returnState, other._returnState)
+			&& _parameterStates.SequenceEqual(other._parameterStates);
 	}
 
 	public override bool Equals(object? obj)

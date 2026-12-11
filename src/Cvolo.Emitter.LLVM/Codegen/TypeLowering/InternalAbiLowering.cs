@@ -1,5 +1,6 @@
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Ownership;
 using LLVMSharp.Interop;
 
 namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
@@ -27,7 +28,7 @@ internal static class InternalAbiLowering
 		{
 			var physicalType = codegen.Types.Lower(parameter.SemanticType);
 			AbiStorageVerifier.VerifyDirectValue(codegen, parameter, physicalType);
-			physicalParameters.Add(physicalType);
+			physicalParameters.Add(parameter.OwnershipState is { } state ? ArrayTransportType(physicalType, state) : physicalType);
 		}
 
 		if (physicalParameters.Count != plan.PhysicalParameterCount)
@@ -35,6 +36,30 @@ internal static class InternalAbiLowering
 
 		var physicalReturn = codegen.Types.Lower(plan.Return.SemanticType);
 		AbiStorageVerifier.VerifyDirectValue(codegen, plan.Return, physicalReturn);
+		if (plan.Return.OwnershipState is { } returnState)
+			physicalReturn = ArrayTransportType(physicalReturn, returnState);
+
 		return LLVMTypeRef.CreateFunction(physicalReturn, physicalParameters.ToArray());
+	}
+
+	/// <summary>
+	/// Internal only: payload storage and logical liveness are separate
+	/// fields of one by-value transport. The source array layout is unchanged.
+	/// </summary>
+	private static LLVMTypeRef ArrayTransportType(LLVMTypeRef payload, OwnershipArrayStatePlan state)
+	{
+		return LLVMTypeRef.CreateStruct([payload, LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)state.Extent)], false);
+	}
+
+	internal static LLVMValueRef PackArrayOwner(LLVMBuilderRef builder, OwnershipArrayStatePlan plan, LLVMValueRef payload, LLVMValueRef state)
+	{
+		var transport = LLVMValueRef.CreateConstNull(ArrayTransportType(payload.TypeOf, plan));
+		transport = builder.BuildInsertValue(transport, payload, 0, "owner_payload");
+		return builder.BuildInsertValue(transport, state, 1, "owner_state");
+	}
+
+	internal static (LLVMValueRef Payload, LLVMValueRef State) UnpackArrayOwner(LLVMBuilderRef builder, LLVMValueRef transport)
+	{
+		return (builder.BuildExtractValue(transport, 0, "owner_payload"), builder.BuildExtractValue(transport, 1, "owner_state"));
 	}
 }

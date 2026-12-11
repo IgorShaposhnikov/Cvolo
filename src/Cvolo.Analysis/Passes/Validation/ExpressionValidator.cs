@@ -1354,9 +1354,9 @@ internal sealed class ExpressionValidator(
 		// fail closed instead of producing an unbacked proof.
 		if (receiverSymbol.IsGlobal
 			|| receiverSymbol.Type is PointerTypeSymbol
-			|| !receiverSymbol.IsMutable
+			|| !receiverSymbol.IsMutable && receiverSymbol.Origin != OriginKind.Parameter
 			|| receiverSymbol.IsMoved
-			|| receiverSymbol.Origin != OriginKind.Local)
+			|| receiverSymbol.Origin is not (OriginKind.Local or OriginKind.Parameter))
 		{
 			context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], call.ArgumentListSpan,
 				$"IsLive requires a directly owned local fixed array receiver, but '{receiverName}' is not one.",

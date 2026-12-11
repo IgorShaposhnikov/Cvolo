@@ -75,6 +75,16 @@ internal static class AbiExternalContract
 		AppendNumber(builder, value.IntegerBits);
 		AppendNumber(builder, value.ObjectSize);
 		AppendNumber(builder, value.RequiredAlignment);
+		if (value.OwnershipState is { } state)
+		{
+			if (!state.Element.TryGetExternalKey(out var elementKey))
+				return false;
+
+			AppendString(builder, "ownership-array-v1");
+			AppendString(builder, elementKey);
+			AppendNumber(builder, state.Extent);
+		}
+
 		return true;
 	}
 

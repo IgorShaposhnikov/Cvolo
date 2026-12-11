@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Ownership;
 
 namespace Cvolo.Analysis.ABI;
 
@@ -29,6 +30,12 @@ public enum AbiPassingMode
 /// </summary>
 public sealed record AbiValuePlan(TypeSymbol SemanticType, AbiPassingMode PassingMode, int IntegerBits, int ObjectSize, int RequiredAlignment)
 {
+	/// <summary>
+	/// Compiler-private state transported alongside a direct owning array.
+	/// ObjectSize and RequiredAlignment still describe the payload alone.
+	/// </summary>
+	public OwnershipArrayStatePlan? OwnershipState { get; init; }
+
 	/// <summary>
 	/// Width of the integer load/store used to preserve the aggregate's object bytes.
 	/// This is independent of its physical register width.

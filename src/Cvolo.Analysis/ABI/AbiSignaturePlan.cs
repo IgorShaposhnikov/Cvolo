@@ -27,7 +27,8 @@ public sealed class AbiSignaturePlan
 		IsVariadic = isVariadic;
 		Return = returnPlan;
 		Parameters = Array.AsReadOnly(parameters.ToArray());
-		Identity = new AbiSignatureIdentity(target, kind, callingConvention, isVariadic, returnPlan.SemanticType.Identity, Parameters.Select(parameter => parameter.SemanticType.Identity));
+		Identity = new AbiSignatureIdentity(target, kind, callingConvention, isVariadic, returnPlan.SemanticType.Identity, Parameters.Select(parameter => parameter.SemanticType.Identity),
+			returnPlan.OwnershipState, Parameters.Select(parameter => parameter.OwnershipState));
 
 		var attributes = new List<AbiAttributePlan>();
 		if (HasSRet)

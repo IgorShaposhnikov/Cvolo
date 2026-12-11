@@ -1,0 +1,35 @@
+/// <summary>
+/// Feature: Whole-array replacement stages actual live slots before
+/// destroying the previous destination, without resurrecting a moved slot.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int main()
+{
+    var Resource[3] source =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 },
+        Resource { Id: 3 }
+    };
+    var Resource taken = source[1];
+    var Resource[3] destination;
+    destination[0] = Resource { Id: 4 };
+    destination[2] = Resource { Id: 5 };
+
+    destination = source;
+    return 0;
+}

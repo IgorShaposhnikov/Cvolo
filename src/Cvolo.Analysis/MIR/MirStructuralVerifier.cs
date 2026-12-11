@@ -380,8 +380,8 @@ internal static class MirStructuralVerifier
 					case MirStageMove move when VerifyMove(move, index):
 						break;
 
-					case MirIsLive query when Place(query.Array, index) is MirLocalAddress { IsWritable: true } arrayAddress
-						&& GetLocal(arrayAddress.Local) is { IsParameter: false }
+					case MirIsLive query when Place(query.Array, index) is MirLocalAddress arrayAddress
+						&& GetLocal(arrayAddress.Local) is { } queriedArray && (queriedArray.IsParameter || queriedArray.IsMutable)
 						&& body.StorageShapes.GetValueOrDefault(arrayAddress.Type) is HirArrayShape arrayShape
 						&& IsOwned(arrayShape.Element) && query.Extent == arrayShape.Extent
 						&& Value(query.Index, index) is { } subscript && ScalarPrimitiveFacts.IsInteger(subscript.Type)
@@ -942,7 +942,8 @@ internal static class MirStructuralVerifier
 			bool VerifyMove(MirStageMove move, int use)
 			{
 				if (Place(move.Source, use) is not { } source || !source.Type.Equals(move.Type) || !IsOwned(move.Type)
-					|| source.Origin != move.Origin || !OwnedSource(source, use, move.RuntimeSelected))
+					|| source.Origin != move.Origin || !OwnedSource(source, use, move.RuntimeSelected)
+					|| !OwnershipArrayStatePlan.Matches(move.ArrayState, body.StorageShapes.GetValueOrDefault(move.Type)))
 					return false;
 
 				return !move.RuntimeSelected || flow!.Predecessors(block.Id) is { Count: 1 } predecessors
@@ -1060,7 +1061,7 @@ internal static class MirStructuralVerifier
 					(DestinationOwnershipState.Unavailable, DestinationCleanupPlan.None) => true,
 					(DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive) => true,
 					(DestinationOwnershipState.Partial, DestinationCleanupPlan.ProjectionAware) => shape is HirStructShape { Destructor: null },
-					(DestinationOwnershipState.Conditional, DestinationCleanupPlan.ConditionalProjectionAware) => destination is MirIndexAddress,
+					(DestinationOwnershipState.Conditional, DestinationCleanupPlan.ConditionalProjectionAware) => destination is MirIndexAddress || shape is HirArrayShape,
 					(null, DestinationCleanupPlan.ConditionalProjectionAware) => true,
 					_ => false
 				};

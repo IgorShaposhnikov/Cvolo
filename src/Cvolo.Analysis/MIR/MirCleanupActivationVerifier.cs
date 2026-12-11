@@ -17,14 +17,15 @@ internal static class MirCleanupActivationVerifier
 
 	private readonly record struct Position(MirBlockId Block, Invocation? ActiveInvocation);
 
-	private sealed record State(ImmutableArray<HirRegionId> Actions, ImmutableHashSet<MirValueId> Owners);
+	private sealed record State(ImmutableArray<HirRegionId> Actions, ImmutableHashSet<MirValueId> Owners, MirArrayStateFlow.Snapshot Arrays);
 
 	internal static bool IsValid(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes)
 	{
 		var states = new Dictionary<Position, State>();
 		var pending = new Queue<Position>();
 		var visited = new HashSet<MirBlockId>();
-		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty))
+		var arrayFlow = new MirArrayStateFlow(body, scopes);
+		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, MirArrayStateFlow.Snapshot.Empty))
 			return false;
 
 		while (pending.TryDequeue(out var position))
@@ -34,10 +35,13 @@ internal static class MirCleanupActivationVerifier
 			var state = states[position];
 			var active = state.Actions;
 			var owners = state.Owners;
+			var arrays = state.Arrays;
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
-				foreach (var operand in ConsumedOperands(instruction))
+				var consumed = ConsumedOperands(instruction).ToArray();
+				arrayFlow.Apply(block, ordinal, consumed, ref arrays, false);
+				foreach (var operand in consumed)
 				{
 					if (!Consume(operand, ref owners))
 						return false;
@@ -97,7 +101,7 @@ internal static class MirCleanupActivationVerifier
 						return false;
 
 					var next = new Invocation(block.Id, enter.Action, position.ActiveInvocation);
-					if (!Follow(enter.Entry, next, active, owners))
+					if (!Follow(enter.Entry, next, active, owners, arrays))
 						return false;
 
 					break;
@@ -109,7 +113,7 @@ internal static class MirCleanupActivationVerifier
 						return false;
 
 					var route = resume.Routes.SingleOrDefault(candidate => candidate.Invocation == invocation.Block);
-					if (route is null || !Follow(route.Continuation, invocation.Parent, active, owners))
+					if (route is null || !Follow(route.Continuation, invocation.Parent, active, owners, arrays))
 						return false;
 
 					break;
@@ -135,11 +139,25 @@ internal static class MirCleanupActivationVerifier
 
 					foreach (var edge in MirControlFlow.Successors(block.Terminator))
 					{
-						if (!Follow(edge, position.ActiveInvocation, active, owners))
+						if (!Follow(edge, position.ActiveInvocation, active, owners, arrayFlow.Refine(block.Terminator, edge, arrays)))
 							return false;
 					}
 
 					break;
+			}
+		}
+
+		// Availability is checked on the fixed point, not an incomplete
+		// predecessor state encountered while visiting a loop or join.
+		foreach (var (position, state) in states)
+		{
+			var block = body.Blocks[position.Block.Ordinal];
+			var arrays = state.Arrays;
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var consumed = ConsumedOperands(block.Instructions[ordinal]).ToArray();
+				if (!arrayFlow.Apply(block, ordinal, consumed, ref arrays, true))
+					return false;
 			}
 		}
 
@@ -172,7 +190,7 @@ internal static class MirCleanupActivationVerifier
 			return true;
 		}
 
-		bool Follow(MirEdge edge, Invocation? invocation, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners)
+		bool Follow(MirEdge edge, Invocation? invocation, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners, MirArrayStateFlow.Snapshot arrays)
 		{
 			// A lexical activation cannot survive an exit from its owner.
 			if (active.Any(action => scopes[action].Parent is { } owner && edge.ExitedScopes.Contains(owner)))
@@ -184,15 +202,27 @@ internal static class MirCleanupActivationVerifier
 					return false;
 			}
 
-			return Enqueue(new Position(edge.Target, invocation), active, owners);
+			return Enqueue(new Position(edge.Target, invocation), active, owners, arrayFlow.Follow(edge, arrays));
 		}
 
-		bool Enqueue(Position position, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners)
+		bool Enqueue(Position position, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners, MirArrayStateFlow.Snapshot arrays)
 		{
 			if (states.TryGetValue(position, out var previous))
-				return previous.Actions.SequenceEqual(active) && previous.Owners.SetEquals(owners);
+			{
+				if (!previous.Actions.SequenceEqual(active) || !previous.Owners.SetEquals(owners))
+					return false;
 
-			states.Add(position, new State(active, owners));
+				var joined = previous.Arrays.Join(arrays);
+				if (previous.Arrays.Equivalent(joined))
+					return true;
+
+				states[position] = previous with { Arrays = joined };
+			}
+			else
+			{
+				states.Add(position, new State(active, owners, arrays));
+			}
+
 			pending.Enqueue(position);
 			return true;
 		}

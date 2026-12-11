@@ -1,6 +1,7 @@
 using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -288,6 +289,14 @@ internal sealed class FunctionEmitter(
 			parameter.Name = parameterName;
 			var typeSymbol = functionSymbol.Parameters[i].Type;
 			var valuePlan = nativePlan is not null ? nativePlan.Parameters[i] : null;
+			if (!isNativeBoundary && typeSymbol is ArrayTypeSymbol array && BindingContext.AbiPlans.GetOwnershipArrayState(array) is not null)
+			{
+				var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, parameter);
+				Function.Locals[parameterName] = memory.BuildEntryAlloca(codegen.Types.Lower(array), parameterName);
+				Function.VariableTypes[parameterName] = array;
+				cleanup.InstallArrayOwner(Function, parameterName, array, payload, state);
+				continue;
+			}
 
 			if (valuePlan is { Kind: NativeAbiValuePassKind.IndirectAggregate })
 			{

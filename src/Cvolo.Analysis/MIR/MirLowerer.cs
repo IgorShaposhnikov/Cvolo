@@ -1592,7 +1592,7 @@ internal sealed class MirLowerer
 				if (move.RuntimeSelected)
 					GuardLive(move.Origin, place);
 
-				return _builder.AppendValue(new MirStageMove(move.Origin, move.Type, place, move.RuntimeSelected));
+				return _builder.AppendValue(new MirStageMove(move.Origin, move.Type, place, move.RuntimeSelected) { ArrayState = move.ArrayState });
 			}
 
 			case HirIsLive query:

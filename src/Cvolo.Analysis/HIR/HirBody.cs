@@ -30,9 +30,15 @@ internal readonly record struct HirRegionId(HirBodyRevision Revision, int Ordina
 /// </summary>
 internal sealed record HirOrigin(string FilePath, TextSpan Span, int? DefaultParameter = null);
 
-internal sealed record HirParameter(TypeIdentity Type, BoundDefaultArgument? Default, HirPassingMode PassingMode = HirPassingMode.Value);
+internal sealed record HirParameter(TypeIdentity Type, BoundDefaultArgument? Default, HirPassingMode PassingMode = HirPassingMode.Value)
+{
+	internal OwnershipArrayStatePlan? ArrayState { get; init; }
+}
 
-internal sealed record HirSignature(TypeIdentity Callable, string DisplayName, TypeIdentity ReturnType, ImmutableArray<HirParameter> Parameters);
+internal sealed record HirSignature(TypeIdentity Callable, string DisplayName, TypeIdentity ReturnType, ImmutableArray<HirParameter> Parameters)
+{
+	internal OwnershipArrayStatePlan? ReturnArrayState { get; init; }
+}
 
 /// <summary>
 /// Frozen exported symbol and native transport signature. The ABI plan
@@ -124,6 +130,7 @@ internal sealed record HirLocalReference(HirOperationId Id, HirOrigin Origin, Ty
 internal sealed record HirOwnedMove(HirOperationId Id, HirOrigin Origin, TypeIdentity Type, HirOperationId Place) : HirValue(Id, Origin, Type)
 {
 	internal bool RuntimeSelected { get; init; }
+	internal OwnershipArrayStatePlan? ArrayState { get; init; }
 }
 
 /// <summary>

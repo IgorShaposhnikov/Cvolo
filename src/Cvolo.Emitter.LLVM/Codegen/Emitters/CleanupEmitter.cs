@@ -3,6 +3,9 @@ using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using LLVMSharp.Interop;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
@@ -126,6 +129,85 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		var flagsType = LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)size);
 		var flags = GetOrCreateElementFlags(function, root, size);
 		Builder.BuildStore(LLVMValueRef.CreateConstNull(flagsType), flags);
+	}
+
+	/// <summary>
+	/// Stages a direct owning array without reading unavailable payload.
+	/// The private payload is initialized independently of the source; only
+	/// live slots are loaded. The original cleanup obligation is cleared
+	/// before any destination destructor can execute.
+	/// </summary>
+	public (LLVMValueRef Payload, LLVMValueRef State) StageArrayOwner(FunctionCodegenContext function, string root, ArrayTypeSymbol type)
+	{
+		var layout = codegen.Types.Lower(type);
+		var flagsType = LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)type.Size);
+		var sourceFlags = GetOrCreateElementFlags(function, root, type.Size);
+		var state = Builder.BuildLoad2(flagsType, sourceFlags, "array_move_state");
+		var staged = memory.BuildEntryAlloca(layout, "array_move_payload");
+		Builder.BuildStore(LLVMValueRef.CreateConstNull(layout), staged);
+		var indexStorage = memory.BuildEntryAlloca(LLVMTypeRef.Int32, "array_move_index");
+		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
+		var one = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1);
+		Builder.BuildStore(zero, indexStorage);
+
+		var current = Builder.InsertBlock.Parent;
+		var test = current.AppendBasicBlock("array_move_test");
+		var body = current.AppendBasicBlock("array_move_body");
+		var done = current.AppendBasicBlock("array_move_done");
+		Builder.BuildBr(test);
+		Builder.PositionAtEnd(test);
+		var index = Builder.BuildLoad2(LLVMTypeRef.Int32, indexStorage, "array_move_i");
+		var inRange = Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)type.Size), "array_move_in_range");
+		Builder.BuildCondBr(inRange, body, done);
+
+		Builder.PositionAtEnd(body);
+		var live = LoadElementFlag(function, root, type.Size, index);
+		EmitGuardedByCondition(live, () =>
+		{
+			var source = Builder.BuildGEP2(layout, function.Locals[root], new[] { zero, index }, "array_move_source");
+			var destination = Builder.BuildGEP2(layout, staged, new[] { zero, index }, "array_move_destination");
+			var value = Builder.BuildLoad2(codegen.Types.Lower(type.ElementType), source, "array_move_element");
+			Builder.BuildStore(value, destination);
+		});
+
+		Builder.BuildStore(Builder.BuildAdd(index, one, "array_move_next"), indexStorage);
+		Builder.BuildBr(test);
+		Builder.PositionAtEnd(done);
+		ClearAllElementFlags(function, root, type.Size);
+		SetLiveFlag(function, root, false);
+		return (Builder.BuildLoad2(layout, staged, "array_move_value"), state);
+	}
+
+	/// <summary>
+	/// Consumes a bound direct owner or forwards an already staged callable
+	/// result. No caller chooses a different physical signature.
+	/// </summary>
+	public LLVMValueRef StageArrayTransport(FunctionCodegenContext function, ArrayTypeSymbol type, ExpressionSyntax expression, Func<ExpressionSyntax, LLVMValueRef> emit)
+	{
+		var plan = BindingContext.AbiPlans.GetOwnershipArrayState(type)
+			?? throw new InvalidOperationException("Missing owning array ABI plan.");
+		if (BindingContext.GetResolvedWholeOwnerMove(expression) is { Depth: 0 } owner)
+		{
+			var (payload, state) = StageArrayOwner(function, owner.Root, type);
+			return InternalAbiLowering.PackArrayOwner(Builder, plan, payload, state);
+		}
+
+		if (expression is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)
+			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && target.ReturnType.Equals(type))
+			return emit(expression);
+
+		throw new InvalidOperationException("Owning array transfer has no selected direct owner or callable result.");
+	}
+
+	/// <summary>
+	/// Installs a staged payload and the exact associated slot state.
+	/// No unavailable source slot is published as live.
+	/// </summary>
+	public void InstallArrayOwner(FunctionCodegenContext function, string root, ArrayTypeSymbol type, LLVMValueRef payload, LLVMValueRef state)
+	{
+		Builder.BuildStore(payload, function.Locals[root]);
+		Builder.BuildStore(state, GetOrCreateElementFlags(function, root, type.Size));
+		SetLiveFlag(function, root, true);
 	}
 
 	/// <summary>Returns the address of one element liveness flag using an already-evaluated index.</summary>
