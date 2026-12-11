@@ -625,6 +625,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredTaggedHeapReturnCleanup", "BuildScalar")]
 	[InlineData("InferredResultHeapReturnCleanup", "Build")]
 	[InlineData("InferredDeferHeapReturnCleanup", "Build")]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Counted")]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Stacked")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -840,6 +842,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredResultHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
 	[InlineData("InferredDeferHeapReturnCleanup", "-O0", "80\n70\n90\n10")]
 	[InlineData("InferredDeferHeapReturnCleanup", "-O3", "80\n70\n90\n10")]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O0", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O3", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

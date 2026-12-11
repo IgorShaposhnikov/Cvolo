@@ -215,7 +215,7 @@ internal static class MirStructuralVerifier
 		}
 
 		if (inferredTransfers is not null && (elaborated || body.AllowsUnsafe
-			|| body.CleanupActions.Any(action => action.IsCounted || action.IsStacked || action.Registration is null)
+			|| body.CleanupActions.Any(action => action.Registration is null)
 			|| body.Scopes.Any(scope => scope.IsUnsafe)
 			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
 				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
@@ -758,7 +758,7 @@ internal static class MirStructuralVerifier
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
 								&& (body.StorageShapes.GetValueOrDefault(value.Type) is not HirOptionShape { IsNpo: true }
-									|| value is MirTaggedValue or MirFormDefault or MirBlockParameter || IsLocalDescriptorRead(value))
+									|| value is MirTaggedValue or MirFormDefault or MirBlockParameter or MirCleanupValue || IsLocalDescriptorRead(value))
 								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
 							: !returned.HasExactBackingSelection && returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
@@ -785,9 +785,11 @@ internal static class MirStructuralVerifier
 					return false;
 
 				// Cleanup continuations preserve the already evaluated return
-				// operand. The routing verifier checks its invocation and type;
-				// activation analysis checks its restored, exact origin set.
-				if (resultValue is MirCleanupValue)
+				// operand. Dynamic drains also carry it through typed block
+				// parameters. The routing and activation verifiers check the
+				// actual invocation, type and restored exact origin set.
+				if (resultValue is MirCleanupValue || resultValue is MirBlockParameter
+					&& body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirReferenceShape)
 					return !IsOwned(resultValue.Type);
 
 				// Composite formation is checked by the typed operands and

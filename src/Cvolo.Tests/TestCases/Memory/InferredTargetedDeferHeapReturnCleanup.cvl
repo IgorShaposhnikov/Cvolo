@@ -1,0 +1,84 @@
+/// <summary>
+/// Feature: Counted and stacked targeted defers preserve a staged heap
+/// reference through zero or repeated cleanup invocations.
+/// Each action releases its own allocation before the next pop.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point Counted(int count, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	outer:
+	{
+		for (var int i = 0; i < count; i = i + 1)
+		{
+			defer outer
+			{
+				var Resource actionResource = heap Resource { Id: 60 };
+			}
+		}
+
+		return selectedAlias;
+	}
+}
+
+unbound ref Point Stacked(int count, long marker)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	outer:
+	{
+		for (var int i = 0; i < count; i = i + 1)
+		{
+			defer outer
+			{
+				var Resource actionResource = heap Resource { Id: 70 + i };
+			}
+
+			if (i == 0)
+			{
+				defer outer
+				{
+					var Resource secondResource = heap Resource { Id: 80 + i };
+				}
+			}
+		}
+
+		return selectedAlias;
+	}
+}
+
+int main()
+{
+	long marker = 0;
+	ref emptyCount = Counted(0, marker);
+	Console.WriteLine(emptyCount.X);
+	ref repeated = Counted(2, marker);
+	Console.WriteLine(repeated.X);
+	ref emptyStack = Stacked(0, marker);
+	Console.WriteLine(emptyStack.X);
+	ref stacked = Stacked(2, marker);
+	Console.WriteLine(stacked.X);
+	return 0;
+}

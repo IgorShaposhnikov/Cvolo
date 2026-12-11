@@ -374,17 +374,67 @@ public sealed class MirBackingTests : CompilerTestBase
 
 		var selected = Assert.Single(returned.TransferredBackings);
 		var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]);
-		Assert.Equal("selected", hir.Locals[owner.Local.Ordinal].Name);
-		var unrelated = Assert.Single(hir.Locals, local => local.Name == "unrelated");
-		Assert.Equal(unrelated.Id, Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
-		foreach (var name in new[] { "outerResource", "innerResource" })
+		var owners = hir.Root.Statements.Select(hir.GetOperation).OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, owners.Length);
+		Assert.Equal(owners[0].Local, owner.Local);
+		Assert.Equal(owners[1].Local, Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		foreach (var defer in defers)
 		{
-			var local = Assert.Single(hir.Locals, candidate => candidate.Name == name);
-			Assert.Single(graph.ExitCleanup.Where(pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local.Id && step.ReleasesBacking)));
+			var local = Assert.Single(defer.Action.OwnedCleanup);
+			Assert.Single(graph.ExitCleanup.Where(pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking)));
 		}
 
 		var omitted = returned with { TransferredBackings = [] };
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(returnedBlock.Id.Ordinal, returnedBlock with { Terminator = omitted }) }));
+	}
+
+	/// <summary>
+	/// Counted and stacked targeted actions drain before the callable
+	/// return, transporting the same staged reference through each pop.
+	/// Their heap allocations belong to the action activation, not the
+	/// returned descriptor or the outer function's cleanup list.
+	/// </summary>
+	[Theory]
+	[InlineData("Counted", false, 1)]
+	[InlineData("Stacked", true, 2)]
+	public void TargetedDeferDrainPreservesStagedHeapReturn(string function, bool stacked, int actionCount)
+	{
+		var (hir, graph) = Lower("Memory/InferredTargetedDeferHeapReturnCleanup.cvl", function);
+		var owners = hir.Root.Statements.Select(hir.GetOperation).OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, owners.Length);
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(actionCount, defers.Length);
+		Assert.All(defers, defer => Assert.True(defer.IsTargeted));
+		Assert.Equal(actionCount, graph.CleanupActions.Length);
+		Assert.All(graph.CleanupActions, action =>
+		{
+			Assert.Equal(stacked, action.IsStacked);
+			Assert.Equal(!stacked, action.IsCounted);
+		});
+
+		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(terminal.Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		var value = returned.Value!.Value;
+		Assert.IsType<MirBlockParameter>(Instruction(graph, value));
+		var drain = Assert.Single(graph.Blocks, block => block.Terminator is MirDeferPending or MirDeferDispatch);
+		var empty = stacked ? Assert.IsType<MirDeferDispatch>(drain.Terminator).Empty
+			: Assert.IsType<MirDeferPending>(drain.Terminator).Empty;
+		Assert.Equal(value.Block, empty.Target);
+		Assert.IsType<MirBlockParameter>(Instruction(graph, Assert.Single(empty.Arguments)));
+		Assert.Equal(actionCount, graph.Blocks.SelectMany(block => block.Instructions).OfType<MirCleanupValue>().Count());
+
+		var selected = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local);
+		Assert.Equal(owners[1].Local, Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		foreach (var defer in defers)
+		{
+			var local = Assert.Single(defer.Action.OwnedCleanup);
+			Assert.Single(graph.ExitCleanup.Where(pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == local && step.ReleasesBacking)));
+		}
+
+		var omitted = returned with { TransferredBackings = [] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(terminal.Id.Ordinal, terminal with { Terminator = omitted }) }));
 	}
 
 	/// <summary>
