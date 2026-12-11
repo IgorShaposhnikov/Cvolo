@@ -3,6 +3,7 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.MIR;
@@ -1349,7 +1350,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(source.Type, Assert.IsType<MirBlockParameter>(graph.Blocks[successEdge.Target.Ordinal].Instructions[0]).Type);
 
 		var invalid = failure with { Instructions = failure.Instructions.SetItem(failure.Instructions.IndexOf(discarded),
-			new MirIntegerConstant(discarded.Origin, Cvolo.Analysis.Symbols.Base.TypeSymbol.Int.Identity, 0)) };
+			new MirIntegerConstant(discarded.Origin, TypeSymbol.Int.Identity, 0)) };
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(failure.Id.Ordinal, invalid) }));
 	}
 
@@ -2007,13 +2008,12 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[Fact]
 	public void CustomDestructorRetainsExactChildAuthorityObligations()
 	{
-		var (_, graph) = Lower("BoundNestedOwnedFields", "ReturnNested");
+		var (_, graph) = Lower("BoundDestructorChildAuthority", "Calculate");
 		var outer = Assert.Single(graph.Locals).Type;
 		var shape = Assert.IsType<HirStructShape>(graph.StorageShapes[outer]);
-		var destructor = Assert.IsType<HirStructShape>(graph.StorageShapes[shape.Fields[1].Type]).Destructor;
+		var destructor = shape.Destructor;
 		Assert.NotNull(destructor);
-		var altered = graph with { StorageShapes = graph.StorageShapes.SetItem(outer, shape with { Destructor = destructor }) };
-		var recipes = MirDropRecipes.Create(altered);
+		var recipes = graph.DropRecipes;
 		var recipe = recipes[outer];
 		var call = Assert.Single(recipe, step => step.Kind == MirDropStepKind.InvokeDestructor);
 		Assert.Equal(outer, call.Type);
@@ -2028,12 +2028,11 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		});
 		Assert.DoesNotContain(recipe, step => step.Kind == MirDropStepKind.SelectField);
 
-		altered = altered with { DropRecipes = recipes };
-		Assert.True(MirDropRecipes.Matches(altered));
+		Assert.True(MirDropRecipes.Matches(graph));
 		var missing = recipe.RemoveAt(recipe.IndexOf(children[0]));
-		Assert.False(MirDropRecipes.Matches(altered with { DropRecipes = recipes.SetItem(outer, missing) }));
+		Assert.False(MirDropRecipes.Matches(graph with { DropRecipes = recipes.SetItem(outer, missing) }));
 		var substituted = recipe.SetItem(recipe.IndexOf(children[0]), children[0] with { Slot = children[1].Slot });
-		Assert.False(MirDropRecipes.Matches(altered with { DropRecipes = recipes.SetItem(outer, substituted) }));
+		Assert.False(MirDropRecipes.Matches(graph with { DropRecipes = recipes.SetItem(outer, substituted) }));
 	}
 
 	/// <summary>
