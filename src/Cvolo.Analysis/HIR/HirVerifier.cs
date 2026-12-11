@@ -1417,7 +1417,7 @@ internal static class HirVerifier
 
 					if (discarded is not (HirMutation or HirInlineAsm)
 						&& !(discarded is HirCall callValue && IsDiscardableResult(body, callValue))
-						&& !(discarded is HirOptionalChain chainValue && chainValue.Type.Equals(TypeSymbol.Void.Identity)))
+						&& !(discarded is HirOptionalChain chainValue && IsDiscardableResult(body, chainValue)))
 						return false;
 
 					break;
@@ -1682,6 +1682,9 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsDiscardableResult(HirBody body, HirValue value)
 	{
+		if (value is HirOptionalChain)
+			return true;
+
 		var type = value.Type;
 		if (IsOwned(body, type))
 			return value is HirCall { Selection: { IsNative: false, IsDelegate: false } };

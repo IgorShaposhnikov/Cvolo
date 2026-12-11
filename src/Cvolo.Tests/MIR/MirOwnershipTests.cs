@@ -1378,6 +1378,58 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(Assert.IsType<MirGoto>(some.Terminator).Edge.Target, Assert.IsType<MirGoto>(none.Terminator).Edge.Target);
 	}
 
+	/// <summary>
+	/// The selected optional method forms an owner only on Some. Both
+	/// explicit and implicit discards consume the joined Option once.
+	/// </summary>
+	[Theory]
+	[InlineData("DiscardOptional", true)]
+	[InlineData("IgnoreOptional", false)]
+	public void OptionalOwnerDiscardsAtFullExpression(string name, bool explicitDiscard)
+	{
+		var (hir, graph) = Lower("BoundOptionalOwnerConsumers", name);
+		var chain = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
+		if (explicitDiscard)
+			Assert.Equal(chain.Id, Assert.Single(hir.Operations.OfType<HirDiscard>()).Value);
+		else
+			Assert.Equal(chain.Id, Assert.Single(hir.Operations.OfType<HirExpressionStatement>(), statement => statement.Value == chain.Id).Value);
+
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var none = graph.Blocks[branch.None.Target.Ordinal];
+		var join = graph.Blocks[Assert.IsType<MirGoto>(some.Terminator).Edge.Target.Ordinal];
+		Assert.Equal(join.Id, Assert.IsType<MirGoto>(none.Terminator).Edge.Target);
+		var parameter = Assert.IsType<MirBlockParameter>(join.Instructions[0]);
+		var discard = Assert.Single(join.Instructions.OfType<MirDiscardOwner>());
+		Assert.Equal(chain.Type, parameter.Type);
+		Assert.Equal(new MirValueId(join.Id, 0), discard.Value);
+		Assert.Empty(none.Instructions.OfType<MirOptionalInvoke>());
+
+		var invalid = join with { Instructions = join.Instructions.RemoveAt(join.Instructions.IndexOf(discard)) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(join.Id.Ordinal, invalid) }));
+	}
+
+	/// <summary>
+	/// A fresh optional result is selected before the previous owner is
+	/// destroyed. The replacement consumes the actual joined value.
+	/// </summary>
+	[Fact]
+	public void OptionalOwnerReplacementUsesSelectedJoin()
+	{
+		var (hir, graph) = Lower("BoundOptionalOwnerConsumers", "ReplaceOptional");
+		var chain = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
+		Assert.Equal(chain.Id, Assert.Single(hir.Operations.OfType<HirOwnedReplace>()).Value);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var join = graph.Blocks[Assert.IsType<MirGoto>(some.Terminator).Edge.Target.Ordinal];
+		var begin = Assert.Single(join.Instructions.OfType<MirBeginReplacement>());
+		var index = join.Instructions.IndexOf(begin);
+		Assert.Equal(new MirValueId(join.Id, 0), begin.Staged);
+		Assert.Equal(begin.Destination, Assert.IsType<MirDestroyOld>(join.Instructions[index + 1]).Destination);
+		Assert.Equal(begin.Staged, Assert.IsType<MirInstallReplacement>(join.Instructions[index + 2]).Staged);
+		Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(join.Instructions[index + 3]).Destination);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

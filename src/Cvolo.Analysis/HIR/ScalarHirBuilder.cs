@@ -1468,7 +1468,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case ExpressionStatementSyntax { Expression: OptionalChainExpressionSyntax chain }:
 			{
-				if (BindOptionalChain(chain) is not { } value || !value.Type.Equals(TypeSymbol.Void.Identity))
+				if (BindOptionalChain(chain) is not { } value || !IsDiscardableCallResult(value))
 					return null;
 
 				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
@@ -2403,7 +2403,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return plan.SourceOwnershipAction == SourceOwnershipAction.Copy && plan.SourceMovePath is null
 			&& plan.MovePathRelation == MovePathRelation.None && source is StructInitializationExpressionSyntax
 				or ParenthesizedStructInitializerExpressionSyntax or CallExpressionSyntax or TernaryExpressionSyntax
-				or CoalesceExpressionSyntax or CatchExpressionSyntax;
+				or CoalesceExpressionSyntax or CatchExpressionSyntax or OptionalChainExpressionSyntax;
 	}
 
 	/// <summary>
@@ -3696,6 +3696,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool IsDiscardableCallResult(HirValue value)
 	{
+		if (value is HirOptionalChain)
+			return true;
+
 		var type = value.Type;
 		if (IsOwnedStorage(type))
 			return value is HirCall { Selection: { IsNative: false, IsDelegate: false } };

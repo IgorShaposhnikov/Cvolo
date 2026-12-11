@@ -126,6 +126,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Discard destroys the actual optional result before the next
+	/// expression. Replacement constructs the new result before dropping
+	/// the old active variant, including replacement with None.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OptionalOwnerConsumersPreserveCleanupOrder(string optimization)
+	{
+		const string name = "BoundOptionalOwnerConsumers";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("50\n5\n60\n60\n50\n5\n70\n70\n50\n1\n80\n5\n1\n80", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The checked success temporary drops before subsequent work.
 	/// Raw results survive until lexical cleanup; Err skips the rest
 	/// of the try and preserves the registered defer/finally order.

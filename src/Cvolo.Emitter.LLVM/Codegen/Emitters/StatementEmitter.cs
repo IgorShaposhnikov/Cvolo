@@ -619,6 +619,19 @@ internal sealed class StatementEmitter(
 	{
 		var discarded = expression is BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" } } assignment
 			? assignment.Right : expression;
+		// The lifted result owns the fresh method result on Some and
+		// nothing on None. Drop the actual Option at the full expression.
+		if (discarded is OptionalChainExpressionSyntax chain && BindingContext.ResolvedOptionalChains.TryGetValue(chain, out var selected)
+			&& selected.IsSuccess && selected.MemberKind == OptionalChainMemberKind.Method
+			&& selected.MemberType is StructTypeSymbol { HasDestructor: true } member
+			&& member.Fields.All(field => !cleanup.TypeRequiresDestruction(field.Type))
+			&& selected.ResultType is { } option && cleanup.TypeRequiresDestruction(option))
+		{
+			var value = emitExpression(chain);
+			cleanup.EmitDiscardedCallOwner(value, option);
+			return;
+		}
+
 		if (discarded is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)
 			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && cleanup.TypeRequiresDestruction(target.ReturnType))
 		{
