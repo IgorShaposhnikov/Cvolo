@@ -1,0 +1,44 @@
+/// <summary>
+/// Feature: Assignment must not consume a child of a custom destructor.
+/// Rejected: CVL4215, partial move from an aggregate with a user-defined destructor.
+/// </summary>
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+	}
+}
+
+struct Inner
+{
+	Resource Item;
+}
+
+struct Parent
+{
+	Inner Nested;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+	}
+}
+
+void Consume(Resource value)
+{
+}
+
+int main()
+{
+	var Parent parent = Parent { Nested: Inner { Item: Resource { Id: 1 } } };
+	var Resource target = Resource { Id: 2 };
+	target = parent.Nested.Item;
+	return 0;
+}
