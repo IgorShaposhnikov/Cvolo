@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.MIR;
@@ -497,7 +498,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			}
 
 			case MirBorrow { IsMutable: true } borrow when DirectStruct(borrow.Place) is { } field:
-				Expose(field.Local);
+				Expose(field.Local, forget: false);
 				break;
 
 			case MirRawAddress address when DirectStruct(address.Place) is { } field:
@@ -505,7 +506,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirBorrow { IsMutable: true } borrow when DirectArray(borrow.Place) is { } borrowed:
-				Expose(borrowed.Local);
+				Expose(borrowed.Local, forget: false);
 				break;
 
 			case MirRawAddress address when DirectArray(address.Place) is { } raw:
@@ -517,7 +518,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirBorrow { IsMutable: true } borrow when IsIndirect(borrow.Place):
-				ExposeOrigins(borrow.Place);
+				if (origins.ExactPlace(body, borrow.Place) is { } target && TracksState(target.RootType))
+					Expose(target.Local, forget: false);
+				else
+					ExposeOrigins(borrow.Place);
+
+
 				break;
 
 			case MirRawAddress address when IsIndirect(address.Place):
@@ -628,10 +634,14 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			}
 		}
 
-		void Expose(HirLocalId local)
+		// Forming a verified safe loan exposes an address but does not
+		// itself write or transfer an owner. Raw/opaque exposure keeps
+		// the conservative barrier; subsequent effects still invalidate.
+		void Expose(HirLocalId local, bool forget = true)
 		{
 			exposed = exposed.Add(local);
-			locals = locals.SetItem(local, locals.GetValueOrDefault(local, Mask.Unknown).ForgetSlots());
+			if (forget)
+				locals = locals.SetItem(local, locals.GetValueOrDefault(local, Mask.Unknown).ForgetSlots());
 		}
 	}
 
@@ -794,10 +804,24 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			MirDelegateInvoke callback => effects?.PreservesLocalFacts(body, callback, origins) != true,
 			MirNativeInvoke or MirOptionalInvoke or MirIteratorInvoke
 				or MirConstruct or MirConstructInto or MirInlineAsm or MirFormatPart => true,
-			MirStore store => IsIndirect(store.Place),
+			MirStore store => IsIndirect(store.Place) && !IsExactScalarOwnerStore(store, origins),
 			MirInstallReplacement install => IsIndirect(install.Destination),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// A checked scalar store into an exact owning backing cannot change
+	/// its owner obligations or those of a sibling. This is an identity
+	/// transfer for availability, not proof that an unknown slot is live.
+	/// Unknown addresses and ownership-changing stores keep their barriers.
+	/// </summary>
+	private bool IsExactScalarOwnerStore(MirStore store, MirReferenceOrigins origins)
+	{
+		return Instruction(store.Place) is MirPlaceInstruction { IsWritable: true } destination
+			&& ScalarPrimitiveFacts.IsScalar(destination.Type)
+			&& origins.ExactPlace(body, store.Place) is { Projections.IsEmpty: false } target
+			&& TracksState(target.RootType);
 	}
 
 	/// <summary>

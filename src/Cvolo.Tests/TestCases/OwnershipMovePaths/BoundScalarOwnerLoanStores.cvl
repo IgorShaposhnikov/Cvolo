@@ -1,0 +1,45 @@
+/// <summary>
+/// Feature: Scalar stores through exact mutable loans preserve the
+/// logical cleanup obligations of the selected owner and its siblings.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine($"drop={Id}");
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+void WriteArray()
+{
+	var Resource[2] values = { Resource { Id: 1 }, Resource { Id: 2 } };
+	refvar Resource held = refvar values[0];
+	held.Id = 9;
+}
+
+void WriteStruct()
+{
+	var Pair pair = Pair { First: Resource { Id: 3 }, Second: Resource { Id: 4 } };
+	refvar Resource held = refvar pair.First;
+	held.Id = 8;
+}
+
+int main()
+{
+	WriteArray();
+	WriteStruct();
+	return 0;
+}

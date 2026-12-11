@@ -471,7 +471,7 @@ internal sealed record MirReferenceOrigins(
 	/// to the actual captured logical path. Root identity alone is not
 	/// evidence of a particular field or evaluated index.
 	/// </summary>
-	private MirDirectPlace? ExactPlace(MirBody body, MirPlaceId place)
+	internal MirDirectPlace? ExactPlace(MirBody body, MirPlaceId place)
 	{
 		return MirDirectPlace.Resolve(body, place, dereference =>
 		{

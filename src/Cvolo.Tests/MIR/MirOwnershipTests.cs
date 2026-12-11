@@ -840,6 +840,48 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A safe borrow and a scalar store through its exact address do not
+	/// install, move or destroy an owner. Unknown aliases remain barriers.
+	/// </summary>
+	[Theory]
+	[InlineData("WriteArray", 2)]
+	[InlineData("WriteStruct", 2)]
+	public void ExactScalarLoanStorePreservesOwnerAvailability(string function, int slots)
+	{
+		var (_, graph) = Lower("BoundScalarOwnerLoanStores", function);
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var borrowBlock = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirBorrow>().Any());
+		var borrow = Assert.Single(borrowBlock.Instructions.OfType<MirBorrow>());
+		var target = MirDirectPlace.Resolve(graph, borrow.Place)!;
+		var storeBlock = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirStore>().Any());
+		var store = Assert.Single(storeBlock.Instructions.OfType<MirStore>());
+		var initial = MirArrayStateFlow.Snapshot.Empty;
+		var mask = MirArrayStateFlow.Mask.Live.Set(1, MirArrayStateFlow.Availability.Unavailable);
+		var state = initial with { Locals = initial.Locals.Add(target.Local, mask) };
+		var ordinal = borrowBlock.Instructions.IndexOf(borrow);
+		Assert.True(flow.Apply(borrowBlock, ordinal, [], ref state, true));
+		Assert.Contains(target.Local, state.Exposed);
+		Assert.True(mask.Equivalent(state.Locals[target.Local]));
+
+		var storeOrdinal = storeBlock.Instructions.IndexOf(store);
+		var place = Assert.IsType<MirFieldAddress>(Place(graph, store.Place));
+		var dereference = Assert.IsType<MirDereferenceAddress>(Place(graph, place.Receiver));
+		var loan = new MirValueId(borrowBlock.Id, ordinal);
+		var fact = state.Origins.Values[loan];
+		state = state with { Origins = state.Origins with { Values = state.Origins.Values.SetItem(dereference.Reference, fact) } };
+
+		var unknown = state with { Origins = MirReferenceOrigins.Empty };
+		Assert.True(flow.Apply(storeBlock, storeOrdinal, [], ref state, true));
+		for (var slot = 0; slot < slots; slot++)
+		{
+			Assert.Equal(mask.At(slot), state.Locals[target.Local].At(slot));
+		}
+
+		Assert.True(flow.Apply(storeBlock, storeOrdinal, [], ref unknown, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, unknown.Locals[target.Local].At(0));
+	}
+
+	/// <summary>
 	/// A selected destructor effect invalidates exposed local slot facts,
 	/// but preserves unrelated private local state and transferred roots.
 	/// Both symbolic and actual elaborated edge operations are analyzed.
