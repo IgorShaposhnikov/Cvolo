@@ -103,6 +103,9 @@ public sealed partial class BindingContext
 			_executableResultGuards.Remove(previous.Guard);
 			if (previous.SuccessPayload is { } payload)
 				_consumedResultPayloads.Remove(payload);
+
+			if (previous.OwnedErrorBinding?.Initializer is MemberAccessExpressionSyntax errorPayload)
+				_consumedResultPayloads.Remove(errorPayload);
 		}
 
 		if (plan is null || execution is null)
@@ -115,6 +118,9 @@ public sealed partial class BindingContext
 			&& VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
 			&& result.FindField("Ok") is { } ok && OwnershipTypeFacts.NeedsDestruction(ok.Type, this))
 			_consumedResultPayloads.Add(success, execution.Temporary.Name);
+
+		if (execution.OwnedErrorBinding?.Initializer is MemberAccessExpressionSyntax errorPayload)
+			_consumedResultPayloads.Add(errorPayload, execution.Temporary.Name);
 	}
 
 	/// <summary>
@@ -151,7 +157,8 @@ public sealed partial class BindingContext
 			if (!ReferenceEquals(execution.Guard, guard))
 				continue;
 
-			if (VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
+			if (execution.OwnedErrorBinding is null
+				&& VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
 				&& result.FindField("Err") is { } error && OwnershipTypeFacts.NeedsDestruction(error.Type, this))
 				return execution.Temporary.Name;
 

@@ -83,4 +83,10 @@ public sealed record SelectedCatchExecution(VariableDeclarationSyntax Temporary,
 	/// the statement has a result destination.
 	/// </summary>
 	public MemberAccessExpressionSyntax? SuccessPayload { get; init; }
+
+	/// <summary>
+	/// The exact Err-edge declaration which takes a whole resource from
+	/// the temporary. Ordinary non-owning patterns retain their guard binding.
+	/// </summary>
+	public VariableDeclarationSyntax? OwnedErrorBinding { get; init; }
 }

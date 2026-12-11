@@ -1,0 +1,108 @@
+/// <summary>
+/// Feature: Resource Err bindings consume their active payload on the
+/// selected handler edge and are destroyed after handler-local owners.
+/// </summary>
+using System;
+
+struct CatchResource
+{
+    int Id;
+}
+
+extension CatchResource
+{
+    ~CatchResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+[Error]
+union CatchFailure
+{
+    CatchResource Item;
+    int Code;
+}
+
+Result<int, CatchFailure> ReadError(bool success)
+{
+    if (success)
+    {
+        return Result<int, CatchFailure> { Ok: 1 };
+    }
+
+    return Result<int, CatchFailure> { Err: CatchFailure { Item: CatchResource { Id: 2 } } };
+}
+
+int Recover()
+{
+    Console.WriteLine(10);
+    return 7;
+}
+
+int ReturnError(bool success)
+{
+    return ReadError(success) catch (error) =>
+    {
+        CatchResource owner = CatchResource { Id: 20 };
+        return Recover();
+    };
+}
+
+int DeclareError(bool success)
+{
+    var int value = ReadError(success) catch (error) =>
+    {
+        CatchResource owner = CatchResource { Id: 20 };
+        return Recover();
+    };
+    return value;
+}
+
+int AssignError(bool success)
+{
+    var int value = 0;
+    value = ReadError(success) catch (error) =>
+    {
+        CatchResource owner = CatchResource { Id: 20 };
+        return Recover();
+    };
+    return value;
+}
+
+void DiscardError(bool success)
+{
+    _ = ReadError(success) catch (error) =>
+    {
+        CatchResource owner = CatchResource { Id: 20 };
+        _ = Recover();
+        return 7;
+    };
+    Console.WriteLine(90);
+}
+
+void IgnoreError(bool success)
+{
+    ReadError(success) catch (error) =>
+    {
+        CatchResource owner = CatchResource { Id: 20 };
+        _ = Recover();
+        return 7;
+    };
+    Console.WriteLine(90);
+}
+
+int main()
+{
+    Console.WriteLine(ReturnError(true));
+    Console.WriteLine(ReturnError(false));
+    Console.WriteLine(DeclareError(true));
+    Console.WriteLine(DeclareError(false));
+    Console.WriteLine(AssignError(true));
+    Console.WriteLine(AssignError(false));
+    DiscardError(true);
+    DiscardError(false);
+    IgnoreError(true);
+    IgnoreError(false);
+    return 0;
+}

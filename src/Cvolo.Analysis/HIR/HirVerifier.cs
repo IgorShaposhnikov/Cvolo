@@ -425,8 +425,8 @@ internal static class HirVerifier
 
 					if (catcher.Handler is { } handler
 						&& (catcher.ErrorBinding is not { } errorId || Local(errorId) is not { IsParameter: false, IsMutable: true } error
-							|| !error.Type.Equals(caughtShape.Err.Payload) || IsOwned(body, error.Type)
-							|| !CheckRegion(handler, catcher.Fallback.Ordinal)
+							|| !error.Type.Equals(caughtShape.Err.Payload)
+							|| !CheckRegion(handler, catcher.Fallback.Ordinal, IsOwned(body, error.Type) ? [errorId] : [])
 							|| handler.Statements.Any(statement => statement.Ordinal <= catcher.Operand.Ordinal)))
 						return false;
 
@@ -441,8 +441,9 @@ internal static class HirVerifier
 							|| IsOwned(body, discardShape.Ok.Payload) && !IsWholeFallbackPayload(body, discardShape.Ok.Payload))
 						|| discardedCatch.ErrorBinding is { } discardBinding
 							&& (Local(discardBinding) is not { IsParameter: false, IsMutable: true } discardedError
-								|| !discardedError.Type.Equals(discardShape.Err.Payload) || IsOwned(body, discardedError.Type))
-						|| !CheckRegion(discardedCatch.Handler, index)
+								|| !discardedError.Type.Equals(discardShape.Err.Payload))
+						|| !CheckRegion(discardedCatch.Handler, index,
+							discardedCatch.ErrorBinding is { } incoming && IsOwned(body, discardShape.Err.Payload) ? [incoming] : [])
 						|| discardedCatch.Handler.Statements.Any(statement => statement.Ordinal <= discardedCatch.Operand.Ordinal))
 						return false;
 

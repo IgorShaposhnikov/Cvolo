@@ -697,6 +697,11 @@ internal sealed class StatementValidator(
 			return;
 		}
 
+		if (catcher.Lambda is not null && temporary?.Type is UnionTypeSymbol errorResult
+			&& errorResult.FindField("Err") is { } error && OwnershipTypeFacts.NeedsDestruction(error.Type, context)
+			&& ResultTryBinder.IsWholeErrorPayload(error.Type, context))
+			execution = TryCatchRewriter.BindSelectedCatchOwner(execution);
+
 		foreach (var operation in execution.Statements.Skip(1))
 			CheckStatement(operation, scope, function);
 

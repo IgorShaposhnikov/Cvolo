@@ -1549,6 +1549,60 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, malformed) }));
 	}
 
+	/// <summary>
+	/// A resource error is initialized only on the selected Err edge.
+	/// The handler owns the binding and drops it after its own local owners,
+	/// preserving the actual fallback value when the seam has a destination.
+	/// </summary>
+	[Theory]
+	[InlineData("ReturnError", false)]
+	[InlineData("DeclareError", false)]
+	[InlineData("AssignError", false)]
+	[InlineData("DiscardError", true)]
+	[InlineData("IgnoreError", true)]
+	public void BoundResourceErrorIsConsumedByHandler(string name, bool discarded)
+	{
+		var (hir, graph) = Lower("BoundResourceCatchHandlers", name);
+		HirRegion handler;
+		HirLocalId binding;
+		if (discarded)
+		{
+			var source = Assert.Single(hir.Operations.OfType<HirCatchDiscard>());
+			handler = source.Handler;
+			binding = source.ErrorBinding!.Value;
+		}
+		else
+		{
+			var source = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+			handler = Assert.IsType<HirRegion>(source.Handler);
+			binding = source.ErrorBinding!.Value;
+		}
+
+		Assert.Equal(2, handler.OwnedCleanup.Length);
+		Assert.Equal(binding, handler.OwnedCleanup[^1]);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		Assert.Equal(handler.Id, err.Scope);
+		Assert.NotEqual(handler.Id, ok.Scope);
+		var payload = Assert.Single(err.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(branch.Result, payload.Result);
+		var initialize = Assert.Single(err.Instructions.OfType<MirInitialize>(), item => item.Local == binding);
+		Assert.Equal(new MirValueId(err.Id, err.Instructions.IndexOf(payload)), initialize.Value);
+		Assert.DoesNotContain(err.Instructions, item => item is MirDiscardOwner discard && discard.Value == branch.Result);
+		var exit = Assert.Single(graph.Blocks, block => block.Scope == handler.Id
+			&& block.Terminator is MirGoto jump && jump.Edge.ExitedScopes.Contains(handler.Id));
+		var edge = Assert.IsType<MirGoto>(exit.Terminator).Edge;
+		Assert.Equal(handler.OwnedCleanup.ToArray(), graph.ExitCleanup[new MirExitSite(exit.Id, edge.Target)].Select(action => action.Local).ToArray());
+		Assert.Equal(discarded ? 0 : 1, edge.Arguments.Length);
+
+		var missing = handler with { OwnedCleanup = handler.OwnedCleanup.Remove(binding) };
+		HirOperation changed = discarded
+			? Assert.Single(hir.Operations.OfType<HirCatchDiscard>()) with { Handler = missing }
+			: Assert.Single(hir.Operations.OfType<HirCatchValue>()) with { Handler = missing };
+		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(changed.Id.Ordinal, changed) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

@@ -164,6 +164,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The resource binding lives until the handler exits, after its local
+	/// owners, on each selected catch seam. The Ok edge never creates it.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BoundResourceCatchHandlersDestroyErrorOnce(string optimization)
+	{
+		const string name = "BoundResourceCatchHandlers";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n10\n20\n2\n7\n1\n10\n20\n2\n7\n1\n10\n20\n2\n7\n90\n10\n20\n2\n90\n90\n10\n20\n2\n90",
+			output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// A discarded owning catch consumes the actual success before the
 	/// next statement, or the unbound error before recovery.
 	/// </summary>

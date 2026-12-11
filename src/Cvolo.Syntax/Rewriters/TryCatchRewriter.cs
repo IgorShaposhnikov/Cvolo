@@ -1003,6 +1003,30 @@ public sealed class TryCatchRewriter(
 		}
 	}
 
+	/// <summary>
+	/// Replaces the copying pattern binding with an explicit consuming
+	/// declaration on the selected Err edge. The already bound temporary
+	/// and all original handler operations keep their source identities.
+	/// </summary>
+	public static SelectedCatchExecution BindSelectedCatchOwner(SelectedCatchExecution execution)
+	{
+		var previous = execution.Statements.OfType<IfStatementSyntax>().Single();
+		var name = execution.Guard.BoundName ?? throw new InvalidOperationException("Expected an arrow catch binding.");
+		var guard = new IsPatternExpressionSyntax(execution.Guard.Span, execution.Guard.Operand, "Err", null);
+		var handler = (BlockStatementSyntax)previous.ThenStatement;
+		var payload = MemberField(execution.Temporary.Name, "Err", guard.Span);
+		var binding = new VariableDeclarationSyntax(guard.Span, true, null, name, payload);
+		var body = new BlockStatementSyntax(handler.Span, [binding, .. handler.Statements]);
+		var dispatch = new IfStatementSyntax(previous.Span, guard, body, previous.ElseClause);
+
+		return execution with
+		{
+			Guard = guard,
+			Statements = execution.Statements.Select(statement => ReferenceEquals(statement, previous) ? dispatch : statement).ToArray(),
+			OwnedErrorBinding = binding
+		};
+	}
+
 	// ── catch expression lowering
 	private SyntaxNode LowerCatchVarDecl(VariableDeclarationSyntax vd)
 	{

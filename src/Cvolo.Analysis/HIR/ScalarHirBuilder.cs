@@ -3483,10 +3483,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		if (plan.Seam == HirCatchSeam.Discard || syntax.Lambda is not { } lambda
 			|| context.GetExecutableCatchDispatch(syntax) is not { Condition: IsPatternExpressionSyntax guard, ThenStatement: BlockStatementSyntax handler }
-			|| guard.BoundName != lambda.ErrorName || !context.ResolvedVariantTests.TryGetValue(guard, out var selected)
-			|| !selected.Type.Identity.Equals(shape.Type) || selected.Ordinal != shape.Err.Ordinal
-			|| selected.Binding is not { } errorType || !errorType.Identity.Equals(shape.Err.Payload)
-			|| !CaptureOptionPayload(errorType))
+			|| !context.ResolvedVariantTests.TryGetValue(guard, out var selected)
+			|| !selected.Type.Identity.Equals(shape.Type) || selected.Ordinal != shape.Err.Ordinal)
 			return null;
 
 		var tail = handler.Statements.LastOrDefault();
@@ -3502,11 +3500,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		try
 		{
-			if (!AddLocal(lambda.ErrorName, errorType, guard, false, true, out var error)
-				|| BindRegion(new BlockStatementSyntax(handler.Span, handler.Statements.Take(handler.Statements.Count - 1).ToArray()),
+			if (!BindCatchHandlerLocal(lambda.ErrorName, shape, guard, handler, out var error, out var skip)
+				|| BindRegion(new BlockStatementSyntax(handler.Span, handler.Statements.Skip(skip).SkipLast(1).ToArray()),
 					NewRegion(), nested: false) is not { } region
 				|| BindValue(expression) is not { } value || !value.Type.Equals(shape.Ok.Payload))
 				return null;
+
+			if (IsCleanupLocal(error.Id))
+				region = region with { OwnedCleanup = region.OwnedCleanup.Add(error.Id) };
 
 			return Add(new HirCatchValue(NextId(), Origin(syntax), shape.Ok.Payload, operand.Id, value.Id)
 			{
@@ -3562,17 +3563,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return Add(new HirCatchDiscard(NextId(), Origin(syntax), operand.Id, region, null)).Id;
 		}
 
-		if (syntax.Lambda is not { } lambda || guard.BoundName != lambda.ErrorName
-			|| selected.Binding is not { } errorType || !errorType.Identity.Equals(shape.Err.Payload)
-			|| !CaptureOptionPayload(errorType))
+		if (syntax.Lambda is not { } lambda)
 			return null;
 
 		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 		try
 		{
-			if (!AddLocal(lambda.ErrorName, errorType, guard, false, true, out var error)
-				|| BindRegion(handler, NewRegion(), nested: false) is not { } region)
+			if (!BindCatchHandlerLocal(lambda.ErrorName, shape, guard, handler, out var error, out var skip)
+				|| BindRegion(new BlockStatementSyntax(handler.Span, handler.Statements.Skip(skip).ToArray()),
+					NewRegion(), nested: false) is not { } region)
 				return null;
+
+			if (IsCleanupLocal(error.Id))
+				region = region with { OwnedCleanup = region.OwnedCleanup.Add(error.Id) };
 
 			return Add(new HirCatchDiscard(NextId(), Origin(syntax), operand.Id, region, error.Id)).Id;
 		}
@@ -3580,6 +3583,36 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			_scopes.Pop();
 		}
+	}
+
+	/// <summary>
+	/// Uses the exact selected Err binding. A consuming compatibility
+	/// declaration becomes an incoming handler local, not a second read
+	/// from the temporary. Its lexical scope owns its destruction.
+	/// </summary>
+	private bool BindCatchHandlerLocal(string name, HirResultShape shape, IsPatternExpressionSyntax guard, BlockStatementSyntax handler,
+		out HirLocal local, out int skip)
+	{
+		local = null!;
+		skip = 0;
+		if (!context.ResolvedVariantTests.TryGetValue(guard, out var selected))
+			return false;
+
+		if (guard.BoundName == name && selected.Binding is { } copy
+			&& copy.Identity.Equals(shape.Err.Payload) && CaptureOptionPayload(copy))
+			return AddLocal(name, copy, guard, false, true, out local);
+
+		if (guard.BoundName is not null || selected.Binding is not null
+			|| handler.Statements.FirstOrDefault() is not VariableDeclarationSyntax { Initializer: MemberAccessExpressionSyntax payload } declaration
+			|| declaration.Name != name || payload.MemberName != "Err"
+			|| guard.Operand is not IdentifierExpressionSyntax temporary
+			|| context.GetConsumedResultPayloadOwner(payload) != temporary.Name
+			|| !context.VariableSymbols.TryGetValue(declaration, out var owner)
+			|| !owner.Type.Identity.Equals(shape.Err.Payload) || !CaptureOwnedStorage(owner.Type))
+			return false;
+
+		skip = 1;
+		return AddLocal(name, owner.Type, declaration, false, true, out local);
 	}
 
 	/// <summary>
