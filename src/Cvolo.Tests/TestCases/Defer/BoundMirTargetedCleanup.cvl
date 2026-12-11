@@ -1,0 +1,67 @@
+/// <summary>
+/// Feature: Nested targeted defer belongs to the enclosing labeled
+/// activation, preserving local and outer LIFO order on both exits.
+/// </summary>
+using System;
+
+int Targeted()
+{
+    outer:
+    {
+        defer
+        {
+            Console.WriteLine(5);
+        }
+
+        {
+            defer
+            {
+                Console.WriteLine(2);
+            }
+
+            defer outer
+            {
+                Console.WriteLine(4);
+            }
+
+            Console.WriteLine(1);
+        }
+
+        Console.WriteLine(3);
+    }
+
+    return 0;
+}
+
+int TargetedBreak()
+{
+    outer:
+    {
+        defer
+        {
+            Console.WriteLine(5);
+        }
+
+        {
+            defer
+            {
+                Console.WriteLine(2);
+            }
+
+            defer outer
+            {
+                Console.WriteLine(4);
+            }
+
+            Console.WriteLine(1);
+            break outer;
+        }
+    }
+
+    return 0;
+}
+
+int main()
+{
+    return Targeted() + TargetedBreak();
+}

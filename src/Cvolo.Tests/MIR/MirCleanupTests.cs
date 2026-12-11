@@ -313,6 +313,67 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Registration inside a child scope does not discharge an enclosing
+	/// action at child exit. Within each owner, actions retain LIFO order.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundDeferTargets", "Targeted", new[] { 1, 2, 3 })]
+	[InlineData("BoundMirTargetedCleanup", "Targeted", new[] { 1, 2, 3, 4, 5 })]
+	[InlineData("BoundMirTargetedCleanup", "TargetedBreak", new[] { 1, 2, 4, 5 })]
+	public void TargetedDeferRunsAtItsSelectedOwner(string file, string function, int[] expected)
+	{
+		var (hir, graph) = Lower($"Defer/{file}.cvl", function);
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>(), candidate => candidate.IsTargeted);
+		var registerBlock = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirDeferRegister>()
+			.Any(register => register.Registration == defer.Id));
+		Assert.NotEqual(defer.Scope, registerBlock.Scope);
+		Assert.Equal(defer.Scope, graph.Scopes.Single(scope => scope.Id == defer.Action.Id).Parent);
+
+		var path = Trace(graph, [], []);
+		Assert.Single(path.Cleanups, item => item.Enter.Action == defer.Action.Id);
+		Assert.Equal(expected, path.Calls.Select(item => (int)Assert.IsType<MirIntegerConstant>(
+			Instruction(graph, Assert.Single(item.Call.Arguments))).Value));
+	}
+
+	/// <summary>
+	/// A targeted outer action cannot run before an active inner action
+	/// when the invocation edge exits the inner scope.
+	/// </summary>
+	[Fact]
+	public void RejectsTargetedCleanupBeforeInnerDefer()
+	{
+		var (hir, graph) = Lower("Defer/BoundMirTargetedCleanup.cvl", "Targeted");
+		var target = Assert.Single(hir.Operations.OfType<HirDefer>(), defer => defer.IsTargeted);
+		var plan = Assert.Single(graph.CleanupActions, action => action.Scope == target.Action.Id);
+		var path = Trace(graph, [], []);
+		var inner = path.Cleanups[0].Block;
+		Assert.NotEqual(target.Action.Id, path.Cleanups[0].Enter.Action);
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		var edge = MirScopeTransitions.Between(scopes, inner.Scope, plan.Scope, plan.Entry);
+		inner = inner with { Terminator = new MirEnterCleanup(inner.Terminator.Origin, plan.Scope, edge, null) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(inner.Id.Ordinal, inner) };
+		Assert.False(MirCleanupActivationVerifier.IsValid(graph, scopes));
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
+	/// The independent native execution oracle preserves exact targeted
+	/// and ordinary cleanup order for fallthrough and labeled break.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TargetedCleanupPreservesNativeExecution(string optimization)
+	{
+		const string file = "Defer/BoundMirTargetedCleanup.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary("BoundMirTargetedCleanup", "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n2\n3\n4\n5\n1\n2\n4\n5", output.Replace("\r\n", "\n").Trim());
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

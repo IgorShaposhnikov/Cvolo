@@ -81,8 +81,10 @@ internal sealed class MirCleanupRouting
 			foreach (var register in block.Instructions.OfType<MirDeferRegister>())
 			{
 				if (!actions.TryGetValue(register.Action, out var action) || action.Registration != register.Registration
-					|| action.Origin != register.Origin || scopes[register.Action].Parent != block.Scope
+					|| action.Origin != register.Origin || scopes[register.Action].Parent is not { } owner
+					|| !MirScopeTransitions.ExitPath(scopes, block.Scope).Contains(owner)
 					|| register.Captures.IsDefault || register.Captures.Distinct().Count() != register.Captures.Length
+					|| owner != block.Scope && !register.Captures.IsEmpty
 					|| !registrations.TryAdd(register.Action, (block.Id, register)))
 					return null;
 			}

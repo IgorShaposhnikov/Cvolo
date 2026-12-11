@@ -37,7 +37,7 @@ public sealed class MirScalarControlTests : CompilerTestBase
 	[Fact]
 	public void FloatingAndIntegerDomainsAreGuarded()
 	{
-		var (_, graph) = Lower("NumericConversions/BoundNumericBoundaries.cvl", "Calculate");
+		var (_, graph) = Lower("NumericConversions/BoundMirNumericDomains.cvl", "Calculate");
 		var guards = graph.Blocks.Select(block => block.Terminator).OfType<MirIntegerBranch>().ToArray();
 		Assert.Equal(2, guards.Length);
 		var division = Assert.Single(guards, guard => guard.Checks.DivisorNonZero);
@@ -58,7 +58,7 @@ public sealed class MirScalarControlTests : CompilerTestBase
 	[Fact]
 	public void LogicalAndSkipsRightInvocation()
 	{
-		var (hir, graph) = Lower("BinaryBinding/Builtins/BoundNumericBody.cvl", "main");
+		var (hir, graph) = Lower("NumericConversions/BoundMirNumericDomains.cvl", "Logical");
 		var logical = Assert.Single(hir.Operations.OfType<HirBinary>(), binary => binary.Builtin == BuiltinBinaryOperatorKind.BooleanLogicalAnd);
 		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>(), candidate => candidate.Origin == logical.Origin);
 		Assert.Equal(branch.Condition, Assert.Single(branch.WhenFalse.Arguments));

@@ -1921,6 +1921,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!matches)
 			return null;
 
+		var loopScope = NewRegion();
 		HirLocalId? iterator = null;
 		var requiresCleanup = false;
 		if (plan.Enumerator is { } selection)
@@ -1939,7 +1940,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| BindTarget(syntax.Body, syntax.Label, true) is not { } body)
 				return null;
 
-			return Add(new HirForeach(NextId(), Origin(syntax), plan, collection.Id, item.Id, body)
+			return Add(new HirForeach(NextId(), Origin(syntax), loopScope, plan, collection.Id, item.Id, body)
 			{
 				Iterator = iterator,
 				RequiresIteratorCleanup = requiresCleanup

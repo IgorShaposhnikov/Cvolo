@@ -648,7 +648,7 @@ internal sealed record HirFor(HirOperationId Id, HirOrigin Origin, HirRegionId I
 /// Each iteration introduces a detached value or selected reference visible
 /// only in the body. Continue returns to the appropriate next step.
 /// </summary>
-internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirForeachPlan Selection,
+internal sealed record HirForeach(HirOperationId Id, HirOrigin Origin, HirRegionId LoopScope, HirForeachPlan Selection,
 	HirOperationId Collection, HirLocalId Item, HirRegion Body) : HirOperation(Id, Origin)
 {
 	/// <summary>

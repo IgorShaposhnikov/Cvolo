@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Formatting;
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
@@ -33,8 +34,9 @@ internal sealed class MirLowerer
 		internal List<(MirBlockId Invocation, MirBlockId Continuation)> Routes { get; } = [];
 	}
 
-	private sealed class ExitFrame
+	private sealed class ExitFrame(HirRegionId scope)
 	{
+		internal HirRegionId Scope { get; } = scope;
 		internal List<CleanupAction> Actions { get; } = [];
 	}
 
@@ -73,9 +75,7 @@ internal sealed class MirLowerer
 			return new MirUnavailableBody(MirUnavailableKind.InvalidHir, body.Root.Origin, "Invalid concrete HIR.");
 
 		if (!MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes)
-			|| body.Locals.Any(local => local.IsHeapAllocated || !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes))
-			|| body.NativeExport is not null || body.LambdaOrigin is not null
-			|| body.ForwardingThunk is not null || body.AllowsUnsafe)
+			|| body.Locals.Any(local => !MirTypeContracts.SupportsValue(local.Type, body.StorageShapes)))
 		{
 			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, body.Root.Origin, "Unsupported storage or callable contract.");
 		}
@@ -114,7 +114,7 @@ internal sealed class MirLowerer
 
 	private void LowerRegion(HirRegion region, TryFrame? attempt = null)
 	{
-		var frame = new ExitFrame();
+		var frame = new ExitFrame(region.Id);
 		_exitFrames.Add(frame);
 		foreach (var id in region.Statements)
 		{
@@ -126,6 +126,10 @@ internal sealed class MirLowerer
 			{
 				case HirDeclaration declaration:
 					LowerDeclaration(declaration);
+					break;
+
+				case HirHeapDeclaration allocation:
+					LowerHeapDeclaration(allocation);
 					break;
 
 				case HirAssignment assignment:
@@ -144,6 +148,14 @@ internal sealed class MirLowerer
 					LowerUnionStore(store);
 					break;
 
+				case HirConsoleFormat formatting:
+					LowerConsoleFormat(formatting);
+					break;
+
+				case HirFormatterWrite write:
+					LowerFormatterWrite(write);
+					break;
+
 				case HirExpressionStatement statement:
 					LowerDiscard(statement.Value);
 					break;
@@ -157,7 +169,7 @@ internal sealed class MirLowerer
 					break;
 
 				case HirDefer defer:
-					RegisterDefer(defer, region.Id, frame);
+					RegisterDefer(defer, region.Id);
 					break;
 
 				case HirTry attemptRegion:
@@ -168,8 +180,12 @@ internal sealed class MirLowerer
 					LowerTryStep(step, attempt);
 					break;
 
-				case HirIf conditional when conditional.PatternBinding is null:
+				case HirIf conditional:
 					LowerIf(conditional, region.Id);
+					break;
+
+				case HirSwitch dispatch:
+					LowerSwitch(dispatch, region.Id);
 					break;
 
 				case HirWhile loop:
@@ -180,11 +196,15 @@ internal sealed class MirLowerer
 					LowerFor(loop, region.Id);
 					break;
 
+				case HirForeach loop:
+					LowerForeach(loop, region.Id);
+					break;
+
 				case HirJump jump:
 					LowerJump(jump);
 					break;
 
-				case HirBlock block when !block.IsUnsafe && block.StreamInterpolationSegmentCount is null:
+				case HirBlock block:
 					LowerBlock(block, region.Id);
 					break;
 
@@ -219,12 +239,22 @@ internal sealed class MirLowerer
 		_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()));
 	}
 
-	private void RegisterDefer(HirDefer defer, HirRegionId scope, ExitFrame frame)
+	/// <summary>
+	/// A targeted action belongs to the selected enclosing activation.
+	/// Cross-scope captures remain unsupported until their lifetime is
+	/// represented. The graph verifier rejects non-dominating or repeated
+	/// registrations rather than making them unconditional.
+	/// </summary>
+	private void RegisterDefer(HirDefer defer, HirRegionId scope)
 	{
-		if (_cleanupDepth != 0 || defer.Scope != scope)
+		if (_cleanupDepth != 0 || defer.Scope != scope && (!defer.IsTargeted || !defer.Captures.IsEmpty))
 			throw Unsupported(defer);
 
-		var action = CreateCleanup(defer.Action, scope, defer.Id, defer.Origin);
+		var frame = _exitFrames.LastOrDefault(candidate => candidate.Scope == defer.Scope);
+		if (frame is null)
+			throw Unsupported(defer);
+
+		var action = CreateCleanup(defer.Action, defer.Scope, defer.Id, defer.Origin);
 		frame.Actions.Add(action);
 		_builder.Append(new MirDeferRegister(defer.Origin, defer.Id, action.Plan.Scope, defer.Captures));
 	}
@@ -283,7 +313,20 @@ internal sealed class MirLowerer
 
 	private void LowerIf(HirIf conditional, HirRegionId scope)
 	{
-		var condition = LowerValue(conditional.Condition);
+		MirValueId? subject = null;
+		HirVariantTest? pattern = null;
+		MirValueId condition;
+		if (conditional.PatternBinding is not null)
+		{
+			pattern = (HirVariantTest)_source.GetOperation(conditional.Condition);
+			subject = LowerPatternSubject(pattern.Operand, pattern.Union);
+			condition = _builder.AppendValue(new MirVariantTest(pattern.Origin, subject.Value, pattern.VariantOrdinal));
+		}
+		else
+		{
+			condition = LowerValue(conditional.Condition);
+		}
+
 		_builder.AddScope(conditional.Then, scope);
 		var thenEntry = _builder.CreateBlock(conditional.Then.Id);
 
@@ -292,6 +335,7 @@ internal sealed class MirLowerer
 			var join = _builder.CreateBlock(scope);
 			_builder.Terminate(new MirBranch(conditional.Origin, condition, _builder.Edge(thenEntry), _builder.Edge(join)));
 			_builder.SelectBlock(thenEntry);
+			BindPattern();
 			LowerRegion(conditional.Then);
 			if (_builder.Current is not null)
 				_builder.Terminate(new MirGoto(conditional.Origin, _builder.Edge(join)));
@@ -305,6 +349,7 @@ internal sealed class MirLowerer
 		_builder.Terminate(new MirBranch(conditional.Origin, condition, _builder.Edge(thenEntry), _builder.Edge(elseEntry)));
 
 		_builder.SelectBlock(thenEntry);
+		BindPattern();
 		LowerRegion(conditional.Then);
 		var thenExit = _builder.Current;
 
@@ -329,6 +374,178 @@ internal sealed class MirLowerer
 		}
 
 		_builder.SelectBlock(continuation);
+
+		void BindPattern()
+		{
+			if (conditional.PatternBinding is { } binding)
+				InitializePattern(binding, pattern!.Origin, subject!.Value, pattern.Union, pattern.VariantOrdinal);
+		}
+	}
+
+	private MirValueId LowerPatternSubject(HirOperationId id, TypeIdentity owner)
+	{
+		var operand = (HirValue)_source.GetOperation(id);
+		if (!Equals(MirTypeContracts.PatternOwner(operand.Type, _source.StorageShapes), owner))
+			throw Unsupported(operand);
+
+		return LowerValue(id);
+	}
+
+	private void InitializePattern(HirLocalId binding, HirOrigin origin, MirValueId subject, TypeIdentity owner, int variant)
+	{
+		var local = _source.Locals[binding.Ordinal];
+		if (IsOwned(local.Type))
+			throw new UnsupportedOperation(origin, "Pattern cannot copy owning storage.");
+
+		_builder.Append(new MirStorageBegin(origin, binding));
+		var payload = _builder.AppendValue(new MirPatternPayload(origin, local.Type, subject, owner, variant));
+		_builder.Append(new MirInitialize(origin, binding, payload));
+	}
+
+	private void LowerSwitch(HirSwitch dispatch, HirRegionId scope)
+	{
+		var subject = LowerPatternSubject(dispatch.Subject, dispatch.SubjectType);
+		var target = new JumpTarget(_exitFrames.Count, scope, null);
+		var entries = new List<(HirSwitchArm Arm, MirBlockId Entry)>();
+		foreach (var arm in dispatch.Arms)
+		{
+			_builder.AddScope(arm.Body, scope);
+			entries.Add((arm, _builder.CreateBlock(arm.Body.Id)));
+		}
+
+		var cases = entries.Where(item => item.Arm.VariantOrdinal.HasValue)
+			.Select(item => new MirSwitchCase(item.Arm.VariantOrdinal!.Value, _builder.Edge(item.Entry))).ToImmutableArray();
+		var defaults = entries.Where(item => item.Arm.VariantOrdinal is null).ToArray();
+		if (defaults.Length > 1 || cases.Select(item => item.VariantOrdinal).Distinct().Count() != cases.Length)
+			throw Unsupported(dispatch);
+
+		var otherwise = defaults.Length != 0 ? defaults[0].Entry
+			: dispatch.TrapUnmatched ? _builder.CreateBlock(scope) : BreakDestination(target);
+		_builder.Terminate(new MirSwitch(dispatch.Origin, subject, dispatch.SubjectType, cases, _builder.Edge(otherwise), dispatch.TrapUnmatched));
+		if (dispatch.TrapUnmatched)
+		{
+			_builder.SelectBlock(otherwise);
+			_builder.Terminate(new MirTrap(dispatch.Origin, MirTrapKind.UnmatchedEnum));
+		}
+
+		_jumpTargets.Add(dispatch.Exit, target);
+		foreach (var (arm, entry) in entries)
+		{
+			_builder.SelectBlock(entry);
+			if (arm.Binding is { } binding)
+				InitializePattern(binding, arm.Origin, subject, dispatch.SubjectType, arm.VariantOrdinal!.Value);
+
+			LowerRegion(arm.Body);
+			if (_builder.Current is not null)
+				Goto(arm.Origin, BreakDestination(target));
+		}
+
+		_jumpTargets.Remove(dispatch.Exit);
+		if (target.Break is { } continuation)
+			_builder.SelectBlock(continuation);
+	}
+
+	/// <summary>
+	/// Formatting keeps one sink and streams each evaluated leaf. Tagged
+	/// values branch before extraction; neither nested options nor member
+	/// formatting are converted to a synthetic concatenated string.
+	/// </summary>
+	private void LowerConsoleFormat(HirConsoleFormat formatting)
+	{
+		var value = LowerValue(formatting.Value);
+		var sink = CreateFormatSink(formatting.Origin, formatting.Context, null);
+		LowerFormatPart(formatting.Origin, sink, value, formatting.Selection);
+		if (formatting.Context == FormattingContextKind.ConsoleWriteLine)
+			_builder.Append(new MirFormatText(formatting.Origin, sink, "\n"));
+	}
+
+	private void LowerFormatterWrite(HirFormatterWrite write)
+	{
+		var sink = CreateFormatSink(write.Origin, FormattingContextKind.FormatterWrite, write.Receiver);
+		foreach (var segment in write.Segments)
+		{
+			switch (segment)
+			{
+				case HirFormatterText text:
+					_builder.Append(new MirFormatText(write.Origin, sink, text.Text));
+					break;
+
+				case HirFormatterValue value:
+					LowerFormatPart(write.Origin, sink, LowerValue(value.Value), value.Selection);
+					break;
+
+				default:
+					throw Unsupported(write);
+			}
+		}
+	}
+
+	private MirFormatSinkId CreateFormatSink(HirOrigin origin, FormattingContextKind context, HirLocalId? receiver)
+	{
+		return _builder.AppendFormatSink(new MirFormatSink(origin, context, receiver));
+	}
+
+	private void LowerFormatPart(HirOrigin origin, MirFormatSinkId sink, MirValueId value, HirFormattingPlan selection)
+	{
+		if (IsOwned(selection.Type))
+			throw new UnsupportedOperation(origin, "Formatting cannot copy owning storage.");
+
+		switch (selection)
+		{
+			case HirOptionFormatting option:
+			{
+				var scope = _builder.CurrentScope;
+				var some = _builder.CreateBlock(scope);
+				var none = _builder.CreateBlock(scope);
+				var join = _builder.CreateBlock(scope);
+				_builder.Terminate(new MirOptionBranch(origin, value, _builder.Edge(some), _builder.Edge(none)));
+
+				_builder.SelectBlock(some);
+				var payload = _builder.AppendValue(new MirOptionPayload(origin, option.Payload.Type, value));
+				_builder.Append(new MirFormatText(origin, sink, option.Open));
+				LowerFormatPart(origin, sink, payload, option.Payload);
+				_builder.Append(new MirFormatText(origin, sink, option.Close));
+				Goto(origin, join);
+
+				_builder.SelectBlock(none);
+				_builder.Append(new MirFormatText(origin, sink, option.NoneText));
+				Goto(origin, join);
+				_builder.SelectBlock(join);
+				break;
+			}
+
+			case HirResultFormatting result:
+			{
+				var scope = _builder.CurrentScope;
+				var ok = _builder.CreateBlock(scope);
+				var err = _builder.CreateBlock(scope);
+				var join = _builder.CreateBlock(scope);
+				_builder.Terminate(new MirResultBranch(origin, value, _builder.Edge(ok), _builder.Edge(err)));
+
+				_builder.SelectBlock(ok);
+				var success = _builder.AppendValue(new MirResultPayload(origin, result.Success.Type, value, result.OkOrdinal));
+				_builder.Append(new MirFormatText(origin, sink, result.Open));
+				LowerFormatPart(origin, sink, success, result.Success);
+				_builder.Append(new MirFormatText(origin, sink, result.Close));
+				Goto(origin, join);
+
+				_builder.SelectBlock(err);
+				var error = _builder.AppendValue(new MirResultPayload(origin, result.Error.Type, value, result.ErrOrdinal));
+				_builder.Append(new MirFormatText(origin, sink, result.AlternateOpen));
+				LowerFormatPart(origin, sink, error, result.Error);
+				_builder.Append(new MirFormatText(origin, sink, result.Close));
+				Goto(origin, join);
+				_builder.SelectBlock(join);
+				break;
+			}
+
+			case HirPrimitiveFormatting or HirStringFormatting or HirMemberFormatting:
+				_builder.Append(new MirFormatPart(origin, sink, value, selection));
+				break;
+
+			default:
+				throw new UnsupportedOperation(origin, "Unsupported formatting selection.");
+		}
 	}
 
 	private void LowerDeclaration(HirDeclaration declaration)
@@ -341,6 +558,30 @@ internal sealed class MirLowerer
 		}
 	}
 
+	/// <summary>
+	/// Heap object formation reserves the actual backing allocation before
+	/// evaluating fields, then initializes those fields in source order.
+	/// A heap array evaluates its count first and leaves elements uninitialized.
+	/// </summary>
+	private void LowerHeapDeclaration(HirHeapDeclaration allocation)
+	{
+		var local = _source.Locals[allocation.Local.Ordinal];
+		_builder.Append(new MirStorageBegin(allocation.Origin, local.Id));
+		MirValueId? count = allocation.Kind == HirHeapKind.Array ? LowerValue(allocation.Operand) : null;
+		var place = _builder.AppendPlace(new MirHeapReserve(allocation.Origin, local.Type, local.Id, allocation.Kind, allocation.AllocatedType, count));
+		if (allocation.Kind == HirHeapKind.Object)
+		{
+			var structure = (HirStructValue)_source.GetOperation(allocation.Operand);
+			foreach (var field in structure.Fields)
+			{
+				var value = LowerValue(field.Value);
+				_builder.Append(new MirHeapInitializeField(allocation.Origin, place, field.FieldOrdinal, value));
+			}
+		}
+
+		_builder.Append(new MirHeapPublish(allocation.Origin, place));
+	}
+
 	private bool IsOwned(TypeIdentity type)
 	{
 		return MirTypeContracts.IsOwned(type, _source.StorageShapes);
@@ -348,6 +589,12 @@ internal sealed class MirLowerer
 
 	private void LowerDiscard(HirOperationId operand)
 	{
+		if (_source.GetOperation(operand) is HirOptionalChain chain && chain.Type.Equals(TypeSymbol.Void.Identity))
+		{
+			LowerOptionalChain(chain);
+			return;
+		}
+
 		var value = LowerValue(operand);
 		var source = (HirValue)_source.GetOperation(operand);
 		if (IsOwned(source.Type))
@@ -547,6 +794,56 @@ internal sealed class MirLowerer
 		return _builder.AppendValue(new MirBlockParameter(coalesce.Origin, coalesce.Type));
 	}
 
+	/// <summary>
+	/// Only Some extracts a receiver and evaluates member arguments.
+	/// Nonvoid chains wrap the selected result once, including an Option
+	/// result; void chains join control without a fabricated value.
+	/// </summary>
+	private MirValueId? LowerOptionalChain(HirOptionalChain chain)
+	{
+		var receiverType = ((HirValue)_source.GetOperation(chain.Receiver)).Type;
+		if (_source.StorageShapes.GetValueOrDefault(receiverType) is not HirOptionShape { IsNpo: false } shape
+			|| IsOwned(receiverType) || IsOwned(chain.MemberType))
+			throw Unsupported(chain);
+
+		var receiver = LowerValue(chain.Receiver);
+		var scope = _builder.CurrentScope;
+		var some = _builder.CreateBlock(scope);
+		var none = _builder.CreateBlock(scope);
+		var join = _builder.CreateBlock(scope);
+		_builder.Terminate(new MirOptionBranch(chain.Origin, receiver, _builder.Edge(some), _builder.Edge(none)));
+
+		_builder.SelectBlock(some);
+		var payload = _builder.AppendValue(new MirOptionPayload(chain.Origin, shape.Payload, receiver));
+		var member = chain.Member switch
+		{
+			HirOptionalField field => _builder.AppendValue(new MirValueField(chain.Origin, chain.MemberType, payload, field.Ordinal)),
+			HirOptionalMethod method => _builder.AppendValue(new MirOptionalInvoke(chain.Origin, chain.MemberType,
+				method.Signature, payload, chain.Arguments.Select(LowerValue).ToImmutableArray())),
+			_ => throw Unsupported(chain)
+		};
+
+		if (chain.Type.Equals(TypeSymbol.Void.Identity))
+		{
+			Goto(chain.Origin, join);
+			_builder.SelectBlock(none);
+			Goto(chain.Origin, join);
+			_builder.SelectBlock(join);
+			return null;
+		}
+
+		if (_source.StorageShapes.GetValueOrDefault(chain.Type) is not HirOptionShape result)
+			throw Unsupported(chain);
+
+		var present = _builder.AppendValue(new MirTaggedValue(chain.Origin, chain.Type, result.SomeOrdinal, member));
+		Goto(chain.Origin, join, present);
+		_builder.SelectBlock(none);
+		var absent = _builder.AppendValue(new MirTaggedValue(chain.Origin, chain.Type, result.NoneOrdinal, null));
+		Goto(chain.Origin, join, absent);
+		_builder.SelectBlock(join);
+		return _builder.AppendValue(new MirBlockParameter(chain.Origin, chain.Type));
+	}
+
 	private void LowerAssignment(HirAssignment assignment)
 	{
 		var place = LowerPlace(assignment.Place);
@@ -563,7 +860,7 @@ internal sealed class MirLowerer
 	/// </summary>
 	private void LowerBlock(HirBlock block, HirRegionId scope)
 	{
-		_builder.AddScope(block.Body, scope);
+		_builder.AddScope(block.Body, scope, block.IsUnsafe);
 		var entry = _builder.CreateBlock(block.Body.Id);
 		Goto(block.Origin, entry);
 		_builder.SelectBlock(entry);
@@ -665,6 +962,175 @@ internal sealed class MirLowerer
 		_builder.SelectBlock(target.Break!.Value);
 	}
 
+	/// <summary>
+	/// Captures the selected collection place before entering the loop.
+	/// The iterator, when present, has a separate lifetime from each item.
+	/// Neither the collection nor the selected receiver is re-evaluated
+	/// on a continue or a backedge.
+	/// </summary>
+	private void LowerForeach(HirForeach loop, HirRegionId parent)
+	{
+		var source = (HirPlace)_source.GetOperation(loop.Collection);
+		var collection = LowerPlace(loop.Collection);
+		var collectionType = source.Type;
+		var writable = source.IsWritable || source is HirLocalPlace local && _source.Locals[local.Local.Ordinal].AllowsProjectionWrite;
+		if (_source.StorageShapes.GetValueOrDefault(collectionType) is HirReferenceShape reference)
+		{
+			var value = _builder.AppendValue(new MirRead(source.Origin, collectionType, collection));
+			collection = _builder.AppendPlace(new MirDereferenceAddress(source.Origin, reference.Referent, reference.IsMutable, value));
+			collectionType = reference.Referent;
+			writable = reference.IsMutable;
+		}
+
+		var cleanup = loop.RequiresIteratorCleanup ? ImmutableArray.Create(loop.Iterator!.Value) : ImmutableArray<HirLocalId>.Empty;
+		_builder.AddScope(new HirRegion(loop.LoopScope, loop.Origin, []) { OwnedCleanup = cleanup }, parent);
+		_builder.AddScope(loop.Body, loop.LoopScope);
+		var entry = _builder.CreateBlock(loop.LoopScope);
+		Goto(loop.Origin, entry);
+		_builder.SelectBlock(entry);
+
+		if (loop.Selection.Enumerator is { } enumerator)
+		{
+			LowerStructuralForeach(loop, parent, collection, enumerator);
+			return;
+		}
+
+		if (_source.StorageShapes.GetValueOrDefault(collectionType) is HirSliceShape slice)
+		{
+			var value = _builder.AppendValue(new MirRead(loop.Origin, collectionType, collection));
+			LowerSliceForeach(loop, parent, value, slice);
+			return;
+		}
+
+		if (_source.StorageShapes.GetValueOrDefault(collectionType) is not HirArrayShape array
+			|| loop.Selection.Extent != array.Extent || IsOwned(array.Element))
+			throw Unsupported(loop);
+
+		LowerArrayForeach(loop, parent, collection, writable, array);
+	}
+
+	private void LowerArrayForeach(HirForeach loop, HirRegionId parent, MirPlaceId collection, bool writable, HirArrayShape array)
+	{
+		var test = _builder.CreateBlock(loop.LoopScope);
+		var body = _builder.CreateBlock(loop.Body.Id);
+		var target = new JumpTarget(_exitFrames.Count, parent, loop.LoopScope);
+		var zero = _builder.AppendValue(new MirIntegerConstant(loop.Origin, TypeSymbol.Int.Identity, 0));
+		Goto(loop.Origin, test, zero);
+
+		_builder.SelectBlock(test);
+		var index = _builder.AppendValue(new MirBlockParameter(loop.Origin, TypeSymbol.Int.Identity));
+		_builder.Terminate(new MirArrayIterationBranch(loop.Origin, collection, index, array.Extent,
+			_builder.Edge(body), _builder.Edge(BreakDestination(target))));
+
+		_builder.SelectBlock(body);
+		_builder.Append(new MirStorageBegin(loop.Origin, loop.Item));
+		var element = _builder.AppendPlace(new MirIndexAddress(loop.Origin, array.Element, writable, collection, index, array.Extent));
+		var item = loop.Selection.IsReferenceBinding
+			? _builder.AppendValue(new MirBorrow(loop.Origin, loop.Selection.Binding, element, true))
+			: _builder.AppendValue(new MirRead(loop.Origin, array.Element, element));
+		_builder.Append(new MirInitialize(loop.Origin, loop.Item, item));
+		LowerIterationBody(loop, target);
+
+		if (target.Continue is { } advance)
+		{
+			_builder.SelectBlock(advance);
+			var one = _builder.AppendValue(new MirIntegerConstant(loop.Origin, TypeSymbol.Int.Identity, 1));
+			var next = _builder.AppendValue(new MirScalarBinary(loop.Origin, TypeSymbol.Int.Identity, TypeSymbol.Int.Identity,
+				"+", BuiltinBinaryOperatorKind.IntegerArithmetic, index, one, false));
+			Goto(loop.Origin, test, next);
+		}
+
+		_builder.SelectBlock(target.Break!.Value);
+	}
+
+	/// <summary>
+	/// Captures the slice descriptor and its dynamic extent once, then
+	/// advances the same induction value on every normal or continue edge.
+	/// </summary>
+	private void LowerSliceForeach(HirForeach loop, HirRegionId parent, MirValueId slice, HirSliceShape shape)
+	{
+		var length = _builder.AppendValue(new MirSliceLength(loop.Origin, slice));
+		var test = _builder.CreateBlock(loop.LoopScope);
+		var body = _builder.CreateBlock(loop.Body.Id);
+		var target = new JumpTarget(_exitFrames.Count, parent, loop.LoopScope);
+		var zero = _builder.AppendValue(new MirIntegerConstant(loop.Origin, TypeSymbol.Int.Identity, 0));
+		Goto(loop.Origin, test, zero);
+
+		_builder.SelectBlock(test);
+		var index = _builder.AppendValue(new MirBlockParameter(loop.Origin, TypeSymbol.Int.Identity));
+		_builder.Terminate(new MirSliceIterationBranch(loop.Origin, slice, index, length,
+			_builder.Edge(body), _builder.Edge(BreakDestination(target))));
+
+		_builder.SelectBlock(body);
+		_builder.Append(new MirStorageBegin(loop.Origin, loop.Item));
+		var element = _builder.AppendPlace(new MirSliceAddress(loop.Origin, shape.Element, slice, index, length));
+		var item = loop.Selection.IsReferenceBinding
+			? _builder.AppendValue(new MirBorrow(loop.Origin, loop.Selection.Binding, element, true))
+			: _builder.AppendValue(new MirRead(loop.Origin, shape.Element, element));
+		_builder.Append(new MirInitialize(loop.Origin, loop.Item, item));
+		LowerIterationBody(loop, target);
+		if (target.Continue is { } advance)
+		{
+			_builder.SelectBlock(advance);
+			var one = _builder.AppendValue(new MirIntegerConstant(loop.Origin, TypeSymbol.Int.Identity, 1));
+			var next = _builder.AppendValue(new MirScalarBinary(loop.Origin, TypeSymbol.Int.Identity, TypeSymbol.Int.Identity,
+				"+", BuiltinBinaryOperatorKind.IntegerArithmetic, index, one, false));
+			Goto(loop.Origin, test, next);
+		}
+
+		_builder.SelectBlock(target.Break!.Value);
+	}
+
+	private void LowerStructuralForeach(HirForeach loop, HirRegionId parent, MirPlaceId collection, HirEnumeratorSelection selection)
+	{
+		var iterator = loop.Iterator!.Value;
+		_builder.Append(new MirStorageBegin(loop.Origin, iterator));
+		var value = _builder.AppendValue(new MirIteratorInvoke(loop.Origin, selection.GetEnumerator.ReturnType, selection,
+			MirIteratorPhase.GetEnumerator, collection, iterator));
+		_builder.Append(new MirInitialize(loop.Origin, iterator, value));
+		var receiver = _builder.AppendPlace(new MirLocalAddress(loop.Origin, selection.GetEnumerator.ReturnType, true, iterator));
+		var test = _builder.CreateBlock(loop.LoopScope);
+		var body = _builder.CreateBlock(loop.Body.Id);
+		var target = new JumpTarget(_exitFrames.Count, parent, loop.LoopScope) { Continue = test };
+
+		Goto(loop.Origin, test);
+		_builder.SelectBlock(test);
+		var condition = _builder.AppendValue(new MirIteratorInvoke(loop.Origin, TypeSymbol.Bool.Identity, selection,
+			MirIteratorPhase.MoveNext, receiver, iterator));
+		_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+
+		_builder.SelectBlock(body);
+		_builder.Append(new MirStorageBegin(loop.Origin, loop.Item));
+		var item = _builder.AppendValue(new MirIteratorInvoke(loop.Origin, selection.Current.ReturnType, selection,
+			MirIteratorPhase.Current, receiver, iterator));
+		if (loop.Selection.CurrentReturnsReference)
+		{
+			var reference = (HirReferenceShape)_source.StorageShapes[selection.Current.ReturnType];
+			if (!loop.Selection.IsReferenceBinding)
+			{
+				var address = _builder.AppendPlace(new MirDereferenceAddress(loop.Origin, reference.Referent, reference.IsMutable, item));
+				item = _builder.AppendValue(new MirRead(loop.Origin, reference.Referent, address));
+			}
+			else if (!selection.Current.ReturnType.Equals(loop.Selection.Binding))
+			{
+				item = _builder.AppendValue(new MirQualifyReference(loop.Origin, loop.Selection.Binding, selection.Current.ReturnType, item));
+			}
+		}
+
+		_builder.Append(new MirInitialize(loop.Origin, loop.Item, item));
+		LowerIterationBody(loop, target);
+		_builder.SelectBlock(target.Break!.Value);
+	}
+
+	private void LowerIterationBody(HirForeach loop, JumpTarget target)
+	{
+		_jumpTargets.Add(loop.Body.Id, target);
+		LowerRegion(loop.Body);
+		_jumpTargets.Remove(loop.Body.Id);
+		if (_builder.Current is not null)
+			Goto(loop.Origin, ContinueDestination(target));
+	}
+
 	private void LowerJump(HirJump jump)
 	{
 		if (_cleanupDepth != 0 || !_jumpTargets.TryGetValue(jump.Target, out var target)
@@ -729,10 +1195,13 @@ internal sealed class MirLowerer
 		if (!MirTypeContracts.SupportsValue(step.Selection.Shape.Type, _source.StorageShapes))
 			throw Unsupported(step);
 
+		// The destination recipe is captured before the selected invocation.
+		// On Err its storage remains unchanged; no replacement is begun.
+		MirPlaceId? destination = step.Place is { } place ? LowerPlace(place) : null;
 		var result = LowerValue(step.Call);
 		if (step.Selection.Disposition == HirResultDisposition.Raw)
 		{
-			InstallStep(step, result);
+			InstallStep(step, result, destination);
 			return;
 		}
 
@@ -756,7 +1225,7 @@ internal sealed class MirLowerer
 		if (step.Selection.Disposition == HirResultDisposition.CheckedValue)
 		{
 			var payload = _builder.AppendValue(new MirResultPayload(step.Origin, shape.Ok.Payload, result, shape.Ok.Ordinal));
-			InstallStep(step, payload);
+			InstallStep(step, payload, destination);
 		}
 		else if (IsOwned(shape.Type))
 		{
@@ -764,17 +1233,16 @@ internal sealed class MirLowerer
 		}
 	}
 
-	private void InstallStep(HirTryStep step, MirValueId value)
+	private void InstallStep(HirTryStep step, MirValueId value, MirPlaceId? captured)
 	{
 		if (step.Local is { } local)
 		{
 			_builder.Append(new MirStorageBegin(step.Origin, local));
 			_builder.Append(new MirInitialize(step.Origin, local, value));
 		}
-		else if (step.Place is { } destination)
+		else if (step.Place is { } destination && captured is { } place)
 		{
 			var target = (HirPlace)_source.GetOperation(destination);
-			var place = LowerPlace(destination);
 			if (IsOwned(target.Type))
 			{
 				var shape = _source.StorageShapes.GetValueOrDefault(target.Type);
@@ -817,7 +1285,7 @@ internal sealed class MirLowerer
 		}
 
 		var exits = new List<MirBlockId>();
-		var finallyFrame = new ExitFrame();
+		var finallyFrame = new ExitFrame(control);
 		if (attempt.Finally is { } finallyRegion)
 			finallyFrame.Actions.Add(CreateCleanup(finallyRegion, control, null, finallyRegion.Origin));
 
@@ -937,6 +1405,12 @@ internal sealed class MirLowerer
 			return _builder.AppendPlace(new MirFieldAddress(field.Origin, field.Type, field.IsWritable, receiver, field.FieldOrdinal));
 		}
 
+		if (operation is HirUnionPayloadPlace payload)
+		{
+			var receiver = LowerPlace(payload.Receiver);
+			return _builder.AppendPlace(new MirPayloadAddress(payload.Origin, payload.Type, payload.IsWritable, receiver, payload.VariantOrdinal));
+		}
+
 		if (operation is HirIndexPlace index)
 		{
 			var receiver = LowerPlace(index.Receiver);
@@ -947,7 +1421,31 @@ internal sealed class MirLowerer
 			return _builder.AppendPlace(new MirIndexAddress(index.Origin, index.Type, index.IsWritable, receiver, subscript, index.Extent));
 		}
 
-		if (operation is HirGlobalPlace global && _source.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false }
+		if (operation is HirSliceIndexPlace sliceIndex)
+		{
+			var slice = LowerValue(sliceIndex.Slice);
+			var sliceSubscript = LowerValue(sliceIndex.Index);
+			var length = _builder.AppendValue(new MirSliceLength(sliceIndex.Origin, slice));
+			var scope = _builder.CurrentScope;
+			var valid = _builder.CreateBlock(scope);
+			var invalid = _builder.CreateBlock(scope);
+			_builder.Terminate(new MirSliceBoundsBranch(sliceIndex.Origin, slice, sliceSubscript, length, _builder.Edge(valid), _builder.Edge(invalid)));
+			_builder.SelectBlock(invalid);
+			_builder.Terminate(new MirTrap(sliceIndex.Origin, MirTrapKind.Bounds));
+			_builder.SelectBlock(valid);
+			return _builder.AppendPlace(new MirSliceAddress(sliceIndex.Origin, sliceIndex.Type, slice, sliceSubscript, length));
+		}
+
+		if (operation is HirRawDereferencePlace rawDereference)
+			return _builder.AppendPlace(new MirRawDereference(rawDereference.Origin, rawDereference.Type, LowerValue(rawDereference.Pointer)));
+
+		if (operation is HirRawIndexPlace rawIndex)
+			return _builder.AppendPlace(new MirRawIndex(rawIndex.Origin, rawIndex.Type, LowerValue(rawIndex.Pointer), LowerValue(rawIndex.Index)));
+
+		if (operation is HirRawUnionFieldPlace rawField)
+			return _builder.AppendPlace(new MirRawUnionAddress(rawField.Origin, rawField.Type, rawField.IsWritable, LowerPlace(rawField.Receiver), rawField.FieldOrdinal));
+
+		if (operation is HirGlobalPlace global && _source.GlobalStorage.ContainsKey(global.Global)
 			&& MirTypeContracts.SupportsValue(global.Type, _source.StorageShapes))
 			return _builder.AppendPlace(new MirGlobalAddress(global.Origin, global.Type, global.IsWritable, global.Global));
 
@@ -985,6 +1483,58 @@ internal sealed class MirLowerer
 		var operation = _source.GetOperation(id);
 		switch (operation)
 		{
+			case HirTypeDescriptor descriptor:
+				return _builder.AppendValue(new MirTypeDescriptor(descriptor.Origin, descriptor.Type, descriptor.Subject, descriptor.Name, descriptor.NameId));
+
+			case HirEnumUnary unary:
+				return _builder.AppendValue(new MirEnumUnary(unary.Origin, unary.Type, unary.Kind, unary.Enum, unary.SourceType, LowerValue(unary.Operand), unary.Mask));
+
+			case HirString literal:
+				return _builder.AppendValue(new MirStringConstant(literal.Origin, literal.Type, literal.Value));
+
+			case HirStringView view:
+				return _builder.AppendValue(new MirStringView(view.Origin, view.Type, LowerPlace(view.Storage), view.Kind));
+
+			case HirStringComparison comparison:
+				return _builder.AppendValue(new MirStringComparison(comparison.Origin, comparison.Operator, LowerValue(comparison.Left), LowerValue(comparison.Right)));
+
+			case HirRawNull literal:
+				return _builder.AppendValue(new MirRawNull(literal.Origin, literal.Type));
+
+			case HirRawAddress address:
+				return _builder.AppendValue(new MirRawAddress(address.Origin, address.Type, LowerPlace(address.Place)));
+
+			case HirRawCast cast:
+				return _builder.AppendValue(new MirRawCast(cast.Origin, cast.Type, cast.SourceType, LowerValue(cast.Operand), cast.Kind));
+
+			case HirRawBinary binary:
+				return _builder.AppendValue(new MirRawBinary(binary.Origin, binary.Type, binary.PointerType, binary.Operator,
+					binary.Builtin, LowerValue(binary.Left), LowerValue(binary.Right)));
+
+			case HirRawUnionValue union:
+				return _builder.AppendValue(new MirRawUnionValue(union.Origin, union.Type, union.FieldOrdinal, LowerValue(union.Value)));
+
+			case HirFunctionDelegate function:
+				return _builder.AppendValue(new MirFunctionDelegate(function.Origin, function.Type, function.Target, LowerGenerated(function.Thunk, function)));
+
+			case HirBoundMethodDelegate method:
+				return _builder.AppendValue(new MirBoundMethodDelegate(method.Origin, method.Type, method.Target,
+					LowerValue(method.ReceiverBorrow), LowerGenerated(method.Thunk, method)));
+
+			case HirLambda lambda:
+				return _builder.AppendValue(new MirLambda(lambda.Origin, lambda.Type, LowerGenerated(lambda.Implementation, lambda),
+					lambda.Captures.Select(LowerValue).ToImmutableArray()));
+
+			case HirNativeFunctionAddress address:
+				return _builder.AppendValue(new MirNativeFunctionAddress(address.Origin, address.Type, address.Target, address.Abi));
+
+			case HirInlineAsm assembly:
+			{
+				var operands = assembly.Operands.Select(operand => new MirAsmOperand(operand.Name, operand.Constraint, operand.Type,
+					operand.Input is { } input ? LowerValue(input) : null, operand.Output)).ToImmutableArray();
+				return _builder.AppendValue(new MirInlineAsm(assembly.Origin, assembly.Type, assembly.Template, operands, assembly.Clobbers, assembly.Options));
+			}
+
 			case HirInteger literal:
 				return _builder.AppendValue(new MirIntegerConstant(literal.Origin, literal.Type, literal.Value));
 
@@ -1015,6 +1565,12 @@ internal sealed class MirLowerer
 
 			case HirLoad load:
 				return _builder.AppendValue(new MirRead(load.Origin, load.Type, LowerPlace(load.Place)));
+
+			case HirSliceFromArray view:
+				return _builder.AppendValue(new MirSliceView(view.Origin, view.Type, LowerPlace(view.Array), view.Extent));
+
+			case HirSliceLength length:
+				return _builder.AppendValue(new MirSliceLength(length.Origin, LowerValue(length.Slice)));
 
 			case HirBorrow borrow:
 			{
@@ -1053,6 +1609,17 @@ internal sealed class MirLowerer
 				return _builder.AppendValue(new MirStructValue(structure.Origin, structure.Type, fields));
 			}
 
+			case HirArrayReplication replication:
+			{
+				var elements = ImmutableArray.CreateBuilder<MirValueId>(replication.Extent);
+				for (var index = 0; index < replication.Extent; index++)
+				{
+					elements.Add(LowerValue(replication.Element));
+				}
+
+				return _builder.AppendValue(new MirArrayValue(replication.Origin, replication.Type, elements.MoveToImmutable()));
+			}
+
 			case HirArrayValue array:
 			{
 				var elements = array.Elements.Select(LowerValue).ToImmutableArray();
@@ -1086,11 +1653,18 @@ internal sealed class MirLowerer
 			case HirCoalesce coalesce:
 				return LowerCoalesce(coalesce);
 
-			case HirVariantTest test when ((HirValue)_source.GetOperation(test.Operand)).Type.Equals(test.Union) && !IsOwned(test.Union):
-				return _builder.AppendValue(new MirVariantTest(test.Origin, LowerValue(test.Operand), test.VariantOrdinal));
+			case HirVariantTest test:
+				return _builder.AppendValue(new MirVariantTest(test.Origin, LowerPatternSubject(test.Operand, test.Union), test.VariantOrdinal));
+
+			case HirOptionalChain chain when !chain.Type.Equals(TypeSymbol.Void.Identity):
+				return LowerOptionalChain(chain)!.Value;
 
 			case HirBinary binary when binary.Builtin is BuiltinBinaryOperatorKind.BooleanLogicalAnd or BuiltinBinaryOperatorKind.BooleanLogicalOr:
 				return LowerLogical(binary);
+
+			case HirBinary binary when binary.Builtin is BuiltinBinaryOperatorKind.EnumComparison or BuiltinBinaryOperatorKind.FlagsBitwise:
+				return _builder.AppendValue(new MirEnumBinary(binary.Origin, binary.Type, binary.OperationType, binary.Operator, binary.Builtin,
+					LowerValue(binary.Left), LowerValue(binary.Right)));
 
 			case HirBinary binary when ScalarPrimitiveFacts.IsScalar(binary.OperationType):
 			{
@@ -1114,6 +1688,16 @@ internal sealed class MirLowerer
 
 			case HirCatchValue catcher:
 				return LowerCatchValue(catcher);
+
+			case HirCall call when call.Selection.Intrinsic is { } intrinsic && intrinsic.Matches(call.Selection):
+				return _builder.AppendValue(new MirIntrinsic(call.Origin, call.Type, call.Selection, LowerArguments(call)));
+
+			case HirCall call when MirTypeContracts.SupportsDelegateCall(call.Selection, _source.StorageShapes) && call.DelegateValue is { } callable:
+				return _builder.AppendValue(new MirDelegateInvoke(call.Origin, call.Type, call.Selection, LowerValue(callable),
+					LowerArguments(call), call.NativeAbi));
+
+			case HirCall call when MirTypeContracts.SupportsNativeCall(call.Selection, _source.StorageShapes) && call.NativeAbi is { } abi:
+				return _builder.AppendValue(new MirNativeInvoke(call.Origin, call.Type, call.Selection, abi, LowerArguments(call), call.VariadicConversions));
 
 			case HirCall call when MirTypeContracts.SupportsCall(call.Selection, _source.StorageShapes):
 				return LowerCall(call);
@@ -1153,6 +1737,19 @@ internal sealed class MirLowerer
 		}
 
 		return arguments.MoveToImmutable();
+	}
+
+	/// <summary>
+	/// Every generated callable has its own graph revision. Failure to
+	/// lower a reachable generated body prevents publication of its parent.
+	/// </summary>
+	private static MirBody LowerGenerated(HirBody source, HirOperation owner)
+	{
+		var result = Lower(new HirConcreteBody(source));
+		if (result is MirLoweredBody lowered)
+			return lowered.Body;
+
+		throw new UnsupportedOperation(owner.Origin, ((MirUnavailableBody)result).Reason);
 	}
 
 	private static UnsupportedOperation Unsupported(HirOperation operation)
