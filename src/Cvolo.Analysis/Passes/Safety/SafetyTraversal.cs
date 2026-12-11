@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -226,6 +227,20 @@ internal sealed class SafetyTraversal(
 					moves.HandleByValueArgument(arg, scope);
 				}
 
+				break;
+
+			case TernaryExpressionSyntax conditional when OwnershipTypeFacts.GetConditionalWholeOwners(conditional, scope, context) is { } owners:
+				CheckExpressionSafety(conditional.Condition, scope);
+				CheckExpressionSafety(conditional.ThenExpression, scope);
+				CheckExpressionSafety(conditional.ElseExpression, scope);
+				borrows.VerifyUnlocked(conditional.ThenExpression, "move");
+				if (!ReferenceEquals(owners.Then, owners.Else))
+					borrows.VerifyUnlocked(conditional.ElseExpression, "move");
+
+				// A subsequent unconditional read cannot assume which source
+				// survived. Runtime flags retain the actual destruction state.
+				moves.MarkMoved(owners.Then);
+				moves.MarkMoved(owners.Else);
 				break;
 
 			case LambdaExpressionSyntax lam:

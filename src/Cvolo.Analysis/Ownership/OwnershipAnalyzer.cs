@@ -598,6 +598,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	{
 		switch (expr)
 		{
+			case TernaryExpressionSyntax conditional when OwnershipTypeFacts.GetConditionalWholeOwners(conditional, scope, context) is { } owners:
+				AnalyzeConditionalWholeMove(conditional, owners.Then, owners.Else, scope);
+				break;
+
 			case BinaryExpressionSyntax bin when bin.Operator == "=":
 				AnalyzeAssignment(bin, scope);
 				break;
@@ -644,6 +648,43 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 					AnalyzeExpression(child, scope);
 				break;
 		}
+	}
+
+	/// <summary>
+	/// Both direct arms start from the state after the predicate. Record
+	/// each consuming source, then join their availability rather than
+	/// interpreting the second move as following the first.
+	/// </summary>
+	private void AnalyzeConditionalWholeMove(TernaryExpressionSyntax conditional, VariableSymbol thenOwner, VariableSymbol elseOwner, SymbolTable scope)
+	{
+		AnalyzeExpression(conditional.Condition, scope);
+		var thenPath = new MovePath(thenOwner.Name);
+		var elsePath = new MovePath(elseOwner.Name);
+		var thenLive = ComputeWholeState(thenPath) == OwnershipState.Live;
+		var elseLive = ComputeWholeState(elsePath) == OwnershipState.Live;
+		if (!thenLive)
+			Report(conditional.ThenExpression, $"Use of moved or unavailable variable '{thenPath.Root}'", DiagnosticIds.UseOfMovedVariable);
+
+		if (!elseLive)
+			Report(conditional.ElseExpression, $"Use of moved or unavailable variable '{elsePath.Root}'", DiagnosticIds.UseOfMovedVariable);
+
+		if (!thenLive || !elseLive)
+			return;
+
+		RecordWholeOwnerMove(conditional.ThenExpression, thenPath, scope);
+		RecordWholeOwnerMove(conditional.ElseExpression, elsePath, scope);
+		if (thenPath.Equals(elsePath))
+		{
+			MarkMoved(thenPath);
+		}
+		else
+		{
+			_state[thenPath] = OwnershipState.Conditional;
+			_state[elsePath] = OwnershipState.Conditional;
+		}
+
+		InvalidateProofsFor(thenPath.Root);
+		InvalidateProofsFor(elsePath.Root);
 	}
 
 	private void AnalyzeAssignment(BinaryExpressionSyntax bin, SymbolTable scope)
@@ -739,6 +780,15 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 					DiagnosticIds.DynamicIndexOwnershipUnsupported);
 				return;
 			}
+		}
+
+		if (bin.Right is TernaryExpressionSyntax conditional
+			&& OwnershipTypeFacts.GetConditionalWholeOwners(conditional, scope, context) is { } conditionalOwners
+			&& destPath is not null)
+		{
+			ReportOverlap(bin, MovePath.Classify(destPath, new MovePath(conditionalOwners.Then.Name)));
+			if (!ReferenceEquals(conditionalOwners.Then, conditionalOwners.Else))
+				ReportOverlap(bin, MovePath.Classify(destPath, new MovePath(conditionalOwners.Else.Name)));
 		}
 
 		var sourcePath = ResolveMovePath(bin.Right);
@@ -1032,6 +1082,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		{
 			OwnershipState.Live => DestinationOwnershipState.WholeLive,
 			OwnershipState.Partial => DestinationOwnershipState.Partial,
+			OwnershipState.Conditional => DestinationOwnershipState.Conditional,
 			_ => DestinationOwnershipState.Unavailable
 		};
 	}

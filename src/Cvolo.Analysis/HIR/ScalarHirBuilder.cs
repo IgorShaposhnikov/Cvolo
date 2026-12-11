@@ -2392,7 +2392,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		return plan.SourceOwnershipAction == SourceOwnershipAction.Copy && plan.SourceMovePath is null
 			&& plan.MovePathRelation == MovePathRelation.None && source is StructInitializationExpressionSyntax
-				or ParenthesizedStructInitializerExpressionSyntax or CallExpressionSyntax;
+				or ParenthesizedStructInitializerExpressionSyntax or CallExpressionSyntax or TernaryExpressionSyntax;
 	}
 
 	/// <summary>
@@ -2408,6 +2408,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (_shapes.GetValueOrDefault(type) is HirArrayShape)
 			return plan.DestinationOwnershipState == DestinationOwnershipState.Conditional
 				&& plan.DestinationCleanupPlan == DestinationCleanupPlan.ConditionalProjectionAware;
+
+		if (plan.DestinationMovePath is { Depth: 0 } && _shapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null }
+			&& plan.DestinationOwnershipState == DestinationOwnershipState.Conditional)
+			return plan.DestinationCleanupPlan == DestinationCleanupPlan.ConditionalProjectionAware;
 
 		return (plan.DestinationOwnershipState, plan.DestinationCleanupPlan) is
 			(DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive)
@@ -2862,6 +2866,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			MemberAccessExpressionSyntax member => BindOwnedMove(member),
 			IndexExpressionSyntax index => BindOwnedMove(index),
 			CallExpressionSyntax call => BindCall(call),
+			TernaryExpressionSyntax conditional => BindValue(conditional),
 			_ => null
 		};
 

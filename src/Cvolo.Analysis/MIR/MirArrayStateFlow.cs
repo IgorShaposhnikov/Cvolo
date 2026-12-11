@@ -243,7 +243,8 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			case MirStageMove move when Instruction(move.Source) is MirLocalAddress root && IsWholeOwner(root.Type):
 			{
 				var mask = locals.GetValueOrDefault(root.Local, Mask.Unknown);
-				if (validate && (mask.RootMoved || mask.At(0) == Availability.Unavailable))
+				if (validate && (mask.RootMoved || mask.At(0) == Availability.Unavailable
+					|| body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: not null } && mask.At(0) != Availability.Live))
 					return false;
 
 				locals = locals.SetItem(root.Local, Mask.Moved);
@@ -313,6 +314,22 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 			case MirConstructInto construct when Instruction(construct.Destination) is MirLocalAddress root && IsWholeOwner(root.Type):
 				locals = locals.SetItem(root.Local, Mask.Live);
+				break;
+
+			case MirBeginReplacement begin when Instruction(begin.Destination) is MirLocalAddress root
+				&& body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: not null }:
+				if (validate && begin.Cleanup == DestinationCleanupPlan.None
+					&& locals.GetValueOrDefault(root.Local, Mask.Unknown).At(0) != Availability.Unavailable)
+					return false;
+
+				break;
+
+			case MirBeginConstructorReplacement begin when Instruction(begin.Destination) is MirLocalAddress root
+				&& body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: not null }:
+				if (validate && begin.Cleanup == DestinationCleanupPlan.None
+					&& locals.GetValueOrDefault(root.Local, Mask.Unknown).At(0) != Availability.Unavailable)
+					return false;
+
 				break;
 
 			case MirBeginReplacement begin when DirectStruct(begin.Destination) is { } field:

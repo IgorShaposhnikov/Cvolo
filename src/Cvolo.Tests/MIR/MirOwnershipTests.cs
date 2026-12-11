@@ -97,6 +97,143 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Fresh alternative owners transfer their actual value through one
+	/// typed join. The join is consumed exactly once by its boundary.
+	/// </summary>
+	[Theory]
+	[InlineData("SelectConditionalOwner")]
+	[InlineData("InitializeConditionalOwner")]
+	[InlineData("ReplaceConditionalOwner")]
+	[InlineData("PassConditionalOwner")]
+	public void FreshConditionalOwnerTransfersThroughJoin(string name)
+	{
+		var (hir, graph) = Lower("BoundFreshConditionalOwner", name);
+		var conditional = Assert.Single(hir.Operations.OfType<HirConditional>());
+		Assert.True(MirTypeContracts.IsOwned(conditional.Type, graph.StorageShapes));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		Assert.Same(Assert.Single(then.Instructions.OfType<MirInvoke>()), Value(graph, Assert.Single(thenEdge.Arguments)));
+		Assert.Same(Assert.Single(otherwise.Instructions.OfType<MirInvoke>()), Value(graph, Assert.Single(elseEdge.Arguments)));
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		Assert.Equal(conditional.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		var parameter = new MirValueId(join.Id, 0);
+		switch (name)
+		{
+			case "SelectConditionalOwner":
+				Assert.Equal(parameter, Assert.IsType<MirReturn>(join.Terminator).Value);
+				break;
+
+			case "InitializeConditionalOwner":
+				Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirInitialize>()).Value);
+				break;
+
+			case "ReplaceConditionalOwner":
+				Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirBeginReplacement>()).Staged);
+				break;
+
+			case "PassConditionalOwner":
+				Assert.Equal(parameter, Assert.Single(Assert.Single(join.Instructions.OfType<MirInvoke>()).Arguments));
+				break;
+		}
+
+		var invalid = then with { Terminator = new MirGoto(then.Terminator.Origin, thenEdge with { Arguments = elseEdge.Arguments }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(then.Id.Ordinal, invalid) }));
+	}
+
+	/// <summary>
+	/// Alternative direct moves preserve each source identity. The join
+	/// consumes only one staged owner, including the identical-source case.
+	/// </summary>
+	[Theory]
+	[InlineData("ChooseExistingConditionalOwner", false)]
+	[InlineData("ChooseSameConditionalOwner", true)]
+	public void ConditionalLocalMovesRetainDistinctEdgeSources(string name, bool sameSource)
+	{
+		var (hir, graph) = Lower("BoundConditionalLocalMoves", name);
+		var conditional = Assert.Single(hir.Operations.OfType<HirConditional>());
+		Assert.IsType<HirOwnedMove>(hir.GetOperation(conditional.Then));
+		Assert.IsType<HirOwnedMove>(hir.GetOperation(conditional.Else));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var first = Assert.Single(then.Instructions.OfType<MirStageMove>());
+		var second = Assert.Single(otherwise.Instructions.OfType<MirStageMove>());
+		var firstPlace = Assert.IsType<MirLocalAddress>(Place(graph, first.Source));
+		var secondPlace = Assert.IsType<MirLocalAddress>(Place(graph, second.Source));
+		Assert.Equal(sameSource, firstPlace.Local == secondPlace.Local);
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		Assert.Same(first, Value(graph, Assert.Single(thenEdge.Arguments)));
+		Assert.Same(second, Value(graph, Assert.Single(elseEdge.Arguments)));
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		Assert.Equal(conditional.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		Assert.Equal(new MirValueId(join.Id, 0), Assert.IsType<MirReturn>(join.Terminator).Value);
+	}
+
+	/// <summary>
+	/// Reinitializing an alternative source after a join must preserve the
+	/// actual guarded old-value disposition rather than assume it is live.
+	/// </summary>
+	[Fact]
+	public void ConditionalLocalReplacementRetainsGuardedCleanup()
+	{
+		var (hir, graph) = Lower("BoundConditionalLocalMoves", "RestoreConditionalOwner");
+		var source = Assert.Single(hir.Operations.OfType<HirOwnedReplace>());
+		Assert.Equal(DestinationOwnershipState.Conditional, source.PreviousState);
+		Assert.Equal(DestinationCleanupPlan.ConditionalProjectionAware, source.Cleanup);
+		var replacement = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>());
+		Assert.Equal(source.PreviousState, replacement.PreviousState);
+		Assert.Equal(source.Cleanup, replacement.Cleanup);
+	}
+
+	/// <summary>
+	/// Neither incoming edge may conceal a move from the replacement destination.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void RejectsReplacementOverlapThroughConditionalJoin(bool thenArm)
+	{
+		var (_, graph) = Lower("BoundConditionalLocalMoves", "ReplaceFromConditionalOwner");
+		var replacement = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>());
+		Assert.IsType<MirBlockParameter>(Value(graph, replacement.Staged));
+		var destination = Assert.IsType<MirLocalAddress>(Place(graph, replacement.Destination));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var block = graph.Blocks[(thenArm ? branch.WhenTrue : branch.WhenFalse).Target.Ordinal];
+		var move = Assert.Single(block.Instructions.OfType<MirStageMove>());
+		var source = Assert.IsType<MirLocalAddress>(Place(graph, move.Source));
+		Assert.NotEqual(destination.Local, source.Local);
+		block = block with
+		{
+			Instructions = block.Instructions.SetItem(move.Source.Ordinal, source with { Local = destination.Local, IsWritable = destination.IsWritable })
+		};
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }, out _));
+	}
+
+	/// <summary>
+	/// Definite or conditional old ownership cannot be discarded by
+	/// replacing the cleanup plan with an unavailable destination.
+	/// </summary>
+	[Theory]
+	[InlineData("RestoreConditionalOwner", DestinationOwnershipState.Conditional)]
+	[InlineData("ReplaceFromConditionalOwner", DestinationOwnershipState.WholeLive)]
+	public void RejectsMissingWholeOwnerReplacementCleanup(string name, DestinationOwnershipState expected)
+	{
+		var (_, graph) = Lower("BoundConditionalLocalMoves", name);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var begin = Assert.Single(block.Instructions.OfType<MirBeginReplacement>());
+		Assert.Equal(expected, begin.PreviousState);
+		var altered = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(begin), altered) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }, out _));
+	}
+
+	/// <summary>
 	/// A runtime-selected address uses the captured index on its guard.
 	/// The subsequent consuming read requires a live-slot edge on the
 	/// exact same place; the liveness query never reads a payload.

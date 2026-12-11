@@ -2051,17 +2051,29 @@ internal sealed class ExpressionEmitter(
 		Builder.BuildCondBr(condition, thenBlock, elseBlock);
 
 		Builder.PositionAtEnd(thenBlock);
-		Builder.BuildStore(Emit(expr.ThenExpression), resultAlloc);
+		StoreArm(expr.ThenExpression);
 		Builder.BuildBr(mergeBlock);
 
 		Builder.PositionAtEnd(elseBlock);
-		Builder.BuildStore(Emit(expr.ElseExpression), resultAlloc);
+		StoreArm(expr.ElseExpression);
 		Builder.BuildBr(mergeBlock);
 
 		Builder.PositionAtEnd(mergeBlock);
 		var loadedReg = Builder.BuildLoad2(llvmTy, resultAlloc, "ternary_val");
 
 		return loadedReg;
+
+		// Compatibility emission consumes the same binding fact as HIR.
+		// Clearing a source on the executed arm, not at the join, preserves
+		// the untouched alternative's lexical cleanup obligation.
+		void StoreArm(ExpressionSyntax arm)
+		{
+			var value = Emit(arm);
+			if (BindingContext.GetResolvedWholeOwnerMove(arm) is { Depth: 0 } source)
+				cleanup.SetLiveFlag(Function, source.Root, false);
+
+			Builder.BuildStore(value, resultAlloc);
+		}
 	}
 
 	/// <summary>
