@@ -24,14 +24,17 @@ internal sealed class MirCallEffects
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
 	private readonly ImmutableHashSet<HirBodyRevision> _sources;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
+	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _accesses;
 	private readonly ImmutableDictionary<TypeIdentity, MirResultWriteEffects> _results;
 
 	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableHashSet<HirBodyRevision> sources,
-		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results)
+		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> accesses,
+		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results)
 	{
 		_candidates = candidates;
 		_sources = sources;
 		_writes = writes;
+		_accesses = accesses;
 		_results = results;
 	}
 
@@ -104,29 +107,29 @@ internal sealed class MirCallEffects
 		}
 		while (changed);
 
-		// A second, ascending fixed point propagates possible writes
-		// through the actual argument-to-parameter mapping. Recursive
-		// components start with their local writes, not opaque effects.
+		// Compose both may-write and may-access evidence through the same
+		// closed dependency graph. The latter includes reads and must not
+		// be replaced by the former at a definition-level alias consumer.
 		var writes = candidates.ToDictionary(pair => pair.Key, pair => DirectWrites(pair.Value));
+		var accesses = candidates.ToDictionary(pair => pair.Key, pair => DirectAccesses(pair.Value, writes[pair.Key]));
 		do
 		{
 			changed = false;
 			foreach (var (identity, graph) in candidates)
 			{
-				var next = writes[identity];
+				var nextWrites = writes[identity];
+				var nextAccesses = accesses[identity];
 				foreach (var call in graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()))
 				{
-					foreach (var ordinal in writes[call.Selection.Signature.Callable])
-					{
-						var target = ParameterTarget(graph, call, ordinal);
-						if (target is >= 0)
-							next = next.Add(target.Value);
-					}
+					var target = call.Selection.Signature.Callable;
+					nextWrites = IncludeParameterEffects(graph, call, nextWrites, writes[target]);
+					nextAccesses = IncludeParameterEffects(graph, call, nextAccesses, accesses[target]);
 				}
 
-				if (!next.SetEquals(writes[identity]))
+				if (!nextWrites.SetEquals(writes[identity]) || !nextAccesses.SetEquals(accesses[identity]))
 				{
-					writes[identity] = next;
+					writes[identity] = nextWrites;
+					accesses[identity] = nextAccesses;
 					changed = true;
 				}
 			}
@@ -140,43 +143,66 @@ internal sealed class MirCallEffects
 				results.Add(identity, result);
 		}
 
-		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(), results.ToImmutable());
+		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(),
+			accesses.ToImmutableDictionary(), results.ToImmutable());
 	}
 
 	/// <summary>
-	/// Independent definition-level alias proof for a closed scalar body.
-	/// All actual external memory accesses must be based on the same
-	/// original mutable reference parameter, with at least one write.
-	/// A may-write set alone is insufficient: a competing read may alias.
-	/// Calls, callbacks, escapes and opaque operations are excluded.
+	/// Composes an admitted callee's parameter-relative effects over the
+	/// caller's actual evaluated references. Private storage has no caller
+	/// parameter ordinal; an unclassified target is excluded by admission.
 	/// </summary>
-	internal static int? ProveDefinitionNoAlias(MirBody body)
+	private static ImmutableHashSet<int> IncludeParameterEffects(MirBody body, MirInvoke call, ImmutableHashSet<int> current, ImmutableHashSet<int> effects)
 	{
-		if (!IsCandidate(body) || body.Receiver is not null || body.DestructorOwner is not null
-			|| !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
-			return null;
-
-		var writes = DirectWrites(body);
-		if (writes.Count != 1)
-			return null;
-
-		var parameter = writes.Single();
-		if (body.Signature.Parameters[parameter].PassingMode != HirPassingMode.MutableReference)
-			return null;
-
-		foreach (var instruction in body.Blocks.SelectMany(block => block.Instructions))
+		foreach (var ordinal in effects)
 		{
-			if (instruction is MirInvoke or MirDelegateInvoke or MirIntrinsic or MirFunctionDelegate)
-				return null;
-
-			// Reading the compiler-private reference descriptor itself
-			// does not access the referent. Only actual payload reads count.
-			if (instruction is MirRead read && ScalarPrimitiveFacts.IsScalar(read.Type)
-				&& PlaceTarget(body, read.Place) is not -1 && PlaceTarget(body, read.Place) != parameter)
-				return null;
+			var target = ParameterTarget(body, call, ordinal);
+			if (target is >= 0)
+				current = current.Add(target.Value);
 		}
 
-		return parameter;
+		return current;
+	}
+
+	/// <summary>
+	/// Records external payload reads in addition to writes. Reading a
+	/// compiler-private reference descriptor does not access its referent.
+	/// </summary>
+	private static ImmutableHashSet<int> DirectAccesses(MirBody body, ImmutableHashSet<int> writes)
+	{
+		var accesses = writes;
+		foreach (var read in body.Blocks.SelectMany(block => block.Instructions.OfType<MirRead>()))
+		{
+			if (!ScalarPrimitiveFacts.IsScalar(read.Type))
+				continue;
+
+			var parameter = PlaceTarget(body, read.Place);
+			if (parameter is >= 0)
+				accesses = accesses.Add(parameter.Value);
+		}
+
+		return accesses;
+	}
+
+	/// <summary>
+	/// Independent definition-level alias proof over the actual closed
+	/// implementation and its dependencies. All external memory accesses
+	/// must be based on the same original mutable reference parameter,
+	/// with at least one possible write. Missing callees remain opaque.
+	/// </summary>
+	internal int? ProveDefinitionNoAlias(HirBody body)
+	{
+		var identity = body.Signature.Callable;
+		if (!_candidates.TryGetValue(identity, out var graph) || !ReferenceEquals(graph.SourceRevision, body.Revision)
+			|| graph.Receiver is not null || graph.DestructorOwner is not null
+			|| !graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			|| _writes[identity].Count != 1)
+			return null;
+
+		var parameter = _writes[identity].Single();
+		return _accesses[identity].SetEquals(_writes[identity])
+			&& graph.Signature.Parameters[parameter].PassingMode == HirPassingMode.MutableReference
+			? parameter : null;
 	}
 
 	/// <summary>

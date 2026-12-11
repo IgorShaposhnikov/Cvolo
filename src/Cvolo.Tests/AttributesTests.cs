@@ -439,11 +439,16 @@ public sealed class AttributesTests : CompilerTestBase
 		var selected = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "SetConditional");
 		var competing = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "ReadCompeting");
 		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "CallOpaque");
+		var known = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "CallKnown");
+		var relayCompeting = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "RelayCompeting");
 		Assert.False(selected.RequiresNoAliasPrecondition);
 		Assert.Equal(1, Assert.Single(context.AbiPlans.GetDefinitionNoAlias(selected, null)).Index);
 		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(selected, null, isDefinition: false));
 		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(competing, null));
 		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(opaque, null));
+		Assert.Equal(2, Assert.Single(context.AbiPlans.GetDefinitionNoAlias(known, null)).Index);
+		Assert.False(known.RequiresNoAliasPrecondition);
+		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(relayCompeting, null));
 	}
 
 	[Theory]

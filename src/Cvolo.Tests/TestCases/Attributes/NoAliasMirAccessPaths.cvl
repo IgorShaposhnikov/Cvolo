@@ -19,9 +19,24 @@ void ReadCompeting(refvar int first, ref int second)
     first = second;
 }
 
+void CallKnown(refvar int first, refvar int second)
+{
+    SetConditional(refvar second, true);
+}
+
+void RelayCompeting(refvar int first, ref int second)
+{
+    ReadCompeting(refvar first, ref second);
+}
+
 void CallOpaque(refvar int value)
 {
     SetConditional(refvar value, true);
+    unsafe
+    {
+        // Explicit unsafe context is outside the closed scalar proof.
+        value = 42;
+    }
 }
 
 int main()
@@ -35,6 +50,14 @@ int main()
     ReadCompeting(refvar first, ref second);
     if (first != 7)
         return 2;
+
+    CallKnown(refvar first, refvar second);
+    if (first != 7 || second != 42)
+        return 3;
+
+    RelayCompeting(refvar first, ref second);
+    if (first != 42)
+        return 4;
 
     CallOpaque(refvar first);
     return first - 42;

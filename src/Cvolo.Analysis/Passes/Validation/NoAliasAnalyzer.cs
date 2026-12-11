@@ -117,6 +117,7 @@ internal sealed class NoAliasAnalyzer
 		if (context.Diagnostics.HasErrors)
 			return;
 
+		MirCallEffects? effects = null;
 		foreach (var (declaration, function) in context.DeclaredFunctionSymbols)
 		{
 			if (!declaration.HasBody || function.IsExtern || function.IsNativeAbi || function.IsExported
@@ -124,13 +125,14 @@ internal sealed class NoAliasAnalyzer
 				|| declaration.GenericParameters.Count != 0 || !ReferenceEquals(function.ReturnType, TypeSymbol.Void)
 				|| !context.HasLocalEffectImplementation(function.DeclaringUnit)
 				|| !function.Parameters.Any(IsIntegerReference)
-				|| context.GetHirBodyResult(declaration) is not HirConcreteBody input
-				|| MirLowerer.Lower(input) is not MirLoweredBody lowered
-				|| MirCallEffects.ProveDefinitionNoAlias(lowered.Body) is not { } ordinal
-				|| !IsIntegerReference(function.Parameters[ordinal]))
+				|| context.GetHirBodyResult(declaration) is not HirConcreteBody input)
 				continue;
 
-			function.Parameters[ordinal].HasProvenNoAlias = true;
+			// Build the closed dependency evidence once for this completed
+			// binding universe, not separately for each definition.
+			effects ??= MirCallEffects.Analyze(context);
+			if (effects.ProveDefinitionNoAlias(input.Body) is { } ordinal && IsIntegerReference(function.Parameters[ordinal]))
+				function.Parameters[ordinal].HasProvenNoAlias = true;
 		}
 	}
 
