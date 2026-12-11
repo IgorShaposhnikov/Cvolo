@@ -357,7 +357,7 @@ public sealed class MemoryTests : CompilerTestBase
 
 	/// <summary>
 	/// Independent MIR inference precedes source transfer analysis.
-	/// Split alternatives continue to use the checked compatibility plan.
+	/// Predecessor replay still uses the checked compatibility plan.
 	/// </summary>
 	[Theory]
 	[InlineData("BoundHeapReturn", "Choose", true)]
@@ -367,7 +367,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("LoopRecoveredHeapReturnCleanup", "Run", true)]
 	[InlineData("CalledHeapReturnCleanup", "Choose", true)]
 	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", false)]
-	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build", false)]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build", true)]
+	[InlineData("BoundAggregateHeapReturn", "BuildDistinct", true)]
+	[InlineData("BoundAggregateHeapReturn", "BuildMaybe", true)]
 	public void MirInferencePrecedesSourceTransferFallback(string fixture, string functionName, bool inferred)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -387,6 +389,29 @@ public sealed class MemoryTests : CompilerTestBase
 			Assert.Equal(claim.ElseBackings?.ToArray(), actual.ElseBackings?.ToArray());
 			Assert.Equal(claim.SplitPredecessor, actual.SplitPredecessor);
 		}
+	}
+
+	/// <summary>
+	/// Unequal conditional origins must be inferred independently for
+	/// both terminal arms, even when source selection is unavailable.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "first", "second")]
+	[InlineData("BuildMaybe", "first", "")]
+	public void MirInfersConditionalHeapReturnsWithoutSourceSelection(string functionName, string thenBacking, string elseBacking)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredConditionalHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		var selection = Assert.Single(plan).Value;
+		Assert.False(selection.SplitPredecessor);
+		Assert.Equal(thenBacking, string.Join(",", selection.Backings.Select(owner => owner.Name)));
+		Assert.NotNull(selection.ElseBackings);
+		Assert.Equal(elseBacking, string.Join(",", selection.ElseBackings!.Select(owner => owner.Name)));
 	}
 
 	/// <summary>
@@ -416,6 +441,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredLoopHeapReturnCleanup", "Choose")]
 	[InlineData("InferredLoopHeapReturnCleanup", "Run")]
 	[InlineData("InferredLoopHeapReturnCleanup", "RunFor")]
+	[InlineData("InferredConditionalHeapReturnCleanup", "Build")]
+	[InlineData("InferredConditionalHeapReturnCleanup", "BuildMaybe")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -606,6 +633,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O3", "90\n10\n90\n0")]
+	[InlineData("InferredConditionalHeapReturnCleanup", "-O0", "90\n10\n90\n20\n90\n10\n90\n0")]
+	[InlineData("InferredConditionalHeapReturnCleanup", "-O3", "90\n10\n90\n20\n90\n10\n90\n0")]
 	[InlineData("DefaultHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n0")]
 	[InlineData("DefaultHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n0")]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "-O0", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]

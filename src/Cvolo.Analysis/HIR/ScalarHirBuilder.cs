@@ -21,7 +21,7 @@ namespace Cvolo.Analysis.HIR;
 /// Only completed ordinary binding or its validated replay may enter here.
 /// This adapter does not select overloads or infer types for unsupported nodes.
 /// </summary>
-internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false, bool inferBackingTransfers = false)
+internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false, bool inferBackingTransfers = false, bool splitConditionalReturns = false)
 {
 	private readonly HirBodyRevision _revision = new();
 	private readonly List<HirOperation> _operations = [];
@@ -1587,12 +1587,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (_directHeapReturns is not null && selection is null || selection is { SplitPredecessor: true })
 					return null;
 
-				if (selection?.ElseBackings is { } otherwise)
+				if (selection?.ElseBackings is not null || inferBackingTransfers && splitConditionalReturns && ret.Expression is TernaryExpressionSyntax)
 				{
+					// A provisional split carries no selected owner. MIR
+					// must infer each terminal set from its evaluated value.
 					if (ret.Expression is not TernaryExpressionSyntax conditional
 						|| BindValue(conditional.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
-						|| BindBackingReturnArm(ret, conditional.ThenExpression, selection.Backings, HeapReturnArm.Then) is not { } thenRegion
-						|| BindBackingReturnArm(ret, conditional.ElseExpression, otherwise, HeapReturnArm.Else) is not { } elseRegion)
+						|| BindBackingReturnArm(ret, conditional.ThenExpression, selection?.Backings ?? [], HeapReturnArm.Then) is not { } thenRegion
+						|| BindBackingReturnArm(ret, conditional.ElseExpression, selection?.ElseBackings ?? [], HeapReturnArm.Else) is not { } elseRegion)
 						return null;
 
 					return Add(new HirIf(NextId(), Origin(ret), condition.Id, thenRegion, elseRegion)).Id;
@@ -1810,7 +1812,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirReturn? BindBackingReturn(ReturnStatementSyntax returned, ExpressionSyntax expression,
 		IReadOnlyList<VariableDeclarationSyntax> selected, HeapReturnArm arm)
 	{
-		if (BindValue(expression) is not { } operand || ApplyBoundaryConversion(returned, operand) is not { } value)
+		var operand = expression is BorrowExpressionSyntax borrow && _referenceReturn is { } reference
+			? BindBorrow(borrow, reference) : BindValue(expression);
+		if (operand is null || ApplyBoundaryConversion(returned, operand) is not { } value)
 			return null;
 
 		var backings = ImmutableArray.CreateBuilder<HirLocalId>(selected.Count);

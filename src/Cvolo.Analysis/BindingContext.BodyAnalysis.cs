@@ -510,46 +510,43 @@ public sealed partial class BindingContext
 	/// </summary>
 	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs)
 	{
-		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady: true, inferBackingTransfers: true);
-		if (builder.Build(declaration, callable) is not { } provisional)
-			return false;
+		MirCallEffects? effects = null;
+		var attempt = TryInfer(splitConditionalReturns: false);
+		if (attempt is null && ContainsConditionalReturn(declaration.Body))
+			attempt = TryInfer(splitConditionalReturns: true);
 
-		var effects = provisional.Body.Operations.OfType<HirCall>().Any() ? MirCallEffects.Analyze(this) : null;
-		if (MirLowerer.InferBackingTransfers(provisional.Body, effects) is not { } inferred)
-			return false;
-
-		var publication = provisional with { Body = inferred.Source, HasInferredHeapReturns = true };
-		var plan = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
-		foreach (var block in inferred.Graph.Blocks.Where(block => block.Terminator is MirReturn))
-		{
-			var returned = (MirReturn)block.Terminator;
-			if (returned.SourceReturn is not { } site || !publication.HeapReturnSites.TryGetValue(site, out var identity)
-				|| identity.Arm != ScalarHirBuilder.HeapReturnArm.Single || plan.ContainsKey(identity.Syntax))
-				return false;
-
-			var owners = new List<VariableDeclarationSyntax>();
-			foreach (var reservation in returned.TransferredBackings)
-			{
-				var owner = (MirHeapReserve)inferred.Graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal];
-				if (!publication.HeapOwners.TryGetValue(owner.Local, out var syntax))
-					return false;
-
-				owners.Add(syntax);
-			}
-
-			plan.Add(identity.Syntax, new HeapReturnSelection(owners.AsReadOnly()));
-		}
-
-		if (plan.Count == 0 || plan.Count != publication.HeapReturnSites.Count)
+		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
 			return false;
 
 		// Replace the compatibility selection only after the inferred
 		// graph has passed strict verification and every return maps to
 		// its original syntax. A failed attempt leaves the old plan intact.
-		DirectHeapReturnPlans[declaration] = plan.ToImmutable();
+		DirectHeapReturnPlans[declaration] = plan;
 		RemoveHirPublication(declaration);
-		RegisterHirPublication(declaration, publication);
+		RegisterHirPublication(declaration, verified.Publication);
 		return true;
+
+		(ScalarHirBuilder.Publication Publication, MirBody Graph)? TryInfer(bool splitConditionalReturns)
+		{
+			var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs,
+				ownershipReady: true, inferBackingTransfers: true, splitConditionalReturns: splitConditionalReturns);
+			if (builder.Build(declaration, callable) is not { } provisional)
+				return null;
+
+			if (provisional.Body.Operations.OfType<HirCall>().Any())
+				effects ??= MirCallEffects.Analyze(this);
+
+			if (MirLowerer.InferBackingTransfers(provisional.Body, effects) is not { } inferred)
+				return null;
+
+			return (provisional with { Body = inferred.Source, HasInferredHeapReturns = true }, inferred.Graph);
+		}
+
+		static bool ContainsConditionalReturn(SyntaxNode? node)
+		{
+			return node is ReturnStatementSyntax { Expression: TernaryExpressionSyntax }
+				|| node is not null && node.GetChildren().Any(ContainsConditionalReturn);
+		}
 	}
 
 	/// <summary>
@@ -828,7 +825,7 @@ public sealed partial class BindingContext
 	/// or return order is used to reconstruct a semantic disposition.
 	/// </summary>
 	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectVerifiedHeapReturns(
-		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> source)
+		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? source = null)
 	{
 		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
 			return null;
@@ -837,18 +834,7 @@ public sealed partial class BindingContext
 		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
 		{
 			if (!returned.HasExactBackingSelection || returned.SourceReturn is not { } site
-				|| !publication.HeapReturnSites.TryGetValue(site, out var identity)
-				|| !source.TryGetValue(identity.Syntax, out var claim))
-				return null;
-
-			var expected = identity.Arm switch
-			{
-				ScalarHirBuilder.HeapReturnArm.Single when claim.ElseBackings is null => claim.Backings,
-				ScalarHirBuilder.HeapReturnArm.Then when claim.ElseBackings is not null => claim.Backings,
-				ScalarHirBuilder.HeapReturnArm.Else => claim.ElseBackings,
-				_ => null
-			};
-			if (expected is null)
+				|| !publication.HeapReturnSites.TryGetValue(site, out var identity))
 				return null;
 
 			var owners = new List<VariableDeclarationSyntax>();
@@ -861,8 +847,21 @@ public sealed partial class BindingContext
 				owners.Add(declaration);
 			}
 
-			if (!owners.SequenceEqual(expected, ReferenceEqualityComparer.Instance))
-				return null;
+			if (source is not null)
+			{
+				if (!source.TryGetValue(identity.Syntax, out var claim))
+					return null;
+
+				var expected = identity.Arm switch
+				{
+					ScalarHirBuilder.HeapReturnArm.Single when claim.ElseBackings is null => claim.Backings,
+					ScalarHirBuilder.HeapReturnArm.Then when claim.ElseBackings is not null => claim.Backings,
+					ScalarHirBuilder.HeapReturnArm.Else => claim.ElseBackings,
+					_ => null
+				};
+				if (expected is null || !owners.SequenceEqual(expected, ReferenceEqualityComparer.Instance))
+					return null;
+			}
 
 			if (!arms.TryGetValue(identity.Syntax, out var alternatives))
 			{
@@ -874,18 +873,17 @@ public sealed partial class BindingContext
 				return null;
 		}
 
-		if (arms.Count != source.Count)
+		if (arms.Count == 0 || source is not null && arms.Count != source.Count
+			|| arms.Values.Sum(alternatives => alternatives.Count) != publication.HeapReturnSites.Count)
 			return null;
 
 		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
-		foreach (var (syntax, claim) in source)
+		foreach (var (syntax, alternatives) in arms)
 		{
-			if (!arms.TryGetValue(syntax, out var alternatives))
-				return null;
-
-			if (claim.ElseBackings is null)
+			var claim = source?.GetValueOrDefault(syntax);
+			if (alternatives.Count == 1 && alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Single, out var single))
 			{
-				if (alternatives.Count != 1 || !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Single, out var single))
+				if (claim?.ElseBackings is not null)
 					return null;
 
 				result.Add(syntax, new HeapReturnSelection(single));
@@ -893,15 +891,16 @@ public sealed partial class BindingContext
 			}
 
 			if (alternatives.Count != 2 || !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Then, out var then)
-				|| !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Else, out var otherwise))
+				|| !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Else, out var otherwise)
+				|| claim is null && syntax.Expression is not TernaryExpressionSyntax)
 				return null;
 
-			// Only the syntax replay contract comes from the source
-			// adapter. Both backing sets come from the verified graph.
+			// Only the predecessor replay contract comes from the source
+			// adapter. A conditional expression needs no source selection.
 			result.Add(syntax, new HeapReturnSelection(then, otherwise)
 			{
-				SplitPredecessor = claim.SplitPredecessor,
-				PredecessorStatements = claim.PredecessorStatements
+				SplitPredecessor = claim?.SplitPredecessor ?? false,
+				PredecessorStatements = claim?.PredecessorStatements ?? []
 			});
 		}
 
