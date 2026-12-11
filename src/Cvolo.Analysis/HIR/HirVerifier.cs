@@ -2335,6 +2335,7 @@ internal static class HirVerifier
 			{
 				HirStructValue structure => structure.Fields.All(field => CollectOperand(field.Value, dependencies)),
 				HirOptionValue option => option.Payload is null || CollectOperand(option.Payload.Value, dependencies),
+				HirFormDefault formation => body.StorageShapes.GetValueOrDefault(formation.Type) is HirOptionShape { IsNpo: true },
 				HirResultValue result => result.Payload is null || CollectOperand(result.Payload.Value, dependencies),
 				HirUnionValue union => union.Payload is null || CollectOperand(union.Payload.Value, dependencies),
 				HirConditional conditional => CollectConditional(conditional, dependencies),
@@ -2376,7 +2377,7 @@ internal static class HirVerifier
 			&& body.Operations.OfType<HirReturn>().All(returned => returned.Value is { } value
 				&& ReferenceEquals(value.Revision, body.Revision)
 				&& value.Ordinal >= 0 && value.Ordinal < body.Operations.Length
-				&& body.Operations[value.Ordinal] is HirOptionValue or HirLocalReference or HirConditional);
+				&& body.Operations[value.Ordinal] is HirOptionValue or HirFormDefault or HirLocalReference or HirConditional);
 	}
 
 	private static bool MatchesReferenceReturn(HirBody body, HirValue value)

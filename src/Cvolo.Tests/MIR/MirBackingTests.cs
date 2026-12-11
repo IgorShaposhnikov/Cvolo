@@ -222,8 +222,11 @@ public sealed class MirBackingTests : CompilerTestBase
 		var (hir, graph) = Lower("Memory/LexicalHeapReturnCleanup.cvl", "Choose");
 		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
 		Assert.Equal(5, owners.Length);
-		var first = Assert.Single(owners, owner => hir.Locals[owner.Local.Ordinal].Name == "first");
-		var second = Assert.Single(owners, owner => hir.Locals[owner.Local.Ordinal].Name == "second");
+		var second = owners[0];
+		var rootResource = owners[1];
+		var temporary = owners[2];
+		var first = owners[3];
+		var branchResource = owners[4];
 		Assert.DoesNotContain(first.Local, hir.Root.OwnedCleanup);
 		Assert.Contains(second.Local, hir.Root.OwnedCleanup);
 		var returns = hir.Operations.OfType<HirReturn>().ToArray();
@@ -235,9 +238,13 @@ public sealed class MirBackingTests : CompilerTestBase
 			var returned = Assert.IsType<MirReturn>(block.Terminator);
 			var reservation = Assert.Single(returned.TransferredBackings);
 			var selected = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
-			var names = returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)
-				.Select(step => graph.Locals[step.Local!.Value.Ordinal].Name).ToArray();
-			Assert.Equal(selected.Local == first.Local ? new[] { "branchResource", "rootResource", "second" } : new[] { "rootResource" }, names);
+			var released = returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)
+				.Select(step => step.Local).ToArray();
+			var expected = selected.Local == first.Local
+				? new HirLocalId?[] { branchResource.Local, rootResource.Local, second.Local }
+				: new HirLocalId?[] { rootResource.Local };
+			Assert.Equal(expected, released);
+			Assert.DoesNotContain((HirLocalId?)temporary.Local, released);
 
 			var other = Assert.Single(exits, candidate => candidate.Id != block.Id);
 			var wrong = returned with { TransferredBackings = Assert.IsType<MirReturn>(other.Terminator).TransferredBackings };
@@ -262,6 +269,42 @@ public sealed class MirBackingTests : CompilerTestBase
 		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
 		Assert.Empty(returned.TransferredBackings);
 		Assert.Single(returned.CleanupOperations, step => step.Step.Kind == MirDropStepKind.ReleaseBacking);
+	}
+
+	/// <summary>
+	/// A selected default formation of a nullable reference carries no
+	/// backing. Copying the formed descriptor cannot create an obligation.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", false)]
+	[InlineData("Absent", true)]
+	public void DefaultNullableReturnRetainsNoBacking(string function, bool local)
+	{
+		var (hir, graph) = Lower("Memory/DefaultHeapReturnCleanup.cvl", function);
+		Assert.Single(hir.Operations.OfType<HirFormDefault>());
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(local ? 1 : 2, owners.Length);
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(local ? 1 : 2, exits.Length);
+		var absent = Assert.Single(exits, block => Assert.IsType<MirReturn>(block.Terminator).TransferredBackings.IsEmpty);
+		var returned = Assert.IsType<MirReturn>(absent.Terminator);
+		var value = Instruction(graph, returned.Value!.Value);
+		if (local)
+			Assert.IsType<MirRead>(value);
+		else
+			Assert.IsType<MirFormDefault>(value);
+
+		Assert.Equal(owners.Reverse().Select(owner => (HirLocalId?)owner.Local),
+			returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+		if (!local)
+		{
+			var some = Assert.Single(exits, block => block.Id != absent.Id);
+			var selected = Assert.Single(Assert.IsType<MirReturn>(some.Terminator).TransferredBackings);
+			var wrong = returned with { TransferredBackings = [selected] };
+			var changed = graph with { Blocks = graph.Blocks.SetItem(absent.Id.Ordinal, absent with { Terminator = wrong }) };
+			Assert.False(MirStructuralVerifier.IsValid(changed));
+		}
 	}
 
 	/// <summary>

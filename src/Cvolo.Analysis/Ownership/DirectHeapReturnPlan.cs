@@ -206,6 +206,13 @@ internal static class DirectHeapReturnPlan
 
 		bool Collect(ExpressionSyntax expression, TypeSymbol type, HashSet<VariableDeclarationSyntax> selected)
 		{
+			// The selected default recipe for canonical nullable references
+			// forms None, not a live reference with an unknown origin.
+			if (expression is DefaultExpressionSyntax formation
+				&& type is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: true })
+				return context.ResolvedDefaultPlans.TryGetValue(formation, out var plan)
+					&& plan.IsEligible && plan.Type.Equals(type);
+
 			if (expression is TernaryExpressionSyntax { Condition: IdentifierExpressionSyntax condition } conditional
 				&& type is StructTypeSymbol or UnionTypeSymbol && parameters.Contains(condition.Name))
 			{

@@ -116,6 +116,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ProjectedHeapReturnCleanup", "ChooseAlias", 2)]
 	[InlineData("LexicalHeapReturnCleanup", "Choose", 2)]
 	[InlineData("LexicalHeapReturnCleanup", "Absent", 1)]
+	[InlineData("DefaultHeapReturnCleanup", "Build", 2)]
+	[InlineData("DefaultHeapReturnCleanup", "Absent", 1)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
@@ -169,7 +171,7 @@ public sealed class MemoryTests : CompilerTestBase
 		}
 
 		if (functionName is "BuildOptional" or "BuildNullable" or "BuildAbsent" or "Absent" or "BuildLocalNullable" or "BuildLocalAbsent"
-			|| name == "NullableHeapReturnCleanup")
+			|| name is "NullableHeapReturnCleanup" or "DefaultHeapReturnCleanup")
 			Assert.Single(plan.Values, owners => owners.Backings.Count == 0 && owners.ElseBackings is null);
 
 		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
@@ -197,6 +199,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O3", "90\n10\n90\n0")]
+	[InlineData("DefaultHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n0")]
+	[InlineData("DefaultHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n0")]
 	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
