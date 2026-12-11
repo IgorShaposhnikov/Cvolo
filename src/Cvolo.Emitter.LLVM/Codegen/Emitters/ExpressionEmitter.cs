@@ -2335,8 +2335,9 @@ internal sealed class ExpressionEmitter(
 	/// Returns the address of the payload inside a materialized Option slot.
 	/// </summary>
 	/// <remarks>
-	/// Under NPO the slot already holds the payload pointer; a tagged Option reads its payload slot at
-	/// <c>{0,1}</c> and reinterprets it, so the projection never copies or moves the payload.
+	/// Under NPO the slot is already the storage of the reference payload.
+/// The ordinary member emitter loads that reference once. A tagged Option
+	/// instead uses its inline payload slot, without copying the payload.
 	/// </remarks>
 	private LLVMValueRef GetOptionalChainPayloadPointer(
 		LLVMValueRef receiverSlot,
@@ -2346,7 +2347,7 @@ internal sealed class ExpressionEmitter(
 		bool usesNpo)
 	{
 		if (usesNpo)
-			return Builder.BuildLoad2(optionLayout, receiverSlot, "optional_chain_payload");
+			return receiverSlot;
 
 		var declaredLayout = LowerType(declaredPayload);
 		var payloadPtr = codegen.GetUnionPayloadPointer(optionLayout, receiverSlot, "optional_chain_payload_ptr");

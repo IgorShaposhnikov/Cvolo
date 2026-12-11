@@ -1049,7 +1049,7 @@ internal sealed class MirLowerer
 	private MirValueId? LowerOptionalChain(HirOptionalChain chain)
 	{
 		var receiverType = ((HirValue)_source.GetOperation(chain.Receiver)).Type;
-		if (_source.StorageShapes.GetValueOrDefault(receiverType) is not HirOptionShape { IsNpo: false } shape
+		if (_source.StorageShapes.GetValueOrDefault(receiverType) is not HirOptionShape shape
 			|| IsOwned(receiverType))
 			throw Unsupported(chain);
 
@@ -1064,7 +1064,7 @@ internal sealed class MirLowerer
 		var payload = _builder.AppendValue(new MirOptionPayload(chain.Origin, shape.Payload, receiver));
 		var member = chain.Member switch
 		{
-			HirOptionalField field => _builder.AppendValue(new MirValueField(chain.Origin, chain.MemberType, payload, field.Ordinal)),
+			HirOptionalField field => LowerOptionalField(chain, field, shape, payload),
 			HirOptionalMethod method => _builder.AppendValue(new MirOptionalInvoke(chain.Origin, chain.MemberType,
 				method.Signature, payload, chain.Arguments.Select(LowerValue).ToImmutableArray())),
 			HirOptionalDelegate callable => _builder.AppendValue(new MirDelegateInvoke(chain.Origin, chain.MemberType,
@@ -1091,6 +1091,22 @@ internal sealed class MirLowerer
 		Goto(chain.Origin, join, absent);
 		_builder.SelectBlock(join);
 		return _builder.AppendValue(new MirBlockParameter(chain.Origin, chain.Type));
+	}
+
+	/// <summary>
+	/// A tagged copyable payload supplies a value projection. An NPO
+	/// supplies the original guarded reference, so field access must read
+	/// through its actual place rather than copy the referent.
+	/// </summary>
+	private MirValueId LowerOptionalField(HirOptionalChain chain, HirOptionalField field, HirOptionShape shape, MirValueId payload)
+	{
+		if (!shape.IsNpo)
+			return _builder.AppendValue(new MirValueField(chain.Origin, chain.MemberType, payload, field.Ordinal));
+
+		var reference = (HirReferenceShape)_source.StorageShapes[shape.Payload];
+		var receiver = _builder.AppendPlace(new MirDereferenceAddress(chain.Origin, reference.Referent, reference.IsMutable, payload));
+		var address = _builder.AppendPlace(new MirFieldAddress(chain.Origin, chain.MemberType, reference.IsMutable, receiver, field.Ordinal));
+		return _builder.AppendValue(new MirRead(chain.Origin, chain.MemberType, address));
 	}
 
 	private void LowerAssignment(HirAssignment assignment)

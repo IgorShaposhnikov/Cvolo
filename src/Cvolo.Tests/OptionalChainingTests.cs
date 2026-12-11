@@ -62,6 +62,20 @@ public sealed class OptionalChainingTests : CompilerTestBase
 		Assert.Single(lines.Where(l => l == "ARG-EVALUATED"));
 	}
 
+	/// <summary>
+	/// The flat NPO receiver retains its reference for field and method
+	/// access. Absence does not dereference or evaluate the argument.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NpoChainProjectsThroughExistingReference(string optimization)
+	{
+		var (exitCode, output) = RunAndCapture("BoundNpoChain", optimization);
+		Assert.Equal(0, exitCode);
+		Assert.Equal(new[] { "7", "0", "ARG", "10", "0" }, SplitLines(output));
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]

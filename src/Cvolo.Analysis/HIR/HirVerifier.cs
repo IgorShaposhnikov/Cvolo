@@ -137,7 +137,7 @@ internal static class HirVerifier
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
-				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue)))
+				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue or HirOptionalChain)))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -454,9 +454,19 @@ internal static class HirVerifier
 							|| IsOwned(body, chainReceiver.Type) || !IsWholeFallbackPayload(body, chain.MemberType)))
 						return false;
 
+					var memberOwner = chainOption.Payload;
+					if (chainOption.IsNpo)
+					{
+						if (body.StorageShapes.GetValueOrDefault(memberOwner) is not HirReferenceShape loan
+							|| IsOwned(body, loan.Referent))
+							return false;
+
+						memberOwner = loan.Referent;
+					}
+
 					if (chain.Member is HirOptionalField fieldMember)
 					{
-						if (body.StorageShapes.GetValueOrDefault(chainOption.Payload) is not HirStructShape chainPayload
+						if (body.StorageShapes.GetValueOrDefault(memberOwner) is not HirStructShape chainPayload
 							|| !chain.Arguments.IsEmpty || fieldMember.Ordinal < 0 || fieldMember.Ordinal >= chainPayload.Fields.Length
 							|| !chain.MemberType.Equals(chainPayload.Fields[fieldMember.Ordinal].Type))
 							return false;
@@ -464,11 +474,11 @@ internal static class HirVerifier
 					else if (chain.Member is HirOptionalMethod methodMember)
 					{
 						var signature = methodMember.Signature;
-						if (body.StorageShapes.GetValueOrDefault(chainOption.Payload) is not HirStructShape
+						if (body.StorageShapes.GetValueOrDefault(memberOwner) is not HirStructShape
 							|| signature.Callable.IsDependent || !signature.ReturnType.Equals(chain.MemberType)
 							|| signature.Parameters.IsDefaultOrEmpty || signature.Parameters.Length != chain.Arguments.Length + 1
 							|| signature.Parameters[0].PassingMode != HirPassingMode.ReadOnlyReference
-							|| !signature.Parameters[0].Type.MatchesReference(chainOption.Payload, false))
+							|| !signature.Parameters[0].Type.MatchesReference(memberOwner, false))
 							return false;
 
 						var previous = chain.Receiver.Ordinal;

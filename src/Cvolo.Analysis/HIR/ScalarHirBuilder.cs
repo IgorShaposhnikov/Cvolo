@@ -3317,17 +3317,22 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!context.ResolvedOptionalChains.TryGetValue(syntax, out var selected) || !selected.IsSuccess
 			|| selected.OptionType is not { } option || !CaptureOption(option)
 			|| selected.ReceiverType is not { } receiverType || !receiverType.Identity.Equals(option.Identity)
-			|| selected.PayloadType is not { } payload
-			|| _shapes.GetValueOrDefault(payload.Identity) is not (HirStructShape or HirDelegateShape { NativeAbi: null })
+			|| selected.PayloadType is not { } payload || !payload.Identity.Equals(((HirOptionShape)_shapes[option.Identity]).Payload)
 			|| selected.MemberType is not { } memberType || selected.ResultType is not { } result || !IsReturnStorage(result)
 			|| selected.Lifts != (memberType != TypeSymbol.Void)
 			|| BindValue(syntax.Receiver) is not { } receiver || !receiver.Type.Equals(option.Identity))
 			return null;
 
+		var memberOwner = payload is PointerTypeSymbol loan ? loan.ReferencedType : payload;
+		var ownerShape = _shapes.GetValueOrDefault(memberOwner.Identity);
+		if (ownerShape is not (HirStructShape or HirDelegateShape { NativeAbi: null })
+			|| option.IsNpoEligible && (ownerShape is not HirStructShape || IsOwnedStorage(memberOwner.Identity)))
+			return null;
+
 		HirOptionalMember member;
 		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
 		if (selected.MemberKind == OptionalChainMemberKind.Field && selected.FieldOrdinal is { } ordinal && !syntax.IsInvocation
-			&& _shapes.GetValueOrDefault(payload.Identity) is HirStructShape)
+			&& ownerShape is HirStructShape)
 		{
 			member = new HirOptionalField(ordinal);
 		}
@@ -3336,7 +3341,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			&& method.IsInstanceExtension && method.DeclaredParameterStart == 1 && method.Parameters.Count == written.Count + 1
 			&& !method.IsExtern && !method.IsNativeAbi && !method.IsUnsafeBody && !method.IsVariadic
 			&& !method.RequiresNoAliasPrecondition && method.IntrinsicName is null
-			&& method.Parameters[0].Type is PointerTypeSymbol { IsMutable: false } reference && reference.ReferencedType.Equals(payload))
+			&& method.Parameters[0].Type is PointerTypeSymbol { IsMutable: false } reference && reference.ReferencedType.Equals(memberOwner))
 		{
 			for (var index = 0; index < written.Count; index++)
 			{
@@ -3350,7 +3355,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			member = new HirOptionalMethod(Signature(method));
 		}
-		else if (selected.MemberKind == OptionalChainMemberKind.DelegateInvoke && selected.HasExactMethodArguments
+		else if (!option.IsNpoEligible && selected.MemberKind == OptionalChainMemberKind.DelegateInvoke && selected.HasExactMethodArguments
 			&& selected.DelegateType is { IsNative: false } target && target.Identity.Equals(payload.Identity)
 			&& syntax.Arguments is { } delegateArguments && target.Parameters.Count == delegateArguments.Count
 			&& CaptureDelegate(target) && target.ReturnType.Equals(memberType))

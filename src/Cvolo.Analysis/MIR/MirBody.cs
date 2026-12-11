@@ -266,8 +266,9 @@ internal sealed record MirPatternPayload(HirOrigin Origin, TypeIdentity Type, Mi
 internal sealed record MirValueField(HirOrigin Origin, TypeIdentity Type, MirValueId Receiver, int FieldOrdinal) : MirValueInstruction(Origin, Type);
 
 /// <summary>
-/// Calls the actual optional member on the Some payload temporary.
-/// Its readonly receiver is explicit and precedes all lazy arguments.
+/// Calls the actual optional member on the Some payload. A detached
+/// value supplies temporary storage; NPO supplies its existing loan.
+/// The selected readonly receiver precedes all lazy arguments.
 /// </summary>
 internal sealed record MirOptionalInvoke(HirOrigin Origin, TypeIdentity Type, HirSignature Signature,
 	MirValueId Receiver, ImmutableArray<MirValueId> Arguments) : MirValueInstruction(Origin, Type);

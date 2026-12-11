@@ -385,6 +385,54 @@ public sealed class MirScalarControlTests : CompilerTestBase
 		Assert.Equal(source.Type, Assert.IsType<MirRead>(Value(graph, Assert.Single(absent.Arguments))).Type);
 	}
 
+	/// <summary>
+	/// NPO chain projection uses the guarded original reference.
+	/// A field loads through its place and a method receives the same
+	/// loan before any arguments; None performs neither operation.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadNpoField", false)]
+	[InlineData("ReadNpoMethod", true)]
+	public void NpoOptionalChainUsesOriginalLoan(string name, bool method)
+	{
+		var (hir, graph) = Lower("OptionalChaining/BoundNpoChain/BoundNpoChain.cvl", name);
+		var source = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var none = graph.Blocks[branch.None.Target.Ordinal];
+		var payload = Assert.Single(some.Instructions.OfType<MirOptionPayload>());
+		Assert.Equal(branch.Option, payload.Option);
+		var loan = Assert.IsType<HirReferenceShape>(graph.StorageShapes[payload.Type]);
+		Assert.False(loan.IsMutable);
+		var payloadId = new MirValueId(some.Id, some.Instructions.IndexOf(payload));
+		if (method)
+		{
+			var invoke = Assert.Single(some.Instructions.OfType<MirOptionalInvoke>());
+			Assert.Equal(payloadId, invoke.Receiver);
+			Assert.Equal(Assert.IsType<HirOptionalMethod>(source.Member).Signature, invoke.Signature);
+			var argument = Assert.Single(invoke.Arguments);
+			Assert.Equal(some.Id, argument.Block);
+			Assert.True(argument.Ordinal > payloadId.Ordinal);
+			Assert.IsType<MirInvoke>(Value(graph, argument));
+		}
+		else
+		{
+			var address = Assert.Single(some.Instructions.OfType<MirDereferenceAddress>());
+			Assert.Equal(payloadId, address.Reference);
+			Assert.Equal(loan.Referent, address.Type);
+			Assert.False(address.IsWritable);
+			var field = Assert.Single(some.Instructions.OfType<MirFieldAddress>());
+			Assert.Equal(new MirPlaceId(some.Id, some.Instructions.IndexOf(address)), field.Receiver);
+			Assert.Equal(Assert.IsType<HirOptionalField>(source.Member).Ordinal, field.FieldOrdinal);
+			Assert.Equal(new MirPlaceId(some.Id, some.Instructions.IndexOf(field)), Assert.Single(some.Instructions.OfType<MirRead>()).Place);
+		}
+
+		Assert.DoesNotContain(none.Instructions, instruction => instruction is MirOptionPayload or MirDereferenceAddress
+			or MirOptionalInvoke or MirInvoke or MirRead);
+		var invalid = some with { Instructions = some.Instructions.SetItem(payloadId.Ordinal, payload with { Option = payloadId }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(some.Id.Ordinal, invalid) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);
