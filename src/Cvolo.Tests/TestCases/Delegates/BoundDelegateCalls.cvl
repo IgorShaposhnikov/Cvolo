@@ -20,7 +20,21 @@ int Calculate()
     return operation(3) + Apply(operation, 5) - 10;
 }
 
+int InvokeKnown(int value)
+{
+    UnaryInt operation = Increment;
+    return operation(value);
+}
+
+int RelayKnown()
+{
+    return InvokeKnown(4) - 5;
+}
+
 int main()
 {
-    return Calculate();
+    if (Calculate() != 0)
+        return 1;
+
+    return RelayKnown();
 }

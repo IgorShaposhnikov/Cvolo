@@ -555,7 +555,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			origins = origins.Expose(body, receiver);
 		}
 
-		if (MayInvokeEffect(block, ordinal))
+		if (MayInvokeEffect(block, ordinal, origins))
 		{
 			if (instruction is MirInvoke invocation && writes is not null)
 			{
@@ -768,7 +768,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// the same transfer. Final validation consumes the actual bound drop
 	/// steps rather than relying on the pre-elaboration analysis result.
 	/// </summary>
-	private bool MayInvokeEffect(MirBlock block, int ordinal)
+	private bool MayInvokeEffect(MirBlock block, int ordinal, MirReferenceOrigins origins)
 	{
 		return block.Instructions[ordinal] switch
 		{
@@ -782,7 +782,8 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			// with the same spelling is still an opaque effect.
 			MirIntrinsic intrinsic => intrinsic.Selection.Intrinsic is not { } selected || !selected.Matches(intrinsic.Selection),
 			MirInvoke call => effects?.PreservesLocalFacts(body, call) != true,
-			MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke or MirIteratorInvoke
+			MirDelegateInvoke callback => effects?.PreservesLocalFacts(body, callback, origins) != true,
+			MirNativeInvoke or MirOptionalInvoke or MirIteratorInvoke
 				or MirConstruct or MirConstructInto or MirInlineAsm or MirFormatPart => true,
 			MirStore store => IsIndirect(store.Place),
 			MirInstallReplacement install => IsIndirect(install.Destination),

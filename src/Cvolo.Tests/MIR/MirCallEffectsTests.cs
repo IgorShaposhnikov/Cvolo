@@ -62,6 +62,63 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A verified callback consumes its actual formation and exact source
+	/// body evidence. Unknown or exposed descriptor storage remains opaque.
+	/// The same target proof participates in the direct-call closure.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundDelegateCalls", "InvokeKnown", true)]
+	[InlineData("BoundDelegateCalls", "Apply", false)]
+	[InlineData("BoundMethodHir", "FromLocal", true)]
+	[InlineData("BoundMethodHir", "FromReference", true)]
+	[InlineData("BoundLambdaBodies", "NoCapture", true)]
+	[InlineData("BoundLambdaBodies", "Borrowed", false)]
+	public void CallbackEffectsRequireActualFormation(string fixture, string name, bool preserves)
+	{
+		var (_, context) = AnalyzeProject($"Delegates/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, name);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDelegateInvoke>().Any());
+		var callback = Assert.Single(block.Instructions.OfType<MirDelegateInvoke>());
+		var read = Assert.IsType<MirRead>(graph.Blocks[callback.Callable.Block.Ordinal].Instructions[callback.Callable.Ordinal]);
+		var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]).Local;
+		var origins = MirReferenceOrigins.Empty;
+		Assert.Equal(preserves, effects.PreservesLocalFacts(graph, callback, origins));
+		Assert.False(effects.PreservesLocalFacts(graph, callback, origins with { ExposedStorage = ImmutableHashSet.Create(slot) }));
+		var missingEvidence = MirCallEffects.Analyze(context, []);
+		Assert.False(missingEvidence.PreservesLocalFacts(graph, callback, origins));
+
+		var state = MirArrayStateFlow.Snapshot.Empty;
+		state = state with
+		{
+			Locals = state.Locals.Add(slot, MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(slot),
+			Origins = origins with { Locals = origins.Locals.Add(slot, MirOriginFact.Independent) }
+		};
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), effects: effects);
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(callback), [], ref state, true));
+		Assert.Equal(preserves ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown, state.Locals[slot].At(0));
+	}
+
+	/// <summary>
+	/// Known free-function callback effects compose through ordinary
+	/// callers, but missing target bodies invalidate the closed subset.
+	/// </summary>
+	[Fact]
+	public void ClosedCallbackParticipatesInDirectCallClosure()
+	{
+		var (_, context) = AnalyzeProject("Delegates/BoundDelegateCalls.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var graph = Lower(context, "RelayKnown");
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
+		var effects = MirCallEffects.Analyze(context);
+		Assert.True(effects.PreservesLocalFacts(graph, call));
+		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Increment"));
+		Assert.False(missing.PreservesLocalFacts(graph, call));
+	}
+
+	/// <summary>
 	/// Equal source spelling in another binding universe cannot reuse
 	/// the earlier body's effect evidence.
 	/// </summary>

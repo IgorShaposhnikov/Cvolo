@@ -12,7 +12,8 @@ namespace Cvolo.Analysis.MIR;
 /// <summary>
 /// Revision-local may-write evidence for closed source bodies. The
 /// supported subset has private scalar locals, stable borrowed parameter
-/// slots and direct selected calls. Writes are summarized by the source
+/// slots, direct selected calls and locally proved callback targets.
+/// Writes are summarized by the source
 /// parameter ordinal, not linkage name or physical address. This is
 /// not a termination, escape, general purity or artifact-trust proof.
 /// </summary>
@@ -87,8 +88,12 @@ internal sealed class MirCallEffects
 			changed = false;
 			foreach (var (identity, graph) in candidates.ToArray())
 			{
-				if (graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>())
-					.All(call => Matches(candidates, call)))
+				if (graph.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
+				{
+					MirInvoke call => Matches(candidates, call),
+					MirDelegateInvoke callback => MatchesClosedFunctionCallback(candidates, graph, callback),
+					_ => true
+				}))
 					continue;
 
 				candidates.Remove(identity);
@@ -144,6 +149,132 @@ internal sealed class MirCallEffects
 	internal bool PreservesLocalFacts(MirBody caller, MirInvoke call)
 	{
 		return WrittenParameters(caller, call) is { IsEmpty: true };
+	}
+
+	/// <summary>
+	/// A known safe callback preserves caller storage only with an exact
+	/// formation, an unexposed descriptor slot and verified body evidence.
+	/// A nominal delegate signature alone establishes no effect guarantee.
+	/// </summary>
+	internal bool PreservesLocalFacts(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins)
+	{
+		if (!_sources.Contains(caller.SourceRevision)
+			|| ResolveCallback(caller, callback) is not { } resolved || origins.ExposedStorage.Contains(resolved.Slot))
+			return false;
+
+		if (resolved.Formation is MirLambda lambda)
+		{
+			var implementation = lambda.Implementation;
+			return lambda.Captures.IsEmpty && implementation.CaptureSlots.IsEmpty
+				&& implementation.LambdaOrigin == lambda.Origin
+				&& MirStructuralVerifier.IsValid(implementation)
+				&& IsCandidate(implementation, allowCapturelessLambda: true)
+				&& DirectWrites(implementation).IsEmpty
+				&& implementation.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
+				{
+					MirInvoke call => Matches(_candidates, call)
+						&& _writes[call.Selection.Signature.Callable].All(ordinal => ParameterTarget(implementation, call, ordinal) == -1),
+					MirDelegateInvoke => false,
+					_ => true
+				});
+		}
+
+		return ForwardedCall(resolved.Formation) is { } target && Matches(_candidates, target)
+			&& _writes[target.Selection.Signature.Callable].IsEmpty;
+	}
+
+	/// <summary>
+	/// Resolves the actual evaluated delegate from a same-block immutable
+	/// local initialization. Parameters, globals, mutable slots, copied
+	/// handles and joined definitions deliberately remain unknown.
+	/// The caller's flow must additionally exclude descriptor exposure.
+	/// </summary>
+	private static (HirLocalId Slot, MirValueInstruction Formation)? ResolveCallback(MirBody body, MirDelegateInvoke callback)
+	{
+		if (body.AllowsUnsafe || body.Scopes.Any(scope => scope.IsUnsafe)
+			|| callback.NativeAbi is not null || callback.Selection.IsNative || !callback.Selection.IsDelegate
+			|| callback.Selection.DelegateGlobal is not null
+			|| body.StorageShapes.GetValueOrDefault(callback.Selection.Signature.Callable) is not HirDelegateShape { NativeAbi: null } shape
+			|| !MirTypeContracts.MatchesDelegateSignature(shape, callback.Selection.Signature)
+			|| Instruction(body, callback.Callable) is not MirRead read
+			|| read.Place.Block != callback.Callable.Block || Instruction(body, read.Place) is not MirLocalAddress address
+			|| !read.Type.Equals(shape.Type) || !address.Type.Equals(shape.Type)
+			|| body.Locals[address.Local.Ordinal] is not { IsParameter: false, IsMutable: false, IsHeapAllocated: false })
+			return null;
+
+		var instructions = body.Blocks[callback.Callable.Block.Ordinal].Instructions;
+		if (instructions.IndexOf(callback) <= callback.Callable.Ordinal)
+			return null;
+
+		// A same-block storage activation followed by initialization
+		// establishes this instance even when the block executes in a loop.
+		for (var index = read.Place.Ordinal - 1; index >= 0; index--)
+		{
+			if (instructions[index] is MirStorageBegin begin && begin.Local == address.Local)
+				return null;
+
+			if (instructions[index] is not MirInitialize initialize || initialize.Local != address.Local)
+				continue;
+
+			if (initialize.Value.Block != callback.Callable.Block || initialize.Value.Ordinal >= index
+				|| Instruction(body, initialize.Value) is not MirValueInstruction formation || !formation.Type.Equals(shape.Type)
+				|| !instructions.Take(initialize.Value.Ordinal).OfType<MirStorageBegin>().Any(storage => storage.Local == address.Local))
+				return null;
+
+			return formation switch
+			{
+				MirFunctionDelegate function when MirTypeContracts.MatchesDelegateSignature(shape, function.Target) => (address.Local, formation),
+				MirBoundMethodDelegate method when !method.Target.Parameters.IsEmpty
+					&& method.Target.Parameters[0].PassingMode == HirPassingMode.ReadOnlyReference
+					&& MirTypeContracts.MatchesDelegateSignature(shape, method.Target with { Parameters = method.Target.Parameters.RemoveAt(0) }) => (address.Local, formation),
+				MirLambda lambda when MirTypeContracts.MatchesDelegateSignature(shape, lambda.Implementation.Signature) => (address.Local, formation),
+				_ => null
+			};
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// Consumes the verified forwarding body rather than equating a nominal
+	/// delegate type with a concrete function. The receiver, if any, belongs
+	/// to the captured context, not the delegate's declared argument vector.
+	/// </summary>
+	private static MirInvoke? ForwardedCall(MirValueInstruction formation)
+	{
+		var thunk = formation switch
+		{
+			MirFunctionDelegate function => function.Thunk,
+			MirBoundMethodDelegate method => method.Thunk,
+			_ => null
+		};
+		var signature = formation switch
+		{
+			MirFunctionDelegate function => function.Target,
+			MirBoundMethodDelegate method => method.Target,
+			_ => null
+		};
+		if (thunk is null || signature is null || thunk.ForwardingThunk is not { } forwarding
+			|| !forwarding.DelegateType.Equals(formation.Type) || !forwarding.Target.Callable.Equals(signature.Callable)
+			|| !forwarding.Target.ReturnType.Equals(signature.ReturnType) || !forwarding.Target.Parameters.SequenceEqual(signature.Parameters)
+			|| forwarding.ContextReceiver.HasValue != (formation is MirBoundMethodDelegate)
+			|| !MirStructuralVerifier.IsValid(thunk))
+			return null;
+
+		return thunk.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).Single();
+	}
+
+	/// <summary>
+	/// The closed scalar source family admits local free-function
+	/// callbacks transitively. Its operation whitelist prevents exposing
+	/// the delegate slot, and value-only scalar signatures cannot map
+	/// writes to a caller parameter. Other contexts use the flow proof.
+	/// </summary>
+	private static bool MatchesClosedFunctionCallback(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, MirBody body, MirDelegateInvoke callback)
+	{
+		return ResolveCallback(body, callback) is { Formation: MirFunctionDelegate function }
+			&& function.Target.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			&& ForwardedCall(function) is { Receiver: null } call && Matches(candidates, call);
 	}
 
 	/// <summary>
@@ -301,21 +432,23 @@ internal sealed class MirCallEffects
 
 	/// <summary>
 	/// Fails closed for every operation outside the proved scalar family.
-	/// Global storage, raw access, allocation, delegate invocation,
+	/// Global storage, raw access, allocation, opaque callbacks,
 	/// formatting and foreign calls remain opaque. Stable reference
 	/// parameters may access scalar contents or scalar fields. A selected
 	/// destructor is admitted only for its scalar-field receiver.
 	/// </summary>
-	private static bool IsCandidate(MirBody body)
+	private static bool IsCandidate(MirBody body, bool allowCapturelessLambda = false)
 	{
 		if (body.AllowsUnsafe || body.NativeExport is not null
-			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null
+			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null && !allowCapturelessLambda
+			|| !body.CaptureSlots.IsEmpty
 			|| body.DestructorOwner is { } destructor && !HasScalarDestructorShape(body, destructor)
 			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty || !body.ExitCleanup.IsEmpty
 			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
 			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)
 				&& !(local.IsParameter && local.Id.Ordinal < body.Signature.Parameters.Length
-					&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape))
+					&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+				&& !IsPrivateDelegate(body, local))
 			|| !SupportsReturn(body, body.Signature.ReturnType)
 			|| body.Signature.Parameters.Any(parameter => !IsSupportedParameter(body, parameter)))
 			return false;
@@ -366,6 +499,12 @@ internal sealed class MirCallEffects
 		};
 	}
 
+	private static bool IsPrivateDelegate(MirBody body, HirLocal local)
+	{
+		return !local.IsParameter && !local.IsMutable && !local.IsHeapAllocated
+			&& body.StorageShapes.GetValueOrDefault(local.Type) is HirDelegateShape { NativeAbi: null };
+	}
+
 	private static bool IsLocalOperation(MirBody body, MirInstruction instruction)
 	{
 		return instruction switch
@@ -375,14 +514,21 @@ internal sealed class MirCallEffects
 				or MirScalarUnary or MirScalarBinary => instruction is MirValueInstruction value && ScalarPrimitiveFacts.IsScalar(value.Type),
 			MirEnumConstant constant => body.StorageShapes.GetValueOrDefault(constant.Type) is HirEnumShape,
 			MirResultValue result => SupportsReturn(body, result.Type),
-			MirStorageBegin begin => ScalarPrimitiveFacts.IsScalar(body.Locals[begin.Local.Ordinal].Type),
-			MirInitialize initialize => ScalarPrimitiveFacts.IsScalar(body.Locals[initialize.Local.Ordinal].Type),
+			MirStorageBegin begin => ScalarPrimitiveFacts.IsScalar(body.Locals[begin.Local.Ordinal].Type)
+				|| IsPrivateDelegate(body, body.Locals[begin.Local.Ordinal]),
+			MirInitialize initialize => ScalarPrimitiveFacts.IsScalar(body.Locals[initialize.Local.Ordinal].Type)
+				|| IsPrivateDelegate(body, body.Locals[initialize.Local.Ordinal]),
+			MirFunctionDelegate => true,
+			MirDelegateInvoke callback => ResolveCallback(body, callback) is { Formation: MirFunctionDelegate }
+				&& callback.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)),
 			MirLocalAddress => true,
 			MirDereferenceAddress dereference => ReferenceTarget(body, dereference.Reference).HasValue,
 			MirFieldAddress field => PlaceTarget(body, field.Receiver).HasValue,
 			MirBorrow borrow => PlaceTarget(body, borrow.Place).HasValue,
 			MirQualifyReference qualify => ReferenceTarget(body, qualify.Operand).HasValue,
 			MirRead read when body.StorageShapes.GetValueOrDefault(read.Type) is HirReferenceShape => ParameterSlot(body, read.Place).HasValue,
+			MirRead read when body.StorageShapes.GetValueOrDefault(read.Type) is HirDelegateShape =>
+				Instruction(body, read.Place) is MirLocalAddress slot && IsPrivateDelegate(body, body.Locals[slot.Local.Ordinal]),
 			MirRead read => ScalarPrimitiveFacts.IsScalar(read.Type) && PlaceTarget(body, read.Place).HasValue,
 			MirStore store => Instruction(body, store.Place) is MirPlaceInstruction place
 				&& ScalarPrimitiveFacts.IsScalar(place.Type) && PlaceTarget(body, store.Place).HasValue,
