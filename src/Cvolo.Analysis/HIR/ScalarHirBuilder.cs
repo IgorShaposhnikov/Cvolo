@@ -43,6 +43,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Dictionary<BorrowExpressionSyntax, HirOperationId> _capturedLoans = new(ReferenceEqualityComparer.Instance);
 
 	private readonly Dictionary<LambdaExpressionSyntax, Publication> _nestedBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly HashSet<string> _inferenceLocalNames = new(StringComparer.Ordinal);
 	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _heapOwners = [];
 	private readonly Dictionary<HirOperationId, HeapReturnSite> _heapReturnSites = [];
 
@@ -68,6 +69,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		/// </summary>
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> HeapOwners { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirOperationId, HeapReturnSite> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, HeapReturnSite>.Empty;
+
+		/// <summary>
+		/// Set only after independent MIR inference and strict verification
+		/// have completed; a provisional builder cannot publish this fact.
+		/// </summary>
+		internal bool HasInferredHeapReturns { get; init; }
 	}
 
 	private Publication? Freeze(HirBody body)
@@ -86,7 +93,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable, bool isConstructor = false, CallExpressionSyntax? delegation = null, bool isDestructor = false)
 	{
 		var receiverCount = callable.IsInstanceExtension || isConstructor ? 1 : 0;
-		_directHeapReturns = ownershipReady ? context.GetDirectHeapReturnPlan(declaration) : null;
+		_directHeapReturns = ownershipReady && !inferBackingTransfers ? context.GetDirectHeapReturnPlan(declaration) : null;
 		if (!isConstructor && CaptureReferenceReturnStorage(callable.ReturnType))
 		{
 			_referenceReturn = callable.ReturnType.Identity;
@@ -1043,6 +1050,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				&& _shapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } or HirArrayShape or HirRawUnionShape
 				&& !IsOwnedStorage(type)
 		};
+		// The legacy emitter still addresses local backing flags by name.
+		// Distinct HIR identities alone cannot make a reused name safe
+		// until the backend consumes those identities directly.
+		if (inferBackingTransfers && !_inferenceLocalNames.Add(name))
+			return false;
+
 		if (!_scopes.Peek().TryAdd(name, local))
 			return false;
 

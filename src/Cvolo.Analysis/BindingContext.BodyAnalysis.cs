@@ -433,9 +433,13 @@ public sealed partial class BindingContext
 	/// </summary>
 	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false, bool isDestructor = false)
 	{
-		if (ownershipReady && specialization is null && !isDestructor && GetDirectHeapReturnPlan(declaration) is null
+		// Prefer independent MIR inference even for bodies admitted by
+		// the source adapter. The existing split contract is still needed
+		// when a single source return has different predecessor backings.
+		if (ownershipReady && specialization is null && !isDestructor
 			&& callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
 			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol)
+			&& GetDirectHeapReturnPlan(declaration)?.Values.Any(selection => selection.ElseBackings is not null || selection.SplitPredecessor) != true
 			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs))
 			return;
 
@@ -474,7 +478,7 @@ public sealed partial class BindingContext
 		if (MirLowerer.InferBackingTransfers(provisional.Body, effects) is not { } inferred)
 			return false;
 
-		var publication = provisional with { Body = inferred.Source };
+		var publication = provisional with { Body = inferred.Source, HasInferredHeapReturns = true };
 		var plan = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
 		foreach (var block in inferred.Graph.Blocks.Where(block => block.Terminator is MirReturn))
 		{
@@ -499,9 +503,21 @@ public sealed partial class BindingContext
 		if (plan.Count == 0 || plan.Count != publication.HeapReturnSites.Count)
 			return false;
 
-		DirectHeapReturnPlans.Add(declaration, plan.ToImmutable());
+		// Replace the compatibility selection only after the inferred
+		// graph has passed strict verification and every return maps to
+		// its original syntax. A failed attempt leaves the old plan intact.
+		DirectHeapReturnPlans[declaration] = plan.ToImmutable();
 		RegisterHirPublication(declaration, publication);
 		return true;
+	}
+
+	/// <summary>
+	/// Reports the origin of the current checked publication, rather than
+	/// whether a compatibility selection happens to exist for its syntax.
+	/// </summary>
+	internal bool HasInferredHeapReturnPlan(FunctionDeclarationSyntax declaration)
+	{
+		return _hirBodies.GetValueOrDefault(declaration)?.HasInferredHeapReturns == true;
 	}
 
 	/// <summary>

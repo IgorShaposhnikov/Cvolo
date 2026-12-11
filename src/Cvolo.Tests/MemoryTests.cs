@@ -356,6 +356,41 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Previously admitted source plans are replaced by independent MIR
+	/// inference when their typed graph has one exit per written return.
+	/// Split alternatives continue to use the checked compatibility plan.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundHeapReturn", "Choose", true)]
+	[InlineData("BoundHeapReturn", "ChooseAlias", true)]
+	[InlineData("BoundAggregateHeapReturn", "BuildPair", true)]
+	[InlineData("BoundAggregateHeapReturn", "BuildAbsent", true)]
+	[InlineData("LoopRecoveredHeapReturnCleanup", "Run", true)]
+	[InlineData("CalledHeapReturnCleanup", "Choose", true)]
+	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", false)]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build", false)]
+	public void MirInferenceTakesPriorityOverSourceTransferSelection(string fixture, string functionName, bool inferred)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		var source = Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context));
+		Assert.NotNull(source);
+		var selected = context.GetDirectHeapReturnPlan(function);
+		Assert.NotNull(selected);
+		Assert.Equal(inferred, context.HasInferredHeapReturnPlan(function));
+		Assert.Equal(source!.Count, selected!.Count);
+		foreach (var (returned, claim) in source)
+		{
+			var actual = selected[returned];
+			Assert.Equal(claim.Backings.ToArray(), actual.Backings.ToArray());
+			Assert.Equal(claim.ElseBackings?.ToArray(), actual.ElseBackings?.ToArray());
+			Assert.Equal(claim.SplitPredecessor, actual.SplitPredecessor);
+		}
+	}
+
+	/// <summary>
 	/// The production LLVM adapter consumes an independent projection of
 	/// the verified graph, not the source plan instance. Both original
 	/// and rebuilt callable containers retain the exact syntax identities.
