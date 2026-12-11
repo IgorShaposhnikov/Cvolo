@@ -49,8 +49,13 @@ int main()
     if (!receivedFull.IsLive(0) || !receivedFull.IsLive(1))
         return 2;
 
+    if (receivedFull.IsLive(1))
     {
         Resource<int> taken = receivedFull[1];
+    }
+    else
+    {
+        return 4;
     }
 
     var Resource<long>[2] wide =
