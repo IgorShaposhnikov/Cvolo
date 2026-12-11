@@ -252,6 +252,39 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Unequal alternative sets must have separate terminal ownership
+	/// obligations; neither arm may borrow the other's transfer plan.
+	/// </summary>
+	[Theory]
+	[InlineData("BuildDistinct", 1)]
+	[InlineData("BuildMaybe", 0)]
+	public void ConditionalDistinctBackingsUseSeparateReturnEdges(string function, int elseCount)
+	{
+		var (hir, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, exits.Length);
+		var plans = exits.Select(block => Assert.IsType<MirReturn>(block.Terminator).TransferredBackings).ToArray();
+		Assert.Single(plans[0]);
+		Assert.Equal(elseCount, plans[1].Length);
+		Assert.False(plans[0].SequenceEqual(plans[1]));
+		for (var index = 0; index < exits.Length; index++)
+		{
+			var returned = Assert.IsType<MirReturn>(exits[index].Terminator);
+			var selected = plans[index].Select(id =>
+				Assert.IsType<MirHeapReserve>(graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal]).Local).ToArray();
+			Assert.Equal(owners.Skip(index).Take(index == 0 ? 1 : elseCount).Select(owner => owner.Local), selected);
+			Assert.Equal(owners.Reverse().Where(owner => !selected.Contains(owner.Local)).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			var substituted = returned with { TransferredBackings = plans[1 - index] };
+			var changed = graph with { Blocks = graph.Blocks.SetItem(exits[index].Id.Ordinal, exits[index] with { Terminator = substituted }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
+		}
+	}
+
+	/// <summary>
 	/// The real scope-exit obligation expires a previously evaluated
 	/// borrow, even though its referent was not allocated on the stack.
 	/// A new activation cannot restore the expired generation.

@@ -124,6 +124,25 @@ unbound Option<ref Point> BuildConditionalNullable(bool choose)
 	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { Some: firstAlias };
 }
 
+unbound Option<ref Point> BuildDistinct(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { Some: secondAlias };
+}
+
+unbound Option<ref Point> BuildMaybe(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { None: void };
+}
+
 int main()
 {
 	return 0;

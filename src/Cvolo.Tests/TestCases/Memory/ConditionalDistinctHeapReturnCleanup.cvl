@@ -1,0 +1,48 @@
+/// <summary>
+/// Feature: A conditional nullable return transfers the selected backing
+/// only on Some; None releases all local allocations.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Option<ref Point> Build(bool choose)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	return choose ? Option<ref Point> { Some: selectedAlias } : Option<ref Point> { None: void };
+}
+
+int main()
+{
+	var some = Build(true);
+	if (some is Some value)
+	{
+		Console.WriteLine(value.X);
+	}
+
+	var none = Build(false);
+	if (none is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}

@@ -104,6 +104,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("BoundAggregateHeapReturn", "BuildConditional", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildConditionalNullable", 1)]
 	[InlineData("ConditionalHeapReturnCleanup", "Build", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildDistinct", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildMaybe", 1)]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build", 1)]
 	public void PostBindingLoweringPreservesBackingTransferPlan(string name, string functionName, int returnCount)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
@@ -126,15 +129,22 @@ public sealed class MemoryTests : CompilerTestBase
 		{
 			Assert.True(plan.TryGetValue(returned, out var owners));
 			Assert.NotNull(owners);
-			foreach (var owner in owners!)
+			foreach (var owner in owners!.Backings.Concat(owners.ElseBackings ?? []))
 			{
 				Assert.Contains(nodes, candidate => ReferenceEquals(candidate, owner));
+			}
+
+			if (functionName is "BuildDistinct" or "BuildMaybe" || name == "ConditionalDistinctHeapReturnCleanup")
+			{
+				Assert.Single(owners.Backings);
+				Assert.NotNull(owners.ElseBackings);
+				Assert.Equal(functionName == "BuildMaybe" || name == "ConditionalDistinctHeapReturnCleanup" ? 0 : 1, owners.ElseBackings!.Count);
 			}
 		}
 
 		if (functionName is "BuildOptional" or "BuildNullable" or "BuildAbsent" or "Absent" or "BuildLocalNullable" or "BuildLocalAbsent"
 			|| name == "NullableHeapReturnCleanup")
-			Assert.Single(plan.Values, owners => owners.Count == 0);
+			Assert.Single(plan.Values, owners => owners.Backings.Count == 0 && owners.ElseBackings is null);
 
 		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
 		{
@@ -159,6 +169,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("TaggedHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O3", "90\n10\n90\n0")]
 	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
 		var file = $"Memory/{name}.cvl";

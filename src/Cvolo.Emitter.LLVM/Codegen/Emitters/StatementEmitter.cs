@@ -484,24 +484,52 @@ internal sealed class StatementEmitter(
 	/// </summary>
 	private void EmitReturnStatement(ReturnStatementSyntax ret)
 	{
-		IReadOnlyList<VariableDeclarationSyntax>? selectedBackings = null;
-		if (Function.DirectHeapReturnPlan is { } heapReturns && !heapReturns.TryGetValue(ret, out selectedBackings))
+		HeapReturnSelection? selection = null;
+		if (Function.DirectHeapReturnPlan is { } heapReturns && !heapReturns.TryGetValue(ret, out selection))
 			throw new InvalidOperationException("Return edge is missing its checked backing transfer plan.");
 
-		if (ret.Expression is not null)
+		if (selection?.ElseBackings is { } otherwise)
+		{
+			if (ret.Expression is not TernaryExpressionSyntax conditional)
+				throw new InvalidOperationException("Conditional backing plan has no selected return condition.");
+
+			var condition = emitExpression(conditional.Condition);
+			var function = Builder.InsertBlock.Parent;
+			var thenBlock = function.AppendBasicBlock("backing_return_then");
+			var elseBlock = function.AppendBasicBlock("backing_return_else");
+			Builder.BuildCondBr(condition, thenBlock, elseBlock);
+
+			Builder.PositionAtEnd(thenBlock);
+			EmitReturnValue(ret, conditional.ThenExpression, selection.Backings);
+			Builder.PositionAtEnd(elseBlock);
+			EmitReturnValue(ret, conditional.ElseExpression, otherwise);
+			return;
+		}
+
+		EmitReturnValue(ret, ret.Expression, selection?.Backings);
+	}
+
+	/// <summary>
+	/// Evaluates the selected return operand, transfers its backing, then
+	/// discharges the remaining lexical owners on this executed exit.
+	/// </summary>
+	private void EmitReturnValue(ReturnStatementSyntax ret, ExpressionSyntax? expression,
+		IReadOnlyList<VariableDeclarationSyntax>? selectedBackings)
+	{
+		if (expression is not null)
 		{
 			// 1. Handle Null Returns on Options (Lowers null to Option.None)
 			var expectedType = codegen.FunctionReturnTypes.TryGetValue(Builder.InsertBlock.Parent.Name, out var et) ? et : TypeSymbol.Int;
 
 			if (Function.NativeAbiPlan is null && expectedType is ArrayTypeSymbol ownerArray && BindingContext.AbiPlans.GetOwnershipArrayState(ownerArray) is not null)
 			{
-				var staged = cleanup.StageArrayTransport(Function, ownerArray, ret.Expression, emitExpression);
+				var staged = cleanup.StageArrayTransport(Function, ownerArray, expression, emitExpression);
 				cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
 				Builder.BuildRet(staged);
 				return;
 			}
 
-			if (ret.Expression is NullLiteralExpressionSyntax && expectedType is UnionTypeSymbol optionUnion && optionUnion.IsOption)
+			if (expression is NullLiteralExpressionSyntax && expectedType is UnionTypeSymbol optionUnion && optionUnion.IsOption)
 			{
 				var unionLayout = codegen.Types.Lower(optionUnion);
 				var tempAlloc = Builder.BuildAlloca(unionLayout, "ret_null_tmp");
@@ -527,8 +555,8 @@ internal sealed class StatementEmitter(
 			}
 
 			// 2. Handle Standard Returns
-			var value = emitExpression(ret.Expression);
-			var type = expressionTypes.Resolve(ret.Expression);
+			var value = emitExpression(expression);
+			var type = expressionTypes.Resolve(expression);
 
 			// A selected direct heap return transfers this allocation on
 			// the executed edge, not every backing owner in the frame.
@@ -546,11 +574,11 @@ internal sealed class StatementEmitter(
 			// A returned whole owner is already selected as consumed by
 			// ownership analysis. Transfer it before exiting the scope so
 			// cleanup cannot destroy the caller's newly acquired resource.
-			if (BindingContext.GetResolvedWholeOwnerMove(ret.Expression) is { Depth: 0 } returnedOwner)
+			if (BindingContext.GetResolvedWholeOwnerMove(expression) is { Depth: 0 } returnedOwner)
 			{
 				cleanup.SetLiveFlag(Function, returnedOwner.Root, false);
 			}
-			else if (BindingContext.GetResolvedOwnedProjectionMove(ret.Expression)?.ToFieldPathString() is { } returnedField)
+			else if (BindingContext.GetResolvedOwnedProjectionMove(expression)?.ToFieldPathString() is { } returnedField)
 			{
 				cleanup.MarkFieldMoved(Function, returnedField);
 			}

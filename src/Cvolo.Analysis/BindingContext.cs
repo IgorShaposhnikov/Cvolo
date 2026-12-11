@@ -492,9 +492,9 @@ public sealed partial class BindingContext
 	/// declaration transferred by each admitted direct heap return.
 	/// Missing plans do not authorize changing the legacy escape behavior.
 	/// </summary>
-	internal Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>> DirectHeapReturnPlans { get; } = new(ReferenceEqualityComparer.Instance);
+	internal Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> DirectHeapReturnPlans { get; } = new(ReferenceEqualityComparer.Instance);
 
-	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? GetDirectHeapReturnPlan(FunctionDeclarationSyntax function)
+	public IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? GetDirectHeapReturnPlan(FunctionDeclarationSyntax function)
 	{
 		return DirectHeapReturnPlans.GetValueOrDefault(function);
 	}

@@ -33,7 +33,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
 	private int _regionCount;
 	private TypeIdentity? _referenceReturn;
-	private IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? _directHeapReturns;
+	private IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? _directHeapReturns;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
 	private readonly HashSet<TypeIdentity> _activeShapes = [];
@@ -1523,6 +1523,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case ReturnStatementSyntax ret:
 			{
+				var selection = _directHeapReturns?.GetValueOrDefault(ret);
+				if (selection?.ElseBackings is { } otherwise)
+				{
+					if (ret.Expression is not TernaryExpressionSyntax conditional
+						|| BindValue(conditional.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+						|| BindBackingReturnArm(ret, conditional.ThenExpression, selection.Backings) is not { } thenRegion
+						|| BindBackingReturnArm(ret, conditional.ElseExpression, otherwise) is not { } elseRegion)
+						return null;
+
+					return Add(new HirIf(NextId(), Origin(ret), condition.Id, thenRegion, elseRegion)).Id;
+				}
+
 				var value = ret.Expression switch
 				{
 					null => null,
@@ -1536,9 +1548,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return null;
 
 				var transferredBackings = ImmutableArray.CreateBuilder<HirLocalId>();
-				if (_directHeapReturns?.TryGetValue(ret, out var selectedOwners) == true)
+				if (selection is not null)
 				{
-					foreach (var owner in selectedOwners)
+					foreach (var owner in selection.Backings)
 					{
 						if (FindLocal(owner.Name) is not { IsHeapAllocated: true } local || local.Origin != Origin(owner))
 							return null;
@@ -1647,6 +1659,30 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Binds a statement branch with its actual lexical declaration boundary.
 	/// </summary>
+	/// <summary>
+	/// A checked conditional return with unequal backing sets is two
+	/// terminal alternatives, not a merged value carrying both owners.
+	/// Each arm keeps the ordinary return and lexical cleanup contract.
+	/// </summary>
+	private HirRegion? BindBackingReturnArm(ReturnStatementSyntax returned, ExpressionSyntax expression,
+		IReadOnlyList<VariableDeclarationSyntax> selected)
+	{
+		if (BindValue(expression) is not { } operand || ApplyBoundaryConversion(returned, operand) is not { } value)
+			return null;
+
+		var backings = ImmutableArray.CreateBuilder<HirLocalId>(selected.Count);
+		foreach (var owner in selected)
+		{
+			if (FindLocal(owner.Name) is not { IsHeapAllocated: true } local || local.Origin != Origin(owner))
+				return null;
+
+			backings.Add(local.Id);
+		}
+
+		var result = Add(new HirReturn(NextId(), Origin(returned), value.Id) { TransferredBackings = backings.MoveToImmutable() });
+		return new HirRegion(NewRegion(), Origin(expression), [result.Id]);
+	}
+
 	private HirRegion? BindBranch(SyntaxNode statement)
 	{
 		if (statement is BlockStatementSyntax block)
