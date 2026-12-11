@@ -1358,7 +1358,8 @@ internal static class HirVerifier
 				{
 					var local = Local(declaration.Local);
 					if (local is null || local.IsParameter || local.IsHeapAllocated || IsOwned(body, local.Type) && declaration.Initializer is null
-						&& body.StorageShapes.GetValueOrDefault(local.Type) is not HirArrayShape)
+						&& (!local.IsMutable || body.StorageShapes.GetValueOrDefault(local.Type) is not HirArrayShape
+							&& OwnershipStructStatePlan.Create(local.Type, body.StorageShapes).IsEmpty))
 						return false;
 
 					if (body.StorageShapes.GetValueOrDefault(local.Type) is HirFormatterShape)

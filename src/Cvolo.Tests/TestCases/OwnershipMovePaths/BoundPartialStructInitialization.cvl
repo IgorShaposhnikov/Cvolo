@@ -1,0 +1,63 @@
+/// <summary>
+/// Feature: A bare finite resource struct begins with unavailable
+/// children. Only initialized projections are destroyed on exit,
+/// including conditional replacement and nested field initialization.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine($"drop={Id}");
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+struct Outer
+{
+	Pair Inner;
+	Resource Other;
+}
+
+void Partial()
+{
+	var Pair pair;
+	pair.Second = Resource { Id: 1 };
+}
+
+void Conditional(bool flag)
+{
+	var Pair pair;
+	if (flag)
+	{
+		pair.First = Resource { Id: 2 };
+	}
+
+	pair.First = Resource { Id: 3 };
+}
+
+void Nested()
+{
+	var Outer owner;
+	owner.Inner.Second = Resource { Id: 4 };
+}
+
+int main()
+{
+	Partial();
+	Conditional(false);
+	Conditional(true);
+	Nested();
+	return 0;
+}

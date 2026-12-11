@@ -1402,7 +1402,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 						if (initialized is null)
 							return null;
 					}
-					else if (symbol.Type is not ArrayTypeSymbol || !symbol.IsMutable)
+					else if (!symbol.IsMutable || symbol.Type is not ArrayTypeSymbol
+						&& OwnershipStructStatePlan.Create(symbol.Type.Identity, _shapes).IsEmpty)
 					{
 						return null;
 					}

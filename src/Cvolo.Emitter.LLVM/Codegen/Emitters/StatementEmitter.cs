@@ -981,8 +981,14 @@ internal sealed class StatementEmitter(
 			}
 			else if (declaresOwned)
 			{
-				// Selected catch slots are initialized only by the actual branch.
-				// Ordinary bare owner declarations retain their existing lifetime contract.
+				// The finite struct's container exists, but none of its
+				// resources are initialized. Reset every child flag on
+				// each lexical activation, before any conditional store.
+				if (cleanup.GetStructFieldStateCount(typeSymbol) > 0)
+					cleanup.InitializeFieldOwnership(Function, varDecl.Name, typeSymbol, live: false);
+
+				// Selected catch slots activate only on the selected edge.
+				// Other owner families keep their existing root contract.
 				cleanup.SetLiveFlag(Function, varDecl.Name, !BindingContext.IsSelectedCatchUninitializedSlot(varDecl));
 			}
 		}

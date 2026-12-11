@@ -643,10 +643,12 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	/// The flag is initialized on the executed path, before any later move
 	/// or branch. A custom destructor remains the authority for its fields.
 	/// </summary>
-	public void InitializeFieldOwnership(FunctionCodegenContext function, string path, TypeSymbol type)
+	public void InitializeFieldOwnership(FunctionCodegenContext function, string path, TypeSymbol type, bool live = true)
 	{
 		foreach (var child in GetFieldOwnershipPaths(path, type))
-			SetLiveFlag(function, child, true);
+		{
+			SetLiveFlag(function, child, live);
+		}
 	}
 
 	/// <summary>
@@ -755,7 +757,8 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 			Builder.BuildStore(flag, GetOrCreateLiveFlag(function, paths[index]));
 		}
 
-		SetLiveFlag(function, root, true);
+		GetOrCreateLiveFlag(function, root);
+		ActivateFieldAncestors(function, root);
 	}
 
 	/// <summary>
@@ -827,8 +830,25 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		foreach (var candidate in function.LiveFlags.Keys.Where(candidate => candidate.StartsWith(prefix, StringComparison.Ordinal)).ToArray())
 			SetLiveFlag(function, candidate, true);
 
-		if (function.LiveFlags.ContainsKey(path))
+		ActivateFieldAncestors(function, path);
+	}
+
+	/// <summary>
+	/// Installing a tracked child activates its enclosing projection
+	/// containers, not their other children. In particular, initializing
+	/// one nested resource must not mark its sibling as initialized.
+	/// </summary>
+	private void ActivateFieldAncestors(FunctionCodegenContext function, string path)
+	{
+		while (function.LiveFlags.ContainsKey(path))
+		{
 			SetLiveFlag(function, path, true);
+			var separator = path.LastIndexOf('.');
+			if (separator < 0)
+				break;
+
+			path = path[..separator];
+		}
 	}
 
 	/// <summary>

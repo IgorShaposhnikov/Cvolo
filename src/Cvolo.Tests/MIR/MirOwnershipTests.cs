@@ -825,6 +825,43 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Bare finite structs start with no live child. Installing a
+	/// field activates only its own projection and conditional replacement
+	/// must retain the old-value obligation on the initialized path.
+	/// </summary>
+	[Theory]
+	[InlineData("Partial", 1)]
+	[InlineData("Conditional", 2)]
+	[InlineData("Nested", 1)]
+	public void BareStructRetainsIndependentChildObligations(string function, int replacements)
+	{
+		var (hir, graph) = Lower("BoundPartialStructInitialization", function);
+		var declaration = Assert.Single(hir.Operations.OfType<HirDeclaration>());
+		Assert.Null(declaration.Initializer);
+		Assert.Contains(declaration.Local, hir.Root.OwnedCleanup);
+		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStorageBegin>(),
+			begin => begin.Local == declaration.Local);
+		Assert.DoesNotContain(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInitialize>(),
+			initialize => initialize.Local == declaration.Local);
+		var type = hir.Locals[declaration.Local.Ordinal].Type;
+		var fields = OwnershipStructStatePlan.Create(type, graph.StorageShapes);
+		Assert.False(fields.IsEmpty);
+		Assert.Contains(graph.DropRecipes[type], step => step.Kind == MirDropStepKind.SelectField);
+		var begins = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirBeginReplacement>()
+			.Select(begin => (Block: block, Begin: begin))).ToArray();
+		Assert.Equal(replacements, begins.Length);
+		Assert.Equal(DestinationCleanupPlan.None, begins[0].Begin.Cleanup);
+		if (function != "Conditional")
+			return;
+
+		var (block, replacement) = begins[1];
+		Assert.Equal(DestinationCleanupPlan.ConditionalProjectionAware, replacement.Cleanup);
+		var omitted = replacement with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		var changed = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(replacement), omitted) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, changed) }, out _));
+	}
+
+	/// <summary>
 	/// A partial old destination retains at least one live child. Changing
 	/// its selected plan to no cleanup cannot pass symbolic verification.
 	/// </summary>
