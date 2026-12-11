@@ -34,9 +34,9 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 			Assert.True(flow.Apply(block, ordinal, [], ref state, true));
 		}
 
-		Assert.Equal(first, Assert.Single(state.Origins.Values[firstValue]));
-		Assert.Equal(second, Assert.Single(state.Origins.Values[secondValue]));
-		Assert.Equal(second, Assert.Single(state.Origins.Locals[slot]));
+		Assert.Equal(first, Assert.Single(state.Origins.Values[firstValue].Roots));
+		Assert.Equal(second, Assert.Single(state.Origins.Values[secondValue].Roots));
+		Assert.Equal(second, Assert.Single(state.Origins.Locals[slot].Roots));
 		Assert.Equal(second, Assert.Single(state.Origins.Resolve(body, store.Place)!));
 
 		// Isolate the effect domain using two previously exposed live
@@ -71,21 +71,69 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 		var second = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[1].Place.Ordinal]).Local;
 		var value = new MirValueId(block.Id, block.Instructions.IndexOf(borrows[0]));
 		var empty = MirReferenceOrigins.Empty;
-		var left = empty with { Values = empty.Values.Add(value, ImmutableHashSet.Create(first)) };
-		var right = empty with { Values = empty.Values.Add(value, ImmutableHashSet.Create(second)) };
+		var left = empty with { Values = empty.Values.Add(value, new MirOriginFact(ImmutableHashSet.Create(first))) };
+		var right = empty with { Values = empty.Values.Add(value, new MirOriginFact(ImmutableHashSet.Create(second))) };
 
 		var joined = left.Join(right);
-		Assert.True(joined.Values[value].SetEquals(new[] { first, second }));
+		Assert.True(joined.Values[value].Roots.SetEquals(new[] { first, second }));
 		Assert.True(joined.Equivalent(right.Join(left)));
 		Assert.True(joined.Equivalent(joined.Join(joined)));
-		Assert.False(joined.Join(empty).Values.ContainsKey(value));
-		Assert.False(joined.EndStorage(ImmutableHashSet.Create(first)).Values.ContainsKey(value));
-		Assert.True(joined.EndStorage(ImmutableHashSet<HirLocalId>.Empty).Equivalent(joined));
+		var partial = joined.Join(empty);
+		Assert.False(partial.Values[value].IsComplete);
+		Assert.True(partial.Values[value].Roots.SetEquals(new[] { first, second }));
+
+		var ended = ImmutableHashSet.Create(first);
+		var expired = partial.EndStorage(ended, ended);
+		Assert.True(expired.Values[value].MayBeExpired);
+		Assert.False(expired.Values[value].IsComplete);
+		Assert.False(expired.CanReturn(value, ImmutableHashSet<HirLocalId>.Empty));
+		Assert.True(expired.Join(empty).HasExpiredUse(new[] { value }));
+		Assert.True(expired.EndStorage(ended, ended).Equivalent(expired));
+		Assert.True(joined.EndStorage(ImmutableHashSet<HirLocalId>.Empty, ImmutableHashSet<HirLocalId>.Empty).Equivalent(joined));
 
 		var suspended = joined.Suspend(block.Id, value);
 		Assert.False(suspended.Values.ContainsKey(value));
-		Assert.True(suspended.Suspended[block.Id].SetEquals(new[] { first, second }));
-		Assert.False(suspended.EndStorage(ImmutableHashSet.Create(second)).Suspended.ContainsKey(block.Id));
+		Assert.True(suspended.Suspended[block.Id].Roots.SetEquals(new[] { first, second }));
+		var secondEnded = ImmutableHashSet.Create(second);
+		Assert.True(suspended.EndStorage(secondEnded, secondEnded).Suspended[block.Id].MayBeExpired);
+		var unknownHeap = suspended.EndStorage(secondEnded, ImmutableHashSet<HirLocalId>.Empty);
+		Assert.False(unknownHeap.Suspended[block.Id].MayBeExpired);
+		Assert.False(unknownHeap.Suspended[block.Id].IsComplete);
+	}
+
+	/// <summary>
+	/// An evaluated reference to a local survives the syntactic scope
+	/// exit only as an expired fact, including a staged cleanup result.
+	/// Caller-owned input remains unknown rather than being invented as
+	/// an owned local. Reacquisition cannot revive the expired value.
+	/// </summary>
+	[Fact]
+	public void StagedReferenceCannotOutliveItsStackGeneration()
+	{
+		var body = Lower();
+		var block = Assert.Single(body.Blocks);
+		var borrow = block.Instructions.OfType<MirBorrow>().First();
+		var root = Assert.IsType<MirLocalAddress>(block.Instructions[borrow.Place.Ordinal]).Local;
+		var value = new MirValueId(block.Id, block.Instructions.IndexOf(borrow));
+		var origins = MirReferenceOrigins.Empty.Apply(body, block, value.Ordinal);
+		var exited = ImmutableHashSet.Create(root);
+		Assert.False(origins.CanReturn(value, exited));
+		Assert.True(MirReferenceOrigins.Empty.CanReturn(value, exited));
+
+		var suspended = origins.Suspend(block.Id, value).EndStorage(exited, exited);
+		var resume = new MirCleanupValue(borrow.Origin, borrow.Type, block.Id);
+		var resumedBlock = block with { Instructions = block.Instructions.SetItem(value.Ordinal, resume) };
+		var resumed = suspended.Apply(body, resumedBlock, value.Ordinal);
+		Assert.True(resumed.HasExpiredUse(new[] { value }));
+		Assert.False(resumed.CanReturn(value, ImmutableHashSet<HirLocalId>.Empty));
+		Assert.Empty(resumed.Suspended);
+
+		var begin = Assert.Single(block.Instructions.OfType<MirStorageBegin>(), storage => storage.Local == root);
+		resumed = resumed.Apply(body, block, block.Instructions.IndexOf(begin));
+		Assert.True(resumed.HasExpiredUse(new[] { value }));
+		var newLoan = resumed.Apply(body, block, value.Ordinal);
+		Assert.False(newLoan.HasExpiredUse(new[] { value }));
+		Assert.False(newLoan.CanReturn(value, exited));
 	}
 
 	private MirBody Lower()

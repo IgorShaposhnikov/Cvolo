@@ -259,18 +259,31 @@ internal static class MirCleanupActivationVerifier
 			}
 		}
 
-		// Availability is checked on the fixed point, not an incomplete
-		// predecessor state encountered while visiting a loop or join.
+		// Availability and known stack expiration are checked on the fixed
+		// point, not an incomplete predecessor state encountered at a join.
+		var stackLocals = body.Locals.Where(local => !local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet();
 		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
 			var arrays = state.Arrays;
+			var checksLifetime = !body.AllowsUnsafe && !MirScopeTransitions.ExitPath(scopes, block.Scope).Any(scope => scopes[scope].IsUnsafe);
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
-				var consumed = MirOperandUses.Consumed(block.Instructions[ordinal]).ToArray();
+				var instruction = block.Instructions[ordinal];
+				if (checksLifetime && arrays.Origins.HasExpiredUse(MirOperandUses.Values(body, instruction)))
+					return false;
+
+				var consumed = MirOperandUses.Consumed(instruction).ToArray();
 				if (!arrayFlow.Apply(block, ordinal, consumed, ref arrays, true))
 					return false;
 			}
+
+			if (!checksLifetime)
+				continue;
+
+			if (arrays.Origins.HasExpiredUse(MirOperandUses.Values(body, block.Terminator))
+				|| block.Terminator is MirReturn { Value: { } returned } && !arrays.Origins.CanReturn(returned, stackLocals))
+				return false;
 		}
 
 		// Backward uses are solved over the same reachable positions, with

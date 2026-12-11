@@ -629,7 +629,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			PendingCaptures = state.PendingCaptures,
 			Exposed = exposed,
 			Suspended = state.Suspended,
-			Origins = state.Origins.Follow(edge, ended)
+			Origins = state.Origins.Follow(edge, ended, ended.Where(local => !body.Locals[local.Ordinal].IsHeapAllocated).ToImmutableHashSet())
 		};
 	}
 
