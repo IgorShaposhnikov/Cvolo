@@ -139,6 +139,42 @@ public sealed class DeferTests : CompilerTestBase
 		Assert.Equal("8\n2\n101\n3\n1\n8\n2\n100\n13\n12\n11\n101\n3\n1\n9", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// A moved tagged owner retains its active variant in every activation.
+	/// Non-owning alternatives do not produce a second resource drop.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TargetedDeferTransfersEachTaggedOwner(string optimization)
+	{
+		const string name = "BoundTargetedDeferTagged";
+		var file = $"Defer/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("8\n300\n3\n200\n2\n100\n1\n8\n11\n12\n13\n300\n200\n100\n300\n3\n200\n2\n100\n1\n9", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Every invocation retains its own nested field state, including
+	/// a hole established before the capture and a move in the action.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void TargetedDeferTransfersNestedFieldState(string optimization)
+	{
+		const string name = "BoundTargetedDeferNestedFields";
+		var file = $"Defer/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Defer");
+		Assert.Equal(0, runCode);
+		Assert.Equal("8\n1\n103\n2\n3\n8\n1\n113\n12\n11\n13\n103\n2\n3\n9", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("DeferLabelNotFound", "CVL1061", "`defer Nope { ... }` refers to a label `Nope` not in scope")]
 	[InlineData("BreakLabelNotFound", "CVL1061", "`break Nope;` refers to a label `Nope` not in scope")]

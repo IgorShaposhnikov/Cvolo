@@ -225,6 +225,7 @@ internal sealed class MirCleanupRouting
 				var ordinal = index * 3;
 				if (entry.Instructions[ordinal] is not MirStorageBegin begin || begin.Local != snapshot.Destination
 					|| entry.Instructions[ordinal + 1] is not MirTakeDeferOwner take || take.Action != id || take.Source != snapshot.Local
+					|| take.FieldStateCount != snapshot.FieldStateCount
 					|| entry.Instructions[ordinal + 2] is not MirInitialize initialize || initialize.Local != begin.Local
 					|| initialize.Value != new MirValueId(entry.Id, ordinal + 1))
 					return null;

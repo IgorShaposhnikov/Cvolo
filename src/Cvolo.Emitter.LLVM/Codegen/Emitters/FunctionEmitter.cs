@@ -339,6 +339,7 @@ internal sealed class FunctionEmitter(
 			Builder.BuildStore(parameter, alloca);
 			Function.Locals[parameterName] = alloca;
 			Function.VariableTypes[parameterName] = typeSymbol;
+			cleanup.InitializeFieldOwnership(Function, parameterName, typeSymbol);
 		}
 	}
 

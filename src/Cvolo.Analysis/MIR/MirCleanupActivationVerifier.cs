@@ -29,7 +29,7 @@ internal static class MirCleanupActivationVerifier
 	}
 
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
-		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup)
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		var exits = new Dictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>();
@@ -42,8 +42,8 @@ internal static class MirCleanupActivationVerifier
 		var states = new Dictionary<Position, State>();
 		var pending = new Queue<Position>();
 		var visited = new HashSet<MirBlockId>();
-		var arrayFlow = new MirArrayStateFlow(body, scopes);
-		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, ImmutableHashSet<HirRegionId>.Empty, MirArrayStateFlow.Snapshot.Empty))
+		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated);
+		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, ImmutableHashSet<HirRegionId>.Empty, arrayFlow.Entry()))
 			return false;
 
 		while (pending.TryDequeue(out var position))
@@ -179,8 +179,13 @@ internal static class MirCleanupActivationVerifier
 						active = active.RemoveAt(last);
 					}
 
-					if (enter.Staged is { } staged && !Consume(staged, ref owners))
-						return false;
+					if (enter.Staged is { } staged)
+					{
+						if (!Consume(staged, ref owners))
+							return false;
+
+						arrays = arrayFlow.Suspend(block.Id, staged, arrays);
+					}
 
 					var next = new Invocation(block.Id, enter.Action, position.ActiveInvocation);
 					if (!Follow(block.Id, enter.Entry, next, active, owners, storage, registrations, arrays))
@@ -206,6 +211,7 @@ internal static class MirCleanupActivationVerifier
 						return false;
 
 					if (!active.IsEmpty || !registrations.IsEmpty || position.ActiveInvocation is not null || !owners.IsEmpty
+						|| !arrays.Suspended.IsEmpty
 						|| !RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage)
 						|| !storage.IsEmpty)
 						return false;
@@ -316,10 +322,11 @@ internal static class MirCleanupActivationVerifier
 					return false;
 			}
 
-			if (!RecordExit(new MirExitSite(source, edge.Target), edge.ExitedScopes, ref storage))
+			var site = new MirExitSite(source, edge.Target);
+			if (!RecordExit(site, edge.ExitedScopes, ref storage))
 				return false;
 
-			return Enqueue(new Position(edge.Target, invocation), active, owners, storage, registrations, arrayFlow.Follow(edge, arrays));
+			return Enqueue(new Position(edge.Target, invocation), active, owners, storage, registrations, arrayFlow.Follow(edge, arrays, exits[site]));
 		}
 
 		bool Enqueue(Position position, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners,
@@ -369,6 +376,10 @@ internal static class MirCleanupActivationVerifier
 			MirResultPayload payload => [payload.Result],
 			MirOptionPayload payload => [payload.Option],
 			MirInvoke invoke => invoke.Arguments,
+			MirDelegateInvoke invoke => invoke.Arguments,
+			MirNativeInvoke invoke => invoke.Arguments,
+			MirOptionalInvoke invoke => invoke.Arguments,
+			MirIntrinsic intrinsic => intrinsic.Arguments,
 			_ => []
 		};
 	}

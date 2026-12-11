@@ -25,6 +25,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Field state must reflect the actual branch and be initialized on
+	/// each loop activation; replacement drops only the still-live value.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NestedFieldCleanupUsesActualPath(string optimization)
+	{
+		const string name = "BoundPathLocalFieldCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("100\n1\n2\n3\n101\n11\n12\n13\n1\n100\n2\n3\n12\n101\n11\n13\n21\n200\n23\n22\n21\n200\n23\n22\n31\n32\n33\n32\n31\n300\n43\n41\n42\n43\n300\n41\n42", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Both optimization levels compare the original captured index, not
 	/// the variable after its mutation. A conflict is abort-only.
 	/// </summary>
@@ -208,6 +226,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("FixedArray_UniformLiveWholeArrayAssignment_Accept", "drop=4\ndrop=3\nend\ndrop=2\ndrop=1")]
 	[InlineData("DynamicIndex_PartialWholeArrayTransfer", "drop=1\ndrop=2\ndrop=3")]
 	[InlineData("FixedArray_PartialWholeArrayReplacement", "drop=5\ndrop=4\ndrop=3\ndrop=1\ndrop=2")]
+	[InlineData("BoundNestedOwnerReplacement", "drop=1\ndrop=2\ndrop=3\nroot\ndrop=4\ndrop=5\ndrop=6\ndrop=7\ndrop=8\nfield\ndrop=10\ndrop=11\ndrop=9")]
 	[InlineData("RefvarReplacement", "drop=1\nend\ndrop=2")]
 	[InlineData("RefvarFieldReplacement", "drop=1\nend\ndrop=3\ndrop=2")]
 	// D06/P02: rebinding a reference does not reorder the owning locals b and a.
@@ -262,6 +281,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("FixedArray_UniformLiveWholeArrayMove_Accept")]
 	[InlineData("FixedArray_UniformLiveWholeArrayAssignment_Accept")]
 	[InlineData("DynamicIndex_PartialWholeArrayTransfer")]
+	[InlineData("BoundNestedOwnerReplacement")]
 	[InlineData("FixedArray_PartialWholeArrayReplacement")]
 	[InlineData("RefvarReplacement")]
 	[InlineData("RefvarRebind")]

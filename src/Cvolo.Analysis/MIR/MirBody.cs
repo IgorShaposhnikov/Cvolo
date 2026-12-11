@@ -85,13 +85,25 @@ internal sealed record MirDeferRegister(HirOrigin Origin, HirOperationId Registr
 internal sealed record MirDeferSnapshot(HirLocalId Local, MirValueId Value)
 {
 	internal HirLocalId? Destination { get; init; }
+
+	/// <summary>
+	/// Runtime field-state slots in declaration preorder, transported with
+	/// this activation rather than inferred from its payload.
+	/// </summary>
+	internal int FieldStateCount { get; init; }
 }
 
 /// <summary>
 /// Extracts a single owning snapshot from the current popped invocation.
 /// The value must initialize its corresponding action-local storage.
 /// </summary>
-internal sealed record MirTakeDeferOwner(HirOrigin Origin, TypeIdentity Type, HirRegionId Action, HirLocalId Source) : MirValueInstruction(Origin, Type);
+internal sealed record MirTakeDeferOwner(HirOrigin Origin, TypeIdentity Type, HirRegionId Action, HirLocalId Source) : MirValueInstruction(Origin, Type)
+{
+	/// <summary>
+	/// The same field-state domain as the registering snapshot.
+	/// </summary>
+	internal int FieldStateCount { get; init; }
+}
 
 /// <summary>
 /// The instruction ordinal identifies its evaluated result. The initial

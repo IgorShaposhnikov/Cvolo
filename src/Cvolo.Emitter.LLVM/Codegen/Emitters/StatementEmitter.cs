@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -312,6 +313,16 @@ internal sealed class StatementEmitter(
 				continue;
 			}
 
+			if (types[index] is StructTypeSymbol structure && cleanup.GetStructFieldStateCount(structure) > 0)
+			{
+				var (payload, state) = cleanup.StageStructOwner(Function, name, structure);
+				Builder.BuildStore(payload, field);
+				var stateField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero,
+					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)stateIndex++) }, "defer_capture_field_state");
+				Builder.BuildStore(state, stateField);
+				continue;
+			}
+
 			var value = Builder.BuildLoad2(codegen.Types.Lower(types[index]), Function.Locals[name], "defer_capture");
 			Builder.BuildStore(value, field);
 			if (cleanup.TypeRequiresDestruction(types[index]))
@@ -322,8 +333,8 @@ internal sealed class StatementEmitter(
 	}
 
 	/// <summary>
-	/// The same layout is used by push and pop. Direct owning arrays carry
-	/// their logical element mask alongside the staged payload.
+	/// The same layout is used by push and pop. Direct owning arrays and
+	/// supported struct trees carry their logical mask alongside the payload.
 	/// </summary>
 	private LLVMTypeRef GetDeferNodeType(LLVMTypeRef pointerType, TypeSymbol[] types)
 	{
@@ -333,6 +344,8 @@ internal sealed class StatementEmitter(
 		{
 			if (type is ArrayTypeSymbol array && cleanup.TypeRequiresDestruction(array))
 				fields.Add(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Size));
+			else if (cleanup.GetStructFieldStateCount(type) is var count && count > 0)
+				fields.Add(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)count));
 		}
 
 		return LLVMTypeRef.CreateStruct(fields.ToArray(), false);
@@ -422,6 +435,14 @@ internal sealed class StatementEmitter(
 				var payload = Builder.BuildLoad2(codegen.Types.Lower(array), field, "defer_array_payload");
 				cleanup.InstallArrayOwner(Function, name, array, payload, state);
 			}
+			else if (types[index] is StructTypeSymbol structure && cleanup.GetStructFieldStateCount(structure) is var count && count > 0)
+			{
+				var stateField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero,
+					LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)stateIndex++) }, "defer_snapshot_field_state");
+				var state = Builder.BuildLoad2(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)count), stateField, "defer_struct_state");
+				var payload = Builder.BuildLoad2(codegen.Types.Lower(structure), field, "defer_struct_payload");
+				cleanup.InstallStructOwner(Function, name, structure, payload, state);
+			}
 			else if (cleanup.TypeRequiresDestruction(types[index]))
 			{
 				cleanup.SetLiveFlag(Function, name, true);
@@ -508,7 +529,7 @@ internal sealed class StatementEmitter(
 			}
 			else if (BindingContext.GetResolvedOwnedProjectionMove(ret.Expression)?.ToFieldPathString() is { } returnedField)
 			{
-				Function.MovedFieldPaths.Add(returnedField);
+				cleanup.MarkFieldMoved(Function, returnedField);
 			}
 
 			// Implicit Dereference: if expected return type is value but actual is a reference
@@ -650,6 +671,25 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
+		// Direct local struct moves, including invocation snapshots, must
+		// retain field state rather than copy unavailable subobject bytes.
+		if (BindingContext.ResolvedDeclarationMoves.TryGetValue(varDecl, out var structMove)
+			&& varDecl.Initializer is IdentifierExpressionSyntax or MemberAccessExpressionSyntax
+			&& structMove.Equals(MovePathBuilder.TryBuild(varDecl.Initializer))
+			&& structMove.ToFieldPathString() is { } structPath
+			&& Function.VariableTypes.TryGetValue(structMove.Root, out var structSource) && structSource is StructTypeSymbol
+			&& !Function.HeapAllocatedVars.Contains(structMove.Root)
+			&& BindingContext.VariableSymbols.TryGetValue(varDecl, out var destination) && destination.Type is StructTypeSymbol structure
+			&& cleanup.GetStructFieldStateCount(structure) > 0 && cleanup.HasStructFieldState(Function, structPath, structure))
+		{
+			var address = aggregates.GetFieldPointer(varDecl.Initializer).ptr;
+			var (payload, state) = cleanup.StageStructOwner(Function, structPath, structure, address);
+			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(structure), varDecl.Name);
+			Function.VariableTypes[varDecl.Name] = structure;
+			cleanup.InstallStructOwner(Function, varDecl.Name, structure, payload, state);
+			return;
+		}
+
 		// Record field-level source moves so projection-aware cleanup skips the moved-from field.
 		if (BindingContext.ResolvedDeclarationMoves.TryGetValue(varDecl, out var declarationMove))
 		{
@@ -665,7 +705,7 @@ internal sealed class StatementEmitter(
 			}
 			else if (declarationMove.ToFieldPathString() is { } movedFieldPath)
 			{
-				Function.MovedFieldPaths.Add(movedFieldPath);
+				cleanup.MarkFieldMoved(Function, movedFieldPath);
 			}
 		}
 
@@ -852,6 +892,7 @@ internal sealed class StatementEmitter(
 				if (declaresOwned)
 				{
 					cleanup.SetLiveFlag(Function, varDecl.Name, true);
+					cleanup.InitializeFieldOwnership(Function, varDecl.Name, typeSymbol);
 					// A fully-initialized owned fixed array (literal or replication) has every
 					// element live; record that so scope-exit cleanup and replacement agree.
 					if (typeSymbol is ArrayTypeSymbol initializedArrayType)
@@ -928,7 +969,10 @@ internal sealed class StatementEmitter(
 			}
 
 			if (infersOwned)
+			{
 				cleanup.SetLiveFlag(Function, varDecl.Name, true);
+				cleanup.InitializeFieldOwnership(Function, varDecl.Name, valTy);
+			}
 		}
 	}
 

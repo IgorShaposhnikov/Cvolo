@@ -20,11 +20,11 @@ internal static class MirStructuralVerifier
 {
 	internal static bool IsValid(MirBody body)
 	{
-		return TryVerifySymbolic(body, out var expected) && body.ExitCleanup is not null
+		return TryVerifySymbolic(body, out var expected, elaborated: true) && body.ExitCleanup is not null
 			&& expected.Count == body.ExitCleanup.Count
 			&& expected.All(pair => body.ExitCleanup.TryGetValue(pair.Key, out var actual)
 				&& !actual.IsDefault && pair.Value.SequenceEqual(actual))
-			&& MirDropRecipes.Matches(body) && new MirCleanupElaboration(body).IsValid();
+			&& new MirCleanupElaboration(body).IsValid();
 	}
 
 	/// <summary>
@@ -32,7 +32,7 @@ internal static class MirStructuralVerifier
 	/// The public graph verification additionally requires the exact
 	/// immutable exit plan, so deleting or changing a plan cannot pass.
 	/// </summary>
-	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup)
+	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
@@ -210,7 +210,8 @@ internal static class MirStructuralVerifier
 
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
-			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup);
+			&& (!elaborated || MirDropRecipes.Matches(body))
+			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated);
 
 		bool VerifyForwardingBody()
 		{
@@ -805,14 +806,15 @@ internal static class MirStructuralVerifier
 						if (!stacked || value is not MirStageMove { RuntimeSelected: false } move
 							|| GetLocal(destination) is not { IsMutable: false, IsParameter: false, IsHeapAllocated: false } local
 							|| !local.Type.Equals(value.Type) || declarations[destination] != registration.Action
-							|| !HirDeferOwnerCapture.SupportsTransport(value.Type, body.StorageShapes))
+							|| !HirDeferOwnerCapture.SupportsTransport(value.Type, body.StorageShapes)
+							|| snapshot.FieldStateCount != HirDeferOwnerCapture.GetFieldStateCount(value.Type, body.StorageShapes))
 							return false;
 
 						source = move.Source;
 					}
 					else
 					{
-						if (value is not MirRead read || !ScalarPrimitiveFacts.IsScalar(value.Type))
+						if (value is not MirRead read || !ScalarPrimitiveFacts.IsScalar(value.Type) || snapshot.FieldStateCount != 0)
 							return false;
 
 						source = read.Place;
@@ -830,6 +832,7 @@ internal static class MirStructuralVerifier
 			{
 				return GetLocal(take.Source) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false } local
 					&& local.Type.Equals(take.Type) && HirDeferOwnerCapture.SupportsTransport(take.Type, body.StorageShapes)
+					&& take.FieldStateCount == HirDeferOwnerCapture.GetFieldStateCount(take.Type, body.StorageShapes)
 					&& cleanup!.AllowsOwnerTake(block.Id, use, take, body);
 			}
 

@@ -1,0 +1,78 @@
+/// <summary>
+/// Feature: Targeted defer transports the live fields of a nested owner.
+/// Repeated activations retain distinct masks, including a move before
+/// registration and a move during the deferred action.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+struct Pair
+{
+    Resource First;
+    Resource Second;
+}
+
+struct Envelope
+{
+    Pair Inner;
+    Resource Extra;
+}
+
+void Consume(Resource value)
+{
+}
+
+int Run(int count)
+{
+    outer:
+    {
+        for (var int i = 0; i < count; i++)
+        {
+            if (i == 2)
+            {
+                return 9;
+            }
+
+            var Envelope owner = Envelope
+            {
+                Inner = Pair { First: Resource { Id: i * 10 + 1 }, Second: Resource { Id: i * 10 + 2 } },
+                Extra = Resource { Id: i * 10 + 3 }
+            };
+            if (i == 0)
+            {
+                Consume(owner.Inner.First);
+            }
+
+            defer outer
+            {
+                Console.WriteLine(owner.Extra.Id + 100);
+                if (owner.Extra.Id > 10)
+                {
+                    Consume(owner.Inner.Second);
+                }
+            }
+        }
+    }
+
+    return 8;
+}
+
+int main()
+{
+    Console.WriteLine(Run(0));
+    Console.WriteLine(Run(1));
+    Console.WriteLine(Run(3));
+    return 0;
+}

@@ -1390,7 +1390,7 @@ internal static class HirVerifier
 		/// <summary>
 		/// Checks distinct invocation storage for the currently admitted
 		/// whole-owner transport. Direct arrays retain their logical slot
-		/// state through the selected move and the activation payload.
+		/// state, and tagged owners retain their selected discriminator.
 		/// </summary>
 		bool ValidDeferOwners(HirDefer defer)
 		{

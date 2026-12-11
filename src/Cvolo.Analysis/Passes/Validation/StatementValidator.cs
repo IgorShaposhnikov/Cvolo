@@ -796,10 +796,7 @@ internal sealed class StatementValidator(
 				return;
 			}
 
-			var resourceType = symbol.Type is ArrayTypeSymbol array ? array.ElementType : symbol.Type;
-			if (!ScalarPrimitiveFacts.IsScalar(symbol.Type.Identity)
-				&& !(resourceType is StructTypeSymbol structure && OwnershipTypeFacts.HasUserDestructor(structure, context)
-					&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity))))
+			if (!ScalarPrimitiveFacts.IsScalar(symbol.Type.Identity) && !SupportsStackedOwnerCapture(symbol.Type))
 			{
 				context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], block.Span,
 					$"Dynamic defer capture transport for '{symbol.Type.Name}' is not implemented.", DiagnosticIds.DynamicDeferCaptureUnsupported);
@@ -819,6 +816,31 @@ internal sealed class StatementValidator(
 		}
 
 		binding.Pending.Clear();
+	}
+
+	/// <summary>
+	/// Selects the currently supported owner transport in the syntax
+	/// adapter. The frozen HIR verifies the corresponding storage shapes.
+	/// Nested projection state is not reconstructed from payload bytes.
+	/// </summary>
+	private bool SupportsStackedOwnerCapture(TypeSymbol type)
+	{
+		if (IsWholeResource(type) || OwnershipStructStatePlan.GetFieldStateCount(type, context) > 0)
+			return true;
+
+		if (type is ArrayTypeSymbol { Size: > 0 } array)
+			return IsWholeResource(array.ElementType);
+
+		return type is UnionTypeSymbol { IsUnsafe: false, IsNpoEligible: false } union
+			&& union.Fields.All(field => field.IsVoidVariant || ScalarPrimitiveFacts.IsScalar(field.Type.Identity)
+				|| field.Type is EnumTypeSymbol || IsWholeResource(field.Type))
+			&& union.Fields.Any(field => !field.IsVoidVariant && IsWholeResource(field.Type));
+
+		bool IsWholeResource(TypeSymbol candidate)
+		{
+			return candidate is StructTypeSymbol structure && OwnershipTypeFacts.HasUserDestructor(structure, context)
+				&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity));
+		}
 	}
 
 	private void CheckStackedDeferExit(BlockStatementSyntax block, DeferSite site, StackedDeferBinding binding, FunctionDeclarationSyntax function)

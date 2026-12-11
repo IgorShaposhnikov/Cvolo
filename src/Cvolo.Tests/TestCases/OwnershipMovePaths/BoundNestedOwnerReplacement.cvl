@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: A replacement of a partially moved struct root or nested
+/// struct field destroys only its remaining live children before
+/// installing the selected source owner.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+struct Pair
+{
+    Resource First;
+    Resource Second;
+}
+
+struct Envelope
+{
+    Pair Inner;
+    Resource Extra;
+}
+
+void Consume(Resource value)
+{
+}
+
+int ReplaceRoot()
+{
+    var Envelope target = Envelope { Inner: Pair { First: Resource { Id: 1 }, Second: Resource { Id: 2 } }, Extra: Resource { Id: 3 } };
+    Consume(target.Inner.First);
+    var Envelope incoming = Envelope { Inner: Pair { First: Resource { Id: 4 }, Second: Resource { Id: 5 } }, Extra: Resource { Id: 6 } };
+    target = incoming;
+    Console.WriteLine("root");
+    return 0;
+}
+
+int ReplaceField()
+{
+    var Envelope target = Envelope { Inner: Pair { First: Resource { Id: 7 }, Second: Resource { Id: 8 } }, Extra: Resource { Id: 9 } };
+    Consume(target.Inner.First);
+    var Pair incoming = Pair { First: Resource { Id: 10 }, Second: Resource { Id: 11 } };
+    target.Inner = incoming;
+    Console.WriteLine("field");
+    return 0;
+}
+
+int main()
+{
+    return ReplaceRoot() + ReplaceField();
+}

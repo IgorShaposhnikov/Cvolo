@@ -579,6 +579,10 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			}
 			else
 			{
+				if (symbol.Type is StructTypeSymbol && OwnershipStructStatePlan.GetFieldStateCount(symbol.Type, context) > 0
+					&& sourcePath.Equals(MovePathBuilder.TryBuild(v.Initializer)) && sourcePath.ToFieldPathString() is not null)
+					TransferStructFacts(sourcePath, root);
+
 				MarkMoved(sourcePath);
 				InvalidateProofsFor(sourcePath.Root);
 				RecordWholeOwnerMove(v.Initializer, sourcePath, scope);
@@ -831,6 +835,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			{
 				TransferArrayFacts(sourcePath, destPath, array, scope);
 			}
+			else if (sourceIsMove && sourcePath is not null && relation == MovePathRelation.Disjoint
+				&& destType is StructTypeSymbol && OwnershipStructStatePlan.GetFieldStateCount(destType, context) > 0
+				&& sourcePath.ToFieldPathString() is not null && destPath.ToFieldPathString() is not null
+				&& sourcePath.Equals(MovePathBuilder.TryBuild(bin.Right)) && destPath.Equals(MovePathBuilder.TryBuild(bin.Left)))
+			{
+				TransferStructFacts(sourcePath, destPath);
+			}
 			else
 			{
 				// Installing a complete value restores all of its owned descendants.
@@ -1039,7 +1050,12 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (hasDirect && direct is OwnershipState.Moved or OwnershipState.Disposed)
 			return direct;
 
-		var anyLive = (hasDirect && direct == OwnershipState.Live) || descendants.Contains(OwnershipState.Live);
+		// An inherited live parent still owns the unaffected siblings when
+		// one deeper field has been moved. Inspect explicit ancestor facts
+		// rather than recursively computing the enclosing aggregate.
+		var inheritedLive = !hasDirect && _state.Where(pair => pair.Key.IsStrictAncestorOf(path))
+			.OrderByDescending(pair => pair.Key.Depth).FirstOrDefault().Value == OwnershipState.Live;
+		var anyLive = inheritedLive || (hasDirect && direct == OwnershipState.Live) || descendants.Contains(OwnershipState.Live);
 		var anyUnavailable = descendants.Exists(state => state != OwnershipState.Live);
 
 		if (anyLive && anyUnavailable)
@@ -1203,6 +1219,27 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 		if (!uniform)
 			_arraysWithPotentiallyUnavailableElements.Add(destination.Root);
+	}
+
+	/// <summary>
+	/// Retains the existing sequential descendant facts when a supported
+	/// struct subtree changes owner. The runtime mask and MIR flow, not
+	/// these legacy facts, determine path-dependent availability.
+	/// </summary>
+	private void TransferStructFacts(MovePath source, MovePath destination)
+	{
+		var descendants = _state.Where(pair => source.IsStrictAncestorOf(pair.Key)).ToArray();
+		foreach (var path in _state.Keys.Where(destination.IsPrefixOf).ToArray())
+		{
+			_state.Remove(path);
+		}
+
+		_state[destination] = OwnershipState.Live;
+		foreach (var (path, state) in descendants)
+		{
+			var target = new MovePath(destination.Root, destination.Steps.Concat(path.Steps.Skip(source.Depth)).ToArray());
+			_state[target] = state;
+		}
 	}
 
 	private bool IsUniformLiveLocalArray(MovePath path, ArrayTypeSymbol arrayType, SymbolTable scope)

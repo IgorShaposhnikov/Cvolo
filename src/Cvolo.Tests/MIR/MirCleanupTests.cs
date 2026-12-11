@@ -718,6 +718,75 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 	}
 
+	/// <summary>
+	/// A tagged owner uses a whole-value move with its frozen logical shape.
+	/// The extracted payload is not a new variant chosen by the cleanup.
+	/// </summary>
+	[Fact]
+	public void TargetedDeferPreservesTaggedOwnerShape()
+	{
+		var (hir, graph) = Lower("Defer/BoundTargetedDeferTagged.cvl", "Run");
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(3, defers.Length);
+		var shapes = new HashSet<Type>();
+		foreach (var defer in defers)
+		{
+			var capture = Assert.Single(defer.OwnerCaptures);
+			var type = hir.Locals[capture.Source.Ordinal].Type;
+			shapes.Add(hir.StorageShapes[type].GetType());
+			var register = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>()),
+				candidate => candidate.Action == defer.Action.Id);
+			var snapshot = Assert.Single(register.Snapshots);
+			Assert.Equal(capture.Destination, snapshot.Destination);
+			var move = Assert.IsType<MirStageMove>(Instruction(graph, snapshot.Value));
+			Assert.Equal(type, move.Type);
+			Assert.Null(move.ArrayState);
+			var entry = graph.Blocks[Assert.Single(graph.CleanupActions, action => action.Scope == defer.Action.Id).Entry.Ordinal];
+			var take = Assert.IsType<MirTakeDeferOwner>(entry.Instructions[1]);
+			Assert.Equal(type, take.Type);
+			Assert.Contains(graph.DropRecipes[type], step => step.Kind == MirDropStepKind.SelectActiveVariant);
+		}
+
+		Assert.Contains(typeof(HirUnionShape), shapes);
+		Assert.Contains(typeof(HirOptionShape), shapes);
+		Assert.Contains(typeof(HirResultShape), shapes);
+	}
+
+	/// <summary>
+	/// Registration and extraction must agree on the complete recursive
+	/// field-state domain; malformed masks cannot be accepted.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void TargetedDeferCarriesNestedFieldState(bool corruptRegistration)
+	{
+		var (hir, graph) = Lower("Defer/BoundTargetedDeferNestedFields.cvl", "Run");
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var capture = Assert.Single(defer.OwnerCaptures);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDeferRegister>().Any());
+		var register = Assert.Single(block.Instructions.OfType<MirDeferRegister>());
+		var snapshot = Assert.Single(register.Snapshots);
+		Assert.Equal(capture.Destination, snapshot.Destination);
+		Assert.Equal(4, snapshot.FieldStateCount);
+		var entry = graph.Blocks[Assert.Single(graph.CleanupActions).Entry.Ordinal];
+		var take = Assert.IsType<MirTakeDeferOwner>(entry.Instructions[1]);
+		Assert.Equal(snapshot.FieldStateCount, take.FieldStateCount);
+		if (corruptRegistration)
+		{
+			var replacement = register with { Snapshots = [snapshot with { FieldStateCount = 0 }] };
+			block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(register), replacement) };
+			graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) };
+		}
+		else
+		{
+			entry = entry with { Instructions = entry.Instructions.SetItem(1, take with { FieldStateCount = 3 }) };
+			graph = graph with { Blocks = graph.Blocks.SetItem(entry.Id.Ordinal, entry) };
+		}
+
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

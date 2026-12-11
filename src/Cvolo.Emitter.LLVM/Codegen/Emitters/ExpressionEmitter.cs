@@ -839,6 +839,9 @@ internal sealed class ExpressionEmitter(
 	/// </summary>
 	private LLVMValueRef EmitAssignment(BinaryExpressionSyntax bin)
 	{
+		if (TryEmitStructOwnerReplacement(bin) is { } structPayload)
+			return structPayload;
+
 		if (BindingContext.ResolvedAssignments.TryGetValue(bin, out var selected)
 			&& selected.DestinationType is ArrayTypeSymbol array
 			&& selected.SourceMovePath is { Depth: 0 } source && selected.DestinationMovePath is { Depth: 0 } destination
@@ -872,6 +875,40 @@ internal sealed class ExpressionEmitter(
 		}
 
 		return EmitAssignStore(bin);
+	}
+
+	/// <summary>
+	/// Reuses the existing field-state transport for a selected disjoint
+	/// replacement between directly tracked local struct places. Stage
+	/// the RHS before destroying the old destination and publish the
+	/// actual mask rather than restoring every descendant to live.
+	/// </summary>
+	private LLVMValueRef? TryEmitStructOwnerReplacement(BinaryExpressionSyntax bin)
+	{
+		if (!BindingContext.ResolvedAssignments.TryGetValue(bin, out var selected)
+			|| selected.DestinationType is not StructTypeSymbol structure || cleanup.GetStructFieldStateCount(structure) == 0
+			|| selected.MovePathRelation != MovePathRelation.Disjoint
+			|| selected.SourceMovePath is not { } source || selected.DestinationMovePath is not { } destination
+			|| !IsDirectStructPlace(bin.Left, destination) || !IsDirectStructPlace(bin.Right, source)
+			|| source.ToFieldPathString() is not { } sourcePath || destination.ToFieldPathString() is not { } destinationPath
+			|| !cleanup.HasStructFieldState(Function, sourcePath, structure) || !Function.LiveFlags.ContainsKey(destinationPath))
+			return null;
+
+		var destinationAddress = aggregates.GetFieldPointer(bin.Left).ptr;
+		var sourceAddress = aggregates.GetFieldPointer(bin.Right).ptr;
+		var (payload, state) = cleanup.StageStructOwner(Function, sourcePath, structure, sourceAddress);
+		cleanup.EmitGuardedByLiveFlag(Function, destinationPath,
+			() => cleanup.EmitTrackedReplacementCleanup(Function, destinationAddress, structure, destinationPath));
+		cleanup.InstallStructOwner(Function, destinationPath, structure, destinationAddress, payload, state);
+		return payload;
+
+		bool IsDirectStructPlace(ExpressionSyntax expression, MovePath path)
+		{
+			return expression is IdentifierExpressionSyntax or MemberAccessExpressionSyntax
+				&& path.Equals(MovePathBuilder.TryBuild(expression))
+				&& Function.VariableTypes.TryGetValue(path.Root, out var rootType) && rootType is StructTypeSymbol
+				&& Function.Locals.ContainsKey(path.Root) && !Function.HeapAllocatedVars.Contains(path.Root);
+		}
 	}
 
 	/// <summary>
@@ -1514,7 +1551,7 @@ internal sealed class ExpressionEmitter(
 			if (sourcePath.Depth == 0)
 			{
 				// Whole-local source: clear its runtime liveness flag so cleanup skips it. Only
-				// touch flags that already exist; per-field projections never get flags.
+				// touch flags that already exist.
 				if (Function.LiveFlags.ContainsKey(sourcePath.Root))
 					cleanup.SetLiveFlag(Function, sourcePath.Root, false);
 				// A whole-array move transfers every element, so the source's element flags must
@@ -1525,7 +1562,7 @@ internal sealed class ExpressionEmitter(
 			}
 			else if (sourcePath.ToFieldPathString() is { } movedFieldPath)
 			{
-				Function.MovedFieldPaths.Add(movedFieldPath);
+				cleanup.MarkFieldMoved(Function, movedFieldPath);
 			}
 		}
 
@@ -1577,8 +1614,15 @@ internal sealed class ExpressionEmitter(
 			&& fieldPath.ToFieldPathString() is { } trackedField
 			&& Function.VariableTypes.TryGetValue(fieldPath.Root, out var rootStorage) && rootStorage is StructTypeSymbol)
 		{
-			if (operation.DestinationCleanupPlan is DestinationCleanupPlan.WholeLive or DestinationCleanupPlan.ProjectionAware)
+			if (Function.LiveFlags.ContainsKey(trackedField) && cleanup.TypeRequiresDestruction(destinationType))
+			{
+				cleanup.EmitGuardedByLiveFlag(Function, trackedField,
+					() => cleanup.EmitTrackedReplacementCleanup(Function, destinationPtr, destinationType, trackedField));
+			}
+			else if (operation.DestinationCleanupPlan is DestinationCleanupPlan.WholeLive or DestinationCleanupPlan.ProjectionAware)
+			{
 				cleanup.EmitTrackedReplacementCleanup(Function, destinationPtr, destinationType, trackedField);
+			}
 
 			cleanup.RestoreFieldOwnership(Function, trackedField);
 			return;
