@@ -6,7 +6,7 @@ int main()
 {
 	var int[3] values = { 10, 20, 30 };
 	ref first = ref values[0];
-	ref int alias = first;
+	ref int retainedRef = first;
 	refvar second = refvar values[0];
-	return alias + second;
+	return retainedRef + second;
 }

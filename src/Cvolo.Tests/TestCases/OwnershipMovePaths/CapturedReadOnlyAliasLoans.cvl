@@ -9,18 +9,18 @@ int Calculate(int firstIndex, int secondIndex)
 	var int[3] values = { 10, 20, 30 };
 	var i = firstIndex;
 	ref first = ref values[i];
-	ref int alias = first;
+	ref int retainedRef = first;
 	i = 1;
 	refvar second = refvar values[secondIndex];
-	return alias + second;
+	return retainedRef + second;
 }
 
 int MultipleCopies(int firstIndex, int secondIndex)
 {
 	var int[3] values = { 10, 20, 30 };
 	ref first = ref values[firstIndex];
-	ref int alias = first;
-	ref int retained = alias;
+	ref int retainedRef = first;
+	ref int retained = retainedRef;
 	refvar second = refvar values[secondIndex];
 	return first + retained + second;
 }
@@ -29,9 +29,9 @@ int KnownDistinct()
 {
 	var int[3] values = { 10, 20, 30 };
 	ref first = ref values[0];
-	ref int alias = first;
+	ref int retainedRef = first;
 	refvar second = refvar values[1];
-	return alias + second;
+	return retainedRef + second;
 }
 
 int main()

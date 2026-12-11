@@ -9,10 +9,10 @@ int Calculate(int firstIndex, int secondIndex)
 	var int[3] values = { 10, 20, 30 };
 	var i = firstIndex;
 	ref first = ref values[i];
-	ref int alias = first;
+	ref int retainedRef = first;
 	i = 1;
 	refvar second = refvar values[secondIndex];
-	return alias + second;
+	return retainedRef + second;
 }
 
 int main()
