@@ -522,6 +522,48 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A writable loan following two live readonly loans must compare
+	/// both captured indices. The readonly pair itself needs no conflict
+	/// check. Removing either obligation or its capture is invalid.
+	/// </summary>
+	[Theory]
+	[InlineData(0, false)]
+	[InlineData(1, false)]
+	[InlineData(0, true)]
+	[InlineData(1, true)]
+	public void CapturedIndexConflictSetRequiresEveryLiveLoan(int omitted, bool removeCapture)
+	{
+		var (hir, graph) = Lower("CapturedIndexThreeLoans", "Calculate");
+		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(3, loans.Length);
+		Assert.Empty(loans[0].ConflictingLoans);
+		Assert.Empty(loans[1].ConflictingLoans);
+		Assert.Equal(loans.Take(2).Select(loan => loan.Id), loans[2].ConflictingLoans);
+		var guard = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirIndexConflictBranch>());
+		Assert.Equal(2, guard.ConflictingLoans.Length);
+		Assert.Equal(3, graph.Blocks.Count(block => block.Terminator is MirLiveBranch));
+		var target = graph.Blocks[guard.Disjoint.Target.Ordinal];
+		var current = Assert.IsType<MirBorrow>(target.Instructions[0]);
+		Assert.Equal(guard.ConflictingLoans.ToArray(), current.ConflictingLoans.ToArray());
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+
+		var changed = target with { Instructions = target.Instructions.SetItem(0,
+			current with { ConflictingLoans = current.ConflictingLoans.RemoveAt(omitted) }) };
+		var invalid = graph with { Blocks = graph.Blocks.SetItem(target.Id.Ordinal, changed) };
+		if (removeCapture)
+		{
+			var site = guard.ConflictingLoans[omitted];
+			var block = invalid.Blocks[site.Block.Ordinal];
+			var previous = Assert.IsType<MirBorrow>(block.Instructions[site.Ordinal]);
+			var altered = block with { Instructions = block.Instructions.SetItem(site.Ordinal, previous with { CapturesIndex = false }) };
+			invalid = invalid with { Blocks = invalid.Blocks.SetItem(block.Id.Ordinal, altered) };
+		}
+
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalid, scopes, out _));
+	}
+
+	/// <summary>
 	/// A graph may not remove the selected comparison or substitute an
 	/// unrelated captured value for the earlier loan.
 	/// </summary>

@@ -478,6 +478,37 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// P04 checks the complete finite conflict set using original
+	/// indices, while compatible readonly loans need no comparison.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedIndexThreeLoans", "-O0", false)]
+	[InlineData("CapturedIndexThreeLoans", "-O3", false)]
+	[InlineData("CapturedIndexFirstConflictPanic", "-O0", true)]
+	[InlineData("CapturedIndexFirstConflictPanic", "-O3", true)]
+	[InlineData("CapturedIndexSecondConflictPanic", "-O0", true)]
+	[InlineData("CapturedIndexSecondConflictPanic", "-O3", true)]
+	public void CapturedIndexThreeLoansCheckAllConflicts(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+			Assert.DoesNotContain("drop=", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("drop=3\ndrop=2\ndrop=1\nsum=6\ndrop=3\ndrop=2\ndrop=1\nshared=5", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
 	[Theory]
 	[InlineData("CapturedIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedIndexUnknownAliasFail", "CVL4001")]
