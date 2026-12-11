@@ -17,6 +17,12 @@ public sealed record SelectedTryStep(string OkType, string ErrorKey, bool IsRaw,
 	/// at the end of the entire try body.
 	/// </summary>
 	public bool DiscardOwnedResult { get; init; }
+
+	/// <summary>
+	/// The checked value step transfers its whole active success owner.
+	/// The temporary Result no longer owns that payload after the read.
+	/// </summary>
+	public bool ConsumeOwnedSuccess { get; init; }
 }
 
 public sealed record SelectedTryCatch(CatchClauseSyntax Clause, string? ErrorKey, string? Variant, bool CoversError = false);
@@ -36,6 +42,14 @@ public sealed record SelectedTryExecution(BlockStatementSyntax Body, IReadOnlyDi
 	/// success region after its registered defers have run.
 	/// </summary>
 	public IReadOnlyList<BreakStatementSyntax> ErrorExits { get; init; } = [];
+
+	/// <summary>
+	/// Exact generated consuming success reads and their temporary roots.
+	/// This is a projection of the selected checked transfer, not a
+	/// permission to consume an arbitrary Result member.
+	/// </summary>
+	public IReadOnlyDictionary<MemberAccessExpressionSyntax, string> ConsumedSuccessPayloads { get; init; }
+		= new Dictionary<MemberAccessExpressionSyntax, string>(ReferenceEqualityComparer.Instance);
 }
 
 /// <summary>

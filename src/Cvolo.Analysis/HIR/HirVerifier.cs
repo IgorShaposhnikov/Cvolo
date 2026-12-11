@@ -1036,13 +1036,10 @@ internal static class HirVerifier
 						|| body.StorageShapes.GetValueOrDefault(resultCall.Type) is not HirResultShape resultShape || resultShape != step.Selection.Shape)
 						return false;
 
-					// The finite checked-owner seam consumes a whole Result. Raw
-					// storage keeps its active payload; checked discard releases
-					// it. Checked extraction needs a selected payload-transfer
-					// contract in the compatibility execution view as well.
+					// Whole-resource Ok transfers are admitted only with a
+					// non-owning error payload and no nested partial-state mask.
 					if (IsOwned(body, resultShape.Type)
-						&& (step.Selection.Disposition == HirResultDisposition.CheckedValue
-							|| !IsWholeFallbackPayload(body, resultShape.Ok.Payload) || IsOwned(body, resultShape.Err.Payload)))
+						&& (!IsWholeFallbackPayload(body, resultShape.Ok.Payload) || IsOwned(body, resultShape.Err.Payload)))
 						return false;
 
 					var consumed = step.Selection.Disposition == HirResultDisposition.Raw ? resultShape.Type : resultShape.Ok.Payload;
@@ -1061,9 +1058,16 @@ internal static class HirVerifier
 						if (step.Local is { } destinationId && (Local(destinationId) is not { IsParameter: false } success || !success.Type.Equals(consumed)))
 							return false;
 
-						if (step.Place is { } destinationPlace && (Use(destinationPlace) is not HirPlace { IsWritable: true } target
-							|| !target.Type.Equals(consumed) || destinationPlace.Ordinal <= step.Call.Ordinal))
-							return false;
+						if (step.Place is { } destinationPlace)
+						{
+							if (Use(destinationPlace) is not HirPlace { IsWritable: true } target
+								|| !target.Type.Equals(consumed) || destinationPlace.Ordinal <= step.Call.Ordinal)
+								return false;
+
+							if (step.Selection.Disposition == HirResultDisposition.CheckedValue && IsOwned(body, consumed)
+								&& (target is not HirLocalPlace direct || Local(direct.Local) is not { IsParameter: false }))
+								return false;
+						}
 					}
 
 					break;

@@ -58,6 +58,7 @@ public sealed class TryCatchRewriter(
 	private readonly Dictionary<IsPatternExpressionSyntax, string> _selectedGuards = new(ReferenceEqualityComparer.Instance);
 	private readonly List<SelectedTryHandler> _selectedHandlers = [];
 	private readonly List<BreakStatementSyntax> _selectedErrorExits = [];
+	private readonly Dictionary<MemberAccessExpressionSyntax, string> _selectedSuccessPayloads = new(ReferenceEqualityComparer.Instance);
 	private SelectedTryExecution? _execution;
 
 	private int _tempCounter;
@@ -228,6 +229,7 @@ public sealed class TryCatchRewriter(
 		_selectedGuards.Clear();
 		_selectedHandlers.Clear();
 		_selectedErrorExits.Clear();
+		_selectedSuccessPayloads.Clear();
 		_execution = null;
 		try
 		{
@@ -397,7 +399,8 @@ public sealed class TryCatchRewriter(
 				new Dictionary<IsPatternExpressionSyntax, string>(_selectedGuards, ReferenceEqualityComparer.Instance),
 				scalarDecls.ToArray(), labeledBlock.Body, _selectedHandlers.ToArray(), tryStmt.FinallyBody)
 			{
-				ErrorExits = _selectedErrorExits.ToArray()
+				ErrorExits = _selectedErrorExits.ToArray(),
+				ConsumedSuccessPayloads = new Dictionary<MemberAccessExpressionSyntax, string>(_selectedSuccessPayloads, ReferenceEqualityComparer.Instance)
 			};
 			return executionBody;
 		}
@@ -755,10 +758,11 @@ public sealed class TryCatchRewriter(
 			_selectedErrorExits.Add(errorExit);
 
 		ElseClauseSyntax? elseClause = null;
+		MemberAccessExpressionSyntax? successPayload = null;
 		if (dst is not null)
 		{
-			var okAssign = new ExpressionStatementSyntax(span,
-				new BinaryExpressionSyntax(span, dst, "=", MemberField(resName, "Ok", _selected is null ? null : operand.Span)));
+			successPayload = MemberField(resName, "Ok", _selected is null ? null : operand.Span);
+			var okAssign = new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, dst, "=", successPayload));
 			elseClause = new ElseClauseSyntax(span, new BlockStatementSyntax(span, [okAssign]));
 		}
 
@@ -776,9 +780,14 @@ public sealed class TryCatchRewriter(
 		};
 		if (declaration is not null)
 		{
+			successPayload = MemberField(resName, "Ok", operand.Span);
 			statements.Add(new VariableDeclarationSyntax(declaration.Span, declaration.IsMutable, declaration.Type, declaration.Name,
-				MemberField(resName, "Ok", operand.Span), declaration.IsExplicitVal));
+				successPayload, declaration.IsExplicitVal));
 		}
+
+		if (successPayload is not null && operand is CallExpressionSyntax checkedCall && _selected is not null
+			&& _selected.Steps.TryGetValue(checkedCall, out var checkedStep) && checkedStep.ConsumeOwnedSuccess)
+			_selectedSuccessPayloads.Add(successPayload, resName);
 
 		// Keep a discarded owning Result in its own full-expression
 		// scope. On Ok it is destroyed before the next step; on Err the

@@ -98,7 +98,11 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			(destination ?? (discard ? null : ok.Type))?.Identity, cleanup is null ? [] : [.. cleanup.Statements.Select(Origin)]));
 		_loweringSteps.Add(call, new SelectedTryStep(ok.Type.Name, ErrorKey(err.Type), raw, cleanup)
 		{
-			DiscardOwnedResult = disposition == HirResultDisposition.CheckedDiscard && OwnershipTypeFacts.NeedsDestruction(result, context)
+			DiscardOwnedResult = disposition == HirResultDisposition.CheckedDiscard && OwnershipTypeFacts.NeedsDestruction(result, context),
+			ConsumeOwnedSuccess = disposition == HirResultDisposition.CheckedValue
+				&& ok.Type is StructTypeSymbol resource && OwnershipTypeFacts.HasUserDestructor(resource, context)
+				&& resource.Fields.All(field => !OwnershipTypeFacts.NeedsDestruction(field.Type, context))
+				&& !OwnershipTypeFacts.NeedsDestruction(err.Type, context)
 		});
 		return raw ? result : ok.Type;
 	}

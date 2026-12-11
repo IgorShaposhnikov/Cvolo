@@ -1082,6 +1082,64 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, ok) }, out _));
 	}
 
+	/// <summary>
+	/// A checked success transfers the active owner into new storage or a
+	/// captured replacement destination. Err does not install a value or
+	/// begin replacement, so a previous destination owner remains live.
+	/// </summary>
+	[Theory]
+	[InlineData("RunCheckedDeclaration", false)]
+	[InlineData("RunCheckedReplacement", true)]
+	public void CheckedSuccessTransfersWholeOwner(string name, bool replacement)
+	{
+		var (hir, graph) = Lower("BoundCheckedOwnerTransfer", name, prepareExecution: true);
+		var step = Assert.Single(hir.Operations.OfType<HirTryStep>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		Assert.IsType<MirInvoke>(Value(graph, branch.Result));
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var payload = Assert.Single(ok.Instructions.OfType<MirResultPayload>());
+		var error = Assert.Single(err.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(branch.Result, payload.Result);
+		Assert.Equal(branch.Result, error.Result);
+		Assert.Equal(step.Selection.Shape.Ok.Ordinal, payload.VariantOrdinal);
+		Assert.Equal(step.Selection.Shape.Err.Ordinal, error.VariantOrdinal);
+		var value = new MirValueId(ok.Id, ok.Instructions.IndexOf(payload));
+		Assert.True(MirTypeContracts.IsOwned(payload.Type, graph.StorageShapes));
+		Assert.Empty(ok.Instructions.OfType<MirDiscardOwner>());
+		Assert.Empty(err.Instructions.OfType<MirBeginReplacement>());
+
+		if (replacement)
+		{
+			Assert.Null(step.Local);
+			Assert.NotNull(step.Place);
+			var begin = Assert.Single(ok.Instructions.OfType<MirBeginReplacement>());
+			Assert.Equal(value, begin.Staged);
+			Assert.IsType<MirLocalAddress>(Place(graph, begin.Destination));
+			Assert.Equal(DestinationCleanupPlan.ConditionalProjectionAware, begin.Cleanup);
+			var index = ok.Instructions.IndexOf(begin);
+			Assert.Equal(begin.Destination, Assert.IsType<MirDestroyOld>(ok.Instructions[index + 1]).Destination);
+			Assert.Equal(value, Assert.IsType<MirInstallReplacement>(ok.Instructions[index + 2]).Staged);
+			Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(ok.Instructions[index + 3]).Destination);
+
+			var omitted = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+			var invalid = ok with { Instructions = ok.Instructions.SetItem(index, omitted) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, invalid) }, out _));
+		}
+		else
+		{
+			Assert.NotNull(step.Local);
+			var initialize = Assert.Single(ok.Instructions.OfType<MirInitialize>());
+			Assert.Equal(step.Local!.Value, initialize.Local);
+			Assert.Equal(value, initialize.Value);
+			Assert.DoesNotContain(err.Instructions.OfType<MirInitialize>(), initialization => initialization.Local == initialize.Local);
+		}
+
+		var inactive = payload with { VariantOrdinal = error.VariantOrdinal };
+		ok = ok with { Instructions = ok.Instructions.SetItem(value.Ordinal, inactive) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, ok) }, out _));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

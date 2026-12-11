@@ -15,7 +15,7 @@ public sealed partial class BindingContext
 	private readonly HashSet<IsPatternExpressionSyntax> _executableResultGuards = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, SelectedCatchExecution> _executableCatchSeams = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<CatchExpressionSyntax, HirCatchExpressionPlan> _boundCatchExpressions = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<MemberAccessExpressionSyntax, string> _consumedCatchPayloads = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<MemberAccessExpressionSyntax, string> _consumedResultPayloads = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Enables the private execution projection for source try statements left
@@ -33,7 +33,7 @@ public sealed partial class BindingContext
 		{
 			_boundTryPlans.Remove(statement);
 			if (_executableTries.Remove(statement, out var previous))
-				_executableResultGuards.ExceptWith(previous.ResultGuards.Keys);
+				RemoveExecutableTryFacts(previous);
 		}
 		else
 		{
@@ -48,8 +48,28 @@ public sealed partial class BindingContext
 
 	internal void PublishExecutableTry(TryStatementSyntax statement, SelectedTryExecution lowered)
 	{
+		if (_executableTries.TryGetValue(statement, out var previous))
+			RemoveExecutableTryFacts(previous);
+
 		_executableTries[statement] = lowered;
 		_executableResultGuards.UnionWith(lowered.ResultGuards.Keys);
+		foreach (var (payload, owner) in lowered.ConsumedSuccessPayloads)
+		{
+			_consumedResultPayloads.Add(payload, owner);
+		}
+	}
+
+	/// <summary>
+	/// A replaced execution view cannot retain authority over generated
+	/// guards or consuming reads from its previous binding.
+	/// </summary>
+	private void RemoveExecutableTryFacts(SelectedTryExecution previous)
+	{
+		_executableResultGuards.ExceptWith(previous.ResultGuards.Keys);
+		foreach (var payload in previous.ConsumedSuccessPayloads.Keys)
+		{
+			_consumedResultPayloads.Remove(payload);
+		}
 	}
 
 	internal SelectedTryExecution? GetExecutableTryPlan(TryStatementSyntax statement)
@@ -82,7 +102,7 @@ public sealed partial class BindingContext
 		{
 			_executableResultGuards.Remove(previous.Guard);
 			if (previous.SuccessPayload is { } payload)
-				_consumedCatchPayloads.Remove(payload);
+				_consumedResultPayloads.Remove(payload);
 		}
 
 		if (plan is null || execution is null)
@@ -94,16 +114,16 @@ public sealed partial class BindingContext
 		if (execution.SuccessPayload is { } success
 			&& VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
 			&& result.FindField("Ok") is { } ok && OwnershipTypeFacts.NeedsDestruction(ok.Type, this))
-			_consumedCatchPayloads.Add(success, execution.Temporary.Name);
+			_consumedResultPayloads.Add(success, execution.Temporary.Name);
 	}
 
 	/// <summary>
 	/// Returns the temporary whose active payload is transferred by this
-	/// exact selected catch read. Ordinary union member access is excluded.
+	/// exact selected checked or catch read. Ordinary union member access is excluded.
 	/// </summary>
-	public string? GetConsumedCatchPayloadOwner(MemberAccessExpressionSyntax expression)
+	public string? GetConsumedResultPayloadOwner(MemberAccessExpressionSyntax expression)
 	{
-		return _consumedCatchPayloads.GetValueOrDefault(expression);
+		return _consumedResultPayloads.GetValueOrDefault(expression);
 	}
 
 	/// <summary>
