@@ -99,15 +99,14 @@ public sealed class MirBackingTests : CompilerTestBase
 		var allocations = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
 		Assert.Equal(3, allocations.Length);
 		var returns = hir.Operations.OfType<HirReturn>().ToArray();
-		Assert.Equal(new HirLocalId?[] { allocations[0].Local, allocations[1].Local }, returns.Select(returned => returned.TransferredBacking));
+		Assert.Equal(new HirLocalId?[] { allocations[0].Local, allocations[1].Local }, returns.Select(returned => (HirLocalId?)Assert.Single(returned.TransferredBackings)));
 
 		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
 		Assert.Equal(2, exits.Length);
 		foreach (var block in exits)
 		{
 			var returned = Assert.IsType<MirReturn>(block.Terminator);
-			Assert.True(returned.TransferredBacking.HasValue);
-			var reservation = returned.TransferredBacking.Value;
+			var reservation = Assert.Single(returned.TransferredBackings);
 			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
 			var borrow = Assert.IsType<MirBorrow>(Instruction(graph, returned.Value!.Value));
 			var address = Assert.IsType<MirLocalAddress>(graph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]);
@@ -118,8 +117,8 @@ public sealed class MirBackingTests : CompilerTestBase
 
 			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
 				.Single(item => item.instruction is MirHeapReserve reserve && reserve.Local == allocations[2].Local);
-			var invalid = returned with { TransferredBacking = new MirPlaceId(wrong.candidate.Id, wrong.ordinal) };
-			var omitted = returned with { TransferredBacking = null };
+			var invalid = returned with { TransferredBackings = [new MirPlaceId(wrong.candidate.Id, wrong.ordinal)] };
+			var omitted = returned with { TransferredBackings = [] };
 			foreach (var fault in new[] { invalid, omitted })
 			{
 				var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = fault }) };
@@ -128,7 +127,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		}
 
 		var first = returns[0];
-		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(first.Id.Ordinal, first with { TransferredBacking = allocations[2].Local }) }));
+		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(first.Id.Ordinal, first with { TransferredBackings = [allocations[2].Local] }) }));
 	}
 
 	/// <summary>
@@ -142,11 +141,11 @@ public sealed class MirBackingTests : CompilerTestBase
 		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
 		Assert.Equal(3, owners.Length);
 		var returns = hir.Operations.OfType<HirReturn>().ToArray();
-		Assert.Equal(new HirLocalId?[] { owners[0].Local, owners[1].Local }, returns.Select(returned => returned.TransferredBacking));
+		Assert.Equal(new HirLocalId?[] { owners[0].Local, owners[1].Local }, returns.Select(returned => (HirLocalId?)Assert.Single(returned.TransferredBackings)));
 		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirReturn))
 		{
 			var returned = Assert.IsType<MirReturn>(block.Terminator);
-			var selected = returned.TransferredBacking!.Value;
+			var selected = Assert.Single(returned.TransferredBackings);
 			var reserve = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]);
 			var read = Assert.IsType<MirRead>(Instruction(graph, returned.Value!.Value));
 			var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]);
@@ -159,9 +158,53 @@ public sealed class MirBackingTests : CompilerTestBase
 			// plausible but cannot pass actual origin verification.
 			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
 				.Single(item => item.instruction is MirHeapReserve allocation && allocation.Local == owners[2].Local);
-			var changed = returned with { TransferredBacking = new MirPlaceId(wrong.candidate.Id, wrong.ordinal) };
+			var changed = returned with { TransferredBackings = [new MirPlaceId(wrong.candidate.Id, wrong.ordinal)] };
 			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = changed }) };
 			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+		}
+	}
+
+	/// <summary>
+	/// A returned aggregate transfers the exact distinct dependencies
+	/// of its fields or selected variant, not every possible payload.
+	/// </summary>
+	[Theory]
+	[InlineData("BuildPair", 2)]
+	[InlineData("BuildOptional", 2)]
+	public void AggregateReturnsTransferDistinctActiveBackings(string function, int count)
+	{
+		var (hir, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirReturn))
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var value = Instruction(graph, returned.Value!.Value);
+			var selected = returned.TransferredBackings.Select(id =>
+				Assert.IsType<MirHeapReserve>(graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal]).Local).ToArray();
+			if (value is MirTaggedValue { Payload: null })
+			{
+				Assert.Empty(selected);
+			}
+			else
+			{
+				Assert.Equal(count, selected.Length);
+				Assert.Equal(owners.Take(count).Select(owner => owner.Local), selected);
+			}
+
+			Assert.Equal(owners.Reverse().Where(owner => !selected.Contains(owner.Local)).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			if (selected.Length == 0)
+				continue;
+
+			var omitted = returned with { TransferredBackings = returned.TransferredBackings.RemoveAt(0) };
+			var duplicate = returned with { TransferredBackings = returned.TransferredBackings.Add(returned.TransferredBackings[0]) };
+			foreach (var fault in new[] { omitted, duplicate })
+			{
+				var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = fault }) };
+				Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
+			}
 		}
 	}
 

@@ -12,25 +12,26 @@ namespace Cvolo.Analysis.Ownership;
 /// A bounded compatibility proof for direct unbound heap returns before
 /// escaping backing is represented by HIR/MIR. Only fresh root-scope
 /// objects initialized with scalar literals, immutable readonly aliases,
-/// scalar condition parameters and direct return edges are admitted.
-/// Calls, mutation, nested allocation and captures remain opaque.
+/// scalar condition parameters and inline aggregate returns are admitted.
+/// Only active initializer fields contribute backing obligations. Calls,
+/// mutation, nested allocation and captures remain opaque.
 /// The selected declaration is the owner, not the reference result type.
 /// </summary>
 internal static class DirectHeapReturnPlan
 {
-	internal static IReadOnlyDictionary<ReturnStatementSyntax, VariableDeclarationSyntax>? TryBind(BindingContext context, FunctionDeclarationSyntax function)
+	internal static IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? TryBind(BindingContext context, FunctionDeclarationSyntax function)
 	{
 		if (context.Diagnostics.HasErrors
 			|| !context.DeclaredFunctionSymbols.TryGetValue(function, out var callable)
 			|| callable.SafetyTier != SafetyTier.Unbound || callable.CallableKind != CallableKind.Free
-			|| callable.ReturnType is not PointerTypeSymbol reference
+			|| callable.ReturnType is not (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol)
 			|| callable.Parameters.Any(parameter => !parameter.Type.Equals(TypeSymbol.Bool)))
 			return null;
 
 		var parameters = callable.Parameters.Select(parameter => parameter.Name).ToHashSet(StringComparer.Ordinal);
 		var owners = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
 		var aliases = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
-		var returns = new Dictionary<ReturnStatementSyntax, VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+		var returns = new Dictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
 		var statements = function.Body.Statements;
 		var index = 0;
 		for (; index < statements.Count && statements[index] is VariableDeclarationSyntax declaration; index++)
@@ -75,23 +76,23 @@ internal static class DirectHeapReturnPlan
 				return null;
 		}
 
-		return returns.Count > 0 ? new System.Collections.ObjectModel.ReadOnlyDictionary<ReturnStatementSyntax, VariableDeclarationSyntax>(returns) : null;
+		return returns.Values.Any(selected => selected.Count > 0)
+			? new System.Collections.ObjectModel.ReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(returns) : null;
 
 		bool BindExit(SyntaxNode node)
 		{
 			switch (node)
 			{
-				case ReturnStatementSyntax { Expression: BorrowExpressionSyntax { Expression: IdentifierExpressionSyntax identifier } borrow } returned:
-					if (borrow.IsMutable != reference.IsMutable || !owners.TryGetValue(identifier.Name, out var owner)
-						|| !context.VariableSymbols[owner].Type.Equals(reference.ReferencedType))
+				case ReturnStatementSyntax { Expression: { } expression } returned:
+				{
+					var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+					if (!Collect(expression, callable.ReturnType, selected))
 						return false;
 
-					return returns.TryAdd(returned, owner);
-
-				case ReturnStatementSyntax { Expression: IdentifierExpressionSyntax alias } aliasReturn:
-					return !reference.IsMutable && aliases.TryGetValue(alias.Name, out var selectedOwner)
-						&& context.VariableSymbols[selectedOwner].Type.Equals(reference.ReferencedType)
-						&& returns.TryAdd(aliasReturn, selectedOwner);
+					// Repeated references to one object transfer its allocation
+					// once. Order follows the allocation declarations.
+					return returns.TryAdd(returned, Array.AsReadOnly(owners.Values.Where(selected.Contains).ToArray()));
+				}
 
 				case IfStatementSyntax { Condition: IdentifierExpressionSyntax condition } branch:
 					return parameters.Contains(condition.Name) && BindExit(branch.ThenStatement)
@@ -103,6 +104,58 @@ internal static class DirectHeapReturnPlan
 				default:
 					return false;
 			}
+		}
+
+		bool Collect(ExpressionSyntax expression, TypeSymbol type, HashSet<VariableDeclarationSyntax> selected)
+		{
+			if (type is PointerTypeSymbol reference)
+			{
+				var owner = expression switch
+				{
+					BorrowExpressionSyntax { Expression: IdentifierExpressionSyntax identifier } borrow when borrow.IsMutable == reference.IsMutable
+						=> owners.GetValueOrDefault(identifier.Name),
+					IdentifierExpressionSyntax alias when !reference.IsMutable => aliases.GetValueOrDefault(alias.Name),
+					_ => null
+				};
+				if (owner is null || !context.VariableSymbols[owner].Type.Equals(reference.ReferencedType))
+					return false;
+
+				selected.Add(owner);
+				return true;
+			}
+
+			if (expression is StructInitializationExpressionSyntax aggregate)
+			{
+				if (type is StructTypeSymbol structure && !structure.HasDestructor
+					&& context.ResolvedStructInitializers.TryGetValue(aggregate, out var fields)
+					&& fields.Type.Equals(structure) && fields.Ordinals.Length == aggregate.Initializers.Count
+					&& fields.Ordinals.Length == structure.Fields.Count)
+				{
+					for (var index = 0; index < fields.Ordinals.Length; index++)
+					{
+						var field = structure.Fields[fields.Ordinals[index]];
+						if (field.IsCycleCut || field.Type is PointerTypeSymbol { IsMutable: true }
+							|| !Collect(aggregate.Initializers[index].Expression, field.Type, selected))
+							return false;
+					}
+
+					return true;
+				}
+
+				if (type is UnionTypeSymbol { IsUnsafe: false, IsNpoEligible: false } union
+					&& aggregate.Initializers.Count == 1
+					&& context.ResolvedTaggedInitializers.TryGetValue(aggregate.Initializers[0], out var variant)
+					&& variant.Type.Equals(union))
+				{
+					return Collect(aggregate.Initializers[0].Expression, union.Fields[variant.Ordinal].Type, selected);
+				}
+
+				return false;
+			}
+
+			return type.Equals(TypeSymbol.Int) && expression is IntegerLiteralExpressionSyntax
+				|| type.Equals(TypeSymbol.Bool) && expression is BooleanLiteralExpressionSyntax
+				|| type.Equals(TypeSymbol.Void) && expression is VoidLiteralExpressionSyntax;
 		}
 	}
 }

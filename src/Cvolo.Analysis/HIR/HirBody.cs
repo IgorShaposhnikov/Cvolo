@@ -787,10 +787,10 @@ internal sealed record HirHeapDeclaration(HirOperationId Id, HirOrigin Origin, H
 internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin)
 {
 	/// <summary>
-	/// The selected direct heap owner whose allocation responsibility
-	/// leaves this function with the returned reference.
+	/// The distinct heap owners whose allocation responsibilities leave
+	/// this function with the returned reference or aggregate.
 	/// </summary>
-	internal HirLocalId? TransferredBacking { get; init; }
+	internal ImmutableArray<HirLocalId> TransferredBackings { get; init; } = [];
 }
 /// <summary>
 /// A console formatting statement evaluates its value once and formats

@@ -551,10 +551,10 @@ internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminat
 internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin)
 {
 	/// <summary>
-	/// The exact published reservation whose release obligation is
+	/// The distinct published reservations whose release obligations are
 	/// transferred by this return, rather than discharged locally.
 	/// </summary>
-	internal MirPlaceId? TransferredBacking { get; init; }
+	internal ImmutableArray<MirPlaceId> TransferredBackings { get; init; } = [];
 
 	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
 }

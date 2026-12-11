@@ -528,12 +528,15 @@ internal sealed class StatementEmitter(
 
 			// A selected direct heap return transfers this allocation on
 			// the executed edge, not every backing owner in the frame.
-			if (Function.DirectHeapReturnPlan?.TryGetValue(ret, out var backing) == true)
+			if (Function.DirectHeapReturnPlan?.TryGetValue(ret, out var selectedBackings) == true)
 			{
-				if (!Function.HeapAllocatedVars.Contains(backing.Name) || !Function.LiveFlags.ContainsKey(backing.Name))
-					throw new InvalidOperationException("Selected heap return has no acquired backing owner.");
+				foreach (var backing in selectedBackings)
+				{
+					if (!Function.HeapAllocatedVars.Contains(backing.Name) || !Function.LiveFlags.ContainsKey(backing.Name))
+						throw new InvalidOperationException("Selected heap return has no acquired backing owner.");
 
-				cleanup.SetLiveFlag(Function, backing.Name, false);
+					cleanup.SetLiveFlag(Function, backing.Name, false);
+				}
 			}
 
 			// A returned whole owner is already selected as consumed by

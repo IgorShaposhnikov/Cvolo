@@ -75,7 +75,25 @@ public sealed class MemoryTests : CompilerTestBase
 		var plan = context.GetDirectHeapReturnPlan(function);
 		Assert.NotNull(plan);
 		Assert.Equal(2, plan!.Count);
-		Assert.Equal(new[] { "first", "second" }, plan.Values.Select(owner => owner.Name).Order().ToArray());
+		Assert.Equal(new[] { "first", "second" }, plan.Values.SelectMany(owners => owners).Select(owner => owner.Name).Order().ToArray());
+	}
+
+	/// <summary>
+	/// Forming a reference-bearing aggregate transfers all distinct
+	/// selected backing objects and frees an unrelated resource.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void AggregateHeapReturnDischargesUnrelatedOwners(string optimization)
+	{
+		const string name = "AggregateHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n30", output.Replace("\r\n", "\n").Trim());
 	}
 
 	[Theory]

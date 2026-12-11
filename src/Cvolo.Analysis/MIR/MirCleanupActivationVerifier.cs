@@ -237,7 +237,7 @@ internal static class MirCleanupActivationVerifier
 					if (returned.Value is { } value && !Consume(value, ref owners))
 						return false;
 
-					if (returned.TransferredBacking is { } transferred)
+					foreach (var transferred in returned.TransferredBackings)
 					{
 						if (returned.Value is null || !TryGetBacking(transferred, backings, out var transferredOwner, out var transferredState)
 							|| !transferredState.Published || !storage.Contains(transferredOwner.Local))
@@ -301,11 +301,18 @@ internal static class MirCleanupActivationVerifier
 					return false;
 			}
 
-			if (block.Terminator is MirReturn { Value: { } transferredValue, TransferredBacking: { } reservation })
+			if (block.Terminator is MirReturn { Value: { } transferredValue } transfer && !transfer.TransferredBackings.IsEmpty)
 			{
-				if (body.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve owner
-					|| !arrays.Origins.Values.TryGetValue(transferredValue, out var origin)
-					|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals([owner.Local]))
+				var selected = ImmutableHashSet.CreateBuilder<HirLocalId>();
+				foreach (var reservation in transfer.TransferredBackings)
+				{
+					if (body.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve owner
+						|| !selected.Add(owner.Local))
+						return false;
+				}
+
+				if (!arrays.Origins.Values.TryGetValue(transferredValue, out var origin)
+					|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals(selected))
 					return false;
 			}
 			else if (checksLifetime && block.Terminator is MirReturn { Value: { } returned }

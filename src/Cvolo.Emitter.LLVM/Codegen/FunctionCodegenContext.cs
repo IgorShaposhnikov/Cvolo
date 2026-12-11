@@ -96,7 +96,7 @@ internal sealed class FunctionCodegenContext
 	/// Exact return-edge selections supplied by the ownership pass for
 	/// the bounded direct heap return compatibility path.
 	/// </summary>
-	public IReadOnlyDictionary<ReturnStatementSyntax, VariableDeclarationSyntax>? DirectHeapReturnPlan { get; set; }
+	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? DirectHeapReturnPlan { get; set; }
 	/// <summary>Hidden native ABI sret destination for the current function, when present.</summary>
 	public LLVMValueRef? NativeSRetPointer { get; set; }
 	/// <summary>Resolved native ABI signature plan for the current function, when it crosses a native boundary.</summary>

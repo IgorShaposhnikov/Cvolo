@@ -336,7 +336,7 @@ public sealed partial class BindingContext
 		if (builder.Build(declaration, callable, isDestructor: isDestructor) is not { } publication
 			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
 				&& !publication.Body.Operations.OfType<HirAssignment>().Any(assignment => assignment.RebindsReference)
-				&& !publication.Body.Operations.OfType<HirReturn>().Any(returned => returned.TransferredBacking is not null))
+				&& !publication.Body.Operations.OfType<HirReturn>().Any(returned => !returned.TransferredBackings.IsEmpty))
 			return;
 
 		if (specialization is not null)

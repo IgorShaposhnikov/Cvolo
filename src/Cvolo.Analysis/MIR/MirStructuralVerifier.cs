@@ -739,10 +739,12 @@ internal static class MirStructuralVerifier
 
 				case MirReturn returned:
 					return !returned.ExitedScopes.IsDefault && returned.ExitedScopes.SequenceEqual(scopePath)
+						&& !returned.TransferredBackings.IsDefault
+						&& returned.TransferredBackings.Distinct().Count() == returned.TransferredBackings.Length
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
-								&& (returned.TransferredBacking is not { } backing || VerifyBackingReturn(backing, value))
-							: returned.TransferredBacking is null && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
+								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
+							: returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
 				default:
 					return false;
@@ -752,8 +754,15 @@ internal static class MirStructuralVerifier
 			{
 				var use = block.Instructions.Length;
 				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
-					|| !root.OwnedCleanup.Contains(reservation.Local)
-					|| body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference
+					|| !root.OwnedCleanup.Contains(reservation.Local))
+					return false;
+
+				// Composite formation is checked by the typed operands and
+				// the complete evaluated origin set in activation analysis.
+				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue)
+					return !IsOwned(resultValue.Type);
+
+				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference
 					|| !reference.Referent.Equals(reservation.Type))
 					return false;
 

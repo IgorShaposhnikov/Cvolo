@@ -369,16 +369,16 @@ internal sealed class MirLowerer
 		value = RouteThroughCleanups(actions, returned.Origin, value, value.HasValue ? _source.Signature.ReturnType : null);
 		if (_builder.Current is not null)
 		{
-			MirPlaceId? transferredBacking = null;
-			if (returned.TransferredBacking is { } backing)
+			var transferredBackings = ImmutableArray.CreateBuilder<MirPlaceId>(returned.TransferredBackings.Length);
+			foreach (var backing in returned.TransferredBackings)
 			{
 				if (!_heapReservations.TryGetValue(backing, out var reservation))
 					throw Unsupported(returned);
 
-				transferredBacking = reservation;
+				transferredBackings.Add(reservation);
 			}
 
-			_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()) { TransferredBacking = transferredBacking });
+			_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()) { TransferredBackings = transferredBackings.MoveToImmutable() });
 		}
 	}
 

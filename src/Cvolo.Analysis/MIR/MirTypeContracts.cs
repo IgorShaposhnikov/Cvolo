@@ -53,7 +53,7 @@ internal static class MirTypeContracts
 					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
 					&& (structure.Destructor is null || !structure.Destructor.IsDependent
 						&& ReferenceEquals(structure.Destructor.Universe, candidate.Universe))
-					&& structure.Fields.All(field => shapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
+					&& structure.Fields.All(field => shapes.GetValueOrDefault(field.Type) is not HirReferenceShape { IsMutable: true } && Visit(field.Type)),
 				HirArrayShape array => array.Extent > 0 && candidate.MatchesArray(array.Element, array.Extent)
 					&& shapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
 				HirRawPointerShape pointer => candidate.MatchesRawPointer(pointer.Element)
