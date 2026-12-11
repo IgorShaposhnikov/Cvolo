@@ -2311,11 +2311,23 @@ internal static class HirVerifier
 
 			if (body.StorageShapes.GetValueOrDefault(current.Type) is HirReferenceShape reference)
 			{
-				if (current is not HirBorrow borrow || body.GetOperation(borrow.Place) is not HirLocalPlace place
-					|| !selected.Contains(place.Local) || !reference.Referent.Equals(place.Type))
+				if (current is not HirBorrow borrow || body.GetOperation(borrow.Place) is not HirPlace place
+					|| !reference.Referent.Equals(place.Type))
 					return false;
 
-				dependencies.Add(place.Local);
+				while (place is HirFieldPlace field)
+				{
+					if (body.GetOperation(field.Receiver) is not HirPlace receiver
+						|| body.StorageShapes.GetValueOrDefault(receiver.Type) is not HirStructShape { Destructor: null })
+						return false;
+
+					place = receiver;
+				}
+
+				if (place is not HirLocalPlace root || !selected.Contains(root.Local))
+					return false;
+
+				dependencies.Add(root.Local);
 				return true;
 			}
 

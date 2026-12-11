@@ -21,7 +21,8 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// escaping backing is represented by HIR/MIR. Only fresh root-scope
 /// objects initialized with scalar literals, immutable readonly aliases,
 /// scalar condition parameters and immutable aggregate descriptors are admitted.
-/// Only active initializer fields contribute backing obligations. Calls,
+/// Direct field borrows retain the enclosing allocation, not a field-sized
+/// allocation. Only active initializer fields contribute backing obligations. Calls,
 /// mutation, nested allocation and captures remain opaque.
 /// The selected declaration is the owner, not the reference result type.
 /// </summary>
@@ -38,7 +39,7 @@ internal static class DirectHeapReturnPlan
 
 		var parameters = callable.Parameters.Select(parameter => parameter.Name).ToHashSet(StringComparer.Ordinal);
 		var owners = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
-		var aliases = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
+		var aliases = new Dictionary<string, (VariableDeclarationSyntax Owner, TypeSymbol Referent)>(StringComparer.Ordinal);
 		var descriptors = new Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)>(StringComparer.Ordinal);
 		var returns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
 		var statements = function.Body.Statements;
@@ -51,13 +52,8 @@ internal static class DirectHeapReturnPlan
 
 			if (local.Type is PointerTypeSymbol { IsMutable: false } aliasType && !local.IsMutable && !local.IsHeapAllocated)
 			{
-				var origin = declaration.Initializer switch
-				{
-					BorrowExpressionSyntax { IsMutable: false, Expression: IdentifierExpressionSyntax borrowed } => owners.GetValueOrDefault(borrowed.Name),
-					IdentifierExpressionSyntax copied => aliases.GetValueOrDefault(copied.Name),
-					_ => null
-				};
-				if (origin is null || !context.VariableSymbols[origin].Type.Equals(aliasType.ReferencedType))
+				if (declaration.Initializer is not { } operand
+					|| ResolveReference(operand, aliasType) is not { } origin)
 					return null;
 
 				aliases.Add(declaration.Name, origin);
@@ -148,6 +144,35 @@ internal static class DirectHeapReturnPlan
 			return Array.AsReadOnly(owners.Values.Where(selected.Contains).ToArray());
 		}
 
+		// Keep the allocation identity separate from the type of the
+		// selected referent. Indirect and reference-bearing projections
+		// cannot establish direct heap storage.
+		(VariableDeclarationSyntax Owner, TypeSymbol Referent)? ResolveReference(ExpressionSyntax expression, PointerTypeSymbol reference)
+		{
+			if (expression is IdentifierExpressionSyntax alias && !reference.IsMutable
+				&& aliases.TryGetValue(alias.Name, out var retained) && retained.Referent.Equals(reference.ReferencedType))
+				return retained;
+
+			if (expression is not BorrowExpressionSyntax borrow || borrow.IsMutable != reference.IsMutable
+				|| MovePathBuilder.TryBuild(borrow.Expression) is not { } path
+				|| !owners.TryGetValue(path.Root, out var owner))
+				return null;
+
+			var referent = context.VariableSymbols[owner].Type;
+			foreach (var projection in path.Steps)
+			{
+				if (projection.Kind != ProjectionStepKind.Field || referent is not StructTypeSymbol structure
+					|| OwnershipTypeFacts.NeedsDestruction(structure, context)
+					|| structure.FindField(projection.Name!) is not { IsCycleCut: false } field
+					|| field.Type is PointerTypeSymbol)
+					return null;
+
+				referent = field.Type;
+			}
+
+			return referent.Equals(reference.ReferencedType) ? (owner, referent) : null;
+		}
+
 		bool Collect(ExpressionSyntax expression, TypeSymbol type, HashSet<VariableDeclarationSyntax> selected)
 		{
 			if (expression is TernaryExpressionSyntax { Condition: IdentifierExpressionSyntax condition } conditional
@@ -165,17 +190,10 @@ internal static class DirectHeapReturnPlan
 
 			if (type is PointerTypeSymbol reference)
 			{
-				var owner = expression switch
-				{
-					BorrowExpressionSyntax { Expression: IdentifierExpressionSyntax identifier } borrow when borrow.IsMutable == reference.IsMutable
-						=> owners.GetValueOrDefault(identifier.Name),
-					IdentifierExpressionSyntax alias when !reference.IsMutable => aliases.GetValueOrDefault(alias.Name),
-					_ => null
-				};
-				if (owner is null || !context.VariableSymbols[owner].Type.Equals(reference.ReferencedType))
+				if (ResolveReference(expression, reference) is not { } origin)
 					return false;
 
-				selected.Add(owner);
+				selected.Add(origin.Owner);
 				return true;
 			}
 

@@ -53,6 +53,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("DirectHeapReturnCleanup", "-O3")]
 	[InlineData("AliasHeapReturnCleanup", "-O0")]
 	[InlineData("AliasHeapReturnCleanup", "-O3")]
+	[InlineData("ProjectedHeapReturnCleanup", "-O0")]
+	[InlineData("ProjectedHeapReturnCleanup", "-O3")]
 	public void DirectHeapReturnDischargesUnrelatedOwners(string name, string optimization)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -71,6 +73,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[Theory]
 	[InlineData("DirectHeapReturnCleanup")]
 	[InlineData("AliasHeapReturnCleanup")]
+	[InlineData("ProjectedHeapReturnCleanup")]
 	public void DirectHeapReturnSelectsExactAllocationPerEdge(string name)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
@@ -91,6 +94,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[Theory]
 	[InlineData("DirectHeapReturnCleanup", "Choose", 2)]
 	[InlineData("AliasHeapReturnCleanup", "Choose", 2)]
+	[InlineData("ProjectedHeapReturnCleanup", "Choose", 2)]
+	[InlineData("ProjectedHeapReturnCleanup", "ChooseAlias", 2)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]

@@ -165,6 +165,54 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A reference to a field and a copied readonly alias retain the
+	/// whole original allocation across distinct return edges.
+	/// </summary>
+	[Theory]
+	[InlineData("Choose", false)]
+	[InlineData("ChooseAlias", true)]
+	public void ProjectedReturnTransfersExactAllocation(string function, bool alias)
+	{
+		var (hir, graph) = Lower("Memory/ProjectedHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(owners.Take(2).Select(owner => owner.Local), returns.Select(returned => Assert.Single(returned.TransferredBackings)));
+
+		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirReturn))
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var reservation = Assert.Single(returned.TransferredBackings);
+			var selected = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
+			var value = Instruction(graph, returned.Value!.Value);
+			if (alias)
+			{
+				Assert.IsType<MirRead>(value);
+			}
+			else
+			{
+				var borrow = Assert.IsType<MirBorrow>(value);
+				var place = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, borrow.Place));
+				Assert.Equal(selected.Local, place.Local);
+				Assert.Equal(MirProjectionKind.Field, Assert.Single(place.Projections).Kind);
+			}
+
+			Assert.Equal(owners.Reverse().Where(owner => owner.Local != selected.Local).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
+				.Single(item => item.instruction is MirHeapReserve reserve && reserve.Local == owners[2].Local);
+			var invalid = returned with { TransferredBackings = [new MirPlaceId(wrong.candidate.Id, wrong.ordinal)] };
+			var omitted = returned with { TransferredBackings = [] };
+			foreach (var fault in new[] { invalid, omitted })
+			{
+				var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = fault }) };
+				Assert.False(MirStructuralVerifier.IsValid(changed));
+			}
+		}
+	}
+
+	/// <summary>
 	/// A returned aggregate transfers the exact distinct dependencies
 	/// of its fields or selected variant, not every possible payload.
 	/// </summary>

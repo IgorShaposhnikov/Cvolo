@@ -776,16 +776,18 @@ internal static class MirStructuralVerifier
 					|| resultValue is MirBlockParameter && body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
 					return !IsOwned(resultValue.Type);
 
-				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference
-					|| !reference.Referent.Equals(reservation.Type))
+				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference)
 					return false;
 
-				// For descriptor reads, the activation verifier must prove
-				// the evaluated value has the exact complete backing origin.
+				// The referent may be a field of the allocation. Resolve
+				// its logical root; the activation verifier independently
+				// requires the exact complete origin for descriptor reads.
 				return resultValue switch
 				{
-					MirBorrow borrow => Place(borrow.Place, use) is MirLocalAddress address
-						&& address.Local == reservation.Local && address.Type.Equals(reservation.Type),
+					MirBorrow borrow => Place(borrow.Place, use) is { } referent && reference.Referent.Equals(referent.Type)
+						&& MirDirectPlace.Resolve(body, borrow.Place) is { } direct
+						&& direct.Local == reservation.Local && direct.RootType.Equals(reservation.Type)
+						&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field),
 					MirRead read when !reference.IsMutable => Place(read.Place, use) is MirLocalAddress slot
 						&& GetLocal(slot.Local) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false }
 						&& slot.Type.Equals(resultValue.Type),
