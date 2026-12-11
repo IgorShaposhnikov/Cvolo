@@ -12,7 +12,8 @@ namespace Cvolo.Analysis.MIR;
 /// the reservation identity is evidence, not a second evaluated address.
 /// </summary>
 internal sealed record MirBoundCleanupStep(MirDropStep Step, HirRegionId Scope, HirOrigin Origin,
-	HirLocalId? Local = null, MirPlaceId? Place = null, MirValueId? Value = null, MirPlaceId? Reservation = null);
+	HirLocalId? Local = null, MirPlaceId? Place = null, MirValueId? Value = null, MirPlaceId? Reservation = null,
+	HirLocalId? Receiver = null);
 
 /// <summary>
 /// Binds canonical recipes to actual exit edges and consuming instruction
@@ -126,9 +127,7 @@ internal sealed class MirCleanupElaboration(MirBody body)
 
 	private ImmutableArray<MirBoundCleanupStep> ExitOperations(MirBlock block, MirBlockId? target)
 	{
-		if (!body.ExitCleanup.TryGetValue(new MirExitSite(block.Id, target), out var obligations))
-			return [];
-
+		var obligations = body.ExitCleanup.GetValueOrDefault(new MirExitSite(block.Id, target), []);
 		var operations = ImmutableArray.CreateBuilder<MirBoundCleanupStep>();
 		foreach (var obligation in obligations)
 		{
@@ -150,7 +149,36 @@ internal sealed class MirCleanupElaboration(MirBody body)
 			}
 		}
 
+		if (target is null && block.Terminator is MirReturn)
+			AppendDestructorChildren(operations, block.Terminator.Origin);
+
 		return operations.ToImmutable();
+	}
+
+	/// <summary>
+	/// The receiver is already in Destroying state with whole-live entry
+	/// authority. Only the checked user body can establish that the children
+	/// remain live. Normal returns discharge them after local cleanup,
+	/// never reentering the parent destructor or destroying the reference slot.
+	/// </summary>
+	private void AppendDestructorChildren(ImmutableArray<MirBoundCleanupStep>.Builder operations, HirOrigin origin)
+	{
+		if (body.DestructorOwner is not { } owner || body.Receiver is not { } receiver
+			|| !MirCallEffects.PreservesDestructorChildren(body))
+			return;
+
+		var structure = (HirStructShape)body.StorageShapes[owner];
+		for (var index = 0; index < structure.Fields.Length; index++)
+		{
+			var field = structure.Fields[index];
+			if (!MirTypeContracts.IsOwned(field.Type, body.StorageShapes))
+				continue;
+
+			var projection = operations.Count;
+			var select = new MirDropStep(MirDropStepKind.SelectDestructorChild, field.Type, -1, index, body.Signature.Callable);
+			operations.Add(new MirBoundCleanupStep(select, body.RootScope, origin, Receiver: receiver));
+			AppendRecipe(operations, field.Type, body.RootScope, origin, receiver: receiver, parent: projection);
+		}
 	}
 
 	private ImmutableArray<MirBoundCleanupStep> InstructionOperations(MirBlock block, int ordinal)
@@ -182,7 +210,8 @@ internal sealed class MirCleanupElaboration(MirBody body)
 	}
 
 	private void AppendRecipe(ImmutableArray<MirBoundCleanupStep>.Builder operations, TypeIdentity type, HirRegionId scope,
-		HirOrigin origin, HirLocalId? local = null, MirPlaceId? place = null, MirValueId? value = null)
+		HirOrigin origin, HirLocalId? local = null, MirPlaceId? place = null, MirValueId? value = null,
+		HirLocalId? receiver = null, int parent = -1)
 	{
 		if (!body.DropRecipes.TryGetValue(type, out var recipe))
 			return;
@@ -190,8 +219,8 @@ internal sealed class MirCleanupElaboration(MirBody body)
 		var offset = operations.Count;
 		foreach (var step in recipe)
 		{
-			var bound = step.Parent < 0 ? step : step with { Parent = offset + step.Parent };
-			operations.Add(new MirBoundCleanupStep(bound, scope, origin, local, place, value));
+			var bound = step with { Parent = step.Parent < 0 ? parent : offset + step.Parent };
+			operations.Add(new MirBoundCleanupStep(bound, scope, origin, local, place, value, Receiver: receiver));
 		}
 	}
 }

@@ -23,16 +23,19 @@ internal sealed class MirCallEffects
 	private const int ReadOnlyCapture = -2;
 
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
+	private readonly ImmutableDictionary<TypeIdentity, MirBody> _childDestructors;
 	private readonly ImmutableDictionary<HirBodyRevision, HirBody> _sources;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _accesses;
 	private readonly ImmutableDictionary<TypeIdentity, MirResultWriteEffects> _results;
 
-	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableDictionary<HirBodyRevision, HirBody> sources,
+	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableDictionary<TypeIdentity, MirBody> childDestructors,
+		ImmutableDictionary<HirBodyRevision, HirBody> sources,
 		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> accesses,
 		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results)
 	{
 		_candidates = candidates;
+		_childDestructors = childDestructors;
 		_sources = sources;
 		_writes = writes;
 		_accesses = accesses;
@@ -48,7 +51,9 @@ internal sealed class MirCallEffects
 	internal static MirCallEffects Analyze(BindingContext context, IEnumerable<FunctionDeclarationSyntax>? declarations = null)
 	{
 		var candidates = new Dictionary<TypeIdentity, MirBody>();
+		var childDestructors = new Dictionary<TypeIdentity, MirBody>();
 		var ambiguous = new HashSet<TypeIdentity>();
+		var ambiguousChildren = new HashSet<TypeIdentity>();
 		var sources = ImmutableDictionary.CreateBuilder<HirBodyRevision, HirBody>();
 		if (!context.Diagnostics.HasErrors)
 		{
@@ -70,11 +75,19 @@ internal sealed class MirCallEffects
 					continue;
 
 				sources[input.Body.Revision] = input.Body;
-				if (MirLowerer.Lower(input) is not MirLoweredBody lowered || !IsCandidate(lowered.Body))
+				if (MirLowerer.Lower(input) is not MirLoweredBody lowered)
 					continue;
 
 				var graph = lowered.Body;
-				if (!candidates.TryAdd(graph.Signature.Callable, graph))
+				// Child discharge is independent of external-memory purity.
+				// Retain only the exact locally emitted, verified definition.
+				if (context.HasAutomaticDestructorChildren(symbol) && PreservesDestructorChildren(graph)
+					&& !childDestructors.TryAdd(graph.Signature.Callable, graph))
+				{
+					ambiguousChildren.Add(graph.Signature.Callable);
+				}
+
+				if (IsCandidate(graph) && !candidates.TryAdd(graph.Signature.Callable, graph))
 					ambiguous.Add(graph.Signature.Callable);
 			}
 		}
@@ -82,6 +95,11 @@ internal sealed class MirCallEffects
 		foreach (var identity in ambiguous)
 		{
 			candidates.Remove(identity);
+		}
+
+		foreach (var identity in ambiguousChildren)
+		{
+			childDestructors.Remove(identity);
 		}
 
 		// Greatest closed subset of the locally verified candidates.
@@ -144,7 +162,8 @@ internal sealed class MirCallEffects
 				results.Add(identity, result);
 		}
 
-		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(),
+		return new MirCallEffects(candidates.ToImmutableDictionary(), childDestructors.ToImmutableDictionary(),
+			sources.ToImmutable(), writes.ToImmutableDictionary(),
 			accesses.ToImmutableDictionary(), results.ToImmutable());
 	}
 
@@ -522,14 +541,53 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal static bool PreservesDestructorChildren(HirBody source)
 	{
-		if (source.DestructorOwner is not { } owner
-			|| source.StorageShapes.GetValueOrDefault(owner) is not HirStructShape structure
-			|| !Equals(structure.Destructor, source.Signature.Callable)
-			|| !structure.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, source.StorageShapes)))
+		return source.DestructorOwner is not null
+			&& MirLowerer.Lower(new HirConcreteBody(source)) is MirLoweredBody lowered
+			&& PreservesDestructorChildren(lowered.Body);
+	}
+
+	/// <summary>
+	/// Rechecks the actual user operations independently of the generated
+	/// return epilogue. This predicate never grants external-effect purity.
+	/// </summary>
+	internal static bool PreservesDestructorChildren(MirBody body)
+	{
+		return body.DestructorOwner is { } owner
+			&& body.StorageShapes.GetValueOrDefault(owner) is HirStructShape structure
+			&& Equals(structure.Destructor, body.Signature.Callable)
+			&& structure.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes))
+			&& IsCandidate(body, allowChildDestructor: true);
+	}
+
+	/// <summary>
+	/// A caller may discharge its child obligation through the selected
+	/// definition only with evidence from this binding universe. The
+	/// independently verified epilogue executes inside the definition.
+	/// Matching the complete finite receiver shape prevents substitution
+	/// of a different child layout or destructor under the same type.
+	/// </summary>
+	internal bool DestructorDischargesChildren(MirBody caller, TypeIdentity owner, TypeIdentity callable)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision)
+			|| !_childDestructors.TryGetValue(callable, out var target)
+			|| !Equals(target.DestructorOwner, owner))
 			return false;
 
-		return MirLowerer.Lower(new HirConcreteBody(source)) is MirLoweredBody lowered
-			&& IsCandidate(lowered.Body, allowChildDestructor: true);
+		var matched = new HashSet<TypeIdentity>();
+		return MatchesShape(owner);
+
+		bool MatchesShape(TypeIdentity type)
+		{
+			if (ScalarPrimitiveFacts.IsScalar(type) || !matched.Add(type))
+				return true;
+
+			return caller.StorageShapes.GetValueOrDefault(type) is HirStructShape actual
+				&& target.StorageShapes.GetValueOrDefault(type) is HirStructShape expected
+				&& Equals(actual.Destructor, expected.Destructor)
+				&& actual.IsSequentialLayout == expected.IsSequentialLayout
+				&& actual.Fields.SequenceEqual(expected.Fields)
+				&& actual.Fields.All(field => MatchesShape(field.Type));
+		}
 	}
 
 	private static bool HasScalarDestructorShape(MirBody body, TypeIdentity type)

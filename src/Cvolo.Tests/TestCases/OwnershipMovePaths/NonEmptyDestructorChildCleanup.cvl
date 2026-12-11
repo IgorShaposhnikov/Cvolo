@@ -57,6 +57,11 @@ extension OpaqueParent
 	}
 }
 
+void OpaqueScope()
+{
+	OpaqueParent owner = OpaqueParent { Id = 50, First = Child { Id = 9 } };
+}
+
 void Scope()
 {
 	Parent owner = Parent { Id = 10, First = Child { Id = 1 }, Second = Child { Id = 2 } };

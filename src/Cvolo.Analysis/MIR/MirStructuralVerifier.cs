@@ -221,7 +221,7 @@ internal static class MirStructuralVerifier
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
 			&& VerifyReplacementSources(body, flow)
-			&& (!elaborated || MirDropRecipes.Matches(body))
+			&& (!elaborated || MirDropRecipes.Matches(body, effects))
 			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects);
 
 		bool VerifyForwardingBody()

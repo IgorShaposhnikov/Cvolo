@@ -168,9 +168,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Captures finite whole-resource storage. A struct with its own
-	/// destructor has only scalar fields; a destructor-free struct may
-	/// recursively own other finite resource structs.
+	/// Captures finite whole-resource storage. A custom destructor may
+	/// own nested fields only when its checked local definition retains
+	/// automatic child cleanup responsibility.
 	/// </summary>
 	private bool CaptureOwnedLocal(TypeSymbol type, bool allowBeforeOwnership = false)
 	{
@@ -189,7 +189,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			var destructor = context.Destructors.GetValueOrDefault(type.Identity);
 			if (structure.HasDestructor && destructor is null
-				|| destructor is not null && structure.Fields.Any(field => !IsScalar(field.Type)))
+				|| destructor is not null && structure.Fields.Any(field => !IsScalar(field.Type))
+					&& !context.HasAutomaticDestructorChildren(destructor))
 				return false;
 
 			foreach (var field in structure.Fields)

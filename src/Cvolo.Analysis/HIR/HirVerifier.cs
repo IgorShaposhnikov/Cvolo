@@ -1630,7 +1630,6 @@ internal static class HirVerifier
 				HirStructShape structure => (type.IsNominalDeclaration || type.ConstructedArity > 0)
 					&& (structure.Destructor is null || !structure.Destructor.IsDependent
 						&& ReferenceEquals(structure.Destructor.Universe, body.Signature.Callable.Universe)
-						&& (Equals(body.DestructorOwner, type) || structure.Fields.All(field => IsScalar(field.Type)))
 						&& (structure.Destructor.Equals(body.Signature.Callable)
 							? Equals(body.DestructorOwner, type)
 							: !Equals(body.DestructorOwner, type) && HasOwner(type)))

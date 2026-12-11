@@ -28,7 +28,13 @@ public sealed class MirOwnershipTests : CompilerTestBase
 			var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
 			Assert.Equal(expected, MirCallEffects.PreservesDestructorChildren(body));
 			Assert.Equal(expected, context.HasAutomaticDestructorChildren(symbol));
+			var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(new HirConcreteBody(body))).Body;
+			Assert.Equal(expected, graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>()
+				.Any(returned => returned.CleanupOperations.Any(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)));
 		}
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "OpaqueScope");
+		Assert.IsType<HirUnavailableBody>(context.GetHirBodyResult(opaque));
 	}
 
 	/// <summary>
@@ -2031,11 +2037,8 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundDestructorChildAuthority.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
-		// Child authority is still unresolved: the current HIR publication
-		// gate must not admit this body by silently granting child cleanup.
-		Assert.IsType<HirUnavailableBody>(context.GetHirBodyResult(declaration));
-
+		// A shape or callable identity alone is not implementation evidence.
+		// Without the verified definition, the recipe remains unresolved.
 		var (_, graph) = Lower(context, "Seed");
 		var parent = context.StructTypes.Values.Single(type => type.Name == "Parent");
 		var outer = parent.Identity;
@@ -2068,6 +2071,68 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirDropRecipes.Matches(graph with { DropRecipes = recipes.SetItem(outer, missing) }));
 		var substituted = recipe.SetItem(recipe.IndexOf(children[0]), children[0] with { Slot = children[1].Slot });
 		Assert.False(MirDropRecipes.Matches(graph with { DropRecipes = recipes.SetItem(outer, substituted) }));
+	}
+
+	/// <summary>
+	/// The definition owns its child epilogue on every normal return.
+	/// The caller resolves the exact obligations only with that evidence;
+	/// no field destruction is scheduled a second time at the call site.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundDestructorChildAuthority", "Calculate", 1)]
+	[InlineData("NonEmptyDestructorChildCleanup", "Scope", 2)]
+	public void VerifiedDestructorEpilogueDischargesExactChildren(string fixture, string caller, int returnCount)
+	{
+		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes.Values.Single(type => type.Name == "Parent");
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var definition = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(definition));
+		var returns = definition.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(returnCount, returns.Length);
+		var shape = Assert.IsType<HirStructShape>(definition.StorageShapes[owner.Identity]);
+		var slots = shape.Fields.Select((field, index) => (field, index))
+			.Where(entry => MirTypeContracts.IsOwned(entry.field.Type, definition.StorageShapes)).Select(entry => (int?)entry.index).ToArray();
+		Assert.Equal(2, slots.Length);
+		foreach (var block in returns)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var children = returned.CleanupOperations.Where(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild).ToArray();
+			Assert.Equal(slots, children.Select(operation => operation.Step.Slot));
+			Assert.All(returned.CleanupOperations, operation =>
+			{
+				Assert.Equal(definition.Receiver, operation.Receiver);
+				Assert.Null(operation.Local);
+			});
+			Assert.Equal(2, returned.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor));
+			Assert.DoesNotContain(returned.CleanupOperations, operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor
+				&& Equals(operation.Step.Callable, definition.Signature.Callable));
+
+			var missing = returned with { CleanupOperations = returned.CleanupOperations.RemoveAt(0) };
+			var invalid = definition with { Blocks = definition.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = missing }) };
+			Assert.False(MirStructuralVerifier.IsValid(invalid));
+			var wrong = returned.CleanupOperations.SetItem(0, children[0] with { Receiver = null });
+			invalid = definition with { Blocks = definition.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = returned with { CleanupOperations = wrong } }) };
+			Assert.False(MirStructuralVerifier.IsValid(invalid));
+		}
+
+		var callerDeclaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == caller);
+		var callerInput = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(callerDeclaration));
+		var opaque = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(callerInput)).Body;
+		Assert.Equal(2, opaque.DropRecipes[owner.Identity].Count(step => step.Kind == MirDropStepKind.RequiresChildAuthority));
+		var effects = MirCallEffects.Analyze(context);
+		var proved = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(callerInput, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(proved, effects));
+		Assert.False(MirStructuralVerifier.IsValid(proved));
+		var recipe = proved.DropRecipes[owner.Identity];
+		Assert.Equal(slots, recipe.Where(step => step.Kind == MirDropStepKind.ChildDischargedByDestructor).Select(step => step.Slot));
+		Assert.Single(recipe, step => step.Kind == MirDropStepKind.InvokeDestructor);
+		Assert.DoesNotContain(recipe, step => step.Kind is MirDropStepKind.RequiresChildAuthority or MirDropStepKind.SelectField);
+		var exit = Assert.Single(proved.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Equal(2, exit.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.ChildDischargedByDestructor));
 	}
 
 	/// <summary>

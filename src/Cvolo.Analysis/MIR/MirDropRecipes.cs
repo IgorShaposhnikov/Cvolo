@@ -14,6 +14,8 @@ internal enum MirDropStepKind
 	BeginDestroy,
 	InvokeDestructor,
 	RequiresChildAuthority,
+	ChildDischargedByDestructor,
+	SelectDestructorChild,
 	Discharge,
 	GuardBacking,
 	ReleaseBacking,
@@ -32,13 +34,13 @@ internal sealed record MirDropStep(MirDropStepKind Kind, TypeIdentity Type, int 
 /// Elaborates the frozen shape contracts without querying semantic symbols.
 /// Availability guards precede projection/tag access, and pending destruction
 /// brackets actual selected calls. A custom destructor with owned children
-/// retains a D01a authority obligation for each owned direct child, tied
-/// to the selected invocation and declaration ordinal. The obligation
-/// is not proof of a completed child drop or permission to emit one.
+/// retains a D01a authority obligation for each owned direct child.
+/// Exact definition evidence may resolve it on normal return, without
+/// scheduling a second child destruction in the caller.
 /// </summary>
 internal static class MirDropRecipes
 {
-	internal static ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> Create(MirBody body)
+	internal static ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> Create(MirBody body, MirCallEffects? effects = null)
 	{
 		var recipes = ImmutableDictionary.CreateBuilder<TypeIdentity, ImmutableArray<MirDropStep>>();
 		foreach (var type in body.StorageShapes.Keys)
@@ -66,11 +68,13 @@ internal static class MirDropRecipes
 					if (structure.Destructor is { } destructor)
 					{
 						var invocation = Add(MirDropStepKind.InvokeDestructor, type, guard, steps, callable: destructor);
+						var childAuthority = effects?.DestructorDischargesChildren(body, type, destructor) == true
+							? MirDropStepKind.ChildDischargedByDestructor : MirDropStepKind.RequiresChildAuthority;
 						for (var index = 0; index < structure.Fields.Length; index++)
 						{
 							var field = structure.Fields[index];
 							if (Owned(field.Type))
-								Add(MirDropStepKind.RequiresChildAuthority, field.Type, invocation, steps, slot: index, callable: destructor);
+								Add(childAuthority, field.Type, invocation, steps, slot: index, callable: destructor);
 						}
 
 						break;
@@ -135,9 +139,9 @@ internal static class MirDropRecipes
 	/// Reconstructs the canonical recipe to reject omitted guards, changed
 	/// selected callables, wrong projection order or extra discharge.
 	/// </summary>
-	internal static bool Matches(MirBody body)
+	internal static bool Matches(MirBody body, MirCallEffects? effects = null)
 	{
-		var expected = Create(body);
+		var expected = Create(body, effects);
 		return body.DropRecipes is not null && expected.Count == body.DropRecipes.Count
 			&& expected.All(pair => body.DropRecipes.TryGetValue(pair.Key, out var actual)
 				&& !actual.IsDefault && pair.Value.SequenceEqual(actual));
