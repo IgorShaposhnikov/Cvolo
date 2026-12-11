@@ -33,7 +33,7 @@ int Dispatch()
 
 int Defaulted()
 {
-    var Option<ref int> opt = default;
+    var ref int? opt = default;
     if (opt is None)
     {
         return 0;
