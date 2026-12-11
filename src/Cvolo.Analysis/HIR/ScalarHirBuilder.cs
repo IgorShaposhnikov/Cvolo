@@ -1204,8 +1204,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			if (prefix is { } first)
 				statements.Add(first);
 
-			foreach (var statement in block.Statements)
+			for (var index = 0; index < block.Statements.Count; index++)
 			{
+				var statement = block.Statements[index];
+				if (statement is IfStatementSyntax branch && index + 1 < block.Statements.Count
+					&& block.Statements[index + 1] is ReturnStatementSyntax returned
+					&& _directHeapReturns?.GetValueOrDefault(returned) is { SplitPredecessor: true } selection)
+				{
+					if (BindSplitBackingReturn(branch, returned, selection) is not { } split)
+						return null;
+
+					statements.Add(split.Id);
+					break;
+				}
+
 				if (statement is BlockStatementSyntax { IsFinallyExitCopy: true } || IsDeferExitGroup(statement))
 					continue;
 
@@ -1525,6 +1537,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case ReturnStatementSyntax ret:
 			{
 				var selection = _directHeapReturns?.GetValueOrDefault(ret);
+				if (selection is { SplitPredecessor: true })
+					return null;
+
 				if (selection?.ElseBackings is { } otherwise)
 				{
 					if (ret.Expression is not TernaryExpressionSyntax conditional
@@ -1668,6 +1683,37 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirRegion? BindBackingReturnArm(ReturnStatementSyntax returned, ExpressionSyntax expression,
 		IReadOnlyList<VariableDeclarationSyntax> selected)
 	{
+		var result = BindBackingReturn(returned, expression, selected);
+		return result is null ? null : new HirRegion(NewRegion(), Origin(expression), [result.Id]);
+	}
+
+	/// <summary>
+	/// Places the checked descriptor read on both original predecessors
+	/// before provenance joins. The source proof permits only arms without
+	/// declarations or cleanup, so moving the read does not reorder effects.
+	/// </summary>
+	private HirIf? BindSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection)
+	{
+		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise
+			|| BindValue(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
+			|| BindBranch(branch.ThenStatement) is not { OwnedCleanup.IsEmpty: true } thenRegion
+			|| BindBackingReturn(returned, expression, selection.Backings) is not { } thenReturn)
+			return null;
+
+		thenRegion = thenRegion with { Statements = thenRegion.Statements.Add(thenReturn.Id) };
+		var elseRegion = branch.ElseClause is { } alternative
+			? BindRegion(alternative.Body, NewRegion()) : new HirRegion(NewRegion(), Origin(branch), []);
+		if (elseRegion is not { OwnedCleanup.IsEmpty: true }
+			|| BindBackingReturn(returned, expression, otherwise) is not { } elseReturn)
+			return null;
+
+		elseRegion = elseRegion with { Statements = elseRegion.Statements.Add(elseReturn.Id) };
+		return Add(new HirIf(NextId(), Origin(branch), condition.Id, thenRegion, elseRegion));
+	}
+
+	private HirReturn? BindBackingReturn(ReturnStatementSyntax returned, ExpressionSyntax expression,
+		IReadOnlyList<VariableDeclarationSyntax> selected)
+	{
 		if (BindValue(expression) is not { } operand || ApplyBoundaryConversion(returned, operand) is not { } value)
 			return null;
 
@@ -1680,8 +1726,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			backings.Add(local.Id);
 		}
 
-		var result = Add(new HirReturn(NextId(), Origin(returned), value.Id) { TransferredBackings = backings.MoveToImmutable() });
-		return new HirRegion(NewRegion(), Origin(expression), [result.Id]);
+		return Add(new HirReturn(NextId(), Origin(returned), value.Id) { TransferredBackings = backings.MoveToImmutable() });
 	}
 
 	private HirRegion? BindBranch(SyntaxNode statement)

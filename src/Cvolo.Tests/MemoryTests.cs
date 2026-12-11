@@ -98,19 +98,19 @@ public sealed class MemoryTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary(name, "Memory");
 		Assert.Equal(0, runCode);
-		Assert.Equal("90\n20\n90\n10\n90\n20\n90\n20\n90\n10", output.Replace("\r\n", "\n").Trim());
+		Assert.Equal("90\n20\n90\n10\n90\n20\n90\n20\n90\n10\n90\n20\n90\n10\n90\n20\n90\n10", output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>
-	/// A conflicting join has no exact static return selection.
-	/// Do not silently transfer both possible owners.
+	/// A conflicting join with an intervening descriptor declaration
+	/// cannot use the bounded predecessor split. Never transfer both owners.
 	/// </summary>
 	[Fact]
 	public void ConflictingRebindDoesNotProduceExactTransfer()
 	{
 		var (_, context) = AnalyzeProject("Memory/ReboundHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Ambiguous");
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "NonAdjacent");
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
 	}
 
@@ -152,6 +152,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ReboundHeapReturnCleanup", "Choose", 2)]
 	[InlineData("ReboundHeapReturnCleanup", "Join", 1)]
 	[InlineData("ReboundHeapReturnCleanup", "Snapshot", 1)]
+	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", 1)]
+	[InlineData("ReboundHeapReturnCleanup", "AmbiguousWithElse", 1)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
@@ -194,6 +196,13 @@ public sealed class MemoryTests : CompilerTestBase
 			foreach (var owner in owners!.Backings.Concat(owners.ElseBackings ?? []))
 			{
 				Assert.Contains(nodes, candidate => ReferenceEquals(candidate, owner));
+			}
+
+			if (functionName is "Ambiguous" or "AmbiguousWithElse")
+			{
+				Assert.True(owners.SplitPredecessor);
+				Assert.Equal("second", Assert.Single(owners.Backings).Name);
+				Assert.Equal("first", Assert.Single(owners.ElseBackings!).Name);
 			}
 
 			if (functionName is "BuildDistinct" or "BuildMaybe" || name == "ConditionalDistinctHeapReturnCleanup")

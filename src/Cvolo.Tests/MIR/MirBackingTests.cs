@@ -316,6 +316,8 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("Choose", 2, 1)]
 	[InlineData("Join", 1, 1)]
 	[InlineData("Snapshot", 1, 0)]
+	[InlineData("Ambiguous", 2, 1)]
+	[InlineData("AmbiguousWithElse", 2, 1)]
 	public void ReboundHeapReturnUsesEvaluatedBacking(string function, int exitCount, int firstOwner)
 	{
 		var (hir, graph) = Lower("Memory/ReboundHeapReturnCleanup.cvl", function);

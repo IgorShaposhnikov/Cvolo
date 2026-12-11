@@ -10,11 +10,19 @@ namespace Cvolo.Analysis.Ownership;
 
 /// <summary>
 /// Exact backing selections for one source return. A non-null alternative
-/// denotes a top-level conditional return: Backings belongs to the true
-/// arm, ElseBackings to the false arm. An empty arm transfers nothing.
+/// denotes two terminal alternatives: Backings belongs to the true arm,
+/// ElseBackings to the false arm. An empty arm transfers nothing.
 /// </summary>
 public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax> Backings,
-	IReadOnlyList<VariableDeclarationSyntax>? ElseBackings = null);
+	IReadOnlyList<VariableDeclarationSyntax>? ElseBackings = null)
+{
+	/// <summary>
+	/// The return immediately follows a branch containing only checked
+	/// reference-slot rebindings. Lower it on the original predecessors,
+	/// rather than evaluating the branch condition a second time.
+	/// </summary>
+	public bool SplitPredecessor { get; init; }
+}
 
 /// <summary>
 /// A bounded compatibility proof for direct unbound heap returns before
@@ -105,8 +113,26 @@ internal static class DirectHeapReturnPlan
 			var introduced = new List<string>();
 			try
 			{
-				foreach (var statement in block.Statements)
+				for (var index = 0; index < block.Statements.Count; index++)
 				{
+					var statement = block.Statements[index];
+					if (statement is IfStatementSyntax { Condition: IdentifierExpressionSyntax condition } branch
+						&& parameters.Contains(condition.Name)
+						&& index + 1 < block.Statements.Count
+						&& block.Statements[index + 1] is ReturnStatementSyntax { Expression: IdentifierExpressionSyntax result } returned
+						&& rebindable.ContainsKey(result.Name) && callable.ReturnType is PointerTypeSymbol
+						&& IsRebindOnly(branch.ThenStatement)
+						&& (branch.ElseClause is null || IsRebindOnly(branch.ElseClause.Body)))
+					{
+						if (!BindBranch(branch, returned))
+							return false;
+
+						if (returns.ContainsKey(returned))
+							index++;
+
+						continue;
+					}
+
 					if (statement is VariableDeclarationSyntax declaration)
 					{
 						if (!BindDeclaration(declaration))
@@ -183,11 +209,25 @@ internal static class DirectHeapReturnPlan
 			}
 		}
 
-		// The same source return must have one exact allocation set.
+		// Splitting the immediately following pure descriptor read is safe
+		// only when the original arms introduce no cleanup or other effects.
+		bool IsRebindOnly(SyntaxNode node)
+		{
+			return node switch
+			{
+				ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax slot } assignment }
+					=> rebindable.ContainsKey(slot.Name) && context.ResolvedReferenceRebinds.Contains(assignment),
+				BlockStatementSyntax { DeferredAction: null, IsFinallyExitCopy: false, StreamInterpolationSegmentCount: null } block
+					=> block.Statements.All(IsRebindOnly),
+				_ => false
+			};
+		}
+
+		// The same source return must have one exact allocation set per edge.
 		// A terminating predecessor does not contribute to the join.
 		// Disagreement forgets the slot's origin, but a later exact rebind
 		// can establish it again. Never union distinct owner obligations.
-		bool BindBranch(IfStatementSyntax branch)
+		bool BindBranch(IfStatementSyntax branch, ReturnStatementSyntax? following = null)
 		{
 			var slots = rebindable.Keys.ToArray();
 			var entry = Capture();
@@ -195,11 +235,20 @@ internal static class DirectHeapReturnPlan
 				return false;
 
 			var then = Capture();
+			var thenOrigin = ReturnOrigin();
 			Restore(entry);
 			if (branch.ElseClause is { } alternative && !BindExit(alternative.Body))
 				return false;
 
 			var otherwise = Capture();
+			var elseOrigin = ReturnOrigin();
+			if (following is not null && thenOrigin is { } leftOwner && elseOrigin is { } rightOwner
+				&& !ReferenceEquals(leftOwner, rightOwner))
+			{
+				return returns.TryAdd(following, new HeapReturnSelection(
+					Array.AsReadOnly(new[] { leftOwner }), Array.AsReadOnly(new[] { rightOwner })) { SplitPredecessor = true });
+			}
+
 			var thenFallsThrough = !Terminates(branch.ThenStatement);
 			var elseFallsThrough = branch.ElseClause is null || !Terminates(branch.ElseClause.Body);
 			foreach (var slot in slots)
@@ -217,6 +266,12 @@ internal static class DirectHeapReturnPlan
 			}
 
 			return true;
+
+			VariableDeclarationSyntax? ReturnOrigin()
+			{
+				return following?.Expression is { } expression && callable.ReturnType is PointerTypeSymbol reference
+					? ResolveReference(expression, reference)?.Owner : null;
+			}
 
 			Dictionary<string, (VariableDeclarationSyntax Owner, PointerTypeSymbol Type)> Capture()
 			{

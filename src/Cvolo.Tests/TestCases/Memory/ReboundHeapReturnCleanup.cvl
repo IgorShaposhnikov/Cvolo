@@ -71,6 +71,7 @@ unbound refvar Point Ambiguous(bool choose)
 {
 	var Point first = heap Point { X: 10 };
 	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
 	refvar cursor = refvar first;
 	if (choose)
 	{
@@ -78,6 +79,38 @@ unbound refvar Point Ambiguous(bool choose)
 	}
 
 	return cursor;
+}
+
+unbound refvar Point AmbiguousWithElse(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+	}
+	else
+	{
+		cursor = refvar first;
+	}
+
+	return cursor;
+}
+
+unbound refvar Point NonAdjacent(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+	}
+
+	refvar copied = cursor;
+	return copied;
 }
 
 int main()
@@ -92,5 +125,13 @@ int main()
 	Console.WriteLine(fourth.X);
 	refvar fifth = Snapshot();
 	Console.WriteLine(fifth.X);
+	refvar sixth = Ambiguous(true);
+	Console.WriteLine(sixth.X);
+	refvar seventh = Ambiguous(false);
+	Console.WriteLine(seventh.X);
+	refvar eighth = AmbiguousWithElse(true);
+	Console.WriteLine(eighth.X);
+	refvar ninth = AmbiguousWithElse(false);
+	Console.WriteLine(ninth.X);
 	return 0;
 }
