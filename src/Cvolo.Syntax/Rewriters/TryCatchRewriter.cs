@@ -193,7 +193,7 @@ public sealed class TryCatchRewriter(
 	/// branches and loop bodies. Disjoint selected try regions may coexist.
 	/// Seams can coexist with enclosing defers. Handler-local registrations
 	/// are admitted when the value can be staged with its written destination
-	/// type, the callable's scalar return type, or when the tail is discarded.
+	/// type, the callable's declared return type, or when the tail is discarded.
 	/// Literal and isolated arrow seams inside admitted try bodies retain their own selection.
 	/// Catch occurrences in cloned cleanup still use the legacy route.
 	/// </summary>
@@ -226,7 +226,7 @@ public sealed class TryCatchRewriter(
 
 		var defers = nodes.OfType<DeferStatementSyntax>().ToArray();
 		if (defers.Length > 0 && (seams.Any(statement => statement is ReturnStatementSyntax
-				&& (!IsClosedScalar(function.ReturnType) || function.ReturnType == "void")
+				&& function.ReturnType == "void"
 			|| GetCatchSeam(statement)!.Lambda is { } lambda && !HasIsolatedCatchTail(statement, lambda.Body))
 			|| defers.Any(defer => Descendants(defer).OfType<CatchExpressionSyntax>().Any())))
 			return [];

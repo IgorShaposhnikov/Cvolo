@@ -122,6 +122,31 @@ RecoveryResource AssignDeferred(bool success)
     return value;
 }
 
+RecoveryResource ReturnDeferredLocal(bool success)
+{
+    RecoveryResource outer = RecoveryResource { Id: 73 };
+    defer Console.WriteLine(72);
+    return ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource owner = RecoveryResource { Id: 30 };
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        defer Console.WriteLine(71);
+        return owner;
+    };
+}
+
+RecoveryResource ReturnDeferredFresh(bool success)
+{
+    RecoveryResource outer = RecoveryResource { Id: 73 };
+    defer Console.WriteLine(72);
+    return ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        defer Console.WriteLine(71);
+        return RecoverFresh();
+    };
+}
+
 int main()
 {
     {
@@ -186,6 +211,22 @@ int main()
     Console.WriteLine(90);
     {
         RecoveryResource result = AssignDeferred(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = ReturnDeferredLocal(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = ReturnDeferredLocal(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = ReturnDeferredFresh(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = ReturnDeferredFresh(false);
     }
     Console.WriteLine(90);
     return 0;

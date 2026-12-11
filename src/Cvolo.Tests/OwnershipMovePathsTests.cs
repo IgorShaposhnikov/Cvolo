@@ -181,7 +181,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 		Assert.Equal("1\n90\n40\n2\n30\n90\n1\n90\n40\n2\n30\n90\n1\n90\n40\n2\n50\n90\n1\n90\n40\n2\n50\n90"
 			+ "\n60\n1\n90\n40\n2\n60\n30\n90\n60\n1\n90\n40\n2\n60\n50\n90\n60\n1\n90\n2\n70\n60\n80\n90"
-			+ "\n60\n1\n90\n70\n71\n40\n2\n60\n80\n90",
+			+ "\n60\n1\n90\n70\n71\n40\n2\n60\n80\n90"
+			+ "\n72\n73\n1\n90\n71\n40\n2\n72\n73\n30\n90\n72\n73\n1\n90\n70\n71\n40\n2\n72\n73\n80\n90",
 			output.Replace("\r\n", "\n").Trim());
 	}
 

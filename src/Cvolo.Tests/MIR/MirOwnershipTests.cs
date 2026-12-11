@@ -1770,6 +1770,59 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Empty(continuation.Instructions.OfType<MirBeginReplacement>());
 	}
 
+	/// <summary>
+	/// A recovered owner crosses the handler's defer and automatic cleanup,
+	/// then transfers through the callable's independently activated defer.
+	/// Neither cleanup consumes the staged return owner.
+	/// </summary>
+	[Theory]
+	[InlineData("ReturnDeferredLocal", true)]
+	[InlineData("ReturnDeferredFresh", false)]
+	public void CatchOwnerReturnSurvivesBothCleanupBoundaries(string name, bool localRecovery)
+	{
+		var (hir, graph) = Lower("BoundCatchOwnerRecovery", name, prepareExecution: true);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var handler = Assert.IsType<HirRegion>(catcher.Handler);
+		var declaration = Assert.Single(hir.Operations.OfType<HirDeclaration>(), item => item.Initializer == catcher.Id);
+		var handlerDefer = Assert.Single(handler.Statements.Select(hir.GetOperation).OfType<HirDefer>());
+		var outerDefer = Assert.Single(hir.Root.Statements.Select(hir.GetOperation).OfType<HirDefer>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var enter = Assert.IsType<MirEnterCleanup>(err.Terminator);
+		Assert.Equal(handlerDefer.Action.Id, enter.Action);
+		Assert.Equal(catcher.Type, Assert.IsType<MirStageMove>(Value(graph, enter.Staged!.Value)).Type);
+		if (localRecovery)
+		{
+			Assert.Equal(2, err.Instructions.OfType<MirStageMove>().Count());
+		}
+		else
+		{
+			Assert.Single(err.Instructions.OfType<MirInvoke>());
+		}
+
+		var resumed = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(),
+			item => item.Action == enter.Action);
+		var continuation = graph.Blocks[Assert.Single(resumed.Routes).Continuation.Target.Ordinal];
+		var edge = Assert.IsType<MirGoto>(continuation.Terminator).Edge;
+		Assert.Equal(handler.Id, Assert.Single(edge.ExitedScopes));
+		Assert.Equal(handler.OwnedCleanup.ToArray(),
+			graph.ExitCleanup[new MirExitSite(continuation.Id, edge.Target)].Select(action => action.Local).ToArray());
+		var join = graph.Blocks[edge.Target.Ordinal];
+		Assert.Equal(declaration.Local, Assert.Single(join.Instructions.OfType<MirInitialize>()).Local);
+		var outer = Assert.IsType<MirEnterCleanup>(join.Terminator);
+		Assert.Equal(outerDefer.Action.Id, outer.Action);
+		var transferred = Assert.IsType<MirStageMove>(Value(graph, outer.Staged!.Value));
+		Assert.Equal(catcher.Type, transferred.Type);
+
+		var returned = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var result = Assert.IsType<MirReturn>(returned.Terminator);
+		var value = Assert.IsType<MirCleanupValue>(Value(graph, result.Value!.Value));
+		Assert.Equal(join.Id, value.Invocation);
+		Assert.Equal(catcher.Type, value.Type);
+		Assert.Contains(hir.Root.Id, result.ExitedScopes);
+		Assert.Contains(graph.ExitCleanup[new MirExitSite(returned.Id, null)], action => action.Local == declaration.Local);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
