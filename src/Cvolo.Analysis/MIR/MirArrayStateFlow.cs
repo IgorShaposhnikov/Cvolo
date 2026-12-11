@@ -535,15 +535,24 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 		}
 
+		// A selected mutable receiver is an address operand, not
+		// necessarily an explicit MirBorrow. Its reachable storage must
+		// participate in the unknown callee effect.
+		if (MutableReceiver(instruction) is { } receiver)
+		{
+			ExposeOrigins(receiver);
+			origins = origins.Expose(body, receiver);
+		}
+
 		if (MayInvokeEffect(block, ordinal))
 		{
-			var target = instruction switch
+			var targets = instruction switch
 			{
-				MirStore store => state.Origins.Resolve(body, store.Place),
-				MirInstallReplacement install => state.Origins.Resolve(body, install.Destination),
-				_ => null
+				MirStore store => state.Origins.PossibleTargets(body, store.Place, exposed),
+				MirInstallReplacement install => state.Origins.PossibleTargets(body, install.Destination, exposed),
+				_ => exposed
 			};
-			locals = InvalidateExposed(locals, target is null ? exposed : exposed.Intersect(target));
+			locals = InvalidateExposed(locals, targets);
 			if (instruction is not (MirStore or MirInstallReplacement))
 				origins = origins.InvalidateExposedStorage();
 		}
@@ -570,9 +579,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 		void ExposeOrigins(MirPlaceId place)
 		{
-			if (origins.Resolve(body, place) is not { } roots)
-				return;
-
+			var roots = origins.PossibleTargets(body, place, exposed);
 			foreach (var root in roots)
 			{
 				var type = body.Locals[root.Ordinal].Type;
@@ -693,12 +700,40 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 					&& MayDestroy(place.Type),
 			MirDiscardOwner discard => elaborated ? HasCleanupEffect(discard.Operations)
 				: Instruction(discard.Value) is MirValueInstruction value && MayDestroy(value.Type),
+			// Only the closed, typed compiler intrinsic family has a
+			// verified memory-independent contract. An ordinary callable
+			// with the same spelling is still an opaque effect.
+			MirIntrinsic intrinsic => intrinsic.Selection.Intrinsic is not { } selected || !selected.Matches(intrinsic.Selection),
 			MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke or MirIteratorInvoke
-				or MirConstruct or MirConstructInto or MirIntrinsic or MirInlineAsm or MirFormatPart => true,
+				or MirConstruct or MirConstructInto or MirInlineAsm or MirFormatPart => true,
 			MirStore store => IsIndirect(store.Place),
 			MirInstallReplacement install => IsIndirect(install.Destination),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Reads the selected receiver capability, not the source spelling
+	/// or the writability of the place by itself. Constructor destinations
+	/// are handled by their explicit installation transaction.
+	/// </summary>
+	private static MirPlaceId? MutableReceiver(MirInstruction instruction)
+	{
+		if (instruction is MirInvoke { Receiver: { } receiver, Selection.Receiver.PassingMode: HirPassingMode.MutableReference })
+			return receiver;
+
+		if (instruction is not MirIteratorInvoke iterator)
+			return null;
+
+		var signature = iterator.Phase switch
+		{
+			MirIteratorPhase.GetEnumerator => iterator.Selection.GetEnumerator,
+			MirIteratorPhase.MoveNext => iterator.Selection.MoveNext,
+			MirIteratorPhase.Current => iterator.Selection.Current,
+			_ => null
+		};
+		return signature is not null && signature.Parameters.Length == 1
+			&& signature.Parameters[0].PassingMode == HirPassingMode.MutableReference ? iterator.Receiver : null;
 	}
 
 	/// <summary>

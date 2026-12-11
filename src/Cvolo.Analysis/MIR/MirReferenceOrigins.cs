@@ -294,7 +294,7 @@ internal sealed record MirReferenceOrigins(
 		return this with { Locals = Locals.RemoveRange(ExposedStorage) };
 	}
 
-	private MirReferenceOrigins Expose(MirBody body, MirPlaceId place)
+	internal MirReferenceOrigins Expose(MirBody body, MirPlaceId place)
 	{
 		return this with { ExposedStorage = ExposedStorage.Union(Origin(body, place).Roots) };
 	}
@@ -333,7 +333,7 @@ internal sealed record MirReferenceOrigins(
 
 		// Do not substitute a may-target root for an exact projection.
 		// Invalidate all potential local contents when the target is opaque.
-		var targets = Resolve(body, place) ?? ExposedStorage.Union(Origin(body, place).Roots);
+		var targets = PossibleTargets(body, place, ExposedStorage);
 		return this with { Locals = Locals.RemoveRange(targets) };
 	}
 
@@ -345,6 +345,17 @@ internal sealed record MirReferenceOrigins(
 	{
 		var fact = Origin(body, place);
 		return fact.IsComplete && !fact.MayBeExpired ? fact.Roots : null;
+	}
+
+	/// <summary>
+	/// A partial origin still contributes its known possible roots.
+	/// Opaque alternatives may reach previously exposed storage, but
+	/// cannot justify discarding those known roots from the effect set.
+	/// </summary>
+	internal ImmutableHashSet<HirLocalId> PossibleTargets(MirBody body, MirPlaceId place, ImmutableHashSet<HirLocalId> exposed)
+	{
+		var fact = Origin(body, place);
+		return fact.IsComplete && !fact.MayBeExpired ? fact.Roots : fact.Roots.Union(exposed);
 	}
 
 	private MirOriginFact Origin(MirBody body, MirPlaceId place)

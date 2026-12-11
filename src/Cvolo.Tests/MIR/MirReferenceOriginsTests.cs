@@ -204,6 +204,95 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 		Assert.True(fact.Equivalent(state.Origins.Locals[initialize.Local]));
 	}
 
+	/// <summary>
+	/// Even if an earlier effect lost the exposure set, a known target
+	/// of an indirect write cannot retain stale slot state. Partial
+	/// origin information does not narrow the unknown alternatives.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void IndirectWriteInvalidatesKnownTargetWithoutPriorExposure(bool complete)
+	{
+		var body = Lower();
+		var block = Assert.Single(body.Blocks);
+		var store = Assert.Single(block.Instructions.OfType<MirStore>());
+		var dereference = Assert.IsType<MirDereferenceAddress>(body.Blocks[store.Place.Block.Ordinal].Instructions[store.Place.Ordinal]);
+		var roots = body.Locals.Where(local => body.StorageShapes.GetValueOrDefault(local.Type) is HirStructShape).Select(local => local.Id).ToArray();
+		Assert.Equal(2, roots.Length);
+		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id));
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var state = empty with
+		{
+			Locals = empty.Locals.Add(roots[0], MirArrayStateFlow.Mask.Live).Add(roots[1], MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(roots[0]),
+			Origins = empty.Origins with
+			{
+				Values = empty.Origins.Values.Add(dereference.Reference, new MirOriginFact(ImmutableHashSet.Create(roots[1]), complete))
+			}
+		};
+
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(store), [], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[roots[1]].At(0));
+		Assert.Equal(complete ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown, state.Locals[roots[0]].At(0));
+	}
+
+	/// <summary>
+	/// An instance call receives the selected address directly. The
+	/// receiver must participate in descriptor invalidation even when
+	/// no separate mutable borrow instruction was emitted.
+	/// </summary>
+	[Fact]
+	public void MutableReceiverParticipatesInOpaqueCallEffect()
+	{
+		var body = Lower(function: "MutateReceiver");
+		var block = Assert.Single(body.Blocks);
+		var call = Assert.Single(block.Instructions.OfType<MirInvoke>(), candidate => candidate.Selection.Receiver is not null);
+		Assert.Equal(HirPassingMode.MutableReference, call.Selection.Receiver!.PassingMode);
+		var place = call.Receiver!.Value;
+		var receiver = Assert.IsType<MirLocalAddress>(body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal]).Local;
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var fact = new MirOriginFact(ImmutableHashSet.Create(receiver));
+		var state = empty with { Origins = empty.Origins with { Locals = empty.Origins.Locals.Add(receiver, fact) } };
+		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id));
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(call), [], ref state, true));
+		Assert.Contains(receiver, state.Origins.ExposedStorage);
+		Assert.False(state.Origins.Locals.ContainsKey(receiver));
+	}
+
+	/// <summary>
+	/// A verified scalar compiler intrinsic does not invalidate exposed
+	/// ownership facts. An ordinary source call still does, even with
+	/// only scalar arguments and the same short name as an intrinsic.
+	/// </summary>
+	[Fact]
+	public void VerifiedScalarIntrinsicDoesNotInventMemoryEffects()
+	{
+		var body = Lower("CompileTimeOps/BoundIntrinsicCalls.cvl", "Calculate");
+		var local = body.Locals[0].Id;
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var initial = empty with
+		{
+			Locals = empty.Locals.Add(local, MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(local)
+		};
+		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id));
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				if (block.Instructions[ordinal] is not (MirIntrinsic or MirInvoke))
+					continue;
+
+				var state = initial;
+				Assert.True(flow.Apply(block, ordinal, [], ref state, true));
+				var expected = block.Instructions[ordinal] is MirIntrinsic
+					? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown;
+				Assert.Equal(expected, state.Locals[local].At(0));
+			}
+		}
+	}
+
 	private MirBody Lower(string file = "DefiniteAssignment/BoundReferenceAssignments.cvl", string function = "UpdateReference")
 	{
 		var (_, context) = AnalyzeProject(file);
