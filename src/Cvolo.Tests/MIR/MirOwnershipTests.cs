@@ -1737,6 +1737,39 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.DoesNotContain(err.Instructions, instruction => instruction is MirDiscardOwner discard && discard.Value == branch.Result);
 	}
 
+	/// <summary>
+	/// A staged owning recovery survives its defer and automatic cleanup.
+	/// Replacement begins only in the outer join, never in the Err region.
+	/// </summary>
+	[Fact]
+	public void CatchOwnerReplacementFollowsHandlerDefer()
+	{
+		var (hir, graph) = Lower("BoundCatchOwnerRecovery", "AssignDeferred", prepareExecution: true);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var handler = Assert.IsType<HirRegion>(catcher.Handler);
+		var replacement = Assert.Single(hir.Operations.OfType<HirOwnedReplace>());
+		Assert.Equal(catcher.Id, replacement.Value);
+		var local = Assert.Single(handler.Statements.Select(hir.GetOperation).OfType<HirDefer>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var enter = Assert.IsType<MirEnterCleanup>(err.Terminator);
+		Assert.Equal(local.Action.Id, enter.Action);
+		Assert.IsType<MirStageMove>(Value(graph, enter.Staged!.Value));
+		var resume = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(),
+			item => item.Action == enter.Action);
+		var continuation = graph.Blocks[Assert.Single(resume.Routes).Continuation.Target.Ordinal];
+		var edge = Assert.IsType<MirGoto>(continuation.Terminator).Edge;
+		Assert.Equal(handler.Id, Assert.Single(edge.ExitedScopes));
+		Assert.IsType<MirCleanupValue>(Value(graph, Assert.Single(edge.Arguments)));
+		Assert.Equal(handler.OwnedCleanup.ToArray(),
+			graph.ExitCleanup[new MirExitSite(continuation.Id, edge.Target)].Select(action => action.Local).ToArray());
+		var join = graph.Blocks[edge.Target.Ordinal];
+		var begin = Assert.Single(join.Instructions.OfType<MirBeginReplacement>());
+		Assert.Equal(new MirValueId(join.Id, 0), begin.Staged);
+		Assert.Empty(err.Instructions.OfType<MirBeginReplacement>());
+		Assert.Empty(continuation.Instructions.OfType<MirBeginReplacement>());
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

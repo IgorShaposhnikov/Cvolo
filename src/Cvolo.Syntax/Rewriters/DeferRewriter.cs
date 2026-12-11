@@ -203,7 +203,8 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	/// <summary>
 	/// Rewrites only the handler prefix as a lexical block. A value seam
 	/// stages its terminal expression in the written destination type before
-	/// local cleanup; a discard seam never evaluates the terminal expression.
+	/// local cleanup; assignment staging is completed after binding selects
+	/// the destination type. Discard never evaluates the terminal expression.
 	/// The synthetic return remains the selected catch value boundary.
 	/// </summary>
 	private SyntaxNode RewriteCatchWithLocalDefers(SyntaxNode statement, CatchExpressionSyntax catcher, CatchLambdaExpressionSyntax handler)

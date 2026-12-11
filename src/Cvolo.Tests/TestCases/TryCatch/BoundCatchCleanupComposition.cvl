@@ -214,6 +214,19 @@ int ReturnInsideTry(int input)
 	return 0;
 }
 
+int AssignArrow(int input)
+{
+	defer Record(4);
+	var int value = 0;
+	value = Read(input) catch (error) =>
+	{
+		defer Record(7);
+		return Recover();
+	};
+	Record(3);
+	return value;
+}
+
 int main()
 {
 	if (ArrowValue(-1) != 7 || trace != 15234)
@@ -349,6 +362,18 @@ int main()
 	if (ReturnInsideTry(-1) != 0 || trace != 16584)
 	{
 		return 22;
+	}
+
+	trace = 0;
+	if (AssignArrow(-1) != 7 || trace != 12734)
+	{
+		return 23;
+	}
+
+	trace = 0;
+	if (AssignArrow(5) != 5 || trace != 134)
+	{
+		return 24;
 	}
 
 	return 0;

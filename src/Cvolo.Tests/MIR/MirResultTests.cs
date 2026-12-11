@@ -520,6 +520,37 @@ public sealed class MirResultTests : CompilerTestBase
 		Assert.Contains(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned => returned.Value.HasValue);
 	}
 
+	/// <summary>
+	/// An assignment's recovery value is selected before handler-local
+	/// cleanup. The written destination receives the joined value only
+	/// after that cleanup has resumed and the handler scope has exited.
+	/// </summary>
+	[Fact]
+	public void CatchAssignmentStagesRecoveryBeforeHandlerDefer()
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", "AssignArrow", prepareExecution: true);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var handler = Assert.IsType<HirRegion>(catcher.Handler);
+		var assignment = Assert.Single(hir.Operations.OfType<HirAssignment>(), item => item.Value == catcher.Id);
+		var local = Assert.Single(handler.Statements.Select(hir.GetOperation).OfType<HirDefer>());
+		var guard = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[guard.Err.Target.Ordinal];
+		var enter = Assert.IsType<MirEnterCleanup>(err.Terminator);
+		Assert.Equal(local.Action.Id, enter.Action);
+		Assert.NotNull(enter.Staged);
+		Assert.Single(err.Instructions.OfType<MirInvoke>());
+		var resume = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(),
+			item => item.Action == enter.Action);
+		var continuation = graph.Blocks[Assert.Single(resume.Routes).Continuation.Target.Ordinal];
+		var outgoing = Assert.IsType<MirGoto>(continuation.Terminator).Edge;
+		Assert.Equal(handler.Id, Assert.Single(outgoing.ExitedScopes));
+		var join = graph.Blocks[outgoing.Target.Ordinal];
+		var store = Assert.Single(join.Instructions.OfType<MirStore>());
+		Assert.Equal(new MirValueId(join.Id, 0), store.Value);
+		Assert.Equal(assignment.Origin, store.Origin);
+		Assert.Empty(err.Instructions.OfType<MirStore>().Where(item => item.Origin == assignment.Origin));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution);

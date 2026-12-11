@@ -236,9 +236,9 @@ public sealed class TryCatchRewriter(
 
 	/// <summary>
 	/// A terminal arrow return is a value boundary, not a callable exit.
-	/// Direct untargeted defers belong to the handler itself. Keep other
-	/// transfers and context-dependent assignment staging on the legacy
-	/// route until their separate contracts are available.
+	/// Direct untargeted defers belong to the handler itself. Assignment
+	/// staging receives the destination type during binding. Other control
+	/// transfers retain the legacy route.
 	/// </summary>
 	private static bool HasIsolatedCatchTail(SyntaxNode statement, BlockStatementSyntax body)
 	{
@@ -256,7 +256,7 @@ public sealed class TryCatchRewriter(
 			&& statement is VariableDeclarationSyntax { Type: not null }
 				or ReturnStatementSyntax
 				or ExpressionStatementSyntax { Expression: CatchExpressionSyntax }
-				or ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: "_" } } };
+				or ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax } };
 	}
 
 	/// <summary>
@@ -1097,6 +1097,35 @@ public sealed class TryCatchRewriter(
 			Guard = guard,
 			Statements = execution.Statements.Select(statement => ReferenceEquals(statement, previous) ? dispatch : statement).ToArray(),
 			OwnedErrorBinding = binding
+		};
+	}
+
+	/// <summary>
+	/// Stages an assignment handler's terminal value before its local defer
+	/// copies, using the destination type selected by binding. The final
+	/// assignment remains the handler's value boundary.
+	/// </summary>
+	public static SelectedCatchExecution StageSelectedCatchHandlerTail(SelectedCatchExecution execution, string type)
+	{
+		var dispatch = execution.Statements.OfType<IfStatementSyntax>().Single();
+		var handler = (BlockStatementSyntax)dispatch.ThenStatement;
+		if (handler.Statements.Count < 2
+			|| handler.Statements[^2] is not BlockStatementSyntax { DeferredAction: null } cleanup
+			|| cleanup.Statements.Count == 0
+			|| !cleanup.Statements.All(statement => statement is BlockStatementSyntax { DeferredAction: not null, IsDeferRegistration: false })
+			|| handler.Statements[^1] is not ExpressionStatementSyntax
+				{ Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax destination } tail })
+			return execution;
+
+		var stage = execution.Temporary.Name + "_handler_value";
+		var slot = new VariableDeclarationSyntax(tail.Right.Span, false, type, stage, tail.Right);
+		var body = new BlockStatementSyntax(handler.Span,
+			[.. handler.Statements.SkipLast(2), slot, cleanup, AssignStatement(tail.Span, destination.Name, Identifier(tail.Right.Span, stage))]);
+		var branch = new IfStatementSyntax(dispatch.Span, dispatch.Condition, body, dispatch.ElseClause);
+
+		return execution with
+		{
+			Statements = execution.Statements.Select(statement => ReferenceEquals(statement, dispatch) ? branch : statement).ToArray()
 		};
 	}
 

@@ -110,6 +110,18 @@ RecoveryResource AssignFallback(bool success)
     return value;
 }
 
+RecoveryResource AssignDeferred(bool success)
+{
+    var RecoveryResource value = RecoveryResource { Id: 60 };
+    value = ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        defer Console.WriteLine(71);
+        return RecoverFresh();
+    };
+    return value;
+}
+
 int main()
 {
     {
@@ -166,6 +178,14 @@ int main()
     Console.WriteLine(90);
     {
         RecoveryResource result = AssignFallback(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignDeferred(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignDeferred(false);
     }
     Console.WriteLine(90);
     return 0;

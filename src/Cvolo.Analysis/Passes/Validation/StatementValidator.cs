@@ -716,11 +716,17 @@ internal sealed class StatementValidator(
 			execution = TryCatchRewriter.BindSelectedCatchOwner(execution);
 
 		if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax target } }
-			&& target.Name != "_" && scope.Lookup(target.Name) is VariableSymbol { IsGlobal: false, IsMutable: true } destination
-			&& temporary?.Type is UnionTypeSymbol ownerResult && ownerResult.FindField("Ok") is { Type: StructTypeSymbol success }
-			&& destination.Type.Identity.Equals(success.Identity) && OwnershipTypeFacts.HasUserDestructor(success, context)
-			&& ResultTryBinder.IsWholeErrorPayload(success, context))
-			execution = TryCatchRewriter.StageSelectedCatchAssignment(execution, success.Name, target.Name);
+			&& target.Name != "_" && scope.Lookup(target.Name) is VariableSymbol destination)
+		{
+			if (catcher.Lambda is not null)
+				execution = TryCatchRewriter.StageSelectedCatchHandlerTail(execution, destination.Type.Name);
+
+			if (!destination.IsGlobal && destination.IsMutable
+				&& temporary?.Type is UnionTypeSymbol ownerResult && ownerResult.FindField("Ok") is { Type: StructTypeSymbol success }
+				&& destination.Type.Identity.Equals(success.Identity) && OwnershipTypeFacts.HasUserDestructor(success, context)
+				&& ResultTryBinder.IsWholeErrorPayload(success, context))
+				execution = TryCatchRewriter.StageSelectedCatchAssignment(execution, success.Name, target.Name);
+		}
 
 		foreach (var operation in execution.Statements.Skip(1))
 			CheckStatement(operation, scope, function);
