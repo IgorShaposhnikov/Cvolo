@@ -1423,7 +1423,7 @@ internal static class HirVerifier
 						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
 							|| (ret.HasExactBackingSelection || !ret.TransferredBackings.IsEmpty || body.StorageShapes.GetValueOrDefault(result.Type) is HirOptionShape { IsNpo: true })
 								&& !(inferBackingTransfers && ret.HasExactBackingSelection && ret.TransferredBackings.IsEmpty
-									&& IsReferenceReturnStorage(body, result.Type))
+									&& IsBackingInferenceStorage(body, result.Type))
 								&& !MatchesBackingReturn(body, result, ret.TransferredBackings)
 							|| !ret.HasExactBackingSelection && ret.TransferredBackings.IsEmpty && body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
 								&& !MatchesReferenceReturn(body, result))
@@ -2466,6 +2466,38 @@ internal static class HirVerifier
 	{
 		return body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape reference
 			&& IsReferenceResultReferent(body, reference.Referent);
+	}
+
+	/// <summary>
+	/// Admits finite reference-bearing descriptors for provisional transfer
+	/// inference. This is a shape check, not evidence of retained origins.
+	/// A scalar-only or owning result does not enter this path.
+	/// </summary>
+	internal static bool IsBackingInferenceStorage(HirBody body, TypeIdentity type)
+	{
+		return ContainsReference(type) && IsDescriptor(type);
+
+		bool ContainsReference(TypeIdentity candidate)
+		{
+			return body.StorageShapes.GetValueOrDefault(candidate) switch
+			{
+				HirReferenceShape => true,
+				HirStructShape structure => structure.Fields.Any(field => ContainsReference(field.Type)),
+				HirOptionShape option => ContainsReference(option.Payload),
+				_ => false
+			};
+		}
+
+		bool IsDescriptor(TypeIdentity candidate)
+		{
+			return IsScalar(candidate) || (body.StorageShapes.GetValueOrDefault(candidate) switch
+			{
+				HirReferenceShape => IsReferenceReturnStorage(body, candidate),
+				HirStructShape { Destructor: null } structure => structure.Fields.All(field => IsDescriptor(field.Type)),
+				HirOptionShape option => IsDescriptor(option.Payload),
+				_ => false
+			});
+		}
 	}
 
 	/// <summary>

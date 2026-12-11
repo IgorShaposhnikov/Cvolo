@@ -435,7 +435,8 @@ public sealed partial class BindingContext
 	{
 		if (ownershipReady && specialization is null && !isDestructor && GetDirectHeapReturnPlan(declaration) is null
 			&& callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
-			&& callable.ReturnType is PointerTypeSymbol && TryPublishInferredHeapReturn(declaration, callable, aggregateInputs))
+			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol)
+			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs))
 			return;
 
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);

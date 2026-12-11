@@ -1,0 +1,87 @@
+/// <summary>
+/// Feature: MIR infers exact backing sets for composite and nullable
+/// descriptors without a source transfer selection.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Pair
+{
+	ref Point First;
+	ref Point Second;
+	ref Point Again;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Pair BuildPair(long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	return Pair { First: firstAlias, Second: secondAlias, Again: firstAlias };
+}
+
+unbound Option<ref Point> BuildNullable(bool some, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	if (some)
+	{
+		return Option<ref Point> { Some: firstAlias };
+	}
+
+	return Option<ref Point> { None: void };
+}
+
+unbound Option<ref Point> BuildAbsent(long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	return Option<ref Point> { None: void };
+}
+
+int main()
+{
+	long marker = 0;
+	var pair = BuildPair(marker);
+	Console.WriteLine(pair.First.X + pair.Second.X);
+	var some = BuildNullable(true, marker);
+	if (some is Some value)
+	{
+		Console.WriteLine(value.X);
+	}
+
+	var none = BuildNullable(false, marker);
+	if (none is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	var absent = BuildAbsent(marker);
+	if (absent is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}

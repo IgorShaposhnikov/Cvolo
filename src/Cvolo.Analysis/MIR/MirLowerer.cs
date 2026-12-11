@@ -127,7 +127,7 @@ internal sealed class MirLowerer
 	}
 
 	/// <summary>
-	/// Infers direct reference transfers from an unpublished typed body.
+	/// Infers finite reference and descriptor transfers from an unpublished typed body.
 	/// No source selection is supplied. The converged reservations become
 	/// ordinary checked HIR claims only after a second, strict lowering.
 	/// This initial domain excludes loops, cleanup actions and opaque calls.
@@ -135,10 +135,10 @@ internal sealed class MirLowerer
 	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source)
 	{
 		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
-			|| source.StorageShapes.GetValueOrDefault(source.Signature.ReturnType) is not HirReferenceShape
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
 			|| source.Operations.Any(operation => operation is HirWhile or HirFor or HirForeach or HirDefer or HirTry)
-			|| !HirVerifier.IsValid(source, inferBackingTransfers: true))
+			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
+			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 			return null;
 
 		try

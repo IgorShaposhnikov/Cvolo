@@ -262,6 +262,46 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Component origins and an absent nullable payload independently
+	/// determine the inferred backing set without the source adapter.
+	/// </summary>
+	[Theory]
+	[InlineData("BuildPair", "first,second")]
+	[InlineData("BuildNullable", "first;")]
+	[InlineData("BuildAbsent", "")]
+	public void MirInfersDescriptorHeapReturnsWithoutSourceSelection(string functionName, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredDescriptorHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		var selections = plan.OrderBy(pair => pair.Key.Span.Start).Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)));
+		Assert.Equal(expected, string.Join(";", selections));
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source));
+	}
+
+	/// <summary>
+	/// Inferred composite and empty transfers release independent owners
+	/// through the actual LLVM pipeline at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InferredDescriptorHeapReturnReleasesUnrelatedOwners(string optimization)
+	{
+		const string name = "InferredDescriptorHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n30\n90\n10\n90\n0\n90\n0", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The production LLVM adapter consumes an independent projection of
 	/// the verified graph, not the source plan instance. Both original
 	/// and rebuilt callable containers retain the exact syntax identities.
@@ -282,6 +322,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ConditionalHeapReturnCleanup", "Build")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build")]
 	[InlineData("InferredHeapReturnCleanup", "Choose")]
+	[InlineData("InferredDescriptorHeapReturnCleanup", "BuildPair")]
+	[InlineData("InferredDescriptorHeapReturnCleanup", "BuildNullable")]
+	[InlineData("InferredDescriptorHeapReturnCleanup", "BuildAbsent")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");

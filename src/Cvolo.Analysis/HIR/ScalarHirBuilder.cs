@@ -726,7 +726,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private bool CaptureNullableBackingReturn(TypeSymbol type)
 	{
-		return _directHeapReturns is not null
+		return (_directHeapReturns is not null || inferBackingTransfers)
 			&& type is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: true }
 			&& CaptureOption(type)
 			&& _shapes[type.Identity] is HirOptionShape option
@@ -831,7 +831,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			{
 				if (field.IsCycleCut || !(nativeFields ? CaptureNativeObjectStorage(field.Type)
 					: CaptureRawPointer(field.Type) || CaptureOptionPayload(field.Type)
-						|| _directHeapReturns is not null && field.Type is PointerTypeSymbol { IsMutable: false } && CaptureReference(field.Type)))
+						|| (_directHeapReturns is not null || inferBackingTransfers)
+							&& field.Type is PointerTypeSymbol { IsMutable: false } && CaptureReference(field.Type)))
 					return false;
 
 				fields.Add(new HirStorageField(field.Name, field.Type.Identity));
@@ -3414,7 +3415,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			var ordinal = fact.FieldOrdinals[index];
 			var expression = initializers[index].Expression;
-			var value = _directHeapReturns is not null && expression is BorrowExpressionSyntax borrow
+			var value = (_directHeapReturns is not null || inferBackingTransfers) && expression is BorrowExpressionSyntax borrow
 				&& _shapes.GetValueOrDefault(fact.Type) is HirStructShape shape
 				? BindBorrow(borrow, shape.Fields[ordinal].Type) : BindValue(expression);
 			if (value is null)
