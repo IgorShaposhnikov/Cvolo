@@ -77,8 +77,9 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 		if (Components is not null)
 			return Composite(Components.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.EndStorage(ended, stackEnded)), IsComplete);
 
-		// Heap ownership escape still lacks a verified transfer contract.
-		// Ending its lexical slot loses precision, not proof of release.
+		// An actual backing release expires a reference just as ending
+		// stack storage does. A lexical slot ending without a proved
+		// release only removes the corresponding local identity.
 		return new MirOriginFact(Roots.Except(ended), false, MayBeExpired || Roots.Overlaps(stackEnded));
 	}
 

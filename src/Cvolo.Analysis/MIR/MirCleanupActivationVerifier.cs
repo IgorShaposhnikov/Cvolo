@@ -411,7 +411,10 @@ internal static class MirCleanupActivationVerifier
 		bool TryGetBacking(MirPlaceId reservation, ImmutableDictionary<HirLocalId, Backing> backings,
 			out MirHeapReserve owner, out Backing backing)
 		{
-			if (body.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is MirHeapReserve reserve
+			if (ReferenceEquals(reservation.Block.Revision, body.Revision)
+				&& reservation.Block.Ordinal >= 0 && reservation.Block.Ordinal < body.Blocks.Length
+				&& reservation.Ordinal >= 0 && reservation.Ordinal < body.Blocks[reservation.Block.Ordinal].Instructions.Length
+				&& body.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is MirHeapReserve reserve
 				&& backings.TryGetValue(reserve.Local, out var active) && active.Reservation == reservation)
 			{
 				owner = reserve;

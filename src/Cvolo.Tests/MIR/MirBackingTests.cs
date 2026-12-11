@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
@@ -128,6 +129,41 @@ public sealed class MirBackingTests : CompilerTestBase
 
 		var first = returns[0];
 		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(first.Id.Ordinal, first with { TransferredBacking = allocations[2].Local }) }));
+	}
+
+	/// <summary>
+	/// The real scope-exit obligation expires a previously evaluated
+	/// borrow, even though its referent was not allocated on the stack.
+	/// A new activation cannot restore the expired generation.
+	/// </summary>
+	[Fact]
+	public void ReleasedBackingExpiresEvaluatedBorrow()
+	{
+		var (_, graph) = Lower("Memory/BoundHeapReturn.cvl", "ReadNested");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBorrow>().Any());
+		var borrow = Assert.Single(block.Instructions.OfType<MirBorrow>());
+		var value = new MirValueId(block.Id, block.Instructions.IndexOf(borrow));
+		var address = Assert.IsType<MirLocalAddress>(graph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]);
+		var origins = MirReferenceOrigins.Empty;
+		for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+		{
+			origins = origins.Apply(graph, block, ordinal);
+		}
+
+		Assert.Contains(address.Local, origins.Values[value].Roots);
+		var edge = Assert.Single(MirControlFlow.Successors(block.Terminator));
+		var obligations = graph.ExitCleanup[new MirExitSite(block.Id, edge.Target)];
+		Assert.Contains(obligations, obligation => obligation.Local == address.Local && obligation.ReleasesBacking);
+
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var state = flow.Follow(edge, MirArrayStateFlow.Snapshot.Empty with { Origins = origins }, obligations);
+		Assert.True(state.Origins.Values[value].MayBeExpired);
+		Assert.False(state.Origins.CanReturn(value, ImmutableHashSet<HirLocalId>.Empty));
+
+		var ownerBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirStorageBegin>().Any(begin => begin.Local == address.Local));
+		var begin = Assert.Single(ownerBlock.Instructions.OfType<MirStorageBegin>(), candidate => candidate.Local == address.Local);
+		var reactivated = state.Origins.Apply(graph, ownerBlock, ownerBlock.Instructions.IndexOf(begin));
+		Assert.True(reactivated.Values[value].MayBeExpired);
 	}
 
 	/// <summary>

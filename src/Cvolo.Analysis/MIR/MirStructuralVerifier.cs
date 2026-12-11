@@ -744,19 +744,19 @@ internal static class MirStructuralVerifier
 								&& (returned.TransferredBacking is not { } backing || VerifyBackingReturn(backing, value))
 							: returned.TransferredBacking is null && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
-					bool VerifyBackingReturn(MirPlaceId backing, MirValueInstruction value)
-					{
-						var use = block.Instructions.Length;
-						return Allocation(backing, use) is { Kind: HirHeapKind.Object } reservation
-							&& root.OwnedCleanup.Contains(reservation.Local)
-							&& value is MirBorrow borrow && Place(borrow.Place, use) is MirLocalAddress address
-							&& address.Local == reservation.Local && address.Type.Equals(reservation.Type)
-							&& body.StorageShapes.GetValueOrDefault(value.Type) is HirReferenceShape reference
-							&& reference.Referent.Equals(reservation.Type);
-					}
-
 				default:
 					return false;
+			}
+
+			bool VerifyBackingReturn(MirPlaceId selected, MirValueInstruction resultValue)
+			{
+				var use = block.Instructions.Length;
+				return Allocation(selected, use) is { Kind: HirHeapKind.Object } reservation
+					&& root.OwnedCleanup.Contains(reservation.Local)
+					&& resultValue is MirBorrow borrow && Place(borrow.Place, use) is MirLocalAddress address
+					&& address.Local == reservation.Local && address.Type.Equals(reservation.Type)
+					&& body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirReferenceShape reference
+					&& reference.Referent.Equals(reservation.Type);
 			}
 
 			bool VerifyGuard(MirEdge valid, MirEdge invalid, MirTrapKind kind)

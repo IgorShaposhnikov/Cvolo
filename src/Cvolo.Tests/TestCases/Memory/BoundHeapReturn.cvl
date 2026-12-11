@@ -21,6 +21,18 @@ unbound ref Point Choose(bool firstSelected)
 	return ref second;
 }
 
+int ReadNested()
+{
+	var int result = 0;
+	{
+		var Point point = heap Point { X: 5 };
+		ref borrowed = ref point;
+		result = borrowed.X;
+	}
+
+	return result;
+}
+
 int main()
 {
 	ref first = Choose(true);
