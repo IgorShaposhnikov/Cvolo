@@ -130,13 +130,14 @@ internal sealed class MirLowerer
 	/// Infers finite reference and descriptor transfers from an unpublished typed body.
 	/// No source selection is supplied. The converged reservations become
 	/// ordinary checked HIR claims only after a second, strict lowering.
-	/// This initial domain excludes loops, cleanup actions and opaque calls.
+	/// While and for loops use the ordinary fixed point. Cleanup actions
+	/// and calls without closed definition evidence remain excluded.
 	/// </summary>
-	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source)
+	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, MirCallEffects? effects = null)
 	{
 		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
-			|| source.Operations.Any(operation => operation is HirWhile or HirFor or HirForeach or HirDefer or HirTry)
+			|| source.Operations.Any(operation => operation is HirForeach or HirDefer or HirTry)
 			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 			return null;
@@ -145,7 +146,8 @@ internal sealed class MirLowerer
 		{
 			var graph = new MirLowerer(source).Build();
 			var selected = new Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>();
-			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out _, inferredTransfers: selected))
+			var callerEffects = effects?.ForBackingInferenceCaller(source);
+			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out _, effects: callerEffects, inferredTransfers: selected))
 				return null;
 
 			var returns = new Dictionary<HirOperationId, ImmutableArray<HirLocalId>>();
@@ -167,7 +169,8 @@ internal sealed class MirLowerer
 				Operations = source.Operations.Select(operation => operation is HirReturn returned
 					? returned with { TransferredBackings = returns[returned.Id] } : operation).ToImmutableArray()
 			};
-			return Lower(new HirConcreteBody(checkedSource)) is MirLoweredBody lowered ? (checkedSource, lowered.Body) : null;
+			var checkedEffects = effects?.ForBackingInferenceCaller(checkedSource);
+			return Lower(new HirConcreteBody(checkedSource), checkedEffects) is MirLoweredBody lowered ? (checkedSource, lowered.Body) : null;
 		}
 		catch (UnsupportedOperation)
 		{

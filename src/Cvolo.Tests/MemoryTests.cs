@@ -302,6 +302,60 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Independent inference uses converged loop facts and actual closed
+	/// implementations, rather than replaying the source transfer proof.
+	/// </summary>
+	[Theory]
+	[InlineData("Choose", "first;second", true)]
+	[InlineData("Run", "first", false)]
+	[InlineData("RunFor", "second", false)]
+	public void MirInfersHeapReturnsThroughLoopsAndClosedCalls(string functionName, string expected, bool needsEffects)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredLoopHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		var selections = plan.OrderBy(pair => pair.Key.Span.Start).Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)));
+		Assert.Equal(expected, string.Join(";", selections));
+
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects));
+		if (needsEffects)
+		{
+			Assert.IsType<Cvolo.Analysis.MIR.MirUnavailableBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source));
+			var missing = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(candidate => candidate.Name != "Update"));
+			Assert.IsType<Cvolo.Analysis.MIR.MirUnavailableBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, missing));
+		}
+
+		foreach (var name in new[] { "AmbiguousLoop", "Opaque" })
+		{
+			var rejected = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+			Assert.Null(context.GetDirectHeapReturnPlan(rejected));
+		}
+	}
+
+	/// <summary>
+	/// Actual LLVM exits release iteration-local owners and preserve the
+	/// inferred result backing at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InferredLoopHeapReturnReleasesUnrelatedOwners(string optimization)
+	{
+		const string name = "InferredLoopHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n10\n90\n20\n90\n10\n70\n70\n90\n10\n80\n80\n90\n20", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The production LLVM adapter consumes an independent projection of
 	/// the verified graph, not the source plan instance. Both original
 	/// and rebuilt callable containers retain the exact syntax identities.
@@ -325,6 +379,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredDescriptorHeapReturnCleanup", "BuildPair")]
 	[InlineData("InferredDescriptorHeapReturnCleanup", "BuildNullable")]
 	[InlineData("InferredDescriptorHeapReturnCleanup", "BuildAbsent")]
+	[InlineData("InferredLoopHeapReturnCleanup", "Choose")]
+	[InlineData("InferredLoopHeapReturnCleanup", "Run")]
+	[InlineData("InferredLoopHeapReturnCleanup", "RunFor")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");

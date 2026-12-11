@@ -295,6 +295,18 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Binds existing definition evidence to the exact provisional or
+	/// finalized inference caller. The caller is not added to the set
+	/// of proved definitions and cannot supply its own effect summary.
+	/// Only the ordinary graph verification may consume this evidence.
+	/// </summary>
+	internal MirCallEffects ForBackingInferenceCaller(HirBody caller)
+	{
+		return new MirCallEffects(_candidates, _childDestructors, _consoleWrites, _sources.SetItem(caller.Revision, caller),
+			_writes, _accesses, _results, _nonRetaining);
+	}
+
+	/// <summary>
 	/// Independent definition-level alias proof over the actual closed
 	/// implementation and its dependencies. All external memory accesses
 	/// must be based on the same original mutable reference parameter,

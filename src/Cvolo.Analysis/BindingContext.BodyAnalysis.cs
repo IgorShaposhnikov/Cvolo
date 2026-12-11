@@ -467,8 +467,11 @@ public sealed partial class BindingContext
 	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs)
 	{
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady: true, inferBackingTransfers: true);
-		if (builder.Build(declaration, callable) is not { } provisional
-			|| MirLowerer.InferBackingTransfers(provisional.Body) is not { } inferred)
+		if (builder.Build(declaration, callable) is not { } provisional)
+			return false;
+
+		var effects = provisional.Body.Operations.OfType<HirCall>().Any() ? MirCallEffects.Analyze(this) : null;
+		if (MirLowerer.InferBackingTransfers(provisional.Body, effects) is not { } inferred)
 			return false;
 
 		var publication = provisional with { Body = inferred.Source };

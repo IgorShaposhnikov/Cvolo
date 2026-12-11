@@ -1,0 +1,134 @@
+/// <summary>
+/// Feature: MIR infers heap transfers through closed calls and converged
+/// loop origins, independently of the source compatibility selection.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Holder
+{
+	ref Point Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Update(refvar Point item, int value)
+{
+	item.X = value;
+}
+
+void Forward(refvar Point item, int value)
+{
+	Update(refvar item, value);
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound refvar Point Choose(bool firstSelected, long marker)
+{
+	var Point first = heap Point { X: 0 };
+	var Point second = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar firstAlias = refvar first;
+	refvar secondAlias = refvar second;
+	Forward(refvar firstAlias, 10);
+	Forward(refvar secondAlias, 20);
+
+	if (firstSelected)
+	{
+		return firstAlias;
+	}
+
+	return secondAlias;
+}
+
+unbound refvar Point Run(int limit, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar cursor = refvar first;
+	var i = 0;
+	while (i < limit)
+	{
+		var Resource iteration = heap Resource { Id: 70 };
+		cursor = refvar second;
+		i = i + 1;
+	}
+
+	cursor = refvar first;
+	return cursor;
+}
+
+unbound Holder RunFor(int limit, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	var Holder descriptor = Holder { Value: firstAlias };
+	for (var i = 0; i < limit; i = i + 1)
+	{
+		var Resource iteration = heap Resource { Id: 80 };
+		descriptor = Holder { Value: secondAlias };
+	}
+
+	descriptor = Holder { Value: secondAlias };
+	return descriptor;
+}
+
+unbound refvar Point AmbiguousLoop(bool run, long marker)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	while (run)
+	{
+		cursor = refvar second;
+	}
+
+	return cursor;
+}
+
+unbound refvar Point Opaque(long marker)
+{
+	var Point point = heap Point { X: 10 };
+	refvar selected = refvar point;
+	Observe(refvar selected);
+	return selected;
+}
+
+int main()
+{
+	long marker = 0;
+	refvar first = Choose(true, marker);
+	Console.WriteLine(first.X);
+	refvar second = Choose(false, marker);
+	Console.WriteLine(second.X);
+	refvar zero = Run(0, marker);
+	Console.WriteLine(zero.X);
+	refvar repeated = Run(2, marker);
+	Console.WriteLine(repeated.X);
+	var descriptor = RunFor(2, marker);
+	Console.WriteLine(descriptor.Value.X);
+	return 0;
+}
