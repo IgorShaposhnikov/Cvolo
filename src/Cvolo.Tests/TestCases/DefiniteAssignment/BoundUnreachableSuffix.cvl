@@ -57,12 +57,17 @@ enum Choice : int
     Second = 2
 }
 
+void RecordDead()
+{
+    trace = trace * 10 + 9;
+}
+
 int DeadDefer()
 {
     return 6;
     defer
     {
-        _ = Read(9);
+        RecordDead();
     }
     return 0;
 }

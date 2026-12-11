@@ -601,8 +601,11 @@ public sealed class MirResultTests : CompilerTestBase
 		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
 		var step = Assert.Single(hir.Operations.OfType<HirTryStep>());
 		Assert.Equal(step.Selection.Shape.Err.Payload, Assert.Single(attempt.ErrorAlternatives));
-		Assert.IsType<HirReturn>(hir.GetOperation(attempt.Body.Statements[^1]));
+		var exit = Assert.IsType<HirBlock>(hir.GetOperation(attempt.Body.Statements[^1]));
+		Assert.False(exit.IsBreakTarget);
+		Assert.IsType<HirReturn>(hir.GetOperation(exit.Body.Statements[^1]));
 		Assert.Empty(attempt.Body.Statements.Select(hir.GetOperation).OfType<HirDeclaration>());
+		AssertReturnStages(hir, graph, 7);
 		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
 		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirInvoke>(),
 			call => ReferenceEquals(call.Selection, step.Selection.Selection));
@@ -623,9 +626,36 @@ public sealed class MirResultTests : CompilerTestBase
 		Assert.Equal(errors, attempt.ErrorAlternatives.Length);
 		Assert.Equal(errors, attempt.Catches.Length);
 		Assert.Equal(errors, hir.Operations.OfType<HirTryStep>().Count());
-		Assert.Empty(hir.Locals.Where(local => !local.IsParameter));
+		AssertReturnStages(hir, graph, errors == 0 ? [7UL] : [7UL, 5UL]);
+		Assert.Empty(hir.Operations.OfType<HirDefer>());
+		Assert.Equal(errors + 1, hir.Operations.OfType<HirCall>().Count());
 		Assert.Equal(errors, graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>().Count());
 		Assert.Single(graph.CleanupActions, action => action.Scope == attempt.Finally!.Id);
+	}
+
+	/// <summary>
+	/// The legacy selected finally rewrite stages each returned literal
+	/// before cleanup. These real locals must remain; no dead declaration
+	/// or recovery call may acquire storage in their place.
+	/// </summary>
+	private static void AssertReturnStages(HirBody hir, MirBody graph, params ulong[] expected)
+	{
+		var declarations = hir.Operations.OfType<HirDeclaration>().ToArray();
+		Assert.Equal(expected.Length, declarations.Length);
+		Assert.Equal(expected, declarations.Select(declaration =>
+			Assert.IsType<HirInteger>(hir.GetOperation(declaration.Initializer!.Value)).Value).ToArray());
+		Assert.Equal(declarations.Select(declaration => declaration.Local).OrderBy(local => local.Ordinal),
+			hir.Locals.Where(local => !local.IsParameter).Select(local => local.Id).OrderBy(local => local.Ordinal));
+		foreach (var declaration in declarations)
+		{
+			Assert.Single(hir.Operations.OfType<HirReturn>(), returned => returned.Value is { } value
+				&& hir.GetOperation(value) is HirLocalReference reference && reference.Local == declaration.Local);
+		}
+
+		var storage = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStorageBegin>().ToArray();
+		Assert.Equal(expected.Length, storage.Length);
+		Assert.Equal(declarations.Select(declaration => declaration.Local).OrderBy(local => local.Ordinal),
+			storage.Select(begin => begin.Local).OrderBy(local => local.Ordinal));
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
