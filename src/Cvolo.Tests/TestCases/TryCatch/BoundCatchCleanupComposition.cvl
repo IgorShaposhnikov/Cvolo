@@ -55,6 +55,35 @@ void ArrowDiscard(int input)
 	Record(3);
 }
 
+int LocalArrowValue(int input)
+{
+	defer Record(4);
+	int value = Read(input) catch (error) =>
+	{
+		var int digit = 5;
+		defer Record(digit);
+		digit = 6;
+		defer Record(digit);
+		return Recover();
+	};
+	Record(3);
+	return value;
+}
+
+void LocalArrowDiscard(int input)
+{
+	defer Record(4);
+	_ = Read(input) catch (error) =>
+	{
+		var int digit = 5;
+		defer Record(digit);
+		digit = 6;
+		defer Record(digit);
+		return Recover();
+	};
+	Record(3);
+}
+
 int Mixed(int input)
 {
 	var int value = 0;
@@ -113,6 +142,32 @@ int main()
 	if (Mixed(5) != 10 || trace != 1681)
 	{
 		return 6;
+	}
+
+	trace = 0;
+	if (LocalArrowValue(-1) != 7 || trace != 126534)
+	{
+		return 7;
+	}
+
+	trace = 0;
+	if (LocalArrowValue(5) != 5 || trace != 134)
+	{
+		return 8;
+	}
+
+	trace = 0;
+	LocalArrowDiscard(-1);
+	if (trace != 16534)
+	{
+		return 9;
+	}
+
+	trace = 0;
+	LocalArrowDiscard(5);
+	if (trace != 134)
+	{
+		return 10;
 	}
 
 	return 0;

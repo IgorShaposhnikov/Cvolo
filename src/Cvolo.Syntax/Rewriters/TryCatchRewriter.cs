@@ -168,8 +168,9 @@ public sealed class TryCatchRewriter(
 	/// <summary>
 	/// Retains complete statement seams in concrete lexical blocks, including
 	/// branches and loop bodies. Disjoint selected try regions may coexist.
-	/// Non-return seams can coexist with enclosing defers when their arrow
-	/// body has only its terminal value return and no cleanup registrations.
+	/// Non-return seams can coexist with enclosing defers. Handler-local
+	/// registrations are admitted when the value can be staged with its
+	/// written destination type, or when the tail is discarded.
 	/// Catch occurrences inside a try or cleanup retain the legacy route.
 	/// </summary>
 	private static IReadOnlyList<SyntaxNode> SelectDeferredCatchSeams(FunctionDeclarationSyntax function)
@@ -192,7 +193,7 @@ public sealed class TryCatchRewriter(
 
 		var defers = nodes.OfType<DeferStatementSyntax>().ToArray();
 		if (defers.Length > 0 && (seams.Any(statement => statement is ReturnStatementSyntax
-			|| GetCatchSeam(statement)!.Lambda is { } lambda && !HasIsolatedCatchTail(lambda.Body))
+			|| GetCatchSeam(statement)!.Lambda is { } lambda && !HasIsolatedCatchTail(statement, lambda.Body))
 			|| defers.Any(defer => Descendants(defer).OfType<CatchExpressionSyntax>().Any())))
 			return [];
 
@@ -201,14 +202,26 @@ public sealed class TryCatchRewriter(
 
 	/// <summary>
 	/// A terminal arrow return is a value boundary, not a callable exit.
-	/// Other source transfers and handler-local defer sites still require
-	/// their own cleanup composition before the selected seam can be used.
+	/// Direct untargeted defers belong to the handler itself. Keep other
+	/// transfers and context-dependent assignment staging on the legacy
+	/// route until their separate contracts are available.
 	/// </summary>
-	private static bool HasIsolatedCatchTail(BlockStatementSyntax body)
+	private static bool HasIsolatedCatchTail(SyntaxNode statement, BlockStatementSyntax body)
 	{
-		return body.Statements.LastOrDefault() is ReturnStatementSyntax { Expression: not null }
-			&& Descendants(body).OfType<ReturnStatementSyntax>().Count() == 1
-			&& !Descendants(body).Any(node => node is DeferStatementSyntax or BreakStatementSyntax or ContinueStatementSyntax);
+		var nodes = Descendants(body).ToArray();
+		if (body.Statements.LastOrDefault() is not ReturnStatementSyntax { Expression: not null }
+			|| nodes.OfType<ReturnStatementSyntax>().Count() != 1
+			|| nodes.Any(node => node is BreakStatementSyntax or ContinueStatementSyntax))
+			return false;
+
+		var defers = nodes.OfType<DeferStatementSyntax>().ToArray();
+		if (defers.Length == 0)
+			return true;
+
+		return defers.All(defer => defer.TargetLabel is null && body.Statements.Contains(defer))
+			&& statement is VariableDeclarationSyntax { Type: not null }
+				or ExpressionStatementSyntax { Expression: CatchExpressionSyntax }
+				or ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: "_" } } };
 	}
 
 	/// <summary>

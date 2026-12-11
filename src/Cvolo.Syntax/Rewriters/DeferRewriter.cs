@@ -90,10 +90,12 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			}
 		}
 
-		// A catch surviving the first rewriter is a selected statement seam.
-		// Its arrow tail produces the handler value rather than leaving the
-		// enclosing callable. The admitted body has no deferred actions of
-		// its own, so keep it intact instead of splicing outer exit actions.
+		if (TryCatchRewriter.GetCatchSeam(node) is { Lambda: { } handler } selected
+			&& handler.Body.Statements.Any(statement => statement is DeferStatementSyntax))
+			return RewriteCatchWithLocalDefers(node, selected, handler);
+
+		// The selected arrow tail produces a handler value rather than
+		// leaving the enclosing callable. Never splice outer exit actions.
 		if (node is CatchExpressionSyntax catcher && catcher.Lambda is not null)
 			return catcher;
 
@@ -196,6 +198,41 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		}
 
 		return base.Rewrite(node);
+	}
+
+	/// <summary>
+	/// Rewrites only the handler prefix as a lexical block. A value seam
+	/// stages its terminal expression in the written destination type before
+	/// local cleanup; a discard seam never evaluates the terminal expression.
+	/// The synthetic return remains the selected catch value boundary.
+	/// </summary>
+	private SyntaxNode RewriteCatchWithLocalDefers(SyntaxNode statement, CatchExpressionSyntax catcher, CatchLambdaExpressionSyntax handler)
+	{
+		var tail = (ReturnStatementSyntax)handler.Body.Statements[^1];
+		var prefix = handler.Body.Statements.Take(handler.Body.Statements.Count - 1).ToList();
+		var result = tail;
+		if (statement is VariableDeclarationSyntax declaration)
+		{
+			var name = $"__defer_catch_value_{_tempCounter++}";
+			var expression = tail.Expression!;
+			prefix.Add(new VariableDeclarationSyntax(expression.Span, false, declaration.Type, name, expression));
+			result = new ReturnStatementSyntax(tail.Span, new IdentifierExpressionSyntax(expression.Span, name));
+		}
+
+		var rewritten = RewriteBlock(new BlockStatementSyntax(handler.Body.Span, prefix));
+		var body = new BlockStatementSyntax(handler.Body.Span, [.. rewritten.Statements, result]);
+		var lambda = new CatchLambdaExpressionSyntax(handler.Span, handler.ErrorName, body);
+		var selected = new CatchExpressionSyntax(catcher.Span, catcher.Operand, null, lambda);
+
+		return statement switch
+		{
+			VariableDeclarationSyntax variable => new VariableDeclarationSyntax(variable.Span, variable.IsMutable, variable.Type,
+				variable.Name, selected, variable.IsExplicitVal),
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment } expression => new ExpressionStatementSyntax(
+				expression.Span, new BinaryExpressionSyntax(assignment.Span, assignment.Left, assignment.Operator, selected)),
+			ExpressionStatementSyntax expression => new ExpressionStatementSyntax(expression.Span, selected),
+			_ => throw new InvalidOperationException("Unexpected selected catch seam with local defers.")
+		};
 	}
 
 	/// <summary>

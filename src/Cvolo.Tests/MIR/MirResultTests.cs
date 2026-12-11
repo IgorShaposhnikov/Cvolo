@@ -377,6 +377,46 @@ public sealed class MirResultTests : CompilerTestBase
 		Assert.Contains(graph.Blocks, block => block.Scope == attempt.Finally!.Id);
 	}
 
+	/// <summary>
+	/// Handler-local actions run in reverse registration order before its
+	/// continuation. A selected value is staged through both actions;
+	/// discarded arrow tails are never evaluated or staged.
+	/// </summary>
+	[Theory]
+	[InlineData("LocalArrowValue", false)]
+	[InlineData("LocalArrowDiscard", true)]
+	public void ArrowLocalDefersCarryOnlySelectedHandlerResult(string name, bool discarded)
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", name, prepareExecution: true);
+		var handler = discarded
+			? Assert.Single(hir.Operations.OfType<HirCatchDiscard>()).Handler
+			: Assert.IsType<HirRegion>(Assert.Single(hir.Operations.OfType<HirCatchValue>()).Handler);
+		var registrations = handler.Statements.Select(hir.GetOperation).OfType<HirDefer>().ToArray();
+		Assert.Equal(2, registrations.Length);
+		Assert.All(registrations, registration => Assert.Equal(handler.Id, registration.Scope));
+		var outer = Assert.Single(hir.Operations.OfType<HirDefer>(), registration => registration.Scope == hir.Root.Id);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var first = Assert.IsType<MirEnterCleanup>(err.Terminator);
+		Assert.Equal(registrations[1].Action.Id, first.Action);
+		Assert.Equal(!discarded, first.Staged.HasValue);
+		var firstResume = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(),
+			resume => resume.Action == first.Action);
+		var afterFirst = graph.Blocks[Assert.Single(firstResume.Routes).Continuation.Target.Ordinal];
+		var second = Assert.IsType<MirEnterCleanup>(afterFirst.Terminator);
+		Assert.Equal(registrations[0].Action.Id, second.Action);
+		Assert.Equal(!discarded, second.Staged.HasValue);
+		if (second.Staged is { } staged)
+		{
+			Assert.Equal(err.Id, Assert.IsType<MirCleanupValue>(Instruction(graph, staged)).Invocation);
+		}
+
+		Assert.NotEqual(outer.Action.Id, first.Action);
+		Assert.NotEqual(outer.Action.Id, second.Action);
+		Assert.Equal(discarded ? 0 : 1, err.Instructions.OfType<MirInvoke>().Count());
+		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>(), enter => enter.Action == outer.Action.Id);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution);
