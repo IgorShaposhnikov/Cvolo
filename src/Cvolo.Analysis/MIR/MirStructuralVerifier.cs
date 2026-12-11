@@ -216,6 +216,11 @@ internal static class MirStructuralVerifier
 
 		if (inferredTransfers is not null && (elaborated || body.AllowsUnsafe || !body.CleanupActions.IsEmpty
 			|| body.Scopes.Any(scope => scope.IsUnsafe)
+			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
+				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
+					or MirLocalAddress or MirFieldAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
+					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
+					or MirIntegerConstant or MirBooleanConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert))
 			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>
 				!returned.HasExactBackingSelection || !returned.TransferredBackings.IsEmpty || returned.Value is null)))
 			return false;

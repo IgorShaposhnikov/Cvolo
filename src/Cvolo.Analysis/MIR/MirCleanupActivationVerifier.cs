@@ -371,7 +371,8 @@ internal static class MirCleanupActivationVerifier
 
 				if (inferredTransfers is not null)
 				{
-					var ordered = roots.OrderBy(root => root.Ordinal).Select(root => backings[root].Reservation).ToImmutableArray();
+					var activeBackings = backings;
+					var ordered = roots.OrderBy(root => root.Ordinal).Select(root => activeBackings[root].Reservation).ToImmutableArray();
 					if (inferredTransfers.TryGetValue(block.Id, out var previous))
 					{
 						if (!previous.SequenceEqual(ordered))
