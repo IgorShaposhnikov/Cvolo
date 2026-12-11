@@ -73,6 +73,47 @@ internal static class MirCapturedLoanVerifier
 	}
 
 	/// <summary>
+	/// Captured roots are the finite local backings selected by P04.
+	/// This set is computed once for the verified body, not per call.
+	/// </summary>
+	internal static ImmutableHashSet<HirLocalId> CapturedRoots(MirBody body)
+	{
+		return body.Blocks.SelectMany(block => block.Instructions.OfType<MirBorrow>())
+			.Where(borrow => borrow.CapturesIndex)
+			.Select(borrow => MirDirectPlace.Resolve(body, borrow.Place))
+			.OfType<MirDirectPlace>().Select(place => place.Local).ToImmutableHashSet();
+	}
+
+	/// <summary>
+	/// A reference-bearing argument with a known captured dependency may
+	/// cross only the checked non-retaining call boundary. The exact
+	/// evaluated loan must survive loads, qualification and reborrowing.
+	/// A missing body proof or a partial origin is not sufficient.
+	/// </summary>
+	internal static bool VerifyCallRetention(MirBody body, MirInstruction instruction, MirReferenceOrigins origins,
+		ImmutableHashSet<HirLocalId> capturedRoots, MirCallEffects? effects)
+	{
+		if (capturedRoots.IsEmpty || instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
+			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
+			return true;
+
+		foreach (var argument in MirOperandUses.Values(body, instruction))
+		{
+			if (!origins.Values.TryGetValue(argument, out var fact) || !fact.Roots.Overlaps(capturedRoots))
+				continue;
+
+			if (instruction is not MirInvoke { Receiver: null } call
+				|| call.Arguments.Length != 1 || call.Arguments[0] != argument
+				|| fact is not { IsComplete: true, MayBeExpired: false, DirectLoan: { } site }
+				|| body.Blocks[site.Block.Ordinal].Instructions[site.Ordinal] is not MirBorrow { CapturesIndex: true }
+				|| effects?.ProvesNonRetainingLoanCall(body, call) != true)
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
 	/// Only one evaluated array index followed by ordinary struct fields
 	/// participates in this bounded proof.
 	/// </summary>

@@ -574,15 +574,19 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	public void OwningZeroSizedLoansRequireClosedCallEvidence(string name, int conflicts)
 	{
 		var (_, context) = AnalyzeProject("OwnershipMovePaths/CapturedOwningZeroSizedLoans.cvl");
-		var (hir, graph) = Lower(context, name);
+		var effects = MirCallEffects.Analyze(context);
+		var (hir, graph) = Lower(context, name, effects);
 		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
 		Assert.Equal(2, loans.Length);
 		Assert.Equal(conflicts, loans[1].ConflictingLoans.Length);
 		Assert.Equal(conflicts, graph.Blocks.Count(block => block.Terminator is MirIndexConflictBranch));
 		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirLiveBranch));
 
-		var effects = MirCallEffects.Analyze(context);
 		var withoutLeaf = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Observe"));
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+		Assert.False(MirStructuralVerifier.IsValid(graph, withoutLeaf));
+		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(new HirConcreteBody(hir)));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
 		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
 		Assert.Equal(2, calls.Length);
 		foreach (var call in calls)
@@ -2566,7 +2570,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		return Lower(context, name);
 	}
 
-	private static (HirBody Hir, MirBody Mir) Lower(BindingContext context, string name)
+	private static (HirBody Hir, MirBody Mir) Lower(BindingContext context, string name, MirCallEffects? effects = null)
 	{
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
@@ -2575,10 +2579,10 @@ public sealed class MirOwnershipTests : CompilerTestBase
 			? $"HIR for '{name}' is unavailable: {unavailableHir.Kind}."
 			: $"Missing HIR for '{name}'.");
 		var input = Assert.IsType<HirConcreteBody>(bound);
-		var result = MirLowerer.Lower(input);
+		var result = MirLowerer.Lower(input, effects);
 		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
 		var graph = Assert.IsType<MirLoweredBody>(result).Body;
-		Assert.True(MirStructuralVerifier.IsValid(graph));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
 		return (input.Body, graph);
 	}
 

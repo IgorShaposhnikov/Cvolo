@@ -758,6 +758,16 @@ internal sealed class MirCallEffects
 			&& _writes[selection.Signature.Callable].IsEmpty;
 	}
 
+	/// <summary>
+	/// The MIR consumer must belong to the same analyzed source revision.
+	/// A selected signature alone cannot authorize a transformed caller.
+	/// </summary>
+	internal bool ProvesNonRetainingLoanCall(MirBody caller, MirInvoke call)
+	{
+		return _sources.ContainsKey(caller.SourceRevision) && call.Receiver is null
+			&& ProvesNonRetainingLoanCall(call.Selection);
+	}
+
 	private static bool Matches(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, MirInvoke call)
 	{
 		return Matches(candidates, call.Selection, call.Receiver.HasValue);

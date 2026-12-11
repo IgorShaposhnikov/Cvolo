@@ -278,10 +278,7 @@ internal sealed record MirReferenceOrigins(
 			{
 				var fact = instruction switch
 				{
-					MirBorrow borrow => Origin(body, borrow.Place) with
-					{
-						DirectLoan = MirDirectPlace.Resolve(body, borrow.Place) is not null ? id : null
-					},
+					MirBorrow borrow => BorrowOrigin(borrow),
 					MirSliceView view => Origin(body, view.Array),
 					MirQualifyReference qualify => Get(Values, qualify.Operand),
 					MirRead read => ReadPlace(body, read.Place),
@@ -317,6 +314,18 @@ internal sealed record MirReferenceOrigins(
 
 			default:
 				return this;
+		}
+
+		// A reborrow of the exact existing referent preserves the evaluated
+		// direct loan site. An additional projection cannot reuse its path.
+		MirOriginFact BorrowOrigin(MirBorrow borrow)
+		{
+			var origin = Origin(body, borrow.Place);
+			if (MirDirectPlace.Resolve(body, borrow.Place) is not null)
+				return origin with { DirectLoan = id };
+
+			return Instruction(body, borrow.Place) is MirDereferenceAddress
+				? origin : origin with { DirectLoan = null };
 		}
 
 		MirOriginFact Components(IEnumerable<(int Ordinal, MirValueId Value)> operands)
