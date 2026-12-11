@@ -1253,7 +1253,7 @@ internal static class MirStructuralVerifier
 				if (!Before(new MirValueId(begin.Destination.Block, begin.Destination.Ordinal), begin.Staged))
 					return false;
 
-				return VerifyCleanupPlan(destination, begin.PreviousState, begin.Cleanup, begin.Destructor);
+				return VerifyCleanupPlan(begin.Destination, destination, begin.PreviousState, begin.Cleanup, begin.Destructor);
 			}
 
 			bool VerifyConstructorReplacement(MirBeginConstructorReplacement begin, int use)
@@ -1262,7 +1262,7 @@ internal static class MirStructuralVerifier
 					|| !OwnedSource(destination, use, false) || !SupportsConstruction(destination.Type)
 					|| !VerifyConstructorSelection(begin.Selection, destination.Type)
 					|| !VerifyArguments(begin.Selection, begin.Arguments, use, begin.Destination)
-					|| !VerifyCleanupPlan(destination, begin.PreviousState, begin.Cleanup, begin.Destructor)
+					|| !VerifyCleanupPlan(begin.Destination, destination, begin.PreviousState, begin.Cleanup, begin.Destructor)
 					|| use + 3 >= block.Instructions.Length
 					|| block.Instructions[use + 1] is not MirDestroyOld destroy || destroy.Destination != begin.Destination || destroy.Origin != begin.Origin
 					|| block.Instructions[use + 2] is not MirConstructInto construct || construct.Destination != begin.Destination
@@ -1274,7 +1274,7 @@ internal static class MirStructuralVerifier
 				return true;
 			}
 
-			bool VerifyCleanupPlan(MirPlaceInstruction destination, DestinationOwnershipState? previous,
+			bool VerifyCleanupPlan(MirPlaceId place, MirPlaceInstruction destination, DestinationOwnershipState? previous,
 				DestinationCleanupPlan cleanupPlan, TypeIdentity? destructor)
 			{
 				var shape = body.StorageShapes.GetValueOrDefault(destination.Type);
@@ -1291,7 +1291,10 @@ internal static class MirStructuralVerifier
 					(DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive) => true,
 					(DestinationOwnershipState.Partial, DestinationCleanupPlan.ProjectionAware) => shape is HirStructShape { Destructor: null },
 					(DestinationOwnershipState.Conditional, DestinationCleanupPlan.ConditionalProjectionAware) => destination is MirIndexAddress || shape is HirArrayShape
-						|| destination is MirLocalAddress && shape is HirStructShape { Destructor: not null },
+						|| destination is MirLocalAddress && shape is HirStructShape { Destructor: not null }
+						|| MirDirectPlace.Resolve(body, place) is { } direct
+							&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
+							&& !OwnershipStructStatePlan.Create(direct.RootType, body.StorageShapes).IsEmpty,
 					(null, DestinationCleanupPlan.ConditionalProjectionAware) => true,
 					_ => false
 				};

@@ -833,6 +833,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[InlineData("Partial", 1)]
 	[InlineData("Conditional", 2)]
 	[InlineData("Nested", 1)]
+	[InlineData("Siblings", 2)]
 	public void BareStructRetainsIndependentChildObligations(string function, int replacements)
 	{
 		var (hir, graph) = Lower("BoundPartialStructInitialization", function);
@@ -851,6 +852,9 @@ public sealed class MirOwnershipTests : CompilerTestBase
 			.Select(begin => (Block: block, Begin: begin))).ToArray();
 		Assert.Equal(replacements, begins.Length);
 		Assert.Equal(DestinationCleanupPlan.None, begins[0].Begin.Cleanup);
+		if (function == "Siblings")
+			Assert.All(begins, entry => Assert.Equal(DestinationCleanupPlan.None, entry.Begin.Cleanup));
+
 		if (function != "Conditional")
 			return;
 
@@ -859,6 +863,20 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		var omitted = replacement with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
 		var changed = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(replacement), omitted) };
 		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, changed) }, out _));
+	}
+
+	/// <summary>
+	/// Repeated stores retain runtime cleanup across the backedge; the
+	/// disjoint sibling remains unavailable after the loop.
+	/// </summary>
+	[Fact]
+	public void RepeatedStructActivationRetainsConditionalCleanup()
+	{
+		var (_, graph) = Lower("BoundPartialStructInitialization", "Repeated");
+		var begins = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>().ToArray();
+		Assert.Equal(3, begins.Length);
+		Assert.Equal(2, begins.Count(begin => begin.Cleanup == DestinationCleanupPlan.ConditionalProjectionAware));
+		Assert.Single(begins, begin => begin.Cleanup == DestinationCleanupPlan.None);
 	}
 
 	/// <summary>

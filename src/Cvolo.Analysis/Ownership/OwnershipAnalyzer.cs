@@ -21,6 +21,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 {
 	private readonly SafetyExpressionFacts _facts = new(context);
 	private readonly Dictionary<MovePath, OwnershipState> _state = new();
+	private int _repeatedDepth;
 
 	// Maps a live 'ref'/'refvar' local name to the move path of the storage it references, so
 	// assignments through a borrowed reference update the underlying owner's ownership state exactly
@@ -54,6 +55,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			return;
 
 		_state.Clear();
+		_repeatedDepth = 0;
 		_referenceProvenance.Clear();
 		_parameterReferenceNames.Clear();
 		_dynamicSlotStates.Clear();
@@ -147,23 +149,30 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			case IfStatementSyntax i:
 				{
 					AnalyzeExpression(i.Condition, scope);
+					var entry = CaptureStructStates(scope);
 					var proof = AddTrueEdgeProof(i.Condition);
-					// Preserve the existing MVP sequential branch model. The true-edge proof is
-					// scoped to the then-branch only; a branch join has no proof.
 					AnalyzeStatement(i.ThenStatement, scope);
 					RemoveProof(proof);
+
+					var thenState = CaptureStructStates(scope, entry);
+					RestoreStructStates(entry);
 					if (i.ElseClause is not null)
 						AnalyzeStatement(i.ElseClause.Body, scope);
+
+					JoinStructStates(thenState, CaptureStructStates(scope, entry));
 					break;
 				}
 
 			case WhileStatementSyntax w:
 				{
 					InvalidateAllProofs();
-					AnalyzeExpression(w.Condition, scope);
-					var proof = AddTrueEdgeProof(w.Condition);
-					AnalyzeStatement(w.Body, scope);
-					RemoveProof(proof);
+					AnalyzeRepeated(scope, () =>
+					{
+						AnalyzeExpression(w.Condition, scope);
+						var proof = AddTrueEdgeProof(w.Condition);
+						AnalyzeStatement(w.Body, scope);
+						RemoveProof(proof);
+					});
 					break;
 				}
 
@@ -171,18 +180,21 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				{
 					InvalidateAllProofs();
 					AnalyzeDeclaration(f.Initializer, scope);
-					AnalyzeExpression(f.Condition, scope);
-					var proof = AddTrueEdgeProof(f.Condition);
-					AnalyzeStatement(f.Body, scope);
-					AnalyzeExpression(f.Increment, scope);
-					RemoveProof(proof);
+					AnalyzeRepeated(scope, () =>
+					{
+						AnalyzeExpression(f.Condition, scope);
+						var proof = AddTrueEdgeProof(f.Condition);
+						AnalyzeStatement(f.Body, scope);
+						AnalyzeExpression(f.Increment, scope);
+						RemoveProof(proof);
+					});
 					break;
 				}
 
 			case ForEachStatementSyntax fe:
 				InvalidateAllProofs();
 				AnalyzeExpression(fe.Collection, scope);
-				AnalyzeStatement(fe.Body, scope);
+				AnalyzeRepeated(scope, () => AnalyzeStatement(fe.Body, scope));
 				break;
 
 			case ExpressionStatementSyntax e:
@@ -242,6 +254,100 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				AnalyzeBlock(lb.Body, new SymbolTable(scope));
 				break;
 		}
+	}
+
+	/// <summary>
+	/// Selects the finite field-state transport already shared by HIR,
+	/// MIR and the LLVM adapter. Other owner families retain their
+	/// existing binding contracts.
+	/// </summary>
+	private bool HasTrackedStructState(MovePath path, SymbolTable scope)
+	{
+		return path.Steps.All(step => step.Kind == ProjectionStepKind.Field)
+			&& scope.Lookup(path.Root) is VariableSymbol { IsGlobal: false, Type: StructTypeSymbol structure }
+			&& OwnershipStructStatePlan.GetFieldStateCount(structure, context) > 0;
+	}
+
+	/// <summary>
+	/// Captures only existing tracked roots and their explicit field
+	/// facts. Branch-local declarations do not enter the enclosing join.
+	/// </summary>
+	private Dictionary<MovePath, OwnershipState> CaptureStructStates(SymbolTable scope, Dictionary<MovePath, OwnershipState>? entry = null)
+	{
+		var roots = (entry ?? _state).Keys.Where(path => path.Depth == 0 && HasTrackedStructState(path, scope))
+			.Select(path => path.Root).ToHashSet(StringComparer.Ordinal);
+		return _state.Where(pair => roots.Contains(pair.Key.Root)).ToDictionary(pair => pair.Key, pair => pair.Value);
+	}
+
+	/// <summary>
+	/// Restores the selected roots before analyzing a mutually exclusive
+	/// edge, without replacing state of unrelated owner families.
+	/// </summary>
+	private void RestoreStructStates(Dictionary<MovePath, OwnershipState> snapshot)
+	{
+		var roots = snapshot.Keys.Where(path => path.Depth == 0).Select(path => path.Root).ToHashSet(StringComparer.Ordinal);
+		foreach (var path in _state.Keys.Where(path => roots.Contains(path.Root)).ToArray())
+		{
+			_state.Remove(path);
+		}
+
+		foreach (var (path, state) in snapshot)
+		{
+			_state[path] = state;
+		}
+	}
+
+	/// <summary>
+	/// A missing explicit field fact inherits the closest stored ancestor,
+	/// not completeness inferred from another initialized sibling.
+	/// </summary>
+	private static OwnershipState EffectiveStructState(IReadOnlyDictionary<MovePath, OwnershipState> states, MovePath path)
+	{
+		if (states.TryGetValue(path, out var direct))
+			return direct;
+
+		var nearest = states.Keys.Where(candidate => candidate.IsStrictAncestorOf(path))
+			.OrderByDescending(candidate => candidate.Depth).FirstOrDefault();
+		return nearest is null ? OwnershipState.Uninitialized : states[nearest];
+	}
+
+	/// <summary>
+	/// Retains distinct field alternatives at a control-flow join. A
+	/// disagreement cannot justify either unconditional destruction or
+	/// omission of a potentially live old owner.
+	/// </summary>
+	private void JoinStructStates(Dictionary<MovePath, OwnershipState> first, Dictionary<MovePath, OwnershipState> second)
+	{
+		var joined = new Dictionary<MovePath, OwnershipState>();
+		foreach (var path in first.Keys.Union(second.Keys))
+		{
+			var left = EffectiveStructState(first, path);
+			var right = EffectiveStructState(second, path);
+			joined[path] = left == right ? left : OwnershipState.Conditional;
+		}
+
+		RestoreStructStates(joined);
+	}
+
+	/// <summary>
+	/// A repeated binding site must allow cleanup of an old owner from
+	/// a previous iteration. The actual loop fixed point and runtime
+	/// masks remain downstream responsibilities.
+	/// </summary>
+	private void AnalyzeRepeated(SymbolTable scope, Action analyze)
+	{
+		var entry = CaptureStructStates(scope);
+		_repeatedDepth++;
+		try
+		{
+			analyze();
+		}
+		finally
+		{
+			_repeatedDepth--;
+		}
+
+		JoinStructStates(entry, CaptureStructStates(scope, entry));
 	}
 
 	private IsLiveProof? AddTrueEdgeProof(ExpressionSyntax condition)
@@ -861,7 +967,9 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			&& scope.Lookup(arrayRoot.Name) is VariableSymbol { IsGlobal: false, Origin: OriginKind.Local, Type: ArrayTypeSymbol };
 		var destState = trackedFixedElement || destinationRegion is not null || destType is ArrayTypeSymbol && destPath is { Depth: 0 }
 			? DestinationOwnershipState.Conditional
-			: ComputeDestinationState(destPath);
+			: destPath is not null && HasTrackedStructState(destPath, scope)
+				? ComputeTrackedStructDestinationState(destPath)
+				: ComputeDestinationState(destPath);
 		var relation = MovePathRelation.None;
 
 		if (sourceIsMove && destPath is not null && sourcePath is not null)
@@ -1079,6 +1187,31 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		}
 
 		return path;
+	}
+
+	/// <summary>
+	/// Computes the disposition of the selected subtree without promoting
+	/// a partially initialized ancestor or sibling to a complete value.
+	/// Repeated sites use the existing runtime field-state plan.
+	/// </summary>
+	private DestinationOwnershipState ComputeTrackedStructDestinationState(MovePath path)
+	{
+		if (_repeatedDepth > 0)
+			return DestinationOwnershipState.Conditional;
+
+		var direct = EffectiveStructState(_state, path);
+		var descendants = _state.Where(pair => path.IsStrictAncestorOf(pair.Key)).Select(pair => pair.Value).ToArray();
+		if (direct == OwnershipState.Conditional || descendants.Contains(OwnershipState.Conditional))
+			return DestinationOwnershipState.Conditional;
+
+		if (direct == OwnershipState.Live && descendants.All(state => state == OwnershipState.Live))
+			return DestinationOwnershipState.WholeLive;
+
+		if (direct is OwnershipState.Live or OwnershipState.Partial
+			|| descendants.Any(state => state is OwnershipState.Live or OwnershipState.Partial))
+			return DestinationOwnershipState.Partial;
+
+		return DestinationOwnershipState.Unavailable;
 	}
 
 	private DestinationOwnershipState ComputeDestinationState(MovePath? path)
@@ -1317,19 +1450,20 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	}
 
 	/// <summary>
-	/// Retains the existing sequential descendant facts when a supported
-	/// struct subtree changes owner. The runtime mask and MIR flow, not
-	/// these legacy facts, determine path-dependent availability.
+	/// Preserves the inherited and explicit descendant facts when a
+	/// supported struct subtree changes owner. The runtime mask and MIR
+	/// flow remain authoritative for path-dependent availability.
 	/// </summary>
 	private void TransferStructFacts(MovePath source, MovePath destination)
 	{
+		var sourceState = EffectiveStructState(_state, source);
 		var descendants = _state.Where(pair => source.IsStrictAncestorOf(pair.Key)).ToArray();
 		foreach (var path in _state.Keys.Where(destination.IsPrefixOf).ToArray())
 		{
 			_state.Remove(path);
 		}
 
-		_state[destination] = OwnershipState.Live;
+		_state[destination] = sourceState;
 		foreach (var (path, state) in descendants)
 		{
 			var target = new MovePath(destination.Root, destination.Steps.Concat(path.Steps.Skip(source.Depth)).ToArray());

@@ -634,7 +634,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("DynamicIndex_PartialWholeArrayTransfer", "drop=1\ndrop=2\ndrop=3")]
 	[InlineData("FixedArray_PartialWholeArrayReplacement", "drop=5\ndrop=4\ndrop=3\ndrop=1\ndrop=2")]
 	[InlineData("BoundNestedOwnerReplacement", "drop=1\ndrop=2\ndrop=3\nroot\ndrop=4\ndrop=5\ndrop=6\ndrop=7\ndrop=8\nfield\ndrop=10\ndrop=11\ndrop=9")]
-	[InlineData("BoundPartialStructInitialization", "drop=1\ndrop=3\ndrop=2\ndrop=3\ndrop=4")]
+	[InlineData("BoundPartialStructInitialization", "drop=1\ndrop=3\ndrop=2\ndrop=3\ndrop=4\ndrop=6\ndrop=5\ndrop=7\ndrop=8\ndrop=10\ndrop=9")]
 	[InlineData("RefvarReplacement", "drop=1\nend\ndrop=2")]
 	[InlineData("RefvarFieldReplacement", "drop=1\nend\ndrop=3\ndrop=2")]
 	// D06/P02: rebinding a reference does not reorder the owning locals b and a.

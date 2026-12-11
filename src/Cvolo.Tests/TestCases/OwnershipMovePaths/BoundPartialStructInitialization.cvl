@@ -1,7 +1,8 @@
 /// <summary>
 /// Feature: A bare finite resource struct begins with unavailable
 /// children. Only initialized projections are destroyed on exit,
-/// including conditional replacement and nested field initialization.
+/// including conditional replacement, nested initialization, sibling
+/// independence and repeated lexical activation.
 /// </summary>
 using System;
 
@@ -53,11 +54,39 @@ void Nested()
 	owner.Inner.Second = Resource { Id: 4 };
 }
 
+void Siblings()
+{
+	var Pair pair;
+	pair.Second = Resource { Id: 5 };
+	pair.First = Resource { Id: 6 };
+}
+
+void Repeated()
+{
+	var Pair outer;
+	var int i = 0;
+	while (i < 2)
+	{
+		var Pair inner;
+		if (i == 0)
+		{
+			inner.First = Resource { Id: 7 };
+		}
+
+		outer.Second = Resource { Id: 8 + i };
+		i = i + 1;
+	}
+
+	outer.First = Resource { Id: 10 };
+}
+
 int main()
 {
 	Partial();
 	Conditional(false);
 	Conditional(true);
 	Nested();
+	Siblings();
+	Repeated();
 	return 0;
 }
