@@ -2104,6 +2104,66 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, altered) }, scopes, out _));
 	}
 
+	/// <summary>
+	/// A lost slot fact at a join must not erase the possible transfer
+	/// of the array root. An empty owner and a moved owner differ even
+	/// when neither has a live element.
+	/// </summary>
+	[Fact]
+	public void UnknownArraySlotFactsDoNotRestoreMovedRoot()
+	{
+		var (_, graph) = Lower("BoundArrayStateTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var move = Assert.Single(block.Instructions.OfType<MirStageMove>(), instruction => instruction.ArrayState is not null);
+		var root = Assert.IsType<MirLocalAddress>(Place(graph, move.Source)).Local;
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var moved = empty with { Locals = empty.Locals.Add(root, MirArrayStateFlow.Mask.Moved) };
+		var joined = moved.Join(empty);
+		Assert.True(joined.Locals[root].RootMayBeMoved);
+		Assert.True(joined.Equivalent(empty.Join(moved)));
+
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var ordinal = block.Instructions.IndexOf(move);
+		Assert.False(flow.Apply(block, ordinal, [], ref joined, true));
+
+		var available = empty with { Locals = empty.Locals.Add(root, MirArrayStateFlow.Mask.Unavailable) };
+		Assert.True(flow.Apply(block, ordinal, [], ref available, true));
+		var staged = available.Values[new MirValueId(block.Id, ordinal)];
+		Assert.False(staged.RootMayBeMoved);
+		Assert.Equal(MirArrayStateFlow.Availability.Unavailable, staged.At(0));
+	}
+
+	/// <summary>
+	/// Incoming and returned array masks are supplied by the selected
+	/// callable transport, not inferred as fully initialized from its type.
+	/// </summary>
+	[Fact]
+	public void CallableArrayStateStartsUnknownRatherThanAllLive()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/DirectArrayOwnershipTransport.cvl", prepareExecution: true);
+		var (_, callee) = Lower(context, "RoundTrip");
+		var parameter = Assert.Single(callee.Locals, local => local.IsParameter);
+		var flow = new MirArrayStateFlow(callee, callee.Scopes.ToDictionary(scope => scope.Id));
+		var incoming = flow.Entry().Locals[parameter.Id];
+		Assert.False(incoming.RootMayBeMoved);
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, incoming.At(0));
+
+		var (_, caller) = Lower(context, "main");
+		flow = new MirArrayStateFlow(caller, caller.Scopes.ToDictionary(scope => scope.Id));
+		foreach (var block in caller.Blocks)
+		{
+			foreach (var call in block.Instructions.OfType<MirInvoke>().Where(instruction => instruction.Selection.Signature.ReturnArrayState is not null))
+			{
+				var ordinal = block.Instructions.IndexOf(call);
+				var state = MirArrayStateFlow.Snapshot.Empty;
+				Assert.True(flow.Apply(block, ordinal, call.Arguments, ref state, true));
+				var returned = state.Values[new MirValueId(block.Id, ordinal)];
+				Assert.False(returned.RootMayBeMoved);
+				Assert.Equal(MirArrayStateFlow.Availability.Unknown, returned.At(0));
+			}
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

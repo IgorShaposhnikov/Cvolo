@@ -205,12 +205,14 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 
 			Builder.PositionAtEnd(then);
 			var first = StageArrayTransport(function, type, conditional.ThenExpression, emit);
+			InternalAbiLowering.VerifyArrayOwnerTransport(codegen.Types.Lower(type), plan, first);
 			var slot = memory.BuildEntryAlloca(first.TypeOf, "array_owner_result");
 			Builder.BuildStore(first, slot);
 			Builder.BuildBr(join);
 
 			Builder.PositionAtEnd(otherwise);
 			var second = StageArrayTransport(function, type, conditional.ElseExpression, emit);
+			InternalAbiLowering.VerifyArrayOwnerTransport(codegen.Types.Lower(type), plan, second);
 			Builder.BuildStore(second, slot);
 			Builder.BuildBr(join);
 
@@ -220,7 +222,11 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 
 		if (expression is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)
 			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && target.ReturnType.Equals(type))
-			return emit(expression);
+		{
+			var result = emit(expression);
+			InternalAbiLowering.VerifyArrayOwnerTransport(codegen.Types.Lower(type), plan, result);
+			return result;
+		}
 
 		throw new InvalidOperationException("Owning array transfer has no selected direct owner or callable result.");
 	}
@@ -594,9 +600,9 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	public void EmitDiscardedCallOwner(LLVMValueRef value, TypeSymbol type)
 	{
 		var layout = codegen.Types.Lower(type);
-		if (type is ArrayTypeSymbol array && BindingContext.AbiPlans.GetOwnershipArrayState(array) is not null)
+		if (type is ArrayTypeSymbol array && BindingContext.AbiPlans.GetOwnershipArrayState(array) is { } plan)
 		{
-			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, value);
+			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, layout, plan, value);
 			var storage = Builder.BuildAlloca(layout, "discard_array");
 			var flags = Builder.BuildAlloca(LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Size), "discard_array_flags");
 			Builder.BuildStore(payload, storage);

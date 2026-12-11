@@ -162,7 +162,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				pending = pending.SetItem(key, pending.TryGetValue(key, out var previous) ? previous.Join(mask) : mask);
 			}
 
-			return new Snapshot(JoinFacts(Locals, other.Locals), JoinFacts(Values, other.Values))
+			return new Snapshot(JoinFacts(Locals, other.Locals, includeMissing: true), JoinFacts(Values, other.Values))
 			{
 				PendingCaptures = pending,
 				Exposed = Exposed.Union(other.Exposed),
@@ -178,15 +178,16 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				&& SameFacts(Suspended, other.Suspended) && Origins.Equivalent(other.Origins);
 		}
 
-		private static ImmutableDictionary<TKey, Mask> JoinFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right, bool retainUnknown = false) where TKey : notnull
+		private static ImmutableDictionary<TKey, Mask> JoinFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right,
+			bool retainUnknown = false, bool includeMissing = false) where TKey : notnull
 		{
 			var result = ImmutableDictionary.CreateBuilder<TKey, Mask>();
-			foreach (var (key, first) in left)
+			var keys = includeMissing ? left.Keys.Union(right.Keys) : left.Keys.Intersect(right.Keys);
+			foreach (var key in keys)
 			{
-				if (!right.TryGetValue(key, out var second))
-					continue;
-
-				var common = first.Join(second);
+				// A missing local slot mask is unknown, not evidence that
+				// a previously moved root has reacquired ownership.
+				var common = left.GetValueOrDefault(key, Mask.Unknown).Join(right.GetValueOrDefault(key, Mask.Unknown));
 				if (retainUnknown || !common.Equivalent(Mask.Unknown))
 					result.Add(key, common);
 			}
@@ -209,7 +210,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		var locals = ImmutableDictionary.CreateBuilder<HirLocalId, Mask>();
 		foreach (var local in body.Locals)
 		{
-			if (local.IsParameter && IsWholeOwner(local.Type))
+			if (!local.IsParameter)
+				continue;
+
+			if (IsArray(local.Type))
+				locals.Add(local.Id, Mask.Unknown);
+			else if (IsWholeOwner(local.Type))
 				locals.Add(local.Id, Mask.Live);
 		}
 
@@ -253,6 +259,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 			case MirArrayValue array when IsArray(array.Type):
 				values = values.SetItem(id, Mask.Live);
+				break;
+
+			case MirInvoke invoke when IsArray(invoke.Type):
+				// The selected internal ABI returns an actual owner mask.
+				// Its individual bits are not known from the result type.
+				values = values.SetItem(id, Mask.Unknown);
 				break;
 
 			case MirStructValue structure when HasFieldState(structure.Type):
