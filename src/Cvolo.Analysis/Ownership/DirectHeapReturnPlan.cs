@@ -20,7 +20,7 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 	/// <summary>
 	/// The return follows a branch containing only checked reference-slot
 	/// rebindings or whole descriptor stores, optionally followed by pure
-	/// reference copies. Lower it on the original predecessors.
+	/// reference copies or selected projected stores. Lower it on the original predecessors.
 	/// </summary>
 	public bool SplitPredecessor { get; init; }
 
@@ -28,38 +28,39 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 	/// Number of consecutive reference-copy declarations between the
 	/// branch and return. They execute once on the selected predecessor.
 	/// </summary>
-	public int PredecessorCopies => PredecessorCopyDeclarations.Count;
+	public int PredecessorCopies => PredecessorStatements.Count(statement => statement is VariableDeclarationSyntax);
 
 	/// <summary>
-	/// Exact source declarations whose non-owning copies are replayed.
+	/// Exact source operations replayed on the selected predecessor.
 	/// A changed lowered suffix cannot reuse this selection.
 	/// </summary>
-	public IReadOnlyList<VariableDeclarationSyntax> PredecessorCopyDeclarations { get; init; } = [];
+	public IReadOnlyList<SyntaxNode> PredecessorStatements { get; init; } = [];
 
 	/// <summary>
 	/// Finds the checked terminal suffix in the actual lowered block.
 	/// The source proof is indexed by its preserved return identity.
 	/// </summary>
-	public static (ReturnStatementSyntax Returned, HeapReturnSelection Selection, IReadOnlyList<VariableDeclarationSyntax> Copies)? FindSplit(
+	public static (ReturnStatementSyntax Returned, HeapReturnSelection Selection, IReadOnlyList<SyntaxNode> Suffix)? FindSplit(
 		BlockStatementSyntax block, int branchIndex, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? plan)
 	{
 		if (plan is null)
 			return null;
 
-		var copies = new List<VariableDeclarationSyntax>();
+		var suffix = new List<SyntaxNode>();
 		for (var index = branchIndex + 1; index < block.Statements.Count; index++)
 		{
-			if (block.Statements[index] is VariableDeclarationSyntax copy)
+			var statement = block.Statements[index];
+			if (statement is VariableDeclarationSyntax or ExpressionStatementSyntax)
 			{
-				copies.Add(copy);
+				suffix.Add(statement);
 				continue;
 			}
 
-			if (block.Statements[index] is ReturnStatementSyntax returned
+			if (statement is ReturnStatementSyntax returned
 				&& plan.GetValueOrDefault(returned) is { SplitPredecessor: true } selection
-				&& selection.PredecessorCopies == copies.Count
-				&& selection.PredecessorCopyDeclarations.Zip(copies).All(pair => ReferenceEquals(pair.First, pair.Second)))
-				return (returned, selection, copies);
+				&& selection.PredecessorStatements.Count == suffix.Count
+				&& selection.PredecessorStatements.Zip(suffix).All(pair => ReferenceEquals(pair.First, pair.Second)))
+				return (returned, selection, suffix);
 
 			break;
 		}
@@ -202,7 +203,9 @@ internal static class DirectHeapReturnPlan
 					return false;
 
 				aliases.Add(declaration.Name, origin);
-				if (local.IsMutable)
+				// Match the selected local reference assignment contract:
+				// an explicitly typed refvar is writable without var.
+				if (local.IsMutable || aliasType.IsMutable)
 					rebindable.Add(declaration.Name, aliasType);
 
 				return true;
@@ -252,17 +255,17 @@ internal static class DirectHeapReturnPlan
 						&& IsDescriptorWriteOnly(branch.ThenStatement)
 						&& (branch.ElseClause is null || IsDescriptorWriteOnly(branch.ElseClause.Body)))
 					{
-						if (!BindBranch(branch, suffix.Returned, suffix.Source, suffix.Copies))
+						if (!BindBranch(branch, suffix.Returned, suffix.Source, suffix.Statements))
 							return false;
 
 						if (returns.ContainsKey(suffix.Returned))
 						{
-							foreach (var copy in suffix.Copies)
+							foreach (var copy in suffix.Statements.OfType<VariableDeclarationSyntax>())
 							{
 								names.Add(copy.Name);
 							}
 
-							index += suffix.Copies.Count + 1;
+							index += suffix.Statements.Count + 1;
 						}
 
 						continue;
@@ -295,8 +298,9 @@ internal static class DirectHeapReturnPlan
 		// Only exact descriptor copies may be moved onto the original
 		// predecessors. Validate the chain against the bound declaration
 		// types and the global unique-name restriction of this adapter.
-		(ReturnStatementSyntax Returned, IdentifierExpressionSyntax Source, List<VariableDeclarationSyntax> Copies)? FindReturnSuffix(BlockStatementSyntax block, int branchIndex)
+		(ReturnStatementSyntax Returned, IdentifierExpressionSyntax Source, List<SyntaxNode> Statements)? FindReturnSuffix(BlockStatementSyntax block, int branchIndex)
 		{
+			var statements = new List<SyntaxNode>();
 			var copies = new List<VariableDeclarationSyntax>();
 			var introduced = new HashSet<string>(StringComparer.Ordinal);
 			IdentifierExpressionSyntax? source = null;
@@ -305,15 +309,26 @@ internal static class DirectHeapReturnPlan
 			{
 				if (block.Statements[index] is ReturnStatementSyntax { Expression: IdentifierExpressionSyntax result } returned)
 				{
-					if (copies.Count == 0)
+					if (statements.Count == 0)
 						return rebindable.ContainsKey(result.Name) || writableDescriptors.ContainsKey(result.Name)
-							? (returned, result, copies) : null;
+							? (returned, result, statements) : null;
+
+					if (copies.Count == 0)
+						return writableDescriptors.TryGetValue(result.Name, out var descriptorType)
+							&& descriptorType.Equals(callable.ReturnType) ? (returned, result, statements) : null;
 
 					return result.Name == copies[^1].Name && reference!.Equals(callable.ReturnType)
-						? (returned, source!, copies) : null;
+						? (returned, source!, statements) : null;
 				}
 
-				if (block.Statements[index] is not VariableDeclarationSyntax { Initializer: IdentifierExpressionSyntax operand } copy
+				if (copies.Count == 0 && block.Statements[index] is ExpressionStatementSyntax
+					{ Expression: BinaryExpressionSyntax { Operator: "=" } assignment } store && ProjectedStore(assignment) is not null)
+				{
+					statements.Add(store);
+					continue;
+				}
+
+				if (statements.Count != copies.Count || block.Statements[index] is not VariableDeclarationSyntax { Initializer: IdentifierExpressionSyntax operand } copy
 					|| names.Contains(copy.Name) || !introduced.Add(copy.Name)
 					|| !context.VariableSymbols.TryGetValue(copy, out var symbol) || symbol.IsHeapAllocated
 					|| symbol.Type is not PointerTypeSymbol copyType
@@ -336,6 +351,7 @@ internal static class DirectHeapReturnPlan
 					return null;
 
 				copies.Add(copy);
+				statements.Add(copy);
 			}
 
 			return null;
@@ -690,7 +706,7 @@ internal static class DirectHeapReturnPlan
 		// A terminating predecessor does not contribute to the join.
 		// Disagreement forgets the slot's origin, but a later exact rebind
 		// can establish it again. Never union distinct owner obligations.
-		bool BindBranch(IfStatementSyntax branch, ReturnStatementSyntax? following = null, IdentifierExpressionSyntax? source = null, IReadOnlyList<VariableDeclarationSyntax>? copies = null)
+		bool BindBranch(IfStatementSyntax branch, ReturnStatementSyntax? following = null, IdentifierExpressionSyntax? source = null, IReadOnlyList<SyntaxNode>? suffix = null)
 		{
 			var slots = rebindable.Keys.ToArray();
 			var entry = Capture();
@@ -701,7 +717,7 @@ internal static class DirectHeapReturnPlan
 
 			var then = Capture();
 			var thenDescriptors = CaptureDescriptors();
-			var thenBackings = ReturnBackings();
+			var thenBackings = ReturnBackings(thenDescriptors);
 			Restore(entry);
 			RestoreDescriptors(aggregateEntry);
 			if (branch.ElseClause is { } alternative && !BindExit(alternative.Body))
@@ -709,14 +725,17 @@ internal static class DirectHeapReturnPlan
 
 			var otherwise = Capture();
 			var elseDescriptors = CaptureDescriptors();
-			var elseBackings = ReturnBackings();
+			var elseBackings = ReturnBackings(elseDescriptors);
+			// Projected stores can change the exact whole set even when
+			// the two entry sets were equal. Evaluate the entire suffix
+			// before joining its component facts.
 			if (following is not null && thenBackings is not null && elseBackings is not null
-				&& !thenBackings.SetEquals(elseBackings))
+				&& (!thenBackings.SetEquals(elseBackings) || suffix?.Any(statement => statement is ExpressionStatementSyntax) == true))
 			{
 				return returns.TryAdd(following, new HeapReturnSelection(Order(thenBackings), Order(elseBackings))
 				{
 					SplitPredecessor = true,
-					PredecessorCopyDeclarations = copies is null ? [] : Array.AsReadOnly(copies.ToArray())
+					PredecessorStatements = suffix is null ? [] : Array.AsReadOnly(suffix.ToArray())
 				});
 			}
 
@@ -754,10 +773,28 @@ internal static class DirectHeapReturnPlan
 
 			return true;
 
-			HashSet<VariableDeclarationSyntax>? ReturnBackings()
+			HashSet<VariableDeclarationSyntax>? ReturnBackings(Dictionary<string, (TypeSymbol Type, DescriptorFact Fact)> beforeSuffix)
 			{
-				var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-				return (source ?? following?.Expression) is { } expression && Collect(expression, callable.ReturnType, selected) ? selected : null;
+				try
+				{
+					if (suffix is not null)
+					{
+						foreach (var statement in suffix.OfType<ExpressionStatementSyntax>())
+						{
+							// BindExit checks the exact selected field store and
+							// its actual non-owning RHS on this alternative.
+							if (!BindExit(statement))
+								return null;
+						}
+					}
+
+					var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+					return (source ?? following?.Expression) is { } expression && Collect(expression, callable.ReturnType, selected) ? selected : null;
+				}
+				finally
+				{
+					RestoreDescriptors(beforeSuffix);
+				}
 			}
 
 			Dictionary<string, (TypeSymbol Type, DescriptorFact Fact)> CaptureDescriptors()

@@ -117,15 +117,15 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Equal whole backing sets with different per-field origins do not
-	/// authorize a later field-specific replacement after the join.
+	/// An opaque call between a conflicting branch and field store
+	/// cannot reuse the exact predecessor suffix proof.
 	/// </summary>
 	[Fact]
 	public void ProjectedStoreAfterConflictingComponentJoinRequiresEvidence()
 	{
 		var (_, context) = AnalyzeProject("Memory/ProjectedDescriptorHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "DifferentFields");
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "DifferentFieldsWithEffect");
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
 	}
 
@@ -213,6 +213,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "RetainSibling", 1)]
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "Snapshot", 1)]
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "Select", 1)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "DifferentFields", 1)]
 	[InlineData("LoopInvariantHeapReturnCleanup", "Run", 1)]
 	[InlineData("LoopInvariantHeapReturnCleanup", "RunDescriptor", 1)]
 	[InlineData("LoopInvariantHeapReturnCleanup", "ReturnInside", 2)]
@@ -282,6 +283,15 @@ public sealed class MemoryTests : CompilerTestBase
 					Assert.Equal("first", Assert.Single(owners.ElseBackings!).Name);
 			}
 
+			if (functionName == "DifferentFields")
+			{
+				Assert.True(owners.SplitPredecessor);
+				Assert.Equal(0, owners.PredecessorCopies);
+				Assert.IsType<ExpressionStatementSyntax>(Assert.Single(owners.PredecessorStatements));
+				Assert.Equal(new[] { "first", "second" }, owners.Backings.Select(owner => owner.Name));
+				Assert.Equal("second", Assert.Single(owners.ElseBackings!).Name);
+			}
+
 			if (functionName is "BuildDistinct" or "BuildMaybe" || name == "ConditionalDistinctHeapReturnCleanup")
 			{
 				Assert.Single(owners.Backings);
@@ -323,8 +333,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("DefaultHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n0")]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "-O0", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "-O3", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
-	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O0", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20")]
-	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O3", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O0", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20\n90\n30\n90\n40")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O3", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20\n90\n30\n90\n40")]
 	[InlineData("LoopInvariantHeapReturnCleanup", "-O0", "90\n10\n70\n70\n70\n90\n10\n80\n80\n90\n10\n60\n60\n10\n60\n20\n10")]
 	[InlineData("LoopInvariantHeapReturnCleanup", "-O3", "90\n10\n70\n70\n70\n90\n10\n80\n80\n90\n10\n60\n60\n10\n60\n20\n10")]
 	[InlineData("ForInvariantHeapReturnCleanup", "-O0", "80\n90\n10\n70\n70\n70\n80\n90\n10\n60\n60\n10\n60\n20\n40\n50\n70\n40\n50\n70\n80\n90\n10")]

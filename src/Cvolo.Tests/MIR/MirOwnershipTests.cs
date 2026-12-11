@@ -853,6 +853,12 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		var (hir, graph) = Lower(fixture, "main");
 		var replacement = Assert.Single(hir.Operations.OfType<HirOwnedReplace>());
 		Assert.IsType<HirDereferencePlace>(hir.GetOperation(replacement.Place));
+		if (rebound)
+		{
+			var rebind = Assert.Single(hir.Operations.OfType<HirAssignment>(), assignment => assignment.RebindsReference);
+			var slot = Assert.IsType<HirLocalPlace>(hir.GetOperation(rebind.Place));
+			Assert.True(hir.Locals[slot.Local.Ordinal].IsMutable);
+		}
 		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
 		var begin = Assert.Single(block.Instructions.OfType<MirBeginReplacement>());
 		Assert.Equal(DestinationCleanupPlan.WholeLive, begin.Cleanup);

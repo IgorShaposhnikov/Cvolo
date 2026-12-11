@@ -449,6 +449,7 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("RetainSibling", 1, 2)]
 	[InlineData("Snapshot", 1, 1)]
 	[InlineData("Select", 2, 2)]
+	[InlineData("DifferentFields", 2, 2)]
 	public void ProjectedDescriptorStoresPreserveSiblingBackings(string function, int exits, int count)
 	{
 		var (hir, graph) = Lower("Memory/ProjectedDescriptorHeapReturnCleanup.cvl", function);
@@ -466,7 +467,8 @@ public sealed class MirBackingTests : CompilerTestBase
 				Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local).ToArray();
 			var expected = function == "Select" && selected.Length == 1 || function == "Snapshot"
 				? new[] { owners[0].Local }
-				: count == 1 ? new[] { owners[1].Local } : new[] { owners[0].Local, owners[1].Local };
+				: count == 1 || function == "DifferentFields" && selected.Length == 1
+					? new[] { owners[1].Local } : new[] { owners[0].Local, owners[1].Local };
 			Assert.Equal(expected, selected);
 			Assert.Equal(owners.Reverse().Where(owner => !selected.Contains(owner.Local)).Select(owner => (HirLocalId?)owner.Local),
 				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
@@ -475,7 +477,7 @@ public sealed class MirBackingTests : CompilerTestBase
 			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
 		}
 
-		if (function == "Select")
+		if (function is "Select" or "DifferentFields")
 			Assert.Equal(new[] { 1, 2 }, returns.Select(block => Assert.IsType<MirReturn>(block.Terminator).TransferredBackings.Length).Order());
 	}
 

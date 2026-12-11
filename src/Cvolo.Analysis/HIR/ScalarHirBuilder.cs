@@ -1213,7 +1213,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (statement is IfStatementSyntax branch
 					&& HeapReturnSelection.FindSplit(block, index, _directHeapReturns) is { } selected)
 				{
-					if (BindSplitBackingReturn(branch, selected.Returned, selected.Selection, selected.Copies) is not { } split)
+					if (BindSplitBackingReturn(branch, selected.Returned, selected.Selection, selected.Suffix) is not { } split)
 						return null;
 
 					statements.Add(split.Id);
@@ -1460,7 +1460,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 						or HirCall { Selection: { IsNative: false, IsDelegate: false } }))
 					return null;
 
-				if (!AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var local))
+				// Ordinary validation permits rebinding a local refvar T
+				// without a separate var modifier. Keep that slot capability
+				// distinct from the referent type and from parameter passing.
+				var writableSlot = symbol.IsMutable || symbol.Type is PointerTypeSymbol { IsMutable: true };
+				if (!AddLocal(symbol.Name, symbol.Type, declaration, false, writableSlot, out var local))
 					return null;
 
 				return Add(new HirDeclaration(NextId(), Origin(statement), local.Id, value?.Id)).Id;
@@ -1690,12 +1694,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Places the checked descriptor copies and return on both original
-	/// predecessors before provenance joins. Copies introduce distinct
-	/// branch-local identities but no ownership or cleanup obligation.
+	/// Places checked descriptor copies or projected stores and return
+	/// on both original predecessors before provenance joins. The
+	/// suffix introduces no ownership or cleanup obligation.
 	/// </summary>
 	private HirIf? BindSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection,
-		IReadOnlyList<VariableDeclarationSyntax> copies)
+		IReadOnlyList<SyntaxNode> suffix)
 	{
 		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise
 			|| BindValue(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
@@ -1716,12 +1720,24 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			try
 			{
 				var statements = region.Statements.ToBuilder();
-				foreach (var copy in copies)
+				foreach (var statement in suffix)
 				{
-					if (BindStatement(copy) is not { } id || _operations[id.Ordinal] is not HirDeclaration declaration
-						|| _shapes.GetValueOrDefault(_locals[declaration.Local.Ordinal].Type) is not HirReferenceShape
-						|| IsCleanupLocal(declaration.Local))
+					if (BindStatement(statement) is not { } id)
 						return null;
+
+					switch (_operations[id.Ordinal])
+					{
+						case HirDeclaration declaration when _shapes.GetValueOrDefault(_locals[declaration.Local.Ordinal].Type) is HirReferenceShape
+							&& !IsCleanupLocal(declaration.Local):
+							break;
+
+						case HirAssignment { RebindsReference: false } assignment
+							when _operations[assignment.Place.Ordinal] is HirFieldPlace field && !IsOwnedStorage(field.Type):
+							break;
+
+						default:
+							return null;
+					}
 
 					statements.Add(id);
 				}

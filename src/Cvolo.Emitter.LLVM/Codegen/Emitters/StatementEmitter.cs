@@ -78,7 +78,7 @@ internal sealed class StatementEmitter(
 				if (stmt is IfStatementSyntax branch
 					&& HeapReturnSelection.FindSplit(block, index, Function.DirectHeapReturnPlan) is { } selected)
 				{
-					EmitSplitBackingReturn(branch, selected.Returned, selected.Selection, selected.Copies);
+					EmitSplitBackingReturn(branch, selected.Returned, selected.Selection, selected.Suffix);
 					break;
 				}
 
@@ -525,7 +525,7 @@ internal sealed class StatementEmitter(
 	/// predecessor. Its checked arms contain no independent cleanup.
 	/// </summary>
 	private void EmitSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection,
-		IReadOnlyList<VariableDeclarationSyntax> copies)
+		IReadOnlyList<SyntaxNode> suffix)
 	{
 		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise)
 			throw new InvalidOperationException("Invalid predecessor backing selection.");
@@ -538,19 +538,19 @@ internal sealed class StatementEmitter(
 
 		Builder.PositionAtEnd(thenBlock);
 		EmitStatement(branch.ThenStatement);
-		EmitCopiesAndReturn(selection.Backings);
+		EmitSuffixAndReturn(selection.Backings);
 
 		Builder.PositionAtEnd(elseBlock);
 		if (branch.ElseClause is { } alternative)
 			EmitStatement(alternative.Body);
 
-		EmitCopiesAndReturn(otherwise);
+		EmitSuffixAndReturn(otherwise);
 
-		void EmitCopiesAndReturn(IReadOnlyList<VariableDeclarationSyntax> backings)
+		void EmitSuffixAndReturn(IReadOnlyList<VariableDeclarationSyntax> backings)
 		{
-			foreach (var copy in copies)
+			foreach (var statement in suffix)
 			{
-				EmitVariableDeclaration(copy);
+				EmitStatement(statement);
 			}
 
 			EmitReturnValue(returned, expression, backings);
