@@ -452,7 +452,10 @@ internal static class MirCleanupActivationVerifier
 					if (heap && !backings.ContainsKey(local))
 						continue;
 
-					obligations.Add(new MirLocalCleanup(local, heap));
+					obligations.Add(new MirLocalCleanup(local, heap)
+					{
+						DestroysValue = !heap || backings[local].Published
+					});
 					backings = backings.Remove(local);
 				}
 			}

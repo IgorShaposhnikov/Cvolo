@@ -268,6 +268,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				exposed = exposed.Remove(begin.Local);
 				break;
 
+			case MirHeapPublish publish when Instruction(publish.Allocation) is MirHeapReserve reservation && IsWholeOwner(reservation.Type):
+				// The allocation alone is not a live destructible value.
+				// Publication follows all checked scalar field stores.
+				locals = locals.SetItem(reservation.Local, Mask.Live);
+				break;
+
 			case MirArrayValue array when IsArray(array.Type):
 				values = values.SetItem(id, Mask.Live);
 				break;

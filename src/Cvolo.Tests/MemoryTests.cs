@@ -96,6 +96,24 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Equal("90\n30", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Heap resource destruction happens once on ordinary scope exit.
+	/// The object's fields remain accessible until that invocation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void HeapDestructorExecutesBeforeBackingRelease(string optimization)
+	{
+		const string name = "BoundHeapDestructor";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("42\n42", output.Replace("\r\n", "\n").Trim());
+	}
+
 	[Theory]
 	[InlineData("MoveFail", "Use of moved variable 'r1'")]
 	[InlineData("BorrowFail", "Cannot borrow 'p' because an incompatible borrow is already active")]

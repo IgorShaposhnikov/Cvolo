@@ -754,7 +754,7 @@ internal static class MirStructuralVerifier
 			{
 				var use = block.Instructions.Length;
 				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
-					|| !root.OwnedCleanup.Contains(reservation.Local))
+					|| !root.OwnedCleanup.Contains(reservation.Local) || IsOwned(reservation.Type))
 					return false;
 
 				// Composite formation is checked by the typed operands and
@@ -960,7 +960,7 @@ internal static class MirStructuralVerifier
 				return reserve.Kind switch
 				{
 					HirHeapKind.Object => reserve.Count is null && reserve.Type.Equals(reserve.AllocatedType)
-						&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape { Destructor: null } structure
+						&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape structure
 						&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
 					HirHeapKind.Array => reserve.Count is { } count && Value(count, use) is { } operand
 						&& operand.Type.Equals(TypeSymbol.Int.Identity)

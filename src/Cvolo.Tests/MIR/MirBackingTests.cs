@@ -366,6 +366,72 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A destructor belongs to the published value, not to the reserved
+	/// bytes. An early exit releases acquired backing without invoking
+	/// the destructor; a fully formed object is destroyed before release.
+	/// </summary>
+	[Fact]
+	public void HeapDestructorRequiresPublicationBeforeDestruction()
+	{
+		var (_, graph) = Lower("Memory/BoundHeapDestructor.cvl", "Calculate");
+		var original = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirHeapReserve>()));
+		var destructor = Assert.IsType<HirStructShape>(graph.StorageShapes[original.Type]).Destructor;
+		Assert.NotNull(destructor);
+		var complete = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Equal(new[]
+		{
+			MirDropStepKind.GuardWholeLive, MirDropStepKind.BeginDestroy, MirDropStepKind.InvokeDestructor,
+			MirDropStepKind.Discharge, MirDropStepKind.GuardBacking, MirDropStepKind.ReleaseBacking, MirDropStepKind.DischargeBacking
+		}, complete.CleanupOperations.Select(operation => operation.Step.Kind));
+		Assert.Equal(destructor, Assert.Single(complete.CleanupOperations, step => step.Step.Kind == MirDropStepKind.InvokeDestructor).Step.Callable);
+
+		var entry = new MirBlockId(graph.Revision, 0);
+		var early = new MirBlockId(graph.Revision, 1);
+		var publish = new MirBlockId(graph.Revision, 2);
+		var reservation = new MirPlaceId(entry, 1);
+		var origin = original.Origin;
+		var symbolic = graph with
+		{
+			Blocks =
+			[
+				new MirBlock(entry, graph.RootScope,
+				[
+					new MirStorageBegin(origin, original.Local),
+					original,
+					new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)
+				], new MirBranch(origin, new MirValueId(entry, 2), new MirEdge(early, [], []), new MirEdge(publish, [], []))),
+				new MirBlock(early, graph.RootScope,
+					[new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 0)],
+					new MirReturn(origin, new MirValueId(early, 0), [graph.RootScope])),
+				new MirBlock(publish, graph.RootScope,
+				[
+					new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 42),
+					new MirHeapInitializeField(origin, reservation, 0, new MirValueId(publish, 0)),
+					new MirHeapPublish(origin, reservation),
+					new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 0)
+				], new MirReturn(origin, new MirValueId(publish, 3), [graph.RootScope]))
+			]
+		};
+
+		Assert.True(MirStructuralVerifier.TryVerifySymbolic(symbolic, out var obligations));
+		var incomplete = Assert.Single(obligations[new MirExitSite(early, null)]);
+		Assert.True(incomplete.ReleasesBacking);
+		Assert.False(incomplete.DestroysValue);
+		var initialized = Assert.Single(obligations[new MirExitSite(publish, null)]);
+		Assert.True(initialized.ReleasesBacking);
+		Assert.True(initialized.DestroysValue);
+
+		var elaborated = new MirCleanupElaboration(symbolic with { ExitCleanup = obligations }).Elaborate();
+		Assert.True(MirStructuralVerifier.IsValid(elaborated));
+		var earlyReturn = Assert.IsType<MirReturn>(elaborated.Blocks[early.Ordinal].Terminator);
+		Assert.Equal(new[] { MirDropStepKind.GuardBacking, MirDropStepKind.ReleaseBacking, MirDropStepKind.DischargeBacking },
+			earlyReturn.CleanupOperations.Select(operation => operation.Step.Kind));
+
+		var forged = obligations.SetItem(new MirExitSite(early, null), [incomplete with { DestroysValue = true }]);
+		Assert.False(MirStructuralVerifier.IsValid(new MirCleanupElaboration(symbolic with { ExitCleanup = forged }).Elaborate()));
+	}
+
+	/// <summary>
 	/// Activation independently rejects ordinary use before publication
 	/// and a second publication of the same reservation.
 	/// </summary>

@@ -172,7 +172,7 @@ internal static class HirVerifier
 					return null;
 
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
-					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
+					&& operation is not (HirDeclaration or HirHeapDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }
 						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirCatchDiscard or HirTryStep))
 					return null;
@@ -1342,7 +1342,7 @@ internal static class HirVerifier
 					{
 						if (!heapOwner.Type.Equals(allocation.AllocatedType) || operand is not HirStructValue
 							|| !operand.Type.Equals(heapOwner.Type)
-							|| body.StorageShapes.GetValueOrDefault(heapOwner.Type) is not HirStructShape { Destructor: null } heapStructure
+							|| body.StorageShapes.GetValueOrDefault(heapOwner.Type) is not HirStructShape heapStructure
 							|| !heapStructure.Fields.All(field => IsScalar(field.Type)))
 							return false;
 					}

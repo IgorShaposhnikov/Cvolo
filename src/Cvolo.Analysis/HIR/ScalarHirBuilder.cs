@@ -1567,8 +1567,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Keeps heap backing ownership distinct from nominal value ownership.
-	/// The initial finite seam admits scalar-field objects and scalar arrays;
-	/// resource-containing heap values and ownership transfer are separate.
+	/// Scalar-field objects may have a selected whole-value destructor.
+	/// Their backing is acquired before formation; publication makes the
+	/// value live. Nested owning fields require separate partial-formation
+	/// obligations and are not admitted by this path.
 	/// </summary>
 	private HirOperationId? BindHeapDeclaration(VariableDeclarationSyntax declaration, VariableSymbol symbol)
 	{
@@ -1576,8 +1578,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		HirHeapKind kind;
 		TypeIdentity allocated;
 		if (declaration.Initializer is HeapAllocationExpressionSyntax { Expression: StructInitializationExpressionSyntax initializer }
-			&& symbol.Type is StructTypeSymbol structure && CaptureOptionPayload(structure)
-			&& _shapes.GetValueOrDefault(structure.Identity) is HirStructShape { Destructor: null } shape
+			&& symbol.Type is StructTypeSymbol structure && (CaptureOptionPayload(structure) || CaptureOwnedLocal(structure))
+			&& _shapes.GetValueOrDefault(structure.Identity) is HirStructShape shape
 			&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
 		{
 			operand = BindValue(initializer);
