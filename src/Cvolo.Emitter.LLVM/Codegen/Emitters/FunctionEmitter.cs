@@ -64,7 +64,8 @@ internal sealed class FunctionEmitter(
 		Builder.PositionAtEnd(entry);
 
 		setFunction(CreateFunctionContext(mangledName, selectedSymbol));
-		Function.DirectHeapReturnPlan = BindingContext.GetDirectHeapReturnPlan(function);
+		Function.DirectHeapReturnPlan = codegen.VerifiedHeapReturnPlans.GetValueOrDefault(function)
+			?? BindingContext.GetDirectHeapReturnPlan(function);
 		if (Function.DirectHeapReturnPlan is not null)
 			Function.OwnershipTransferFunction = false;
 

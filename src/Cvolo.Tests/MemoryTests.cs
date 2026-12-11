@@ -234,6 +234,40 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The production LLVM adapter consumes an independent projection of
+	/// the verified graph, not the source plan instance. Both original
+	/// and rebuilt callable containers retain the exact syntax identities.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundHeapReturn", "Choose")]
+	[InlineData("BoundHeapReturn", "ChooseAlias")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "RetainSibling")]
+	[InlineData("LexicalHeapReturnCleanup", "Absent")]
+	[InlineData("CalledHeapReturnCleanup", "Choose")]
+	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == function);
+		var source = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(original));
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapReturnPlans();
+		var verified = plans[lowered];
+		Assert.Same(verified, plans[original]);
+		Assert.NotSame(source, verified);
+		Assert.Equal(source.Count, verified.Count);
+		foreach (var (returned, selection) in source)
+		{
+			var actual = verified[returned];
+			Assert.NotSame(selection, actual);
+			Assert.Equal(selection.Backings.ToArray(), actual.Backings.ToArray());
+			Assert.Null(actual.ElseBackings);
+		}
+	}
+
+	/// <summary>
 	/// The production foreach adapter rebuilds callable containers even without
 	/// a foreach loop. The actual return edges and acquired owner declarations
 	/// must retain their exact checked plan, including an empty transfer on None.

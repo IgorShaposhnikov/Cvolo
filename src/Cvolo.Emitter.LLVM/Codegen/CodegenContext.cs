@@ -1,4 +1,7 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.Ownership;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Statements;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
@@ -132,6 +135,13 @@ internal sealed class CodegenContext
 	/// It is assigned when emission is supplied with semantic analysis state.
 	/// </summary>
 	public BindingContext? BindingContext { get; set; }
+
+	/// <summary>
+	/// Verified MIR dispositions projected onto the existing syntax
+	/// emitter's exact return and allocation identities for this module.
+	/// </summary>
+	public IReadOnlyDictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> VerifiedHeapReturnPlans { get; set; }
+		= new Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
 	/// <summary>
 	/// Diagnostic/compilation context associated with the current emission session.
 	/// </summary>

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
@@ -673,6 +674,82 @@ public sealed partial class BindingContext
 					new HirOrigin(readyFile.FilePath, declaration.Span), HirUnavailableBodyKind.Unrepresented, []);
 			}
 		}
+	}
+
+	/// <summary>
+	/// Projects independently checked MIR return dispositions to the
+	/// exact declaration identities still consumed by LLVM. Only the
+	/// one-to-one return adapter is admitted here; split alternatives
+	/// and unavailable graphs retain the existing compatibility path.
+	/// The result is local to this emission, not a reusable body cache.
+	/// </summary>
+	public IReadOnlyDictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> PrepareVerifiedHeapReturnPlans()
+	{
+		var result = new Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
+		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
+			GetDirectHeapReturnPlan(declaration) is { } plan
+			&& plan.Values.All(selection => !selection.SplitPredecessor && selection.ElseBackings is null)).ToArray();
+		if (Diagnostics.HasErrors || candidates.Length == 0)
+			return result;
+
+		var effects = MirCallEffects.Analyze(this);
+		var verified = new Dictionary<IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
+		foreach (var declaration in candidates)
+		{
+			var plan = GetDirectHeapReturnPlan(declaration)!;
+			var publication = _hirBodies[declaration];
+			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects) is MirLoweredBody lowered
+				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection)
+				verified.Add(plan, projection);
+		}
+
+		// Post-binding lowering preserves the original plan and syntax
+		// identities under the new callable container.
+		foreach (var (declaration, plan) in DirectHeapReturnPlans)
+		{
+			if (verified.TryGetValue(plan, out var projection))
+				result.Add(declaration, projection);
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// The fully verified graph supplies the selected reservations.
+	/// Source maps only recover exact syntax identities; no name, span
+	/// or return order is used to reconstruct a semantic disposition.
+	/// </summary>
+	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectVerifiedHeapReturns(
+		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> source)
+	{
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
+			return null;
+
+		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
+		{
+			if (!returned.HasExactBackingSelection || returned.SourceReturn is not { } site
+				|| !publication.HeapReturnSites.TryGetValue(site, out var syntax)
+				|| !source.TryGetValue(syntax, out var claim) || result.ContainsKey(syntax))
+				return null;
+
+			var owners = new List<VariableDeclarationSyntax>();
+			foreach (var reservation in returned.TransferredBackings)
+			{
+				if (graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve owner
+					|| !publication.HeapOwners.TryGetValue(owner.Local, out var declaration))
+					return null;
+
+				owners.Add(declaration);
+			}
+
+			if (!owners.SequenceEqual(claim.Backings, ReferenceEqualityComparer.Instance))
+				return null;
+
+			result.Add(syntax, new HeapReturnSelection(owners.AsReadOnly()));
+		}
+
+		return result.Count == source.Count ? result.ToImmutable() : null;
 	}
 
 	/// <summary>

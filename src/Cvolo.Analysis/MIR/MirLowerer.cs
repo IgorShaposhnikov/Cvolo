@@ -381,7 +381,8 @@ internal sealed class MirLowerer
 			_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath())
 			{
 				TransferredBackings = transferredBackings.MoveToImmutable(),
-				HasExactBackingSelection = returned.HasExactBackingSelection
+				HasExactBackingSelection = returned.HasExactBackingSelection,
+				SourceReturn = returned.Id
 			});
 		}
 	}

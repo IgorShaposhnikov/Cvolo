@@ -43,9 +43,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Dictionary<BorrowExpressionSyntax, HirOperationId> _capturedLoans = new(ReferenceEqualityComparer.Instance);
 
 	private readonly Dictionary<LambdaExpressionSyntax, Publication> _nestedBodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _heapOwners = [];
+	private readonly Dictionary<HirOperationId, ReturnStatementSyntax> _heapReturnSites = [];
 
 	internal sealed record Publication(HirBody Body, ImmutableDictionary<CallExpressionSyntax, HirOperationId> Calls,
-		ImmutableDictionary<LambdaExpressionSyntax, Publication> NestedBodies);
+		ImmutableDictionary<LambdaExpressionSyntax, Publication> NestedBodies)
+	{
+		/// <summary>
+		/// Exact syntax identities for the legacy backend adapter. They
+		/// are not semantic operands of HIR and never authorize retention.
+		/// </summary>
+		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> HeapOwners { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
+		internal ImmutableDictionary<HirOperationId, ReturnStatementSyntax> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, ReturnStatementSyntax>.Empty;
+	}
 
 	private Publication? Freeze(HirBody body)
 	{
@@ -53,7 +63,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return new Publication(body, _calls.ToImmutableDictionary(ReferenceEqualityComparer.Instance),
-			_nestedBodies.ToImmutableDictionary(ReferenceEqualityComparer.Instance));
+			_nestedBodies.ToImmutableDictionary(ReferenceEqualityComparer.Instance))
+		{
+			HeapOwners = _heapOwners.ToImmutableDictionary(),
+			HeapReturnSites = _heapReturnSites.ToImmutableDictionary()
+		};
 	}
 
 	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable, bool isConstructor = false, CallExpressionSyntax? delegation = null, bool isDestructor = false)
@@ -1581,11 +1595,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					}
 				}
 
-				return Add(new HirReturn(NextId(), Origin(ret), value?.Id)
+				var returned = Add(new HirReturn(NextId(), Origin(ret), value?.Id)
 				{
 					TransferredBackings = transferredBackings.ToImmutable(),
 					HasExactBackingSelection = selection is not null
-				}).Id;
+				});
+				if (selection is not null)
+					_heapReturnSites.Add(returned.Id, ret);
+
+				return returned.Id;
 			}
 
 			case ExpressionStatementSyntax { Expression: UnaryExpressionSyntax unary }:
@@ -1668,6 +1686,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		if (!AddLocal(symbol.Name, symbol.Type.Identity, declaration, false, symbol.IsMutable, out var local, isHeapAllocated: true))
 			return null;
+
+		if (_directHeapReturns is not null)
+			_heapOwners.Add(local.Id, declaration);
 
 		return Add(new HirHeapDeclaration(NextId(), Origin(declaration), local.Id, kind, allocated, operand.Id)).Id;
 	}

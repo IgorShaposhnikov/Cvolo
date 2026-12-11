@@ -562,6 +562,12 @@ internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableA
 	/// </summary>
 	internal bool HasExactBackingSelection { get; init; }
 
+	/// <summary>
+	/// Original lowered HIR return identity for the emission adapter.
+	/// Implicit returns have no source operation.
+	/// </summary>
+	internal HirOperationId? SourceReturn { get; init; }
+
 	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
 }
 
