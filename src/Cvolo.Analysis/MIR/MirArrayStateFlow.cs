@@ -835,15 +835,31 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// </summary>
 	private bool MayDestroy(TypeIdentity type)
 	{
-		return _recipes.TryGetValue(type, out var steps) && steps.Any(step => step.Kind == MirDropStepKind.InvokeDestructor);
+		return _recipes.TryGetValue(type, out var steps) && steps.Any(HasExternalCleanupEffect);
 	}
 
 	/// <summary>
 	/// Reads actual elaborated call and backing-release operations.
 	/// </summary>
-	private static bool HasCleanupEffect(ImmutableArray<MirBoundCleanupStep> operations)
+	private bool HasCleanupEffect(ImmutableArray<MirBoundCleanupStep> operations)
 	{
-		return !operations.IsDefault && operations.Any(operation => operation?.Step?.Kind is MirDropStepKind.InvokeDestructor or MirDropStepKind.ReleaseBacking);
+		return !operations.IsDefault && operations.Any(operation => operation?.Step is { } step && HasExternalCleanupEffect(step));
+	}
+
+	/// <summary>
+	/// Backing release and unresolved child authority remain barriers.
+	/// A proved receiver-local destructor changes no unrelated owner
+	/// fact, but its enclosing guard, destruction and discharge still
+	/// execute exactly as before.
+	/// </summary>
+	private bool HasExternalCleanupEffect(MirDropStep step)
+	{
+		return step.Kind switch
+		{
+			MirDropStepKind.ReleaseBacking or MirDropStepKind.RequiresChildAuthority => true,
+			MirDropStepKind.InvokeDestructor => effects?.DestructorPreservesExternalFacts(body, step) != true,
+			_ => false
+		};
 	}
 
 	/// <summary>

@@ -579,6 +579,16 @@ public sealed partial class BindingContext
 		return _hirBodies.Keys.OfType<FunctionDeclarationSyntax>();
 	}
 
+	/// <summary>
+	/// Exposes only destructor declarations with current source
+	/// publications. Generated lifecycle adapters are not substituted
+	/// for their original declarations here.
+	/// </summary>
+	internal IEnumerable<DestructorDeclarationSyntax> GetPublishedDestructorDeclarations()
+	{
+		return _hirBodies.Keys.OfType<DestructorDeclarationSyntax>();
+	}
+
 	internal HirBody? GetHirBody(SyntaxNode declaration)
 	{
 		return (GetHirBodyResult(declaration) as HirConcreteBody)?.Body;

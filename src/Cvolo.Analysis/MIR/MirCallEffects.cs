@@ -4,6 +4,7 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis.MIR;
@@ -44,11 +45,19 @@ internal sealed class MirCallEffects
 		var sources = ImmutableHashSet.CreateBuilder<HirBodyRevision>();
 		if (!context.Diagnostics.HasErrors)
 		{
-			foreach (var declaration in (declarations ?? context.GetPublishedFunctionDeclarations()).Distinct())
+			var publications = declarations is null
+				? context.GetPublishedFunctionDeclarations().Cast<SyntaxNode>().Concat(context.GetPublishedDestructorDeclarations())
+				: declarations.Cast<SyntaxNode>();
+			foreach (var declaration in publications.Distinct())
 			{
-				var symbol = context.DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? context.FindDeclaredExtensionSymbol(declaration);
+				var symbol = declaration switch
+				{
+					FunctionDeclarationSyntax function => context.DeclaredFunctionSymbols.GetValueOrDefault(function) ?? context.FindDeclaredExtensionSymbol(function),
+					DestructorDeclarationSyntax destructor => context.FindDeclaredDestructor(destructor),
+					_ => null
+				};
 				if (symbol is null || symbol.IsExtern || symbol.IsNativeAbi || symbol.IsExported
-					|| symbol.CallableKind is not (CallableKind.Free or CallableKind.InstanceExtension)
+					|| declaration is FunctionDeclarationSyntax && symbol.CallableKind is not (CallableKind.Free or CallableKind.InstanceExtension)
 					|| symbol.DeclaringUnit is not { } unit || context.ExternalPackageUnits.Contains(unit)
 					|| context.GetHirBodyResult(declaration) is not HirConcreteBody input)
 					continue;
@@ -231,12 +240,38 @@ internal sealed class MirCallEffects
 		return sawOk && sawErr ? new MirResultWriteEffects(result.Type, ok, err) : null;
 	}
 
+	/// <summary>
+	/// A verified scalar-field destructor may read or write only its
+	/// own receiver or private scalar storage. The surrounding cleanup
+	/// operation still discharges the actual owner; this proof concerns
+	/// additional effects on external storage, not drop authority.
+	/// </summary>
+	internal bool DestructorPreservesExternalFacts(MirBody caller, MirDropStep step)
+	{
+		if (!_sources.Contains(caller.SourceRevision) || step.Kind != MirDropStepKind.InvokeDestructor
+			|| step.Callable is not { } callable || !_candidates.TryGetValue(callable, out var target)
+			|| !Equals(target.DestructorOwner, step.Type) || !HasScalarDestructorShape(target, step.Type)
+			|| caller.StorageShapes.GetValueOrDefault(step.Type) is not HirStructShape shape
+			|| !Equals(shape.Destructor, callable)
+			|| !shape.Fields.SequenceEqual(((HirStructShape)target.StorageShapes[step.Type]).Fields))
+			return false;
+
+		return _writes[callable].All(ordinal => ordinal == 0);
+	}
+
+	private static bool HasScalarDestructorShape(MirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape structure
+			&& Equals(structure.Destructor, body.Signature.Callable)
+			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+	}
+
 	private static bool Matches(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, MirInvoke call)
 	{
 		var selected = call.Selection;
 		if (selected.IsNative || selected.IsDelegate || selected.IsVariadic || selected.Intrinsic is not null
 			|| selected.Kind is not (CallableKind.Free or CallableKind.InstanceExtension)
-			|| !candidates.TryGetValue(selected.Signature.Callable, out var target))
+			|| !candidates.TryGetValue(selected.Signature.Callable, out var target) || target.DestructorOwner is not null)
 			return false;
 
 		var receiverCount = selected.ReceiverParameterCount;
@@ -266,14 +301,16 @@ internal sealed class MirCallEffects
 
 	/// <summary>
 	/// Fails closed for every operation outside the proved scalar family.
-	/// Global storage, raw access, allocation, destructor, delegate
-	/// invocation, formatting and foreign calls remain opaque. Stable
-	/// reference parameters may access scalar contents or scalar fields.
+	/// Global storage, raw access, allocation, delegate invocation,
+	/// formatting and foreign calls remain opaque. Stable reference
+	/// parameters may access scalar contents or scalar fields. A selected
+	/// destructor is admitted only for its scalar-field receiver.
 	/// </summary>
 	private static bool IsCandidate(MirBody body)
 	{
 		if (body.AllowsUnsafe || body.NativeExport is not null
-			|| body.ConstructorOwner is not null || body.DestructorOwner is not null || body.LambdaOrigin is not null
+			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null
+			|| body.DestructorOwner is { } destructor && !HasScalarDestructorShape(body, destructor)
 			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty || !body.ExitCleanup.IsEmpty
 			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
 			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)

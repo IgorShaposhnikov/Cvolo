@@ -252,6 +252,61 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
 	}
 
+	/// <summary>
+	/// Symbolic and elaborated cleanup agree on the selected source
+	/// destructor's external effects. Missing body evidence restores
+	/// the conservative barrier, without changing the drop recipe.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void VerifiedLocalDestructorPreservesIndependentOwners(bool elaborated)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/BoundLocalDestructorEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, "Calculate");
+		var resource = Assert.Single(graph.StorageShapes.Values.OfType<HirStructShape>(), shape => shape.Destructor is not null);
+		var step = Assert.Single(graph.DropRecipes[resource.Type], candidate => candidate.Kind == MirDropStepKind.InvokeDestructor);
+		Assert.True(effects.DestructorPreservesExternalFacts(graph, step));
+		Assert.False(effects.DestructorPreservesExternalFacts(graph, step with { Callable = graph.Signature.Callable }));
+
+		var local = Assert.Single(graph.Locals, candidate => graph.StorageShapes.GetValueOrDefault(candidate.Type) is HirArrayShape).Id;
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var initial = empty with
+		{
+			Locals = empty.Locals.Add(local, MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(local)
+		};
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		var proved = new MirArrayStateFlow(graph, scopes, elaborated, effects);
+		var opaque = new MirArrayStateFlow(graph, scopes, elaborated);
+		var checkedInstructions = 0;
+		foreach (var block in graph.Blocks)
+		{
+			foreach (var instruction in block.Instructions.Where(instruction => instruction is MirDestroyOld or MirDiscardOwner))
+			{
+				var state = initial;
+				var ordinal = block.Instructions.IndexOf(instruction);
+				Assert.True(proved.Apply(block, ordinal, [], ref state, true));
+				Assert.Equal(MirArrayStateFlow.Availability.Live, state.Locals[local].At(0));
+				state = initial;
+				Assert.True(opaque.Apply(block, ordinal, [], ref state, true));
+				Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[local].At(0));
+				checkedInstructions++;
+			}
+		}
+
+		Assert.Equal(2, checkedInstructions);
+		var edge = Assert.Single(graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)),
+			candidate => candidate.CleanupOperations.Any(operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor));
+		var source = Assert.Single(graph.Blocks, block => MirControlFlow.Successors(block.Terminator).Contains(edge));
+		var obligations = graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)];
+		Assert.Equal(MirArrayStateFlow.Availability.Live, proved.Follow(edge, initial, obligations).Locals[local].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, opaque.Follow(edge, initial, obligations).Locals[local].At(0));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+	}
+
 	private static MirBody Lower(BindingContext context, string name)
 	{
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
