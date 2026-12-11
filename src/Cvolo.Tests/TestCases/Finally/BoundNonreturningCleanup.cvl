@@ -138,6 +138,69 @@ void DormantFinally(int input)
 	}
 }
 
+void BlockedCheckedError(int input)
+{
+	try
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		_ = Read(input);
+	}
+	catch (Failure)
+	{
+		RecordDigit(9);
+	}
+}
+
+void EarlierCheckedError(int input)
+{
+	try
+	{
+		_ = Read(input);
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		_ = Read(input);
+	}
+	catch (Failure)
+	{
+		RecordDigit(3);
+	}
+}
+
+void EndlessFinallyWithSuffix(int input)
+{
+	try
+	{
+		_ = Read(input);
+	}
+	catch (Failure)
+	{
+		RecordDigit(3);
+	}
+	finally
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
 int main()
 {
 	return 0;

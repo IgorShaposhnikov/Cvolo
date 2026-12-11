@@ -1238,12 +1238,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return operation switch
 		{
 			HirReturn or HirJump => true,
-			HirWhile loop => _operations[loop.Condition.Ordinal] is HirBoolean { Value: true } && !HasBreak(loop.Body.Id),
+			HirWhile loop => HirControlCompletion.IsEndless(loop, _operations),
 			HirBlock block => EndsInTransfer(block.Body) && (!block.IsBreakTarget || !HasBreak(block.Body.Id)),
 			HirIf { Else: { } alternative } branch => EndsInTransfer(branch.Then) && EndsInTransfer(alternative),
 			HirSwitch dispatch => (dispatch.TrapUnmatched || dispatch.Arms.Any(arm => arm.VariantOrdinal is null))
 				&& dispatch.Arms.All(arm => EndsInTransfer(arm.Body)) && !HasBreak(dispatch.Exit),
-			HirTry attempt => EndsInTransfer(attempt.Body) && attempt.Catches.All(handler => EndsInTransfer(handler.Body))
+			HirTry attempt => attempt.Finally is { } cleanup && HirControlCompletion.CannotCompleteCleanup(cleanup, _operations)
+				|| EndsInTransfer(attempt.Body) && attempt.Catches.All(handler => EndsInTransfer(handler.Body))
 				&& attempt.ErrorAlternatives.All(error => attempt.Catches.Any(handler => handler.Pattern.VariantOrdinal is null
 					&& (handler.Pattern.Error is null || handler.Pattern.Error.Equals(error)))),
 			_ => false
@@ -1940,10 +1941,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_scopes.Pop();
 		}
 
-		// Project the selected dispatch onto the checked steps that remain
-		// executable. Preserve their nominal identities and first-use order.
+		// The checked branch remains executable even when its Err cannot
+		// leave the success scope. Only errors that can finish their exit
+		// actions need a dispatch destination.
 		var reachableErrors = statements.Select(id => _operations[id.Ordinal]).OfType<HirTryStep>()
-			.Where(step => step.Selection.Disposition != HirResultDisposition.Raw)
+			.Where(step => step.Selection.Disposition != HirResultDisposition.Raw
+				&& !step.ErrorDefers.Any(id => HirControlCompletion.CannotCompleteCleanup(((HirDefer)_operations[id.Ordinal]).Action, _operations)))
 			.Select(step => step.Selection.Shape.Err.Payload).Distinct().ToImmutableArray();
 		if (reachableErrors.Any(error => !plan.ErrorAlternatives.Contains(error)))
 			return null;

@@ -909,6 +909,50 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
 	}
 
+	/// <summary>
+	/// A checked failure blocked by a nonreturning exit action still
+	/// evaluates its call and Err payload but never enters its handler.
+	/// An earlier failure of the same nominal type retains its handler.
+	/// </summary>
+	[Theory]
+	[InlineData("BlockedCheckedError", 1, 0)]
+	[InlineData("EarlierCheckedError", 2, 1)]
+	public void CheckedDispatchRequiresCompletingExitActions(string name, int steps, int handlers)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		Assert.Equal(steps, hir.Operations.OfType<HirTryStep>().Count());
+		Assert.Equal(handlers, attempt.Catches.Length);
+		Assert.Equal(handlers, attempt.ErrorAlternatives.Length);
+		var action = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var checkedBranches = graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>().ToArray();
+		Assert.Equal(steps, checkedBranches.Length);
+		var last = checkedBranches[^1];
+		var failure = graph.Blocks[last.Err.Target.Ordinal];
+		Assert.Single(failure.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(action.Action.Id, Assert.IsType<MirEnterCleanup>(failure.Terminator).Action);
+		Assert.DoesNotContain(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(),
+			resume => resume.Action == action.Action.Id);
+		Assert.Equal(handlers, graph.Blocks.Count(block => block.Terminator is MirReturn));
+		Assert.Equal(handlers, graph.Blocks.Count(block => block.Scope == attempt.ControlScope
+			&& block.Instructions.FirstOrDefault() is MirBlockParameter));
+	}
+
+	/// <summary>
+	/// A nonreturning finally prevents the normal try exit, even when
+	/// every success or handler body would otherwise complete normally.
+	/// </summary>
+	[Fact]
+	public void NonreturningFinallyOmitsFollowingStorage()
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", "EndlessFinallyWithSuffix");
+		Assert.Single(hir.Operations.OfType<HirTry>());
+		Assert.Empty(hir.Operations.OfType<HirDeclaration>());
+		Assert.Empty(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStorageBegin>());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);
