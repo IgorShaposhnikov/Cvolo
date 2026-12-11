@@ -53,12 +53,34 @@ jobs:
           if-no-files-found: ignore
 
   compiler-and-package-tests:
-    name: Compiler tests (${{ matrix.shard }}/4)
+    name: ${{ matrix.name }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        include:
+          - shard: 1
+            name: Compiler tests (1/8)
+          - shard: 2
+            name: Compiler tests (2/8)
+          - shard: 3
+            name: Compiler tests (3/8)
+          - shard: 4
+            name: Compiler tests (4/8)
+          - shard: 5
+            name: Compiler tests (5/8)
+          - shard: 6
+            name: Compiler tests (6/8)
+          - shard: 7
+            name: Compiler tests (7/8)
+          - shard: 8
+            name: Compiler tests (8/8)
+          - suite: Std
+            name: Std tests
+          - suite: Packaging
+            name: Packaging tests
+          - suite: Packages
+            name: Packages tests
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -85,16 +107,20 @@ jobs:
         run: dotnet build src/Cvolo.slnx -c Release --no-restore --nologo
 
       - name: Run Cvolo.Tests shard
+        if: matrix.shard > 0
         shell: pwsh
         env:
           COMPILER_SHARD: ${{ matrix.shard }}
         run: |
           $groups = Get-Content .github/compiler-shards.json -Raw | ConvertFrom-Json -AsHashtable
+          if ($groups.Count -ne 7 -or @(1..7 | Where-Object { -not $groups.Contains([string]$_) }).Count -ne 0) {
+            throw "Expected explicit compiler shard assignments 1 through 7."
+          }
           $classes = @($groups.Values | ForEach-Object { $_ })
           if ($classes.Count -ne @($classes | Sort-Object -Unique).Count) {
             throw "Compiler shard class assignments overlap."
           }
-          if ($env:COMPILER_SHARD -eq "4") {
+          if ($env:COMPILER_SHARD -eq "8") {
             # The complement includes every unassigned class, including future tests.
             $filter = ($classes | ForEach-Object { "FullyQualifiedName!~$_." }) -join "&"
           } else {
@@ -109,7 +135,7 @@ jobs:
           "Compiler shard $env:COMPILER_SHARD : $($counters.total) tests" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Report HIR coverage audit
-        if: always() && matrix.shard == 2
+        if: always() && matrix.shard == 4
         shell: pwsh
         run: |
           $path = Join-Path $env:GITHUB_WORKSPACE 'TestResults/compiler/compiler.trx'
@@ -136,22 +162,22 @@ jobs:
           }
 
       - name: Run Cvolo.Tests.Std
-        if: matrix.shard == 4
-        run: dotnet test src/Cvolo.Tests.Std/Cvolo.Tests.Std.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
+        if: matrix.suite == 'Std'
+        run: dotnet test src/Cvolo.Tests.Std/Cvolo.Tests.Std.csproj -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=std.trx" --results-directory "${{ github.workspace }}/TestResults/std" -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Run Cvolo.Tests.Packaging
-        if: matrix.shard == 4
-        run: dotnet test src/Cvolo.Tests.Packaging/Cvolo.Tests.Packaging.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
+        if: matrix.suite == 'Packaging'
+        run: dotnet test src/Cvolo.Tests.Packaging/Cvolo.Tests.Packaging.csproj -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=packaging.trx" --results-directory "${{ github.workspace }}/TestResults/packaging" -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Run Cvolo.Tests.Packages
-        if: matrix.shard == 4
-        run: dotnet test src/Cvolo.Tests.Packages/Cvolo.Tests.Packages.csproj -c Release --no-build --nologo -- RunConfiguration.TestSessionTimeout=1800000
+        if: matrix.suite == 'Packages'
+        run: dotnet test src/Cvolo.Tests.Packages/Cvolo.Tests.Packages.csproj -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=packages.trx" --results-directory "${{ github.workspace }}/TestResults/packages" -- RunConfiguration.TestSessionTimeout=1800000
 
       - name: Upload compiler test results
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: compiler-test-results-${{ matrix.shard }}
+          name: compiler-test-results-${{ matrix.shard || matrix.suite }}
           path: |
             **/TestResults/**
             **/*.trx
