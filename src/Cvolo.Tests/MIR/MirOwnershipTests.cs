@@ -1606,6 +1606,59 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(changed.Id.Ordinal, changed) }));
 	}
 
+	/// <summary>
+	/// A handler may return a fresh resource or move its own local owner.
+	/// The actual staged value survives handler cleanup and becomes the
+	/// single incoming resource on the selected continuation.
+	/// </summary>
+	[Theory]
+	[InlineData("ReturnLocal", true)]
+	[InlineData("DeclareLocal", true)]
+	[InlineData("ReturnFresh", false)]
+	[InlineData("DeclareFresh", false)]
+	public void CatchRecoveryTransfersOwnerAcrossHandlerCleanup(string name, bool movesLocal)
+	{
+		var (hir, graph) = Lower("BoundCatchOwnerRecovery", name);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var handler = Assert.IsType<HirRegion>(catcher.Handler);
+		var binding = catcher.ErrorBinding!.Value;
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var failure = Assert.IsType<MirGoto>(err.Terminator).Edge;
+		var success = Assert.IsType<MirGoto>(ok.Terminator).Edge;
+		Assert.Equal(success.Target, failure.Target);
+		Assert.Contains(handler.Id, failure.ExitedScopes);
+		Assert.Equal(binding, handler.OwnedCleanup[^1]);
+		Assert.Equal(handler.OwnedCleanup.ToArray(), graph.ExitCleanup[new MirExitSite(err.Id, failure.Target)].Select(action => action.Local).ToArray());
+
+		var staged = Assert.Single(failure.Arguments);
+		if (movesLocal)
+		{
+			var source = Assert.IsType<HirOwnedMove>(hir.GetOperation(catcher.Fallback));
+			var move = Assert.IsType<MirStageMove>(Value(graph, staged));
+			var local = Assert.IsType<HirLocalPlace>(hir.GetOperation(source.Place)).Local;
+			Assert.Equal(local, Assert.IsType<MirLocalAddress>(Place(graph, move.Source)).Local);
+			Assert.Contains(local, handler.OwnedCleanup);
+			Assert.NotEqual(binding, local);
+			Assert.Equal(3, handler.OwnedCleanup.Length);
+		}
+		else
+		{
+			Assert.IsType<HirStructValue>(hir.GetOperation(catcher.Fallback));
+			Assert.IsType<MirStructValue>(Value(graph, staged));
+			Assert.Equal(2, handler.OwnedCleanup.Length);
+		}
+
+		Assert.Equal(catcher.Type, Assert.IsType<MirBlockParameter>(graph.Blocks[failure.Target.Ordinal].Instructions[0]).Type);
+		Assert.Equal(branch.Result, Assert.IsType<MirResultPayload>(Value(graph, Assert.Single(success.Arguments))).Result);
+		Assert.Empty(err.Instructions.OfType<MirDiscardOwner>());
+
+		var broken = failure with { Arguments = [] };
+		var invalid = err with { Terminator = new MirGoto(err.Terminator.Origin, broken) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(err.Id.Ordinal, invalid) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

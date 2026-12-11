@@ -417,7 +417,7 @@ internal static class HirVerifier
 						|| IsOwned(body, caught.Type) && (!IsWholeErrorPayload(body, caughtShape.Err.Payload)
 							|| !IsFreshFallbackCall(body, caught)
 							|| IsOwned(body, caughtShape.Ok.Payload) && (!IsWholeFallbackPayload(body, caughtShape.Ok.Payload)
-								|| !IsFreshFallbackCall(body, recovery))))
+								|| !IsCatchRecoveryOwner(body, catcher, recovery))))
 						return false;
 
 					if ((catcher.Handler is null) != (catcher.ErrorBinding is null))
@@ -443,7 +443,7 @@ internal static class HirVerifier
 							&& (Local(discardBinding) is not { IsParameter: false, IsMutable: true } discardedError
 								|| !discardedError.Type.Equals(discardShape.Err.Payload))
 						|| !CheckRegion(discardedCatch.Handler, index,
-							discardedCatch.ErrorBinding is { } incoming && IsOwned(body, discardShape.Err.Payload) ? [incoming] : [])
+							discardedCatch.ErrorBinding is { } discardOwner && IsOwned(body, discardShape.Err.Payload) ? [discardOwner] : [])
 						|| discardedCatch.Handler.Statements.Any(statement => statement.Ordinal <= discardedCatch.Operand.Ordinal))
 						return false;
 
@@ -2422,6 +2422,21 @@ internal static class HirVerifier
 	private static bool IsFreshFallbackCall(HirBody body, HirValue value)
 	{
 		return value is HirCall && IsConditionalOwner(body, value);
+	}
+
+	/// <summary>
+	/// Recovery may form a fresh whole resource or transfer an owner whose
+	/// lifetime belongs to the Err handler. Outer owners require a separate
+	/// path-sensitive consumption contract and are not admitted here.
+	/// </summary>
+	private static bool IsCatchRecoveryOwner(HirBody body, HirCatchValue catcher, HirValue recovery)
+	{
+		if (recovery is HirCall or HirStructValue)
+			return IsConditionalOwner(body, recovery);
+
+		return catcher.Handler is { } handler && recovery is HirOwnedMove { RuntimeSelected: false } move
+			&& body.GetOperation(move.Place) is HirLocalPlace local && handler.OwnedCleanup.Contains(local.Local)
+			&& IsConditionalOwner(body, recovery);
 	}
 
 	/// <summary>

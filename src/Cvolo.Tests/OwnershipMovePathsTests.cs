@@ -164,6 +164,26 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Recovery transfers the staged whole resource before destroying
+	/// unrelated handler locals and the bound Err. The returned resource
+	/// survives until its caller's lexical cleanup.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CatchRecoveryOwnerSurvivesHandlerCleanup(string optimization)
+	{
+		const string name = "BoundCatchOwnerRecovery";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n90\n40\n2\n30\n90\n1\n90\n40\n2\n30\n90\n1\n90\n40\n2\n50\n90\n1\n90\n40\n2\n50\n90",
+			output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The resource binding lives until the handler exits, after its local
 	/// owners, on each selected catch seam. The Ok edge never creates it.
 	/// </summary>

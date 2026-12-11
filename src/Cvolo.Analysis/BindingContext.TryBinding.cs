@@ -104,8 +104,8 @@ public sealed partial class BindingContext
 			if (previous.SuccessPayload is { } payload)
 				_consumedResultPayloads.Remove(payload);
 
-			if (previous.OwnedErrorBinding?.Initializer is MemberAccessExpressionSyntax errorPayload)
-				_consumedResultPayloads.Remove(errorPayload);
+			if (previous.OwnedErrorBinding?.Initializer is MemberAccessExpressionSyntax previousErrorPayload)
+				_consumedResultPayloads.Remove(previousErrorPayload);
 		}
 
 		if (plan is null || execution is null)
