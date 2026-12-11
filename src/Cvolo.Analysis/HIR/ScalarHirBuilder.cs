@@ -1238,12 +1238,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return operation switch
 		{
 			HirReturn or HirJump => true,
-			HirWhile loop => HirControlCompletion.IsEndless(loop.Condition, loop.Body.Id, _operations),
-			HirFor loop => HirControlCompletion.IsEndless(loop.Condition, loop.Body.Id, _operations),
-			HirBlock block => EndsInTransfer(block.Body) && (!block.IsBreakTarget || !HasBreak(block.Body.Id)),
+			HirWhile loop => HirControlCompletion.IsEndless(loop.Condition, loop.Body, _operations),
+			HirFor loop => HirControlCompletion.IsEndless(loop.Condition, loop.Body, _operations),
+			HirBlock block => EndsInTransfer(block.Body)
+				&& (!block.IsBreakTarget || !HirControlCompletion.HasCompletingBreak(block.Body.Id, [block.Body], _operations)),
 			HirIf { Else: { } alternative } branch => EndsInTransfer(branch.Then) && EndsInTransfer(alternative),
 			HirSwitch dispatch => (dispatch.TrapUnmatched || dispatch.Arms.Any(arm => arm.VariantOrdinal is null))
-				&& dispatch.Arms.All(arm => EndsInTransfer(arm.Body)) && !HasBreak(dispatch.Exit),
+				&& dispatch.Arms.All(arm => EndsInTransfer(arm.Body))
+				&& !HirControlCompletion.HasCompletingBreak(dispatch.Exit, dispatch.Arms.Select(arm => arm.Body), _operations),
 			HirTry attempt => attempt.Finally is { } cleanup && HirControlCompletion.CannotCompleteCleanup(cleanup, _operations)
 				|| EndsInTransfer(attempt.Body) && attempt.Catches.All(handler => EndsInTransfer(handler.Body))
 				&& attempt.ErrorAlternatives.All(error => attempt.Catches.Any(handler => handler.Pattern.VariantOrdinal is null
@@ -1257,10 +1259,6 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| !region.Statements.IsEmpty && LeavesRegion(_operations[region.Statements[^1].Ordinal]);
 		}
 
-		bool HasBreak(HirRegionId target)
-		{
-			return _operations.OfType<HirJump>().Any(jump => !jump.IsContinue && jump.Target == target);
-		}
 	}
 
 	private HirRegion? BindTarget(SyntaxNode statement, string? label, bool isLoop)

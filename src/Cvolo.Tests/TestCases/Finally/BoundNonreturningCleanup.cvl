@@ -259,6 +259,191 @@ void EndlessForCleanup()
 	RecordDigit(deadValue);
 }
 
+void BlockedLabeledBreak()
+{
+	outer:
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		break outer;
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void BlockedLoopBreak()
+{
+	while (true)
+	{
+		{
+			defer
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+
+			break;
+		}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void BlockedForBreak()
+{
+	for (var int index = 0; true; index++)
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		break;
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void BlockedSwitchBreak(Failure failure)
+{
+	switch (failure)
+	{
+		case Failed:
+			defer
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+
+			break;
+		default:
+			while (true)
+			{
+				Record();
+			}
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void DirectTargetedBreak()
+{
+	outer:
+	{
+		defer outer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		break outer;
+	}
+
+	int deadValue = 9;
+	RecordDigit(deadValue);
+}
+
+void EarlierLoopBreak(bool stop)
+{
+	while (true)
+	{
+		if (stop)
+		{
+			break;
+		}
+
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		break;
+	}
+
+	RecordDigit(3);
+}
+
+void BlockedContinue(bool run)
+{
+	while (run)
+	{
+		defer
+		{
+			while (true)
+			{
+				Record();
+			}
+		}
+
+		continue;
+	}
+
+	RecordDigit(3);
+}
+
+void CountedContinue(bool run, bool enabled)
+{
+	iteration: while (run)
+	{
+		if (enabled)
+		{
+			defer iteration
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+		}
+
+		continue iteration;
+	}
+
+	RecordDigit(3);
+}
+
+void StackedNonreturningExit(bool enabled)
+{
+	outer:
+	{
+		defer RecordDigit(1);
+		if (enabled)
+		{
+			defer outer
+			{
+				while (true)
+				{
+					Record();
+				}
+			}
+		}
+	}
+
+	RecordDigit(3);
+}
+
 int main()
 {
 	return 0;
