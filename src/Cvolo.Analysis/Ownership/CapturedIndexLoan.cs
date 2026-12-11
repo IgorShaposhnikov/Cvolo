@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 
 namespace Cvolo.Analysis.Ownership;

@@ -136,7 +136,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 				}
 
 				// Outside the closed direct loan domain keep the existing conservative restrictions.
-				var isIndexBorrow = CapturedIndexLoanDomain.GetIndex(borrow.Expression) is not null;
+				var isIndexBorrow = borrow.Expression is IndexExpressionSyntax;
 				if (isIndexBorrow && _parentLocks.ContainsKey(borrowedName))
 				{
 					context.Diagnostics.Report(context.CurrentUnit!.Context, varDecl.Span,

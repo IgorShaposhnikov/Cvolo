@@ -1,0 +1,27 @@
+/// <summary>
+/// Feature: Incompatible zero-sized loans of the same logical slot trap
+/// before the second loan is published, even after index mutation.
+/// </summary>
+using System;
+
+struct Token
+{
+}
+
+void Calculate(int firstIndex, int secondIndex)
+{
+	var Token[2] values = { Token {}, Token {} };
+	var i = firstIndex;
+	refvar Token first = refvar values[i];
+	i = 1;
+	refvar Token second = refvar values[secondIndex];
+	first = Token {};
+	second = Token {};
+}
+
+int main()
+{
+	Calculate(0, 0);
+	Console.WriteLine("after-loan");
+	return 0;
+}

@@ -254,8 +254,32 @@ internal static class CapturedIndexLoanDomain
 				index--;
 			}
 
+			if (IsCopyStore(operand, type, index))
+				return true;
+
 			return !ReferenceEquals(operand, identifier) && ScalarPrimitiveFacts.IsScalar(type.Identity)
 				&& IsScalarUse(operand, index);
+		}
+
+		// A fresh Copy aggregate may be written through its mutable loan
+		// without rebinding the handle or retaining a dependency. In
+		// particular a zero-sized referent has no scalar field to read.
+		bool IsCopyStore(ExpressionSyntax operand, TypeSymbol type, int index)
+		{
+			if (type is not StructTypeSymbol || !IsScalarAggregate(type, context)
+				|| index < 1 || ancestors[index - 1] is not ExpressionStatementSyntax statement
+				|| ancestors[index] is not BinaryExpressionSyntax { Operator: "=", Right: StructInitializationExpressionSyntax } assignment
+				|| !ReferenceEquals(statement.Expression, assignment) || !ReferenceEquals(assignment.Left, operand)
+				|| context.ResolvedReferenceRebinds.Contains(assignment)
+				|| !context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected)
+				|| !selected.IsSuccess || selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment
+				|| selected.LeftConversion is not { IsIdentity: true } || selected.RightConversion is not { IsIdentity: true }
+				|| selected.RightType?.Equals(type) != true)
+				return false;
+
+			return operand is IdentifierExpressionSyntax
+				? selected.LeftType is PointerTypeSymbol { IsMutable: true } reference && reference.ReferencedType.Equals(type)
+				: selected.LeftType?.Equals(type) == true;
 		}
 
 		// Direct scalar references may be read as values, not retained

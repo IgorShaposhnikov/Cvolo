@@ -514,6 +514,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("CapturedCopyIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedCopyStructIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedProjectedIndexKnownConflictFail", "CVL4013")]
+	[InlineData("CapturedZeroSizedIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedIndexUnknownAliasFail", "CVL4001")]
 	public void CapturedIndexLoansRejectUnsupportedOverlap(string name, string diagnostic)
 	{
@@ -578,6 +579,34 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		{
 			Assert.Equal(0, runCode);
 			Assert.Equal("30\n30\n20\n30\n30\n30", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
+	/// <summary>
+	/// Distinct zero-sized logical slots and fields may share an address.
+	/// Only incompatible overlapping logical projections must trap.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedZeroSizedIndexLoans", "-O0", false)]
+	[InlineData("CapturedZeroSizedIndexLoans", "-O3", false)]
+	[InlineData("CapturedZeroSizedIndexConflictPanic", "-O0", true)]
+	[InlineData("CapturedZeroSizedIndexConflictPanic", "-O3", true)]
+	public void CapturedZeroSizedIndexLoansExecute(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("size=0\ndynamic\nstatic\nsiblings", output.Replace("\r\n", "\n").Trim());
 		}
 	}
 
