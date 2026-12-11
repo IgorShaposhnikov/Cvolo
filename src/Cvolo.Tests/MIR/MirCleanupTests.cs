@@ -888,6 +888,27 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(entryBlock.Id.Ordinal, invalid) }));
 	}
 
+	/// <summary>
+	/// A detached finally may name storage visible at its activation,
+	/// without manufacturing a CFG predecessor or a cleanup obligation.
+	/// </summary>
+	[Fact]
+	public void DetachedFinallyRetainsLexicalStorage()
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", "DormantFinally");
+		var action = Assert.Single(graph.CleanupActions);
+		var declaration = Assert.Single(hir.Operations.OfType<HirDeclaration>());
+		var flow = Assert.IsType<MirControlFlow>(MirControlFlow.Create(graph));
+		var activation = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirFinallyActivate>().Any());
+		var storage = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirStorageBegin>().Any(begin => begin.Local == declaration.Local));
+		var use = Assert.Single(graph.Blocks, block => block.Scope == action.Scope && block.Instructions.OfType<MirLocalAddress>().Any(address => address.Local == declaration.Local));
+		Assert.True(flow.Dominates(storage.Id, activation.Id));
+		Assert.False(flow.Dominates(storage.Id, use.Id));
+		Assert.False(flow.IsReachable(use.Id));
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

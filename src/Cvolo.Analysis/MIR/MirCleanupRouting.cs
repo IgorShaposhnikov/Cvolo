@@ -14,12 +14,33 @@ internal sealed class MirCleanupRouting
 {
 	private readonly Dictionary<MirBlockId, (MirBlockId Invocation, TypeIdentity Type, HirOrigin Origin)> _continuationValues;
 	private readonly Dictionary<HirRegionId, MirDeferRegister> _registrations;
+	private readonly Dictionary<HirRegionId, (MirBlockId Block, int Ordinal)> _detachedActivations;
 
 	private MirCleanupRouting(Dictionary<MirBlockId, (MirBlockId Invocation, TypeIdentity Type, HirOrigin Origin)> continuationValues,
-		Dictionary<HirRegionId, MirDeferRegister> registrations)
+		Dictionary<HirRegionId, MirDeferRegister> registrations, Dictionary<HirRegionId, (MirBlockId Block, int Ordinal)> detachedActivations)
 	{
 		_continuationValues = continuationValues;
 		_registrations = registrations;
+		_detachedActivations = detachedActivations;
+	}
+
+	/// <summary>
+	/// For a detached action, outer storage must already exist at its
+	/// actual registration or finally activation. This is a lexical
+	/// availability check, not a synthetic executable predecessor.
+	/// </summary>
+	internal bool TryGetDetachedActivation(ImmutableArray<HirRegionId> scopePath, HirRegionId declaration,
+		out (MirBlockId Block, int Ordinal) activation)
+	{
+		var declarationIndex = scopePath.IndexOf(declaration);
+		for (var index = 0; index < declarationIndex; index++)
+		{
+			if (_detachedActivations.TryGetValue(scopePath[index], out activation))
+				return true;
+		}
+
+		activation = default;
+		return false;
 	}
 
 	internal bool IsContinuationValue(MirBlockId block, int ordinal, MirCleanupValue value)
@@ -378,7 +399,24 @@ internal sealed class MirCleanupRouting
 		if (routed.Count != invocations.Count)
 			return null;
 
-		return new MirCleanupRouting(continuationValues, registrations.ToDictionary(pair => pair.Key, pair => pair.Value.Register));
+		var detachedActivations = new Dictionary<HirRegionId, (MirBlockId Block, int Ordinal)>();
+		foreach (var action in actions.Values)
+		{
+			if (flow.IsReachable(action.Entry) || flow.Predecessors(action.Entry).Count != 0)
+				continue;
+
+			if (registrations.TryGetValue(action.Scope, out var registration))
+			{
+				var ordinal = body.Blocks[registration.Block.Ordinal].Instructions.IndexOf(registration.Register);
+				detachedActivations.Add(action.Scope, (registration.Block, ordinal));
+			}
+			else if (finallyActivations.TryGetValue(action.Scope, out var activation))
+			{
+				detachedActivations.Add(action.Scope, (activation, 0));
+			}
+		}
+
+		return new MirCleanupRouting(continuationValues, registrations.ToDictionary(pair => pair.Key, pair => pair.Value.Register), detachedActivations);
 
 		bool IsBlock(MirBlockId id)
 		{

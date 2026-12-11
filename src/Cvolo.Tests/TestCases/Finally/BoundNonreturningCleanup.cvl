@@ -114,6 +114,30 @@ void DormantInEndlessLoop()
 	}
 }
 
+void DormantFinally(int input)
+{
+	var int digit = 4;
+	try
+	{
+		_ = Read(input);
+		while (true)
+		{
+			Record();
+		}
+	}
+	catch (Failure)
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+	finally
+	{
+		RecordDigit(digit);
+	}
+}
+
 int main()
 {
 	return 0;
