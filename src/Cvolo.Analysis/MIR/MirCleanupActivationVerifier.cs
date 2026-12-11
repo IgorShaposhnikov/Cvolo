@@ -66,9 +66,13 @@ internal static class MirCleanupActivationVerifier
 			var registrations = state.Pending;
 			var arrays = state.Arrays;
 			var backings = state.Backings;
+			MirReplacementTransaction? replacement = null;
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
+				if (!MirReplacementTransaction.Advance(block, ordinal, ref replacement))
+					return false;
+
 				if (instruction is MirDeferCaptureAddress capture && position.ActiveInvocation?.Action != capture.Action
 					|| instruction is MirTakeDeferOwner take && position.ActiveInvocation?.Action != take.Action)
 					return false;
@@ -125,6 +129,11 @@ internal static class MirCleanupActivationVerifier
 
 				active = active.Add(action);
 			}
+
+			// No ordinary edge, cleanup invocation or return may carry
+			// unfinished replacement authority into another block.
+			if (replacement is not null)
+				return false;
 
 			switch (block.Terminator)
 			{

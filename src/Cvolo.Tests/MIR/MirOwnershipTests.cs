@@ -1999,6 +1999,78 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(!live, flow.Apply(block, ordinal, [], ref state, true));
 	}
 
+	/// <summary>
+	/// A user destructor with multiple owned fields retains distinct
+	/// unresolved child responsibilities, rather than pretending its
+	/// invocation discharged every child or adding duplicate drops.
+	/// </summary>
+	[Fact]
+	public void CustomDestructorRetainsExactChildAuthorityObligations()
+	{
+		var (_, graph) = Lower("BoundNestedOwnedFields", "ReturnNested");
+		var outer = Assert.Single(graph.Locals).Type;
+		var shape = Assert.IsType<HirStructShape>(graph.StorageShapes[outer]);
+		var destructor = Assert.IsType<HirStructShape>(graph.StorageShapes[shape.Fields[1].Type]).Destructor;
+		Assert.NotNull(destructor);
+		var altered = graph with { StorageShapes = graph.StorageShapes.SetItem(outer, shape with { Destructor = destructor }) };
+		var recipes = MirDropRecipes.Create(altered);
+		var recipe = recipes[outer];
+		var call = Assert.Single(recipe, step => step.Kind == MirDropStepKind.InvokeDestructor);
+		Assert.Equal(outer, call.Type);
+		Assert.Equal(destructor, call.Callable);
+		var children = recipe.Where(step => step.Kind == MirDropStepKind.RequiresChildAuthority).ToArray();
+		Assert.Equal(new int?[] { 0, 1 }, children.Select(step => step.Slot));
+		Assert.Equal(shape.Fields.Select(field => field.Type), children.Select(step => step.Type));
+		Assert.All(children, child =>
+		{
+			Assert.Equal(recipe.IndexOf(call), child.Parent);
+			Assert.Equal(destructor, child.Callable);
+		});
+		Assert.DoesNotContain(recipe, step => step.Kind == MirDropStepKind.SelectField);
+
+		altered = altered with { DropRecipes = recipes };
+		Assert.True(MirDropRecipes.Matches(altered));
+		var missing = recipe.RemoveAt(recipe.IndexOf(children[0]));
+		Assert.False(MirDropRecipes.Matches(altered with { DropRecipes = recipes.SetItem(outer, missing) }));
+		var substituted = recipe.SetItem(recipe.IndexOf(children[0]), children[0] with { Slot = children[1].Slot });
+		Assert.False(MirDropRecipes.Matches(altered with { DropRecipes = recipes.SetItem(outer, substituted) }));
+	}
+
+	/// <summary>
+	/// The activation analysis itself refuses an incomplete or reordered
+	/// transaction without relying on the earlier structural verifier.
+	/// </summary>
+	[Theory]
+	[InlineData("publish-before-install")]
+	[InlineData("missing-publish")]
+	[InlineData("duplicate-destroy")]
+	[InlineData("ordinary-access")]
+	[InlineData("wrong-target")]
+	public void ActivationRejectsInvalidReplacementPhase(string fault)
+	{
+		var (_, graph) = Lower("BoundOwnedTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var begin = Assert.Single(block.Instructions.OfType<MirBeginReplacement>());
+		var index = block.Instructions.IndexOf(begin);
+		var destroy = Assert.IsType<MirDestroyOld>(block.Instructions[index + 1]);
+		var install = Assert.IsType<MirInstallReplacement>(block.Instructions[index + 2]);
+		var publish = Assert.IsType<MirPublishReplacement>(block.Instructions[index + 3]);
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+
+		var instructions = fault switch
+		{
+			"publish-before-install" => block.Instructions.SetItem(index + 2, publish).SetItem(index + 3, install),
+			"missing-publish" => block.Instructions.SetItem(index + 3, new MirIntegerConstant(publish.Origin, TypeSymbol.Int.Identity, 0)),
+			"duplicate-destroy" => block.Instructions.SetItem(index + 2, destroy),
+			"ordinary-access" => block.Instructions.SetItem(index + 2, new MirRead(begin.Origin, TypeSymbol.Int.Identity, begin.Destination)),
+			"wrong-target" => block.Instructions.SetItem(index + 3, publish with { Destination = new MirPlaceId(block.Id, index) }),
+			_ => throw new ArgumentOutOfRangeException(nameof(fault))
+		};
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = instructions }) };
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out _));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
