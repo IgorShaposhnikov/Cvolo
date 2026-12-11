@@ -2290,7 +2290,7 @@ internal static class HirVerifier
 		// HIR checks lexical identities and statically formed dependencies.
 		// An evaluated mutable slot needs the existing MIR activation
 		// proof of complete, unexpired and exact returned origins.
-		return requiresFlow ? retained.IsSubsetOf(selected) && selected.Count > 0 : selected.SetEquals(retained);
+		return requiresFlow ? retained.IsSubsetOf(selected) : selected.SetEquals(retained);
 
 		bool Collect(HirValue current, HashSet<HirLocalId> dependencies)
 		{
@@ -2308,7 +2308,7 @@ internal static class HirVerifier
 
 				if (local.IsMutable)
 				{
-					if (body.StorageShapes.GetValueOrDefault(alias.Type) is not HirReferenceShape)
+					if (body.StorageShapes.GetValueOrDefault(alias.Type) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape))
 						return false;
 
 					requiresFlow = true;
@@ -2379,7 +2379,7 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// Nullable returns are restricted to direct formation or an immutable
+	/// Nullable returns are restricted to direct formation or a local
 	/// descriptor in ordinary definitions. Each return, including None, is independently
 	/// checked against its exact backing set in the operation verifier.
 	/// </summary>

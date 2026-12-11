@@ -1,3 +1,4 @@
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -18,7 +19,7 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 {
 	/// <summary>
 	/// The return immediately follows a branch containing only checked
-	/// reference-slot rebindings. Lower it on the original predecessors,
+	/// reference-slot rebindings or whole descriptor stores. Lower it on the original predecessors,
 	/// rather than evaluating the branch condition a second time.
 	/// </summary>
 	public bool SplitPredecessor { get; init; }
@@ -28,7 +29,7 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// A bounded compatibility proof for direct unbound heap returns before
 /// escaping backing is represented by HIR/MIR. Fresh objects in lexical
 /// blocks, scalar literal initialization, exact reference slot rebindings,
-/// scalar condition parameters and immutable aggregate descriptors are admitted.
+/// scalar condition parameters and whole aggregate descriptor stores are admitted.
 /// Direct field borrows retain the enclosing allocation, not a field-sized
 /// allocation. Only active initializer fields contribute backing obligations.
 /// Calls, referent mutation, repeated activation and captures remain opaque.
@@ -50,6 +51,7 @@ internal static class DirectHeapReturnPlan
 		var aliases = new Dictionary<string, (VariableDeclarationSyntax Owner, PointerTypeSymbol Type)>(StringComparer.Ordinal);
 		var rebindable = new Dictionary<string, PointerTypeSymbol>(StringComparer.Ordinal);
 		var descriptors = new Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)>(StringComparer.Ordinal);
+		var writableDescriptors = new Dictionary<string, TypeSymbol>(StringComparer.Ordinal);
 		var returns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
 		// Legacy code generation still indexes local storage by name.
 		// Reject reused names rather than conflate lexical owners.
@@ -80,7 +82,7 @@ internal static class DirectHeapReturnPlan
 				return true;
 			}
 
-			if (!local.IsMutable && !local.IsHeapAllocated && local.Type is StructTypeSymbol or UnionTypeSymbol
+			if (!local.IsHeapAllocated && local.Type is StructTypeSymbol or UnionTypeSymbol
 				&& !OwnershipTypeFacts.NeedsDestruction(local.Type, context) && declaration.Initializer is { } descriptor)
 			{
 				var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
@@ -88,6 +90,9 @@ internal static class DirectHeapReturnPlan
 					return false;
 
 				descriptors.Add(declaration.Name, (local.Type, selected));
+				if (local.IsMutable)
+					writableDescriptors.Add(declaration.Name, local.Type);
+
 				return true;
 			}
 
@@ -120,9 +125,9 @@ internal static class DirectHeapReturnPlan
 						&& parameters.Contains(condition.Name)
 						&& index + 1 < block.Statements.Count
 						&& block.Statements[index + 1] is ReturnStatementSyntax { Expression: IdentifierExpressionSyntax result } returned
-						&& rebindable.ContainsKey(result.Name) && callable.ReturnType is PointerTypeSymbol
-						&& IsRebindOnly(branch.ThenStatement)
-						&& (branch.ElseClause is null || IsRebindOnly(branch.ElseClause.Body)))
+						&& (rebindable.ContainsKey(result.Name) || writableDescriptors.ContainsKey(result.Name))
+						&& IsDescriptorWriteOnly(branch.ThenStatement)
+						&& (branch.ElseClause is null || IsDescriptorWriteOnly(branch.ElseClause.Body)))
 					{
 						if (!BindBranch(branch, returned))
 							return false;
@@ -156,6 +161,7 @@ internal static class DirectHeapReturnPlan
 					aliases.Remove(name);
 					rebindable.Remove(name);
 					descriptors.Remove(name);
+					writableDescriptors.Remove(name);
 				}
 			}
 		}
@@ -198,6 +204,20 @@ internal static class DirectHeapReturnPlan
 					return true;
 				}
 
+				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax target } store }
+					when IsDescriptorStore(store, target.Name):
+				{
+					var type = writableDescriptors[target.Name];
+					var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+					if (!Collect(store.Right, type, selected))
+						return false;
+
+					// Replace the whole fact. Existing descriptor copies keep
+					// their original set; no in-place mutation of a set.
+					descriptors[target.Name] = (type, selected);
+					return true;
+				}
+
 				case IfStatementSyntax { Condition: IdentifierExpressionSyntax condition } branch:
 					return parameters.Contains(condition.Name) && BindBranch(branch);
 
@@ -211,16 +231,30 @@ internal static class DirectHeapReturnPlan
 
 		// Splitting the immediately following pure descriptor read is safe
 		// only when the original arms introduce no cleanup or other effects.
-		bool IsRebindOnly(SyntaxNode node)
+		bool IsDescriptorWriteOnly(SyntaxNode node)
 		{
 			return node switch
 			{
 				ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax slot } assignment }
-					=> rebindable.ContainsKey(slot.Name) && context.ResolvedReferenceRebinds.Contains(assignment),
+					=> rebindable.ContainsKey(slot.Name) && context.ResolvedReferenceRebinds.Contains(assignment)
+						|| IsDescriptorStore(assignment, slot.Name),
 				BlockStatementSyntax { DeferredAction: null, IsFinallyExitCopy: false, StreamInterpolationSegmentCount: null } block
-					=> block.Statements.All(IsRebindOnly),
+					=> block.Statements.All(IsDescriptorWriteOnly),
 				_ => false
 			};
+		}
+
+		// Only the selected builtin whole-local assignment may replace a
+		// descriptor fact. A conversion, operator call or projected store
+		// requires separate effect evidence.
+		bool IsDescriptorStore(BinaryExpressionSyntax assignment, string name)
+		{
+			return writableDescriptors.TryGetValue(name, out var type)
+				&& !context.ResolvedReferenceRebinds.Contains(assignment)
+				&& context.ResolvedBinaryExpressions.TryGetValue(assignment, out var binding)
+				&& binding.IsSuccess && binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.Assignment
+				&& binding.LeftType?.Equals(type) == true && binding.RightType?.Equals(type) == true
+				&& binding.LeftConversion is { IsIdentity: true } && binding.RightConversion is { IsIdentity: true };
 		}
 
 		// The same source return must have one exact allocation set per edge.
@@ -231,22 +265,26 @@ internal static class DirectHeapReturnPlan
 		{
 			var slots = rebindable.Keys.ToArray();
 			var entry = Capture();
+			var aggregateSlots = writableDescriptors.Keys.ToArray();
+			var aggregateEntry = CaptureDescriptors();
 			if (!BindExit(branch.ThenStatement))
 				return false;
 
 			var then = Capture();
-			var thenOrigin = ReturnOrigin();
+			var thenDescriptors = CaptureDescriptors();
+			var thenBackings = ReturnBackings();
 			Restore(entry);
+			RestoreDescriptors(aggregateEntry);
 			if (branch.ElseClause is { } alternative && !BindExit(alternative.Body))
 				return false;
 
 			var otherwise = Capture();
-			var elseOrigin = ReturnOrigin();
-			if (following is not null && thenOrigin is { } leftOwner && elseOrigin is { } rightOwner
-				&& !ReferenceEquals(leftOwner, rightOwner))
+			var elseDescriptors = CaptureDescriptors();
+			var elseBackings = ReturnBackings();
+			if (following is not null && thenBackings is not null && elseBackings is not null
+				&& !thenBackings.SetEquals(elseBackings))
 			{
-				return returns.TryAdd(following, new HeapReturnSelection(
-					Array.AsReadOnly(new[] { leftOwner }), Array.AsReadOnly(new[] { rightOwner })) { SplitPredecessor = true });
+				return returns.TryAdd(following, new HeapReturnSelection(Order(thenBackings), Order(elseBackings)) { SplitPredecessor = true });
 			}
 
 			var thenFallsThrough = !Terminates(branch.ThenStatement);
@@ -265,12 +303,41 @@ internal static class DirectHeapReturnPlan
 				}
 			}
 
+			foreach (var slot in aggregateSlots)
+			{
+				descriptors.Remove(slot);
+				if (thenFallsThrough && thenDescriptors.TryGetValue(slot, out var left)
+					&& (!elseFallsThrough || elseDescriptors.TryGetValue(slot, out var right) && left.Backings.SetEquals(right.Backings)))
+				{
+					descriptors.Add(slot, left);
+				}
+				else if (!thenFallsThrough && elseFallsThrough && elseDescriptors.TryGetValue(slot, out var remaining))
+				{
+					descriptors.Add(slot, remaining);
+				}
+			}
+
 			return true;
 
-			VariableDeclarationSyntax? ReturnOrigin()
+			HashSet<VariableDeclarationSyntax>? ReturnBackings()
 			{
-				return following?.Expression is { } expression && callable.ReturnType is PointerTypeSymbol reference
-					? ResolveReference(expression, reference)?.Owner : null;
+				var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+				return following?.Expression is { } expression && Collect(expression, callable.ReturnType, selected) ? selected : null;
+			}
+
+			Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)> CaptureDescriptors()
+			{
+				return aggregateSlots.Where(descriptors.ContainsKey).ToDictionary(slot => slot, slot => descriptors[slot], StringComparer.Ordinal);
+			}
+
+			void RestoreDescriptors(Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)> facts)
+			{
+				foreach (var slot in aggregateSlots)
+				{
+					descriptors.Remove(slot);
+					if (facts.TryGetValue(slot, out var origin))
+						descriptors.Add(slot, origin);
+				}
 			}
 
 			Dictionary<string, (VariableDeclarationSyntax Owner, PointerTypeSymbol Type)> Capture()
@@ -371,6 +438,11 @@ internal static class DirectHeapReturnPlan
 			if (expression is IdentifierExpressionSyntax descriptor
 				&& descriptors.TryGetValue(descriptor.Name, out var retained) && retained.Type.Equals(type))
 			{
+				// A copied descriptor cannot extend the lifetime of a
+				// backing whose lexical activation has already ended.
+				if (retained.Backings.Any(owner => !owners.TryGetValue(owner.Name, out var active) || !ReferenceEquals(active, owner)))
+					return false;
+
 				selected.UnionWith(retained.Backings);
 				return true;
 			}

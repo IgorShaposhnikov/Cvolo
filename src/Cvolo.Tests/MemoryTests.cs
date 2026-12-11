@@ -154,6 +154,12 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ReboundHeapReturnCleanup", "Snapshot", 1)]
 	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", 1)]
 	[InlineData("ReboundHeapReturnCleanup", "AmbiguousWithElse", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "Replace", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "Snapshot", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "Join", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "Select", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "SelectNullable", 1)]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "ClearNullable", 1)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
@@ -205,6 +211,17 @@ public sealed class MemoryTests : CompilerTestBase
 				Assert.Equal("first", Assert.Single(owners.ElseBackings!).Name);
 			}
 
+			if (name == "MutableDescriptorHeapReturnCleanup" && functionName is "Select" or "SelectNullable")
+			{
+				Assert.True(owners.SplitPredecessor);
+				Assert.Equal("second", Assert.Single(owners.Backings).Name);
+				Assert.NotNull(owners.ElseBackings);
+				if (functionName == "SelectNullable")
+					Assert.Empty(owners.ElseBackings!);
+				else
+					Assert.Equal("first", Assert.Single(owners.ElseBackings!).Name);
+			}
+
 			if (functionName is "BuildDistinct" or "BuildMaybe" || name == "ConditionalDistinctHeapReturnCleanup")
 			{
 				Assert.Single(owners.Backings);
@@ -214,7 +231,7 @@ public sealed class MemoryTests : CompilerTestBase
 		}
 
 		if (functionName is "BuildOptional" or "BuildNullable" or "BuildAbsent" or "Absent" or "BuildLocalNullable" or "BuildLocalAbsent"
-			|| name is "NullableHeapReturnCleanup" or "DefaultHeapReturnCleanup")
+			|| name is "NullableHeapReturnCleanup" or "DefaultHeapReturnCleanup" || functionName == "ClearNullable")
 			Assert.Single(plan.Values, owners => owners.Backings.Count == 0 && owners.ElseBackings is null);
 
 		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
@@ -244,6 +261,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O3", "90\n10\n90\n0")]
 	[InlineData("DefaultHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n0")]
 	[InlineData("DefaultHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n0")]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "-O0", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "-O3", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
 	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
 		var file = $"Memory/{name}.cvl";

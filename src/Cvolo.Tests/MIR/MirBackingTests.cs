@@ -345,6 +345,60 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Whole descriptor stores replace the previous backing set. Copies
+	/// preserve their captured values, including across subsequent stores.
+	/// An absent nullable alternative must not retain either allocation.
+	/// </summary>
+	[Theory]
+	[InlineData("Replace", 1, 1, false)]
+	[InlineData("Snapshot", 1, 0, false)]
+	[InlineData("Join", 1, 1, false)]
+	[InlineData("Select", 2, 1, false)]
+	[InlineData("SelectNullable", 2, 1, true)]
+	[InlineData("ClearNullable", 1, -1, true)]
+	public void MutableDescriptorReturnsTransferEvaluatedBacking(string function, int exitCount, int firstOwner, bool nullable)
+	{
+		var (hir, graph) = Lower("Memory/MutableDescriptorHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		Assert.NotEmpty(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStore>());
+		var expected = firstOwner < 0 ? new[] { Array.Empty<HirLocalId>() }
+			: exitCount == 1 ? new[] { new[] { owners[firstOwner].Local } }
+			: new[] { new[] { owners[firstOwner].Local }, nullable ? Array.Empty<HirLocalId>() : new[] { owners[0].Local } };
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(exitCount, returns.Length);
+		for (var index = 0; index < returns.Length; index++)
+		{
+			Assert.Equal(expected[index], returns[index].TransferredBackings);
+		}
+
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(exitCount, exits.Length);
+		foreach (var block in exits)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			Assert.IsType<MirRead>(Instruction(graph, returned.Value!.Value));
+			var selected = returned.TransferredBackings.Select(reservation =>
+				Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local).ToArray();
+			Assert.Equal(owners.Reverse().Where(owner => !selected.Contains(owner.Local)).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
+				.First(item => item.instruction is MirHeapReserve reserve && reserve.Local != owners[2].Local && !selected.Contains(reserve.Local));
+			var substituted = returned with { TransferredBackings = [new MirPlaceId(wrong.candidate.Id, wrong.ordinal)] };
+			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = substituted }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+
+			if (!selected.Any())
+				continue;
+
+			var missing = returned with { TransferredBackings = [] };
+			invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = missing }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+		}
+	}
+
+	/// <summary>
 	/// A returned aggregate transfers the exact distinct dependencies
 	/// of its fields or selected variant, not every possible payload.
 	/// </summary>
