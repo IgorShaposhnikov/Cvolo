@@ -205,6 +205,82 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Both NPO pattern forms select the inner loan, not the address of
+	/// the Option descriptor. Ordinary borrowed tagged payloads instead
+	/// retain the enclosing storage dependency.
+	/// </summary>
+	[Theory]
+	[InlineData("NPO/BoundNullablePatterns.cvl", "Match", true)]
+	[InlineData("NPO/BoundNullablePatterns.cvl", "Dispatch", true)]
+	[InlineData("Unions/BoundReferenceSwitch.cvl", "ReadPayload", false)]
+	public void MatchedPayloadRetainsActualStorageDependency(string file, string function, bool npo)
+	{
+		var body = Lower(file, function);
+		var matched = Assert.Single(body.Blocks, block => block.Instructions.OfType<MirPatternPayload>().Any());
+		var payload = Assert.Single(matched.Instructions.OfType<MirPatternPayload>());
+		var source = body.Blocks[payload.Subject.Block.Ordinal];
+		var origins = MirReferenceOrigins.Empty;
+		for (var ordinal = 0; ordinal < source.Instructions.Length; ordinal++)
+		{
+			origins = origins.Apply(body, source, ordinal);
+		}
+
+		var index = matched.Instructions.IndexOf(payload);
+		origins = origins.Apply(body, matched, index);
+		var result = new MirValueId(matched.Id, index);
+		var descriptor = Assert.Single(source.Instructions.OfType<MirInitialize>(), initialize => body.Locals[initialize.Local.Ordinal].Type.Equals(payload.Owner)).Local;
+		var root = npo
+			? Assert.Single(source.Instructions.OfType<MirBorrow>(), borrow =>
+				body.StorageShapes.GetValueOrDefault(((MirPlaceInstruction)body.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]).Type) is not HirOptionShape)
+			: null;
+		var expected = npo
+			? Assert.IsType<MirLocalAddress>(body.Blocks[root!.Place.Block.Ordinal].Instructions[root.Place.Ordinal]).Local : descriptor;
+		var fact = origins.Values[result];
+		Assert.True(fact.IsComplete);
+		Assert.Equal(expected, Assert.Single(fact.Roots));
+		Assert.False(origins.CanReturn(result, ImmutableHashSet.Create(expected)));
+		var ended = ImmutableHashSet.Create(descriptor);
+		Assert.Equal(!npo, origins.EndStorage(ended, ended).HasExpiredUse(new[] { result }));
+		var referentEnded = ImmutableHashSet.Create(expected);
+		Assert.True(origins.EndStorage(referentEnded, referentEnded).HasExpiredUse(new[] { result }));
+	}
+
+	/// <summary>
+	/// A default NPO has no retained backing and no destruction recipe.
+	/// Joining it with a present loan keeps the known possible referent
+	/// without inventing an unavailable owner or an opaque target.
+	/// </summary>
+	[Fact]
+	public void NullableDefaultJoinsAsAbsentDependency()
+	{
+		var body = Lower("NPO/BoundNullablePatterns.cvl", "Defaulted");
+		var block = Assert.Single(body.Blocks, candidate => candidate.Instructions.OfType<MirFormDefault>().Any());
+		var formation = Assert.Single(block.Instructions.OfType<MirFormDefault>());
+		var shape = Assert.IsType<HirOptionShape>(body.StorageShapes[formation.Type]);
+		Assert.True(shape.IsNpo);
+		Assert.False(MirTypeContracts.IsOwned(formation.Type, body.StorageShapes));
+		Assert.False(body.DropRecipes.ContainsKey(formation.Type));
+		var index = block.Instructions.IndexOf(formation);
+		var id = new MirValueId(block.Id, index);
+		var absent = MirReferenceOrigins.Empty.Apply(body, block, index).Values[id];
+		Assert.True(absent.IsComplete);
+		Assert.Empty(absent.Roots);
+		Assert.True(absent.Select(shape.SomeOrdinal).Equivalent(MirOriginFact.Independent));
+
+		var root = body.Locals[0].Id;
+		var present = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(shape.SomeOrdinal,
+			new MirOriginFact(ImmutableHashSet.Create(root))));
+		var joined = present.Join(absent);
+		Assert.True(joined.IsComplete);
+		Assert.Equal(root, Assert.Single(joined.Roots));
+		Assert.True(joined.Equivalent(absent.Join(present)));
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+		var ended = ImmutableHashSet.Create(root);
+		Assert.True(joined.EndStorage(ended, ended).MayBeExpired);
+		Assert.False(absent.EndStorage(ended, ended).MayBeExpired);
+	}
+
+	/// <summary>
 	/// Even if an earlier effect lost the exposure set, a known target
 	/// of an indirect write cannot retain stale slot state. Partial
 	/// origin information does not narrow the unknown alternatives.

@@ -227,11 +227,15 @@ internal sealed record MirReferenceOrigins(
 					MirRead read => ReadPlace(body, read.Place),
 					MirStructValue structure => Components(structure.Fields.Select(field => (field.FieldOrdinal, field.Value))),
 					MirArrayValue array => Components(array.Elements.Select((element, index) => (index, element))),
+					MirTaggedValue tagged when body.StorageShapes.GetValueOrDefault(tagged.Type) is HirOptionShape { IsNpo: true } option
+						=> NullableOption(option, tagged.Payload),
+					MirFormDefault formation when body.StorageShapes.GetValueOrDefault(formation.Type) is HirOptionShape { IsNpo: true } option
+						=> NullableOption(option, null),
 					MirTaggedValue tagged => Variant(tagged.VariantOrdinal, tagged.Payload),
 					MirResultValue result => Variant(result.VariantOrdinal, result.Payload),
 					MirOptionPayload payload => Get(Values, payload.Option).Select(((HirOptionShape)body.StorageShapes[Value(body, payload.Option).Type]).SomeOrdinal),
 					MirResultPayload payload => Get(Values, payload.Result).Select(payload.VariantOrdinal),
-					MirPatternPayload payload => Get(Values, payload.Subject).Select(payload.VariantOrdinal),
+					MirPatternPayload payload => PatternOrigin(body, payload),
 					MirValueField field => Get(Values, field.Receiver).Select(field.FieldOrdinal),
 					MirBoundMethodDelegate method => Get(Values, method.Receiver),
 					MirLambda lambda => Captures(lambda.Captures),
@@ -268,6 +272,15 @@ internal sealed record MirReferenceOrigins(
 				: MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty);
 		}
 
+		// The absent NPO alternative is a complete descriptor value with
+		// no retained dependency. Keep the logical Some component explicit
+		// so joining Some and None does not introduce an unknown referent.
+		MirOriginFact NullableOption(HirOptionShape option, MirValueId? payload)
+		{
+			var fact = payload is { } operand ? Get(Values, operand) : MirOriginFact.Independent;
+			return MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(option.SomeOrdinal, fact));
+		}
+
 		MirOriginFact Captures(ImmutableArray<MirValueId> captures)
 		{
 			var fact = MirOriginFact.Independent;
@@ -284,6 +297,35 @@ internal sealed record MirReferenceOrigins(
 
 			return fact;
 		}
+	}
+
+	/// <summary>
+	/// A pattern on a reference to ordinary tagged storage borrows the
+	/// payload in that storage. NPO instead copies the stored inner loan.
+	/// Read its current contents only through an exact live direct loan;
+	/// a possible address root is not evidence of descriptor contents.
+	/// </summary>
+	private MirOriginFact PatternOrigin(MirBody body, MirPatternPayload payload)
+	{
+		var subject = Get(Values, payload.Subject);
+		var subjectType = Value(body, payload.Subject).Type;
+		if (subjectType.Equals(payload.Owner))
+			return subject.Select(payload.VariantOrdinal);
+
+		if (body.StorageShapes.GetValueOrDefault(payload.Owner) is not HirOptionShape { IsNpo: true })
+			return subject with { DirectLoan = null };
+
+		if (subject.MayBeExpired)
+			return MirOriginFact.Unknown with { MayBeExpired = true };
+
+		if (subject.IsComplete && subject.DirectLoan is { } loan
+			&& Value(body, loan) is MirBorrow borrow
+			&& Instruction(body, borrow.Place) is MirPlaceInstruction place && place.Type.Equals(payload.Owner))
+		{
+			return ReadPlace(body, borrow.Place).Select(payload.VariantOrdinal);
+		}
+
+		return MirOriginFact.Unknown;
 	}
 
 	/// <summary>

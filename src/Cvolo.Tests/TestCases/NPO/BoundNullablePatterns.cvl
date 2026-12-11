@@ -31,7 +31,18 @@ int Dispatch()
     return 0;
 }
 
+int Defaulted()
+{
+    var Option<ref int> opt = default;
+    if (opt is None)
+    {
+        return 0;
+    }
+
+    return 1;
+}
+
 int main()
 {
-    return Match() + Dispatch() - 84;
+    return Match() + Dispatch() + Defaulted() - 84;
 }
