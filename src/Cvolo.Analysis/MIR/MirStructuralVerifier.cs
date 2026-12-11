@@ -703,7 +703,7 @@ internal static class MirStructuralVerifier
 
 				case MirOptionBranch optional:
 					return Value(optional.Option, block.Instructions.Length) is { } option
-						&& body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape { IsNpo: false }
+						&& body.StorageShapes.GetValueOrDefault(option.Type) is HirOptionShape
 						&& optional.Some.Target != optional.None.Target && VerifyEdge(optional.Some) && VerifyEdge(optional.None);
 
 				case MirTrap trap:
@@ -1456,10 +1456,17 @@ internal static class MirStructuralVerifier
 				if (Value(call.Receiver, use) is not MirOptionPayload receiver || IsOwned(receiver.Type)
 					|| signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
 					|| signature.Parameters.IsDefaultOrEmpty || call.Arguments.IsDefault || signature.Parameters.Length != call.Arguments.Length + 1
-					|| !signature.ReturnType.Equals(call.Type) || IsOwned(call.Type)
+					|| !signature.ReturnType.Equals(call.Type)
+					|| IsOwned(call.Type) && (body.StorageShapes.GetValueOrDefault(call.Type) is not HirStructShape { Destructor: not null } owner
+						|| owner.Fields.Any(field => IsOwned(field.Type)))
 					|| !(call.Type.Equals(TypeSymbol.Void.Identity) || MirTypeContracts.SupportsValue(call.Type, body.StorageShapes))
-					|| signature.Parameters[0].PassingMode != HirPassingMode.ReadOnlyReference
-					|| !signature.Parameters[0].Type.MatchesReference(receiver.Type, false))
+					|| signature.Parameters[0].PassingMode != HirPassingMode.ReadOnlyReference)
+					return false;
+
+				var receiverOwner = body.StorageShapes.GetValueOrDefault(receiver.Type) is HirReferenceShape loan
+					? loan.Referent : receiver.Type;
+				if (IsOwned(receiverOwner) || body.StorageShapes.GetValueOrDefault(receiverOwner) is not HirStructShape
+					|| !signature.Parameters[0].Type.MatchesReference(receiverOwner, false))
 					return false;
 
 				var previous = call.Receiver;
@@ -1482,7 +1489,7 @@ internal static class MirStructuralVerifier
 			bool VerifyOptionPayload(MirOptionPayload payload, int use)
 			{
 				return Value(payload.Option, use) is { } operand
-					&& body.StorageShapes.GetValueOrDefault(operand.Type) is HirOptionShape { IsNpo: false } shape
+					&& body.StorageShapes.GetValueOrDefault(operand.Type) is HirOptionShape shape
 					&& shape.Payload.Equals(payload.Type) && flow!.Predecessors(block.Id) is { Count: 1 } predecessors
 					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirOptionBranch guard
 					&& guard.Some.Target == block.Id && guard.Option == payload.Option;

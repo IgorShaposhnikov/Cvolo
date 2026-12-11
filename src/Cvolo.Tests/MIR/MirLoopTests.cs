@@ -59,6 +59,27 @@ public sealed class MirLoopTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// Single-statement loop bodies retain their real condition and
+	/// increment destinations without a source AST rewrite.
+	/// </summary>
+	[Fact]
+	public void SingleStatementLoopsUseBoundRegions()
+	{
+		var (hir, graph) = Lower("SingleStatementLoops");
+		var loops = hir.Operations.Where(operation => operation is HirWhile or HirFor).ToArray();
+		Assert.Equal(2, loops.Length);
+		foreach (var loop in loops)
+		{
+			var region = loop is HirWhile conditional ? conditional.Body : ((HirFor)loop).Body;
+			Assert.Single(region.Statements);
+			var header = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+			var branch = Assert.IsType<MirBranch>(header.Terminator);
+			Assert.Equal(region.Id, graph.Blocks[branch.WhenTrue.Target.Ordinal].Scope);
+			Assert.Contains(region.Id, branch.WhenTrue.EnteredScopes);
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string name)
 	{
 		var (_, context) = AnalyzeProject($"DefiniteAssignment/{name}.cvl");

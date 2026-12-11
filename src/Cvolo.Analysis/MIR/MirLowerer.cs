@@ -171,6 +171,10 @@ internal sealed class MirLowerer
 					}
 					break;
 
+				case HirCatchDiscard catcher:
+					SelectDynamicDefers(catcher.Handler, ancestors, true);
+					break;
+
 				case HirTry attempt:
 					SelectDynamicDefers(attempt.Body, ancestors, true);
 					foreach (var handler in attempt.Catches)
@@ -202,7 +206,7 @@ internal sealed class MirLowerer
 		return _builder.Freeze(entry);
 	}
 
-	private void LowerRegion(HirRegion region, TryFrame? attempt = null)
+	private MirValueId? LowerRegion(HirRegion region, TryFrame? attempt = null, HirOperationId? result = null)
 	{
 		var frame = new ExitFrame(region.Id);
 		_exitFrames.Add(frame);
@@ -266,6 +270,10 @@ internal sealed class MirLowerer
 					LowerDiscard(discard.Value);
 					break;
 
+				case HirCatchDiscard discardedCatch:
+					LowerCatchDiscard(discardedCatch);
+					break;
+
 				case HirReturn returned:
 					LowerReturn(returned);
 					break;
@@ -315,14 +323,23 @@ internal sealed class MirLowerer
 			}
 		}
 
+		MirValueId? staged = null;
 		if (_builder.Current is not null)
-			RouteThroughCleanups(frame.Actions.AsEnumerable().Reverse(), region.Origin, null, null);
+		{
+			if (result is { } value)
+				staged = LowerValue(value);
+
+			var type = result is { } operand ? ((HirValue)_source.GetOperation(operand)).Type : null;
+			staged = RouteThroughCleanups(frame.Actions.AsEnumerable().Reverse(), region.Origin, staged, type);
+		}
 
 		_exitFrames.RemoveAt(_exitFrames.Count - 1);
 		foreach (var action in frame.Actions)
 		{
 			FinishCleanup(action);
 		}
+
+		return staged;
 	}
 
 	/// <summary>
@@ -1012,7 +1029,8 @@ internal sealed class MirLowerer
 	private MirValueId LowerCoalesce(HirCoalesce coalesce)
 	{
 		var type = ((HirValue)_source.GetOperation(coalesce.Left)).Type;
-		if (_source.StorageShapes.GetValueOrDefault(type) is not HirOptionShape { IsNpo: false } shape)
+		if (_source.StorageShapes.GetValueOrDefault(type) is not HirOptionShape shape
+			|| shape.IsNpo && coalesce.Mode != CoalesceResultMode.PreserveOptionalOrFallback)
 			throw Unsupported(coalesce);
 
 		var option = LowerValue(coalesce.Left);
@@ -1048,8 +1066,8 @@ internal sealed class MirLowerer
 	private MirValueId? LowerOptionalChain(HirOptionalChain chain)
 	{
 		var receiverType = ((HirValue)_source.GetOperation(chain.Receiver)).Type;
-		if (_source.StorageShapes.GetValueOrDefault(receiverType) is not HirOptionShape { IsNpo: false } shape
-			|| IsOwned(receiverType) || IsOwned(chain.MemberType))
+		if (_source.StorageShapes.GetValueOrDefault(receiverType) is not HirOptionShape shape
+			|| IsOwned(receiverType))
 			throw Unsupported(chain);
 
 		var receiver = LowerValue(chain.Receiver);
@@ -1063,7 +1081,7 @@ internal sealed class MirLowerer
 		var payload = _builder.AppendValue(new MirOptionPayload(chain.Origin, shape.Payload, receiver));
 		var member = chain.Member switch
 		{
-			HirOptionalField field => _builder.AppendValue(new MirValueField(chain.Origin, chain.MemberType, payload, field.Ordinal)),
+			HirOptionalField field => LowerOptionalField(chain, field, shape, payload),
 			HirOptionalMethod method => _builder.AppendValue(new MirOptionalInvoke(chain.Origin, chain.MemberType,
 				method.Signature, payload, chain.Arguments.Select(LowerValue).ToImmutableArray())),
 			HirOptionalDelegate callable => _builder.AppendValue(new MirDelegateInvoke(chain.Origin, chain.MemberType,
@@ -1090,6 +1108,22 @@ internal sealed class MirLowerer
 		Goto(chain.Origin, join, absent);
 		_builder.SelectBlock(join);
 		return _builder.AppendValue(new MirBlockParameter(chain.Origin, chain.Type));
+	}
+
+	/// <summary>
+	/// A tagged copyable payload supplies a value projection. An NPO
+	/// supplies the original guarded reference, so field access must read
+	/// through its actual place rather than copy the referent.
+	/// </summary>
+	private MirValueId LowerOptionalField(HirOptionalChain chain, HirOptionalField field, HirOptionShape shape, MirValueId payload)
+	{
+		if (!shape.IsNpo)
+			return _builder.AppendValue(new MirValueField(chain.Origin, chain.MemberType, payload, field.Ordinal));
+
+		var reference = (HirReferenceShape)_source.StorageShapes[shape.Payload];
+		var receiver = _builder.AppendPlace(new MirDereferenceAddress(chain.Origin, reference.Referent, reference.IsMutable, payload));
+		var address = _builder.AppendPlace(new MirFieldAddress(chain.Origin, chain.MemberType, reference.IsMutable, receiver, field.Ordinal));
+		return _builder.AppendValue(new MirRead(chain.Origin, chain.MemberType, address));
 	}
 
 	private void LowerAssignment(HirAssignment assignment)
@@ -1156,9 +1190,15 @@ internal sealed class MirLowerer
 	/// </summary>
 	private void LowerFor(HirFor loop, HirRegionId scope)
 	{
-		var declaration = (HirDeclaration)_source.GetOperation(loop.Initializer);
-		var cleanup = IsOwned(_source.Locals[declaration.Local.Ordinal].Type)
-			? ImmutableArray.Create(declaration.Local) : ImmutableArray<HirLocalId>.Empty;
+		var initializer = _source.GetOperation(loop.Initializer);
+		var local = initializer switch
+		{
+			HirDeclaration declaration => _source.Locals[declaration.Local.Ordinal],
+			HirHeapDeclaration heap => _source.Locals[heap.Local.Ordinal],
+			_ => throw Unsupported(initializer)
+		};
+		var cleanup = local.IsHeapAllocated || IsOwned(local.Type)
+			? ImmutableArray.Create(local.Id) : ImmutableArray<HirLocalId>.Empty;
 		_builder.AddScope(new HirRegion(loop.InitializerScope, loop.Origin, []) { OwnedCleanup = cleanup }, scope);
 		_builder.AddScope(loop.Body, loop.InitializerScope);
 		var initialization = _builder.CreateBlock(loop.InitializerScope);
@@ -1168,7 +1208,11 @@ internal sealed class MirLowerer
 
 		Goto(loop.Origin, initialization);
 		_builder.SelectBlock(initialization);
-		LowerDeclaration(declaration);
+		if (initializer is HirHeapDeclaration allocation)
+			LowerHeapDeclaration(allocation);
+		else
+			LowerDeclaration((HirDeclaration)initializer);
+
 		Goto(loop.Origin, test);
 
 		_builder.SelectBlock(test);
@@ -1426,7 +1470,10 @@ internal sealed class MirLowerer
 		var result = LowerValue(catcher.Operand);
 		var scope = _builder.CurrentScope;
 		var ok = _builder.CreateBlock(scope);
-		var err = _builder.CreateBlock(scope);
+		if (catcher.Handler is { } handler)
+			_builder.AddScope(handler, scope);
+
+		var err = _builder.CreateBlock(catcher.Handler?.Id ?? scope);
 		var join = _builder.CreateBlock(scope);
 		_builder.Terminate(new MirResultBranch(catcher.Origin, result, _builder.Edge(ok), _builder.Edge(err)));
 
@@ -1435,14 +1482,55 @@ internal sealed class MirLowerer
 		Goto(catcher.Origin, join, payload);
 
 		_builder.SelectBlock(err);
-		if (IsOwned(shape.Type))
-			_builder.Append(new MirDiscardOwner(catcher.Origin, result));
+		if (catcher.Handler is { } recovery && catcher.ErrorBinding is { } binding)
+		{
+			var error = _builder.AppendValue(new MirResultPayload(catcher.Origin, shape.Err.Payload, result, shape.Err.Ordinal));
+			_builder.Append(new MirStorageBegin(catcher.Origin, binding));
+			_builder.Append(new MirInitialize(catcher.Origin, binding, error));
+			var fallback = LowerRegion(recovery, result: catcher.Fallback);
+			if (_builder.Current is not null)
+				Goto(catcher.Origin, join, fallback ?? throw Unsupported(catcher));
+		}
+		else
+		{
+			if (IsOwned(shape.Type))
+				_builder.Append(new MirDiscardOwner(catcher.Origin, result));
 
-		var fallback = LowerValue(catcher.Fallback);
-		Goto(catcher.Origin, join, fallback);
+			var fallback = LowerValue(catcher.Fallback);
+			Goto(catcher.Origin, join, fallback);
+		}
 
 		_builder.SelectBlock(join);
 		return _builder.AppendValue(new MirBlockParameter(catcher.Origin, catcher.Type));
+	}
+
+	/// <summary>
+	/// A discarded Result takes the actual Err edge into a lexical handler.
+	/// The success edge skips the handler without extracting the Ok value.
+	/// </summary>
+	private void LowerCatchDiscard(HirCatchDiscard catcher)
+	{
+		var operand = (HirValue)_source.GetOperation(catcher.Operand);
+		if (_source.StorageShapes.GetValueOrDefault(operand.Type) is not HirResultShape shape
+			|| IsOwned(shape.Type) || !MirTypeContracts.SupportsValue(shape.Type, _source.StorageShapes))
+			throw Unsupported(catcher);
+
+		var result = LowerValue(catcher.Operand);
+		var scope = _builder.CurrentScope;
+		_builder.AddScope(catcher.Handler, scope);
+		var err = _builder.CreateBlock(catcher.Handler.Id);
+		var join = _builder.CreateBlock(scope);
+		_builder.Terminate(new MirResultBranch(catcher.Origin, result, _builder.Edge(join), _builder.Edge(err)));
+
+		_builder.SelectBlock(err);
+		var error = _builder.AppendValue(new MirResultPayload(catcher.Origin, shape.Err.Payload, result, shape.Err.Ordinal));
+		_builder.Append(new MirStorageBegin(catcher.Origin, catcher.ErrorBinding));
+		_builder.Append(new MirInitialize(catcher.Origin, catcher.ErrorBinding, error));
+		LowerRegion(catcher.Handler);
+		if (_builder.Current is not null)
+			Goto(catcher.Origin, join);
+
+		_builder.SelectBlock(join);
 	}
 
 	/// <summary>

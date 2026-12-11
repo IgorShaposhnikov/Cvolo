@@ -88,6 +88,20 @@ public sealed class CoalesceExpressionTests : CompilerTestBase
 		Assert.Single(SplitLines(stdout).Where(l => l == "SIDE-EFFECT"));
 	}
 
+	/// <summary>
+	/// Local NPO conditionals and fallback preserve the actual reference
+	/// and do not change the existing flat-pointer representation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NpoLocalJoinsPreservePresence(string optimization)
+	{
+		var (exitCode, output) = ExecuteBinaryAfterCompile("BoundNpoFallback", "BoundNpoFallback", optimization);
+		Assert.Equal(0, exitCode);
+		Assert.Equal(string.Empty, output);
+	}
+
 	[Theory]
 	[InlineData("-O0")]
 	[InlineData("-O3")]

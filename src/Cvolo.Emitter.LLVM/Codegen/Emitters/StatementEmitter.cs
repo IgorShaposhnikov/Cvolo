@@ -619,6 +619,19 @@ internal sealed class StatementEmitter(
 	{
 		var discarded = expression is BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" } } assignment
 			? assignment.Right : expression;
+		// The lifted result owns the fresh method result on Some and
+		// nothing on None. Drop the actual Option at the full expression.
+		if (discarded is OptionalChainExpressionSyntax chain && BindingContext.ResolvedOptionalChains.TryGetValue(chain, out var selected)
+			&& selected.IsSuccess && selected.MemberKind == OptionalChainMemberKind.Method
+			&& selected.MemberType is StructTypeSymbol { HasDestructor: true } member
+			&& member.Fields.All(field => !cleanup.TypeRequiresDestruction(field.Type))
+			&& selected.ResultType is { } option && cleanup.TypeRequiresDestruction(option))
+		{
+			var value = emitExpression(chain);
+			cleanup.EmitDiscardedCallOwner(value, option);
+			return;
+		}
+
 		if (discarded is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)
 			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && cleanup.TypeRequiresDestruction(target.ReturnType))
 		{
@@ -759,6 +772,7 @@ internal sealed class StatementEmitter(
 			Function.HeapAllocatedVars.Add(varDecl.Name);
 
 			Builder.BuildStore(val, alloca);
+			cleanup.SetLiveFlag(Function, varDecl.Name, true);
 			return;
 		}
 		else if (varDecl.Initializer is HeapArrayAllocationExpressionSyntax heapArrInit)
@@ -772,6 +786,7 @@ internal sealed class StatementEmitter(
 			Function.HeapAllocatedVars.Add(varDecl.Name); // Register for RAII cleanup!
 
 			Builder.BuildStore(val, alloca);
+			cleanup.SetLiveFlag(Function, varDecl.Name, true);
 			return;
 		}
 
@@ -1005,6 +1020,9 @@ internal sealed class StatementEmitter(
 		Builder.BuildCondBr(condition, thenBlock, elseBlock);
 
 		Builder.PositionAtEnd(thenBlock);
+		if (ifStmt.Condition is IsPatternExpressionSyntax guard && BindingContext.GetUnboundCatchErrorOwner(guard) is { } errorOwner)
+			cleanup.EmitScopeCleanup(Function, [errorOwner]);
+
 		EmitStatement(ifStmt.ThenStatement);
 		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
 			Builder.BuildBr(mergeBlock);

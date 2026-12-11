@@ -3107,14 +3107,16 @@ internal sealed class ExpressionValidator(
 		}
 		else
 		{
+			// Member lookup uses the referent of a borrowed payload just as
+			// ordinary member access does; the descriptor retains the loan.
 			var declaredPayload = optionType.PayloadVariant.Type;
 			TypeSymbol? fieldType = null;
-			if (declaredPayload is StructTypeSymbol structType && structType.FindField(chain.MemberName) is { } field)
+			if (payloadType is StructTypeSymbol structType && structType.FindField(chain.MemberName) is { } field)
 			{
 				fieldType = field.Type;
 				fieldOrdinal = structType.Fields.IndexOf(field);
 			}
-			else if (declaredPayload is UnionTypeSymbol unionType)
+			else if (payloadType is UnionTypeSymbol unionType && declaredPayload is not PointerTypeSymbol)
 			{
 				fieldType = unionType.FindField(chain.MemberName)?.Type;
 			}
