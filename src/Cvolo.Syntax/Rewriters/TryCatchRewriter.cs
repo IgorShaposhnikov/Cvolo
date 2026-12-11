@@ -136,6 +136,13 @@ public sealed class TryCatchRewriter(
 			|| node is DeferStatementSyntax or CatchExpressionSyntax && Descendants(node).OfType<TryStatementSyntax>().Any()))
 			return false;
 
+		// A selected try preserves its original child statements. Require
+		// every explicit catch in the function to have an admitted seam
+		// before selecting a try which contains one.
+		if (attempts.Any(attempt => Descendants(attempt).OfType<CatchExpressionSyntax>().Any())
+			&& SelectLexicalCatchSeams(function).Count == 0)
+			return false;
+
 		// The legacy ownership traversal does not yet model switch or unsafe
 		// bodies. Do not enlarge its unsupported execution surface here.
 		if (nodes.Any(node => node is SwitchStatementSyntax or UnsafeBlockStatementSyntax
@@ -150,8 +157,16 @@ public sealed class TryCatchRewriter(
 			var bodyNodes = Descendants(attempt).ToArray();
 			// Labeled exits still use the legacy flow solver. Ordinary
 			// defers are captured by the shared registry at each potential step.
-			if (bodyNodes.Any(node => node is CatchExpressionSyntax or BreakStatementSyntax { TargetLabel: not null }
+			if (bodyNodes.Any(node => node is BreakStatementSyntax { TargetLabel: not null }
 				|| node is ContinueStatementSyntax { Label: not null }))
+				return false;
+
+			// Explicit literal catch statements consume their own Result,
+			// not a checked alternative of this try. Do not yet admit an
+			// arrow body, a catch return or a catch cloned into finally.
+			if (bodyNodes.Any(node => node is CatchExpressionSyntax { Lambda: not null }
+				|| node is ReturnStatementSyntax { Expression: CatchExpressionSyntax })
+				|| attempt.FinallyBody is { } finalBody && Descendants(finalBody).OfType<CatchExpressionSyntax>().Any())
 				return false;
 
 			// A cleanup containing another selected try cannot yet be cloned
@@ -171,16 +186,26 @@ public sealed class TryCatchRewriter(
 	/// Non-return seams can coexist with enclosing defers. Handler-local
 	/// registrations are admitted when the value can be staged with its
 	/// written destination type, or when the tail is discarded.
-	/// Catch occurrences inside a try or cleanup retain the legacy route.
+	/// Literal seams inside admitted try bodies retain their own selection.
+	/// Catch occurrences in cloned cleanup still use the legacy route.
 	/// </summary>
 	private static IReadOnlyList<SyntaxNode> SelectDeferredCatchSeams(FunctionDeclarationSyntax function)
 	{
-		if (!function.HasBody || function.GenericParameters.Count != 0)
+		if (!function.HasBody || function.GenericParameters.Count != 0
+			|| Descendants(function.Body).OfType<TryStatementSyntax>().Any() && !CanDeferToBinding(function))
 			return [];
 
+		return SelectLexicalCatchSeams(function);
+	}
+
+	/// <summary>
+	/// Checks catch seam eligibility independently of try selection, so
+	/// preserving a selected try cannot accidentally bypass a catch gate.
+	/// </summary>
+	private static IReadOnlyList<SyntaxNode> SelectLexicalCatchSeams(FunctionDeclarationSyntax function)
+	{
 		var nodes = Descendants(function.Body).ToArray();
-		if (nodes.Any(node => node is LambdaExpressionSyntax)
-			|| nodes.OfType<TryStatementSyntax>().Any() && !CanDeferToBinding(function))
+		if (nodes.Any(node => node is LambdaExpressionSyntax))
 			return [];
 
 		var seams = nodes.OfType<BlockStatementSyntax>().SelectMany(block => block.Statements)

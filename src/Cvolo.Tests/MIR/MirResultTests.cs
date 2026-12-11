@@ -417,6 +417,43 @@ public sealed class MirResultTests : CompilerTestBase
 		Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>(), enter => enter.Action == outer.Action.Id);
 	}
 
+	/// <summary>
+	/// An explicit recovery inside a checked region stays in that region.
+	/// Its distinct error type must not become an outer checked alternative;
+	/// the subsequent checked step uses the actual joined recovery local.
+	/// </summary>
+	[Fact]
+	public void ExplicitCatchInsideTryDoesNotEscapeAsCheckedError()
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", "NestedExplicit", prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var declaration = Assert.Single(attempt.Body.Statements.Select(hir.GetOperation).OfType<HirDeclaration>(),
+			item => item.Initializer == catcher.Id);
+		var step = Assert.Single(hir.Operations.OfType<HirTryStep>());
+		var explicitCall = Assert.IsType<HirCall>(hir.GetOperation(catcher.Operand));
+		var explicitShape = Assert.IsType<HirResultShape>(hir.StorageShapes[explicitCall.Type]);
+		Assert.NotEqual(explicitShape.Err.Payload, Assert.Single(attempt.ErrorAlternatives));
+		Assert.Equal(step.Selection.Shape.Err.Payload, Assert.Single(attempt.ErrorAlternatives));
+
+		var guards = graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>().ToArray();
+		Assert.Equal(2, guards.Length);
+		var recovered = Assert.Single(guards, guard => ReferenceEquals(
+			Assert.IsType<MirInvoke>(Instruction(graph, guard.Result)).Selection, explicitCall.Selection));
+		var checkedGuard = Assert.Single(guards, guard => ReferenceEquals(
+			Assert.IsType<MirInvoke>(Instruction(graph, guard.Result)).Selection, step.Selection.Selection));
+		var explicitErr = graph.Blocks[recovered.Err.Target.Ordinal];
+		var recoveredEdge = Assert.IsType<MirGoto>(explicitErr.Terminator).Edge;
+		Assert.Empty(recoveredEdge.ExitedScopes);
+		var join = graph.Blocks[recoveredEdge.Target.Ordinal];
+		Assert.Equal(attempt.Body.Id, join.Scope);
+		Assert.Equal(declaration.Local, Assert.Single(join.Instructions.OfType<MirInitialize>()).Local);
+		Assert.Equal(join.Id, checkedGuard.Result.Block);
+		var checkedErr = graph.Blocks[checkedGuard.Err.Target.Ordinal];
+		Assert.IsType<MirEnterCleanup>(checkedErr.Terminator);
+		Assert.Empty(explicitErr.Instructions.OfType<MirDeferRegister>());
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution);

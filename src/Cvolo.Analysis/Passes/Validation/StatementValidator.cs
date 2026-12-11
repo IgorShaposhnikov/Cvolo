@@ -165,8 +165,21 @@ internal sealed class StatementValidator(
 	{
 		if (_validation.ReusedTryStatements?.Contains(stmt) == true)
 		{
-			if (stmt is VariableDeclarationSyntax local && context.VariableSymbols.TryGetValue(local, out var symbol))
+			if (context.GetExecutableCatchStatements(stmt) is { } catchStatements)
+			{
+				// The original catch declaration has no separate symbol.
+				// Reintroduce the exact already bound projected declarations
+				// for following generated checked steps, without rebinding.
+				foreach (var projected in catchStatements.OfType<VariableDeclarationSyntax>())
+				{
+					if (context.VariableSymbols.TryGetValue(projected, out var declared))
+						scope.Declare(declared);
+				}
+			}
+			else if (stmt is VariableDeclarationSyntax local && context.VariableSymbols.TryGetValue(local, out var symbol))
+			{
 				scope.Declare(symbol);
+			}
 
 			return;
 		}

@@ -105,6 +105,45 @@ int Mixed(int input)
 	return value + recovery;
 }
 
+[Error]
+enum ExplicitFailure : int
+{
+	Failed = 1
+}
+
+Result<int, ExplicitFailure> ReadExplicit(int input)
+{
+	Record(1);
+	if (input < 0)
+	{
+		return Result<int, ExplicitFailure> { Err: ExplicitFailure.Failed };
+	}
+
+	return Result<int, ExplicitFailure> { Ok: input };
+}
+
+int NestedExplicit(int input, int offset)
+{
+	var int value = 0;
+	try
+	{
+		defer Record(4);
+		int recovered = ReadExplicit(input) catch Recover();
+		value = Read(recovered + offset);
+		Record(6);
+	}
+	catch (CompositionFailure)
+	{
+		Record(5);
+	}
+	finally
+	{
+		Record(8);
+	}
+
+	return value;
+}
+
 int main()
 {
 	if (ArrowValue(-1) != 7 || trace != 15234)
@@ -168,6 +207,24 @@ int main()
 	if (trace != 134)
 	{
 		return 10;
+	}
+
+	trace = 0;
+	if (NestedExplicit(-1, 0) != 7 || trace != 121648)
+	{
+		return 11;
+	}
+
+	trace = 0;
+	if (NestedExplicit(-1, -8) != 0 || trace != 121458)
+	{
+		return 12;
+	}
+
+	trace = 0;
+	if (NestedExplicit(5, 0) != 5 || trace != 11648)
+	{
+		return 13;
 	}
 
 	return 0;
