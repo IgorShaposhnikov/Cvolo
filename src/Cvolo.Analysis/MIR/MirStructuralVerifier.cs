@@ -2005,7 +2005,7 @@ internal static class MirStructuralVerifier
 				switch (Instruction(value.Block, value.Ordinal))
 				{
 					case MirStageMove move:
-						if (!Disjoint(replacement.Destination, move.Source))
+						if (!MirDirectPlace.AreStaticallyDisjoint(body, replacement.Destination, move.Source))
 							return false;
 
 						break;
@@ -2037,57 +2037,6 @@ internal static class MirStructuralVerifier
 		MirInstruction Instruction(MirBlockId block, int ordinal)
 		{
 			return body.Blocks[block.Ordinal].Instructions[ordinal];
-		}
-
-		bool Disjoint(MirPlaceId destination, MirPlaceId source)
-		{
-			var left = new List<(bool Index, int Slot)>();
-			var right = new List<(bool Index, int Slot)>();
-			if (!GetPath(destination, left, out var leftRoot) || !GetPath(source, right, out var rightRoot))
-				return false;
-
-			if (leftRoot != rightRoot)
-				return true;
-
-			for (var index = 1; index <= Math.Min(left.Count, right.Count); index++)
-			{
-				var l = left[^index];
-				var r = right[^index];
-				if (l.Index != r.Index)
-					return false;
-				if (l.Slot != r.Slot)
-					return true;
-			}
-
-			return false;
-
-			bool GetPath(MirPlaceId id, List<(bool Index, int Slot)> path, out HirLocalId root)
-			{
-				while (true)
-				{
-					switch (Instruction(id.Block, id.Ordinal))
-					{
-						case MirLocalAddress local:
-							root = local.Local;
-							return true;
-
-						case MirFieldAddress field:
-							path.Add((false, field.FieldOrdinal));
-							id = field.Receiver;
-							break;
-
-						case MirIndexAddress projection when Instruction(projection.Index.Block, projection.Index.Ordinal) is MirIntegerConstant literal
-							&& literal.Value < (ulong)projection.Extent:
-							path.Add((true, (int)literal.Value));
-							id = projection.Receiver;
-							break;
-
-						default:
-							root = default;
-							return false;
-					}
-				}
-			}
 		}
 	}
 }

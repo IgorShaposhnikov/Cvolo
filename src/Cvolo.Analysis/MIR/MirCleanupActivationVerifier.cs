@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols.Base;
 
@@ -42,18 +43,17 @@ internal static class MirCleanupActivationVerifier
 		var counted = body.CleanupActions.Where(action => action.IsCounted).Select(action => action.Scope).ToImmutableHashSet();
 		var stacked = body.CleanupActions.Where(action => action.IsStacked).Select(action => action.Scope).ToImmutableHashSet();
 		var dynamicActions = counted.Union(stacked);
-		var states = new Dictionary<Position, State>();
-		var pending = new Queue<Position>();
+		var worklist = new FlowWorklist<Position, State>(Join);
 		var visited = new HashSet<MirBlockId>();
 		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated);
 		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, ImmutableHashSet<HirRegionId>.Empty, arrayFlow.Entry()))
 			return false;
 
-		while (pending.TryDequeue(out var position))
+		while (worklist.TryDequeue(out var position))
 		{
 			visited.Add(position.Block);
 			var block = body.Blocks[position.Block.Ordinal];
-			var state = states[position];
+			var state = worklist.States[position];
 			var active = state.Actions;
 			var owners = state.Owners;
 			var storage = state.Storage;
@@ -242,7 +242,7 @@ internal static class MirCleanupActivationVerifier
 
 		// Availability is checked on the fixed point, not an incomplete
 		// predecessor state encountered while visiting a loop or join.
-		foreach (var (position, state) in states)
+		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
 			var arrays = state.Arrays;
@@ -335,25 +335,25 @@ internal static class MirCleanupActivationVerifier
 		bool Enqueue(Position position, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners,
 			ImmutableHashSet<HirLocalId> storage, ImmutableHashSet<HirRegionId> registrations, MirArrayStateFlow.Snapshot arrays)
 		{
-			if (states.TryGetValue(position, out var previous))
-			{
-				if (!previous.Actions.SequenceEqual(active) || !previous.Owners.SetEquals(owners) || !previous.Storage.SetEquals(storage))
-					return false;
+			return worklist.TryPropagate(position, new State(active, owners, storage, registrations, arrays));
+		}
 
-				var joined = previous.Arrays.Join(arrays);
-				var pendingJoin = previous.Pending.Union(registrations);
-				if (previous.Arrays.Equivalent(joined) && previous.Pending.SetEquals(pendingJoin))
-					return true;
+		// The activation and temporary-owner components must agree at a
+		// merge. Availability loses must facts; pending registrations grow
+		// as a finite may-set. The generic worklist does not decide these
+		// domain-specific equations.
+		static State? Join(State previous, State incoming)
+		{
+			if (!previous.Actions.SequenceEqual(incoming.Actions) || !previous.Owners.SetEquals(incoming.Owners)
+				|| !previous.Storage.SetEquals(incoming.Storage))
+				return null;
 
-				states[position] = previous with { Arrays = joined, Pending = pendingJoin };
-			}
-			else
-			{
-				states.Add(position, new State(active, owners, storage, registrations, arrays));
-			}
+			var arrays = previous.Arrays.Join(incoming.Arrays);
+			var pending = previous.Pending.Union(incoming.Pending);
+			if (previous.Arrays.Equivalent(arrays) && previous.Pending.SetEquals(pending))
+				return previous;
 
-			pending.Enqueue(position);
-			return true;
+			return previous with { Arrays = arrays, Pending = pending };
 		}
 	}
 

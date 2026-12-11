@@ -1823,6 +1823,94 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Contains(graph.ExitCleanup[new MirExitSite(returned.Id, null)], action => action.Local == declaration.Local);
 	}
 
+	/// <summary>
+	/// Direct paths preserve the selected field and parent identities,
+	/// independently of the physical layout and address-producing operation.
+	/// </summary>
+	[Fact]
+	public void DirectPlaceRelationsUseLogicalFieldPaths()
+	{
+		var (_, graph) = Lower("BoundOwnedReplacement", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var move = Assert.Single(block.Instructions.OfType<MirStageMove>());
+		var replacement = Assert.Single(block.Instructions.OfType<MirBeginReplacement>(), item => item.Cleanup == DestinationCleanupPlan.WholeLive);
+		var source = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, move.Source));
+		var destination = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, replacement.Destination));
+		var address = Assert.IsType<MirFieldAddress>(Place(graph, move.Source));
+		var parent = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, address.Receiver));
+
+		Assert.Equal(source.Local, destination.Local);
+		Assert.Equal(MirProjectionKind.Field, Assert.Single(source.Projections).Kind);
+		Assert.Equal(address.FieldOrdinal, Assert.Single(source.Projections).Ordinal);
+		Assert.Equal(MirLogicalRelation.Disjoint, source.Relate(destination));
+		Assert.Equal(MirLogicalRelation.Identical, source.Relate(source));
+		Assert.Equal(MirLogicalRelation.Contains, parent.Relate(source));
+		Assert.Equal(MirLogicalRelation.ContainedBy, source.Relate(parent));
+		Assert.Equal(MirLogicalRelation.Unknown, source.Relate(source with { Revision = new MirGraphRevision() }));
+		Assert.Null(MirDirectPlace.Resolve(graph, new MirPlaceId(new MirBlockId(new MirGraphRevision(), move.Source.Block.Ordinal), move.Source.Ordinal)));
+	}
+
+	/// <summary>
+	/// Fixed indices compare by logical slot while an uncertain index
+	/// retains its actual evaluated operand, even after the source is written.
+	/// </summary>
+	[Theory]
+	[InlineData("Calculate", "Unknown")]
+	[InlineData("KnownDistinct", "Disjoint")]
+	[InlineData("ReadOnly", "Identical")]
+	public void DirectPlaceRelationsRetainCapturedIndices(string name, string relation)
+	{
+		var expected = Enum.Parse<MirLogicalRelation>(relation);
+		var (_, graph) = Lower("CapturedIndexLoans", name);
+		var borrows = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirBorrow>()
+			.Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(2, borrows.Length);
+		var first = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, borrows[0].Place));
+		var second = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, borrows[1].Place));
+		Assert.Equal(expected, first.Relate(second));
+
+		if (expected == MirLogicalRelation.Unknown)
+		{
+			var firstProjection = Assert.Single(first.Projections);
+			var secondProjection = Assert.Single(second.Projections);
+			Assert.Equal(MirProjectionKind.DynamicIndex, firstProjection.Kind);
+			Assert.Equal(MirProjectionKind.DynamicIndex, secondProjection.Kind);
+			Assert.Equal(Assert.IsType<MirIndexAddress>(Place(graph, borrows[0].Place)).Index, firstProjection.Index);
+			Assert.Equal(Assert.IsType<MirIndexAddress>(Place(graph, borrows[1].Place)).Index, secondProjection.Index);
+			Assert.NotEqual(firstProjection.Index, secondProjection.Index);
+		}
+	}
+
+	/// <summary>
+	/// Sparse weak updates agree with independent enumeration of all
+	/// possible selected indices, without losing unaffected must facts.
+	/// </summary>
+	[Fact]
+	public void WeakArrayUpdatesMatchFiniteConcreteAlternatives()
+	{
+		var states = Enum.GetValues<MirArrayStateFlow.Availability>();
+		foreach (var first in states)
+		{
+			foreach (var second in states)
+			{
+				foreach (var installed in states)
+				{
+					var mask = MirArrayStateFlow.Mask.Unknown.Set(0, first).Set(1, second);
+					var weak = mask.WeakSet(installed);
+					var alternatives = new[] { mask.Set(0, installed), mask.Set(1, installed) };
+					for (var slot = 0; slot < 2; slot++)
+					{
+						var possible = alternatives.Select(alternative => alternative.At(slot)).Distinct().ToArray();
+						Assert.Equal(possible.Length == 1 ? possible[0] : MirArrayStateFlow.Availability.Unknown, weak.At(slot));
+					}
+				}
+			}
+		}
+
+		Assert.True(MirArrayStateFlow.Mask.Live.WeakSet(MirArrayStateFlow.Availability.Live).Equivalent(MirArrayStateFlow.Mask.Live));
+		Assert.True(MirArrayStateFlow.Mask.Moved.WeakSet(MirArrayStateFlow.Availability.Live).RootMoved);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
