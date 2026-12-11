@@ -399,6 +399,45 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A direct nested aggregate store changes only its field dependency.
+	/// Sibling aliases and previously copied values retain their origins.
+	/// </summary>
+	[Theory]
+	[InlineData("ReplaceBoth", 1, 1)]
+	[InlineData("RetainSibling", 1, 2)]
+	[InlineData("Snapshot", 1, 1)]
+	[InlineData("Select", 2, 2)]
+	public void ProjectedDescriptorStoresPreserveSiblingBackings(string function, int exits, int count)
+	{
+		var (hir, graph) = Lower("Memory/ProjectedDescriptorHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var stores = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStore>().ToArray();
+		Assert.NotEmpty(stores);
+		Assert.All(stores, store => Assert.NotEmpty(Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, store.Place)).Projections));
+		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(exits, returns.Length);
+		foreach (var block in returns)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var selected = returned.TransferredBackings.Select(reservation =>
+				Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local).ToArray();
+			var expected = function == "Select" && selected.Length == 1 || function == "Snapshot"
+				? new[] { owners[0].Local }
+				: count == 1 ? new[] { owners[1].Local } : new[] { owners[0].Local, owners[1].Local };
+			Assert.Equal(expected, selected);
+			Assert.Equal(owners.Reverse().Where(owner => !selected.Contains(owner.Local)).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+			var missing = returned with { TransferredBackings = returned.TransferredBackings.RemoveAt(0) };
+			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = missing }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+		}
+
+		if (function == "Select")
+			Assert.Equal(new[] { 1, 2 }, returns.Select(block => Assert.IsType<MirReturn>(block.Terminator).TransferredBackings.Length).Order());
+	}
+
+	/// <summary>
 	/// A returned aggregate transfers the exact distinct dependencies
 	/// of its fields or selected variant, not every possible payload.
 	/// </summary>

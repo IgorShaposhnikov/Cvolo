@@ -29,7 +29,7 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// A bounded compatibility proof for direct unbound heap returns before
 /// escaping backing is represented by HIR/MIR. Fresh objects in lexical
 /// blocks, scalar literal initialization, exact reference slot rebindings,
-/// scalar condition parameters and whole aggregate descriptor stores are admitted.
+/// scalar condition parameters and direct aggregate descriptor stores are admitted.
 /// Direct field borrows retain the enclosing allocation, not a field-sized
 /// allocation. Only active initializer fields contribute backing obligations.
 /// Calls, referent mutation, repeated activation and captures remain opaque.
@@ -37,6 +37,58 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// </summary>
 internal static class DirectHeapReturnPlan
 {
+	/// <summary>
+	/// An exact whole backing set with optional logical struct components.
+	/// Equal whole sets do not imply equal component sets. Facts are never
+	/// mutated after formation; copying a descriptor captures this value.
+	/// </summary>
+	private sealed record DescriptorFact(HashSet<VariableDeclarationSyntax> Backings, IReadOnlyDictionary<int, DescriptorFact>? Fields = null)
+	{
+		internal static DescriptorFact Structure(Dictionary<int, DescriptorFact> fields)
+		{
+			var backings = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+			foreach (var field in fields.Values)
+			{
+				backings.UnionWith(field.Backings);
+			}
+
+			return new DescriptorFact(backings, fields);
+		}
+
+		internal DescriptorFact? Replace(int[] path, int depth, DescriptorFact value)
+		{
+			if (depth == path.Length)
+				return value;
+
+			if (Fields is null || !Fields.TryGetValue(path[depth], out var field)
+				|| field.Replace(path, depth + 1, value) is not { } updated)
+				return null;
+
+			var fields = new Dictionary<int, DescriptorFact>(Fields) { [path[depth]] = updated };
+			return Structure(fields);
+		}
+
+		internal DescriptorFact? Join(DescriptorFact other)
+		{
+			if (!Backings.SetEquals(other.Backings))
+				return null;
+
+			if (Fields is null || other.Fields is null || Fields.Count != other.Fields.Count)
+				return new DescriptorFact(Backings);
+
+			var fields = new Dictionary<int, DescriptorFact>();
+			foreach (var (ordinal, field) in Fields)
+			{
+				if (!other.Fields.TryGetValue(ordinal, out var alternative) || field.Join(alternative) is not { } joined)
+					return new DescriptorFact(Backings);
+
+				fields.Add(ordinal, joined);
+			}
+
+			return Structure(fields);
+		}
+	}
+
 	internal static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? TryBind(BindingContext context, FunctionDeclarationSyntax function)
 	{
 		if (context.Diagnostics.HasErrors
@@ -50,7 +102,7 @@ internal static class DirectHeapReturnPlan
 		var owners = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
 		var aliases = new Dictionary<string, (VariableDeclarationSyntax Owner, PointerTypeSymbol Type)>(StringComparer.Ordinal);
 		var rebindable = new Dictionary<string, PointerTypeSymbol>(StringComparer.Ordinal);
-		var descriptors = new Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)>(StringComparer.Ordinal);
+		var descriptors = new Dictionary<string, (TypeSymbol Type, DescriptorFact Fact)>(StringComparer.Ordinal);
 		var writableDescriptors = new Dictionary<string, TypeSymbol>(StringComparer.Ordinal);
 		var returns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
 		// Legacy code generation still indexes local storage by name.
@@ -85,11 +137,10 @@ internal static class DirectHeapReturnPlan
 			if (!local.IsHeapAllocated && local.Type is StructTypeSymbol or UnionTypeSymbol
 				&& !OwnershipTypeFacts.NeedsDestruction(local.Type, context) && declaration.Initializer is { } descriptor)
 			{
-				var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-				if (!Collect(descriptor, local.Type, selected))
+				if (Describe(descriptor, local.Type) is not { } fact)
 					return false;
 
-				descriptors.Add(declaration.Name, (local.Type, selected));
+				descriptors.Add(declaration.Name, (local.Type, fact));
 				if (local.IsMutable)
 					writableDescriptors.Add(declaration.Name, local.Type);
 
@@ -208,13 +259,22 @@ internal static class DirectHeapReturnPlan
 					when IsDescriptorStore(store, target.Name):
 				{
 					var type = writableDescriptors[target.Name];
-					var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-					if (!Collect(store.Right, type, selected))
+					if (Describe(store.Right, type) is not { } fact)
 						return false;
 
-					// Replace the whole fact. Existing descriptor copies keep
-					// their original set; no in-place mutation of a set.
-					descriptors[target.Name] = (type, selected);
+					descriptors[target.Name] = (type, fact);
+					return true;
+				}
+
+				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: MemberAccessExpressionSyntax } projected }
+					when ProjectedStore(projected) is { } destination:
+				{
+					if (!descriptors.TryGetValue(destination.Root, out var previous)
+						|| Describe(projected.Right, destination.Type) is not { } value
+						|| previous.Fact.Replace(destination.Ordinals, 0, value) is not { } updated)
+						return false;
+
+					descriptors[destination.Root] = (previous.Type, updated);
 					return true;
 				}
 
@@ -238,6 +298,8 @@ internal static class DirectHeapReturnPlan
 				ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax slot } assignment }
 					=> rebindable.ContainsKey(slot.Name) && context.ResolvedReferenceRebinds.Contains(assignment)
 						|| IsDescriptorStore(assignment, slot.Name),
+				ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: MemberAccessExpressionSyntax } projected }
+					=> ProjectedStore(projected) is not null,
 				BlockStatementSyntax { DeferredAction: null, IsFinallyExitCopy: false, StreamInterpolationSegmentCount: null } block
 					=> block.Statements.All(IsDescriptorWriteOnly),
 				_ => false
@@ -249,8 +311,47 @@ internal static class DirectHeapReturnPlan
 		// requires separate effect evidence.
 		bool IsDescriptorStore(BinaryExpressionSyntax assignment, string name)
 		{
-			return writableDescriptors.TryGetValue(name, out var type)
-				&& !context.ResolvedReferenceRebinds.Contains(assignment)
+			return writableDescriptors.TryGetValue(name, out var type) && IsSelectedStore(assignment, type);
+		}
+
+		// Only non-owning aggregate field values are admitted here. A
+		// reference slot write or dereferenced receiver is a different
+		// operation; do not mistake either for a direct aggregate store.
+		(string Root, TypeSymbol Type, int[] Ordinals)? ProjectedStore(BinaryExpressionSyntax assignment)
+		{
+			var members = new List<MemberAccessExpressionSyntax>();
+			var receiver = assignment.Left;
+			while (receiver is MemberAccessExpressionSyntax member)
+			{
+				members.Add(member);
+				receiver = member.Expression;
+			}
+
+			if (members.Count == 0 || receiver is not IdentifierExpressionSyntax root
+				|| !writableDescriptors.TryGetValue(root.Name, out var type))
+				return null;
+
+			members.Reverse();
+			var ordinals = new int[members.Count];
+			for (var index = 0; index < members.Count; index++)
+			{
+				if (type is not StructTypeSymbol structure || OwnershipTypeFacts.NeedsDestruction(type, context)
+					|| !context.ResolvedFieldPlaces.TryGetValue(members[index], out var field)
+					|| !field.Owner.Equals(type.Identity) || field.Ordinal < 0 || field.Ordinal >= structure.Fields.Count
+					|| structure.Fields[field.Ordinal].IsCycleCut || !structure.Fields[field.Ordinal].Type.Identity.Equals(field.Type))
+					return null;
+
+				type = structure.Fields[field.Ordinal].Type;
+				ordinals[index] = field.Ordinal;
+			}
+
+			return type is StructTypeSymbol or UnionTypeSymbol && !OwnershipTypeFacts.NeedsDestruction(type, context)
+				&& IsSelectedStore(assignment, type) ? (root.Name, type, ordinals) : null;
+		}
+
+		bool IsSelectedStore(BinaryExpressionSyntax assignment, TypeSymbol type)
+		{
+			return !context.ResolvedReferenceRebinds.Contains(assignment)
 				&& context.ResolvedBinaryExpressions.TryGetValue(assignment, out var binding)
 				&& binding.IsSuccess && binding.BuiltinOperatorKind == BuiltinBinaryOperatorKind.Assignment
 				&& binding.LeftType?.Equals(type) == true && binding.RightType?.Equals(type) == true
@@ -306,10 +407,12 @@ internal static class DirectHeapReturnPlan
 			foreach (var slot in aggregateSlots)
 			{
 				descriptors.Remove(slot);
-				if (thenFallsThrough && thenDescriptors.TryGetValue(slot, out var left)
-					&& (!elseFallsThrough || elseDescriptors.TryGetValue(slot, out var right) && left.Backings.SetEquals(right.Backings)))
+				if (thenFallsThrough && thenDescriptors.TryGetValue(slot, out var left))
 				{
-					descriptors.Add(slot, left);
+					var joined = !elseFallsThrough ? left.Fact
+						: elseDescriptors.TryGetValue(slot, out var right) ? left.Fact.Join(right.Fact) : null;
+					if (joined is not null)
+						descriptors.Add(slot, (left.Type, joined));
 				}
 				else if (!thenFallsThrough && elseFallsThrough && elseDescriptors.TryGetValue(slot, out var remaining))
 				{
@@ -325,12 +428,12 @@ internal static class DirectHeapReturnPlan
 				return following?.Expression is { } expression && Collect(expression, callable.ReturnType, selected) ? selected : null;
 			}
 
-			Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)> CaptureDescriptors()
+			Dictionary<string, (TypeSymbol Type, DescriptorFact Fact)> CaptureDescriptors()
 			{
 				return aggregateSlots.Where(descriptors.ContainsKey).ToDictionary(slot => slot, slot => descriptors[slot], StringComparer.Ordinal);
 			}
 
-			void RestoreDescriptors(Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)> facts)
+			void RestoreDescriptors(Dictionary<string, (TypeSymbol Type, DescriptorFact Fact)> facts)
 			{
 				foreach (var slot in aggregateSlots)
 				{
@@ -406,45 +509,39 @@ internal static class DirectHeapReturnPlan
 
 		bool Collect(ExpressionSyntax expression, TypeSymbol type, HashSet<VariableDeclarationSyntax> selected)
 		{
+			if (Describe(expression, type) is not { } fact)
+				return false;
+
+			selected.UnionWith(fact.Backings);
+			return true;
+		}
+
+		DescriptorFact? Describe(ExpressionSyntax expression, TypeSymbol type)
+		{
 			// The selected default recipe for canonical nullable references
 			// forms None, not a live reference with an unknown origin.
 			if (expression is DefaultExpressionSyntax formation
 				&& type is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: true })
+			{
 				return context.ResolvedDefaultPlans.TryGetValue(formation, out var plan)
-					&& plan.IsEligible && plan.Type.Equals(type);
+					&& plan.IsEligible && plan.Type.Equals(type) ? new DescriptorFact([]) : null;
+			}
 
 			if (expression is TernaryExpressionSyntax { Condition: IdentifierExpressionSyntax condition } conditional
 				&& type is StructTypeSymbol or UnionTypeSymbol && parameters.Contains(condition.Name))
 			{
-				var thenBackings = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-				var elseBackings = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-				if (!Collect(conditional.ThenExpression, type, thenBackings) || !Collect(conditional.ElseExpression, type, elseBackings)
-					|| !thenBackings.SetEquals(elseBackings))
-					return false;
-
-				selected.UnionWith(thenBackings);
-				return true;
+				return Describe(conditional.ThenExpression, type) is { } then
+					&& Describe(conditional.ElseExpression, type) is { } otherwise ? then.Join(otherwise) : null;
 			}
 
 			if (type is PointerTypeSymbol reference)
-			{
-				if (ResolveReference(expression, reference) is not { } origin)
-					return false;
-
-				selected.Add(origin.Owner);
-				return true;
-			}
+				return ResolveReference(expression, reference) is { } origin ? new DescriptorFact([origin.Owner]) : null;
 
 			if (expression is IdentifierExpressionSyntax descriptor
 				&& descriptors.TryGetValue(descriptor.Name, out var retained) && retained.Type.Equals(type))
 			{
-				// A copied descriptor cannot extend the lifetime of a
-				// backing whose lexical activation has already ended.
-				if (retained.Backings.Any(owner => !owners.TryGetValue(owner.Name, out var active) || !ReferenceEquals(active, owner)))
-					return false;
-
-				selected.UnionWith(retained.Backings);
-				return true;
+				return retained.Fact.Backings.All(owner => owners.TryGetValue(owner.Name, out var active) && ReferenceEquals(active, owner))
+					? retained.Fact : null;
 			}
 
 			if (expression is StructInitializationExpressionSyntax aggregate)
@@ -454,15 +551,18 @@ internal static class DirectHeapReturnPlan
 					&& fields.Type.Equals(structure) && fields.Ordinals.Length == aggregate.Initializers.Count
 					&& fields.Ordinals.Length == structure.Fields.Count)
 				{
+					var components = new Dictionary<int, DescriptorFact>();
 					for (var index = 0; index < fields.Ordinals.Length; index++)
 					{
-						var field = structure.Fields[fields.Ordinals[index]];
+						var ordinal = fields.Ordinals[index];
+						var field = structure.Fields[ordinal];
 						if (field.IsCycleCut || field.Type is PointerTypeSymbol { IsMutable: true }
-							|| !Collect(aggregate.Initializers[index].Expression, field.Type, selected))
-							return false;
+							|| Describe(aggregate.Initializers[index].Expression, field.Type) is not { } value
+							|| !components.TryAdd(ordinal, value))
+							return null;
 					}
 
-					return true;
+					return DescriptorFact.Structure(components);
 				}
 
 				if (type is UnionTypeSymbol { IsUnsafe: false } union
@@ -471,15 +571,19 @@ internal static class DirectHeapReturnPlan
 					&& context.ResolvedTaggedInitializers.TryGetValue(aggregate.Initializers[0], out var variant)
 					&& variant.Type.Equals(union))
 				{
-					return Collect(aggregate.Initializers[0].Expression, union.Fields[variant.Ordinal].Type, selected);
+					// Tagged payload projections need active-variant evidence;
+					// retain only the exact whole set at this boundary.
+					return Describe(aggregate.Initializers[0].Expression, union.Fields[variant.Ordinal].Type) is { } payload
+						? new DescriptorFact(payload.Backings) : null;
 				}
 
-				return false;
+				return null;
 			}
 
-			return type.Equals(TypeSymbol.Int) && expression is IntegerLiteralExpressionSyntax
+			var independent = type.Equals(TypeSymbol.Int) && expression is IntegerLiteralExpressionSyntax
 				|| type.Equals(TypeSymbol.Bool) && expression is BooleanLiteralExpressionSyntax
 				|| type.Equals(TypeSymbol.Void) && expression is VoidLiteralExpressionSyntax;
+			return independent ? new DescriptorFact([]) : null;
 		}
 	}
 }

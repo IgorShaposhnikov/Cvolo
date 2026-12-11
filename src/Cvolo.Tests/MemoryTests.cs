@@ -115,6 +115,19 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Equal whole backing sets with different per-field origins do not
+	/// authorize a later field-specific replacement after the join.
+	/// </summary>
+	[Fact]
+	public void ProjectedStoreAfterConflictingComponentJoinRequiresEvidence()
+	{
+		var (_, context) = AnalyzeProject("Memory/ProjectedDescriptorHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "DifferentFields");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
 	/// The selection is bound to the actual declaration and return
 	/// syntax. The source compatibility plan does not authorize
 	/// arbitrary aliases or callback-mediated escapes.
@@ -160,6 +173,10 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("MutableDescriptorHeapReturnCleanup", "Select", 1)]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "SelectNullable", 1)]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "ClearNullable", 1)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "ReplaceBoth", 1)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "RetainSibling", 1)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "Snapshot", 1)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "Select", 1)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
@@ -263,6 +280,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("DefaultHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n0")]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "-O0", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "-O3", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O0", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O3", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20")]
 	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
