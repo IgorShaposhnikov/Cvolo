@@ -994,6 +994,21 @@ internal static class HirVerifier
 						|| !Equals((body.StorageShapes.GetValueOrDefault(ownerPlace.Type) as HirStructShape)?.Destructor, ownedReplacement.Destructor))
 						return false;
 
+					if (ownerPlace is HirDereferencePlace)
+					{
+						// Only a fresh scalar-field resource replacement is
+						// structurally admitted. MIR independently proves its
+						// exact live backing before allowing old destruction.
+						if (ownedReplacement.RuntimeSelected || ownedSource is not HirStructValue
+							|| ownedReplacement.PreviousState != DestinationOwnershipState.WholeLive
+							|| ownedReplacement.Cleanup != DestinationCleanupPlan.WholeLive
+							|| body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: not null } leaf
+							|| !leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+							return false;
+
+						break;
+					}
+
 					if (!MatchesOwnedSourcePlace(body, ownerPlace, ownedReplacement.RuntimeSelected)
 						|| GetOwnedRoot(body, ownerPlace) is not { } root || Local(root) is not { IsParameter: false })
 						return false;

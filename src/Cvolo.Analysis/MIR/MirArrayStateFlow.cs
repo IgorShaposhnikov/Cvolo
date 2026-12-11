@@ -406,6 +406,37 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				locals = locals.SetItem(root.Local, Mask.Live);
 				break;
 
+			case MirBeginReplacement begin when Instruction(begin.Destination) is MirDereferenceAddress:
+				if (validate && (ExactBorrowedOwner(begin.Destination, origins) is not { } target
+					|| !IsLiveBorrowedOwner(target, locals)
+					|| begin.PreviousState != DestinationOwnershipState.WholeLive
+					|| begin.Cleanup != DestinationCleanupPlan.WholeLive))
+					return false;
+
+				break;
+
+			case MirInstallReplacement install when Instruction(install.Destination) is MirDereferenceAddress:
+			{
+				var target = ExactBorrowedOwner(install.Destination, origins);
+				if (target is null)
+				{
+					if (validate)
+						return false;
+
+					break;
+				}
+
+				var previous = locals.GetValueOrDefault(target.Local, Mask.Unknown);
+				if (validate && previous.RootMayBeMoved)
+					return false;
+
+				var updated = StructPath(target) is { } field
+					? InstallFieldState(previous, field, Mask.Live)
+					: Mask.Live;
+				locals = locals.SetItem(target.Local, updated);
+				break;
+			}
+
 			case MirBeginReplacement begin when Instruction(begin.Destination) is MirLocalAddress root
 				&& body.StorageShapes.GetValueOrDefault(root.Type) is HirStructShape { Destructor: not null }:
 				if (validate && begin.Cleanup == DestinationCleanupPlan.None
@@ -496,6 +527,10 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				locals = locals.SetItem(destination.Local, updated);
 				break;
 			}
+
+			case MirBorrow { IsMutable: true } borrow when Instruction(borrow.Place) is MirLocalAddress root && IsWholeOwner(root.Type):
+				Expose(root.Local, forget: false);
+				break;
 
 			case MirBorrow { IsMutable: true } borrow when DirectStruct(borrow.Place) is { } field:
 				Expose(field.Local, forget: false);
@@ -805,7 +840,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			MirNativeInvoke or MirOptionalInvoke or MirIteratorInvoke
 				or MirConstruct or MirConstructInto or MirInlineAsm or MirFormatPart => true,
 			MirStore store => IsIndirect(store.Place) && !IsExactScalarOwnerStore(store, origins),
-			MirInstallReplacement install => IsIndirect(install.Destination),
+			MirInstallReplacement install => IsIndirect(install.Destination) && ExactBorrowedOwner(install.Destination, origins) is null,
 			_ => false
 		};
 	}
@@ -945,8 +980,12 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// </summary>
 	private StructPlace? DirectStruct(MirPlaceId place)
 	{
-		var resolved = MirDirectPlace.Resolve(body, place);
-		if (resolved is null || !HasFieldState(resolved.RootType)
+		return MirDirectPlace.Resolve(body, place) is { } direct ? StructPath(direct) : null;
+	}
+
+	private StructPlace? StructPath(MirDirectPlace resolved)
+	{
+		if (!HasFieldState(resolved.RootType)
 			|| resolved.Projections.Any(projection => projection.Kind != MirProjectionKind.Field))
 			return null;
 
@@ -971,6 +1010,52 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		}
 
 		return new StructPlace(resolved.Local, plan, slot, slot < 0 ? plan.Length : SubtreeEnd(plan, slot));
+	}
+
+	/// <summary>
+	/// The borrowed replacement subset has one exact local stack owner
+	/// or a tracked destructor leaf of a finite resource struct tree.
+	/// A singleton root without its evaluated path is insufficient.
+	/// </summary>
+	private MirDirectPlace? ExactBorrowedOwner(MirPlaceId place, MirReferenceOrigins origins)
+	{
+		if (Instruction(place) is not MirDereferenceAddress { IsWritable: true } dereference
+			|| body.StorageShapes.GetValueOrDefault(dereference.Type) is not HirStructShape { Destructor: not null } leaf
+			|| !leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+			|| origins.ExactPlace(body, place) is not { HasDynamicIndex: false } target
+			|| body.Locals[target.Local.Ordinal] is not { IsParameter: false, IsHeapAllocated: false, IsMutable: true })
+			return null;
+
+		if (target.Projections.IsEmpty)
+			return target.RootType.Equals(dereference.Type) ? target : null;
+
+		return StructPath(target) is { Slot: >= 0 } field
+			&& field.Plan[field.Slot].Type.Equals(dereference.Type) && field.End == field.Slot + 1 ? target : null;
+	}
+
+	/// <summary>
+	/// A whole-live disposition must hold on every incoming alternative.
+	/// An unavailable or unknown ancestor cannot authorize a destructor.
+	/// </summary>
+	private bool IsLiveBorrowedOwner(MirDirectPlace target, ImmutableDictionary<HirLocalId, Mask> locals)
+	{
+		var mask = locals.GetValueOrDefault(target.Local, Mask.Unknown);
+		if (mask.RootMayBeMoved)
+			return false;
+
+		if (target.Projections.IsEmpty)
+			return mask.At(0) == Availability.Live;
+
+		if (StructPath(target) is not { } field)
+			return false;
+
+		for (var slot = field.Slot; slot >= 0; slot = field.Plan[slot].Parent)
+		{
+			if (mask.At(slot) != Availability.Live)
+				return false;
+		}
+
+		return true;
 	}
 
 	/// <summary>

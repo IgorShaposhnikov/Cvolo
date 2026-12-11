@@ -911,6 +911,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("BoundPartialStructInitialization")]
 	[InlineData("FixedArray_PartialWholeArrayReplacement")]
 	[InlineData("RefvarReplacement")]
+	[InlineData("RefvarFieldReplacement")]
 	[InlineData("RefvarRebind")]
 	public void Ownership_Replacement_Does_Not_Change_Between_Optimization_Levels(string caseName)
 	{

@@ -1264,8 +1264,12 @@ internal static class MirStructuralVerifier
 			{
 				if (Place(begin.Destination, use) is not { IsWritable: true } destination
 					|| Value(begin.Staged, use) is not { } staged || !destination.Type.Equals(staged.Type)
-					|| !IsOwned(destination.Type) || !OwnedSource(destination, use,
+					|| !IsOwned(destination.Type) || !(OwnedSource(destination, use,
 						destination is MirIndexAddress index && Value(index.Index, use) is not MirIntegerConstant)
+						|| destination is MirDereferenceAddress && staged is MirStructValue
+							&& begin.PreviousState == DestinationOwnershipState.WholeLive && begin.Cleanup == DestinationCleanupPlan.WholeLive
+							&& body.StorageShapes.GetValueOrDefault(destination.Type) is HirStructShape { Destructor: not null } leaf
+							&& leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
 					|| use + 3 >= block.Instructions.Length
 					|| block.Instructions[use + 1] is not MirDestroyOld destroy || destroy.Destination != begin.Destination || destroy.Origin != begin.Origin
 					|| block.Instructions[use + 2] is not MirInstallReplacement install || install.Destination != begin.Destination

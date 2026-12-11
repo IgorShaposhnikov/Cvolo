@@ -2477,7 +2477,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return BindOwnedReplacement(assignment, leftType.Identity);
 
 		if (leftType is PointerTypeSymbol reference)
-			return BindReferenceStore(assignment, selected, reference);
+			return OwnershipTypeFacts.NeedsDestruction(reference.ReferencedType, context)
+				? BindBorrowedOwnerReplacement(assignment, selected, reference)
+				: BindReferenceStore(assignment, selected, reference);
 
 		if (_shapes.GetValueOrDefault(leftType.Identity) is HirSliceShape
 			|| BindValue(assignment.Right) is not { } written || ApplyBoundaryConversion(assignment, written) is not { } value || !value.Type.Equals(leftType.Identity)
@@ -2667,6 +2669,39 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return Add(new HirAssignment(NextId(), Origin(assignment), slot.Id, value.Id) { RebindsReference = true });
+	}
+
+	/// <summary>
+	/// A fresh replacement of a live resource through a mutable loan
+	/// retains the evaluated destination before staging its fields.
+	/// No move-out, conditional referent or indirect owner-state ABI
+	/// is admitted by this contract; MIR must prove the actual backing.
+	/// </summary>
+	private HirOwnedReplace? BindBorrowedOwnerReplacement(BinaryExpressionSyntax syntax, ResolvedBinaryExpression selected, PointerTypeSymbol reference)
+	{
+		var type = reference.ReferencedType.Identity;
+		if (!ownershipReady || !reference.IsMutable || !CaptureReference(reference)
+			|| syntax.Left is not IdentifierExpressionSyntax identifier
+			|| FindLocal(identifier.Name) is not { IsParameter: false } local || !local.Type.Equals(reference.Identity)
+			|| selected.RightType?.Identity.Equals(type) != true
+			|| _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: not null } shape
+			|| !shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+			|| syntax.Right is not StructInitializationExpressionSyntax
+			|| !context.ResolvedAssignments.TryGetValue(syntax, out var plan)
+			|| !plan.DestinationType.Identity.Equals(type) || plan.DestinationMovePath is not { } path
+			|| path.Steps.Any(step => step.Kind != ProjectionStepKind.Field)
+			|| FindLocal(path.Root) is not { IsParameter: false, IsMutable: true } backing
+			|| backing.Id == local.Id || plan.DestinationOwnershipRegion is not null
+			|| plan.ReplacementKind != ReplacementKind.Ordinary
+			|| plan.DestinationOwnershipState != DestinationOwnershipState.WholeLive
+			|| plan.DestinationCleanupPlan != DestinationCleanupPlan.WholeLive
+			|| !MatchesOwnedReplacementSource(syntax.Right, plan, path)
+			|| BindValue(syntax.Left) is not { } alias || Dereference(alias) is not { IsWritable: true } destination
+			|| !destination.Type.Equals(type) || BindOwnedValue(syntax.Right, type) is not HirStructValue value)
+			return null;
+
+		return Add(new HirOwnedReplace(NextId(), Origin(syntax), destination.Id, value.Id,
+			plan.DestinationOwnershipState, plan.DestinationCleanupPlan, shape.Destructor));
 	}
 
 	/// <summary>
