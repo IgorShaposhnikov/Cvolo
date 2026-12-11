@@ -32,11 +32,11 @@ unbound Option<SingleReference> Build(bool some)
 	var Point selected = heap Point { X: 10 };
 	var Resource first = heap Resource { Id: 80 };
 	var Resource second = heap Resource { Id: 90 };
-	ref alias = ref selected;
+	ref selectedAlias = ref selected;
 
 	if (some)
 	{
-		return Option<SingleReference> { Some: SingleReference { Value: alias } };
+		return Option<SingleReference> { Some: SingleReference { Value: selectedAlias } };
 	}
 
 	return Option<SingleReference> { None: void };
