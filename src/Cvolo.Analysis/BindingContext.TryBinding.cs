@@ -2,6 +2,7 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Syntax.Rewriters;
 using Cvolo.Core.AST.Statements;
@@ -103,6 +104,9 @@ public sealed partial class BindingContext
 			_executableResultGuards.Remove(previous.Guard);
 			if (previous.SuccessPayload is { } payload)
 				_consumedResultPayloads.Remove(payload);
+
+			if (previous.OwnedErrorBinding?.Initializer is MemberAccessExpressionSyntax previousErrorPayload)
+				_consumedResultPayloads.Remove(previousErrorPayload);
 		}
 
 		if (plan is null || execution is null)
@@ -115,6 +119,9 @@ public sealed partial class BindingContext
 			&& VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
 			&& result.FindField("Ok") is { } ok && OwnershipTypeFacts.NeedsDestruction(ok.Type, this))
 			_consumedResultPayloads.Add(success, execution.Temporary.Name);
+
+		if (execution.OwnedErrorBinding?.Initializer is MemberAccessExpressionSyntax errorPayload)
+			_consumedResultPayloads.Add(errorPayload, execution.Temporary.Name);
 	}
 
 	/// <summary>
@@ -151,7 +158,8 @@ public sealed partial class BindingContext
 			if (!ReferenceEquals(execution.Guard, guard))
 				continue;
 
-			if (VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
+			if (execution.OwnedErrorBinding is null
+				&& VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
 				&& result.FindField("Err") is { } error && OwnershipTypeFacts.NeedsDestruction(error.Type, this))
 				return execution.Temporary.Name;
 
@@ -159,6 +167,38 @@ public sealed partial class BindingContext
 		}
 
 		return null;
+	}
+
+	/// <summary>
+	/// Identifies the selected discard's unused success owner. A value
+	/// destination consumes its payload instead, so must not be destroyed here.
+	/// </summary>
+	public string? GetDiscardedCatchSuccessOwner(IsPatternExpressionSyntax guard)
+	{
+		foreach (var execution in _executableCatchSeams.Values)
+		{
+			if (!ReferenceEquals(execution.Guard, guard) || execution.SuccessPayload is not null)
+				continue;
+
+			if (VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
+				&& result.FindField("Ok") is { } success && OwnershipTypeFacts.NeedsDestruction(success.Type, this))
+				return execution.Temporary.Name;
+
+			break;
+		}
+
+		return null;
+	}
+
+	/// <summary>
+	/// A selected catch destination or staging slot is storage only until
+	/// one actual branch initializes it. It must not acquire an implicit
+	/// live owner from the legacy bare-declaration convention.
+	/// </summary>
+	public bool IsSelectedCatchUninitializedSlot(VariableDeclarationSyntax declaration)
+	{
+		return declaration.Initializer is null && _executableCatchSeams.Values.Any(execution =>
+			execution.Statements.Any(statement => ReferenceEquals(statement, declaration)));
 	}
 
 	/// <summary>

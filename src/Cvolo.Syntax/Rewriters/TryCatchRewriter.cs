@@ -77,8 +77,7 @@ public sealed class TryCatchRewriter(
 				if (CanDeferToBinding(function))
 					_deferredTries.UnionWith(Descendants(function.Body).OfType<TryStatementSyntax>());
 
-				if (CanDeferCatchSeams(function))
-					_deferredCatchSeams.UnionWith(function.Body.Statements.Where(statement => GetCatchSeam(statement) is not null));
+				_deferredCatchSeams.UnionWith(SelectDeferredCatchSeams(function));
 			}
 		}
 
@@ -130,9 +129,18 @@ public sealed class TryCatchRewriter(
 
 		var nodes = Descendants(function.Body).ToArray();
 		var attempts = nodes.OfType<TryStatementSyntax>().ToArray();
-		if (attempts.Length == 0 || nodes.Any(node => node is CatchExpressionSyntax or LambdaExpressionSyntax
-			|| node is DeferStatementSyntax { TargetLabel: not null }
-			|| node is DeferStatementSyntax deferred && Descendants(deferred).OfType<TryStatementSyntax>().Any()))
+		// Targeted defer registrations retain their lexical owner in the
+		// shared registry. A checked error exits only the try body, not
+		// an enclosing labeled activation with pending registrations.
+		if (attempts.Length == 0 || nodes.Any(node => node is LambdaExpressionSyntax
+			|| node is DeferStatementSyntax or CatchExpressionSyntax && Descendants(node).OfType<TryStatementSyntax>().Any()))
+			return false;
+
+		// A selected try preserves its original child statements. Require
+		// every explicit catch in the function to have an admitted seam
+		// before selecting a try which contains one.
+		if (attempts.Any(attempt => Descendants(attempt).OfType<CatchExpressionSyntax>().Any())
+			&& SelectLexicalCatchSeams(function).Count == 0)
 			return false;
 
 		// The legacy ownership traversal does not yet model switch or unsafe
@@ -153,6 +161,22 @@ public sealed class TryCatchRewriter(
 				|| node is ContinueStatementSyntax { Label: not null }))
 				return false;
 
+			// Explicit catches consume their own Result, not a checked
+			// alternative. Scalar return seams use the callable's existing
+			// return staging; cloned finally occurrences still need distinct
+			// execution identities.
+			if (attempt.FinallyBody is { } finalBody && Descendants(finalBody).OfType<CatchExpressionSyntax>().Any())
+				return false;
+
+			if (function.ReturnType == "void" && bodyNodes.Any(node => node is ReturnStatementSyntax { Expression: CatchExpressionSyntax }))
+				return false;
+
+			foreach (var seam in bodyNodes.OfType<BlockStatementSyntax>().SelectMany(block => block.Statements))
+			{
+				if (GetCatchSeam(seam)?.Lambda is { } lambda && !HasIsolatedCatchTail(seam, lambda.Body))
+					return false;
+			}
+
 			// A cleanup containing another selected try cannot yet be cloned
 			// into multiple exit sites without a distinct generated origin.
 			if (attempt.FinallyBody is { } cleanup
@@ -165,23 +189,74 @@ public sealed class TryCatchRewriter(
 	}
 
 	/// <summary>
-	/// Keep complete direct catch seams in concrete free bodies until binding.
-	/// Cleanup-spliced, nested and specialized seams retain the legacy route
-	/// until their source/generated body identities are migrated.
+	/// Retains complete statement seams in concrete lexical blocks, including
+	/// branches and loop bodies. Disjoint selected try regions may coexist.
+	/// Seams can coexist with enclosing defers. Handler-local registrations
+	/// are admitted when the value can be staged with its written destination
+	/// type, the callable's scalar return type, or when the tail is discarded.
+	/// Literal and isolated arrow seams inside admitted try bodies retain their own selection.
+	/// Catch occurrences in cloned cleanup still use the legacy route.
 	/// </summary>
-	private static bool CanDeferCatchSeams(FunctionDeclarationSyntax function)
+	private static IReadOnlyList<SyntaxNode> SelectDeferredCatchSeams(FunctionDeclarationSyntax function)
 	{
-		if (!function.HasBody || function.GenericParameters.Count != 0)
-			return false;
+		if (!function.HasBody || function.GenericParameters.Count != 0
+			|| Descendants(function.Body).OfType<TryStatementSyntax>().Any() && !CanDeferToBinding(function))
+			return [];
 
+		return SelectLexicalCatchSeams(function);
+	}
+
+	/// <summary>
+	/// Checks catch seam eligibility independently of try selection, so
+	/// preserving a selected try cannot accidentally bypass a catch gate.
+	/// </summary>
+	private static IReadOnlyList<SyntaxNode> SelectLexicalCatchSeams(FunctionDeclarationSyntax function)
+	{
 		var nodes = Descendants(function.Body).ToArray();
-		if (nodes.Any(node => node is TryStatementSyntax or DeferStatementSyntax or LambdaExpressionSyntax))
+		if (nodes.Any(node => node is LambdaExpressionSyntax))
+			return [];
+
+		var seams = nodes.OfType<BlockStatementSyntax>().SelectMany(block => block.Statements)
+			.Where(statement => GetCatchSeam(statement) is not null).ToArray();
+		if (seams.Length == 0 || nodes.OfType<CatchExpressionSyntax>().Count() != seams.Length
+			|| seams.Any(statement => statement is ExpressionStatementSyntax
+				{ Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax, Left: not IdentifierExpressionSyntax } })
+			|| seams.Any(statement => Descendants(GetCatchSeam(statement)!).OfType<CatchExpressionSyntax>().Skip(1).Any()))
+			return [];
+
+		var defers = nodes.OfType<DeferStatementSyntax>().ToArray();
+		if (defers.Length > 0 && (seams.Any(statement => statement is ReturnStatementSyntax
+				&& (!IsClosedScalar(function.ReturnType) || function.ReturnType == "void")
+			|| GetCatchSeam(statement)!.Lambda is { } lambda && !HasIsolatedCatchTail(statement, lambda.Body))
+			|| defers.Any(defer => Descendants(defer).OfType<CatchExpressionSyntax>().Any())))
+			return [];
+
+		return seams;
+	}
+
+	/// <summary>
+	/// A terminal arrow return is a value boundary, not a callable exit.
+	/// Direct untargeted defers belong to the handler itself. Assignment
+	/// staging receives the destination type during binding. Other control
+	/// transfers retain the legacy route.
+	/// </summary>
+	private static bool HasIsolatedCatchTail(SyntaxNode statement, BlockStatementSyntax body)
+	{
+		var nodes = Descendants(body).ToArray();
+		if (body.Statements.LastOrDefault() is not ReturnStatementSyntax { Expression: not null }
+			|| nodes.OfType<ReturnStatementSyntax>().Count() != 1
+			|| nodes.Any(node => node is BreakStatementSyntax or ContinueStatementSyntax))
 			return false;
 
-		var seams = function.Body.Statements.Select(GetCatchSeam).OfType<CatchExpressionSyntax>().ToArray();
-		return seams.Length > 0 && nodes.OfType<CatchExpressionSyntax>().Count() == seams.Length
-			&& function.Body.Statements.All(statement => statement is not ExpressionStatementSyntax
-				{ Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax, Left: not IdentifierExpressionSyntax } });
+		var defers = nodes.OfType<DeferStatementSyntax>().ToArray();
+		if (defers.Length == 0)
+			return true;
+
+		return defers.All(defer => defer.TargetLabel is null && body.Statements.Contains(defer))
+			&& statement is VariableDeclarationSyntax { Type: not null }
+				or ReturnStatementSyntax
+				or ExpressionStatementSyntax { Expression: CatchExpressionSyntax }
+				or ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax } };
 	}
 
 	/// <summary>
@@ -999,6 +1074,82 @@ public sealed class TryCatchRewriter(
 		{
 			_catchSourceStart = null;
 		}
+	}
+
+	/// <summary>
+	/// Replaces the copying pattern binding with an explicit consuming
+	/// declaration on the selected Err edge. The already bound temporary
+	/// and all original handler operations keep their source identities.
+	/// </summary>
+	public static SelectedCatchExecution BindSelectedCatchOwner(SelectedCatchExecution execution)
+	{
+		var previous = execution.Statements.OfType<IfStatementSyntax>().Single();
+		var name = execution.Guard.BoundName ?? throw new InvalidOperationException("Expected an arrow catch binding.");
+		var guard = new IsPatternExpressionSyntax(execution.Guard.Span, execution.Guard.Operand, "Err", null);
+		var handler = (BlockStatementSyntax)previous.ThenStatement;
+		var payload = MemberField(execution.Temporary.Name, "Err", guard.Span);
+		var binding = new VariableDeclarationSyntax(guard.Span, true, null, name, payload);
+		var body = new BlockStatementSyntax(handler.Span, [binding, .. handler.Statements]);
+		var dispatch = new IfStatementSyntax(previous.Span, guard, body, previous.ElseClause);
+
+		return execution with
+		{
+			Guard = guard,
+			Statements = execution.Statements.Select(statement => ReferenceEquals(statement, previous) ? dispatch : statement).ToArray(),
+			OwnedErrorBinding = binding
+		};
+	}
+
+	/// <summary>
+	/// Stages an assignment handler's terminal value before its local defer
+	/// copies, using the destination type selected by binding. The final
+	/// assignment remains the handler's value boundary.
+	/// </summary>
+	public static SelectedCatchExecution StageSelectedCatchHandlerTail(SelectedCatchExecution execution, string type)
+	{
+		var dispatch = execution.Statements.OfType<IfStatementSyntax>().Single();
+		var handler = (BlockStatementSyntax)dispatch.ThenStatement;
+		if (handler.Statements.Count < 2
+			|| handler.Statements[^2] is not BlockStatementSyntax { DeferredAction: null } cleanup
+			|| cleanup.Statements.Count == 0
+			|| !cleanup.Statements.All(statement => statement is BlockStatementSyntax { DeferredAction: not null, IsDeferRegistration: false })
+			|| handler.Statements[^1] is not ExpressionStatementSyntax
+				{ Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax destination } tail })
+			return execution;
+
+		var stage = execution.Temporary.Name + "_handler_value";
+		var slot = new VariableDeclarationSyntax(tail.Right.Span, false, type, stage, tail.Right);
+		var body = new BlockStatementSyntax(handler.Span,
+			[.. handler.Statements.SkipLast(2), slot, cleanup, AssignStatement(tail.Span, destination.Name, Identifier(tail.Right.Span, stage))]);
+		var branch = new IfStatementSyntax(dispatch.Span, dispatch.Condition, body, dispatch.ElseClause);
+
+		return execution with
+		{
+			Statements = execution.Statements.Select(statement => ReferenceEquals(statement, dispatch) ? branch : statement).ToArray()
+		};
+	}
+
+	/// <summary>
+	/// Stages the selected owning result in a private uninitialized slot.
+	/// The handler finishes lexical cleanup before the written destination
+	/// is replaced. Both arms retain their original selected operands.
+	/// </summary>
+	public static SelectedCatchExecution StageSelectedCatchAssignment(SelectedCatchExecution execution, string type, string destination)
+	{
+		var dispatch = execution.Statements.OfType<IfStatementSyntax>().Single();
+		var handler = (BlockStatementSyntax)dispatch.ThenStatement;
+		var failure = (BinaryExpressionSyntax)((ExpressionStatementSyntax)handler.Statements.Last()).Expression;
+		var success = (BinaryExpressionSyntax)((ExpressionStatementSyntax)dispatch.ElseClause!.Body.Statements.Single()).Expression;
+		var span = dispatch.Span;
+		var stage = execution.Temporary.Name + "_value";
+		var slot = new VariableDeclarationSyntax(span, true, type, stage, null);
+		var err = new BlockStatementSyntax(handler.Span, [.. handler.Statements.SkipLast(1), AssignStatement(failure.Span, stage, failure.Right)]);
+		var ok = new ElseClauseSyntax(span, new BlockStatementSyntax(span, [AssignStatement(success.Span, stage, success.Right)]));
+		var branch = new IfStatementSyntax(span, dispatch.Condition, err, ok);
+		return execution with
+		{
+			Statements = [execution.Temporary, slot, branch, AssignStatement(span, destination, Identifier(span, stage))]
+		};
 	}
 
 	// ── catch expression lowering

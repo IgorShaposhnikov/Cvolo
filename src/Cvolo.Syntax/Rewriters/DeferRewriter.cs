@@ -90,6 +90,15 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			}
 		}
 
+		if (TryCatchRewriter.GetCatchSeam(node) is { Lambda: { } handler } selected
+			&& handler.Body.Statements.Any(statement => statement is DeferStatementSyntax))
+			return RewriteCatchWithLocalDefers(node, selected, handler);
+
+		// The selected arrow tail produces a handler value rather than
+		// leaving the enclosing callable. Never splice outer exit actions.
+		if (node is CatchExpressionSyntax catcher && catcher.Lambda is not null)
+			return catcher;
+
 		if (node is TryStatementSyntax attempt)
 			return RewriteSelectedTry(attempt);
 
@@ -189,6 +198,42 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		}
 
 		return base.Rewrite(node);
+	}
+
+	/// <summary>
+	/// Rewrites only the handler prefix as a lexical block. A value seam
+	/// stages its terminal expression in the written destination type before
+	/// local cleanup; assignment staging is completed after binding selects
+	/// the destination type. Discard never evaluates the terminal expression.
+	/// The synthetic return remains the selected catch value boundary.
+	/// </summary>
+	private SyntaxNode RewriteCatchWithLocalDefers(SyntaxNode statement, CatchExpressionSyntax catcher, CatchLambdaExpressionSyntax handler)
+	{
+		var tail = (ReturnStatementSyntax)handler.Body.Statements[^1];
+		var prefix = handler.Body.Statements.Take(handler.Body.Statements.Count - 1).ToList();
+		var result = tail;
+		if (statement is VariableDeclarationSyntax declaration)
+		{
+			var name = $"__defer_catch_value_{_tempCounter++}";
+			var expression = tail.Expression!;
+			prefix.Add(new VariableDeclarationSyntax(expression.Span, false, declaration.Type, name, expression));
+			result = new ReturnStatementSyntax(tail.Span, new IdentifierExpressionSyntax(expression.Span, name));
+		}
+
+		var rewritten = RewriteBlock(new BlockStatementSyntax(handler.Body.Span, prefix));
+		var body = new BlockStatementSyntax(handler.Body.Span, [.. rewritten.Statements, result]);
+		var lambda = new CatchLambdaExpressionSyntax(handler.Span, handler.ErrorName, body);
+		var selected = new CatchExpressionSyntax(catcher.Span, catcher.Operand, null, lambda);
+
+		return statement switch
+		{
+			VariableDeclarationSyntax variable => new VariableDeclarationSyntax(variable.Span, variable.IsMutable, variable.Type,
+				variable.Name, selected, variable.IsExplicitVal),
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment } expression => new ExpressionStatementSyntax(
+				expression.Span, new BinaryExpressionSyntax(assignment.Span, assignment.Left, assignment.Operator, selected)),
+			ExpressionStatementSyntax expression => new ExpressionStatementSyntax(expression.Span, selected),
+			_ => throw new InvalidOperationException("Unexpected selected catch seam with local defers.")
+		};
 	}
 
 	/// <summary>
@@ -686,7 +731,9 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		// return statement must survive byte-for-byte (no temp binding, no reordering),
 		// so a source without `defer` is a strict syntactic no-op.
 		var anyDefers = _registryStack.Any(static s => s.Defers.Count > 0);
-		if (!anyDefers)
+		var localCatchDefers = ret.Expression is CatchExpressionSyntax { Lambda: { } handler }
+			&& handler.Body.Statements.Any(statement => statement is DeferStatementSyntax);
+		if (!anyDefers && !localCatchDefers)
 			return [ret];
 
 		var spliced = new List<SyntaxNode>();
@@ -704,7 +751,14 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			// A lexical finally may mutate the returned identifier. Capture its
 			// value before cleanup and preserve the declared scalar return type
 			// for contextual numeric conversion of literal expressions.
-			preDecls.Add(new VariableDeclarationSyntax(exprSpan, false, hasSelectedFinally ? _returnType : null, tempName, ret.Expression));
+			var selectedCatch = ret.Expression is CatchExpressionSyntax;
+			var declaration = new VariableDeclarationSyntax(exprSpan, false,
+				hasSelectedFinally || selectedCatch ? _returnType : null, tempName, ret.Expression);
+
+			// The staged declaration is itself a selected catch seam. Rewrite
+			// its handler-local registrations without treating the arrow tail
+			// as a callable exit, then splice the enclosing exit actions.
+			preDecls.Add(selectedCatch ? Rewrite(declaration) : declaration);
 			exit = new ReturnStatementSyntax(ret.Span, new IdentifierExpressionSyntax(exprSpan, tempName));
 		}
 

@@ -165,8 +165,21 @@ internal sealed class StatementValidator(
 	{
 		if (_validation.ReusedTryStatements?.Contains(stmt) == true)
 		{
-			if (stmt is VariableDeclarationSyntax local && context.VariableSymbols.TryGetValue(local, out var symbol))
+			if (context.GetExecutableCatchStatements(stmt) is { } catchStatements)
+			{
+				// The original catch declaration has no separate symbol.
+				// Reintroduce the exact already bound projected declarations
+				// for following generated checked steps, without rebinding.
+				foreach (var projected in catchStatements.OfType<VariableDeclarationSyntax>())
+				{
+					if (context.VariableSymbols.TryGetValue(projected, out var declared))
+						scope.Declare(declared);
+				}
+			}
+			else if (stmt is VariableDeclarationSyntax local && context.VariableSymbols.TryGetValue(local, out var symbol))
+			{
 				scope.Declare(symbol);
+			}
 
 			return;
 		}
@@ -695,6 +708,24 @@ internal sealed class StatementValidator(
 		{
 			ReportDiagnostics(catcher.Span, "The `catch` operator requires a valid left-hand expression yielding a Result shape.", DiagnosticIds.CatchRequiresResult);
 			return;
+		}
+
+		if (catcher.Lambda is not null && temporary?.Type is UnionTypeSymbol errorResult
+			&& errorResult.FindField("Err") is { } error && OwnershipTypeFacts.NeedsDestruction(error.Type, context)
+			&& ResultTryBinder.IsWholeErrorPayload(error.Type, context))
+			execution = TryCatchRewriter.BindSelectedCatchOwner(execution);
+
+		if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax target } }
+			&& target.Name != "_" && scope.Lookup(target.Name) is VariableSymbol destination)
+		{
+			if (catcher.Lambda is not null)
+				execution = TryCatchRewriter.StageSelectedCatchHandlerTail(execution, destination.Type.Name);
+
+			if (!destination.IsGlobal && destination.IsMutable
+				&& temporary?.Type is UnionTypeSymbol ownerResult && ownerResult.FindField("Ok") is { Type: StructTypeSymbol success }
+				&& destination.Type.Identity.Equals(success.Identity) && OwnershipTypeFacts.HasUserDestructor(success, context)
+				&& ResultTryBinder.IsWholeErrorPayload(success, context))
+				execution = TryCatchRewriter.StageSelectedCatchAssignment(execution, success.Name, target.Name);
 		}
 
 		foreach (var operation in execution.Statements.Skip(1))

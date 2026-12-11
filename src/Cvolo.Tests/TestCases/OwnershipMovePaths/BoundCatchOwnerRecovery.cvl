@@ -1,0 +1,192 @@
+/// <summary>
+/// Feature: An owning catch result transfers a fresh resource or a
+/// handler-local owner across the lexical cleanup on the Err edge.
+/// </summary>
+using System;
+
+struct RecoveryResource
+{
+    int Id;
+}
+
+extension RecoveryResource
+{
+    ~RecoveryResource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+[Error]
+union RecoveryFailure
+{
+    RecoveryResource Item;
+    int Code;
+}
+
+Result<RecoveryResource, RecoveryFailure> ReadRecovery(bool success)
+{
+    if (success)
+    {
+        return Result<RecoveryResource, RecoveryFailure> { Ok: RecoveryResource { Id: 1 } };
+    }
+
+    return Result<RecoveryResource, RecoveryFailure> { Err: RecoveryFailure { Item: RecoveryResource { Id: 2 } } };
+}
+
+RecoveryResource ReturnLocal(bool success)
+{
+    return ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource owner = RecoveryResource { Id: 30 };
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        return owner;
+    };
+}
+
+RecoveryResource DeclareLocal(bool success)
+{
+    RecoveryResource value = ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource owner = RecoveryResource { Id: 30 };
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        return owner;
+    };
+    return value;
+}
+
+RecoveryResource ReturnFresh(bool success)
+{
+    return ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        return RecoveryResource { Id: 50 };
+    };
+}
+
+RecoveryResource DeclareFresh(bool success)
+{
+    RecoveryResource value = ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        return RecoveryResource { Id: 50 };
+    };
+    return value;
+}
+
+RecoveryResource AssignLocal(bool success)
+{
+    var RecoveryResource value = RecoveryResource { Id: 60 };
+    value = ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource owner = RecoveryResource { Id: 30 };
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        return owner;
+    };
+    return value;
+}
+
+RecoveryResource AssignFresh(bool success)
+{
+    var RecoveryResource value = RecoveryResource { Id: 60 };
+    value = ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        return RecoveryResource { Id: 50 };
+    };
+    return value;
+}
+
+RecoveryResource RecoverFresh()
+{
+    Console.WriteLine(70);
+    return RecoveryResource { Id: 80 };
+}
+
+RecoveryResource AssignFallback(bool success)
+{
+    var RecoveryResource value = RecoveryResource { Id: 60 };
+    value = ReadRecovery(success) catch RecoverFresh();
+    return value;
+}
+
+RecoveryResource AssignDeferred(bool success)
+{
+    var RecoveryResource value = RecoveryResource { Id: 60 };
+    value = ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        defer Console.WriteLine(71);
+        return RecoverFresh();
+    };
+    return value;
+}
+
+int main()
+{
+    {
+        RecoveryResource result = ReturnLocal(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = ReturnLocal(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = DeclareLocal(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = DeclareLocal(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = ReturnFresh(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = ReturnFresh(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = DeclareFresh(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = DeclareFresh(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignLocal(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignLocal(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignFresh(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignFresh(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignFallback(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignFallback(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignDeferred(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignDeferred(false);
+    }
+    Console.WriteLine(90);
+    return 0;
+}

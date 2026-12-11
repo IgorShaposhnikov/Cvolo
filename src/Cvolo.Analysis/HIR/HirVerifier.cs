@@ -172,7 +172,7 @@ internal static class HirVerifier
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
 					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }
-						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirTryStep))
+						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirCatchDiscard or HirTryStep))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -417,7 +417,7 @@ internal static class HirVerifier
 						|| IsOwned(body, caught.Type) && (!IsWholeErrorPayload(body, caughtShape.Err.Payload)
 							|| !IsFreshFallbackCall(body, caught)
 							|| IsOwned(body, caughtShape.Ok.Payload) && (!IsWholeFallbackPayload(body, caughtShape.Ok.Payload)
-								|| !IsFreshFallbackCall(body, recovery))))
+								|| !IsCatchRecoveryOwner(body, catcher, recovery))))
 						return false;
 
 					if ((catcher.Handler is null) != (catcher.ErrorBinding is null))
@@ -425,8 +425,8 @@ internal static class HirVerifier
 
 					if (catcher.Handler is { } handler
 						&& (catcher.ErrorBinding is not { } errorId || Local(errorId) is not { IsParameter: false, IsMutable: true } error
-							|| !error.Type.Equals(caughtShape.Err.Payload) || IsOwned(body, error.Type)
-							|| !CheckRegion(handler, catcher.Fallback.Ordinal)
+							|| !error.Type.Equals(caughtShape.Err.Payload)
+							|| !CheckRegion(handler, catcher.Fallback.Ordinal, IsOwned(body, error.Type) ? [errorId] : [])
 							|| handler.Statements.Any(statement => statement.Ordinal <= catcher.Operand.Ordinal)))
 						return false;
 
@@ -436,10 +436,14 @@ internal static class HirVerifier
 				case HirCatchDiscard discardedCatch:
 					if (Operand(discardedCatch.Operand) is not { } discardedResult
 						|| body.StorageShapes.GetValueOrDefault(discardedResult.Type) is not HirResultShape discardShape
-						|| IsOwned(body, discardedResult.Type)
-						|| Local(discardedCatch.ErrorBinding) is not { IsParameter: false, IsMutable: true } discardedError
-						|| !discardedError.Type.Equals(discardShape.Err.Payload)
-						|| !CheckRegion(discardedCatch.Handler, index)
+						|| IsOwned(body, discardedResult.Type) && (!IsFreshFallbackCall(body, discardedResult)
+							|| !IsWholeErrorPayload(body, discardShape.Err.Payload)
+							|| IsOwned(body, discardShape.Ok.Payload) && !IsWholeFallbackPayload(body, discardShape.Ok.Payload))
+						|| discardedCatch.ErrorBinding is { } discardBinding
+							&& (Local(discardBinding) is not { IsParameter: false, IsMutable: true } discardedError
+								|| !discardedError.Type.Equals(discardShape.Err.Payload))
+						|| !CheckRegion(discardedCatch.Handler, index,
+							discardedCatch.ErrorBinding is { } discardOwner && IsOwned(body, discardShape.Err.Payload) ? [discardOwner] : [])
 						|| discardedCatch.Handler.Statements.Any(statement => statement.Ordinal <= discardedCatch.Operand.Ordinal))
 						return false;
 
@@ -1715,8 +1719,8 @@ internal static class HirVerifier
 		if (IsOwned(body, type))
 			return value is HirCall { Selection: { IsNative: false, IsDelegate: false } };
 
-		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
-			|| body.StorageShapes.GetValueOrDefault(type) is HirEnumShape || IsReferenceReturnStorage(body, type);
+		return type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
+			|| HirCopyableCallValue.Supports(type, body.StorageShapes) || IsReferenceReturnStorage(body, type);
 	}
 
 	/// <summary>
@@ -2421,6 +2425,21 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
+	/// Recovery may form a fresh whole resource or transfer an owner whose
+	/// lifetime belongs to the Err handler. Outer owners require a separate
+	/// path-sensitive consumption contract and are not admitted here.
+	/// </summary>
+	private static bool IsCatchRecoveryOwner(HirBody body, HirCatchValue catcher, HirValue recovery)
+	{
+		if (recovery is HirCall or HirStructValue)
+			return IsConditionalOwner(body, recovery);
+
+		return catcher.Handler is { } handler && recovery is HirOwnedMove { RuntimeSelected: false } move
+			&& body.GetOperation(move.Place) is HirLocalPlace local && handler.OwnedCleanup.Contains(local.Local)
+			&& IsConditionalOwner(body, recovery);
+	}
+
+	/// <summary>
 	/// The checked error boundary admits whole resources and tagged errors
 	/// with whole resource variants, not partially available aggregates.
 	/// </summary>
@@ -2857,11 +2876,17 @@ internal static class HirVerifier
 
 		bool VisitCatchDiscard(HirCatchDiscard catcher)
 		{
-			if (!Visit(catcher.Operand) || !declared.Add(catcher.ErrorBinding) || !visible.Add(catcher.ErrorBinding))
+			if (!Visit(catcher.Operand))
+				return false;
+
+			if (catcher.ErrorBinding is not { } binding)
+				return VisitRegion(catcher.Handler);
+
+			if (!declared.Add(binding) || !visible.Add(binding))
 				return false;
 
 			var valid = VisitRegion(catcher.Handler);
-			visible.Remove(catcher.ErrorBinding);
+			visible.Remove(binding);
 			return valid;
 		}
 

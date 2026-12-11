@@ -128,6 +128,54 @@ public sealed class TryCatchTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Copyable Result assignment and discarded aggregate fallback retain
+	/// selected branch values and single evaluation at both optimizations.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CopyableCatchPreservesValuesAndEffects(string optimization)
+	{
+		const string file = "TryCatch/BoundCopyableCatch.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundCopyableCatch", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Nested branches and loop activations retain the selected catch seam.
+	/// An enclosing defer executes after the fallback and subsequent work.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CatchInLexicalScopesPreservesControlAndCleanup(string optimization)
+	{
+		const string file = "TryCatch/BoundCatchLexicalScopes.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundCatchLexicalScopes", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Arrow recovery does not run outer defers early or twice. A disjoint
+	/// checked try completes its finally before the next explicit catch.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CatchCleanupCompositionPreservesExitOrder(string optimization)
+	{
+		const string file = "TryCatch/BoundCatchCleanupComposition.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundCatchCleanupComposition", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
 	[Fact]
 	public void CatchExpressionRejectsAnUnattributedResultLookalike()
 	{

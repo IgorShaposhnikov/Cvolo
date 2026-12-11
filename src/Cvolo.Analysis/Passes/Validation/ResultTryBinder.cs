@@ -102,8 +102,8 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 			ConsumeOwnedSuccess = disposition == HirResultDisposition.CheckedValue
 				&& ok.Type is StructTypeSymbol resource && OwnershipTypeFacts.HasUserDestructor(resource, context)
 				&& resource.Fields.All(field => !OwnershipTypeFacts.NeedsDestruction(field.Type, context))
-				&& IsWholeErrorPayload(err.Type),
-			ConsumeOwnedError = !raw && OwnershipTypeFacts.NeedsDestruction(err.Type, context) && IsWholeErrorPayload(err.Type)
+				&& IsWholeErrorPayload(err.Type, context),
+			ConsumeOwnedError = !raw && OwnershipTypeFacts.NeedsDestruction(err.Type, context) && IsWholeErrorPayload(err.Type, context)
 		});
 		return raw ? result : ok.Type;
 	}
@@ -196,7 +196,7 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 		_loweringCatches.Add(new SelectedTryCatch(clause, ErrorKey(type), variantName, coversError)
 		{
 			ConsumeOwnedBinding = clause.BindingName is not null && OwnershipTypeFacts.NeedsDestruction(type, context)
-				&& IsWholeErrorPayload(type)
+				&& IsWholeErrorPayload(type, context)
 		});
 		return type;
 	}
@@ -206,18 +206,18 @@ internal sealed class ResultTryBinder(BindingContext context, TryStatementSyntax
 	/// whole resource payloads. Partial array or struct masks are not
 	/// carried by the current Result payload ABI.
 	/// </summary>
-	private bool IsWholeErrorPayload(TypeSymbol type)
+	internal static bool IsWholeErrorPayload(TypeSymbol type, BindingContext context)
 	{
 		if (!OwnershipTypeFacts.NeedsDestruction(type, context))
 			return true;
 
 		if (type is UnionTypeSymbol { IsUnsafe: false, IsNpoEligible: false } union)
-			return union.Fields.All(field => field.IsVoidVariant || IsWholeResourceOrCopyable(field.Type));
+			return union.Fields.All(field => field.IsVoidVariant || IsWholeResourceOrCopyable(field.Type, context));
 
-		return IsWholeResourceOrCopyable(type);
+		return IsWholeResourceOrCopyable(type, context);
 	}
 
-	private bool IsWholeResourceOrCopyable(TypeSymbol type)
+	private static bool IsWholeResourceOrCopyable(TypeSymbol type, BindingContext context)
 	{
 		return !OwnershipTypeFacts.NeedsDestruction(type, context)
 			|| type is StructTypeSymbol resource && OwnershipTypeFacts.HasUserDestructor(resource, context)

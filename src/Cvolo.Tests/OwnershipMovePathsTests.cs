@@ -164,6 +164,67 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Recovery transfers the staged whole resource before destroying
+	/// unrelated handler locals and the bound Err. The returned resource
+	/// survives until its caller's lexical cleanup.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CatchRecoveryOwnerSurvivesHandlerCleanup(string optimization)
+	{
+		const string name = "BoundCatchOwnerRecovery";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n90\n40\n2\n30\n90\n1\n90\n40\n2\n30\n90\n1\n90\n40\n2\n50\n90\n1\n90\n40\n2\n50\n90"
+			+ "\n60\n1\n90\n40\n2\n60\n30\n90\n60\n1\n90\n40\n2\n60\n50\n90\n60\n1\n90\n2\n70\n60\n80\n90"
+			+ "\n60\n1\n90\n70\n71\n40\n2\n60\n80\n90",
+			output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// The resource binding lives until the handler exits, after its local
+	/// owners, on each selected catch seam. The Ok edge never creates it.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BoundResourceCatchHandlersDestroyErrorOnce(string optimization)
+	{
+		const string name = "BoundResourceCatchHandlers";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n10\n20\n2\n7\n1\n10\n20\n2\n7\n1\n10\n20\n2\n7\n90\n10\n20\n2\n90\n90\n10\n20\n2\n90"
+			+ "\n30\n50\n1\n10\n20\n2\n30\n50\n7\n10\n20\n2\n30\n40\n50\n0",
+			output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// A discarded owning catch consumes the actual success before the
+	/// next statement, or the unbound error before recovery.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwningCatchDiscardPreservesCleanupOrder(string optimization)
+	{
+		const string name = "BoundOwningCatchDiscard";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\n90\n10\n2\n20\n3\n90\n10\n1\n90\n10\n2\n20\n3\n90\n30\n4\n90\n30\n40\n90\n30\n4\n90\n30\n40\n90",
+			output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The checked success temporary drops before subsequent work.
 	/// Raw results survive until lexical cleanup; Err skips the rest
 	/// of the try and preserves the registered defer/finally order.
