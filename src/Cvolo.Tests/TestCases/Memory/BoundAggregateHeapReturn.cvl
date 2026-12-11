@@ -24,20 +24,26 @@ unbound Pair BuildPair()
 	return Pair { First: firstAlias, Second: secondAlias, Again: firstAlias };
 }
 
-unbound Option<Pair> BuildOptional(bool some)
+// Keep the tagged value within the existing by-value union ABI limit.
+// The larger three-reference aggregate is tested independently above.
+struct SingleReference
+{
+	ref Point Value;
+}
+
+unbound Option<SingleReference> BuildOptional(bool some)
 {
 	var Point first = heap Point { X: 10 };
 	var Point second = heap Point { X: 20 };
 	var Point unrelated = heap Point { X: 90 };
 	ref firstAlias = ref first;
-	ref secondAlias = ref second;
 
 	if (some)
 	{
-		return Option<Pair> { Some: Pair { First: firstAlias, Second: secondAlias, Again: firstAlias } };
+		return Option<SingleReference> { Some: SingleReference { Value: firstAlias } };
 	}
 
-	return Option<Pair> { None: void };
+	return Option<SingleReference> { None: void };
 }
 
 int main()

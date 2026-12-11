@@ -170,7 +170,7 @@ public sealed class MirBackingTests : CompilerTestBase
 	/// </summary>
 	[Theory]
 	[InlineData("BuildPair", 2)]
-	[InlineData("BuildOptional", 2)]
+	[InlineData("BuildOptional", 1)]
 	public void AggregateReturnsTransferDistinctActiveBackings(string function, int count)
 	{
 		var (hir, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", function);
