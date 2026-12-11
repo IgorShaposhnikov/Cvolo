@@ -100,19 +100,19 @@ public sealed class MemoryTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, output) = ExecuteBinary(name, "Memory");
 		Assert.Equal(0, runCode);
-		Assert.Equal("90\n20\n90\n10\n90\n20\n90\n20\n90\n10\n90\n20\n90\n10\n90\n20\n90\n10", output.Replace("\r\n", "\n").Trim());
+		Assert.Equal("90\n20\n90\n10\n90\n20\n90\n20\n90\n10\n90\n20\n90\n10\n90\n20\n90\n10\n90\n20\n90\n10", output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>
-	/// A conflicting join with an intervening descriptor declaration
-	/// cannot use the bounded predecessor split. Never transfer both owners.
+	/// A call between the branch and return is outside the pure copy
+	/// suffix contract. Never transfer both possible owners as a fallback.
 	/// </summary>
 	[Fact]
-	public void ConflictingRebindDoesNotProduceExactTransfer()
+	public void ConflictingRebindWithOpaqueSuffixDoesNotProduceExactTransfer()
 	{
 		var (_, context) = AnalyzeProject("Memory/ReboundHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "NonAdjacent");
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "NonAdjacentWithEffect");
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
 	}
 
@@ -202,6 +202,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ReboundHeapReturnCleanup", "Snapshot", 1)]
 	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", 1)]
 	[InlineData("ReboundHeapReturnCleanup", "AmbiguousWithElse", 1)]
+	[InlineData("ReboundHeapReturnCleanup", "NonAdjacent", 1)]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "Replace", 1)]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "Snapshot", 1)]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "Join", 1)]
@@ -262,9 +263,10 @@ public sealed class MemoryTests : CompilerTestBase
 				Assert.Contains(nodes, candidate => ReferenceEquals(candidate, owner));
 			}
 
-			if (functionName is "Ambiguous" or "AmbiguousWithElse")
+			if (functionName is "Ambiguous" or "AmbiguousWithElse" or "NonAdjacent")
 			{
 				Assert.True(owners.SplitPredecessor);
+				Assert.Equal(functionName == "NonAdjacent" ? 2 : 0, owners.PredecessorCopies);
 				Assert.Equal("second", Assert.Single(owners.Backings).Name);
 				Assert.Equal("first", Assert.Single(owners.ElseBackings!).Name);
 			}

@@ -103,6 +103,7 @@ unbound refvar Point NonAdjacent(bool choose)
 {
 	var Point first = heap Point { X: 10 };
 	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
 	refvar cursor = refvar first;
 	if (choose)
 	{
@@ -110,6 +111,22 @@ unbound refvar Point NonAdjacent(bool choose)
 	}
 
 	refvar copied = cursor;
+	refvar snapshot = copied;
+	return snapshot;
+}
+
+unbound refvar Point NonAdjacentWithEffect(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	refvar cursor = refvar first;
+	if (choose)
+	{
+		cursor = refvar second;
+	}
+
+	refvar copied = cursor;
+	Console.WriteLine(choose);
 	return copied;
 }
 
@@ -133,5 +150,9 @@ int main()
 	Console.WriteLine(eighth.X);
 	refvar ninth = AmbiguousWithElse(false);
 	Console.WriteLine(ninth.X);
+	refvar tenth = NonAdjacent(true);
+	Console.WriteLine(tenth.X);
+	refvar eleventh = NonAdjacent(false);
+	Console.WriteLine(eleventh.X);
 	return 0;
 }

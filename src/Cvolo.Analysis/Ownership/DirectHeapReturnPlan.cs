@@ -18,11 +18,54 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 	IReadOnlyList<VariableDeclarationSyntax>? ElseBackings = null)
 {
 	/// <summary>
-	/// The return immediately follows a branch containing only checked
-	/// reference-slot rebindings or whole descriptor stores. Lower it on the original predecessors,
-	/// rather than evaluating the branch condition a second time.
+	/// The return follows a branch containing only checked reference-slot
+	/// rebindings or whole descriptor stores, optionally followed by pure
+	/// reference copies. Lower it on the original predecessors.
 	/// </summary>
 	public bool SplitPredecessor { get; init; }
+
+	/// <summary>
+	/// Number of consecutive reference-copy declarations between the
+	/// branch and return. They execute once on the selected predecessor.
+	/// </summary>
+	public int PredecessorCopies => PredecessorCopyDeclarations.Count;
+
+	/// <summary>
+	/// Exact source declarations whose non-owning copies are replayed.
+	/// A changed lowered suffix cannot reuse this selection.
+	/// </summary>
+	public IReadOnlyList<VariableDeclarationSyntax> PredecessorCopyDeclarations { get; init; } = [];
+
+	/// <summary>
+	/// Finds the checked terminal suffix in the actual lowered block.
+	/// The source proof is indexed by its preserved return identity.
+	/// </summary>
+	public static (ReturnStatementSyntax Returned, HeapReturnSelection Selection, IReadOnlyList<VariableDeclarationSyntax> Copies)? FindSplit(
+		BlockStatementSyntax block, int branchIndex, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? plan)
+	{
+		if (plan is null)
+			return null;
+
+		var copies = new List<VariableDeclarationSyntax>();
+		for (var index = branchIndex + 1; index < block.Statements.Count; index++)
+		{
+			if (block.Statements[index] is VariableDeclarationSyntax copy)
+			{
+				copies.Add(copy);
+				continue;
+			}
+
+			if (block.Statements[index] is ReturnStatementSyntax returned
+				&& plan.GetValueOrDefault(returned) is { SplitPredecessor: true } selection
+				&& selection.PredecessorCopies == copies.Count
+				&& selection.PredecessorCopyDeclarations.Zip(copies).All(pair => ReferenceEquals(pair.First, pair.Second)))
+				return (returned, selection, copies);
+
+			break;
+		}
+
+		return null;
+	}
 }
 
 /// <summary>
@@ -205,17 +248,22 @@ internal static class DirectHeapReturnPlan
 					var statement = block.Statements[index];
 					if (statement is IfStatementSyntax { Condition: IdentifierExpressionSyntax condition } branch
 						&& ScalarType(condition)?.Equals(TypeSymbol.Bool) == true
-						&& index + 1 < block.Statements.Count
-						&& block.Statements[index + 1] is ReturnStatementSyntax { Expression: IdentifierExpressionSyntax result } returned
-						&& (rebindable.ContainsKey(result.Name) || writableDescriptors.ContainsKey(result.Name))
+						&& FindReturnSuffix(block, index) is { } suffix
 						&& IsDescriptorWriteOnly(branch.ThenStatement)
 						&& (branch.ElseClause is null || IsDescriptorWriteOnly(branch.ElseClause.Body)))
 					{
-						if (!BindBranch(branch, returned))
+						if (!BindBranch(branch, suffix.Returned, suffix.Source, suffix.Copies))
 							return false;
 
-						if (returns.ContainsKey(returned))
-							index++;
+						if (returns.ContainsKey(suffix.Returned))
+						{
+							foreach (var copy in suffix.Copies)
+							{
+								names.Add(copy.Name);
+							}
+
+							index += suffix.Copies.Count + 1;
+						}
 
 						continue;
 					}
@@ -242,6 +290,55 @@ internal static class DirectHeapReturnPlan
 					EndDeclaration(name);
 				}
 			}
+		}
+
+		// Only exact descriptor copies may be moved onto the original
+		// predecessors. Validate the chain against the bound declaration
+		// types and the global unique-name restriction of this adapter.
+		(ReturnStatementSyntax Returned, IdentifierExpressionSyntax Source, List<VariableDeclarationSyntax> Copies)? FindReturnSuffix(BlockStatementSyntax block, int branchIndex)
+		{
+			var copies = new List<VariableDeclarationSyntax>();
+			var introduced = new HashSet<string>(StringComparer.Ordinal);
+			IdentifierExpressionSyntax? source = null;
+			PointerTypeSymbol? reference = null;
+			for (var index = branchIndex + 1; index < block.Statements.Count; index++)
+			{
+				if (block.Statements[index] is ReturnStatementSyntax { Expression: IdentifierExpressionSyntax result } returned)
+				{
+					if (copies.Count == 0)
+						return rebindable.ContainsKey(result.Name) || writableDescriptors.ContainsKey(result.Name)
+							? (returned, result, copies) : null;
+
+					return result.Name == copies[^1].Name && reference!.Equals(callable.ReturnType)
+						? (returned, source!, copies) : null;
+				}
+
+				if (block.Statements[index] is not VariableDeclarationSyntax { Initializer: IdentifierExpressionSyntax operand } copy
+					|| names.Contains(copy.Name) || !introduced.Add(copy.Name)
+					|| !context.VariableSymbols.TryGetValue(copy, out var symbol) || symbol.IsHeapAllocated
+					|| symbol.Type is not PointerTypeSymbol copyType
+					|| context.ResolvedValueConversions.ContainsKey(copy))
+					return null;
+
+				if (copies.Count == 0)
+				{
+					if (!rebindable.TryGetValue(operand.Name, out reference))
+						return null;
+
+					source = operand;
+				}
+				else if (operand.Name != copies[^1].Name)
+				{
+					return null;
+				}
+
+				if (!copyType.Equals(reference))
+					return null;
+
+				copies.Add(copy);
+			}
+
+			return null;
 		}
 
 		// Leaving a lexical activation removes its lookup entries, not
@@ -593,7 +690,7 @@ internal static class DirectHeapReturnPlan
 		// A terminating predecessor does not contribute to the join.
 		// Disagreement forgets the slot's origin, but a later exact rebind
 		// can establish it again. Never union distinct owner obligations.
-		bool BindBranch(IfStatementSyntax branch, ReturnStatementSyntax? following = null)
+		bool BindBranch(IfStatementSyntax branch, ReturnStatementSyntax? following = null, IdentifierExpressionSyntax? source = null, IReadOnlyList<VariableDeclarationSyntax>? copies = null)
 		{
 			var slots = rebindable.Keys.ToArray();
 			var entry = Capture();
@@ -616,7 +713,11 @@ internal static class DirectHeapReturnPlan
 			if (following is not null && thenBackings is not null && elseBackings is not null
 				&& !thenBackings.SetEquals(elseBackings))
 			{
-				return returns.TryAdd(following, new HeapReturnSelection(Order(thenBackings), Order(elseBackings)) { SplitPredecessor = true });
+				return returns.TryAdd(following, new HeapReturnSelection(Order(thenBackings), Order(elseBackings))
+				{
+					SplitPredecessor = true,
+					PredecessorCopyDeclarations = copies is null ? [] : Array.AsReadOnly(copies.ToArray())
+				});
 			}
 
 			var thenFallsThrough = !Terminates(branch.ThenStatement);
@@ -656,7 +757,7 @@ internal static class DirectHeapReturnPlan
 			HashSet<VariableDeclarationSyntax>? ReturnBackings()
 			{
 				var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-				return following?.Expression is { } expression && Collect(expression, callable.ReturnType, selected) ? selected : null;
+				return (source ?? following?.Expression) is { } expression && Collect(expression, callable.ReturnType, selected) ? selected : null;
 			}
 
 			Dictionary<string, (TypeSymbol Type, DescriptorFact Fact)> CaptureDescriptors()

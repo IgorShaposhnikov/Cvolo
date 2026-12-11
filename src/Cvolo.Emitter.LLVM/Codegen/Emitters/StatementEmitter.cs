@@ -75,11 +75,10 @@ internal sealed class StatementEmitter(
 				if (Builder.InsertBlock.Terminator.Handle != IntPtr.Zero)
 					break;
 
-				if (stmt is IfStatementSyntax branch && index + 1 < block.Statements.Count
-					&& block.Statements[index + 1] is ReturnStatementSyntax returned
-					&& Function.DirectHeapReturnPlan?.GetValueOrDefault(returned) is { SplitPredecessor: true } selection)
+				if (stmt is IfStatementSyntax branch
+					&& HeapReturnSelection.FindSplit(block, index, Function.DirectHeapReturnPlan) is { } selected)
 				{
-					EmitSplitBackingReturn(branch, returned, selection);
+					EmitSplitBackingReturn(branch, selected.Returned, selected.Selection, selected.Copies);
 					break;
 				}
 
@@ -525,7 +524,8 @@ internal sealed class StatementEmitter(
 	/// Executes the original branch once and returns from the selected
 	/// predecessor. Its checked arms contain no independent cleanup.
 	/// </summary>
-	private void EmitSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection)
+	private void EmitSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection,
+		IReadOnlyList<VariableDeclarationSyntax> copies)
 	{
 		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise)
 			throw new InvalidOperationException("Invalid predecessor backing selection.");
@@ -538,13 +538,23 @@ internal sealed class StatementEmitter(
 
 		Builder.PositionAtEnd(thenBlock);
 		EmitStatement(branch.ThenStatement);
-		EmitReturnValue(returned, expression, selection.Backings);
+		EmitCopiesAndReturn(selection.Backings);
 
 		Builder.PositionAtEnd(elseBlock);
 		if (branch.ElseClause is { } alternative)
 			EmitStatement(alternative.Body);
 
-		EmitReturnValue(returned, expression, otherwise);
+		EmitCopiesAndReturn(otherwise);
+
+		void EmitCopiesAndReturn(IReadOnlyList<VariableDeclarationSyntax> backings)
+		{
+			foreach (var copy in copies)
+			{
+				EmitVariableDeclaration(copy);
+			}
+
+			EmitReturnValue(returned, expression, backings);
+		}
 	}
 
 	/// <summary>

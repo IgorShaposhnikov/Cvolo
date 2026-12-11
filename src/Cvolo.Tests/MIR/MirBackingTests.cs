@@ -165,6 +165,48 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Pure descriptor copies after a conflicting rebind execute on
+	/// the original predecessor, with separate lexical identities.
+	/// Neither alternative may transfer the other reservation.
+	/// </summary>
+	[Fact]
+	public void NonAdjacentRebindTransfersActualBacking()
+	{
+		var (hir, graph) = Lower("Memory/ReboundHeapReturnCleanup.cvl", "NonAdjacent");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var branch = Assert.Single(hir.Operations.OfType<HirIf>());
+		Assert.NotNull(branch.Else);
+		var thenCopies = branch.Then.Statements.Select(hir.GetOperation).OfType<HirDeclaration>().ToArray();
+		var elseCopies = branch.Else.Statements.Select(hir.GetOperation).OfType<HirDeclaration>().ToArray();
+		Assert.Equal(2, thenCopies.Length);
+		Assert.Equal(2, elseCopies.Length);
+		Assert.Empty(thenCopies.Select(copy => copy.Local).Intersect(elseCopies.Select(copy => copy.Local)));
+		Assert.Empty(branch.Then.OwnedCleanup);
+		Assert.Empty(branch.Else.OwnedCleanup);
+
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, exits.Length);
+		var selected = new HashSet<HirLocalId>();
+		foreach (var block in exits)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var reservation = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
+			Assert.True(selected.Add(owner.Local));
+			Assert.Equal(owners.Reverse().Where(item => item.Local != owner.Local).Select(item => (HirLocalId?)item.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			var other = Assert.Single(exits, candidate => candidate.Id != block.Id);
+			var wrong = returned with { TransferredBackings = Assert.IsType<MirReturn>(other.Terminator).TransferredBackings };
+			var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = wrong }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
+		}
+
+		Assert.True(selected.SetEquals(owners.Take(2).Select(owner => owner.Local)));
+	}
+
+	/// <summary>
 	/// A reference to a field and a copied readonly alias retain the
 	/// whole original allocation across distinct return edges.
 	/// </summary>

@@ -1210,11 +1210,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			for (var index = 0; index < block.Statements.Count; index++)
 			{
 				var statement = block.Statements[index];
-				if (statement is IfStatementSyntax branch && index + 1 < block.Statements.Count
-					&& block.Statements[index + 1] is ReturnStatementSyntax returned
-					&& _directHeapReturns?.GetValueOrDefault(returned) is { SplitPredecessor: true } selection)
+				if (statement is IfStatementSyntax branch
+					&& HeapReturnSelection.FindSplit(block, index, _directHeapReturns) is { } selected)
 				{
-					if (BindSplitBackingReturn(branch, returned, selection) is not { } split)
+					if (BindSplitBackingReturn(branch, selected.Returned, selected.Selection, selected.Copies) is not { } split)
 						return null;
 
 					statements.Add(split.Id);
@@ -1691,27 +1690,53 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Places the checked descriptor read on both original predecessors
-	/// before provenance joins. The source proof permits only arms without
-	/// declarations or cleanup, so moving the read does not reorder effects.
+	/// Places the checked descriptor copies and return on both original
+	/// predecessors before provenance joins. Copies introduce distinct
+	/// branch-local identities but no ownership or cleanup obligation.
 	/// </summary>
-	private HirIf? BindSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection)
+	private HirIf? BindSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection,
+		IReadOnlyList<VariableDeclarationSyntax> copies)
 	{
 		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise
 			|| BindValue(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
 			|| BindBranch(branch.ThenStatement) is not { OwnedCleanup.IsEmpty: true } thenRegion
-			|| BindBackingReturn(returned, expression, selection.Backings) is not { } thenReturn)
+			|| AppendReturn(thenRegion, selection.Backings) is not { } thenArm)
 			return null;
 
-		thenRegion = thenRegion with { Statements = thenRegion.Statements.Add(thenReturn.Id) };
 		var elseRegion = branch.ElseClause is { } alternative
 			? BindRegion(alternative.Body, NewRegion()) : new HirRegion(NewRegion(), Origin(branch), []);
-		if (elseRegion is not { OwnedCleanup.IsEmpty: true }
-			|| BindBackingReturn(returned, expression, otherwise) is not { } elseReturn)
+		if (elseRegion is not { OwnedCleanup.IsEmpty: true } || AppendReturn(elseRegion, otherwise) is not { } elseArm)
 			return null;
 
-		elseRegion = elseRegion with { Statements = elseRegion.Statements.Add(elseReturn.Id) };
-		return Add(new HirIf(NextId(), Origin(branch), condition.Id, thenRegion, elseRegion));
+		return Add(new HirIf(NextId(), Origin(branch), condition.Id, thenArm, elseArm));
+
+		HirRegion? AppendReturn(HirRegion region, IReadOnlyList<VariableDeclarationSyntax> backings)
+		{
+			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+			try
+			{
+				var statements = region.Statements.ToBuilder();
+				foreach (var copy in copies)
+				{
+					if (BindStatement(copy) is not { } id || _operations[id.Ordinal] is not HirDeclaration declaration
+						|| _shapes.GetValueOrDefault(_locals[declaration.Local.Ordinal].Type) is not HirReferenceShape
+						|| IsCleanupLocal(declaration.Local))
+						return null;
+
+					statements.Add(id);
+				}
+
+				if (BindBackingReturn(returned, expression, backings) is not { } result)
+					return null;
+
+				statements.Add(result.Id);
+				return region with { Statements = statements.ToImmutable() };
+			}
+			finally
+			{
+				_scopes.Pop();
+			}
+		}
 	}
 
 	private HirReturn? BindBackingReturn(ReturnStatementSyntax returned, ExpressionSyntax expression,
