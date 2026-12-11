@@ -169,15 +169,17 @@ public sealed class MirBackingTests : CompilerTestBase
 	/// without retaining or replacing their allocation. Missing leaf
 	/// evidence must not authorize the same selected call signature.
 	/// </summary>
-	[Fact]
-	public void ClosedHeapLoanCallsPreserveActualBacking()
+	[Theory]
+	[InlineData("CalledHeapReturnCleanup", "Update")]
+	[InlineData("CallbackHeapReturnCleanup", "Increment")]
+	public void ClosedHeapLoanCallsPreserveActualBacking(string fixture, string missingTarget)
 	{
-		var (_, context) = AnalyzeProject("Memory/CalledHeapReturnCleanup.cvl");
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
 		var source = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		var effects = MirCallEffects.Analyze(context);
-		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(candidate => candidate.Name != "Update"));
+		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(candidate => candidate.Name != missingTarget));
 		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(source));
 		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(source, missing));
 		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(source, effects)).Body;

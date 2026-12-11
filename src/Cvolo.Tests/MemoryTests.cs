@@ -59,6 +59,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("MutatedHeapReturnCleanup", "-O3")]
 	[InlineData("CalledHeapReturnCleanup", "-O0")]
 	[InlineData("CalledHeapReturnCleanup", "-O3")]
+	[InlineData("CallbackHeapReturnCleanup", "-O0")]
+	[InlineData("CallbackHeapReturnCleanup", "-O3")]
 	public void DirectHeapReturnDischargesUnrelatedOwners(string name, string optimization)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -109,10 +111,12 @@ public sealed class MemoryTests : CompilerTestBase
 	/// A scalar signature does not prove that an opaque transitive
 	/// implementation preserves the backing of an evaluated argument.
 	/// </summary>
-	[Fact]
-	public void OpaqueHeapLoanCallHasNoExactTransferPlan()
+	[Theory]
+	[InlineData("CalledHeapReturnCleanup")]
+	[InlineData("CallbackHeapReturnCleanup")]
+	public void OpaqueHeapLoanCallHasNoExactTransferPlan(string fixture)
 	{
-		var (_, context) = AnalyzeProject("Memory/CalledHeapReturnCleanup.cvl");
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
@@ -212,6 +216,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ProjectedHeapReturnCleanup")]
 	[InlineData("MutatedHeapReturnCleanup")]
 	[InlineData("CalledHeapReturnCleanup")]
+	[InlineData("CallbackHeapReturnCleanup")]
 	public void DirectHeapReturnSelectsExactAllocationPerEdge(string name)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
@@ -236,6 +241,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ProjectedHeapReturnCleanup", "ChooseAlias", 2)]
 	[InlineData("MutatedHeapReturnCleanup", "Choose", 2)]
 	[InlineData("CalledHeapReturnCleanup", "Choose", 2)]
+	[InlineData("CallbackHeapReturnCleanup", "Choose", 2)]
 	[InlineData("EmptyHeapReturnCleanup", "Build", 2)]
 	[InlineData("EmptyHeapReturnCleanup", "Absent", 1)]
 	[InlineData("LexicalHeapReturnCleanup", "Choose", 2)]

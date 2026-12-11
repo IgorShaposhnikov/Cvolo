@@ -149,20 +149,27 @@ internal sealed class MirCallEffects
 		while (changed);
 
 		// Non-retention needs a stricter closed vocabulary than may-write.
-		// Intrinsics and callable formations/invocations have independent
-		// contracts; a scalar result or empty write summary alone cannot
-		// authorize retaining or publishing a borrowed descriptor.
+		// A private immutable free-function delegate carries no captured
+		// storage. Its verified thunk and actual scalar-only invocation
+		// must belong to the same closed safe dependency graph. Intrinsics
+		// still have no general retention contract.
 		var nonRetaining = candidates.Where(pair => safeDefinitions.Contains(pair.Key)
-			&& pair.Value.Blocks.SelectMany(block => block.Instructions)
-				.All(instruction => instruction is not (MirIntrinsic or MirFunctionDelegate or MirDelegateInvoke)))
+			&& pair.Value.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction is not MirIntrinsic))
 			.Select(pair => pair.Key).ToHashSet();
 		do
 		{
 			changed = false;
 			foreach (var identity in nonRetaining.ToArray())
 			{
-				if (candidates[identity].Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>())
-					.All(call => nonRetaining.Contains(call.Selection.Signature.Callable)))
+				var graph = candidates[identity];
+				if (graph.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
+				{
+					MirInvoke call => nonRetaining.Contains(call.Selection.Signature.Callable),
+					MirFunctionDelegate formation => HasNonRetainingTarget(formation),
+					MirDelegateInvoke callback => ResolveCallback(graph, callback) is { Formation: MirFunctionDelegate function }
+						&& HasNonRetainingTarget(function),
+					_ => true
+				}))
 					continue;
 
 				nonRetaining.Remove(identity);
@@ -170,6 +177,14 @@ internal sealed class MirCallEffects
 			}
 		}
 		while (changed);
+
+		bool HasNonRetainingTarget(MirFunctionDelegate formation)
+		{
+			return formation.Target.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value
+				&& ScalarPrimitiveFacts.IsScalar(parameter.Type))
+				&& ForwardedCall(formation) is { Receiver: null } target
+				&& Matches(candidates, target) && nonRetaining.Contains(target.Selection.Signature.Callable);
+		}
 
 		// Compose both may-write and may-access evidence through the same
 		// closed dependency graph. The latter includes reads and must not

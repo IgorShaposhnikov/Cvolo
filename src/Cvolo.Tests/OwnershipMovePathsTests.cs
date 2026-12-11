@@ -657,6 +657,8 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[Theory]
 	[InlineData("CapturedOwningZeroSizedLoans", "-O0", false)]
 	[InlineData("CapturedOwningZeroSizedLoans", "-O3", false)]
+	[InlineData("CapturedCallbackZeroSizedLoans", "-O0", false)]
+	[InlineData("CapturedCallbackZeroSizedLoans", "-O3", false)]
 	[InlineData("CapturedOwningZeroSizedConflictPanic", "-O0", true)]
 	[InlineData("CapturedOwningZeroSizedConflictPanic", "-O3", true)]
 	public void CapturedOwningZeroSizedLoansExecute(string name, string optimization, bool conflict)

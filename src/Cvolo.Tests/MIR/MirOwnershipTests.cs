@@ -605,11 +605,13 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	/// its actual implementation and all closed dependencies are present.
 	/// </summary>
 	[Theory]
-	[InlineData("Calculate", 1)]
-	[InlineData("KnownDistinct", 0)]
-	public void OwningZeroSizedLoansRequireClosedCallEvidence(string name, int conflicts)
+	[InlineData("CapturedOwningZeroSizedLoans", "Calculate", 1, "Observe")]
+	[InlineData("CapturedOwningZeroSizedLoans", "KnownDistinct", 0, "Observe")]
+	[InlineData("CapturedCallbackZeroSizedLoans", "Calculate", 1, "Increment")]
+	[InlineData("CapturedCallbackZeroSizedLoans", "KnownDistinct", 0, "Increment")]
+	public void OwningZeroSizedLoansRequireClosedCallEvidence(string fixture, string name, int conflicts, string missingTarget)
 	{
-		var (_, context) = AnalyzeProject("OwnershipMovePaths/CapturedOwningZeroSizedLoans.cvl");
+		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{fixture}.cvl");
 		var effects = MirCallEffects.Analyze(context);
 		var (hir, graph) = Lower(context, name, effects);
 		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
@@ -618,7 +620,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(conflicts, graph.Blocks.Count(block => block.Terminator is MirIndexConflictBranch));
 		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirLiveBranch));
 
-		var withoutLeaf = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Observe"));
+		var withoutLeaf = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != missingTarget));
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 		Assert.False(MirStructuralVerifier.IsValid(graph, withoutLeaf));
 		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(new HirConcreteBody(hir)));
