@@ -73,6 +73,28 @@ int AssignBoundError(bool success)
     return value;
 }
 
+void DiscardBoundError(bool success)
+{
+    _ = ReadHandler(success) catch (error) =>
+    {
+        HandlerOwner owner = HandlerOwner { Id: 30 };
+        _ = RecoverHandler(error);
+        return 9;
+    };
+    Console.WriteLine(40);
+}
+
+void IgnoreBoundError(bool success)
+{
+    ReadHandler(success) catch (error) =>
+    {
+        HandlerOwner owner = HandlerOwner { Id: 30 };
+        _ = RecoverHandler(error);
+        return 9;
+    };
+    Console.WriteLine(40);
+}
+
 int main()
 {
     Console.WriteLine(ReturnBoundError(true));
@@ -81,5 +103,9 @@ int main()
     Console.WriteLine(DeclareBoundError(false));
     Console.WriteLine(AssignBoundError(true));
     Console.WriteLine(AssignBoundError(false));
+    DiscardBoundError(true);
+    DiscardBoundError(false);
+    IgnoreBoundError(true);
+    IgnoreBoundError(false);
     return 0;
 }

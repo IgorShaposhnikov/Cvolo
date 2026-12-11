@@ -433,6 +433,18 @@ internal static class HirVerifier
 					break;
 				}
 
+				case HirCatchDiscard discardedCatch:
+					if (Operand(discardedCatch.Operand) is not { } discardedResult
+						|| body.StorageShapes.GetValueOrDefault(discardedResult.Type) is not HirResultShape discardShape
+						|| IsOwned(body, discardedResult.Type)
+						|| Local(discardedCatch.ErrorBinding) is not { IsParameter: false, IsMutable: true } discardedError
+						|| !discardedError.Type.Equals(discardShape.Err.Payload)
+						|| !CheckRegion(discardedCatch.Handler, index)
+						|| discardedCatch.Handler.Statements.Any(statement => statement.Ordinal <= discardedCatch.Operand.Ordinal))
+						return false;
+
+					break;
+
 				case HirOptionValue optionValue:
 					if (body.StorageShapes.GetValueOrDefault(optionValue.Type) is not HirOptionShape optionShape)
 						return false;
@@ -1569,7 +1581,9 @@ internal static class HirVerifier
 				if (body.Locals.Any(local => local.Type.Equals(candidate)
 						|| local.IsParameter && body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape reference
 							&& reference.Referent.Equals(candidate)) || body.Signature.ReturnType.Equals(candidate)
-					|| body.Operations.OfType<HirCall>().Any(call => call.Type.Equals(candidate)))
+					|| body.Operations.OfType<HirCall>().Any(call => call.Type.Equals(candidate))
+					|| body.Operations.OfType<HirOptionalChain>().Any(chain => chain.Type.Equals(candidate)
+						&& chain.Member is HirOptionalMethod method && method.Signature.ReturnType.Equals(chain.MemberType)))
 					return true;
 
 				foreach (var shape in body.StorageShapes.Values)
@@ -2841,6 +2855,16 @@ internal static class HirVerifier
 			return valid;
 		}
 
+		bool VisitCatchDiscard(HirCatchDiscard catcher)
+		{
+			if (!Visit(catcher.Operand) || !declared.Add(catcher.ErrorBinding) || !visible.Add(catcher.ErrorBinding))
+				return false;
+
+			var valid = VisitRegion(catcher.Handler);
+			visible.Remove(catcher.ErrorBinding);
+			return valid;
+		}
+
 		bool VisitTry(HirTry attempt)
 		{
 			if (!VisitRegion(attempt.Body, isTryBody: true))
@@ -2957,6 +2981,7 @@ internal static class HirVerifier
 				HirRawUnionValue rawValue => Visit(rawValue.Value),
 				HirVariantTest test => Visit(test.Operand),
 				HirCatchValue catcher => VisitCatch(catcher),
+				HirCatchDiscard catcher => VisitCatchDiscard(catcher),
 				HirBoundMethodDelegate method => Visit(method.ReceiverBorrow),
 				HirLambda lambda => lambda.Captures.All(Visit),
 				HirNativeFunctionAddress => unsafeDepth > 0,

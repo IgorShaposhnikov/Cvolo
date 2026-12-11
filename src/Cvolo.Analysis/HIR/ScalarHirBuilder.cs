@@ -1277,6 +1277,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private HirOperationId? BindStatement(SyntaxNode statement)
 	{
+		var discardedCatch = statement switch
+		{
+			ExpressionStatementSyntax { Expression: CatchExpressionSyntax discarded } => discarded,
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" }, Right: CatchExpressionSyntax discarded } } => discarded,
+			_ => null
+		};
+		if (discardedCatch is not null && context.GetCatchExpressionPlan(discardedCatch) is { Seam: HirCatchSeam.Discard, HasHandlerBinding: true } discardPlan)
+			return BindCatchDiscard(discardedCatch, discardPlan);
+
 		if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax catcher } catchAssignment }
 			&& context.GetCatchExpressionPlan(catcher) is { } catchPlan)
 		{
@@ -3512,6 +3521,39 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				Handler = region,
 				ErrorBinding = error.Id
 			});
+		}
+		finally
+		{
+			_scopes.Pop();
+		}
+	}
+
+	/// <summary>
+	/// Retains the selected side-effect-only handler and its bound error.
+	/// The validated projection omits the terminal value expression when
+	/// there is no destination, preserving the existing discard contract.
+	/// </summary>
+	private HirOperationId? BindCatchDiscard(CatchExpressionSyntax syntax, HirCatchExpressionPlan plan)
+	{
+		if (syntax.Lambda is not { } lambda || BindValue(syntax.Operand) is not { } operand
+			|| _shapes.GetValueOrDefault(operand.Type) is not HirResultShape shape || shape != plan.Shape
+			|| IsOwnedStorage(shape.Type)
+			|| (plan.Selection is not null && (operand is not HirCall call || !ReferenceEquals(call.Selection, plan.Selection)))
+			|| context.GetExecutableCatchDispatch(syntax) is not { Condition: IsPatternExpressionSyntax guard, ThenStatement: BlockStatementSyntax handler, ElseClause: null }
+			|| guard.BoundName != lambda.ErrorName || !context.ResolvedVariantTests.TryGetValue(guard, out var selected)
+			|| !selected.Type.Identity.Equals(shape.Type) || selected.Ordinal != shape.Err.Ordinal
+			|| selected.Binding is not { } errorType || !errorType.Identity.Equals(shape.Err.Payload)
+			|| !CaptureOptionPayload(errorType))
+			return null;
+
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		try
+		{
+			if (!AddLocal(lambda.ErrorName, errorType, guard, false, true, out var error)
+				|| BindRegion(handler, NewRegion(), nested: false) is not { } region)
+				return null;
+
+			return Add(new HirCatchDiscard(NextId(), Origin(syntax), operand.Id, region, error.Id)).Id;
 		}
 		finally
 		{

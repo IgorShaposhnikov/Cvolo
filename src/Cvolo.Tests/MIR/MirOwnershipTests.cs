@@ -1468,6 +1468,40 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(catcher.Id.Ordinal, malformed) }));
 	}
 
+	/// <summary>
+	/// Discarding an arrow catch runs the bound Err region without a
+	/// success payload extraction or a synthetic continuation value.
+	/// </summary>
+	[Theory]
+	[InlineData("DiscardBoundError")]
+	[InlineData("IgnoreBoundError")]
+	public void BoundCatchDiscardHasNoValueJoin(string name)
+	{
+		var (hir, graph) = Lower("BoundCatchHandlers", name);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchDiscard>());
+		var owner = Assert.Single(catcher.Handler.OwnedCleanup);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var join = graph.Blocks[branch.Ok.Target.Ordinal];
+		Assert.Equal(catcher.Handler.Id, err.Scope);
+		Assert.NotEqual(catcher.Handler.Id, join.Scope);
+		var payload = Assert.Single(err.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(branch.Result, payload.Result);
+		var initialized = Assert.Single(err.Instructions.OfType<MirInitialize>(), instruction => instruction.Local == catcher.ErrorBinding);
+		Assert.Equal(new MirValueId(err.Id, err.Instructions.IndexOf(payload)), initialized.Value);
+		Assert.Empty(branch.Ok.Arguments);
+		Assert.Empty(join.Instructions.OfType<MirBlockParameter>());
+		Assert.DoesNotContain(join.Instructions, instruction => instruction is MirResultPayload);
+		var failure = Assert.Single(graph.Blocks, block => block.Scope == catcher.Handler.Id
+			&& block.Terminator is MirGoto transfer && transfer.Edge.Target == join.Id);
+		var edge = Assert.IsType<MirGoto>(failure.Terminator).Edge;
+		Assert.Empty(edge.Arguments);
+		Assert.Equal(owner, Assert.Single(graph.ExitCleanup[new MirExitSite(failure.Id, join.Id)]).Local);
+
+		var malformed = catcher with { ErrorBinding = owner };
+		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(catcher.Id.Ordinal, malformed) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

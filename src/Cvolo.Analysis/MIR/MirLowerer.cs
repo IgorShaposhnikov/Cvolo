@@ -171,6 +171,10 @@ internal sealed class MirLowerer
 					}
 					break;
 
+				case HirCatchDiscard catcher:
+					SelectDynamicDefers(catcher.Handler, ancestors, true);
+					break;
+
 				case HirTry attempt:
 					SelectDynamicDefers(attempt.Body, ancestors, true);
 					foreach (var handler in attempt.Catches)
@@ -264,6 +268,10 @@ internal sealed class MirLowerer
 
 				case HirDiscard discard:
 					LowerDiscard(discard.Value);
+					break;
+
+				case HirCatchDiscard discardedCatch:
+					LowerCatchDiscard(discardedCatch);
 					break;
 
 				case HirReturn returned:
@@ -1494,6 +1502,35 @@ internal sealed class MirLowerer
 
 		_builder.SelectBlock(join);
 		return _builder.AppendValue(new MirBlockParameter(catcher.Origin, catcher.Type));
+	}
+
+	/// <summary>
+	/// A discarded Result takes the actual Err edge into a lexical handler.
+	/// The success edge skips the handler without extracting the Ok value.
+	/// </summary>
+	private void LowerCatchDiscard(HirCatchDiscard catcher)
+	{
+		var operand = (HirValue)_source.GetOperation(catcher.Operand);
+		if (_source.StorageShapes.GetValueOrDefault(operand.Type) is not HirResultShape shape
+			|| IsOwned(shape.Type) || !MirTypeContracts.SupportsValue(shape.Type, _source.StorageShapes))
+			throw Unsupported(catcher);
+
+		var result = LowerValue(catcher.Operand);
+		var scope = _builder.CurrentScope;
+		_builder.AddScope(catcher.Handler, scope);
+		var err = _builder.CreateBlock(catcher.Handler.Id);
+		var join = _builder.CreateBlock(scope);
+		_builder.Terminate(new MirResultBranch(catcher.Origin, result, _builder.Edge(join), _builder.Edge(err)));
+
+		_builder.SelectBlock(err);
+		var error = _builder.AppendValue(new MirResultPayload(catcher.Origin, shape.Err.Payload, result, shape.Err.Ordinal));
+		_builder.Append(new MirStorageBegin(catcher.Origin, catcher.ErrorBinding));
+		_builder.Append(new MirInitialize(catcher.Origin, catcher.ErrorBinding, error));
+		LowerRegion(catcher.Handler);
+		if (_builder.Current is not null)
+			Goto(catcher.Origin, join);
+
+		_builder.SelectBlock(join);
 	}
 
 	/// <summary>
