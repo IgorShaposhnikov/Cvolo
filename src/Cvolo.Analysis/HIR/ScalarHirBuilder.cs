@@ -109,7 +109,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		var root = BindRegion(declaration.Body, NewRegion(), nested: false, prefix: initializer);
-		if (root is null || _boundDefers.Count != _deferActions.Count)
+		if (root is null)
 			return null;
 
 		var signature = Signature(callable);
@@ -617,7 +617,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				? BindRegion(block, NewRegion(), nested: false) : null;
 		}
 
-		if (root is null || _boundDefers.Count != _deferActions.Count)
+		if (root is null)
 			return null;
 
 		var signature = new HirSignature(context.GetLambdaIdentity(lambda), "lambda", binding.ReturnType.Identity, parameters.ToImmutable());
@@ -1042,7 +1042,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				pending.Push(child);
 		}
 
-		return registrations.SetEquals(_deferActions.Keys);
+		// A source registration after a definite transfer may have no
+		// executable exit copy. Require an origin for every collected copy;
+		// BindDefer separately requires a copy for each reachable registration.
+		return _deferActions.Keys.All(registrations.Contains);
 	}
 
 	/// <summary>
@@ -1227,16 +1230,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Executable regions omit the already validated source suffix after
 	/// a definite transfer. Do not manufacture storage or registrations
-	/// for a scope path that cannot execute. A breakable block may complete
-	/// through its own target, so its terminal jump is not sufficient.
+	/// for a scope path that cannot execute. A labeled block or dispatch
+	/// completes through a break only when a bound jump targets its exit.
 	/// </summary>
 	private bool LeavesRegion(HirOperation operation)
 	{
 		return operation switch
 		{
 			HirReturn or HirJump => true,
-			HirBlock { IsBreakTarget: false } block => EndsInTransfer(block.Body),
+			HirBlock block => EndsInTransfer(block.Body) && (!block.IsBreakTarget || !HasBreak(block.Body.Id)),
 			HirIf { Else: { } alternative } branch => EndsInTransfer(branch.Then) && EndsInTransfer(alternative),
+			HirSwitch dispatch => (dispatch.TrapUnmatched || dispatch.Arms.Any(arm => arm.VariantOrdinal is null))
+				&& dispatch.Arms.All(arm => EndsInTransfer(arm.Body)) && !HasBreak(dispatch.Exit),
 			HirTry attempt => EndsInTransfer(attempt.Body) && attempt.Catches.All(handler => EndsInTransfer(handler.Body))
 				&& attempt.ErrorAlternatives.All(error => attempt.Catches.Any(handler => handler.Pattern.VariantOrdinal is null
 					&& (handler.Pattern.Error is null || handler.Pattern.Error.Equals(error)))),
@@ -1246,6 +1251,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		bool EndsInTransfer(HirRegion region)
 		{
 			return !region.Statements.IsEmpty && LeavesRegion(_operations[region.Statements[^1].Ordinal]);
+		}
+
+		bool HasBreak(HirRegionId target)
+		{
+			return _operations.OfType<HirJump>().Any(jump => !jump.IsContinue && jump.Target == target);
 		}
 	}
 

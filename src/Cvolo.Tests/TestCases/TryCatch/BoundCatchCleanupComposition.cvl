@@ -285,6 +285,7 @@ int DeadNominalHandler(int input)
 	}
 	catch (ExplicitFailure)
 	{
+		defer Record(9);
 		int deadValue = Recover();
 		return deadValue;
 	}
