@@ -427,10 +427,10 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Selects transfers for the ordinary source definitions visited by
-	/// ownership analysis. Only a failed MIR inference enters the AST
-	/// compatibility analyzer. Each attempt uses the declaring unit;
-	/// neither speculative bodies nor failed selections are published.
+	/// Selects transfers for ordinary source definitions from independently
+	/// verified MIR. Each attempt uses the declaring unit; neither speculative
+	/// bodies nor failed selections are published. The historical AST proof
+	/// remains a regression oracle, not an alternate production authority.
 	/// </summary>
 	internal void CompleteHeapReturnPlans(IEnumerable<FunctionDeclarationSyntax> candidates)
 	{
@@ -439,7 +439,6 @@ public sealed partial class BindingContext
 
 		var previousUnit = CurrentUnit;
 		var previousNamespace = CurrentNamespace;
-		MirCallEffects? fallbackEffects = null;
 		try
 		{
 			foreach (var declaration in candidates)
@@ -451,12 +450,10 @@ public sealed partial class BindingContext
 				CurrentUnit = unit;
 				CurrentNamespace = unit.NamespaceDeclaration?.Name;
 				DirectHeapReturnPlans.Remove(declaration);
-				if (GetBodyBindingObservation(declaration) is { HasNewErrors: false }
-					&& TryPublishInferredHeapReturn(declaration, callable, null))
-					continue;
-
-				if (DirectHeapReturnPlan.TryBind(this, declaration, () => fallbackEffects ??= MirCallEffects.Analyze(this)) is { } fallback)
-					DirectHeapReturnPlans.Add(declaration, fallback);
+				if (GetBodyBindingObservation(declaration) is { HasNewErrors: false })
+				{
+					TryPublishInferredHeapReturn(declaration, callable, null);
+				}
 			}
 		}
 		finally
@@ -799,8 +796,8 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Projects independently checked MIR return dispositions to the
 	/// exact declaration identities still consumed by LLVM. Terminal
-	/// alternatives retain their original branch identities; unavailable
-	/// graphs retain the existing compatibility path.
+	/// alternatives retain their original branch identities. A missing or
+	/// invalid projection cannot authorize the selected transfer in LLVM.
 	/// The result is local to this emission, not a reusable body cache.
 	/// </summary>
 	public IReadOnlyDictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> PrepareVerifiedHeapReturnPlans()

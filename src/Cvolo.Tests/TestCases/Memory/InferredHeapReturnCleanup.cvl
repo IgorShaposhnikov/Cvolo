@@ -1,6 +1,6 @@
 /// <summary>
-/// Feature: MIR infers exact heap transfers for direct reference returns
-/// without the scalar parameter restrictions of the source adapter.
+/// Feature: MIR infers exact heap transfers for direct and predecessor-specific
+/// reference returns without the scalar parameter restrictions of the source adapter.
 /// </summary>
 using System;
 
@@ -63,5 +63,13 @@ int main()
 	Console.WriteLine(first.X);
 	ref second = Choose(false, marker);
 	Console.WriteLine(second.X);
+
+	refvar selected = Ambiguous(true, marker);
+	refvar other = Ambiguous(false, marker);
+	if (selected.X != 20 || other.X != 10)
+	{
+		return 1;
+	}
+
 	return 0;
 }
