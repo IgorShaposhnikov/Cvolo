@@ -173,6 +173,9 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("BuildOptional", 1)]
 	[InlineData("BuildNullable", 1)]
 	[InlineData("BuildAbsent", 0)]
+	[InlineData("BuildLocalPair", 2)]
+	[InlineData("BuildLocalNullable", 1)]
+	[InlineData("BuildLocalAbsent", 0)]
 	public void AggregateReturnsTransferDistinctActiveBackings(string function, int count)
 	{
 		var (hir, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", function);
@@ -182,6 +185,9 @@ public sealed class MirBackingTests : CompilerTestBase
 		{
 			var returned = Assert.IsType<MirReturn>(block.Terminator);
 			var value = Instruction(graph, returned.Value!.Value);
+			if (function is "BuildLocalPair" or "BuildLocalAbsent")
+				Assert.IsType<MirRead>(value);
+
 			var selected = returned.TransferredBackings.Select(id =>
 				Assert.IsType<MirHeapReserve>(graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal]).Local).ToArray();
 			if (value is MirTaggedValue { Payload: null })

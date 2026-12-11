@@ -744,12 +744,23 @@ internal static class MirStructuralVerifier
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
 								&& (body.StorageShapes.GetValueOrDefault(value.Type) is not HirOptionShape { IsNpo: true }
-									|| value is MirTaggedValue)
+									|| value is MirTaggedValue || IsImmutableDescriptorRead(value))
 								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
 							: returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
 				default:
 					return false;
+			}
+
+			// A descriptor read does not transfer its own lexical storage.
+			// Activation analysis still checks the evaluated contents against
+			// the exact backing set, independently of this structural gate.
+			bool IsImmutableDescriptorRead(MirValueInstruction value)
+			{
+				return body.StorageShapes.GetValueOrDefault(value.Type) is HirStructShape or HirOptionShape or HirResultShape or HirUnionShape
+					&& value is MirRead read && Place(read.Place, block.Instructions.Length) is MirLocalAddress slot
+					&& GetLocal(slot.Local) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false }
+					&& slot.Type.Equals(value.Type);
 			}
 
 			bool VerifyBackingReturn(MirPlaceId selected, MirValueInstruction resultValue)
@@ -761,7 +772,7 @@ internal static class MirStructuralVerifier
 
 				// Composite formation is checked by the typed operands and
 				// the complete evaluated origin set in activation analysis.
-				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue)
+				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue || IsImmutableDescriptorRead(resultValue))
 					return !IsOwned(resultValue.Type);
 
 				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference

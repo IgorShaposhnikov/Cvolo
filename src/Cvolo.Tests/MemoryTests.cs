@@ -97,6 +97,10 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("BoundAggregateHeapReturn", "BuildAbsent", 1)]
 	[InlineData("NullableHeapReturnCleanup", "Build", 2)]
 	[InlineData("NullableHeapReturnCleanup", "Absent", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildLocalPair", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildLocalNullable", 2)]
+	[InlineData("BoundAggregateHeapReturn", "BuildLocalAbsent", 1)]
+	[InlineData("LocalAggregateHeapReturnCleanup", "Build", 1)]
 	public void PostBindingLoweringPreservesBackingTransferPlan(string name, string functionName, int returnCount)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
@@ -125,7 +129,8 @@ public sealed class MemoryTests : CompilerTestBase
 			}
 		}
 
-		if (functionName is "BuildOptional" or "BuildNullable" or "BuildAbsent" or "Absent" || name == "NullableHeapReturnCleanup")
+		if (functionName is "BuildOptional" or "BuildNullable" or "BuildAbsent" or "Absent" or "BuildLocalNullable" or "BuildLocalAbsent"
+			|| name == "NullableHeapReturnCleanup")
 			Assert.Single(plan.Values, owners => owners.Count == 0);
 
 		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
@@ -166,11 +171,12 @@ public sealed class MemoryTests : CompilerTestBase
 	/// selected backing objects and frees an unrelated resource.
 	/// </summary>
 	[Theory]
-	[InlineData("-O0")]
-	[InlineData("-O3")]
-	public void AggregateHeapReturnDischargesUnrelatedOwners(string optimization)
+	[InlineData("AggregateHeapReturnCleanup", "-O0")]
+	[InlineData("AggregateHeapReturnCleanup", "-O3")]
+	[InlineData("LocalAggregateHeapReturnCleanup", "-O0")]
+	[InlineData("LocalAggregateHeapReturnCleanup", "-O3")]
+	public void AggregateHeapReturnDischargesUnrelatedOwners(string name, string optimization)
 	{
-		const string name = "AggregateHeapReturnCleanup";
 		var file = $"Memory/{name}.cvl";
 		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);

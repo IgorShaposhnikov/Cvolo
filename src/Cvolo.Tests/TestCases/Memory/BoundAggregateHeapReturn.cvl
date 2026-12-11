@@ -68,6 +68,42 @@ unbound Option<ref Point> BuildAbsent()
 	return Option<ref Point> { None: void };
 }
 
+unbound Pair BuildLocalPair()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	Pair descriptor = Pair { First: firstAlias, Second: secondAlias, Again: firstAlias };
+	Pair copied = descriptor;
+	return copied;
+}
+
+unbound Option<ref Point> BuildLocalNullable(bool some)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	Option<ref Point> descriptor = Option<ref Point> { Some: firstAlias };
+	if (some)
+	{
+		return descriptor;
+	}
+
+	return Option<ref Point> { None: void };
+}
+
+unbound Option<ref Point> BuildLocalAbsent()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	Option<ref Point> descriptor = Option<ref Point> { None: void };
+	return descriptor;
+}
+
 int main()
 {
 	return 0;

@@ -1,0 +1,49 @@
+/// <summary>
+/// Feature: Copying a local reference-bearing descriptor retains the
+/// exact backing set on return, not the descriptor's lexical storage.
+/// Unrelated heap resources still execute cleanup before the caller.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Pair
+{
+	ref Point First;
+	ref Point Second;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Pair Build()
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	Pair descriptor = Pair { First: firstAlias, Second: secondAlias };
+	Pair copied = descriptor;
+	return copied;
+}
+
+int main()
+{
+	var Pair pair = Build();
+	Console.WriteLine(pair.First.X + pair.Second.X);
+	return 0;
+}

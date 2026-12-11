@@ -12,7 +12,7 @@ namespace Cvolo.Analysis.Ownership;
 /// A bounded compatibility proof for direct unbound heap returns before
 /// escaping backing is represented by HIR/MIR. Only fresh root-scope
 /// objects initialized with scalar literals, immutable readonly aliases,
-/// scalar condition parameters and inline aggregate returns are admitted.
+/// scalar condition parameters and immutable aggregate descriptors are admitted.
 /// Only active initializer fields contribute backing obligations. Calls,
 /// mutation, nested allocation and captures remain opaque.
 /// The selected declaration is the owner, not the reference result type.
@@ -31,13 +31,14 @@ internal static class DirectHeapReturnPlan
 		var parameters = callable.Parameters.Select(parameter => parameter.Name).ToHashSet(StringComparer.Ordinal);
 		var owners = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
 		var aliases = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
+		var descriptors = new Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)>(StringComparer.Ordinal);
 		var returns = new Dictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
 		var statements = function.Body.Statements;
 		var index = 0;
 		for (; index < statements.Count && statements[index] is VariableDeclarationSyntax declaration; index++)
 		{
 			if (parameters.Contains(declaration.Name) || owners.ContainsKey(declaration.Name) || aliases.ContainsKey(declaration.Name)
-				|| !context.VariableSymbols.TryGetValue(declaration, out var local))
+				|| descriptors.ContainsKey(declaration.Name) || !context.VariableSymbols.TryGetValue(declaration, out var local))
 				return null;
 
 			if (local.Type is PointerTypeSymbol { IsMutable: false } aliasType && !local.IsMutable && !local.IsHeapAllocated)
@@ -52,6 +53,17 @@ internal static class DirectHeapReturnPlan
 					return null;
 
 				aliases.Add(declaration.Name, origin);
+				continue;
+			}
+
+			if (!local.IsMutable && !local.IsHeapAllocated && local.Type is StructTypeSymbol or UnionTypeSymbol
+				&& !OwnershipTypeFacts.NeedsDestruction(local.Type, context) && declaration.Initializer is { } descriptor)
+			{
+				var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+				if (!Collect(descriptor, local.Type, selected))
+					return null;
+
+				descriptors.Add(declaration.Name, (local.Type, selected));
 				continue;
 			}
 
@@ -124,6 +136,13 @@ internal static class DirectHeapReturnPlan
 					return false;
 
 				selected.Add(owner);
+				return true;
+			}
+
+			if (expression is IdentifierExpressionSyntax descriptor
+				&& descriptors.TryGetValue(descriptor.Name, out var retained) && retained.Type.Equals(type))
+			{
+				selected.UnionWith(retained.Backings);
 				return true;
 			}
 
