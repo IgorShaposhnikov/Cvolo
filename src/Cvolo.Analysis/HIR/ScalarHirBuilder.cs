@@ -3049,7 +3049,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!context.ResolvedCapturedIndexLoans.TryGetValue(borrow, out var selected))
 			return Add(new HirBorrow(NextId(), Origin(borrow), type, place.Id, shape.IsMutable));
 
-		if (!ReferenceEquals(selected.Place, borrow.Expression) || place is not HirIndexPlace)
+		if (!ReferenceEquals(selected.Projection, borrow.Expression) || place is not (HirIndexPlace or HirFieldPlace))
 			return null;
 
 		var conflicts = ImmutableArray.CreateBuilder<HirOperationId>();

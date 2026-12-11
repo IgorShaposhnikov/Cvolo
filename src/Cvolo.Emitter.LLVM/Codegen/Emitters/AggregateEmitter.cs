@@ -623,7 +623,7 @@ internal sealed class AggregateEmitter(
 				return (enumPtr, enumType, false, null);
 			}
 
-			var (parentPtr, parentType, valueProvenance, _) = GetFieldPointer(member.Expression);
+			var (parentPtr, parentType, valueProvenance, _) = GetFieldPointer(member.Expression, precomputedIndex);
 			if (parentType is SliceTypeSymbol sliceType && member.MemberName == "Length")
 			{
 				var structLayout = codegen.Types.Lower(sliceType);

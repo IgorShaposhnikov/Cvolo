@@ -26,7 +26,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	private readonly Dictionary<string, DirectLoan> _indexedLoans = [];
 	private readonly Stack<BlockStatementSyntax> _loanBlocks = [];
 
-	private sealed record DirectLoan(VariableSymbol Root, BlockStatementSyntax Block, BorrowExpressionSyntax Borrow, IndexExpressionSyntax Place);
+	private sealed record DirectLoan(VariableSymbol Root, BlockStatementSyntax Block, BorrowExpressionSyntax Borrow, IndexExpressionSyntax Place, ImmutableArray<int> Fields);
 	private readonly Dictionary<string, (string BorrowedName, bool IsMutable, int LastUseEnd, TextSpan DeclSpan)> _activeRefs = [];
 	private readonly Dictionary<string, HashSet<string>> _parentLocks = [];
 	// Entry snapshots protect outer references from inner-block NLL scans that
@@ -136,7 +136,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 				}
 
 				// Outside the closed direct loan domain keep the existing conservative restrictions.
-				var isIndexBorrow = borrow.Expression is IndexExpressionSyntax;
+				var isIndexBorrow = CapturedIndexLoanDomain.GetIndex(borrow.Expression) is not null;
 				if (isIndexBorrow && _parentLocks.ContainsKey(borrowedName))
 				{
 					context.Diagnostics.Report(context.CurrentUnit!.Context, varDecl.Span,
@@ -165,23 +165,21 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	private DirectLoan? DirectIndexedLoan(VariableDeclarationSyntax declaration, SymbolTable scope)
 	{
 		if (_loanBlocks.Count == 0 || declaration.Initializer is not BorrowExpressionSyntax borrow
-			|| borrow.Expression is not IndexExpressionSyntax { Left: IdentifierExpressionSyntax id } place
+			|| CapturedIndexLoanDomain.GetIndex(borrow.Expression) is not { Left: IdentifierExpressionSyntax id } place
 			|| scope.Lookup(id.Name) is not VariableSymbol
 			{
 				IsGlobal: false, IsHeapAllocated: false, IsMoved: false, IsMutable: true, Origin: OriginKind.Local,
 				Type: ArrayTypeSymbol array
 			} root
-			|| !(ScalarPrimitiveFacts.IsScalar(array.ElementType.Identity)
-				|| array.ElementType is StructTypeSymbol structure && (OwnershipTypeFacts.NeedsDestruction(structure, context)
-					|| structure.IsLayoutComplete && !structure.HasDestructor && structure.EmbeddedType is null
-						&& !structure.IsCanonicalFormatter && structure.ProjectOpenFields is null
-						&& structure.Fields.All(field => !field.IsCycleCut && ScalarPrimitiveFacts.IsScalar(field.Type.Identity))))
+			|| !(CapturedIndexLoanDomain.IsScalarAggregate(array.ElementType, context)
+				|| array.ElementType is StructTypeSymbol structure && OwnershipTypeFacts.NeedsDestruction(structure, context))
+			|| !CapturedIndexLoanDomain.TryGetProjection(context, borrow.Expression, array.ElementType, out var fields, out var target)
 			|| !context.VariableSymbols.TryGetValue(declaration, out var symbol)
-			|| symbol.Type is not PointerTypeSymbol reference || !reference.ReferencedType.Equals(array.ElementType)
+			|| symbol.Type is not PointerTypeSymbol reference || !reference.ReferencedType.Equals(target)
 			|| reference.IsMutable != borrow.IsMutable)
 			return null;
 
-		return new DirectLoan(root, _loanBlocks.Peek(), borrow, place);
+		return new DirectLoan(root, _loanBlocks.Peek(), borrow, place, fields);
 	}
 
 	/// <summary>
@@ -207,7 +205,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 				return false;
 
 			previous.Add(prior);
-			if (!current.Borrow.IsMutable && !loan.IsMutable)
+			if (!current.Borrow.IsMutable && !loan.IsMutable || CapturedIndexLoan.AreFieldsDisjoint(current.Fields, prior.Fields))
 				continue;
 
 			if (MovePathBuilder.TryGetConstantIndex(current.Place.Index, out var currentIndex)
@@ -228,10 +226,10 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 
 		foreach (var prior in previous)
 		{
-			context.ResolvedCapturedIndexLoans.TryAdd(prior.Borrow, new CapturedIndexLoan(prior.Place, []));
+			context.ResolvedCapturedIndexLoans.TryAdd(prior.Borrow, new CapturedIndexLoan(prior.Place, prior.Borrow.Expression, []));
 		}
 
-		context.ResolvedCapturedIndexLoans[current.Borrow] = new CapturedIndexLoan(current.Place, conflicts.ToImmutable());
+		context.ResolvedCapturedIndexLoans[current.Borrow] = new CapturedIndexLoan(current.Place, current.Borrow.Expression, conflicts.ToImmutable());
 		return true;
 	}
 

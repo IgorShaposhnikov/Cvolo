@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -19,6 +21,107 @@ namespace Cvolo.Analysis.Passes.Safety;
 /// </summary>
 internal static class CapturedIndexLoanDomain
 {
+	/// <summary>
+	/// Finds the single indexed backing beneath an ordinary field path.
+	/// </summary>
+	internal static IndexExpressionSyntax? GetIndex(ExpressionSyntax expression)
+	{
+		while (expression is MemberAccessExpressionSyntax { Operator: "." } member)
+		{
+			expression = member.Expression;
+		}
+
+		return expression as IndexExpressionSyntax;
+	}
+
+	/// <summary>
+	/// Admits finite scalar-field Copy aggregates without reference,
+	/// destructor or overlapping variant state.
+	/// </summary>
+	internal static bool IsScalarAggregate(TypeSymbol type, BindingContext context)
+	{
+		var active = new HashSet<TypeIdentity>();
+		return Visit(type);
+
+		bool Visit(TypeSymbol candidate)
+		{
+			if (ScalarPrimitiveFacts.IsScalar(candidate.Identity))
+				return true;
+
+			if (candidate is not StructTypeSymbol { IsLayoutComplete: true, HasDestructor: false } structure
+				|| candidate.Identity.IsDependent || structure.EmbeddedType is not null || structure.IsCanonicalFormatter
+				|| structure.ProjectOpenFields is not null || structure.RequiresProducerLayout
+				|| context.HasInvalidAggregateMembers(structure.Name, isUnion: false)
+				|| OwnershipTypeFacts.HasUserDestructor(structure, context) || !active.Add(candidate.Identity))
+				return false;
+
+			var supported = structure.Fields.All(field => !field.IsCycleCut && Visit(field.Type));
+			active.Remove(candidate.Identity);
+			return supported;
+		}
+	}
+
+	/// <summary>
+	/// Recovers the selected logical field ordinals. A projected loan
+	/// is restricted to a non-owning scalar aggregate.
+	/// </summary>
+	internal static bool TryGetProjection(BindingContext context, ExpressionSyntax expression, TypeSymbol element,
+		out ImmutableArray<int> fields, out TypeSymbol target)
+	{
+		fields = [];
+		target = element;
+		if (expression is IndexExpressionSyntax)
+			return true;
+
+		if (!IsScalarAggregate(element, context))
+			return false;
+
+		var members = new Stack<MemberAccessExpressionSyntax>();
+		while (expression is MemberAccessExpressionSyntax { Operator: "." } member)
+		{
+			members.Push(member);
+			expression = member.Expression;
+		}
+
+		if (expression is not IndexExpressionSyntax)
+			return false;
+
+		var selected = ImmutableArray.CreateBuilder<int>();
+		foreach (var member in members)
+		{
+			if (!TrySelectField(context, member, target, out var ordinal, out var type))
+				return false;
+
+			selected.Add(ordinal);
+			target = type;
+		}
+
+		fields = selected.ToImmutable();
+		return true;
+	}
+
+	/// <summary>
+	/// Validates the selected member identity against its concrete owner.
+	/// </summary>
+	private static bool TrySelectField(BindingContext context, MemberAccessExpressionSyntax member, TypeSymbol owner,
+		out int ordinal, out TypeSymbol type)
+	{
+		ordinal = -1;
+		type = owner;
+		if (owner is not StructTypeSymbol structure
+			|| !context.ResolvedFieldPlaces.TryGetValue(member, out var selected)
+			|| !selected.Owner.Equals(owner.Identity) || selected.Ordinal < 0 || selected.Ordinal >= structure.Fields.Count)
+			return false;
+
+		var field = structure.Fields[selected.Ordinal];
+		if (field.IsCycleCut || !field.Type.Identity.Equals(selected.Type))
+			return false;
+
+		ordinal = selected.Ordinal;
+		type = field.Type;
+		return true;
+	}
+
 	internal static bool IsClosed(BindingContext context, FunctionDeclarationSyntax function, BlockStatementSyntax block, VariableSymbol root)
 	{
 		if (root.Type is not ArrayTypeSymbol array
@@ -26,10 +129,8 @@ internal static class CapturedIndexLoanDomain
 			return false;
 
 		var declarations = block.Statements.OfType<VariableDeclarationSyntax>()
-			.Where(declaration => declaration.Initializer is BorrowExpressionSyntax
-			{
-				Expression: IndexExpressionSyntax { Left: IdentifierExpressionSyntax id }
-			} && id.Name == root.Name).ToArray();
+			.Where(declaration => declaration.Initializer is BorrowExpressionSyntax borrow
+				&& GetIndex(borrow.Expression) is { Left: IdentifierExpressionSyntax id } && id.Name == root.Name).ToArray();
 		if (declarations.Length < 2)
 			return false;
 
@@ -38,8 +139,20 @@ internal static class CapturedIndexLoanDomain
 			|| function.Parameters.Any(parameter => parameter.Name == root.Name || borrowers.Contains(parameter.Name)))
 			return false;
 
-		var indices = declarations.Select(declaration => (IndexExpressionSyntax)((BorrowExpressionSyntax)declaration.Initializer!).Expression)
-			.ToHashSet(ReferenceEqualityComparer.Instance);
+		var indices = new HashSet<IndexExpressionSyntax>(ReferenceEqualityComparer.Instance);
+		var referents = new Dictionary<string, TypeSymbol>(StringComparer.Ordinal);
+		foreach (var declaration in declarations)
+		{
+			var borrow = (BorrowExpressionSyntax)declaration.Initializer!;
+			if (!TryGetProjection(context, borrow.Expression, array.ElementType, out _, out var target)
+				|| !context.VariableSymbols.TryGetValue(declaration, out var symbol)
+				|| symbol.Type is not PointerTypeSymbol reference || !reference.ReferencedType.Equals(target)
+				|| reference.IsMutable != borrow.IsMutable)
+				return false;
+
+			indices.Add(GetIndex(borrow.Expression)!);
+			referents.Add(declaration.Name, target);
+		}
 		var firstBorrow = declarations.Min(declaration => declaration.Span.Start);
 		var ancestors = new List<SyntaxNode>();
 		var rootDeclarations = 0;
@@ -82,11 +195,10 @@ internal static class CapturedIndexLoanDomain
 				}
 				else if (borrowers.Contains(id.Name))
 				{
-					if (array.ElementType is StructTypeSymbol element)
+					var referent = referents[id.Name];
+					if (referent is StructTypeSymbol)
 					{
-						if (parent is not MemberAccessExpressionSyntax member || !ReferenceEquals(member.Expression, id)
-							|| element.FindField(member.MemberName) is not { } field || !ScalarPrimitiveFacts.IsScalar(field.Type.Identity)
-							|| !IsScalarUse(member, ancestors.Count - 2))
+						if (!IsScalarMemberUse(id, referent))
 							return false;
 					}
 					else if (!IsDirectScalarRead(id))
@@ -123,6 +235,27 @@ internal static class CapturedIndexLoanDomain
 			return ancestors.Count >= 3 && ancestors[^2] is BinaryExpressionSyntax { Operator: "=" } assignment
 				&& ReferenceEquals(assignment.Left, index) && ancestors[^3] is ExpressionStatementSyntax
 				&& ancestors.All(node => node is not BorrowExpressionSyntax);
+		}
+
+		// Follow the selected field chain until a scalar value is reached.
+		bool IsScalarMemberUse(IdentifierExpressionSyntax identifier, TypeSymbol referent)
+		{
+			ExpressionSyntax operand = identifier;
+			var type = referent;
+			var index = ancestors.Count - 1;
+			while (index >= 0 && ancestors[index] is MemberAccessExpressionSyntax { Operator: "." } member
+				&& ReferenceEquals(member.Expression, operand))
+			{
+				if (!TrySelectField(context, member, type, out _, out var fieldType))
+					return false;
+
+				type = fieldType;
+				operand = member;
+				index--;
+			}
+
+			return !ReferenceEquals(operand, identifier) && ScalarPrimitiveFacts.IsScalar(type.Identity)
+				&& IsScalarUse(operand, index);
 		}
 
 		// Direct scalar references may be read as values, not retained

@@ -1969,7 +1969,7 @@ internal sealed class ExpressionEmitter(
 				throw new InvalidOperationException("Captured loan has no direct array backing.");
 
 			var evaluated = Emit(loan.Place.Index);
-			var (address, _, _, _) = aggregates.GetFieldPointer(loan.Place, evaluated);
+			var (address, _, _, _) = aggregates.GetFieldPointer(loan.Projection, evaluated);
 			var captured = IndexNormalizer.ToI32AfterBoundsCheck(Builder, evaluated);
 			if (cleanup.TypeRequiresDestruction(array.ElementType))
 			{

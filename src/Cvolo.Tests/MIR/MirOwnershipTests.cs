@@ -573,6 +573,12 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[InlineData("CapturedCopyStructIndexLoans", "Calculate", 1)]
 	[InlineData("CapturedCopyStructIndexLoans", "KnownDistinct", 0)]
 	[InlineData("CapturedCopyStructIndexLoans", "ReadOnly", 0)]
+	[InlineData("CapturedProjectedIndexLoans", "Calculate", 1)]
+	[InlineData("CapturedProjectedIndexLoans", "KnownDistinct", 0)]
+	[InlineData("CapturedProjectedIndexLoans", "ReadOnly", 0)]
+	[InlineData("CapturedProjectedIndexLoans", "Siblings", 0)]
+	[InlineData("CapturedProjectedIndexLoans", "Ancestor", 1)]
+	[InlineData("CapturedProjectedIndexLoans", "NestedWhole", 1)]
 	public void CopyArrayLoansNeedNoAvailabilityGuard(string fixture, string function, int conflicts)
 	{
 		var (hir, graph) = Lower(fixture, function);

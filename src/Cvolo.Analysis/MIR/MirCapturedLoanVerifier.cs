@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -14,7 +15,7 @@ internal static class MirCapturedLoanVerifier
 	internal static bool IsValid(MirBody body, MirControlFlow flow, MirFlowPosition position, int ordinal, MirBorrow borrow,
 		MirReferenceOrigins origins, ImmutableHashSet<MirValueId> liveValues, ImmutableHashSet<HirLocalId> liveSlots)
 	{
-		if (MirDirectPlace.Resolve(body, borrow.Place) is not { } current || current.Projections.Length != 1)
+		if (MirDirectPlace.Resolve(body, borrow.Place) is not { } current || !IsCapturedPath(current))
 			return false;
 
 		// The new result is not a prior live handle. A stale value of
@@ -45,15 +46,20 @@ internal static class MirCapturedLoanVerifier
 				continue;
 
 			if (MirDirectPlace.Resolve(body, previous.Place) is not { } prior
-				|| prior.Local != current.Local || prior.Projections.Length != 1)
+				|| prior.Local != current.Local || !IsCapturedPath(prior))
 				return false;
 
 			if (!previous.CapturesIndex)
 				return false;
 
+			// Field suffixes are selected logical ordinals. Sibling regions
+			// cannot overlap even if the evaluated indices are equal.
+			if (CapturedIndexLoan.AreFieldsDisjoint(FieldPath(current), FieldPath(prior)))
+				continue;
+
 			if (!current.HasDynamicIndex && !prior.HasDynamicIndex)
 			{
-				if (current.Relate(prior) == MirLogicalRelation.Identical)
+				if (current.Projections[0].Ordinal == prior.Projections[0].Ordinal)
 					return false;
 
 				continue;
@@ -64,5 +70,24 @@ internal static class MirCapturedLoanVerifier
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// Only one evaluated array index followed by ordinary struct fields
+	/// participates in this bounded proof.
+	/// </summary>
+	private static bool IsCapturedPath(MirDirectPlace place)
+	{
+		return !place.Projections.IsEmpty
+			&& place.Projections[0].Kind is MirProjectionKind.FixedIndex or MirProjectionKind.DynamicIndex
+			&& place.Projections.Skip(1).All(projection => projection.Kind == MirProjectionKind.Field);
+	}
+
+	/// <summary>
+	/// Extracts the already verified field suffix independently of the index.
+	/// </summary>
+	private static ImmutableArray<int> FieldPath(MirDirectPlace place)
+	{
+		return [.. place.Projections.Skip(1).Select(projection => projection.Ordinal)];
 	}
 }

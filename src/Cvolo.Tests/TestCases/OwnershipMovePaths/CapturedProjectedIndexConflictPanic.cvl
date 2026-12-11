@@ -1,0 +1,37 @@
+/// <summary>
+/// Feature: P04 rejects a dynamic overlap between a nested aggregate loan
+/// and a descendant field loan using the originally captured index.
+/// </summary>
+using System;
+
+struct Inner
+{
+	int X;
+	int Y;
+}
+
+struct Outer
+{
+	Inner Value;
+}
+
+int Calculate(int firstIndex, int secondIndex)
+{
+	var Outer[2] values =
+	{
+		Outer { Value: Inner { X: 10, Y: 20 } },
+		Outer { Value: Inner { X: 20, Y: 40 } }
+	};
+	var i = firstIndex;
+	refvar Inner first = refvar values[i].Value;
+	i = 1;
+	ref second = ref values[secondIndex].Value.X;
+	return first.X + second;
+}
+
+int main()
+{
+	int result = Calculate(0, 0);
+	Console.WriteLine("after-loan");
+	return result;
+}

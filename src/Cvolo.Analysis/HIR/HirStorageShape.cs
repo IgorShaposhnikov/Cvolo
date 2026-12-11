@@ -96,7 +96,7 @@ internal static class HirCopyableCallValue
 	/// Owners, references and pointer-bearing aggregates require separate
 	/// transport and lifetime contracts.
 	/// </summary>
-	internal static bool Supports(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	internal static bool Supports(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums = true)
 	{
 		var active = new HashSet<TypeIdentity>();
 		var verified = new HashSet<TypeIdentity>();
@@ -115,7 +115,7 @@ internal static class HirCopyableCallValue
 
 			var valid = shapes.GetValueOrDefault(candidate) switch
 			{
-				HirEnumShape enumeration => enumeration.Type.Equals(candidate),
+				HirEnumShape enumeration => includeEnums && enumeration.Type.Equals(candidate),
 				HirStructShape { Destructor: null } structure => structure.Type.Equals(candidate)
 					&& !structure.Fields.IsDefault && structure.Fields.All(field => Visit(field.Type)),
 				_ => false

@@ -2002,9 +2002,7 @@ internal static class HirVerifier
 		if (!borrow.CapturesIndex)
 			return true;
 
-		if (place is not HirIndexPlace index || !(IsOwned(body, index.Type) || ScalarPrimitiveFacts.IsScalar(index.Type)
-			|| body.StorageShapes.GetValueOrDefault(index.Type) is HirStructShape { Destructor: null } structure
-				&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+		if (CapturedIndex(place, out var fields) is not { } index
 			|| body.GetOperation(index.Receiver) is not HirLocalPlace root || !root.IsWritable
 			|| body.Locals[root.Local.Ordinal].IsParameter
 			|| borrow.ConflictingLoans.Distinct().Count() != borrow.ConflictingLoans.Length)
@@ -2015,14 +2013,35 @@ internal static class HirVerifier
 			if (!ReferenceEquals(earlier.Revision, body.Revision) || earlier.Ordinal < 0 || earlier.Ordinal >= borrow.Id.Ordinal
 				|| body.GetOperation(earlier) is not HirBorrow { CapturesIndex: true } prior
 				|| !borrow.IsMutable && !prior.IsMutable
-				|| body.GetOperation(prior.Place) is not HirIndexPlace priorIndex
+				|| body.GetOperation(prior.Place) is not HirPlace priorPlace
+				|| CapturedIndex(priorPlace, out var priorFields) is not { } priorIndex
 				|| body.GetOperation(priorIndex.Receiver) is not HirLocalPlace priorRoot
 				|| priorRoot.Local != root.Local || priorIndex.Extent != index.Extent || !priorIndex.Type.Equals(index.Type)
+				|| CapturedIndexLoan.AreFieldsDisjoint(fields, priorFields)
 				|| body.GetOperation(index.Index) is HirInteger && body.GetOperation(priorIndex.Index) is HirInteger)
 				return false;
 		}
 
 		return true;
+
+		// Only ordinary field projections of scalar Copy elements may
+		// extend a captured index. Owners retain the whole-slot contract.
+		HirIndexPlace? CapturedIndex(HirPlace candidate, out ImmutableArray<int> path)
+		{
+			var suffix = new Stack<int>();
+			while (candidate is HirFieldPlace field && body.GetOperation(field.Receiver) is HirPlace receiver)
+			{
+				suffix.Push(field.FieldOrdinal);
+				candidate = receiver;
+			}
+
+			path = [.. suffix];
+			if (candidate is not HirIndexPlace selected)
+				return null;
+
+			return HirCopyableCallValue.Supports(selected.Type, body.StorageShapes, includeEnums: false)
+				|| path.IsEmpty && IsOwned(body, selected.Type) ? selected : null;
+		}
 	}
 
 	private static bool IsOwned(HirBody body, TypeIdentity type)
