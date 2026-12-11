@@ -94,8 +94,8 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		var forwarding = Lower(context, "Forward");
 		var forwarded = Assert.Single(forwarding.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
 		Assert.Equal(target.Signature.Callable, forwarded.Selection.Signature.Callable);
-		var argument = Assert.Single(forwarded.Arguments);
-		var reborrow = Assert.IsType<MirBorrow>(forwarding.Blocks[argument.Block.Ordinal].Instructions[argument.Ordinal]);
+		var forwardedArgument = Assert.Single(forwarded.Arguments);
+		var reborrow = Assert.IsType<MirBorrow>(forwarding.Blocks[forwardedArgument.Block.Ordinal].Instructions[forwardedArgument.Ordinal]);
 		var referent = Assert.IsType<MirDereferenceAddress>(forwarding.Blocks[reborrow.Place.Block.Ordinal].Instructions[reborrow.Place.Ordinal]);
 		var descriptor = Assert.IsType<MirRead>(forwarding.Blocks[referent.Reference.Block.Ordinal].Instructions[referent.Reference.Ordinal]);
 		var slot = Assert.IsType<MirLocalAddress>(forwarding.Blocks[descriptor.Place.Block.Ordinal].Instructions[descriptor.Place.Ordinal]);
@@ -136,6 +136,32 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.False(state.Origins.Locals.ContainsKey(roots[1]));
 		Assert.Equal(complete, state.Origins.Locals.ContainsKey(roots[0]));
 		Assert.True(state.Origins.Values[call.Arguments[1]].Equivalent(second));
+	}
+
+	/// <summary>
+	/// A read-only forwarded parameter retains its original capability
+	/// and the selected read-only callee preserves all caller facts.
+	/// </summary>
+	[Fact]
+	public void ReadOnlyForwardingRetainsParameterCapability()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundBorrowedCallEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var graph = Lower(context, "ForwardRead");
+		var target = Lower(context, "Read");
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
+		Assert.Equal(target.Signature.Callable, call.Selection.Signature.Callable);
+		var argument = Assert.Single(call.Arguments);
+		var borrow = Assert.IsType<MirBorrow>(graph.Blocks[argument.Block.Ordinal].Instructions[argument.Ordinal]);
+		Assert.False(borrow.IsMutable);
+		var referent = Assert.IsType<MirDereferenceAddress>(graph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]);
+		Assert.False(referent.IsWritable);
+		var read = Assert.IsType<MirRead>(graph.Blocks[referent.Reference.Block.Ordinal].Instructions[referent.Reference.Ordinal]);
+		var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]);
+		Assert.Equal(0, slot.Local.Ordinal);
+		var effects = MirCallEffects.Analyze(context);
+		Assert.True(effects.PreservesLocalFacts(graph, call));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
 	}
 
 	/// <summary>

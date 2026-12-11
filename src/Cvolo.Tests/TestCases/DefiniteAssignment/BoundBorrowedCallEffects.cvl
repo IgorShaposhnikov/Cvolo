@@ -55,7 +55,32 @@ int CalculateReceiver()
     return observed + second.X - 6;
 }
 
+int Read(ref Pair item)
+{
+    return item.X;
+}
+
+int ForwardRead(ref Pair item)
+{
+    return Read(ref item);
+}
+
+int CalculateRead()
+{
+    Pair item(X: 7, Y: 9);
+    return ForwardRead(ref item) - 7;
+}
+
 int main()
 {
-    return Calculate() + CalculateReceiver();
+    if (Calculate() != 0)
+        return 1;
+
+    if (CalculateReceiver() != 0)
+        return 2;
+
+    if (CalculateRead() != 0)
+        return 3;
+
+    return 0;
 }
