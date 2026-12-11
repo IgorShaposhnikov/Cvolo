@@ -151,6 +151,15 @@ public sealed class ConcurrencyTests
 			Assert.Contains(expectedB.Candidates, c => c.Label == "Beta");
 			Assert.DoesNotContain(expectedB.Candidates, c => c.Label == "Alpha");
 
+			var alpha = Assert.Single(expectedA.Candidates, candidate => candidate.Label == "Alpha");
+			var beta = Assert.Single(expectedB.Candidates, candidate => candidate.Label == "Beta");
+			Assert.NotNull(alpha.ItemId);
+			Assert.NotNull(beta.ItemId);
+			var resolvedA = snapshot.ResolveCompletion(alpha.ItemId.Value);
+			var resolvedB = snapshot.ResolveCompletion(beta.ItemId.Value);
+			Assert.NotNull(resolvedA);
+			Assert.NotNull(resolvedB);
+
 			Parallel.For(0, 64, i =>
 			{
 				var actual = (i & 1) == 0
@@ -160,6 +169,10 @@ public sealed class ConcurrencyTests
 
 				Assert.Equal(expected.ReplacementRange, actual.ReplacementRange);
 				Assert.True(expected.Candidates.SequenceEqual(actual.Candidates));
+				var resolved = (i & 1) == 0
+					? snapshot.ResolveCompletion(beta.ItemId.Value)
+					: snapshot.ResolveCompletion(alpha.ItemId.Value);
+				Assert.Equal((i & 1) == 0 ? resolvedB : resolvedA, resolved);
 			});
 
 			var afterA = documentA.GetCompletions(positionA);
