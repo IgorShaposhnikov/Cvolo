@@ -1,3 +1,4 @@
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Safety;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -20,6 +21,7 @@ namespace Cvolo.Analysis.Ownership;
 internal sealed class OwnershipAnalyzer(BindingContext context)
 {
 	private readonly SafetyExpressionFacts _facts = new(context);
+	private MirCallEffects? _heapReturnEffects;
 	private readonly Dictionary<MovePath, OwnershipState> _state = new();
 	private int _repeatedDepth;
 
@@ -81,7 +83,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 		AnalyzeBlock(context.GetExecutableBody(func.Body), scope);
 		context.DirectHeapReturnPlans.Remove(func);
-		if (DirectHeapReturnPlan.TryBind(context, func) is { } heapReturns)
+		if (DirectHeapReturnPlan.TryBind(context, func, () => _heapReturnEffects ??= MirCallEffects.Analyze(context)) is { } heapReturns)
 			context.DirectHeapReturnPlans.Add(func, heapReturns);
 	}
 

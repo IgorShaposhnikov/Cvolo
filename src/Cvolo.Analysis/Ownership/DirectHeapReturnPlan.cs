@@ -1,3 +1,5 @@
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -79,8 +81,8 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// While and for loops require invariant outer backing facts at every
 /// continuing or breaking edge; iteration-local activations cannot escape
 /// such edges. A for initializer has a separate enclosing activation.
-/// Selected scalar payload stores preserve backing identity. Calls,
-/// ownership-changing mutation and captures remain opaque.
+/// Selected scalar payload stores and closed non-retaining calls preserve
+/// backing identity. Opaque calls, ownership-changing mutation and captures are excluded.
 /// The selected declaration is the owner, not the reference result type.
 /// </summary>
 internal static class DirectHeapReturnPlan
@@ -149,7 +151,8 @@ internal static class DirectHeapReturnPlan
 		}
 	}
 
-	internal static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? TryBind(BindingContext context, FunctionDeclarationSyntax function)
+	internal static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? TryBind(BindingContext context, FunctionDeclarationSyntax function,
+		Func<MirCallEffects> getEffects)
 	{
 		if (context.Diagnostics.HasErrors
 			|| !context.DeclaredFunctionSymbols.TryGetValue(function, out var callable)
@@ -439,6 +442,9 @@ internal static class DirectHeapReturnPlan
 					when IsHeapScalarStore(payloadStore):
 					return true;
 
+				case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
+					return IsBackingPreservingCall(call);
+
 				case IfStatementSyntax branch:
 					return ScalarType(branch.Condition)?.Equals(TypeSymbol.Bool) == true && BindBranch(branch);
 
@@ -599,6 +605,67 @@ internal static class DirectHeapReturnPlan
 			return receiverType is StructTypeSymbol structure && field.Owner.Equals(structure.Identity)
 				&& field.Ordinal >= 0 && field.Ordinal < structure.Fields.Count
 				&& !structure.Fields[field.Ordinal].IsCycleCut && structure.Fields[field.Ordinal].Type.Equals(valueType);
+		}
+
+		// Only actual selected arguments with scalar payloads or complete
+		// local backing identity enter a closed safe non-retaining call.
+		// Neither the signature nor a may-write summary alone authorizes it.
+		bool IsBackingPreservingCall(CallExpressionSyntax call)
+		{
+			if (context.GetCallSelection(call) is not { Kind: CallableKind.Free, ReceiverParameterCount: 0 } selection
+				|| selection.IsNative || selection.IsDelegate || selection.IsVariadic || selection.Intrinsic is not null
+				|| !selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+				|| context.GetSelectedCallParameterTypes(call) is not { } types
+				|| context.GetEffectiveCallArguments(call) is not { } operands
+				|| selection.WrittenArgumentCount != operands.Count || selection.Arguments.Length != operands.Count
+				|| types.Count != operands.Count)
+				return false;
+
+			for (var index = 0; index < operands.Count; index++)
+			{
+				var operand = operands[index];
+				var type = types[index];
+				var selected = selection.Arguments[index];
+				if (selected.Default is not null || selected.ParameterOrdinal != index
+					|| selected.Conversion is not { Source: { } source, Target: { } target } conversion
+					|| !target.Equals(type.Identity))
+					return false;
+
+				if (type is not PointerTypeSymbol reference)
+				{
+					if (!IsControlScalar(type) || selected.PassingMode != HirPassingMode.Value
+						|| conversion.Kind != CallArgumentConversionKind.Identity || !source.Equals(target)
+						|| ScalarType(operand)?.Equals(type) != true)
+						return false;
+
+					continue;
+				}
+
+				if (!(IsControlScalar(reference.ReferencedType) || reference.ReferencedType is StructTypeSymbol structure
+					&& !OwnershipTypeFacts.NeedsDestruction(structure, context)
+					&& structure.Fields.All(field => !field.IsCycleCut && IsControlScalar(field.Type))))
+					return false;
+
+				if (selected.PassingMode != BindingContext.PassingMode(reference))
+					return false;
+
+				if (operand is BorrowExpressionSyntax { Expression: IdentifierExpressionSyntax name } borrow
+					&& aliases.TryGetValue(name.Name, out var existing))
+				{
+					if (borrow.IsMutable != reference.IsMutable || !existing.Type.Equals(reference)
+						|| conversion.Kind != CallArgumentConversionKind.Dereference
+						|| !source.MatchesReference(target, borrow.IsMutable)
+						|| ResolveReference(name, reference) is null)
+						return false;
+				}
+				else if (conversion.Kind != CallArgumentConversionKind.Identity || !source.Equals(target)
+					|| ResolveReference(operand, reference) is null)
+				{
+					return false;
+				}
+			}
+
+			return getEffects().ProvesBackingPreservingCall(selection);
 		}
 
 		// Scalar control is independent of backing only when every operand

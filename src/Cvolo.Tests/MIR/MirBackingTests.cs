@@ -165,6 +165,48 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Actual closed source implementations may modify scalar payloads
+	/// without retaining or replacing their allocation. Missing leaf
+	/// evidence must not authorize the same selected call signature.
+	/// </summary>
+	[Fact]
+	public void ClosedHeapLoanCallsPreserveActualBacking()
+	{
+		var (_, context) = AnalyzeProject("Memory/CalledHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
+		var source = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(candidate => candidate.Name != "Update"));
+		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(source));
+		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(source, missing));
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(source, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(MirStructuralVerifier.IsValid(graph, missing));
+		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
+		Assert.Equal(2, calls.Length);
+		Assert.All(calls, call =>
+		{
+			Assert.True(effects.ProvesBackingPreservingCall(call.Selection));
+			Assert.False(effects.ProvesNonRetainingLoanCall(call.Selection));
+			Assert.False(missing.ProvesBackingPreservingCall(call.Selection));
+		});
+
+		var owners = source.Body.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirReturn));
+		foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn))
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var site = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[site.Block.Ordinal].Instructions[site.Ordinal]);
+			Assert.Contains(owner.Local, owners.Take(2).Select(item => item.Local));
+			Assert.Equal(owners.Reverse().Where(item => item.Local != owner.Local).Select(item => (HirLocalId?)item.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+		}
+	}
+
+	/// <summary>
 	/// Pure descriptor copies after a conflicting rebind execute on
 	/// the original predecessor, with separate lexical identities.
 	/// Neither alternative may transfer the other reservation.

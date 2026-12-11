@@ -281,6 +281,10 @@ internal static class MirCleanupActivationVerifier
 		var valueLiveness = MirValueLiveness.Analyze(body, transitions);
 		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
 		var capturedRoots = MirCapturedLoanVerifier.CapturedRoots(body);
+		var exactBackingTransfer = body.Blocks.Any(block => block.Terminator is MirReturn { TransferredBackings.IsEmpty: false });
+		var heapRoots = exactBackingTransfer
+			? body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet()
+			: ImmutableHashSet<HirLocalId>.Empty;
 		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
@@ -296,6 +300,9 @@ internal static class MirCleanupActivationVerifier
 				if (checksLifetime && instruction is MirBorrow { CapturesIndex: true } borrow
 					&& !MirCapturedLoanVerifier.IsValid(body, flow, position, ordinal, borrow, arrays.Origins,
 						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
+					return false;
+
+				if (exactBackingTransfer && !VerifyBackingTransferCall(body, instruction, arrays.Origins, heapRoots, effects))
 					return false;
 
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
@@ -534,4 +541,35 @@ internal static class MirCleanupActivationVerifier
 				&& pair.Value.Fields.SetEquals(other.Fields));
 		}
 	}
+	/// <summary>
+	/// An exact backing-transfer body cannot rely on an opaque call
+	/// to keep its allocations private. The bounded source contract
+	/// permits only closed scalar/borrowed void invocations, with actual
+	/// complete live heap origins for borrowed arguments.
+	/// </summary>
+	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins,
+		ImmutableHashSet<HirLocalId> heapRoots, MirCallEffects? effects)
+	{
+		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
+			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
+			return true;
+
+		if (instruction is not MirInvoke { Receiver: null } call || effects?.ProvesBackingPreservingCall(body, call) != true)
+			return false;
+
+		for (var index = 0; index < call.Arguments.Length; index++)
+		{
+			var parameter = call.Selection.Signature.Parameters[index];
+			if (parameter.PassingMode == HirPassingMode.Value)
+				continue;
+
+			if (!origins.Values.TryGetValue(call.Arguments[index], out var origin)
+				|| !origin.IsComplete || origin.MayBeExpired || origin.Roots.Count != 1
+				|| !origin.Roots.IsSubsetOf(heapRoots) || !origin.RequiredRoots.SetEquals(origin.Roots))
+				return false;
+		}
+
+		return true;
+	}
+
 }

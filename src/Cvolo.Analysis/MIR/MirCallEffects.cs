@@ -24,6 +24,7 @@ internal sealed class MirCallEffects
 	private const int ReadOnlyCapture = -2;
 
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
+	private readonly ImmutableHashSet<TypeIdentity> _nonRetaining;
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _childDestructors;
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _consoleWrites;
 	private readonly ImmutableDictionary<HirBodyRevision, HirBody> _sources;
@@ -34,9 +35,10 @@ internal sealed class MirCallEffects
 	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableDictionary<TypeIdentity, MirBody> childDestructors,
 		ImmutableDictionary<TypeIdentity, MirBody> consoleWrites, ImmutableDictionary<HirBodyRevision, HirBody> sources,
 		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> accesses,
-		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results)
+		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results, ImmutableHashSet<TypeIdentity> nonRetaining)
 	{
 		_candidates = candidates;
+		_nonRetaining = nonRetaining;
 		_childDestructors = childDestructors;
 		_consoleWrites = consoleWrites;
 		_sources = sources;
@@ -58,6 +60,7 @@ internal sealed class MirCallEffects
 		var destructorSources = new List<HirBody>();
 		var consoleWrites = new Dictionary<TypeIdentity, MirBody>();
 		var ambiguous = new HashSet<TypeIdentity>();
+		var safeDefinitions = new HashSet<TypeIdentity>();
 		var ambiguousChildren = new HashSet<TypeIdentity>();
 		var ambiguousConsole = new HashSet<TypeIdentity>();
 		var sources = ImmutableDictionary.CreateBuilder<HirBodyRevision, HirBody>();
@@ -101,8 +104,13 @@ internal sealed class MirCallEffects
 					ambiguousConsole.Add(graph.Signature.Callable);
 				}
 
-				if (IsCandidate(graph) && !candidates.TryAdd(graph.Signature.Callable, graph))
-					ambiguous.Add(graph.Signature.Callable);
+				if (IsCandidate(graph))
+				{
+					if (!candidates.TryAdd(graph.Signature.Callable, graph))
+						ambiguous.Add(graph.Signature.Callable);
+					else if (symbol.SafetyTier == SafetyTier.Safe)
+						safeDefinitions.Add(graph.Signature.Callable);
+				}
 			}
 		}
 
@@ -135,6 +143,29 @@ internal sealed class MirCallEffects
 					continue;
 
 				candidates.Remove(identity);
+				changed = true;
+			}
+		}
+		while (changed);
+
+		// Non-retention needs a stricter closed vocabulary than may-write.
+		// Intrinsics and callable formations/invocations have independent
+		// contracts; a scalar result or empty write summary alone cannot
+		// authorize retaining or publishing a borrowed descriptor.
+		var nonRetaining = candidates.Where(pair => safeDefinitions.Contains(pair.Key)
+			&& pair.Value.Blocks.SelectMany(block => block.Instructions)
+				.All(instruction => instruction is not (MirIntrinsic or MirFunctionDelegate or MirDelegateInvoke)))
+			.Select(pair => pair.Key).ToHashSet();
+		do
+		{
+			changed = false;
+			foreach (var identity in nonRetaining.ToArray())
+			{
+				if (candidates[identity].Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>())
+					.All(call => nonRetaining.Contains(call.Selection.Signature.Callable)))
+					continue;
+
+				nonRetaining.Remove(identity);
 				changed = true;
 			}
 		}
@@ -198,7 +229,7 @@ internal sealed class MirCallEffects
 		{
 			return new MirCallEffects(candidates.ToImmutableDictionary(), childDestructors.ToImmutableDictionary(),
 				consoleWrites.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(),
-				accesses.ToImmutableDictionary(), results.ToImmutable());
+				accesses.ToImmutableDictionary(), results.ToImmutable(), nonRetaining.ToImmutableHashSet());
 		}
 	}
 
@@ -752,10 +783,31 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal bool ProvesNonRetainingLoanCall(HirCallSelection selection)
 	{
+		return ProvesBackingPreservingCall(selection) && _writes[selection.Signature.Callable].IsEmpty;
+	}
+
+	/// <summary>
+	/// A selected closed safe call may read or write scalar payloads
+	/// through its parameters, but cannot replace, publish or consume a
+	/// reference descriptor or its backing. This is not a purity proof.
+	/// Callers must independently establish actual argument provenance.
+	/// </summary>
+	internal bool ProvesBackingPreservingCall(HirCallSelection selection)
+	{
 		return selection.Kind == CallableKind.Free && selection.ReceiverParameterCount == 0
 			&& selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
-			&& Matches(_candidates, selection, hasReceiver: false)
-			&& _writes[selection.Signature.Callable].IsEmpty;
+			&& _nonRetaining.Contains(selection.Signature.Callable)
+			&& Matches(_candidates, selection, hasReceiver: false);
+	}
+
+	/// <summary>
+	/// Revalidates a backing-preserving invocation against the analyzed
+	/// caller publication, not merely its selected target signature.
+	/// </summary>
+	internal bool ProvesBackingPreservingCall(MirBody caller, MirInvoke call)
+	{
+		return _sources.ContainsKey(caller.SourceRevision) && call.Receiver is null
+			&& ProvesBackingPreservingCall(call.Selection);
 	}
 
 	/// <summary>
