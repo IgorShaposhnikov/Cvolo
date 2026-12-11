@@ -1931,6 +1931,74 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.TryVerifySymbolic(altered, out _));
 	}
 
+	/// <summary>
+	/// A whole struct or destructor-bearing owner moved on one incoming
+	/// path cannot be consumed again as a definitely available root.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundOwnedTransfer", 0)]
+	[InlineData("BoundNestedOwnerStateTransfer", 0)]
+	[InlineData("BoundNestedOwnerStateTransfer", 1)]
+	public void RejectsConditionallyMovedRoot(string file, int moveIndex)
+	{
+		var (_, graph) = Lower(file, "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var move = block.Instructions.OfType<MirStageMove>().ElementAt(moveIndex);
+		var place = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, move.Source));
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var initial = MirArrayStateFlow.Snapshot.Empty;
+		var conditional = MirArrayStateFlow.Mask.Moved.Join(MirArrayStateFlow.Mask.Live);
+		Assert.True(conditional.RootMayBeMoved);
+		Assert.False(conditional.RootMoved);
+		var state = initial with { Locals = initial.Locals.Add(place.Local, conditional) };
+		Assert.False(flow.Apply(block, block.Instructions.IndexOf(move), [], ref state, true));
+	}
+
+	/// <summary>
+	/// A known live tagged payload cannot be discarded by forging a
+	/// no-cleanup replacement. The existing valid tag-aware transaction
+	/// remains unchanged, including transitions to empty variants.
+	/// </summary>
+	[Theory]
+	[InlineData("CalculateUnion")]
+	[InlineData("CalculateOption")]
+	[InlineData("CalculateResult")]
+	public void RejectsMissingActivePayloadCleanup(string name)
+	{
+		var (_, graph) = Lower("BoundOwnedTagged", name);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var begin = block.Instructions.OfType<MirBeginReplacement>().First();
+		var altered = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(begin), altered) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }, out _));
+	}
+
+	/// <summary>
+	/// A fixed-slot installation without cleanup is valid only when the
+	/// old slot is not proved live. A dynamic slot cannot omit cleanup
+	/// when all possible destinations are live.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundConditionalOwnedArray", true)]
+	[InlineData("BoundConditionalOwnedArray", false)]
+	[InlineData("BoundDynamicOwnedArray", true)]
+	[InlineData("BoundDynamicOwnedArray", false)]
+	public void ArrayReplacementChecksKnownOldSlot(string file, bool live)
+	{
+		var (_, graph) = Lower(file, "Calculate");
+		var block = graph.Blocks.First(candidate => candidate.Instructions.OfType<MirBeginReplacement>().Any());
+		var begin = block.Instructions.OfType<MirBeginReplacement>().First();
+		var place = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, begin.Destination));
+		var altered = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+		var ordinal = block.Instructions.IndexOf(begin);
+		block = block with { Instructions = block.Instructions.SetItem(ordinal, altered) };
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) };
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var initial = MirArrayStateFlow.Snapshot.Empty;
+		var state = initial with { Locals = initial.Locals.Add(place.Local, live ? MirArrayStateFlow.Mask.Live : MirArrayStateFlow.Mask.Unavailable) };
+		Assert.Equal(!live, flow.Apply(block, ordinal, [], ref state, true));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
