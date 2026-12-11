@@ -144,6 +144,32 @@ int NestedExplicit(int input, int offset)
 	return value;
 }
 
+int NestedArrow(int input, int offset)
+{
+	var int value = 0;
+	try
+	{
+		defer Record(4);
+		int recovered = ReadExplicit(input) catch (error) =>
+		{
+			defer Record(7);
+			return Recover();
+		};
+		value = Read(recovered + offset);
+		Record(6);
+	}
+	catch (CompositionFailure)
+	{
+		Record(5);
+	}
+	finally
+	{
+		Record(8);
+	}
+
+	return value;
+}
+
 int main()
 {
 	if (ArrowValue(-1) != 7 || trace != 15234)
@@ -225,6 +251,24 @@ int main()
 	if (NestedExplicit(5, 0) != 5 || trace != 11648)
 	{
 		return 13;
+	}
+
+	trace = 0;
+	if (NestedArrow(-1, 0) != 7 || trace != 1271648)
+	{
+		return 14;
+	}
+
+	trace = 0;
+	if (NestedArrow(-1, -8) != 0 || trace != 1271458)
+	{
+		return 15;
+	}
+
+	trace = 0;
+	if (NestedArrow(5, 0) != 5 || trace != 11648)
+	{
+		return 16;
 	}
 
 	return 0;

@@ -1702,6 +1702,41 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(join.Instructions[index + 3]).Destination);
 	}
 
+	/// <summary>
+	/// An owned Err consumed by an explicit arrow is cleaned on its local
+	/// edge. It cannot become an owner of the enclosing checked error slot.
+	/// </summary>
+	[Fact]
+	public void NestedArrowConsumesResourceErrorBeforeNextCheckedStep()
+	{
+		var (hir, graph) = Lower("BoundResourceCatchHandlers", "NestedError", prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var handler = Assert.IsType<HirRegion>(catcher.Handler);
+		var binding = catcher.ErrorBinding!.Value;
+		var step = Assert.Single(hir.Operations.OfType<HirTryStep>());
+		Assert.NotEqual(hir.Locals[binding.Ordinal].Type, Assert.Single(attempt.ErrorAlternatives));
+		Assert.Equal(step.Selection.Shape.Err.Payload, Assert.Single(attempt.ErrorAlternatives));
+		var call = Assert.IsType<HirCall>(hir.GetOperation(catcher.Operand));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>(),
+			guard => ReferenceEquals(Assert.IsType<MirInvoke>(Value(graph, guard.Result)).Selection, call.Selection));
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		Assert.Equal(handler.Id, err.Scope);
+		var payload = Assert.Single(err.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(branch.Result, payload.Result);
+		Assert.Equal(new MirValueId(err.Id, err.Instructions.IndexOf(payload)),
+			Assert.Single(err.Instructions.OfType<MirInitialize>(), initialization => initialization.Local == binding).Value);
+		var edge = Assert.IsType<MirGoto>(err.Terminator).Edge;
+		Assert.Equal(handler.Id, Assert.Single(edge.ExitedScopes));
+		Assert.Equal(attempt.Body.Id, graph.Blocks[edge.Target.Ordinal].Scope);
+		Assert.Equal(2, handler.OwnedCleanup.Length);
+		Assert.Equal(binding, handler.OwnedCleanup[^1]);
+		Assert.Equal(handler.OwnedCleanup.ToArray(),
+			graph.ExitCleanup[new MirExitSite(err.Id, edge.Target)].Select(action => action.Local).ToArray());
+		Assert.DoesNotContain(binding, attempt.Body.OwnedCleanup);
+		Assert.DoesNotContain(err.Instructions, instruction => instruction is MirDiscardOwner discard && discard.Value == branch.Result);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

@@ -161,13 +161,19 @@ public sealed class TryCatchRewriter(
 				|| node is ContinueStatementSyntax { Label: not null }))
 				return false;
 
-			// Explicit literal catch statements consume their own Result,
-			// not a checked alternative of this try. Do not yet admit an
-			// arrow body, a catch return or a catch cloned into finally.
-			if (bodyNodes.Any(node => node is CatchExpressionSyntax { Lambda: not null }
-				|| node is ReturnStatementSyntax { Expression: CatchExpressionSyntax })
+			// Explicit catches consume their own Result, not a checked
+			// alternative. Arrow tails produce a value without exiting this
+			// try. Return seams and cloned finally occurrences still require
+			// their own staging and identity contracts.
+			if (bodyNodes.Any(node => node is ReturnStatementSyntax { Expression: CatchExpressionSyntax })
 				|| attempt.FinallyBody is { } finalBody && Descendants(finalBody).OfType<CatchExpressionSyntax>().Any())
 				return false;
+
+			foreach (var seam in bodyNodes.OfType<BlockStatementSyntax>().SelectMany(block => block.Statements))
+			{
+				if (GetCatchSeam(seam)?.Lambda is { } lambda && !HasIsolatedCatchTail(seam, lambda.Body))
+					return false;
+			}
 
 			// A cleanup containing another selected try cannot yet be cloned
 			// into multiple exit sites without a distinct generated origin.
@@ -186,7 +192,7 @@ public sealed class TryCatchRewriter(
 	/// Non-return seams can coexist with enclosing defers. Handler-local
 	/// registrations are admitted when the value can be staged with its
 	/// written destination type, or when the tail is discarded.
-	/// Literal seams inside admitted try bodies retain their own selection.
+	/// Literal and isolated arrow seams inside admitted try bodies retain their own selection.
 	/// Catch occurrences in cloned cleanup still use the legacy route.
 	/// </summary>
 	private static IReadOnlyList<SyntaxNode> SelectDeferredCatchSeams(FunctionDeclarationSyntax function)

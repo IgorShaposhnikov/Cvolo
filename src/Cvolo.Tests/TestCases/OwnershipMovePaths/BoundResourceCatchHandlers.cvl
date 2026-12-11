@@ -92,6 +92,47 @@ void IgnoreError(bool success)
     Console.WriteLine(90);
 }
 
+[Error]
+enum CheckedFailure : int
+{
+    Failed = 1
+}
+
+Result<int, CheckedFailure> ReadChecked(int value, bool success)
+{
+    Console.WriteLine(30);
+    if (success)
+    {
+        return Result<int, CheckedFailure> { Ok: value };
+    }
+
+    return Result<int, CheckedFailure> { Err: CheckedFailure.Failed };
+}
+
+int NestedError(bool success, bool checkedSuccess)
+{
+    var int value = 0;
+    try
+    {
+        int recovered = ReadError(success) catch (error) =>
+        {
+            CatchResource owner = CatchResource { Id: 20 };
+            return Recover();
+        };
+        value = ReadChecked(recovered, checkedSuccess);
+    }
+    catch (CheckedFailure)
+    {
+        Console.WriteLine(40);
+    }
+    finally
+    {
+        Console.WriteLine(50);
+    }
+
+    return value;
+}
+
 int main()
 {
     Console.WriteLine(ReturnError(true));
@@ -104,5 +145,8 @@ int main()
     DiscardError(false);
     IgnoreError(true);
     IgnoreError(false);
+    Console.WriteLine(NestedError(true, true));
+    Console.WriteLine(NestedError(false, true));
+    Console.WriteLine(NestedError(false, false));
     return 0;
 }

@@ -422,10 +422,12 @@ public sealed class MirResultTests : CompilerTestBase
 	/// Its distinct error type must not become an outer checked alternative;
 	/// the subsequent checked step uses the actual joined recovery local.
 	/// </summary>
-	[Fact]
-	public void ExplicitCatchInsideTryDoesNotEscapeAsCheckedError()
+	[Theory]
+	[InlineData("NestedExplicit", false)]
+	[InlineData("NestedArrow", true)]
+	public void ExplicitCatchInsideTryDoesNotEscapeAsCheckedError(string name, bool arrow)
 	{
-		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", "NestedExplicit", prepareExecution: true);
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", name, prepareExecution: true);
 		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
 		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
 		var declaration = Assert.Single(attempt.Body.Statements.Select(hir.GetOperation).OfType<HirDeclaration>(),
@@ -443,15 +445,36 @@ public sealed class MirResultTests : CompilerTestBase
 		var checkedGuard = Assert.Single(guards, guard => ReferenceEquals(
 			Assert.IsType<MirInvoke>(Instruction(graph, guard.Result)).Selection, step.Selection.Selection));
 		var explicitErr = graph.Blocks[recovered.Err.Target.Ordinal];
-		var recoveredEdge = Assert.IsType<MirGoto>(explicitErr.Terminator).Edge;
-		Assert.Empty(recoveredEdge.ExitedScopes);
+		var exit = explicitErr;
+		if (arrow)
+		{
+			var handler = Assert.IsType<HirRegion>(catcher.Handler);
+			Assert.Equal(handler.Id, explicitErr.Scope);
+			var local = Assert.Single(handler.Statements.Select(hir.GetOperation).OfType<HirDefer>());
+			var enter = Assert.IsType<MirEnterCleanup>(explicitErr.Terminator);
+			Assert.Equal(local.Action.Id, enter.Action);
+			Assert.NotNull(enter.Staged);
+			var resume = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(),
+				item => item.Action == enter.Action);
+			exit = graph.Blocks[Assert.Single(resume.Routes).Continuation.Target.Ordinal];
+			Assert.Equal(handler.Id, exit.Scope);
+			Assert.Contains(exit.Instructions, instruction => instruction is MirCleanupValue value && value.Invocation == explicitErr.Id);
+		}
+
+		var recoveredEdge = Assert.IsType<MirGoto>(exit.Terminator).Edge;
+		Assert.DoesNotContain(attempt.Body.Id, recoveredEdge.ExitedScopes);
+		if (arrow)
+			Assert.Equal(catcher.Handler!.Id, Assert.Single(recoveredEdge.ExitedScopes));
+		else
+			Assert.Empty(recoveredEdge.ExitedScopes);
+
 		var join = graph.Blocks[recoveredEdge.Target.Ordinal];
 		Assert.Equal(attempt.Body.Id, join.Scope);
 		Assert.Equal(declaration.Local, Assert.Single(join.Instructions.OfType<MirInitialize>()).Local);
 		Assert.Equal(join.Id, checkedGuard.Result.Block);
 		var checkedErr = graph.Blocks[checkedGuard.Err.Target.Ordinal];
 		Assert.IsType<MirEnterCleanup>(checkedErr.Terminator);
-		Assert.Empty(explicitErr.Instructions.OfType<MirDeferRegister>());
+		Assert.Equal(arrow ? 1 : 0, explicitErr.Instructions.OfType<MirDeferRegister>().Count());
 	}
 
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
