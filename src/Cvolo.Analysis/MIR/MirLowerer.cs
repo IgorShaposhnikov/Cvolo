@@ -138,10 +138,10 @@ internal sealed class MirLowerer
 	{
 		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
+			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
 			|| source.Operations.Any(operation => operation is HirForeach or HirTry
 				|| operation is HirDefer defer && (defer.IsTargeted || !defer.OwnerCaptures.IsEmpty
 					|| defer.Captures.Any(capture => !ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type))))
-			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 			return null;
 
