@@ -359,6 +359,19 @@ internal sealed class CallEmitter(
 				val = emitExpression(argExpr);
 			}
 
+			// Borrowing an existing local reference already returns its
+			// referent address from GetFieldPointer. The selected semantic
+			// dereference of the nested reference must not load it again.
+			if (argExpr is BorrowExpressionSyntax { Expression: IdentifierExpressionSyntax borrowed }
+				&& Function.VariableTypes.TryGetValue(borrowed.Name, out var borrowedType)
+				&& borrowedType is PointerTypeSymbol && paramTy is PointerTypeSymbol
+				&& valTy is PointerTypeSymbol nested && paramTy.Equals(nested.ReferencedType)
+				&& borrowedType.Equals(paramTy)
+				&& BindingContext.GetSelectedCallConversion(call, i, valTy, paramTy) == CallArgumentConversionKind.Dereference)
+			{
+				valTy = paramTy;
+			}
+
 			// Ownership transfers are recorded immediately after the payload is loaded and before
 			// native ABI packing. Native aggregate packing paths `continue` below; clearing the flag
 			// after that point would leave the moved-from slot live and destroy it twice.
@@ -366,9 +379,7 @@ internal sealed class CallEmitter(
 				&& valTy is PointerTypeSymbol ptrTy
 				&& val.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind
 				&& !paramTy.Equals(valTy)
-				&& (paramTy is not PointerTypeSymbol
-					|| paramTy.Equals(ptrTy.ReferencedType)
-						&& BindingContext.GetSelectedCallConversion(call, i, valTy, paramTy) == CallArgumentConversionKind.Dereference))
+				&& paramTy is not PointerTypeSymbol)
 			{
 				val = Builder.BuildLoad2(codegen.Types.Lower(ptrTy.ReferencedType), val, "deref_arg");
 				valTy = ptrTy.ReferencedType;
