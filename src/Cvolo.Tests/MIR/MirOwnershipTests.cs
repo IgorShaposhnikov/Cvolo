@@ -1533,10 +1533,13 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		}
 		else
 		{
-			var discard = Assert.Single(err.Instructions.OfType<MirDiscardOwner>());
-			Assert.Equal(branch.Result, discard.Value);
+			var discard = Assert.Single(err.Instructions.OfType<MirDiscardOwner>(), item => item.Value == branch.Result);
 			var recovery = Assert.Single(err.Instructions.OfType<MirInvoke>());
-			Assert.True(err.Instructions.IndexOf(discard) < err.Instructions.IndexOf(recovery));
+			var recovered = new MirValueId(err.Id, err.Instructions.IndexOf(recovery));
+			var discardRecovery = Assert.Single(err.Instructions.OfType<MirDiscardOwner>(), item => item.Value == recovered);
+			Assert.Equal(2, err.Instructions.OfType<MirDiscardOwner>().Count());
+			Assert.True(err.Instructions.IndexOf(discard) < recovered.Ordinal);
+			Assert.True(recovered.Ordinal < err.Instructions.IndexOf(discardRecovery));
 			Assert.Empty(err.Instructions.OfType<MirResultPayload>());
 		}
 
