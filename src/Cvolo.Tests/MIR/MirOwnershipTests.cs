@@ -1430,6 +1430,44 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(join.Instructions[index + 3]).Destination);
 	}
 
+	/// <summary>
+	/// The arrow handler receives the actual Err value in its own scope.
+	/// Its local owner is cleaned after staging the handler's result.
+	/// </summary>
+	[Theory]
+	[InlineData("ReturnBoundError")]
+	[InlineData("DeclareBoundError")]
+	[InlineData("AssignBoundError")]
+	public void BoundCatchHandlerStagesResultBeforeLocalCleanup(string name)
+	{
+		var (hir, graph) = Lower("BoundCatchHandlers", name);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var handler = Assert.IsType<HirRegion>(catcher.Handler);
+		var binding = catcher.ErrorBinding!.Value;
+		var owner = Assert.Single(handler.OwnedCleanup);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		Assert.Equal(handler.Id, err.Scope);
+		Assert.NotEqual(handler.Id, ok.Scope);
+		var payload = Assert.Single(err.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(branch.Result, payload.Result);
+		Assert.Equal(hir.Locals[binding.Ordinal].Type, payload.Type);
+		var initialized = Assert.Single(err.Instructions.OfType<MirInitialize>(), instruction => instruction.Local == binding);
+		Assert.Equal(new MirValueId(err.Id, err.Instructions.IndexOf(payload)), initialized.Value);
+		var success = Assert.IsType<MirGoto>(ok.Terminator).Edge;
+		var failure = Assert.Single(graph.Blocks, block => block.Scope == handler.Id
+			&& block.Terminator is MirGoto transfer && transfer.Edge.Target == success.Target);
+		var edge = Assert.IsType<MirGoto>(failure.Terminator).Edge;
+		Assert.Contains(handler.Id, edge.ExitedScopes);
+		Assert.Equal(owner, Assert.Single(graph.ExitCleanup[new MirExitSite(failure.Id, edge.Target)]).Local);
+		Assert.Equal(catcher.Type, Assert.IsType<MirBlockParameter>(graph.Blocks[edge.Target.Ordinal].Instructions[0]).Type);
+		Assert.Single(edge.Arguments);
+
+		var malformed = catcher with { ErrorBinding = null };
+		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(catcher.Id.Ordinal, malformed) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
@@ -1440,7 +1478,11 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	{
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
-		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var bound = context.GetHirBodyResult(declaration);
+		Assert.True(bound is HirConcreteBody, bound is HirUnavailableBody unavailableHir
+			? $"HIR for '{name}' is unavailable: {unavailableHir.Kind}."
+			: $"Missing HIR for '{name}'.");
+		var input = Assert.IsType<HirConcreteBody>(bound);
 		var result = MirLowerer.Lower(input);
 		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
 		var graph = Assert.IsType<MirLoweredBody>(result).Body;

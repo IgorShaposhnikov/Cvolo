@@ -275,7 +275,15 @@ internal sealed record HirVariantTest(HirOperationId Id, HirOrigin Origin, TypeI
 /// only Err evaluates the fallback. The raw operand retains its full type.
 /// </summary>
 internal sealed record HirCatchValue(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
-	HirOperationId Operand, HirOperationId Fallback) : HirValue(Id, Origin, Type);
+	HirOperationId Operand, HirOperationId Fallback) : HirValue(Id, Origin, Type)
+{
+	/// <summary>
+	/// An arrow handler owns a lexical region and an Err-edge binding.
+	/// Fallback is evaluated within that region, before its exit cleanup.
+	/// </summary>
+	internal HirRegion? Handler { get; init; }
+	internal HirLocalId? ErrorBinding { get; init; }
+}
 
 /// <summary>
 /// A selected call evaluates its receiver place before the written arguments.

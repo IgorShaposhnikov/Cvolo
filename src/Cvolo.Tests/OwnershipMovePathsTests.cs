@@ -145,6 +145,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Error bindings and handler-local resources exist only on Err.
+	/// Each handler evaluates its result before its lexical cleanup.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BoundCatchHandlersKeepLexicalCleanup(string optimization)
+	{
+		const string name = "BoundCatchHandlers";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n10\n20\n7\n1\n10\n20\n7\n1\n10\n20\n7", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The checked success temporary drops before subsequent work.
 	/// Raw results survive until lexical cleanup; Err skips the rest
 	/// of the try and preserves the registered defer/finally order.

@@ -2181,7 +2181,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// </summary>
 	private HirOperationId? BindCatchAssignment(SyntaxNode statement, BinaryExpressionSyntax assignment, CatchExpressionSyntax catcher, HirCatchExpressionPlan plan)
 	{
-		if (plan.HasHandlerBinding || !ScalarPrimitiveFacts.IsScalar(plan.Shape.Ok.Payload)
+		if (!ScalarPrimitiveFacts.IsScalar(plan.Shape.Ok.Payload)
 			|| context.GetExecutableCatchStatements(statement) is not { Count: 2 } projection
 			|| projection[1] is not IfStatementSyntax dispatch
 			|| assignment.Left is not IdentifierExpressionSyntax destination)
@@ -2198,7 +2198,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (plan.Seam != HirCatchSeam.Assignment || FindLocal(destination.Name) is not { IsMutable: true } local
 			|| !local.Type.Equals(plan.Shape.Ok.Payload) || dispatch.ElseClause is null
 			|| dispatch.ThenStatement is not BlockStatementSyntax thenBlock
-			|| !MatchesCatchStore(thenBlock, local.Type) || !MatchesCatchStore(dispatch.ElseClause.Body, local.Type)
+			|| !MatchesCatchStore(thenBlock, local.Type, plan.HasHandlerBinding) || !MatchesCatchStore(dispatch.ElseClause.Body, local.Type)
 			|| BindCatchValue(catcher) is not { } value
 			|| BindPlace(destination) is not HirLocalPlace { IsWritable: true } place || !place.Type.Equals(value.Type))
 			return null;
@@ -2206,10 +2206,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id)).Id;
 	}
 
-	private bool MatchesCatchStore(BlockStatementSyntax block, TypeIdentity destination)
+	private bool MatchesCatchStore(BlockStatementSyntax block, TypeIdentity destination, bool hasHandler = false)
 	{
-		return block.Statements.Count == 1
-			&& block.Statements[0] is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment }
+		return (hasHandler || block.Statements.Count == 1)
+			&& block.Statements.LastOrDefault() is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment }
 			&& context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) && selected.IsSuccess
 			&& selected.BuiltinOperatorKind == BuiltinBinaryOperatorKind.Assignment
 			&& selected.LeftConversion is { IsIdentity: true } && selected.RightConversion is { IsIdentity: true }
@@ -3460,19 +3460,63 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// Consumes the existing checked catch plan, preserving the original
-	/// invocation and its full Result type. Lambda handlers need their own
-	/// lexical region and are not admitted as simple fallback expressions.
+	/// invocation and its full Result type. Arrow handlers retain their
+	/// selected Err binding and lexical region instead of becoming calls.
 	/// </summary>
 	private HirCatchValue? BindCatchValue(CatchExpressionSyntax syntax)
 	{
-		if (context.GetCatchExpressionPlan(syntax) is not { HasHandlerBinding: false } plan || syntax.Fallback is not { } fallbackSyntax
+		if (context.GetCatchExpressionPlan(syntax) is not { } plan
 			|| BindValue(syntax.Operand) is not { } operand
 			|| _shapes.GetValueOrDefault(operand.Type) is not HirResultShape shape || shape != plan.Shape
-			|| (plan.Selection is not null && (operand is not HirCall call || !ReferenceEquals(call.Selection, plan.Selection)))
-			|| BindValue(fallbackSyntax) is not { } fallback || !fallback.Type.Equals(shape.Ok.Payload))
+			|| (plan.Selection is not null && (operand is not HirCall call || !ReferenceEquals(call.Selection, plan.Selection))))
 			return null;
 
-		return Add(new HirCatchValue(NextId(), Origin(syntax), shape.Ok.Payload, operand.Id, fallback.Id));
+		if (!plan.HasHandlerBinding)
+		{
+			if (syntax.Fallback is not { } fallbackSyntax || BindValue(fallbackSyntax) is not { } fallback
+				|| !fallback.Type.Equals(shape.Ok.Payload))
+				return null;
+
+			return Add(new HirCatchValue(NextId(), Origin(syntax), shape.Ok.Payload, operand.Id, fallback.Id));
+		}
+
+		if (plan.Seam == HirCatchSeam.Discard || syntax.Lambda is not { } lambda
+			|| context.GetExecutableCatchDispatch(syntax) is not { Condition: IsPatternExpressionSyntax guard, ThenStatement: BlockStatementSyntax handler }
+			|| guard.BoundName != lambda.ErrorName || !context.ResolvedVariantTests.TryGetValue(guard, out var selected)
+			|| !selected.Type.Identity.Equals(shape.Type) || selected.Ordinal != shape.Err.Ordinal
+			|| selected.Binding is not { } errorType || !errorType.Identity.Equals(shape.Err.Payload)
+			|| !CaptureOptionPayload(errorType))
+			return null;
+
+		var tail = handler.Statements.LastOrDefault();
+		var expression = tail switch
+		{
+			ReturnStatementSyntax returned => returned.Expression,
+			ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=" } assignment } => assignment.Right,
+			_ => null
+		};
+		if (expression is null)
+			return null;
+
+		_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+		try
+		{
+			if (!AddLocal(lambda.ErrorName, errorType, guard, false, true, out var error)
+				|| BindRegion(new BlockStatementSyntax(handler.Span, handler.Statements.Take(handler.Statements.Count - 1).ToArray()),
+					NewRegion(), nested: false) is not { } region
+				|| BindValue(expression) is not { } value || !value.Type.Equals(shape.Ok.Payload))
+				return null;
+
+			return Add(new HirCatchValue(NextId(), Origin(syntax), shape.Ok.Payload, operand.Id, value.Id)
+			{
+				Handler = region,
+				ErrorBinding = error.Id
+			});
+		}
+		finally
+		{
+			_scopes.Pop();
+		}
 	}
 
 	/// <summary>

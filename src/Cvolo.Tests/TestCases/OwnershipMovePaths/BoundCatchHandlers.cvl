@@ -1,0 +1,85 @@
+/// <summary>
+/// Feature: A bound arrow catch evaluates its handler in an Err-only
+/// lexical region and stages the fallback before destroying local owners.
+/// </summary>
+using System;
+
+enum HandlerError : int
+{
+    Failed = 1
+}
+
+struct HandlerOwner
+{
+    int Id;
+}
+
+extension HandlerOwner
+{
+    ~HandlerOwner()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+Result<int, HandlerError> ReadHandler(bool success)
+{
+    if (success)
+    {
+        return Result<int, HandlerError> { Ok: 1 };
+    }
+
+    return Result<int, HandlerError> { Err: HandlerError.Failed };
+}
+
+int RecoverHandler(HandlerError error)
+{
+    Console.WriteLine(10);
+    if (error == HandlerError.Failed)
+    {
+        return 7;
+    }
+
+    return 8;
+}
+
+int ReturnBoundError(bool success)
+{
+    return ReadHandler(success) catch (error) =>
+    {
+        HandlerOwner owner = HandlerOwner { Id: 20 };
+        return RecoverHandler(error);
+    };
+}
+
+int DeclareBoundError(bool success)
+{
+    var int value = ReadHandler(success) catch (error) =>
+    {
+        HandlerOwner owner = HandlerOwner { Id: 20 };
+        return RecoverHandler(error);
+    };
+    return value;
+}
+
+int AssignBoundError(bool success)
+{
+    var int value = 0;
+    value = ReadHandler(success) catch (error) =>
+    {
+        HandlerOwner owner = HandlerOwner { Id: 20 };
+        return RecoverHandler(error);
+    };
+    return value;
+}
+
+int main()
+{
+    Console.WriteLine(ReturnBoundError(true));
+    Console.WriteLine(ReturnBoundError(false));
+    Console.WriteLine(DeclareBoundError(true));
+    Console.WriteLine(DeclareBoundError(false));
+    Console.WriteLine(AssignBoundError(true));
+    Console.WriteLine(AssignBoundError(false));
+    return 0;
+}

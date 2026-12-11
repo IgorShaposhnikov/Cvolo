@@ -161,6 +161,22 @@ public sealed partial class BindingContext
 		return null;
 	}
 
+	/// <summary>
+	/// Returns the exact validated dispatch for a written catch occurrence.
+	/// The selected guard carries the error binding, and its body retains
+	/// the already checked handler statements and boundary conversion.
+	/// </summary>
+	internal IfStatementSyntax? GetExecutableCatchDispatch(CatchExpressionSyntax catcher)
+	{
+		foreach (var (statement, execution) in _executableCatchSeams)
+		{
+			if (ReferenceEquals(TryCatchRewriter.GetCatchSeam(statement), catcher))
+				return execution.Statements.OfType<IfStatementSyntax>().Single();
+		}
+
+		return null;
+	}
+
 	internal HirCatchExpressionPlan? GetCatchExpressionPlan(CatchExpressionSyntax catcher)
 	{
 		return _boundCatchExpressions.GetValueOrDefault(catcher);
