@@ -33,7 +33,8 @@ internal static class MirCleanupActivationVerifier
 	}
 
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
-		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false, MirControlFlow? flow = null)
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false, MirControlFlow? flow = null,
+		MirCallEffects? effects = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		flow ??= MirControlFlow.Create(body);
@@ -49,7 +50,7 @@ internal static class MirCleanupActivationVerifier
 		var worklist = new FlowWorklist<MirFlowPosition, State>(Join);
 		var transitions = new Dictionary<MirFlowPosition, List<MirFlowTransition>>();
 		var visited = new HashSet<MirBlockId>();
-		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated);
+		var arrayFlow = new MirArrayStateFlow(body, scopes, elaborated, effects);
 		if (!Enqueue(new MirFlowPosition(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty, parameters, ImmutableHashSet<HirRegionId>.Empty, arrayFlow.Entry(),
 			ImmutableDictionary<HirLocalId, Backing>.Empty))
 			return false;
