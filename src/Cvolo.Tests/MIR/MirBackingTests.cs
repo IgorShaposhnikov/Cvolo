@@ -493,6 +493,95 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The for initializer outlives each body activation. A continue
+	/// releases the iteration owner, whereas exhaustion and break also
+	/// discharge the initializer, leaving the selected outer backing.
+	/// </summary>
+	[Fact]
+	public void ForReturnSeparatesInitializerAndIterationBackings()
+	{
+		var (hir, graph) = Lower("Memory/ForInvariantHeapReturnCleanup.cvl", "Run");
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var initializer = Assert.IsType<HirHeapDeclaration>(hir.GetOperation(loop.Initializer)).Local;
+		var iteration = Assert.Single(loop.Body.OwnedCleanup);
+		var outer = Assert.Single(hir.Operations.OfType<HirReturn>()).TransferredBackings.Single();
+		Assert.NotEqual(outer, initializer);
+		Assert.NotEqual(outer, iteration);
+		var header = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var condition = Assert.IsType<MirBranch>(header.Terminator);
+		var exhausted = Assert.Single(graph.ExitCleanup[new MirExitSite(header.Id, condition.WhenFalse.Target)]);
+		Assert.Equal(initializer, exhausted.Local);
+		Assert.True(exhausted.ReleasesBacking);
+
+		foreach (var jump in hir.Operations.OfType<HirJump>())
+		{
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			var obligations = graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)];
+			var expected = jump.IsContinue ? new[] { iteration } : new[] { iteration, initializer };
+			Assert.Equal(expected, obligations.Select(step => step.Local));
+			Assert.All(obligations, step => Assert.True(step.ReleasesBacking));
+		}
+
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		var selected = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(outer, Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local);
+		Assert.DoesNotContain(returned.CleanupOperations, step => step.Local == initializer || step.Local == iteration);
+	}
+
+	/// <summary>
+	/// Returning an initializer's reference transfers the one live
+	/// reservation. The exhaustion edge still releases that reservation.
+	/// </summary>
+	[Fact]
+	public void ForInitializerReturnTransfersItsActiveBacking()
+	{
+		var (hir, graph) = Lower("Memory/ForInvariantHeapReturnCleanup.cvl", "ReturnInitializer");
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var initializer = Assert.IsType<HirHeapDeclaration>(hir.GetOperation(loop.Initializer)).Local;
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(2, returns.Length);
+		Assert.Equal(initializer, Assert.Single(returns[0].TransferredBackings));
+		Assert.NotEqual(initializer, Assert.Single(returns[1].TransferredBackings));
+		var header = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var condition = Assert.IsType<MirBranch>(header.Terminator);
+		Assert.Contains(graph.ExitCleanup[new MirExitSite(header.Id, condition.WhenFalse.Target)], step => step.Local == initializer && step.ReleasesBacking);
+
+		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
+		{
+			Assert.DoesNotContain(returned.CleanupOperations, step => step.Local == initializer);
+		}
+	}
+
+	/// <summary>
+	/// A named jump releases the inner initializer and body before
+	/// reaching the outer target. Only an outer break ends its initializer.
+	/// </summary>
+	[Fact]
+	public void NamedForJumpsDischargeCrossedActivations()
+	{
+		var (hir, graph) = Lower("Memory/ForInvariantHeapReturnCleanup.cvl", "Nested");
+		var outer = Assert.Single(hir.Operations.OfType<HirFor>(), loop => loop.Body.Statements.Any(statement => hir.GetOperation(statement) is HirFor));
+		var inner = Assert.Single(hir.Operations.OfType<HirFor>(), loop => loop != outer);
+		var outerInitializer = Assert.IsType<HirHeapDeclaration>(hir.GetOperation(outer.Initializer)).Local;
+		var innerInitializer = Assert.IsType<HirHeapDeclaration>(hir.GetOperation(inner.Initializer)).Local;
+		var outerIteration = Assert.Single(outer.Body.OwnedCleanup);
+		var innerIteration = Assert.Single(inner.Body.OwnedCleanup);
+		foreach (var jump in hir.Operations.OfType<HirJump>())
+		{
+			Assert.Equal(outer.Body.Id, jump.Target);
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			var obligations = graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)];
+			var expected = jump.IsContinue
+				? new[] { innerIteration, innerInitializer, outerIteration }
+				: new[] { innerIteration, innerInitializer, outerIteration, outerInitializer };
+			Assert.Equal(expected, obligations.Select(step => step.Local));
+			Assert.All(obligations, step => Assert.True(step.ReleasesBacking));
+		}
+	}
+
+	/// <summary>
 	/// A returned aggregate transfers the exact distinct dependencies
 	/// of its fields or selected variant, not every possible payload.
 	/// </summary>

@@ -144,6 +144,21 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A named continue cannot transfer a changed backing fact to an
+	/// outer header, and a backing-changing increment is not scalar control.
+	/// </summary>
+	[Theory]
+	[InlineData("ChangedNamedContinue")]
+	[InlineData("ChangedIncrement")]
+	public void ForWithNonInvariantBackingHasNoExactPlan(string functionName)
+	{
+		var (_, context) = AnalyzeProject("Memory/ForInvariantHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
 	/// The selection is bound to the actual declaration and return
 	/// syntax. The source compatibility plan does not authorize
 	/// arbitrary aliases or callback-mediated escapes.
@@ -196,6 +211,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("LoopInvariantHeapReturnCleanup", "Run", 1)]
 	[InlineData("LoopInvariantHeapReturnCleanup", "RunDescriptor", 1)]
 	[InlineData("LoopInvariantHeapReturnCleanup", "ReturnInside", 2)]
+	[InlineData("ForInvariantHeapReturnCleanup", "Run", 1)]
+	[InlineData("ForInvariantHeapReturnCleanup", "ReturnInitializer", 2)]
+	[InlineData("ForInvariantHeapReturnCleanup", "Nested", 1)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
@@ -303,6 +321,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O3", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20")]
 	[InlineData("LoopInvariantHeapReturnCleanup", "-O0", "90\n10\n70\n70\n70\n90\n10\n80\n80\n90\n10\n60\n60\n10\n60\n20\n10")]
 	[InlineData("LoopInvariantHeapReturnCleanup", "-O3", "90\n10\n70\n70\n70\n90\n10\n80\n80\n90\n10\n60\n60\n10\n60\n20\n10")]
+	[InlineData("ForInvariantHeapReturnCleanup", "-O0", "80\n90\n10\n70\n70\n70\n80\n90\n10\n60\n60\n10\n60\n20\n40\n50\n70\n40\n50\n70\n80\n90\n10")]
+	[InlineData("ForInvariantHeapReturnCleanup", "-O3", "80\n90\n10\n70\n70\n70\n80\n90\n10\n60\n60\n10\n60\n20\n40\n50\n70\n40\n50\n70\n80\n90\n10")]
 	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
 		var file = $"Memory/{name}.cvl";

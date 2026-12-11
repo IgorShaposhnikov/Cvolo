@@ -32,8 +32,9 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// scalar condition parameters and direct aggregate descriptor stores are admitted.
 /// Direct field borrows retain the enclosing allocation, not a field-sized
 /// allocation. Only active initializer fields contribute backing obligations.
-/// While loops require invariant outer backing facts at every continuing
-/// or breaking edge; iteration-local activations cannot escape such edges.
+/// While and for loops require invariant outer backing facts at every
+/// continuing or breaking edge; iteration-local activations cannot escape
+/// such edges. A for initializer has a separate enclosing activation.
 /// Calls, referent mutation and captures remain opaque.
 /// The selected declaration is the owner, not the reference result type.
 /// </summary>
@@ -115,7 +116,7 @@ internal static class DirectHeapReturnPlan
 		var parameters = callable.Parameters.Select(parameter => parameter.Name).ToHashSet(StringComparer.Ordinal);
 		var scalarLocals = callable.Parameters.ToDictionary(parameter => parameter.Name, parameter => parameter.Type, StringComparer.Ordinal);
 		var writableScalars = new HashSet<string>(StringComparer.Ordinal);
-		var loopInvariants = new Stack<Func<bool>>();
+		var loopInvariants = new Stack<(string? Label, Func<bool> MatchesEntry)>();
 		var owners = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
 		var aliases = new Dictionary<string, (VariableDeclarationSyntax Owner, PointerTypeSymbol Type)>(StringComparer.Ordinal);
 		var rebindable = new Dictionary<string, PointerTypeSymbol>(StringComparer.Ordinal);
@@ -237,15 +238,22 @@ internal static class DirectHeapReturnPlan
 			{
 				foreach (var name in introduced)
 				{
-					owners.Remove(name);
-					aliases.Remove(name);
-					rebindable.Remove(name);
-					descriptors.Remove(name);
-					writableDescriptors.Remove(name);
-					scalarLocals.Remove(name);
-					writableScalars.Remove(name);
+					EndDeclaration(name);
 				}
 			}
+		}
+
+		// Leaving a lexical activation removes its lookup entries, not
+		// the recorded return selections that name its allocation.
+		void EndDeclaration(string name)
+		{
+			owners.Remove(name);
+			aliases.Remove(name);
+			rebindable.Remove(name);
+			descriptors.Remove(name);
+			writableDescriptors.Remove(name);
+			scalarLocals.Remove(name);
+			writableScalars.Remove(name);
 		}
 
 		bool BindExit(SyntaxNode node)
@@ -311,18 +319,22 @@ internal static class DirectHeapReturnPlan
 
 				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax scalarSlot } scalarStore }
 					when writableScalars.Contains(scalarSlot.Name):
-					return IsSelectedStore(scalarStore, scalarLocals[scalarSlot.Name])
-						&& ScalarType(scalarStore.Right)?.Equals(scalarLocals[scalarSlot.Name]) == true;
+					return IsScalarStore(scalarStore);
 
 				case IfStatementSyntax branch:
 					return ScalarType(branch.Condition)?.Equals(TypeSymbol.Bool) == true && BindBranch(branch);
 
-				case WhileStatementSyntax { Label: null, Body: BlockStatementSyntax body } loop:
-					return ScalarType(loop.Condition)?.Equals(TypeSymbol.Bool) == true && BindLoop(body);
+				case WhileStatementSyntax { Body: BlockStatementSyntax body } loop:
+					return ScalarType(loop.Condition)?.Equals(TypeSymbol.Bool) == true && BindLoop(body, loop.Label);
 
-				case BreakStatementSyntax { TargetLabel: null }:
-				case ContinueStatementSyntax { Label: null }:
-					return loopInvariants.TryPeek(out var invariant) && invariant();
+				case ForStatementSyntax { Body: BlockStatementSyntax } loop:
+					return BindFor(loop);
+
+				case BreakStatementSyntax jump:
+					return CheckLoopJump(jump.TargetLabel);
+
+				case ContinueStatementSyntax jump:
+					return CheckLoopJump(jump.Label);
 
 				case BlockStatementSyntax { DeferredAction: null, IsFinallyExitCopy: false } block:
 					return BindBlock(block);
@@ -337,7 +349,7 @@ internal static class DirectHeapReturnPlan
 		// logical components. Break edges use the same invariant so the
 		// zero-iteration and completed-iteration exits agree. Return edges
 		// are checked in their own lexical activation by the normal proof.
-		bool BindLoop(BlockStatementSyntax body)
+		bool BindLoop(BlockStatementSyntax body, string? label)
 		{
 			if (body.DeferredAction is not null || body.IsFinallyExitCopy)
 				return false;
@@ -348,7 +360,7 @@ internal static class DirectHeapReturnPlan
 			var aggregateEntry = aggregateSlots.Where(descriptors.ContainsKey)
 				.ToDictionary(slot => slot, slot => descriptors[slot], StringComparer.Ordinal);
 
-			loopInvariants.Push(MatchesEntry);
+			loopInvariants.Push((label, MatchesEntry));
 			try
 			{
 				return BindBlock(body) && MatchesEntry();
@@ -375,6 +387,50 @@ internal static class DirectHeapReturnPlan
 
 				return true;
 			}
+		}
+
+		// The initializer executes once and is retained by the header,
+		// increment and body. An independent increment cannot change a
+		// backing fact, so the same invariant proves each continue edge.
+		bool BindFor(ForStatementSyntax loop)
+		{
+			if (loop.Body is not BlockStatementSyntax body || !BindDeclaration(loop.Initializer))
+				return false;
+
+			try
+			{
+				return ScalarType(loop.Condition)?.Equals(TypeSymbol.Bool) == true
+					&& loop.Increment is BinaryExpressionSyntax increment && IsScalarStore(increment)
+					&& BindLoop(body, loop.Label);
+			}
+			finally
+			{
+				EndDeclaration(loop.Initializer.Name);
+			}
+		}
+
+		// A named transfer may cross several loop activations. Conservatively
+		// require the invariant of each crossed frame until the selected
+		// target is reached. Labels outside this domain are not admitted.
+		bool CheckLoopJump(string? label)
+		{
+			foreach (var frame in loopInvariants)
+			{
+				if (!frame.MatchesEntry())
+					return false;
+
+				if (label is null || frame.Label == label)
+					return true;
+			}
+
+			return false;
+		}
+
+		bool IsScalarStore(BinaryExpressionSyntax assignment)
+		{
+			return assignment is { Operator: "=", Left: IdentifierExpressionSyntax target }
+				&& writableScalars.Contains(target.Name) && scalarLocals.TryGetValue(target.Name, out var type)
+				&& IsSelectedStore(assignment, type) && ScalarType(assignment.Right)?.Equals(type) == true;
 		}
 
 		// Scalar control is independent of backing only when every operand
