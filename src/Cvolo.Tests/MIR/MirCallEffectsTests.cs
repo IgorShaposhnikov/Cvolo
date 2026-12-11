@@ -72,7 +72,10 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	[InlineData("BoundMethodHir", "FromLocal", true)]
 	[InlineData("BoundMethodHir", "FromReference", true)]
 	[InlineData("BoundLambdaBodies", "NoCapture", true)]
-	[InlineData("BoundLambdaBodies", "Borrowed", false)]
+	[InlineData("BoundLambdaBodies", "Snapshot", true)]
+	[InlineData("BoundLambdaBodies", "MovedScalar", true)]
+	[InlineData("BoundLambdaBodies", "Borrowed", true)]
+	[InlineData("BoundLambdaBodies", "BlockBody", true)]
 	public void CallbackEffectsRequireActualFormation(string fixture, string name, bool preserves)
 	{
 		var (_, context) = AnalyzeProject($"Delegates/{fixture}.cvl");
@@ -84,6 +87,11 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		var read = Assert.IsType<MirRead>(graph.Blocks[callback.Callable.Block.Ordinal].Instructions[callback.Callable.Ordinal]);
 		var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]).Local;
 		var origins = MirReferenceOrigins.Empty;
+		for (var ordinal = 0; ordinal < block.Instructions.IndexOf(callback); ordinal++)
+		{
+			origins = origins.Apply(graph, block, ordinal);
+		}
+
 		Assert.Equal(preserves, effects.PreservesLocalFacts(graph, callback, origins));
 		Assert.False(effects.PreservesLocalFacts(graph, callback, origins with { ExposedStorage = ImmutableHashSet.Create(slot) }));
 		var missingEvidence = MirCallEffects.Analyze(context, []);
@@ -94,11 +102,48 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		{
 			Locals = state.Locals.Add(slot, MirArrayStateFlow.Mask.Live),
 			Exposed = ImmutableHashSet.Create(slot),
-			Origins = origins with { Locals = origins.Locals.Add(slot, MirOriginFact.Independent) }
+			Origins = origins
 		};
 		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), effects: effects);
 		Assert.True(flow.Apply(block, block.Instructions.IndexOf(callback), [], ref state, true));
 		Assert.Equal(preserves ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown, state.Locals[slot].At(0));
+	}
+
+	/// <summary>
+	/// Read-only capture effects use the evaluated callable's complete
+	/// retention fact, not the source variable or a new stack generation.
+	/// </summary>
+	[Fact]
+	public void BorrowedCallbackRejectsIncompleteOrExpiredCaptureEvidence()
+	{
+		var (_, context) = AnalyzeProject("Delegates/BoundLambdaBodies.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, "Borrowed");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDelegateInvoke>().Any());
+		var callback = Assert.Single(block.Instructions.OfType<MirDelegateInvoke>());
+		var origins = MirReferenceOrigins.Empty;
+		for (var ordinal = 0; ordinal < block.Instructions.IndexOf(callback); ordinal++)
+		{
+			origins = origins.Apply(graph, block, ordinal);
+		}
+
+		var retained = origins.Values[callback.Callable];
+		var root = Assert.Single(retained.Roots);
+		Assert.True(retained.IsComplete);
+		Assert.False(retained.MayBeExpired);
+		Assert.True(effects.PreservesLocalFacts(graph, callback, origins));
+
+		var incomplete = origins with { Values = origins.Values.SetItem(callback.Callable, retained with { IsComplete = false }) };
+		Assert.False(effects.PreservesLocalFacts(graph, callback, incomplete));
+		var missing = origins with { Values = origins.Values.Remove(callback.Callable) };
+		Assert.False(effects.PreservesLocalFacts(graph, callback, missing));
+		var unrelated = origins with { Values = origins.Values.SetItem(callback.Callable, MirOriginFact.Independent) };
+		Assert.False(effects.PreservesLocalFacts(graph, callback, unrelated));
+		var ended = ImmutableHashSet.Create(root);
+		var expired = origins.EndStorage(ended, ended);
+		Assert.True(expired.Values[callback.Callable].MayBeExpired);
+		Assert.False(effects.PreservesLocalFacts(graph, callback, expired));
 	}
 
 	/// <summary>

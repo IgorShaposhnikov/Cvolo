@@ -64,6 +64,26 @@ public sealed class DelegateTests : CompilerTestBase
 		Assert.Equal("7\n5\n1", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Generated function, bound-method and lambda contexts retain their
+	/// selected values and borrows in the production calling convention.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundDelegateCalls", "-O0")]
+	[InlineData("BoundDelegateCalls", "-O3")]
+	[InlineData("BoundMethodHir", "-O0")]
+	[InlineData("BoundMethodHir", "-O3")]
+	[InlineData("BoundLambdaBodies", "-O0")]
+	[InlineData("BoundLambdaBodies", "-O3")]
+	public void KnownCallbackContextsExecute(string name, string optimization)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+	}
+
 	// A bound-method delegate stores a context pointer to its receiver, which would need an
 	// exclusive mutable borrow-lock for the delegate's whole live range. That contract is not
 	// defined yet, so conversion must fail with CVL1322 whenever the selected method's effective

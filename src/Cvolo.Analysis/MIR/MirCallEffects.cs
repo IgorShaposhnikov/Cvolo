@@ -19,6 +19,8 @@ namespace Cvolo.Analysis.MIR;
 /// </summary>
 internal sealed class MirCallEffects
 {
+	private const int ReadOnlyCapture = -2;
+
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
 	private readonly ImmutableHashSet<HirBodyRevision> _sources;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
@@ -165,10 +167,10 @@ internal sealed class MirCallEffects
 		if (resolved.Formation is MirLambda lambda)
 		{
 			var implementation = lambda.Implementation;
-			return lambda.Captures.IsEmpty && implementation.CaptureSlots.IsEmpty
-				&& implementation.LambdaOrigin == lambda.Origin
+			return implementation.LambdaOrigin == lambda.Origin
 				&& MirStructuralVerifier.IsValid(implementation)
-				&& IsCandidate(implementation, allowCapturelessLambda: true)
+				&& MatchesCaptureContext(caller, callback, lambda, origins)
+				&& IsCandidate(implementation, allowLambda: true)
 				&& DirectWrites(implementation).IsEmpty
 				&& implementation.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
 				{
@@ -181,6 +183,50 @@ internal sealed class MirCallEffects
 
 		return ForwardedCall(resolved.Formation) is { } target && Matches(_candidates, target)
 			&& _writes[target.Selection.Signature.Callable].IsEmpty;
+	}
+
+	/// <summary>
+	/// Checks the actual captured scalar snapshots and read-only loans.
+	/// The evaluated callable must retain exactly the expected live local
+	/// roots for reference captures. No mutable capture or opaque alias
+	/// acquires a preserving summary from the nominal delegate signature.
+	/// </summary>
+	private static bool MatchesCaptureContext(MirBody caller, MirDelegateInvoke callback, MirLambda lambda, MirReferenceOrigins origins)
+	{
+		var slots = lambda.Implementation.CaptureSlots;
+		if (lambda.Captures.IsDefault || slots.Length != lambda.Captures.Length)
+			return false;
+
+		var roots = ImmutableHashSet.CreateBuilder<HirLocalId>();
+		for (var index = 0; index < slots.Length; index++)
+		{
+			var slot = slots[index];
+			var capture = Instruction(caller, lambda.Captures[index]);
+			if (!ScalarPrimitiveFacts.IsScalar(slot.Type))
+				return false;
+
+			if (slot.Mode == LambdaCaptureMode.Ref)
+			{
+				if (capture is not MirBorrow { IsMutable: false } borrow || !borrow.Type.MatchesReference(slot.Type, false)
+					|| MirDirectPlace.Resolve(caller, borrow.Place) is not { Projections.IsEmpty: true } direct
+					|| !direct.RootType.Equals(slot.Type))
+					return false;
+
+				roots.Add(direct.Local);
+			}
+			else if (slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move)
+				|| capture is not MirRead read || !read.Type.Equals(slot.Type)
+				|| Instruction(caller, read.Place) is not MirLocalAddress)
+			{
+				return false;
+			}
+		}
+
+		if (roots.Count == 0)
+			return true;
+
+		return origins.Values.TryGetValue(callback.Callable, out var fact)
+			&& fact.IsComplete && !fact.MayBeExpired && fact.Roots.SetEquals(roots);
 	}
 
 	/// <summary>
@@ -437,11 +483,12 @@ internal sealed class MirCallEffects
 	/// parameters may access scalar contents or scalar fields. A selected
 	/// destructor is admitted only for its scalar-field receiver.
 	/// </summary>
-	private static bool IsCandidate(MirBody body, bool allowCapturelessLambda = false)
+	private static bool IsCandidate(MirBody body, bool allowLambda = false)
 	{
 		if (body.AllowsUnsafe || body.NativeExport is not null
-			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null && !allowCapturelessLambda
-			|| !body.CaptureSlots.IsEmpty
+			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null && !allowLambda
+			|| body.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type)
+				|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
 			|| body.DestructorOwner is { } destructor && !HasScalarDestructorShape(body, destructor)
 			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty || !body.ExitCleanup.IsEmpty
 			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
@@ -524,14 +571,14 @@ internal sealed class MirCallEffects
 			MirLocalAddress => true,
 			MirDereferenceAddress dereference => ReferenceTarget(body, dereference.Reference).HasValue,
 			MirFieldAddress field => PlaceTarget(body, field.Receiver).HasValue,
-			MirBorrow borrow => PlaceTarget(body, borrow.Place).HasValue,
+			MirBorrow borrow => PlaceTarget(body, borrow.Place) is { } target && (!borrow.IsMutable || target != ReadOnlyCapture),
 			MirQualifyReference qualify => ReferenceTarget(body, qualify.Operand).HasValue,
 			MirRead read when body.StorageShapes.GetValueOrDefault(read.Type) is HirReferenceShape => ParameterSlot(body, read.Place).HasValue,
 			MirRead read when body.StorageShapes.GetValueOrDefault(read.Type) is HirDelegateShape =>
 				Instruction(body, read.Place) is MirLocalAddress slot && IsPrivateDelegate(body, body.Locals[slot.Local.Ordinal]),
 			MirRead read => ScalarPrimitiveFacts.IsScalar(read.Type) && PlaceTarget(body, read.Place).HasValue,
 			MirStore store => Instruction(body, store.Place) is MirPlaceInstruction place
-				&& ScalarPrimitiveFacts.IsScalar(place.Type) && PlaceTarget(body, store.Place).HasValue,
+				&& ScalarPrimitiveFacts.IsScalar(place.Type) && PlaceTarget(body, store.Place) is { } target && target != ReadOnlyCapture,
 			MirIntrinsic intrinsic => intrinsic.Selection.Intrinsic is { } selected && selected.Matches(intrinsic.Selection),
 			MirInvoke call => call.Arguments.Length == call.Selection.Signature.Parameters.Length
 				&& (call.Receiver is not { } receiver || PlaceTarget(body, receiver).HasValue)
@@ -573,7 +620,8 @@ internal sealed class MirCallEffects
 	/// <summary>
 	/// Resolves only stable parameter descriptor reads, qualifications
 	/// and reborrows. No reference slot mutation or phi of references
-	/// is admitted. Minus one denotes private scalar storage.
+	/// is admitted. Minus one denotes private scalar storage; read-only
+	/// captured context has a separate identity and cannot receive writes.
 	/// </summary>
 	private static int? ReferenceTarget(MirBody body, MirValueId value)
 	{
@@ -590,6 +638,7 @@ internal sealed class MirCallEffects
 	{
 		return Instruction(body, place) switch
 		{
+			MirLocalAddress local when body.CaptureSlots.Any(slot => slot.Local == local.Local) => ReadOnlyCapture,
 			MirLocalAddress local when ScalarPrimitiveFacts.IsScalar(local.Type) => -1,
 			MirDereferenceAddress dereference => ReferenceTarget(body, dereference.Reference),
 			MirFieldAddress field => PlaceTarget(body, field.Receiver),
