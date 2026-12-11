@@ -99,7 +99,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 				foreach (var name in site.Captures)
 				{
 					if (scope.Lookup(name) is VariableSymbol symbol && OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
-						MarkMoved(new MovePath(name));
+						MarkMoved(new MovePath(name), scope);
 				}
 
 				return;
@@ -217,7 +217,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 						}
 
 						RecordWholeOwnerMove(r.Expression, owner, scope);
-						MarkMoved(owner);
+						MarkMoved(owner, scope);
 						break;
 					}
 
@@ -668,7 +668,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			TransferArrayFacts(wholeArrayPath, root, wholeArraySource, scope);
 			context.ResolvedDeclarationMoves[v] = wholeArrayPath;
 			RecordWholeOwnerMove(v.Initializer, wholeArrayPath, scope);
-			MarkMoved(wholeArrayPath);
+			MarkMoved(wholeArrayPath, scope);
 			InvalidateProofsFor(wholeArrayPath.Root);
 			return;
 		}
@@ -685,6 +685,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		}
 
 		// Initializing an owned local from an owned source path transfers ownership (a move).
+		var transferredStructState = false;
 		if (sourcePath is not null && OwnsDestructibleValue(sourcePath, scope))
 		{
 			if (HasDestructorAncestor(v.Initializer, scope))
@@ -696,9 +697,12 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			{
 				if (symbol.Type is StructTypeSymbol && OwnershipStructStatePlan.GetFieldStateCount(symbol.Type, context) > 0
 					&& sourcePath.Equals(MovePathBuilder.TryBuild(v.Initializer)) && sourcePath.ToFieldPathString() is not null)
+				{
 					TransferStructFacts(sourcePath, root);
+					transferredStructState = true;
+				}
 
-				MarkMoved(sourcePath);
+				MarkMoved(sourcePath, scope);
 				InvalidateProofsFor(sourcePath.Root);
 				RecordWholeOwnerMove(v.Initializer, sourcePath, scope);
 				RecordOwnedProjectionMove(v.Initializer, sourcePath, scope);
@@ -706,7 +710,8 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 			}
 		}
 
-		_state[root] = OwnershipState.Live;
+		if (!transferredStructState)
+			_state[root] = OwnershipState.Live;
 	}
 
 	private void AnalyzeExpression(ExpressionSyntax expr, SymbolTable scope)
@@ -794,12 +799,12 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 		if (thenPath.Equals(elsePath))
 		{
-			MarkMoved(thenPath);
+			MarkMoved(thenPath, scope);
 		}
 		else
 		{
-			_state[thenPath] = OwnershipState.Conditional;
-			_state[elsePath] = OwnershipState.Conditional;
+			MarkConditionalMove(thenPath, scope);
+			MarkConditionalMove(elsePath, scope);
 		}
 
 		InvalidateProofsFor(thenPath.Root);
@@ -1032,7 +1037,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		{
 			RecordWholeOwnerMove(bin.Right, sourcePath, scope);
 			RecordOwnedProjectionMove(bin.Right, sourcePath, scope);
-			MarkMoved(sourcePath);
+			MarkMoved(sourcePath, scope);
 			InvalidateProofsFor(sourcePath.Root);
 		}
 		else if (sourceDynamicMove && sourceDynamicIndex is not null)
@@ -1085,7 +1090,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 					}
 
 					RecordWholeOwnerMove(argument, owner, scope);
-					MarkMoved(owner);
+					MarkMoved(owner, scope);
 					InvalidateProofsFor(owner.Root);
 					continue;
 				}
@@ -1113,7 +1118,7 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 
 					RecordWholeOwnerMove(argument, path, scope);
 					RecordOwnedProjectionMove(argument, path, scope);
-					MarkMoved(path);
+					MarkMoved(path, scope);
 					InvalidateProofsFor(path.Root);
 				}
 				else if (byValue && path is null && argument is IndexExpressionSyntax argumentIndex
@@ -1363,7 +1368,40 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		context.ResolvedOwnedProjectionMoves[expression] = path;
 	}
 
-	private void MarkMoved(MovePath path) => _state[path] = OwnershipState.Moved;
+	/// <summary>
+	/// Transfers the selected subtree out of its old storage. Its
+	/// descendant facts must not survive as independent live owners.
+	/// </summary>
+	private void MarkMoved(MovePath path, SymbolTable scope)
+	{
+		if (HasTrackedStructState(path, scope))
+		{
+			foreach (var descendant in _state.Keys.Where(path.IsStrictAncestorOf).ToArray())
+			{
+				_state.Remove(descendant);
+			}
+		}
+
+		_state[path] = OwnershipState.Moved;
+	}
+
+	/// <summary>
+	/// A whole-owner move on only one alternative makes existing live
+	/// descendants conditional too; already unavailable fields remain so.
+	/// </summary>
+	private void MarkConditionalMove(MovePath path, SymbolTable scope)
+	{
+		if (HasTrackedStructState(path, scope))
+		{
+			foreach (var descendant in _state.Keys.Where(path.IsStrictAncestorOf).ToArray())
+			{
+				if (_state[descendant] is OwnershipState.Live or OwnershipState.Partial)
+					_state[descendant] = OwnershipState.Conditional;
+			}
+		}
+
+		_state[path] = OwnershipState.Conditional;
+	}
 
 	private bool OwnsDestructibleValue(MovePath path, SymbolTable scope)
 	{

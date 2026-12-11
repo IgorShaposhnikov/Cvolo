@@ -1030,7 +1030,7 @@ internal static class HirVerifier
 					else if (ownedReplacement.PreviousState == DestinationOwnershipState.Conditional
 						&& ownedReplacement.Cleanup == DestinationCleanupPlan.ConditionalProjectionAware
 						&& (ownerPlace is HirLocalPlace && body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is HirStructShape { Destructor: not null }
-							|| (ownerPlace is HirLocalPlace or HirFieldPlace) && GetOwnedRoot(body, ownerPlace) is { } root
+							|| (ownerPlace is HirLocalPlace or HirFieldPlace)
 							&& !OwnershipStructStatePlan.Create(body.Locals[root.Ordinal].Type, body.StorageShapes).IsEmpty))
 					{
 						// The selected drop recipe guards the actual root or field-state flag.

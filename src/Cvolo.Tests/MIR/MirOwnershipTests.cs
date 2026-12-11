@@ -880,6 +880,22 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Moving a fully initialized owner from independently installed
+	/// fields transfers its obligations and leaves the old root vacant.
+	/// </summary>
+	[Fact]
+	public void InitializedStructTransferClearsOldFieldObligations()
+	{
+		var (_, graph) = Lower("BoundPartialStructInitialization", "TransferAndRestore");
+		var instructions = graph.Blocks.SelectMany(block => block.Instructions).ToArray();
+		Assert.Single(instructions.OfType<MirStageMove>());
+		var begins = instructions.OfType<MirBeginReplacement>().ToArray();
+		Assert.Equal(4, begins.Length);
+		Assert.Equal(3, begins.Count(begin => begin.Cleanup == DestinationCleanupPlan.None));
+		Assert.Single(begins, begin => begin.Cleanup == DestinationCleanupPlan.WholeLive);
+	}
+
+	/// <summary>
 	/// A partial old destination retains at least one live child. Changing
 	/// its selected plan to no cleanup cannot pass symbolic verification.
 	/// </summary>

@@ -2,7 +2,7 @@
 /// Feature: A bare finite resource struct begins with unavailable
 /// children. Only initialized projections are destroyed on exit,
 /// including conditional replacement, nested initialization, sibling
-/// independence and repeated lexical activation.
+/// independence, repeated lexical activation and whole-owner transfer.
 /// </summary>
 using System;
 
@@ -80,6 +80,16 @@ void Repeated()
 	outer.First = Resource { Id: 10 };
 }
 
+void TransferAndRestore()
+{
+	var Pair source;
+	source.First = Resource { Id: 11 };
+	source.Second = Resource { Id: 12 };
+	var Pair destination = source;
+	source = Pair { First: Resource { Id: 13 }, Second: Resource { Id: 14 } };
+	destination.First = Resource { Id: 15 };
+}
+
 int main()
 {
 	Partial();
@@ -88,5 +98,6 @@ int main()
 	Nested();
 	Siblings();
 	Repeated();
+	TransferAndRestore();
 	return 0;
 }
