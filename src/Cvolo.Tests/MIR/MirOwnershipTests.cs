@@ -20,6 +20,21 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("OwnershipMovePaths/NonEmptyDestructorChildCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		// The runtime seam must first be a concrete, independently
+		// verified SDK body. Native access is confined to its lexical
+		// unsafe scope and does not change its safe caller signature.
+		var runtime = Assert.Single(context.GetPublishedFunctionDeclarations(), declaration =>
+			declaration.Name == "WriteLine" && context.GetHirBody(declaration) is { } published
+			&& published.Signature.Parameters.Length == 1
+			&& published.Signature.Parameters[0].Type.Equals(TypeSymbol.Int.Identity));
+		var wrapper = Assert.IsType<HirBody>(context.GetHirBody(runtime));
+		Assert.False(wrapper.AllowsUnsafe);
+		var runtimeGraph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(new HirConcreteBody(wrapper))).Body;
+		Assert.True(MirStructuralVerifier.IsValid(runtimeGraph));
+		var nativeBlock = Assert.Single(runtimeGraph.Blocks, block => block.Instructions.OfType<MirNativeInvoke>().Any());
+		Assert.True(Assert.Single(runtimeGraph.Scopes, scope => scope.Id == nativeBlock.Scope).IsUnsafe);
+		Assert.Single(nativeBlock.Instructions.OfType<MirNativeInvoke>());
+
 		var effects = MirCallEffects.Analyze(context);
 		foreach (var (name, expected) in new[] { ("Parent", true), ("OpaqueParent", false) })
 		{

@@ -599,7 +599,6 @@ internal sealed class MirCallEffects
 			|| graph.Signature.Parameters[0] is not { PassingMode: HirPassingMode.Value, Default: null } parameter
 			|| !parameter.Type.Equals(TypeSymbol.Int.Identity) || !graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
 			|| !graph.GlobalStorage.IsEmpty || !graph.CleanupActions.IsEmpty || !graph.ExitCleanup.IsEmpty
-			|| graph.Blocks.Length != 1 || graph.Blocks[0].Terminator is not MirReturn { Value: null }
 			|| context.Globals.Lookup("printf") is not FunctionSymbol { IsExtern: true, IsVariadic: true, LibraryName: null,
 				ImportName: null, CallingConvention: "C" } runtime || !ReferenceEquals(runtime.DeclaringUnit, unit))
 			return false;
@@ -607,11 +606,32 @@ internal sealed class MirCallEffects
 		// The same CRT symbol is used by the compiler-generated console
 		// sink. A competing source export/import is not that runtime binding.
 		if (context.DeclaredFunctionSymbols.Values.Any(candidate => candidate.IsExported && candidate.ExposeName == "printf")
-			|| context.ResolvedCalls.Values.Any(candidate => !ReferenceEquals(candidate, runtime)
+			|| context.OverloadedFunctions.Values.SelectMany(candidates => candidates).Any(candidate => !ReferenceEquals(candidate, runtime)
 				&& candidate.IsExtern && (candidate.ImportName ?? candidate.Name) == "printf"))
 			return false;
 
-		var instructions = graph.Blocks[0].Instructions;
+		// The foreign invocation must be explicitly authorized by a
+		// lexical unsafe scope inside an otherwise safe wrapper. Check
+		// the entire linear control path, not just the native call site.
+		if (graph.Blocks.Length != 3 || graph.Scopes.Length != 2
+			|| graph.Scopes.Any(scope => !scope.OwnedCleanup.IsEmpty)
+			|| graph.Scopes.SingleOrDefault(scope => scope.IsUnsafe) is not { } nativeScope
+			|| nativeScope.Parent != graph.RootScope)
+			return false;
+
+		var entry = graph.Blocks[graph.Entry.Ordinal];
+		if (entry.Scope != graph.RootScope || !entry.Instructions.IsEmpty || entry.Terminator is not MirGoto enter)
+			return false;
+
+		var invoke = graph.Blocks[enter.Edge.Target.Ordinal];
+		if (invoke.Scope != nativeScope.Id || invoke.Terminator is not MirGoto leave)
+			return false;
+
+		var exit = graph.Blocks[leave.Edge.Target.Ordinal];
+		if (exit.Scope != graph.RootScope || !exit.Instructions.IsEmpty || exit.Terminator is not MirReturn { Value: null })
+			return false;
+
+		var instructions = invoke.Instructions;
 		if (instructions.Length != 4 || instructions.Any(instruction => instruction is not (MirStringConstant or MirLocalAddress or MirRead or MirNativeInvoke))
 			|| instructions.OfType<MirNativeInvoke>().SingleOrDefault() is not { } call
 			|| !call.Selection.Signature.Callable.Equals(context.GetSelectedCallableIdentity(runtime))
