@@ -438,6 +438,61 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The loop-local allocation is released on normal backedges and
+	/// explicit jumps, but the invariant outer backing survives the loop.
+	/// </summary>
+	[Theory]
+	[InlineData("Run", false)]
+	[InlineData("RunDescriptor", true)]
+	public void LoopInvariantReturnReleasesEachIteration(string function, bool descriptor)
+	{
+		var (hir, graph) = Lower("Memory/LoopInvariantHeapReturnCleanup.cvl", function);
+		var loop = Assert.Single(hir.Operations.OfType<HirWhile>());
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(4, owners.Length);
+		Assert.Equal(owners[0].Local, Assert.Single(Assert.Single(hir.Operations.OfType<HirReturn>()).TransferredBackings));
+		var iteration = owners[3].Local;
+		Assert.Contains(iteration, loop.Body.OwnedCleanup);
+		var exits = graph.ExitCleanup.Where(pair => pair.Value.Any(step => step.Local == iteration)).ToArray();
+		Assert.Equal(descriptor ? 1 : 3, exits.Length);
+		Assert.All(exits, exit =>
+		{
+			Assert.NotNull(exit.Key.Target);
+			Assert.True(Assert.Single(exit.Value, step => step.Local == iteration).ReleasesBacking);
+			Assert.DoesNotContain(exit.Value, step => step.Local == owners[0].Local);
+		});
+
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Equal(new[] { owners[2].Local, owners[1].Local }, returned.CleanupOperations
+			.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local!.Value));
+		var selected = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local);
+	}
+
+	/// <summary>
+	/// A return inside a repeated lexical region transfers only its
+	/// current published allocation, never an earlier iteration.
+	/// </summary>
+	[Fact]
+	public void LoopLocalReturnTransfersCurrentActivation()
+	{
+		var (hir, graph) = Lower("Memory/LoopInvariantHeapReturnCleanup.cvl", "ReturnInside");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(new[] { owners[1].Local, owners[0].Local }, returns.Select(ret => Assert.Single(ret.TransferredBackings)));
+		var loop = Assert.Single(hir.Operations.OfType<HirWhile>());
+		Assert.Contains(owners[1].Local, loop.Body.OwnedCleanup);
+		Assert.Contains(graph.ExitCleanup, pair => pair.Key.Target is not null && pair.Value.Any(step => step.Local == owners[1].Local && step.ReleasesBacking));
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+		{
+			var selected = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local;
+			Assert.DoesNotContain(returned.CleanupOperations, step => step.Local == owner && step.Step.Kind == MirDropStepKind.ReleaseBacking);
+		});
+	}
+
+	/// <summary>
 	/// A returned aggregate transfers the exact distinct dependencies
 	/// of its fields or selected variant, not every possible payload.
 	/// </summary>

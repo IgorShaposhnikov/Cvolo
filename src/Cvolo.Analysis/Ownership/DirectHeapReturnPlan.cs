@@ -32,7 +32,9 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// scalar condition parameters and direct aggregate descriptor stores are admitted.
 /// Direct field borrows retain the enclosing allocation, not a field-sized
 /// allocation. Only active initializer fields contribute backing obligations.
-/// Calls, referent mutation, repeated activation and captures remain opaque.
+/// While loops require invariant outer backing facts at every continuing
+/// or breaking edge; iteration-local activations cannot escape such edges.
+/// Calls, referent mutation and captures remain opaque.
 /// The selected declaration is the owner, not the reference result type.
 /// </summary>
 internal static class DirectHeapReturnPlan
@@ -68,6 +70,18 @@ internal static class DirectHeapReturnPlan
 			return Structure(fields);
 		}
 
+		internal bool Equivalent(DescriptorFact other)
+		{
+			if (!Backings.SetEquals(other.Backings))
+				return false;
+
+			if (Fields is null || other.Fields is null)
+				return Fields is null && other.Fields is null;
+
+			return Fields.Count == other.Fields.Count
+				&& Fields.All(pair => other.Fields.TryGetValue(pair.Key, out var fact) && pair.Value.Equivalent(fact));
+		}
+
 		internal DescriptorFact? Join(DescriptorFact other)
 		{
 			if (!Backings.SetEquals(other.Backings))
@@ -95,10 +109,13 @@ internal static class DirectHeapReturnPlan
 			|| !context.DeclaredFunctionSymbols.TryGetValue(function, out var callable)
 			|| callable.SafetyTier != SafetyTier.Unbound || callable.CallableKind != CallableKind.Free
 			|| callable.ReturnType is not (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol)
-			|| callable.Parameters.Any(parameter => !parameter.Type.Equals(TypeSymbol.Bool)))
+			|| callable.Parameters.Any(parameter => !IsControlScalar(parameter.Type)))
 			return null;
 
 		var parameters = callable.Parameters.Select(parameter => parameter.Name).ToHashSet(StringComparer.Ordinal);
+		var scalarLocals = callable.Parameters.ToDictionary(parameter => parameter.Name, parameter => parameter.Type, StringComparer.Ordinal);
+		var writableScalars = new HashSet<string>(StringComparer.Ordinal);
+		var loopInvariants = new Stack<Func<bool>>();
 		var owners = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
 		var aliases = new Dictionary<string, (VariableDeclarationSyntax Owner, PointerTypeSymbol Type)>(StringComparer.Ordinal);
 		var rebindable = new Dictionary<string, PointerTypeSymbol>(StringComparer.Ordinal);
@@ -120,6 +137,18 @@ internal static class DirectHeapReturnPlan
 		{
 			if (!names.Add(declaration.Name) || !context.VariableSymbols.TryGetValue(declaration, out var local))
 				return false;
+
+			if (!local.IsHeapAllocated && IsControlScalar(local.Type) && declaration.Initializer is { } scalar)
+			{
+				if (ScalarType(scalar) is not { } valueType || !valueType.Equals(local.Type))
+					return false;
+
+				scalarLocals.Add(declaration.Name, local.Type);
+				if (local.IsMutable)
+					writableScalars.Add(declaration.Name);
+
+				return true;
+			}
 
 			if (local.Type is PointerTypeSymbol aliasType && !local.IsHeapAllocated)
 			{
@@ -173,7 +202,7 @@ internal static class DirectHeapReturnPlan
 				{
 					var statement = block.Statements[index];
 					if (statement is IfStatementSyntax { Condition: IdentifierExpressionSyntax condition } branch
-						&& parameters.Contains(condition.Name)
+						&& ScalarType(condition)?.Equals(TypeSymbol.Bool) == true
 						&& index + 1 < block.Statements.Count
 						&& block.Statements[index + 1] is ReturnStatementSyntax { Expression: IdentifierExpressionSyntax result } returned
 						&& (rebindable.ContainsKey(result.Name) || writableDescriptors.ContainsKey(result.Name))
@@ -213,6 +242,8 @@ internal static class DirectHeapReturnPlan
 					rebindable.Remove(name);
 					descriptors.Remove(name);
 					writableDescriptors.Remove(name);
+					scalarLocals.Remove(name);
+					writableScalars.Remove(name);
 				}
 			}
 		}
@@ -278,14 +309,103 @@ internal static class DirectHeapReturnPlan
 					return true;
 				}
 
-				case IfStatementSyntax { Condition: IdentifierExpressionSyntax condition } branch:
-					return parameters.Contains(condition.Name) && BindBranch(branch);
+				case ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax scalarSlot } scalarStore }
+					when writableScalars.Contains(scalarSlot.Name):
+					return IsSelectedStore(scalarStore, scalarLocals[scalarSlot.Name])
+						&& ScalarType(scalarStore.Right)?.Equals(scalarLocals[scalarSlot.Name]) == true;
+
+				case IfStatementSyntax branch:
+					return ScalarType(branch.Condition)?.Equals(TypeSymbol.Bool) == true && BindBranch(branch);
+
+				case WhileStatementSyntax { Label: null, Body: BlockStatementSyntax body } loop:
+					return ScalarType(loop.Condition)?.Equals(TypeSymbol.Bool) == true && BindLoop(body);
+
+				case BreakStatementSyntax { TargetLabel: null }:
+				case ContinueStatementSyntax { Label: null }:
+					return loopInvariants.TryPeek(out var invariant) && invariant();
 
 				case BlockStatementSyntax { DeferredAction: null, IsFinallyExitCopy: false } block:
 					return BindBlock(block);
 
 				default:
 					return false;
+			}
+		}
+
+		// This is an inductive proof, not a bounded unrolling. Every
+		// continuing edge must preserve the exact entry facts, including
+		// logical components. Break edges use the same invariant so the
+		// zero-iteration and completed-iteration exits agree. Return edges
+		// are checked in their own lexical activation by the normal proof.
+		bool BindLoop(BlockStatementSyntax body)
+		{
+			if (body.DeferredAction is not null || body.IsFinallyExitCopy)
+				return false;
+
+			var slots = rebindable.Keys.ToArray();
+			var entry = slots.Where(aliases.ContainsKey).ToDictionary(slot => slot, slot => aliases[slot], StringComparer.Ordinal);
+			var aggregateSlots = writableDescriptors.Keys.ToArray();
+			var aggregateEntry = aggregateSlots.Where(descriptors.ContainsKey)
+				.ToDictionary(slot => slot, slot => descriptors[slot], StringComparer.Ordinal);
+
+			loopInvariants.Push(MatchesEntry);
+			try
+			{
+				return BindBlock(body) && MatchesEntry();
+			}
+			finally
+			{
+				loopInvariants.Pop();
+			}
+
+			bool MatchesEntry()
+			{
+				foreach (var slot in slots)
+				{
+					if (entry.TryGetValue(slot, out var initial) != aliases.TryGetValue(slot, out var current) || initial != current)
+						return false;
+				}
+
+				foreach (var slot in aggregateSlots)
+				{
+					if (aggregateEntry.TryGetValue(slot, out var initial) != descriptors.TryGetValue(slot, out var current)
+						|| initial.Fact is not null && !initial.Fact.Equivalent(current.Fact))
+						return false;
+				}
+
+				return true;
+			}
+		}
+
+		// Scalar control is independent of backing only when every operand
+		// is a local scalar or literal and binding selected a builtin
+		// operation with identity conversions. No calls, indirect reads
+		// or mutation are hidden in a condition or counter expression.
+		TypeSymbol? ScalarType(ExpressionSyntax expression)
+		{
+			switch (expression)
+			{
+				case IntegerLiteralExpressionSyntax:
+					return TypeSymbol.Int;
+				case BooleanLiteralExpressionSyntax:
+					return TypeSymbol.Bool;
+				case IdentifierExpressionSyntax identifier:
+					return scalarLocals.GetValueOrDefault(identifier.Name);
+				case BinaryExpressionSyntax binary:
+					if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding) || !binding.IsSuccess
+						|| binding.IsUserDefined || binding.LeftConversion is not { IsIdentity: true }
+						|| binding.RightConversion is not { IsIdentity: true }
+						|| binding.BuiltinOperatorKind is not (BuiltinBinaryOperatorKind.IntegerArithmetic
+							or BuiltinBinaryOperatorKind.IntegerComparison or BuiltinBinaryOperatorKind.BooleanComparison
+							or BuiltinBinaryOperatorKind.BooleanLogicalAnd or BuiltinBinaryOperatorKind.BooleanLogicalOr)
+						|| binding.LeftType is not { } left || binding.RightType is not { } right
+						|| binding.ResultType is not { } result || !IsControlScalar(result)
+						|| ScalarType(binary.Left)?.Equals(left) != true || ScalarType(binary.Right)?.Equals(right) != true)
+						return null;
+
+					return result;
+				default:
+					return null;
 			}
 		}
 
@@ -585,5 +705,14 @@ internal static class DirectHeapReturnPlan
 				|| type.Equals(TypeSymbol.Void) && expression is VoidLiteralExpressionSyntax;
 			return independent ? new DescriptorFact([]) : null;
 		}
+	}
+
+	/// <summary>
+	/// Only independent scalar control storage is admitted by the
+	/// compatibility proof; reference-valued controls require effects.
+	/// </summary>
+	private static bool IsControlScalar(TypeSymbol type)
+	{
+		return type.Equals(TypeSymbol.Int) || type.Equals(TypeSymbol.Bool);
 	}
 }

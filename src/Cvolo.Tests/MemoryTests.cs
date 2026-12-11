@@ -128,6 +128,22 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A changed backedge or a changed early exit is not an inductive
+	/// exact backing proof, even if another path restores the entry fact.
+	/// </summary>
+	[Theory]
+	[InlineData("ChangedBackedge")]
+	[InlineData("ChangedBreak")]
+	[InlineData("ChangedContinue")]
+	public void LoopWithNonInvariantBackingHasNoExactPlan(string functionName)
+	{
+		var (_, context) = AnalyzeProject("Memory/LoopInvariantHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
 	/// The selection is bound to the actual declaration and return
 	/// syntax. The source compatibility plan does not authorize
 	/// arbitrary aliases or callback-mediated escapes.
@@ -177,6 +193,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "RetainSibling", 1)]
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "Snapshot", 1)]
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "Select", 1)]
+	[InlineData("LoopInvariantHeapReturnCleanup", "Run", 1)]
+	[InlineData("LoopInvariantHeapReturnCleanup", "RunDescriptor", 1)]
+	[InlineData("LoopInvariantHeapReturnCleanup", "ReturnInside", 2)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
@@ -282,6 +301,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("MutableDescriptorHeapReturnCleanup", "-O3", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O0", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20")]
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "-O3", "90\n40\n90\n30\n90\n20\n90\n30\n90\n20")]
+	[InlineData("LoopInvariantHeapReturnCleanup", "-O0", "90\n10\n70\n70\n70\n90\n10\n80\n80\n90\n10\n60\n60\n10\n60\n20\n10")]
+	[InlineData("LoopInvariantHeapReturnCleanup", "-O3", "90\n10\n70\n70\n70\n90\n10\n80\n80\n90\n10\n60\n60\n10\n60\n20\n10")]
 	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
