@@ -2278,7 +2278,7 @@ internal static class HirVerifier
 		var selected = backings.ToHashSet();
 		if (selected.Count != backings.Length || selected.Any(backing =>
 			!ReferenceEquals(backing.Revision, body.Revision) || backing.Ordinal < 0 || backing.Ordinal >= body.Locals.Length
-			|| !body.Root.OwnedCleanup.Contains(backing) || !body.Locals[backing.Ordinal].IsHeapAllocated
+			|| !body.Locals[backing.Ordinal].IsHeapAllocated
 			|| body.StorageShapes.GetValueOrDefault(body.Locals[backing.Ordinal].Type) is not HirStructShape { Destructor: null }))
 			return false;
 
@@ -3155,7 +3155,7 @@ internal static class HirVerifier
 				HirHeapDeclaration allocation => Visit(allocation.Operand),
 				HirDeclaration declaration => (body.StorageShapes.GetValueOrDefault(body.Locals[declaration.Local.Ordinal].Type) is not HirRawPointerShape || unsafeDepth > 0)
 					&& (declaration.Initializer is null || Visit(declaration.Initializer.Value)),
-				HirReturn { Value: { } value } => Visit(value),
+				HirReturn { Value: { } value } returned => returned.TransferredBackings.All(visible.Contains) && Visit(value),
 				HirExpressionStatement statement => Visit(statement.Value),
 				HirDiscard discard => Visit(discard.Value),
 				HirConsoleFormat formatting => Visit(formatting.Value),

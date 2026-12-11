@@ -213,6 +213,58 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The selected reservation can belong to a nested active scope.
+	/// Ended and sibling-scope allocations cannot be substituted.
+	/// </summary>
+	[Fact]
+	public void LexicalHeapReturnTransfersOnlyActiveReservation()
+	{
+		var (hir, graph) = Lower("Memory/LexicalHeapReturnCleanup.cvl", "Choose");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(5, owners.Length);
+		var first = Assert.Single(owners, owner => hir.Locals[owner.Local.Ordinal].Name == "first");
+		var second = Assert.Single(owners, owner => hir.Locals[owner.Local.Ordinal].Name == "second");
+		Assert.DoesNotContain(first.Local, hir.Root.OwnedCleanup);
+		Assert.Contains(second.Local, hir.Root.OwnedCleanup);
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(new[] { first.Local, second.Local }, returns.Select(returned => Assert.Single(returned.TransferredBackings)));
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, exits.Length);
+		foreach (var block in exits)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var reservation = Assert.Single(returned.TransferredBackings);
+			var selected = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
+			var names = returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)
+				.Select(step => graph.Locals[step.Local!.Value.Ordinal].Name).ToArray();
+			Assert.Equal(selected.Local == first.Local ? new[] { "branchResource", "rootResource", "second" } : new[] { "rootResource" }, names);
+
+			var other = Assert.Single(exits, candidate => candidate.Id != block.Id);
+			var wrong = returned with { TransferredBackings = Assert.IsType<MirReturn>(other.Terminator).TransferredBackings };
+			var missing = returned with { TransferredBackings = [] };
+			foreach (var fault in new[] { wrong, missing })
+			{
+				var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = fault }) };
+				Assert.False(MirStructuralVerifier.IsValid(changed));
+			}
+		}
+	}
+
+	/// <summary>
+	/// A nonnullable tagged result with no active reference has an
+	/// empty backing transfer and releases its local reservation.
+	/// </summary>
+	[Fact]
+	public void AbsentTaggedReturnReleasesAllBackings()
+	{
+		var (hir, graph) = Lower("Memory/LexicalHeapReturnCleanup.cvl", "Absent");
+		Assert.Empty(Assert.Single(hir.Operations.OfType<HirReturn>()).TransferredBackings);
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Empty(returned.TransferredBackings);
+		Assert.Single(returned.CleanupOperations, step => step.Step.Kind == MirDropStepKind.ReleaseBacking);
+	}
+
+	/// <summary>
 	/// A returned aggregate transfers the exact distinct dependencies
 	/// of its fields or selected variant, not every possible payload.
 	/// </summary>

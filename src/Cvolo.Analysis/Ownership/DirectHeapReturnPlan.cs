@@ -18,12 +18,12 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 
 /// <summary>
 /// A bounded compatibility proof for direct unbound heap returns before
-/// escaping backing is represented by HIR/MIR. Only fresh root-scope
-/// objects initialized with scalar literals, immutable readonly aliases,
-/// scalar condition parameters and immutable aggregate descriptors are admitted.
+/// escaping backing is represented by HIR/MIR. Fresh objects in lexical
+/// blocks, scalar literal initialization, readonly aliases, scalar condition
+/// parameters and immutable aggregate descriptors are admitted.
 /// Direct field borrows retain the enclosing allocation, not a field-sized
-/// allocation. Only active initializer fields contribute backing obligations. Calls,
-/// mutation, nested allocation and captures remain opaque.
+/// allocation. Only active initializer fields contribute backing obligations.
+/// Calls, mutation, repeated activation and captures remain opaque.
 /// The selected declaration is the owner, not the reference result type.
 /// </summary>
 internal static class DirectHeapReturnPlan
@@ -42,22 +42,30 @@ internal static class DirectHeapReturnPlan
 		var aliases = new Dictionary<string, (VariableDeclarationSyntax Owner, TypeSymbol Referent)>(StringComparer.Ordinal);
 		var descriptors = new Dictionary<string, (TypeSymbol Type, HashSet<VariableDeclarationSyntax> Backings)>(StringComparer.Ordinal);
 		var returns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
-		var statements = function.Body.Statements;
-		var index = 0;
-		for (; index < statements.Count && statements[index] is VariableDeclarationSyntax declaration; index++)
+		// Legacy code generation still indexes local storage by name.
+		// Reject reused names rather than conflate lexical owners.
+		var names = new HashSet<string>(parameters, StringComparer.Ordinal);
+		var hasAllocation = false;
+		if (!BindBlock(function.Body) || !hasAllocation || returns.Count == 0)
+			return null;
+
+		// A completely independent result also has an exact empty transfer.
+		// Blanket retention must not keep unrelated allocations alive.
+		return new System.Collections.ObjectModel.ReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>(returns);
+
+		bool BindDeclaration(VariableDeclarationSyntax declaration)
 		{
-			if (parameters.Contains(declaration.Name) || owners.ContainsKey(declaration.Name) || aliases.ContainsKey(declaration.Name)
-				|| descriptors.ContainsKey(declaration.Name) || !context.VariableSymbols.TryGetValue(declaration, out var local))
-				return null;
+			if (!names.Add(declaration.Name) || !context.VariableSymbols.TryGetValue(declaration, out var local))
+				return false;
 
 			if (local.Type is PointerTypeSymbol { IsMutable: false } aliasType && !local.IsMutable && !local.IsHeapAllocated)
 			{
 				if (declaration.Initializer is not { } operand
 					|| ResolveReference(operand, aliasType) is not { } origin)
-					return null;
+					return false;
 
 				aliases.Add(declaration.Name, origin);
-				continue;
+				return true;
 			}
 
 			if (!local.IsMutable && !local.IsHeapAllocated && local.Type is StructTypeSymbol or UnionTypeSymbol
@@ -65,10 +73,10 @@ internal static class DirectHeapReturnPlan
 			{
 				var selected = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
 				if (!Collect(descriptor, local.Type, selected))
-					return null;
+					return false;
 
 				descriptors.Add(declaration.Name, (local.Type, selected));
-				continue;
+				return true;
 			}
 
 			if (declaration.Initializer is not HeapAllocationExpressionSyntax { Expression: StructInitializationExpressionSyntax initializer }
@@ -78,25 +86,48 @@ internal static class DirectHeapReturnPlan
 				|| !initializer.Initializers.Select(field => field.MemberName).ToHashSet(StringComparer.Ordinal)
 					.SetEquals(structure.Fields.Select(field => field.Name))
 				|| initializer.Initializers.Any(field => field.Expression is not IntegerLiteralExpressionSyntax))
-				return null;
+				return false;
 
 			owners.Add(declaration.Name, declaration);
+			hasAllocation = true;
+			return true;
 		}
 
-		if (owners.Count == 0 || index == statements.Count)
-			return null;
-
-		for (; index < statements.Count; index++)
+		// Declarations are visible only after formation and only within
+		// their lexical scope. Selections retain the declaration identity
+		// after the temporary lookup entries have been removed.
+		bool BindBlock(BlockStatementSyntax block)
 		{
-			if (!BindExit(statements[index]))
-				return null;
-		}
+			var introduced = new List<string>();
+			try
+			{
+				foreach (var statement in block.Statements)
+				{
+					if (statement is VariableDeclarationSyntax declaration)
+					{
+						if (!BindDeclaration(declaration))
+							return false;
 
-		// A proved None-only nullable result escapes no backing at all.
-		// It must not fall back to blanket heap retention.
-		return returns.Values.Any(selected => selected.Backings.Count > 0 || selected.ElseBackings is { Count: > 0 })
-			|| returns.Count > 0 && callable.ReturnType is UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: true }
-			? new System.Collections.ObjectModel.ReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>(returns) : null;
+						introduced.Add(declaration.Name);
+					}
+					else if (!BindExit(statement))
+					{
+						return false;
+					}
+				}
+
+				return true;
+			}
+			finally
+			{
+				foreach (var name in introduced)
+				{
+					owners.Remove(name);
+					aliases.Remove(name);
+					descriptors.Remove(name);
+				}
+			}
+		}
 
 		bool BindExit(SyntaxNode node)
 		{
@@ -130,7 +161,7 @@ internal static class DirectHeapReturnPlan
 						&& (branch.ElseClause is null || BindExit(branch.ElseClause.Body));
 
 				case BlockStatementSyntax { DeferredAction: null, IsFinallyExitCopy: false } block:
-					return block.Statements.All(BindExit);
+					return BindBlock(block);
 
 				default:
 					return false;

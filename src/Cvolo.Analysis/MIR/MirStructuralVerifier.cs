@@ -767,7 +767,7 @@ internal static class MirStructuralVerifier
 			{
 				var use = block.Instructions.Length;
 				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
-					|| !root.OwnedCleanup.Contains(reservation.Local) || IsOwned(reservation.Type))
+					|| !scopePath.Any(scope => scopes[scope].OwnedCleanup.Contains(reservation.Local)) || IsOwned(reservation.Type))
 					return false;
 
 				// Composite formation is checked by the typed operands and

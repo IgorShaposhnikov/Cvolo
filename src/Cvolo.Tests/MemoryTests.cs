@@ -66,6 +66,24 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Normal block exit and returning branches release exactly their
+	/// active unrelated allocations; a tagged absent result retains none.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void LexicalHeapReturnReleasesUnrelatedOwners(string optimization)
+	{
+		const string name = "LexicalHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("70\n90\n80\n10\n70\n80\n20\n60\n0", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The selection is bound to the actual declaration and return
 	/// syntax. The source compatibility plan does not authorize
 	/// arbitrary aliases or callback-mediated escapes.
@@ -96,6 +114,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("AliasHeapReturnCleanup", "Choose", 2)]
 	[InlineData("ProjectedHeapReturnCleanup", "Choose", 2)]
 	[InlineData("ProjectedHeapReturnCleanup", "ChooseAlias", 2)]
+	[InlineData("LexicalHeapReturnCleanup", "Choose", 2)]
+	[InlineData("LexicalHeapReturnCleanup", "Absent", 1)]
 	[InlineData("AggregateHeapReturnCleanup", "Build", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildPair", 1)]
 	[InlineData("BoundAggregateHeapReturn", "BuildOptional", 2)]
