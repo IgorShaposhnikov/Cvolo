@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
@@ -286,6 +287,240 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		var slot = Assert.IsType<MirIndexAddress>(Place(graph, last.Source));
 		var receiver = Assert.IsType<MirLocalAddress>(Place(graph, slot.Receiver));
 		block = block with { Instructions = block.Instructions.SetItem(slot.Receiver.Ordinal, receiver with { Local = source.Local }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// Captured indices retain the original borrow occurrence and have a
+	/// separate liveness and conflict edge. Static disjointness and shared
+	/// read-only loans require no index comparison.
+	/// </summary>
+	[Theory]
+	[InlineData("Calculate", 1)]
+	[InlineData("KnownDistinct", 0)]
+	[InlineData("ReadOnly", 0)]
+	public void CapturedIndexLoansUseSelectedConflictSet(string name, int count)
+	{
+		var (hir, graph) = Lower("CapturedIndexLoans", name);
+		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
+		Assert.Equal(2, loans.Length);
+		Assert.Empty(loans[0].ConflictingLoans);
+		Assert.Equal(count, loans[1].ConflictingLoans.Length);
+		var guards = graph.Blocks.Select(block => block.Terminator).OfType<MirIndexConflictBranch>().ToArray();
+		Assert.Equal(count, guards.Length);
+		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirLiveBranch));
+
+		if (count == 0)
+			return;
+
+		var guard = Assert.Single(guards);
+		Assert.Equal(loans[0].Id, Assert.Single(loans[1].ConflictingLoans));
+		var prior = Assert.IsType<MirBorrow>(Value(graph, Assert.Single(guard.ConflictingLoans)));
+		var current = Assert.IsType<MirBorrow>(graph.Blocks[guard.Disjoint.Target.Ordinal].Instructions[0]);
+		Assert.Equal(guard.Place, current.Place);
+		Assert.Equal(guard.ConflictingLoans.ToArray(), current.ConflictingLoans.ToArray());
+		Assert.NotEqual(Assert.IsType<MirIndexAddress>(Place(graph, prior.Place)).Index,
+			Assert.IsType<MirIndexAddress>(Place(graph, current.Place)).Index);
+		Assert.Equal(MirTrapKind.IndexConflict, Assert.IsType<MirTrap>(graph.Blocks[guard.Conflict.Target.Ordinal].Terminator).Kind);
+	}
+
+	/// <summary>
+	/// A graph may not remove the selected comparison or substitute an
+	/// unrelated captured value for the earlier loan.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void RejectsMalformedCapturedIndexConflict(bool substituteIndex)
+	{
+		var (_, graph) = Lower("CapturedIndexLoans", "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirIndexConflictBranch);
+		var guard = Assert.IsType<MirIndexConflictBranch>(block.Terminator);
+		var place = Assert.IsType<MirIndexAddress>(Place(graph, guard.Place));
+		block = block with
+		{
+			Terminator = guard with { ConflictingLoans = substituteIndex ? [place.Index] : [] }
+		};
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// Every unused owning callable result is consumed by one explicit
+	/// temporary destruction operation, not by an implicit scalar discard.
+	/// </summary>
+	[Fact]
+	public void DiscardedCallOwnersHaveExplicitCleanup()
+	{
+		var (_, graph) = Lower("DiscardedCallOwners", "main");
+		var discards = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirDiscardOwner>().ToArray();
+		Assert.Equal(3, discards.Length);
+		Assert.Equal(3, discards.Select(discard => discard.Value).Distinct().Count());
+		foreach (var discard in discards)
+		{
+			Assert.IsType<MirInvoke>(Value(graph, discard.Value));
+		}
+	}
+
+	/// <summary>
+	/// Early and normal returns discharge the storage actually activated
+	/// on their own path, not the entire lexical declaration list.
+	/// </summary>
+	[Fact]
+	public void ExitCleanupContainsOnlyActivatedStorage()
+	{
+		var (hir, graph) = Lower("BoundExitStorageCleanup", "Calculate");
+		var declarations = hir.Operations.OfType<HirDeclaration>().Select(declaration => declaration.Local).ToArray();
+		Assert.Equal(3, declarations.Length);
+		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, returns.Length);
+		var plans = returns.Select(block => graph.ExitCleanup[new MirExitSite(block.Id, null)]
+			.Select(cleanup => cleanup.Local).ToArray()).ToArray();
+		Assert.Contains(plans, plan => plan.SequenceEqual(new[] { declarations[1], declarations[0] }));
+		Assert.Contains(plans, plan => plan.SequenceEqual(new[] { declarations[2], declarations[0] }));
+	}
+
+	/// <summary>
+	/// An immutable exit plan cannot omit, duplicate, reorder or
+	/// substitute a local that was not activated on that path.
+	/// </summary>
+	[Theory]
+	[InlineData("missing")]
+	[InlineData("duplicate")]
+	[InlineData("reverse")]
+	[InlineData("inactive")]
+	[InlineData("backing")]
+	public void RejectsMalformedExitCleanup(string fault)
+	{
+		var (hir, graph) = Lower("BoundExitStorageCleanup", "Calculate");
+		var declarations = hir.Operations.OfType<HirDeclaration>().Select(declaration => declaration.Local).ToArray();
+		Assert.Equal(3, declarations.Length);
+		var early = Assert.Single(graph.ExitCleanup, pair => pair.Value.Any(cleanup => cleanup.Local == declarations[1]));
+		var later = declarations[2];
+		var plan = fault switch
+		{
+			"missing" => early.Value.RemoveAt(0),
+			"duplicate" => early.Value.Add(early.Value[0]),
+			"reverse" => early.Value.Reverse().ToImmutableArray(),
+			"inactive" => early.Value.SetItem(0, new MirLocalCleanup(later, false)),
+			"backing" => early.Value.SetItem(0, early.Value[0] with { ReleasesBacking = true }),
+			_ => throw new ArgumentOutOfRangeException(nameof(fault))
+		};
+		Assert.False(MirStructuralVerifier.IsValid(graph with { ExitCleanup = graph.ExitCleanup.SetItem(early.Key, plan) }));
+		Assert.False(MirStructuralVerifier.IsValid(graph with { ExitCleanup = graph.ExitCleanup.Remove(early.Key) }));
+	}
+
+	/// <summary>
+	/// Nested owners preserve logical field order and exact selected
+	/// destructors. Every invocation is inside a whole-live guard.
+	/// </summary>
+	[Fact]
+	public void DropRecipePreservesNestedDeclarationOrder()
+	{
+		var (_, graph) = Lower("BoundNestedOwnedFields", "ReturnNested");
+		var local = Assert.Single(graph.Locals);
+		var recipe = graph.DropRecipes[local.Type];
+		Assert.Equal(MirDropStepKind.GuardAvailable, recipe[0].Kind);
+		Assert.Equal(new int?[] { 0, 0, 1, 1 }, recipe.Where(step => step.Kind == MirDropStepKind.SelectField).Select(step => step.Slot));
+		var calls = recipe.Where(step => step.Kind == MirDropStepKind.InvokeDestructor).ToArray();
+		Assert.Equal(3, calls.Length);
+		foreach (var call in calls)
+		{
+			Assert.Equal(MirDropStepKind.GuardWholeLive, recipe[call.Parent].Kind);
+			Assert.Equal(Assert.IsType<HirStructShape>(graph.StorageShapes[call.Type]).Destructor, call.Callable);
+		}
+		Assert.Equal(MirDropStepKind.Discharge, recipe[^1].Kind);
+	}
+
+	/// <summary>
+	/// An array recipe iterates logical slots in reverse; a tagged value
+	/// reads its active variant only under an availability guard.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundDynamicOwnedArray", "Calculate", true)]
+	[InlineData("BoundOwnedTagged", "CalculateUnion", false)]
+	[InlineData("BoundOwnedTagged", "CalculateOption", false)]
+	[InlineData("BoundOwnedTagged", "CalculateResult", false)]
+	public void DropRecipeGuardsAggregateProjection(string file, string function, bool array)
+	{
+		var projection = array ? MirDropStepKind.ReverseArraySlots : MirDropStepKind.SelectActiveVariant;
+		var (_, graph) = Lower(file, function);
+		var recipe = Assert.Single(graph.DropRecipes.Values, steps => steps.Any(step => step.Kind == projection));
+		var selected = Assert.Single(recipe, step => step.Kind == projection);
+		Assert.Equal(MirDropStepKind.GuardAvailable, recipe[selected.Parent].Kind);
+		Assert.Contains(recipe, step => step.Kind == MirDropStepKind.GuardWholeLive && step.Parent == recipe.IndexOf(selected));
+	}
+
+	/// <summary>
+	/// Altering a guard, selected call, or discharge invalidates the plan
+	/// even when the symbolic CFG is unchanged.
+	/// </summary>
+	[Theory]
+	[InlineData("guard")]
+	[InlineData("call")]
+	[InlineData("discharge")]
+	public void RejectsMalformedDropRecipe(string fault)
+	{
+		var (_, graph) = Lower("BoundNestedOwnedFields", "ReturnNested");
+		var type = Assert.Single(graph.Locals).Type;
+		var recipe = graph.DropRecipes[type];
+		var call = recipe.First(step => step.Kind == MirDropStepKind.InvokeDestructor);
+		var invalid = fault switch
+		{
+			"guard" => recipe.SetItem(call.Parent, recipe[call.Parent] with { Kind = MirDropStepKind.GuardAvailable }),
+			"call" => recipe.SetItem(recipe.IndexOf(call), call with { Callable = type }),
+			"discharge" => recipe.RemoveAt(recipe.Length - 1),
+			_ => throw new ArgumentOutOfRangeException(nameof(fault))
+		};
+		Assert.False(MirStructuralVerifier.IsValid(graph with { DropRecipes = graph.DropRecipes.SetItem(type, invalid) }));
+	}
+
+	/// <summary>
+	/// Concrete destruction operations name the exact staged temporary or
+	/// evaluated place. Old storage is never confused with the staged RHS.
+	/// </summary>
+	[Fact]
+	public void BoundCleanupOperationsRetainExactOperands()
+	{
+		var (_, replacement) = Lower("BoundOwnedReplacement", "Calculate");
+		foreach (var block in replacement.Blocks)
+		{
+			foreach (var destroy in block.Instructions.OfType<MirDestroyOld>())
+			{
+				Assert.All(destroy.Operations, operation =>
+				{
+					Assert.Equal(destroy.Destination, operation.Place);
+					Assert.Null(operation.Value);
+					Assert.Null(operation.Local);
+				});
+			}
+		}
+
+		var (_, discarded) = Lower("DiscardedCallOwners", "main");
+		foreach (var discard in discarded.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()))
+		{
+			Assert.NotEmpty(discard.Operations);
+			Assert.All(discard.Operations, operation => Assert.Equal(discard.Value, operation.Value));
+		}
+	}
+
+	/// <summary>
+	/// The elaborated edge program is independently checked against the
+	/// active lexical owners even when the symbolic exit table is intact.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void RejectsAlteredElaboratedReturn(bool substituteOwner)
+	{
+		var (_, graph) = Lower("BoundExitStorageCleanup", "Calculate");
+		var block = graph.Blocks.First(candidate => candidate.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(block.Terminator);
+		var operations = returned.CleanupOperations;
+		Assert.NotEmpty(operations);
+		var altered = substituteOwner
+			? operations.SetItem(0, operations[0] with { Local = operations[^1].Local })
+			: operations.RemoveAt(operations.Length - 1);
+		block = block with { Terminator = returned with { CleanupOperations = altered } };
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
 	}
 

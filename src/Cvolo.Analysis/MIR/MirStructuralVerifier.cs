@@ -20,6 +20,21 @@ internal static class MirStructuralVerifier
 {
 	internal static bool IsValid(MirBody body)
 	{
+		return TryVerifySymbolic(body, out var expected) && body.ExitCleanup is not null
+			&& expected.Count == body.ExitCleanup.Count
+			&& expected.All(pair => body.ExitCleanup.TryGetValue(pair.Key, out var actual)
+				&& !actual.IsDefault && pair.Value.SequenceEqual(actual))
+			&& MirDropRecipes.Matches(body) && new MirCleanupElaboration(body).IsValid();
+	}
+
+	/// <summary>
+	/// Checks the symbolic graph before selecting edge cleanup obligations.
+	/// The public graph verification additionally requires the exact
+	/// immutable exit plan, so deleting or changing a plan cannot pass.
+	/// </summary>
+	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup)
+	{
+		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
 			|| !MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes) || body.Blocks.IsDefaultOrEmpty || body.Scopes.IsDefaultOrEmpty
 			|| body.Locals.IsDefault || body.Locals.Length < body.Signature.Parameters.Length
@@ -194,7 +209,8 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
-		return cleanup is not null && body.Blocks.All(VerifyBlock) && MirCleanupActivationVerifier.IsValid(body, scopes) && VerifyForwardingBody();
+		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
+			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup);
 
 		bool VerifyForwardingBody()
 		{
@@ -617,6 +633,19 @@ internal static class MirStructuralVerifier
 					return Value(branch.Condition, block.Instructions.Length) is { } condition
 						&& condition.Type.Equals(TypeSymbol.Bool.Identity) && VerifyEdge(branch.WhenTrue) && VerifyEdge(branch.WhenFalse);
 
+				case MirDeferPending pending:
+					return pending.Pending.Target != pending.Empty.Target && VerifyEdge(pending.Pending) && VerifyEdge(pending.Empty)
+						&& pending.Pending.ExitedScopes.IsEmpty && pending.Pending.EnteredScopes.IsEmpty
+						&& pending.Empty.ExitedScopes.IsEmpty && pending.Empty.EnteredScopes.IsEmpty;
+
+				case MirDeferDispatch dispatch:
+					return dispatch.Owner == block.Scope && !dispatch.Arms.IsDefaultOrEmpty && dispatch.Arms.Length > 1
+						&& dispatch.Arms.All(arm => arm is not null && VerifyEdge(arm.Edge)
+							&& arm.Edge.ExitedScopes.IsEmpty && arm.Edge.EnteredScopes.IsEmpty)
+						&& dispatch.Arms.Select(arm => arm.Action).Distinct().Count() == dispatch.Arms.Length
+						&& dispatch.Arms.Select(arm => arm.Edge.Target).Append(dispatch.Empty.Target).Distinct().Count() == dispatch.Arms.Length + 1
+						&& VerifyEdge(dispatch.Empty) && dispatch.Empty.ExitedScopes.IsEmpty && dispatch.Empty.EnteredScopes.IsEmpty;
+
 				case MirResultBranch resultBranch:
 					return Value(resultBranch.Result, block.Instructions.Length) is { } tagged
 						&& body.StorageShapes.GetValueOrDefault(tagged.Type) is HirResultShape
@@ -629,6 +658,13 @@ internal static class MirStructuralVerifier
 				case MirLiveBranch live:
 					return Place(live.Place, block.Instructions.Length) is MirIndexAddress selected
 						&& IsOwned(selected.Type) && VerifyGuard(live.Live, live.Unavailable, MirTrapKind.UnavailableOwner);
+
+				case MirIndexConflictBranch conflict:
+					return VerifyIndexConflicts(conflict.Place, conflict.IsMutable, conflict.ConflictingLoans, block.Instructions.Length)
+						&& VerifyGuard(conflict.Disjoint, conflict.Conflict, MirTrapKind.IndexConflict)
+						&& body.Blocks[conflict.Disjoint.Target.Ordinal].Instructions.FirstOrDefault() is MirBorrow { CapturesIndex: true } guardedLoan
+						&& guardedLoan.Place == conflict.Place && guardedLoan.IsMutable == conflict.IsMutable
+						&& guardedLoan.ConflictingLoans.SequenceEqual(conflict.ConflictingLoans);
 
 				case MirIntegerBranch integer:
 					return integer.Checks != default && Value(integer.Left, block.Instructions.Length) is { } left
@@ -671,6 +707,7 @@ internal static class MirStructuralVerifier
 							MirBoundsBranch guard => trap.Kind == MirTrapKind.Bounds && guard.Invalid.Target == block.Id,
 							MirSliceBoundsBranch guard => trap.Kind == MirTrapKind.Bounds && guard.Invalid.Target == block.Id,
 							MirLiveBranch guard => trap.Kind == MirTrapKind.UnavailableOwner && guard.Unavailable.Target == block.Id,
+							MirIndexConflictBranch guard => trap.Kind == MirTrapKind.IndexConflict && guard.Conflict.Target == block.Id,
 							MirIntegerBranch guard => trap.Kind == MirTrapKind.IntegerDomain && guard.Invalid.Target == block.Id,
 							MirFloatCastBranch guard => trap.Kind == MirTrapKind.FloatingIntegerRange && guard.Invalid.Target == block.Id,
 							MirSwitch dispatch => trap.Kind == MirTrapKind.UnmatchedEnum && dispatch.TrapUnmatched && dispatch.Otherwise.Target == block.Id,
@@ -858,12 +895,60 @@ internal static class MirStructuralVerifier
 					|| borrow.IsMutable && !borrowed.IsWritable)
 					return false;
 
+				if (borrow.ConflictingLoans.IsDefault || !borrow.CapturesIndex && !borrow.ConflictingLoans.IsEmpty)
+					return false;
+
+				if (borrow.CapturesIndex)
+				{
+					if (borrowed is not MirIndexAddress captured || !IsOwned(captured.Type)
+						|| Place(captured.Receiver, use) is not MirLocalAddress { IsWritable: true } root
+						|| GetLocal(root.Local) is not { IsParameter: false })
+						return false;
+
+					if (borrow.ConflictingLoans.IsEmpty)
+						return HasLiveGuard(block.Id, borrow.Place);
+
+					return VerifyIndexConflicts(borrow.Place, borrow.IsMutable, borrow.ConflictingLoans, use)
+						&& flow!.Predecessors(block.Id) is { Count: 1 } conflictPredecessors
+						&& body.Blocks[conflictPredecessors[0].Ordinal].Terminator is MirIndexConflictBranch conflict
+						&& conflict.Disjoint.Target == block.Id && conflict.Place == borrow.Place && conflict.IsMutable == borrow.IsMutable
+						&& conflict.ConflictingLoans.SequenceEqual(borrow.ConflictingLoans)
+						&& HasLiveGuard(conflictPredecessors[0], borrow.Place);
+				}
+
 				if (borrowed is not MirIndexAddress index || !IsOwned(index.Type) || Value(index.Index, use) is MirIntegerConstant)
 					return true;
 
-				return flow!.Predecessors(block.Id) is { Count: 1 } predecessors
+				return HasLiveGuard(block.Id, borrow.Place);
+			}
+
+			bool HasLiveGuard(MirBlockId target, MirPlaceId place)
+			{
+				return flow!.Predecessors(target) is { Count: 1 } predecessors
 					&& body.Blocks[predecessors[0].Ordinal].Terminator is MirLiveBranch guard
-					&& guard.Live.Target == block.Id && guard.Place == borrow.Place;
+					&& guard.Live.Target == target && guard.Place == place;
+			}
+
+			bool VerifyIndexConflicts(MirPlaceId place, bool isMutable, ImmutableArray<MirValueId> loans, int use)
+			{
+				if (loans.IsDefaultOrEmpty || loans.Distinct().Count() != loans.Length
+					|| Place(place, use) is not MirIndexAddress index || !IsOwned(index.Type)
+					|| Place(index.Receiver, use) is not MirLocalAddress { IsWritable: true } root
+					|| GetLocal(root.Local) is not { IsParameter: false })
+					return false;
+
+				foreach (var loan in loans)
+				{
+					if (Value(loan, use) is not MirBorrow { CapturesIndex: true } previous
+						|| !isMutable && !previous.IsMutable
+						|| Place(previous.Place, use) is not MirIndexAddress prior
+						|| Place(prior.Receiver, use) is not MirLocalAddress priorRoot || priorRoot.Local != root.Local
+						|| prior.Extent != index.Extent || !prior.Type.Equals(index.Type)
+						|| Value(index.Index, use) is MirIntegerConstant && Value(prior.Index, use) is MirIntegerConstant)
+						return false;
+				}
+
+				return true;
 			}
 
 			bool SupportsConstruction(TypeIdentity type)

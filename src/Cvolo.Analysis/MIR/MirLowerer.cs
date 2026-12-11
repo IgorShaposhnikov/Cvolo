@@ -24,7 +24,10 @@ internal sealed class MirLowerer
 	private readonly MirBuilder _builder;
 	private readonly List<ExitFrame> _exitFrames = [];
 	private readonly Dictionary<HirRegionId, JumpTarget> _jumpTargets = [];
+	private readonly Dictionary<HirOperationId, MirValueId> _capturedLoans = [];
 	private int _cleanupDepth;
+	private readonly Dictionary<HirRegionId, List<(HirDefer Defer, bool Variable)>> _dynamicDefers = [];
+	private readonly Dictionary<HirOperationId, CleanupAction> _dynamicActions = [];
 
 	private sealed class CleanupAction(HirRegion region, HirRegionId owner, MirCleanupAction plan)
 	{
@@ -60,6 +63,16 @@ internal sealed class MirLowerer
 	{
 		_source = source;
 		_builder = new MirBuilder(source);
+		SelectDynamicDefers(source.Root, []);
+		var actionCounts = source.Operations.OfType<HirDefer>().GroupBy(action => action.Scope)
+			.ToDictionary(group => group.Key, group => group.Count());
+		foreach (var (owner, candidates) in _dynamicDefers.ToArray())
+		{
+			// Mixed lexical/captured registrations need the same ordered
+			// activation representation before this owner can be admitted.
+			if (candidates.Count != actionCounts[owner] || !candidates.Any(candidate => candidate.Variable))
+				_dynamicDefers.Remove(owner);
+		}
 	}
 
 	internal static MirLoweringResult Lower(HirBodyResult input)
@@ -83,8 +96,13 @@ internal sealed class MirLowerer
 		try
 		{
 			var graph = new MirLowerer(body).Build();
-			if (!MirStructuralVerifier.IsValid(graph))
+			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out var exitCleanup))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Lowered graph failed structural verification.");
+
+			graph = graph with { ExitCleanup = exitCleanup, DropRecipes = MirDropRecipes.Create(graph) };
+			graph = new MirCleanupElaboration(graph).Elaborate();
+			if (!MirStructuralVerifier.IsValid(graph))
+				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
 
 			return new MirLoweredBody(graph);
 		}
@@ -92,6 +110,74 @@ internal sealed class MirLowerer
 		{
 			return new MirUnavailableBody(MirUnavailableKind.UnsupportedOperation, error.Origin, error.Message);
 		}
+	}
+
+	/// <summary>
+	/// Collects capture-free actions by lexical owner before
+	/// lowering any exit. A sole variable site can use a count; multiple
+	/// sites require one ordered stack, including unconditional sites.
+	/// </summary>
+	private void SelectDynamicDefers(HirRegion region, List<(HirRegionId Scope, bool Variable)> ancestors, bool variable = false)
+	{
+		ancestors.Add((region.Id, variable));
+		foreach (var id in region.Statements)
+		{
+			switch (_source.GetOperation(id))
+			{
+				case HirDefer defer when defer.Captures.IsEmpty:
+					var owner = ancestors.FindIndex(frame => frame.Scope == defer.Scope);
+					if (owner >= 0)
+					{
+						if (!_dynamicDefers.TryGetValue(defer.Scope, out var candidates))
+						{
+							candidates = [];
+							_dynamicDefers.Add(defer.Scope, candidates);
+						}
+
+						candidates.Add((defer, ancestors.Skip(owner + 1).Any(frame => frame.Variable)));
+					}
+					break;
+
+				case HirBlock block:
+					SelectDynamicDefers(block.Body, ancestors);
+					break;
+
+				case HirIf branch:
+					SelectDynamicDefers(branch.Then, ancestors, true);
+					if (branch.Else is { } alternative)
+						SelectDynamicDefers(alternative, ancestors, true);
+					break;
+
+				case HirWhile loop:
+					SelectDynamicDefers(loop.Body, ancestors, true);
+					break;
+
+				case HirFor loop:
+					SelectDynamicDefers(loop.Body, ancestors, true);
+					break;
+
+				case HirForeach loop:
+					SelectDynamicDefers(loop.Body, ancestors, true);
+					break;
+
+				case HirSwitch dispatch:
+					foreach (var arm in dispatch.Arms)
+					{
+						SelectDynamicDefers(arm.Body, ancestors, true);
+					}
+					break;
+
+				case HirTry attempt:
+					SelectDynamicDefers(attempt.Body, ancestors, true);
+					foreach (var handler in attempt.Catches)
+					{
+						SelectDynamicDefers(handler.Body, ancestors, true);
+					}
+					break;
+			}
+		}
+
+		ancestors.RemoveAt(ancestors.Count - 1);
 	}
 
 	private MirBody Build()
@@ -116,6 +202,17 @@ internal sealed class MirLowerer
 	{
 		var frame = new ExitFrame(region.Id);
 		_exitFrames.Add(frame);
+		if (_dynamicDefers.TryGetValue(region.Id, out var candidates))
+		{
+			foreach (var (defer, _) in candidates)
+			{
+				var action = CreateCleanup(defer.Action, defer.Scope, defer.Id, defer.Origin,
+					isCounted: candidates.Count == 1, isStacked: candidates.Count > 1);
+				frame.Actions.Add(action);
+				_dynamicActions.Add(defer.Id, action);
+			}
+		}
+
 		foreach (var id in region.Statements)
 		{
 			var operation = _source.GetOperation(id);
@@ -254,15 +351,19 @@ internal sealed class MirLowerer
 		if (frame is null)
 			throw Unsupported(defer);
 
-		var action = CreateCleanup(defer.Action, defer.Scope, defer.Id, defer.Origin);
-		frame.Actions.Add(action);
+		if (!_dynamicActions.TryGetValue(defer.Id, out var action))
+		{
+			action = CreateCleanup(defer.Action, defer.Scope, defer.Id, defer.Origin);
+			frame.Actions.Add(action);
+		}
+
 		_builder.Append(new MirDeferRegister(defer.Origin, defer.Id, action.Plan.Scope, defer.Captures));
 	}
 
-	private CleanupAction CreateCleanup(HirRegion region, HirRegionId owner, HirOperationId? registration, HirOrigin origin)
+	private CleanupAction CreateCleanup(HirRegion region, HirRegionId owner, HirOperationId? registration, HirOrigin origin, bool isCounted = false, bool isStacked = false)
 	{
 		_builder.AddScope(region, owner);
-		var plan = new MirCleanupAction(region.Id, _builder.CreateBlock(region.Id), registration, origin);
+		var plan = new MirCleanupAction(region.Id, _builder.CreateBlock(region.Id), registration, origin) { IsCounted = isCounted, IsStacked = isStacked };
 		_builder.AddCleanupAction(plan);
 		return new CleanupAction(region, owner, plan);
 	}
@@ -278,8 +379,25 @@ internal sealed class MirLowerer
 		if (staged.HasValue != (type is not null))
 			throw new InvalidOperationException("Cleanup continuation requires an exact staged type.");
 
-		foreach (var action in actions)
+		var ordered = actions.ToArray();
+		var stacks = ordered.Where(action => action.Plan.IsStacked).ToLookup(action => action.Owner);
+		var drained = new HashSet<HirRegionId>();
+		foreach (var action in ordered)
 		{
+			if (action.Plan.IsStacked)
+			{
+				if (drained.Add(action.Owner))
+					staged = DrainStackedActions(action.Owner, stacks[action.Owner], origin, staged, type);
+
+				continue;
+			}
+
+			if (action.Plan.IsCounted)
+			{
+				staged = DrainCountedAction(action, origin, staged, type);
+				continue;
+			}
+
 			var invocation = _builder.Current ?? throw new InvalidOperationException("Cleanup invocation requires an open block.");
 			var continuation = _builder.CreateBlock(action.Owner);
 			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), staged));
@@ -290,6 +408,73 @@ internal sealed class MirLowerer
 		}
 
 		return staged;
+	}
+
+	/// <summary>
+	/// A counted drain carries the already staged continuation through
+	/// every invocation. No return expression or action registration is
+	/// evaluated again. The empty edge alone completes the drain.
+	/// </summary>
+	private MirValueId? DrainCountedAction(CleanupAction action, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	{
+		var check = _builder.CreateBlock(action.Owner);
+		var invoke = _builder.CreateBlock(action.Owner);
+		var resume = _builder.CreateBlock(action.Owner);
+		var done = _builder.CreateBlock(action.Owner);
+		Goto(origin, check, staged);
+
+		_builder.SelectBlock(check);
+		MirValueId? parameter = type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
+		var empty = _builder.Edge(done);
+		if (parameter is { } value)
+			empty = empty with { Arguments = [value] };
+
+		_builder.Terminate(new MirDeferPending(origin, action.Plan.Scope, _builder.Edge(invoke), empty));
+		_builder.SelectBlock(invoke);
+		_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), parameter));
+		action.Routes.Add((invoke, resume));
+
+		_builder.SelectBlock(resume);
+		MirValueId? returned = type is null ? null : _builder.AppendValue(new MirCleanupValue(origin, type, invoke));
+		Goto(origin, check, returned);
+
+		_builder.SelectBlock(done);
+		return type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
+	}
+
+	/// <summary>
+	/// All actions of the owner share one dispatch loop. A successful
+	/// invocation returns to the same dispatch with the staged value;
+	/// only the empty stack permits the owner exit to continue.
+	/// </summary>
+	private MirValueId? DrainStackedActions(HirRegionId owner, IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	{
+		var check = _builder.CreateBlock(owner);
+		var done = _builder.CreateBlock(owner);
+		var routes = actions.Select(action => (Action: action, Invoke: _builder.CreateBlock(owner), Resume: _builder.CreateBlock(owner))).ToArray();
+		Goto(origin, check, staged);
+
+		_builder.SelectBlock(check);
+		MirValueId? parameter = type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
+		var empty = _builder.Edge(done);
+		if (parameter is { } value)
+			empty = empty with { Arguments = [value] };
+
+		var arms = routes.Select(route => new MirDeferDispatchArm(route.Action.Plan.Scope, _builder.Edge(route.Invoke))).ToImmutableArray();
+		_builder.Terminate(new MirDeferDispatch(origin, owner, arms, empty));
+		foreach (var (action, invoke, resume) in routes)
+		{
+			_builder.SelectBlock(invoke);
+			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), parameter));
+			action.Routes.Add((invoke, resume));
+
+			_builder.SelectBlock(resume);
+			MirValueId? returned = type is null ? null : _builder.AppendValue(new MirCleanupValue(origin, type, invoke));
+			Goto(origin, check, returned);
+		}
+
+		_builder.SelectBlock(done);
+		return type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
 	}
 
 	private void FinishCleanup(CleanupAction action)
@@ -1576,10 +1761,41 @@ internal sealed class MirLowerer
 			{
 				var place = LowerPlace(borrow.Place);
 				if (_source.GetOperation(borrow.Place) is HirIndexPlace index && IsOwned(index.Type)
-					&& _source.GetOperation(index.Index) is not HirInteger)
+					&& (borrow.CapturesIndex || _source.GetOperation(index.Index) is not HirInteger))
 					GuardLive(borrow.Origin, place);
 
-				return _builder.AppendValue(new MirBorrow(borrow.Origin, borrow.Type, place, borrow.IsMutable));
+				if (!borrow.CapturesIndex)
+					return _builder.AppendValue(new MirBorrow(borrow.Origin, borrow.Type, place, borrow.IsMutable));
+
+				var conflicts = ImmutableArray.CreateBuilder<MirValueId>();
+				foreach (var prior in borrow.ConflictingLoans)
+				{
+					if (!_capturedLoans.TryGetValue(prior, out var captured))
+						throw Unsupported(borrow);
+
+					conflicts.Add(captured);
+				}
+
+				var selected = conflicts.ToImmutable();
+				if (!selected.IsEmpty)
+				{
+					var scope = _builder.CurrentScope;
+					var disjoint = _builder.CreateBlock(scope);
+					var conflict = _builder.CreateBlock(scope);
+					_builder.Terminate(new MirIndexConflictBranch(borrow.Origin, place, borrow.IsMutable, selected,
+						_builder.Edge(disjoint), _builder.Edge(conflict)));
+					_builder.SelectBlock(conflict);
+					_builder.Terminate(new MirTrap(borrow.Origin, MirTrapKind.IndexConflict));
+					_builder.SelectBlock(disjoint);
+				}
+
+				var loan = _builder.AppendValue(new MirBorrow(borrow.Origin, borrow.Type, place, borrow.IsMutable)
+				{
+					CapturesIndex = true,
+					ConflictingLoans = selected
+				});
+				_capturedLoans.Add(borrow.Id, loan);
+				return loan;
 			}
 
 			case HirReferenceQualification qualification:

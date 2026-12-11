@@ -90,13 +90,23 @@ internal sealed class FunctionEmitter(
 		EmitDelegatingConstructorCall(mangledName);
 		emitBlock(function.Body);
 
-		if (function.ReturnType == "void" && !StatementEmitter.EndsWithReturn(function.Body))
+		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
 		{
-			cleanup.EmitScopeCleanup(
-				Function,
-				[.. Function.Locals.Keys],
-				skipHeapFree: Function.OwnershipTransferFunction);
-			Builder.BuildRetVoid();
+			if (function.ReturnType == "void")
+			{
+				cleanup.EmitScopeCleanup(
+					Function,
+					[.. Function.Locals.Keys],
+					skipHeapFree: Function.OwnershipTransferFunction);
+				Builder.BuildRetVoid();
+			}
+			else
+			{
+				// Return-path validation has already rejected reachable non-void
+				// fallthrough. The legacy labeled/conditional emitter can leave
+				// an empty, unreachable merge after all arms have returned.
+				Builder.BuildUnreachable();
+			}
 		}
 
 		Function.UnsafeDepth = 0;

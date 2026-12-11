@@ -34,7 +34,7 @@ internal sealed class SafetyTraversal(
 			return;
 
 		block = context.GetExecutableBody(block);
-		var borrowState = borrows.CaptureBlockState();
+		var borrowState = borrows.CaptureBlockState(block);
 		var stmts = block.Statements;
 		for (var i = 0; i < stmts.Count; i++)
 		{
@@ -78,7 +78,7 @@ internal sealed class SafetyTraversal(
 					// CVL1005: Raw pointer variables cannot be declared outside unsafe
 					unsafeContext.ValidateRawPointerDeclaration(sym, v.Span);
 
-					borrows.VerifyDeclarationBorrow(v);
+					borrows.VerifyDeclarationBorrow(v, scope, func);
 				}
 
 				break;

@@ -1,4 +1,6 @@
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Statements;
 using Cvolo.Emitter.LLVM.Codegen.ControlFlow;
 using LLVMSharp.Interop;
 
@@ -60,6 +62,24 @@ internal sealed class FunctionCodegenContext
 	/// element replacement touch only live elements (uninitialized elements must never be destroyed).
 	/// </summary>
 	public Dictionary<string, LLVMValueRef> ElementLiveFlagArrays { get; } = [];
+
+	/// <summary>
+	/// SSA snapshots of bounds-checked logical indices at the corresponding
+	/// admitted loan declarations. Never re-read a mutable index variable.
+	/// </summary>
+	public Dictionary<BorrowExpressionSyntax, LLVMValueRef> CapturedLoanIndices { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Entry-initialized registration counts for the legacy capture-free
+	/// targeted defer adapter. Each normal owner exit drains to zero.
+	/// </summary>
+	public Dictionary<DeferSite, LLVMValueRef> CountedDefers { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Entry-initialized head slots of ordered legacy defer registrations.
+	/// Each actual activation owns its nodes until the corresponding exit drains them.
+	/// </summary>
+	public Dictionary<DeferStack, LLVMValueRef> DeferStacks { get; } = new(ReferenceEqualityComparer.Instance);
 	/// <summary>
 	/// Current nesting depth of unsafe emission regions. A value greater than zero means the
 	/// current emission point is allowed to perform operations guarded by unsafe semantics.

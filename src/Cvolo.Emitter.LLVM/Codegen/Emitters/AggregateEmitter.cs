@@ -1024,13 +1024,29 @@ internal sealed class AggregateEmitter(
 	}
 
 	/// <summary>
+	/// A checked loan fails before the reference is published. Reuse the
+	/// existing abort-only runtime diagnostic path for both liveness and
+	/// logical index conflicts, independently of the bounds guard.
+	/// </summary>
+	public void GuardIndexedLoan(IndexExpressionSyntax place, LLVMValueRef condition, bool isConflict)
+	{
+		var current = Builder.InsertBlock.Parent;
+		var valid = current.AppendBasicBlock(isConflict ? "loan_disjoint" : "loan_live");
+		var invalid = current.AppendBasicBlock(isConflict ? "loan_conflict" : "loan_unavailable");
+		Builder.BuildCondBr(condition, valid, invalid);
+		Builder.PositionAtEnd(invalid);
+		EmitPanicRoutine(place, isConflict ? "Conflicting indexed borrow." : "Borrow of an unavailable array element.");
+		Builder.PositionAtEnd(valid);
+	}
+
+	/// <summary>
 	/// Emits the existing formatted runtime bounds diagnostic, terminates the process, and marks the path unreachable.
 	/// </summary>
-	private void EmitPanicRoutine(IndexExpressionSyntax indexExpression)
+	private void EmitPanicRoutine(IndexExpressionSyntax indexExpression, string message = "Index was outside the bounds of the array.")
 	{
 		var errorLines = CompilationContext.FormatDiagnostic(
 			"Runtime Error",
-			"Index was outside the bounds of the array.",
+			message,
 			indexExpression.Span,
 			true);
 		var putsFunc = codegen.Globals["puts"];

@@ -1,0 +1,41 @@
+/// <summary>
+/// Feature: Scope-exit obligations include only activated storage, in
+/// reverse declaration order. A return before a later declaration must
+/// not destroy that declaration's storage.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+int Calculate(bool early)
+{
+    Resource first = Resource { Id: 1 };
+    if (early)
+    {
+        Resource inner = Resource { Id: 2 };
+        return 10;
+    }
+
+    Resource later = Resource { Id: 3 };
+    return 20;
+}
+
+int main()
+{
+    int early = Calculate(true);
+    Console.WriteLine(early);
+    int late = Calculate(false);
+    Console.WriteLine(late);
+    return 0;
+}

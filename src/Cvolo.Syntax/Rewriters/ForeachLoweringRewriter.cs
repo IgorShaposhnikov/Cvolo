@@ -132,6 +132,9 @@ public sealed class ForeachLoweringRewriter : AstRewriterBase
 					var statements = block.Statements.SelectMany(statement => (_getExecutableCatchStatements?.Invoke(statement) ?? [statement]).Select(Rewrite)).ToList();
 					return new BlockStatementSyntax(block.Span, statements)
 					{
+						DeferredAction = block.DeferredAction,
+						IsDeferRegistration = block.IsDeferRegistration,
+						IsFinallyExitCopy = block.IsFinallyExitCopy,
 						StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 					};
 				}

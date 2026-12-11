@@ -42,7 +42,21 @@ internal sealed record MirScope(HirRegionId Id, HirRegionId? Parent, HirOrigin O
 /// One normalized cleanup body shared by its actual invocation routes.
 /// A registration identifies a defer; a null registration identifies finally.
 /// </summary>
-internal sealed record MirCleanupAction(HirRegionId Scope, MirBlockId Entry, HirOperationId? Registration, HirOrigin Origin);
+internal sealed record MirCleanupAction(HirRegionId Scope, MirBlockId Entry, HirOperationId? Registration, HirOrigin Origin)
+{
+	/// <summary>
+	/// A capture-free registration that may execute zero or many times
+	/// in one owner activation. Only the sole action of that owner may
+	/// use a count rather than an ordered registration stack.
+	/// </summary>
+	internal bool IsCounted { get; init; }
+
+	/// <summary>
+	/// The owner uses a common ordered stack of capture-free registrations.
+	/// Each execution pushes this action identity, not an independent count.
+	/// </summary>
+	internal bool IsStacked { get; init; }
+}
 
 internal abstract record MirInstruction(HirOrigin Origin);
 
@@ -283,7 +297,11 @@ internal sealed record MirGlobalAddress(HirOrigin Origin, TypeIdentity Type, boo
 /// Safe reference operations retain the referent and capability. Actual
 /// lifetime, alias and initialization validity remain flow obligations.
 /// </summary>
-internal sealed record MirBorrow(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place, bool IsMutable) : MirValueInstruction(Origin, Type);
+internal sealed record MirBorrow(HirOrigin Origin, TypeIdentity Type, MirPlaceId Place, bool IsMutable) : MirValueInstruction(Origin, Type)
+{
+	internal bool CapturesIndex { get; init; }
+	internal ImmutableArray<MirValueId> ConflictingLoans { get; init; } = [];
+}
 internal sealed record MirQualifyReference(HirOrigin Origin, TypeIdentity Type, TypeIdentity SourceType, MirValueId Operand) : MirValueInstruction(Origin, Type);
 internal sealed record MirDereferenceAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, MirValueId Reference) : MirPlaceInstruction(Origin, Type, IsWritable);
 internal sealed record MirRebindReference(HirOrigin Origin, MirPlaceId Slot, MirValueId Value) : MirInstruction(Origin);
@@ -330,7 +348,10 @@ internal sealed record MirIsLive(HirOrigin Origin, MirPlaceId Array, MirValueId 
 /// </summary>
 internal sealed record MirBeginReplacement(HirOrigin Origin, MirPlaceId Destination, MirValueId Staged,
 	DestinationOwnershipState? PreviousState, DestinationCleanupPlan Cleanup, TypeIdentity? Destructor) : MirInstruction(Origin);
-internal sealed record MirDestroyOld(HirOrigin Origin, MirPlaceId Destination) : MirInstruction(Origin);
+internal sealed record MirDestroyOld(HirOrigin Origin, MirPlaceId Destination) : MirInstruction(Origin)
+{
+	internal ImmutableArray<MirBoundCleanupStep> Operations { get; init; } = [];
+}
 internal sealed record MirInstallReplacement(HirOrigin Origin, MirPlaceId Destination, MirValueId Staged) : MirInstruction(Origin);
 internal sealed record MirPublishReplacement(HirOrigin Origin, MirPlaceId Destination) : MirInstruction(Origin);
 
@@ -338,7 +359,10 @@ internal sealed record MirPublishReplacement(HirOrigin Origin, MirPlaceId Destin
 /// Discharges a discarded temporary's actual remaining ownership. The
 /// concrete drop sequence is determined by the later cleanup analysis.
 /// </summary>
-internal sealed record MirDiscardOwner(HirOrigin Origin, MirValueId Value) : MirInstruction(Origin);
+internal sealed record MirDiscardOwner(HirOrigin Origin, MirValueId Value) : MirInstruction(Origin)
+{
+	internal ImmutableArray<MirBoundCleanupStep> Operations { get; init; } = [];
+}
 
 /// <summary>
 /// A view carries existing backing storage and length, not an owning
@@ -373,6 +397,7 @@ internal sealed record MirStore(HirOrigin Origin, MirPlaceId Place, MirValueId V
 internal sealed record MirEdge(MirBlockId Target, ImmutableArray<HirRegionId> ExitedScopes, ImmutableArray<HirRegionId> EnteredScopes)
 {
 	internal ImmutableArray<MirValueId> Arguments { get; init; } = [];
+	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
 }
 
 internal abstract record MirTerminator(HirOrigin Origin);
@@ -390,6 +415,22 @@ internal sealed record MirResultBranch(HirOrigin Origin, MirValueId Result, MirE
 /// </summary>
 internal sealed record MirEnterCleanup(HirOrigin Origin, HirRegionId Action, MirEdge Entry, MirValueId? Staged) : MirTerminator(Origin);
 
+/// <summary>
+/// Tests the actual pending count of the selected owner activation.
+/// The pending successor invokes exactly one action; entering that
+/// cleanup consumes one registration before the action runs.
+/// </summary>
+internal sealed record MirDeferPending(HirOrigin Origin, HirRegionId Action, MirEdge Pending, MirEdge Empty) : MirTerminator(Origin);
+
+/// <summary>
+/// Dispatches the actual top registration of one owner activation.
+/// Only the matching arm is taken; its cleanup entry consumes that one
+/// activation. The empty edge is taken only when the whole stack is empty.
+/// </summary>
+internal sealed record MirDeferDispatch(HirOrigin Origin, HirRegionId Owner, ImmutableArray<MirDeferDispatchArm> Arms, MirEdge Empty) : MirTerminator(Origin);
+
+internal sealed record MirDeferDispatchArm(HirRegionId Action, MirEdge Edge);
+
 internal sealed record MirCleanupRoute(MirBlockId Invocation, MirEdge Continuation);
 
 /// <summary>
@@ -405,6 +446,14 @@ internal sealed record MirResumeCleanup(HirOrigin Origin, HirRegionId Action, Im
 /// </summary>
 internal sealed record MirBoundsBranch(HirOrigin Origin, MirValueId Index, int Extent, MirEdge Valid, MirEdge Invalid) : MirTerminator(Origin);
 internal sealed record MirLiveBranch(HirOrigin Origin, MirPlaceId Place, MirEdge Live, MirEdge Unavailable) : MirTerminator(Origin);
+
+/// <summary>
+/// Compares the selected logical index with the captured indices of the
+/// earlier incompatible loans, not their addresses or source expressions.
+/// The failure edge terminates before forming the new reference.
+/// </summary>
+internal sealed record MirIndexConflictBranch(HirOrigin Origin, MirPlaceId Place, bool IsMutable,
+	ImmutableArray<MirValueId> ConflictingLoans, MirEdge Disjoint, MirEdge Conflict) : MirTerminator(Origin);
 
 /// <summary>
 /// Integer edge conditions are the selected primitive contract, including
@@ -453,12 +502,30 @@ internal enum MirTrapKind
 	UnavailableOwner,
 	IntegerDomain,
 	FloatingIntegerRange,
-	UnmatchedEnum
+	UnmatchedEnum,
+	IndexConflict
 }
 
 internal sealed record MirTrap(HirOrigin Origin, MirTrapKind Kind) : MirTerminator(Origin);
 
-internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin);
+internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableArray<HirRegionId> ExitedScopes) : MirTerminator(Origin)
+{
+	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
+}
+
+/// <summary>
+/// Identifies a normal scope exit by its actual source and successor.
+/// A null target identifies the final return, never an abort.
+/// </summary>
+internal readonly record struct MirExitSite(MirBlockId Source, MirBlockId? Target);
+
+/// <summary>
+/// Symbolic live-only cleanup for an activated storage slot. A value
+/// may already have moved or be partially initialized; elaboration
+/// must test its actual state before destroying any payload. Heap
+/// backing additionally requires the selected allocation release.
+/// </summary>
+internal sealed record MirLocalCleanup(HirLocalId Local, bool ReleasesBacking);
 
 internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);
 
@@ -473,6 +540,21 @@ internal sealed record MirBody(MirGraphRevision Revision, HirBodyRevision Source
 {
 	internal ImmutableDictionary<TypeIdentity, HirStorageShape> StorageShapes { get; init; } = ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty;
 	internal ImmutableArray<MirCleanupAction> CleanupActions { get; init; } = [];
+
+	/// <summary>
+	/// Ordered nonempty storage obligations on actual normal exits.
+	/// Computed using activation-aware flow, not every declaration in
+	/// a lexical region. Empty exits have no entry.
+	/// </summary>
+	internal ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> ExitCleanup { get; init; }
+		= ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
+	/// <summary>
+	/// Selected logical destruction recipes shared by scope exits,
+	/// replacement and discarded owners. No physical layout or name lookup.
+	/// </summary>
+	internal ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> DropRecipes { get; init; }
+		= ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>>.Empty;
+
 	internal HirLocalId? Receiver { get; init; }
 	internal TypeIdentity? ConstructorOwner { get; init; }
 	internal TypeIdentity? DestructorOwner { get; init; }

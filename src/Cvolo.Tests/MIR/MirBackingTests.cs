@@ -75,6 +75,15 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.Equal(2, publications.Length);
 		Assert.All(fields, field => Assert.True(Array.IndexOf(instructions, field) < Array.IndexOf(instructions, publications[0])));
 		Assert.Equal(new[] { arrayReservation.Local, objectReservation.Local }, graph.Scopes.Single(scope => scope.Id == graph.RootScope).OwnedCleanup);
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		var releases = returned.CleanupOperations.Where(operation => operation.Step.Kind == MirDropStepKind.ReleaseBacking).ToArray();
+		Assert.Equal(new HirLocalId?[] { arrayReservation.Local, objectReservation.Local }, releases.Select(operation => operation.Local));
+		foreach (var release in releases)
+		{
+			Assert.Equal(MirDropStepKind.GuardBacking, returned.CleanupOperations[release.Step.Parent].Step.Kind);
+			var reservation = release.Reservation!.Value;
+			Assert.Equal(release.Local, Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local);
+		}
 	}
 
 	/// <summary>

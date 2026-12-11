@@ -374,6 +374,144 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.Equal("1\n2\n3\n4\n5\n1\n2\n4\n5", output.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Conditional and repeated registrations drain their actual owner
+	/// activation; each successful invocation returns to the same check.
+	/// </summary>
+	[Theory]
+	[InlineData("Conditional")]
+	[InlineData("Repeated")]
+	public void CountedTargetedDeferUsesExplicitDrain(string function)
+	{
+		var (hir, graph) = Lower("Defer/BoundCountedTargetedDefer.cvl", function);
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.True(action.IsCounted);
+		var check = Assert.Single(graph.Blocks, block => block.Terminator is MirDeferPending);
+		var pending = Assert.IsType<MirDeferPending>(check.Terminator);
+		Assert.Equal(defer.Scope, check.Scope);
+		Assert.Equal(action.Scope, pending.Action);
+		var invocation = Assert.IsType<MirEnterCleanup>(graph.Blocks[pending.Pending.Target.Ordinal].Terminator);
+		Assert.Equal(new MirValueId(check.Id, 0), invocation.Staged);
+		var resume = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>());
+		var continuation = graph.Blocks[Assert.Single(resume.Routes).Continuation.Target.Ordinal];
+		Assert.Equal(check.Id, Assert.IsType<MirGoto>(continuation.Terminator).Edge.Target);
+		Assert.Equal(new MirValueId(continuation.Id, 0), Assert.Single(Assert.IsType<MirGoto>(continuation.Terminator).Edge.Arguments));
+		Assert.IsType<MirBlockParameter>(graph.Blocks[pending.Empty.Target.Ordinal].Instructions[0]);
+	}
+
+	/// <summary>
+	/// A return before the registration in source order still drains prior
+	/// iterations. Both return paths use the same selected action identity.
+	/// </summary>
+	[Fact]
+	public void EarlierExitDrainsPriorTargetedRegistrations()
+	{
+		var (_, graph) = Lower("Defer/BoundCountedTargetedDefer.cvl", "ExitBeforeRegistration");
+		var action = Assert.Single(graph.CleanupActions);
+		var checks = graph.Blocks.Select(block => block.Terminator).OfType<MirDeferPending>().ToArray();
+		Assert.Equal(2, checks.Length);
+		Assert.All(checks, check => Assert.Equal(action.Scope, check.Action));
+	}
+
+	/// <summary>
+	/// A dynamic action cannot be invoked without its own pending test.
+	/// </summary>
+	[Fact]
+	public void RejectsCountedCleanupWithoutPendingCheck()
+	{
+		var (_, graph) = Lower("Defer/BoundCountedTargetedDefer.cvl", "Repeated");
+		var check = Assert.Single(graph.Blocks, block => block.Terminator is MirDeferPending);
+		var pending = Assert.IsType<MirDeferPending>(check.Terminator);
+		check = check with { Terminator = new MirGoto(check.Terminator.Origin, pending.Pending) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(check.Id.Ordinal, check) }));
+	}
+
+	/// <summary>
+	/// Both exit routes dispatch on the same owner's actual top action.
+	/// Every arm returns to its own dispatch, carrying the staged result.
+	/// </summary>
+	[Fact]
+	public void StackedTargetedDefersShareOneDispatchPerExit()
+	{
+		var (hir, graph) = Lower("Defer/BoundStackedTargetedDefer.cvl", "Interleaved");
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(2, defers.Length);
+		var owner = defers[0].Scope;
+		Assert.All(defers, defer => Assert.Equal(owner, defer.Scope));
+		Assert.Equal(2, graph.CleanupActions.Length);
+		Assert.All(graph.CleanupActions, action =>
+		{
+			Assert.True(action.IsStacked);
+			Assert.False(action.IsCounted);
+		});
+		var checks = graph.Blocks.Where(block => block.Terminator is MirDeferDispatch).ToArray();
+		Assert.Equal(2, checks.Length);
+		foreach (var check in checks)
+		{
+			var dispatch = Assert.IsType<MirDeferDispatch>(check.Terminator);
+			Assert.Equal(owner, dispatch.Owner);
+			Assert.Equal(2, dispatch.Arms.Length);
+			Assert.All(defers, defer => Assert.Single(dispatch.Arms, arm => arm.Action == defer.Action.Id));
+			foreach (var arm in dispatch.Arms)
+			{
+				var invocation = Assert.IsType<MirEnterCleanup>(graph.Blocks[arm.Edge.Target.Ordinal].Terminator);
+				Assert.Equal(arm.Action, invocation.Action);
+				Assert.Equal(new MirValueId(check.Id, 0), invocation.Staged);
+				var resume = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(), item => item.Action == arm.Action);
+				var route = Assert.Single(resume.Routes, item => item.Invocation == arm.Edge.Target);
+				var continuation = graph.Blocks[route.Continuation.Target.Ordinal];
+				var repeat = Assert.IsType<MirGoto>(continuation.Terminator);
+				Assert.Equal(check.Id, repeat.Edge.Target);
+				Assert.Equal(new MirValueId(continuation.Id, 0), Assert.Single(repeat.Edge.Arguments));
+			}
+
+			Assert.IsType<MirBlockParameter>(graph.Blocks[dispatch.Empty.Target.Ordinal].Instructions[0]);
+		}
+	}
+
+	/// <summary>
+	/// A dynamic dispatch must cover exactly its owner's registered actions
+	/// and cannot invoke a different action from the selected arm.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void RejectsMalformedStackedDeferDispatch(bool wrongAction)
+	{
+		var (_, graph) = Lower("Defer/BoundStackedTargetedDefer.cvl", "Interleaved");
+		var check = graph.Blocks.First(block => block.Terminator is MirDeferDispatch);
+		var dispatch = Assert.IsType<MirDeferDispatch>(check.Terminator);
+		var arms = wrongAction
+			? dispatch.Arms.SetItem(0, dispatch.Arms[0] with { Edge = dispatch.Arms[1].Edge })
+			: dispatch.Arms.RemoveAt(0);
+		check = check with { Terminator = dispatch with { Arms = arms } };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(check.Id.Ordinal, check) }));
+	}
+
+	/// <summary>
+	/// Local and directly targeted registrations must participate in the
+	/// same stack as targeted registrations from a repeating child scope.
+	/// </summary>
+	[Theory]
+	[InlineData("Mixed", 3)]
+	[InlineData("ExitByBreak", 2)]
+	public void StackedDeferIncludesEveryOwnerSite(string function, int count)
+	{
+		var (hir, graph) = Lower("Defer/BoundStackedTargetedDefer.cvl", function);
+		var defers = hir.Operations.OfType<HirDefer>().ToArray();
+		Assert.Equal(count, defers.Length);
+		Assert.Equal(count, graph.CleanupActions.Length);
+		Assert.All(graph.CleanupActions, action => Assert.True(action.IsStacked));
+		var checks = graph.Blocks.Select(block => block.Terminator).OfType<MirDeferDispatch>().ToArray();
+		Assert.NotEmpty(checks);
+		Assert.All(checks, check =>
+		{
+			Assert.Equal(count, check.Arms.Length);
+			Assert.All(defers, defer => Assert.Single(check.Arms, arm => arm.Action == defer.Action.Id));
+		});
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

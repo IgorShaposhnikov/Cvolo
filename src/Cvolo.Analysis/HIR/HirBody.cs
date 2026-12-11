@@ -484,7 +484,15 @@ internal sealed record HirLoad(HirOperationId Id, HirOrigin Origin, TypeIdentity
 /// Loan validity and lifetime remain flow-analysis obligations.
 /// </summary>
 internal sealed record HirBorrow(HirOperationId Id, HirOrigin Origin, TypeIdentity Type,
-	HirOperationId Place, bool IsMutable) : HirValue(Id, Origin, Type);
+	HirOperationId Place, bool IsMutable) : HirValue(Id, Origin, Type)
+{
+	/// <summary>
+	/// Identifies a loan whose logical index is captured at formation.
+	/// Earlier conflicting loans are proof references, not child evaluations.
+	/// </summary>
+	internal bool CapturesIndex { get; init; }
+	internal ImmutableArray<HirOperationId> ConflictingLoans { get; init; } = [];
+}
 
 /// <summary>
 /// Weakens refvar access to ref without changing the referent or forming

@@ -39,6 +39,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly ImmutableDictionary<TypeIdentity, HirGlobalStorage>.Builder _globals =
 		ImmutableDictionary.CreateBuilder<TypeIdentity, HirGlobalStorage>();
 	private readonly Dictionary<CallExpressionSyntax, HirOperationId> _calls = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<BorrowExpressionSyntax, HirOperationId> _capturedLoans = new(ReferenceEqualityComparer.Instance);
 
 	private readonly Dictionary<LambdaExpressionSyntax, Publication> _nestedBodies = new(ReferenceEqualityComparer.Instance);
 
@@ -1400,7 +1401,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
 			{
-				if (BindCall(call) is not { } value || !IsDiscardableCallResult(value.Type))
+				if (BindCall(call) is not { } value || !IsDiscardableCallResult(value))
 					return null;
 
 				return Add(new HirExpressionStatement(NextId(), Origin(statement), value.Id)).Id;
@@ -2124,15 +2125,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Evaluates the selected non-owning scalar discard once. Resource
-	/// destruction is not silently dropped by this finite adapter.
+	/// Evaluates the selected discard once. Owning callable results retain
+	/// their destruction obligation through the full-expression boundary.
 	/// </summary>
 	private HirOperationId? BindDiscard(BinaryExpressionSyntax syntax, SyntaxNode statement)
 	{
 		if (!context.ResolvedBinaryExpressions.TryGetValue(syntax, out var selected) || !selected.IsSuccess
 			|| selected.BuiltinOperatorKind != BuiltinBinaryOperatorKind.Assignment || selected.LeftType is not null
 			|| selected.RightType is not { } type || BindValue(syntax.Right) is not { } value
-			|| !value.Type.Equals(type.Identity) || !IsDiscardableCallResult(value.Type))
+			|| !value.Type.Equals(type.Identity) || !IsDiscardableCallResult(value))
 			return null;
 
 		return Add(new HirDiscard(NextId(), Origin(statement), value.Id)).Id;
@@ -2722,7 +2723,30 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| !place.Type.Equals(shape.Referent) || shape.IsMutable && !place.IsWritable)
 			return null;
 
-		return Add(new HirBorrow(NextId(), Origin(borrow), type, place.Id, shape.IsMutable));
+		if (!context.ResolvedCapturedIndexLoans.TryGetValue(borrow, out var selected))
+			return Add(new HirBorrow(NextId(), Origin(borrow), type, place.Id, shape.IsMutable));
+
+		if (!ReferenceEquals(selected.Place, borrow.Expression) || place is not HirIndexPlace)
+			return null;
+
+		var conflicts = ImmutableArray.CreateBuilder<HirOperationId>();
+		foreach (var earlier in selected.Conflicts)
+		{
+			if (!_capturedLoans.TryGetValue(earlier, out var id))
+				return null;
+
+			conflicts.Add(id);
+		}
+
+		var loan = Add(new HirBorrow(NextId(), Origin(borrow), type, place.Id, shape.IsMutable)
+		{
+			CapturesIndex = true,
+			ConflictingLoans = conflicts.ToImmutable()
+		});
+		if (!_capturedLoans.TryAdd(borrow, loan.Id))
+			return null;
+
+		return loan;
 	}
 
 	private HirDereferencePlace? Dereference(HirValue reference)
@@ -3519,11 +3543,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Ordinary binding already checked the discarded result. Primitive values,
-	/// strings, nominal enums and void need no additional cleanup plan.
+	/// Ordinary binding already checked the discarded result. A direct owning
+	/// callable result has a temporary destruction obligation.
 	/// </summary>
-	private bool IsDiscardableCallResult(TypeIdentity type)
+	private bool IsDiscardableCallResult(HirValue value)
 	{
+		var type = value.Type;
+		if (IsOwnedStorage(type))
+			return value is HirCall { Selection: { IsNative: false, IsDelegate: false } };
+
 		return type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
 			|| ScalarPrimitiveFacts.IsScalar(type) || _shapes.GetValueOrDefault(type) is HirEnumShape
 			|| _shapes.GetValueOrDefault(type) is HirReferenceShape reference

@@ -1,0 +1,195 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Symbols.Base;
+
+namespace Cvolo.Analysis.MIR;
+
+/// <summary>
+/// An elaborated cleanup operation refers to an actual owner in this graph,
+/// not merely a type. Parent indices address earlier guards/projections in
+/// the same operation list. Backing release uses the local's acquired state;
+/// the reservation identity is evidence, not a second evaluated address.
+/// </summary>
+internal sealed record MirBoundCleanupStep(MirDropStep Step, HirRegionId Scope, HirOrigin Origin,
+	HirLocalId? Local = null, MirPlaceId? Place = null, MirValueId? Value = null, MirPlaceId? Reservation = null);
+
+/// <summary>
+/// Binds canonical recipes to actual exit edges and consuming instruction
+/// sites before the graph is published. Edge programs execute only on the
+/// selected successor, after staging its operands and before entering the
+/// target. This is logical elaboration, not an effect-verified LLVM plan.
+/// </summary>
+internal sealed class MirCleanupElaboration(MirBody body)
+{
+	private readonly Dictionary<HirLocalId, MirPlaceId> _reservations = body.Blocks
+		.SelectMany(block => block.Instructions.Select((instruction, ordinal) => (block.Id, ordinal, instruction)))
+		.Where(item => item.instruction is MirHeapReserve)
+		.ToDictionary(item => ((MirHeapReserve)item.instruction).Local, item => new MirPlaceId(item.Id, item.ordinal));
+
+	private readonly Dictionary<HirLocalId, HirRegionId> _owners = body.Scopes
+		.SelectMany(scope => scope.OwnedCleanup.Select(local => (local, scope.Id)))
+		.ToDictionary(item => item.local, item => item.Id);
+
+	internal MirBody Elaborate()
+	{
+		var blocks = body.Blocks.Select(block => block with
+		{
+			Instructions = block.Instructions.Select((instruction, ordinal) => instruction switch
+			{
+				MirDestroyOld destroy => destroy with { Operations = InstructionOperations(block, ordinal) },
+				MirDiscardOwner discard => discard with { Operations = InstructionOperations(block, ordinal) },
+				_ => instruction
+			}).ToImmutableArray(),
+			Terminator = ElaborateTerminator(block)
+		}).ToImmutableArray();
+		return body with { Blocks = blocks };
+	}
+
+	/// <summary>
+	/// Reconstructs the expected bound operations after symbolic verification.
+	/// Missing, substituted or reordered operations cannot reuse a valid
+	/// symbolic plan as proof of a valid elaborated graph.
+	/// </summary>
+	internal bool IsValid()
+	{
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var instruction = block.Instructions[ordinal];
+				if (instruction is MirDestroyOld destroy && !Matches(destroy.Operations, InstructionOperations(block, ordinal))
+					|| instruction is MirDiscardOwner discard && !Matches(discard.Operations, InstructionOperations(block, ordinal)))
+					return false;
+			}
+
+			if (block.Terminator is MirReturn returned && !Matches(returned.CleanupOperations, ExitOperations(block, null)))
+				return false;
+
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				if (!Matches(edge.CleanupOperations, ExitOperations(block, edge.Target)))
+					return false;
+			}
+		}
+
+		return true;
+	}
+
+	private static bool Matches(ImmutableArray<MirBoundCleanupStep> actual, ImmutableArray<MirBoundCleanupStep> expected)
+	{
+		return !actual.IsDefault && actual.SequenceEqual(expected);
+	}
+
+	private MirTerminator ElaborateTerminator(MirBlock block)
+	{
+		return block.Terminator switch
+		{
+			MirGoto jump => jump with { Edge = Bind(jump.Edge) },
+			MirDeferPending pending => pending with { Pending = Bind(pending.Pending), Empty = Bind(pending.Empty) },
+			MirDeferDispatch dispatch => dispatch with
+			{
+				Arms = dispatch.Arms.Select(arm => arm with { Edge = Bind(arm.Edge) }).ToImmutableArray(),
+				Empty = Bind(dispatch.Empty)
+			},
+			MirBranch branch => branch with { WhenTrue = Bind(branch.WhenTrue), WhenFalse = Bind(branch.WhenFalse) },
+			MirResultBranch result => result with { Ok = Bind(result.Ok), Err = Bind(result.Err) },
+			MirBoundsBranch bounds => bounds with { Valid = Bind(bounds.Valid), Invalid = Bind(bounds.Invalid) },
+			MirLiveBranch live => live with { Live = Bind(live.Live), Unavailable = Bind(live.Unavailable) },
+			MirIndexConflictBranch conflict => conflict with { Disjoint = Bind(conflict.Disjoint), Conflict = Bind(conflict.Conflict) },
+			MirIntegerBranch integer => integer with { Valid = Bind(integer.Valid), Invalid = Bind(integer.Invalid) },
+			MirFloatCastBranch cast => cast with { Valid = Bind(cast.Valid), Invalid = Bind(cast.Invalid) },
+			MirOptionBranch optional => optional with { Some = Bind(optional.Some), None = Bind(optional.None) },
+			MirArrayIterationBranch iteration => iteration with { InRange = Bind(iteration.InRange), Exhausted = Bind(iteration.Exhausted) },
+			MirSliceBoundsBranch bounds => bounds with { Valid = Bind(bounds.Valid), Invalid = Bind(bounds.Invalid) },
+			MirSliceIterationBranch iteration => iteration with { InRange = Bind(iteration.InRange), Exhausted = Bind(iteration.Exhausted) },
+			MirSwitch dispatch => dispatch with
+			{
+				Cases = dispatch.Cases.Select(arm => arm with { Edge = Bind(arm.Edge) }).ToImmutableArray(),
+				Otherwise = Bind(dispatch.Otherwise)
+			},
+			MirEnterCleanup enter => enter with { Entry = Bind(enter.Entry) },
+			MirResumeCleanup resume => resume with
+			{
+				Routes = resume.Routes.Select(route => route with { Continuation = Bind(route.Continuation) }).ToImmutableArray()
+			},
+			MirReturn returned => returned with { CleanupOperations = ExitOperations(block, null) },
+			MirTrap => block.Terminator,
+			_ => throw new InvalidOperationException("Unknown MIR cleanup edge.")
+		};
+
+		MirEdge Bind(MirEdge edge)
+		{
+			return edge with { CleanupOperations = ExitOperations(block, edge.Target) };
+		}
+	}
+
+	private ImmutableArray<MirBoundCleanupStep> ExitOperations(MirBlock block, MirBlockId? target)
+	{
+		if (!body.ExitCleanup.TryGetValue(new MirExitSite(block.Id, target), out var obligations))
+			return [];
+
+		var operations = ImmutableArray.CreateBuilder<MirBoundCleanupStep>();
+		foreach (var obligation in obligations)
+		{
+			var local = body.Locals[obligation.Local.Ordinal];
+			var scope = _owners[local.Id];
+			AppendRecipe(operations, local.Type, scope, local.Origin, local: local.Id);
+			if (obligation.ReleasesBacking)
+			{
+				var reservation = _reservations[local.Id];
+				var guard = operations.Count;
+				operations.Add(new MirBoundCleanupStep(new MirDropStep(MirDropStepKind.GuardBacking, local.Type, -1), scope, local.Origin,
+					Local: local.Id, Reservation: reservation));
+				operations.Add(new MirBoundCleanupStep(new MirDropStep(MirDropStepKind.ReleaseBacking, local.Type, guard), scope, local.Origin,
+					Local: local.Id, Reservation: reservation));
+				operations.Add(new MirBoundCleanupStep(new MirDropStep(MirDropStepKind.DischargeBacking, local.Type, guard), scope, local.Origin,
+					Local: local.Id, Reservation: reservation));
+			}
+		}
+
+		return operations.ToImmutable();
+	}
+
+	private ImmutableArray<MirBoundCleanupStep> InstructionOperations(MirBlock block, int ordinal)
+	{
+		var operations = ImmutableArray.CreateBuilder<MirBoundCleanupStep>();
+		switch (block.Instructions[ordinal])
+		{
+			case MirDestroyOld destroy:
+				var cleanup = block.Instructions[ordinal - 1] switch
+				{
+					MirBeginReplacement begin => begin.Cleanup,
+					MirBeginConstructorReplacement begin => begin.Cleanup,
+					_ => throw new InvalidOperationException("Unverified replacement transaction.")
+				};
+				if (cleanup != DestinationCleanupPlan.None)
+				{
+					var place = (MirPlaceInstruction)body.Blocks[destroy.Destination.Block.Ordinal].Instructions[destroy.Destination.Ordinal];
+					AppendRecipe(operations, place.Type, block.Scope, destroy.Origin, place: destroy.Destination);
+				}
+				break;
+
+			case MirDiscardOwner discard:
+				var value = (MirValueInstruction)body.Blocks[discard.Value.Block.Ordinal].Instructions[discard.Value.Ordinal];
+				AppendRecipe(operations, value.Type, block.Scope, discard.Origin, value: discard.Value);
+				break;
+		}
+
+		return operations.ToImmutable();
+	}
+
+	private void AppendRecipe(ImmutableArray<MirBoundCleanupStep>.Builder operations, TypeIdentity type, HirRegionId scope,
+		HirOrigin origin, HirLocalId? local = null, MirPlaceId? place = null, MirValueId? value = null)
+	{
+		if (!body.DropRecipes.TryGetValue(type, out var recipe))
+			return;
+
+		var offset = operations.Count;
+		foreach (var step in recipe)
+		{
+			var bound = step.Parent < 0 ? step : step with { Parent = offset + step.Parent };
+			operations.Add(new MirBoundCleanupStep(bound, scope, origin, local, place, value));
+		}
+	}
+}

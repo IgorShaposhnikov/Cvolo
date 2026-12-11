@@ -55,6 +55,14 @@ internal sealed class StatementEmitter(
 	/// </summary>
 	public void EmitBlock(BlockStatementSyntax block)
 	{
+		if (block.Statements.FirstOrDefault() is BlockStatementSyntax { DeferredAction.Stack: { } stack, IsDeferRegistration: false }
+			&& block.Statements.All(statement => statement is BlockStatementSyntax { DeferredAction: { } site, IsDeferRegistration: false }
+				&& ReferenceEquals(site.Stack, stack)))
+		{
+			EmitDeferStackDrain(stack, block.Statements.Cast<BlockStatementSyntax>().ToArray());
+			return;
+		}
+
 		var blockVars = new List<string>();
 
 		foreach (var stmt in block.Statements)
@@ -71,7 +79,7 @@ internal sealed class StatementEmitter(
 			}
 		}
 
-		if (!EndsWithReturn(block))
+		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
 		{
 			cleanup.EmitScopeCleanup(Function, blockVars, skipHeapFree: Function.OwnershipTransferFunction);
 		}
@@ -146,10 +154,18 @@ internal sealed class StatementEmitter(
 				EmitReturnStatement(ret);
 				break;
 			case ExpressionStatementSyntax exprStmt:
-				emitExpression(exprStmt.Expression);
+				EmitExpressionStatement(exprStmt.Expression);
 				break;
 			case VariableDeclarationSyntax varDecl:
 				EmitVariableDeclaration(varDecl);
+				break;
+			case BlockStatementSyntax { DeferredAction: { Stack: { } stack } stackedSite, IsDeferRegistration: true }:
+				EmitDeferStackRegistration(stack, stackedSite.StackIndex);
+				break;
+			case BlockStatementSyntax { DeferredAction.Stack: not null }:
+				throw new InvalidOperationException("Stacked defer exit must contain the complete owner group.");
+			case BlockStatementSyntax { DeferredAction: { IsCounted: true } site } counted:
+				EmitCountedDefer(counted, site);
 				break;
 			case BlockStatementSyntax block:
 				EmitBlock(block);
@@ -184,6 +200,150 @@ internal sealed class StatementEmitter(
 				EmitContinueStatement(cont);
 				break;
 		}
+	}
+
+	/// <summary>
+	/// Executes the actual marked registration or drains a legacy exit
+	/// copy of the selected single capture-free site. Counts cannot wrap;
+	/// a failed increment is abort-only. Action effects run once per pop.
+	/// </summary>
+	private void EmitCountedDefer(BlockStatementSyntax block, DeferSite site)
+	{
+		var countType = LLVMTypeRef.Int64;
+		var zero = LLVMValueRef.CreateConstInt(countType, 0);
+		var one = LLVMValueRef.CreateConstInt(countType, 1);
+		if (!Function.CountedDefers.TryGetValue(site, out var storage))
+		{
+			storage = memory.BuildEntryAlloca(countType, "defer_count");
+			memory.BuildEntryStore(zero, storage);
+			Function.CountedDefers.Add(site, storage);
+		}
+
+		var function = Builder.InsertBlock.Parent;
+		if (block.IsDeferRegistration)
+		{
+			var count = Builder.BuildLoad2(countType, storage, "defer_registered");
+			var maximum = LLVMValueRef.CreateConstInt(countType, ulong.MaxValue);
+			var full = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, count, maximum, "defer_count_full");
+			var overflow = function.AppendBasicBlock("defer_count_overflow");
+			var register = function.AppendBasicBlock("defer_register");
+			Builder.BuildCondBr(full, overflow, register);
+			Builder.PositionAtEnd(overflow);
+			emitTrapDefault();
+			Builder.PositionAtEnd(register);
+			Builder.BuildStore(Builder.BuildAdd(count, one, "defer_count_next"), storage);
+			return;
+		}
+
+		var check = function.AppendBasicBlock("defer_pending");
+		var action = function.AppendBasicBlock("defer_pop");
+		var done = function.AppendBasicBlock("defer_drained");
+		Builder.BuildBr(check);
+		Builder.PositionAtEnd(check);
+		var pending = Builder.BuildLoad2(countType, storage, "defer_pending_count");
+		var hasAction = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, pending, zero, "defer_has_action");
+		Builder.BuildCondBr(hasAction, action, done);
+
+		Builder.PositionAtEnd(action);
+		Builder.BuildStore(Builder.BuildSub(pending, one, "defer_count_remaining"), storage);
+		EmitBlock(block);
+		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
+			Builder.BuildBr(check);
+
+		Builder.PositionAtEnd(done);
+	}
+
+	/// <summary>
+	/// Obtains the owner head slot. Entry initialization dominates early
+	/// exits emitted before their registration sites; normal exits drain it.
+	/// </summary>
+	private LLVMValueRef GetDeferStackHead(DeferStack stack, LLVMTypeRef pointerType)
+	{
+		if (Function.DeferStacks.TryGetValue(stack, out var head))
+			return head;
+
+		head = memory.BuildEntryAlloca(pointerType, "defer_stack_head");
+		memory.BuildEntryStore(LLVMValueRef.CreateConstPointerNull(pointerType), head);
+		Function.DeferStacks.Add(stack, head);
+		return head;
+	}
+
+	/// <summary>
+	/// Pushes one actual registration into the owner stack. Heap nodes
+	/// survive child scope exits and are released when popped. Allocation
+	/// failure is abort-only, never a silently lost registration.
+	/// </summary>
+	private void EmitDeferStackRegistration(DeferStack stack, int index)
+	{
+		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+		var nodeType = LLVMTypeRef.CreateStruct(new LLVMTypeRef[] { pointerType, LLVMTypeRef.Int32 }, false);
+		var head = GetDeferStackHead(stack, pointerType);
+		var node = memory.AllocateHeap(nodeType, "defer_node");
+		var isNull = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, node, LLVMValueRef.CreateConstPointerNull(pointerType), "defer_alloc_failed");
+		var function = Builder.InsertBlock.Parent;
+		var failed = function.AppendBasicBlock("defer_alloc_failure");
+		var push = function.AppendBasicBlock("defer_push");
+		Builder.BuildCondBr(isNull, failed, push);
+		Builder.PositionAtEnd(failed);
+		emitTrapDefault();
+		Builder.PositionAtEnd(push);
+
+		var previous = Builder.BuildLoad2(pointerType, head, "defer_previous");
+		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
+		var one = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1);
+		var nextField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero, zero }, "defer_next_field");
+		var tagField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero, one }, "defer_tag_field");
+		Builder.BuildStore(previous, nextField);
+		Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)index), tagField);
+		Builder.BuildStore(node, head);
+	}
+
+	/// <summary>
+	/// Pops one node before invoking its action, then checks the same owner
+	/// head again. The empty head alone permits ordinary scope cleanup.
+	/// </summary>
+	private void EmitDeferStackDrain(DeferStack stack, IReadOnlyList<BlockStatementSyntax> actions)
+	{
+		var pointerType = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+		var nodeType = LLVMTypeRef.CreateStruct(new LLVMTypeRef[] { pointerType, LLVMTypeRef.Int32 }, false);
+		var head = GetDeferStackHead(stack, pointerType);
+		var function = Builder.InsertBlock.Parent;
+		var check = function.AppendBasicBlock("defer_stack_check");
+		var pop = function.AppendBasicBlock("defer_stack_pop");
+		var done = function.AppendBasicBlock("defer_stack_done");
+		Builder.BuildBr(check);
+		Builder.PositionAtEnd(check);
+		var node = Builder.BuildLoad2(pointerType, head, "defer_top");
+		var empty = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, node, LLVMValueRef.CreateConstPointerNull(pointerType), "defer_empty");
+		Builder.BuildCondBr(empty, done, pop);
+
+		Builder.PositionAtEnd(pop);
+		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
+		var one = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1);
+		var nextField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero, zero }, "defer_next_field");
+		var tagField = Builder.BuildGEP2(nodeType, node, new LLVMValueRef[] { zero, one }, "defer_tag_field");
+		var next = Builder.BuildLoad2(pointerType, nextField, "defer_next");
+		var tag = Builder.BuildLoad2(LLVMTypeRef.Int32, tagField, "defer_tag");
+		Builder.BuildStore(next, head);
+		Builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], new LLVMValueRef[] { node }, "");
+
+		foreach (var action in actions)
+		{
+			var site = action.DeferredAction ?? throw new InvalidOperationException("Missing defer site.");
+			var body = function.AppendBasicBlock("defer_stack_action");
+			var other = function.AppendBasicBlock("defer_stack_next_case");
+			var matches = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, tag, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)site.StackIndex), "defer_matches");
+			Builder.BuildCondBr(matches, body, other);
+			Builder.PositionAtEnd(body);
+			EmitBlock(action);
+			if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
+				Builder.BuildBr(check);
+
+			Builder.PositionAtEnd(other);
+		}
+
+		emitTrapDefault();
+		Builder.PositionAtEnd(done);
 	}
 
 	/// <summary>
@@ -317,6 +477,25 @@ internal sealed class StatementEmitter(
 			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
 			Builder.BuildRetVoid();
 		}
+	}
+
+	/// <summary>
+	/// An unused direct callable result still owns its returned resources.
+	/// Discharge that temporary before execution advances to the next statement.
+	/// </summary>
+	private void EmitExpressionStatement(ExpressionSyntax expression)
+	{
+		var discarded = expression is BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" } } assignment
+			? assignment.Right : expression;
+		if (discarded is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)
+			&& !target.IsExtern && !target.IsExported && !target.IsNativeAbi && cleanup.TypeRequiresDestruction(target.ReturnType))
+		{
+			var value = emitExpression(call);
+			cleanup.EmitDiscardedCallOwner(value, target.ReturnType);
+			return;
+		}
+
+		emitExpression(expression);
 	}
 
 	/// <summary>

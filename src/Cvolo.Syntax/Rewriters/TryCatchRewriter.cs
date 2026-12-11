@@ -245,6 +245,9 @@ public sealed class TryCatchRewriter(
 			rewrittenStatements.AddRange(RewriteStatements(stmt));
 		return new BlockStatementSyntax(block.Span, rewrittenStatements)
 		{
+			DeferredAction = block.DeferredAction,
+			IsDeferRegistration = block.IsDeferRegistration,
+			IsFinallyExitCopy = block.IsFinallyExitCopy,
 			StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 		};
 	}

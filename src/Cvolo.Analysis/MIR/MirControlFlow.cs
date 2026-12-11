@@ -96,10 +96,13 @@ internal sealed class MirControlFlow
 		return terminator switch
 		{
 			MirGoto jump => [jump.Edge],
+			MirDeferPending pending => [pending.Pending, pending.Empty],
+			MirDeferDispatch dispatch when !dispatch.Arms.IsDefault => dispatch.Arms.Select(arm => arm is null ? null! : arm.Edge).Append(dispatch.Empty),
 			MirBranch branch => [branch.WhenTrue, branch.WhenFalse],
 			MirResultBranch result => [result.Ok, result.Err],
 			MirBoundsBranch bounds => [bounds.Valid, bounds.Invalid],
 			MirLiveBranch live => [live.Live, live.Unavailable],
+			MirIndexConflictBranch conflict => [conflict.Disjoint, conflict.Conflict],
 			MirIntegerBranch integer => [integer.Valid, integer.Invalid],
 			MirFloatCastBranch cast => [cast.Valid, cast.Invalid],
 			MirOptionBranch optional => [optional.Some, optional.None],

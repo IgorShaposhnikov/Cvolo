@@ -1,0 +1,39 @@
+/// <summary>
+/// Feature: Equal runtime indices abort before a second incompatible loan
+/// even when the original mutable index has subsequently changed.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine($"drop={Id}");
+    }
+}
+
+int Calculate(int firstIndex, int secondIndex)
+{
+    var Resource[2] values =
+    {
+        Resource { Id: 1 },
+        Resource { Id: 2 }
+    };
+    var int i = firstIndex;
+    refvar Resource first = refvar values[i];
+    i = 1;
+    refvar Resource second = refvar values[secondIndex];
+    return first.Id + second.Id;
+}
+
+int main()
+{
+    int result = Calculate(0, 0);
+    Console.WriteLine("after-loan");
+    return result;
+}
