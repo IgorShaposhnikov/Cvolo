@@ -38,11 +38,11 @@ extension Pair
     {
         X = value;
     }
-}
 
-void ForwardReceiver(refvar Pair first, refvar Pair second)
-{
-    second.SetX(5);
+    void ForwardX(refvar this, int value)
+    {
+        SetX(value);
+    }
 }
 
 int CalculateReceiver()
@@ -51,7 +51,7 @@ int CalculateReceiver()
     var Pair second(X: 3, Y: 4);
     val observed = first.ReadX();
     second.SetX(5);
-    ForwardReceiver(refvar first, refvar second);
+    second.ForwardX(5);
     return observed + second.X - 6;
 }
 

@@ -126,8 +126,8 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 
 	/// <summary>
 	/// Receiver writes use the callee's synthetic parameter slot zero,
-	/// not the first declared argument. Forwarding a receiver through
-	/// a borrowed parameter retains the original source ordinal.
+	/// not the first declared argument. Forwarding an implicit receiver
+	/// through another selected extension retains the receiver ordinal.
 	/// </summary>
 	[Fact]
 	public void SelectedReceiverEffectsMapToActualStorage()
@@ -140,12 +140,14 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		var calls = block.Instructions.OfType<MirInvoke>().ToArray();
 		Assert.Equal(3, calls.Length);
 		var read = Assert.Single(calls, call => call.Selection.Receiver?.PassingMode == HirPassingMode.ReadOnlyReference);
-		var write = Assert.Single(calls, call => call.Selection.Receiver?.PassingMode == HirPassingMode.MutableReference);
-		var forward = Assert.Single(calls, call => call.Receiver is null);
+		var writes = calls.Where(call => call.Selection.Receiver?.PassingMode == HirPassingMode.MutableReference).ToArray();
+		Assert.Equal(2, writes.Length);
+		var write = writes[0];
+		var forward = writes[1];
 
 		Assert.Empty(effects.WrittenParameters(graph, read)!);
 		Assert.Equal(0, Assert.Single(effects.WrittenParameters(graph, write)!));
-		Assert.Equal(1, Assert.Single(effects.WrittenParameters(graph, forward)!));
+		Assert.Equal(0, Assert.Single(effects.WrittenParameters(graph, forward)!));
 
 		var firstPlace = read.Receiver!.Value;
 		var secondPlace = write.Receiver!.Value;
@@ -165,6 +167,11 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.True(initial.Equivalent(state));
 
 		Assert.True(flow.Apply(block, block.Instructions.IndexOf(write), [], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, state.Locals[first].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[second].At(0));
+
+		state = initial;
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(forward), [], ref state, true));
 		Assert.Equal(MirArrayStateFlow.Availability.Live, state.Locals[first].At(0));
 		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[second].At(0));
 
