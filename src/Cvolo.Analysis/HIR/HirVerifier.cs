@@ -1884,7 +1884,7 @@ internal static class HirVerifier
 			|| mutable && selection.Enumerator is not null && !selection.CurrentReturnsReference)
 			return false;
 
-		return IsScalar(selection.Element) && selection.Binding.MatchesReference(selection.Element, mutable)
+		return IsReferenceResultReferent(body, selection.Element) && selection.Binding.MatchesReference(selection.Element, mutable)
 			&& body.StorageShapes.GetValueOrDefault(selection.Binding) is HirReferenceShape reference
 			&& reference.IsMutable == mutable && reference.Referent.Equals(selection.Element);
 	}

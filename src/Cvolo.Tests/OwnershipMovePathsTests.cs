@@ -203,6 +203,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Normal, continue, break, return and nonlocal loop exits preserve
+	/// the initializer until its actual scope ends, after iteration owners.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ForOwnerLifetimeFollowsExitedScopes(string optimization)
+	{
+		const string name = "BoundForOwnerLifetime";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n200\n20\n21\n10\n200\n20\n21\n10\n200\n20\n10\n200\n20\n10\n40\n41\n30\n300\n40\n30\n300",
+			output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Direct calls and returns transport actual array state with one stable
 	/// internal ABI for fully-live and partial callers.
 	/// </summary>

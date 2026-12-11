@@ -63,6 +63,44 @@ int SumOwnedEnumerator(int end)
     return total;
 }
 
+int ReturnOwnedEnumerator()
+{
+    var OwnedRange range(End: 3);
+    foreach (val item in range)
+    {
+        if (item == 2)
+        {
+            return item;
+        }
+    }
+
+    return 0;
+}
+
+void ContinuePastOwnedEnumerator()
+{
+    var OwnedRange range(End: 1);
+    outer: for (var i = 0; i < 2; i = i + 1)
+    {
+        foreach (val item in range)
+        {
+            continue outer;
+        }
+    }
+}
+
+void BreakPastOwnedEnumerator()
+{
+    var OwnedRange range(End: 1);
+    outer:
+    {
+        foreach (val item in range)
+        {
+            break outer;
+        }
+    }
+}
+
 int Main()
 {
     if (SumOwnedEnumerator(5) != 4 || IteratorDrops != 1)
@@ -73,6 +111,23 @@ int Main()
     if (SumOwnedEnumerator(1) != 1 || IteratorDrops != 2)
     {
         return 2;
+    }
+
+    if (ReturnOwnedEnumerator() != 2 || IteratorDrops != 3)
+    {
+        return 3;
+    }
+
+    ContinuePastOwnedEnumerator();
+    if (IteratorDrops != 5)
+    {
+        return 4;
+    }
+
+    BreakPastOwnedEnumerator();
+    if (IteratorDrops != 6)
+    {
+        return 5;
     }
 
     return 0;

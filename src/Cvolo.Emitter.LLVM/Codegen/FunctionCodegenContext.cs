@@ -107,7 +107,7 @@ internal sealed class FunctionCodegenContext
 	/// <summary>
 	/// Break targets for active switch statements.
 	/// </summary>
-	public Stack<LLVMBasicBlockRef> SwitchBreaks { get; } = [];
+	public Stack<(LLVMBasicBlockRef Target, int EnclosingBlockDepth)> SwitchBreaks { get; } = [];
 	/// <summary>
 	/// Active labeled break targets used to resolve labeled <c>break</c> statements.
 	/// </summary>

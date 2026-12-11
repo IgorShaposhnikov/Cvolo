@@ -1156,7 +1156,10 @@ internal sealed class MirLowerer
 	/// </summary>
 	private void LowerFor(HirFor loop, HirRegionId scope)
 	{
-		_builder.AddScope(loop.InitializerScope, loop.Origin, scope);
+		var declaration = (HirDeclaration)_source.GetOperation(loop.Initializer);
+		var cleanup = IsOwned(_source.Locals[declaration.Local.Ordinal].Type)
+			? ImmutableArray.Create(declaration.Local) : ImmutableArray<HirLocalId>.Empty;
+		_builder.AddScope(new HirRegion(loop.InitializerScope, loop.Origin, []) { OwnedCleanup = cleanup }, scope);
 		_builder.AddScope(loop.Body, loop.InitializerScope);
 		var initialization = _builder.CreateBlock(loop.InitializerScope);
 		var test = _builder.CreateBlock(loop.InitializerScope);
@@ -1165,10 +1168,6 @@ internal sealed class MirLowerer
 
 		Goto(loop.Origin, initialization);
 		_builder.SelectBlock(initialization);
-		var declaration = (HirDeclaration)_source.GetOperation(loop.Initializer);
-		if (IsOwned(_source.Locals[declaration.Local.Ordinal].Type))
-			throw Unsupported(loop);
-
 		LowerDeclaration(declaration);
 		Goto(loop.Origin, test);
 

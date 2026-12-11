@@ -2112,7 +2112,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return plan.BindingKind is ForEachVariableKind.Val or ForEachVariableKind.Var
 				&& plan.Binding.Equals(plan.Element) && !IsOwnedStorage(plan.Element);
 
-		if (!ScalarPrimitiveFacts.IsScalar(plan.Element))
+		if (!IsReferenceResultReferent(plan.Element))
 			return false;
 
 		var mutable = plan.BindingKind == ForEachVariableKind.RefVar;

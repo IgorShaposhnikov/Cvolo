@@ -1267,6 +1267,60 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// An owning for initializer is activated once. Each iteration owns
+	/// its own local, and continue retains the initializer while break,
+	/// condition exhaustion and return all discharge it.
+	/// </summary>
+	[Fact]
+	public void ForInitializerHasItsOwnCleanupScope()
+	{
+		var (hir, graph) = Lower("BoundForOwnerLifetime", "RunOwnerLoop");
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var initializer = Assert.IsType<HirDeclaration>(hir.GetOperation(loop.Initializer)).Local;
+		var iteration = Assert.Single(loop.Body.OwnedCleanup);
+		var scope = Assert.Single(graph.Scopes, candidate => candidate.Id == loop.InitializerScope);
+		Assert.Equal(initializer, Assert.Single(scope.OwnedCleanup));
+		var header = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var condition = Assert.IsType<MirBranch>(header.Terminator);
+		Assert.Equal(initializer, Assert.Single(graph.ExitCleanup[new MirExitSite(header.Id, condition.WhenFalse.Target)]).Local);
+
+		foreach (var jump in hir.Operations.OfType<HirJump>())
+		{
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			var obligations = graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)].Select(step => step.Local);
+			Assert.Equal(jump.IsContinue ? new[] { iteration } : new[] { iteration, initializer }, obligations);
+		}
+
+		var returned = Assert.Single(graph.ExitCleanup, pair => pair.Key.Target is null && pair.Value.Any(step => step.Local == initializer));
+		Assert.Equal(new[] { iteration, initializer }, returned.Value.Select(step => step.Local));
+		var invalid = scope with { OwnedCleanup = [] };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Scopes = graph.Scopes.SetItem(graph.Scopes.IndexOf(scope), invalid) }, out _));
+	}
+
+	/// <summary>
+	/// A nonlocal continue leaves the inner initializer but not the
+	/// outer initializer. A nonlocal break leaves both in reverse order.
+	/// </summary>
+	[Fact]
+	public void NestedForTransfersDischargeOnlyExitedInitializers()
+	{
+		var (hir, graph) = Lower("BoundForOwnerLifetime", "RunNestedOwnerLoops");
+		var loops = hir.Operations.OfType<HirFor>().ToArray();
+		Assert.Equal(2, loops.Length);
+		var inner = Assert.IsType<HirDeclaration>(hir.GetOperation(loops[0].Initializer)).Local;
+		var outer = Assert.IsType<HirDeclaration>(hir.GetOperation(loops[1].Initializer)).Local;
+		foreach (var jump in hir.Operations.OfType<HirJump>())
+		{
+			Assert.Equal(loops[1].Body.Id, jump.Target);
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			Assert.Equal(jump.IsContinue ? new[] { inner } : new[] { inner, outer },
+				graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)].Select(step => step.Local));
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
