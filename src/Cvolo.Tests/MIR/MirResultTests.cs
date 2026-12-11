@@ -477,6 +477,49 @@ public sealed class MirResultTests : CompilerTestBase
 		Assert.Equal(arrow ? 1 : 0, explicitErr.Instructions.OfType<MirDeferRegister>().Count());
 	}
 
+	/// <summary>
+	/// Scalar catch return staging precedes both handler-local and callable
+	/// exit actions. The resulting typed value crosses the cleanup routes.
+	/// </summary>
+	[Theory]
+	[InlineData("ReturnArrow", false)]
+	[InlineData("ReturnArrowLocalOnly", false)]
+	[InlineData("ReturnInsideTry", true)]
+	public void CatchReturnStagesValueBeforeEnclosingExit(string name, bool checkedRegion)
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCatchCleanupComposition.cvl", name, prepareExecution: true);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var handler = Assert.IsType<HirRegion>(catcher.Handler);
+		var local = Assert.Single(handler.Statements.Select(hir.GetOperation).OfType<HirDefer>());
+		var declaration = Assert.Single(hir.Operations.OfType<HirDeclaration>(), item => item.Initializer == catcher.Id);
+		Assert.Equal(TypeSymbol.Int.Identity, hir.Locals[declaration.Local.Ordinal].Type);
+
+		var call = Assert.IsType<HirCall>(hir.GetOperation(catcher.Operand));
+		var guard = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>(),
+			branch => ReferenceEquals(Assert.IsType<MirInvoke>(Instruction(graph, branch.Result)).Selection, call.Selection));
+		var err = graph.Blocks[guard.Err.Target.Ordinal];
+		var enter = Assert.IsType<MirEnterCleanup>(err.Terminator);
+		Assert.Equal(local.Action.Id, enter.Action);
+		Assert.NotNull(enter.Staged);
+		var resume = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResumeCleanup>(),
+			item => item.Action == enter.Action);
+		var continuation = graph.Blocks[Assert.Single(resume.Routes).Continuation.Target.Ordinal];
+		var outgoing = Assert.IsType<MirGoto>(continuation.Terminator).Edge;
+		Assert.Equal(handler.Id, Assert.Single(outgoing.ExitedScopes));
+		var join = graph.Blocks[outgoing.Target.Ordinal];
+		Assert.Equal(declaration.Local, Assert.Single(join.Instructions.OfType<MirInitialize>()).Local);
+		Assert.Equal(TypeSymbol.Int.Identity, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+
+		if (checkedRegion)
+		{
+			var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+			Assert.Contains(graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>(),
+				action => action.Action == attempt.Finally!.Id && action.Staged.HasValue);
+		}
+
+		Assert.Contains(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned => returned.Value.HasValue);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution);

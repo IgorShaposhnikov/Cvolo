@@ -170,6 +170,50 @@ int NestedArrow(int input, int offset)
 	return value;
 }
 
+int ReturnArrow(int input)
+{
+	defer Record(4);
+	return Read(input) catch (error) =>
+	{
+		defer Record(7);
+		return Recover();
+	};
+}
+
+int ReturnArrowLocalOnly(int input)
+{
+	return Read(input) catch (error) =>
+	{
+		defer Record(7);
+		return Recover();
+	};
+}
+
+int ReturnInsideTry(int input)
+{
+	defer Record(4);
+	try
+	{
+		defer Record(6);
+		_ = Read(input);
+		return ReadExplicit(-1) catch (error) =>
+		{
+			defer Record(7);
+			return Recover();
+		};
+	}
+	catch (CompositionFailure)
+	{
+		Record(5);
+	}
+	finally
+	{
+		Record(8);
+	}
+
+	return 0;
+}
+
 int main()
 {
 	if (ArrowValue(-1) != 7 || trace != 15234)
@@ -269,6 +313,42 @@ int main()
 	if (NestedArrow(5, 0) != 5 || trace != 11648)
 	{
 		return 16;
+	}
+
+	trace = 0;
+	if (ReturnArrow(-1) != 7 || trace != 1274)
+	{
+		return 17;
+	}
+
+	trace = 0;
+	if (ReturnArrow(5) != 5 || trace != 14)
+	{
+		return 18;
+	}
+
+	trace = 0;
+	if (ReturnArrowLocalOnly(-1) != 7 || trace != 127)
+	{
+		return 19;
+	}
+
+	trace = 0;
+	if (ReturnArrowLocalOnly(5) != 5 || trace != 1)
+	{
+		return 20;
+	}
+
+	trace = 0;
+	if (ReturnInsideTry(5) != 7 || trace != 1127684)
+	{
+		return 21;
+	}
+
+	trace = 0;
+	if (ReturnInsideTry(-1) != 0 || trace != 16584)
+	{
+		return 22;
 	}
 
 	return 0;

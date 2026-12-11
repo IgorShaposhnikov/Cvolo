@@ -162,11 +162,13 @@ public sealed class TryCatchRewriter(
 				return false;
 
 			// Explicit catches consume their own Result, not a checked
-			// alternative. Arrow tails produce a value without exiting this
-			// try. Return seams and cloned finally occurrences still require
-			// their own staging and identity contracts.
-			if (bodyNodes.Any(node => node is ReturnStatementSyntax { Expression: CatchExpressionSyntax })
-				|| attempt.FinallyBody is { } finalBody && Descendants(finalBody).OfType<CatchExpressionSyntax>().Any())
+			// alternative. Scalar return seams use the callable's existing
+			// return staging; cloned finally occurrences still need distinct
+			// execution identities.
+			if (attempt.FinallyBody is { } finalBody && Descendants(finalBody).OfType<CatchExpressionSyntax>().Any())
+				return false;
+
+			if (function.ReturnType == "void" && bodyNodes.Any(node => node is ReturnStatementSyntax { Expression: CatchExpressionSyntax }))
 				return false;
 
 			foreach (var seam in bodyNodes.OfType<BlockStatementSyntax>().SelectMany(block => block.Statements))
@@ -189,9 +191,9 @@ public sealed class TryCatchRewriter(
 	/// <summary>
 	/// Retains complete statement seams in concrete lexical blocks, including
 	/// branches and loop bodies. Disjoint selected try regions may coexist.
-	/// Non-return seams can coexist with enclosing defers. Handler-local
-	/// registrations are admitted when the value can be staged with its
-	/// written destination type, or when the tail is discarded.
+	/// Seams can coexist with enclosing defers. Handler-local registrations
+	/// are admitted when the value can be staged with its written destination
+	/// type, the callable's scalar return type, or when the tail is discarded.
 	/// Literal and isolated arrow seams inside admitted try bodies retain their own selection.
 	/// Catch occurrences in cloned cleanup still use the legacy route.
 	/// </summary>
@@ -224,6 +226,7 @@ public sealed class TryCatchRewriter(
 
 		var defers = nodes.OfType<DeferStatementSyntax>().ToArray();
 		if (defers.Length > 0 && (seams.Any(statement => statement is ReturnStatementSyntax
+				&& (!IsClosedScalar(function.ReturnType) || function.ReturnType == "void")
 			|| GetCatchSeam(statement)!.Lambda is { } lambda && !HasIsolatedCatchTail(statement, lambda.Body))
 			|| defers.Any(defer => Descendants(defer).OfType<CatchExpressionSyntax>().Any())))
 			return [];
@@ -251,6 +254,7 @@ public sealed class TryCatchRewriter(
 
 		return defers.All(defer => defer.TargetLabel is null && body.Statements.Contains(defer))
 			&& statement is VariableDeclarationSyntax { Type: not null }
+				or ReturnStatementSyntax
 				or ExpressionStatementSyntax { Expression: CatchExpressionSyntax }
 				or ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax { Name: "_" } } };
 	}

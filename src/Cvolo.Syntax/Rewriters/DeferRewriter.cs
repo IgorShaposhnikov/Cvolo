@@ -730,7 +730,9 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		// return statement must survive byte-for-byte (no temp binding, no reordering),
 		// so a source without `defer` is a strict syntactic no-op.
 		var anyDefers = _registryStack.Any(static s => s.Defers.Count > 0);
-		if (!anyDefers)
+		var localCatchDefers = ret.Expression is CatchExpressionSyntax { Lambda: { } handler }
+			&& handler.Body.Statements.Any(statement => statement is DeferStatementSyntax);
+		if (!anyDefers && !localCatchDefers)
 			return [ret];
 
 		var spliced = new List<SyntaxNode>();
@@ -748,7 +750,14 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			// A lexical finally may mutate the returned identifier. Capture its
 			// value before cleanup and preserve the declared scalar return type
 			// for contextual numeric conversion of literal expressions.
-			preDecls.Add(new VariableDeclarationSyntax(exprSpan, false, hasSelectedFinally ? _returnType : null, tempName, ret.Expression));
+			var selectedCatch = ret.Expression is CatchExpressionSyntax;
+			var declaration = new VariableDeclarationSyntax(exprSpan, false,
+				hasSelectedFinally || selectedCatch ? _returnType : null, tempName, ret.Expression);
+
+			// The staged declaration is itself a selected catch seam. Rewrite
+			// its handler-local registrations without treating the arrow tail
+			// as a callable exit, then splice the enclosing exit actions.
+			preDecls.Add(selectedCatch ? Rewrite(declaration) : declaration);
 			exit = new ReturnStatementSyntax(ret.Span, new IdentifierExpressionSyntax(exprSpan, tempName));
 		}
 
