@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -19,13 +20,15 @@ internal sealed class MirCallEffects
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
 	private readonly ImmutableHashSet<HirBodyRevision> _sources;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
+	private readonly ImmutableDictionary<TypeIdentity, MirResultWriteEffects> _results;
 
 	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableHashSet<HirBodyRevision> sources,
-		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes)
+		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results)
 	{
 		_candidates = candidates;
 		_sources = sources;
 		_writes = writes;
+		_results = results;
 	}
 
 	/// <summary>
@@ -114,7 +117,14 @@ internal sealed class MirCallEffects
 		}
 		while (changed);
 
-		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary());
+		var results = ImmutableDictionary.CreateBuilder<TypeIdentity, MirResultWriteEffects>();
+		foreach (var (identity, graph) in candidates)
+		{
+			if (ComputeResultWrites(graph, writes) is { } result)
+				results.Add(identity, result);
+		}
+
+		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(), results.ToImmutable());
 	}
 
 	/// <summary>
@@ -135,6 +145,90 @@ internal sealed class MirCallEffects
 	{
 		return _sources.Contains(caller.SourceRevision) && Matches(_candidates, call)
 			? _writes[call.Selection.Signature.Callable] : null;
+	}
+
+	/// <summary>
+	/// Returns precise ordinary outcome alternatives only when both
+	/// canonical Result variants have independently verified coverage.
+	/// The ordinary may-write summary still includes all reachable effects,
+	/// including paths that trap or never return.
+	/// </summary>
+	internal MirResultWriteEffects? ResultWrites(MirBody caller, MirInvoke call)
+	{
+		return WrittenParameters(caller, call) is not null
+			? _results.GetValueOrDefault(call.Selection.Signature.Callable) : null;
+	}
+
+	private static MirResultWriteEffects? ComputeResultWrites(MirBody body, IReadOnlyDictionary<TypeIdentity, ImmutableHashSet<int>> writes)
+	{
+		if (body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not HirResultShape result)
+			return null;
+
+		var worklist = new FlowWorklist<MirBlockId, ImmutableHashSet<int>>((previous, next) =>
+		{
+			var joined = previous.Union(next);
+			return previous.SetEquals(joined) ? previous : joined;
+		});
+		worklist.TryPropagate(body.Entry, ImmutableHashSet<int>.Empty);
+		var ok = ImmutableHashSet<int>.Empty;
+		var err = ImmutableHashSet<int>.Empty;
+		var sawOk = false;
+		var sawErr = false;
+		while (worklist.TryDequeue(out var id))
+		{
+			var block = body.Blocks[id.Ordinal];
+			var reachableWrites = worklist.States[id];
+			foreach (var instruction in block.Instructions)
+			{
+				switch (instruction)
+				{
+					case MirStore store when PlaceTarget(body, store.Place) is { } parameter && parameter >= 0:
+						reachableWrites = reachableWrites.Add(parameter);
+						break;
+
+					case MirInvoke call:
+						foreach (var ordinal in writes[call.Selection.Signature.Callable])
+						{
+							var target = ParameterTarget(body, call, ordinal);
+							if (target is >= 0)
+								reachableWrites = reachableWrites.Add(target.Value);
+						}
+
+						break;
+				}
+			}
+
+			if (block.Terminator is MirReturn returned)
+			{
+				// Transported or merged result tags are not assumed to
+				// be known. Fall back to the joined summary for them.
+				if (returned.Value is not { } value || Instruction(body, value) is not MirResultValue formed
+					|| !formed.Type.Equals(result.Type))
+					return null;
+
+				if (formed.VariantOrdinal == result.Ok.Ordinal)
+				{
+					sawOk = true;
+					ok = ok.Union(reachableWrites);
+				}
+				else if (formed.VariantOrdinal == result.Err.Ordinal)
+				{
+					sawErr = true;
+					err = err.Union(reachableWrites);
+				}
+				else
+				{
+					return null;
+				}
+			}
+
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				worklist.TryPropagate(edge.Target, reachableWrites);
+			}
+		}
+
+		return sawOk && sawErr ? new MirResultWriteEffects(result.Type, ok, err) : null;
 	}
 
 	private static bool Matches(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, MirInvoke call)
@@ -185,7 +279,7 @@ internal sealed class MirCallEffects
 			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)
 				&& !(local.IsParameter && local.Id.Ordinal < body.Signature.Parameters.Length
 					&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape))
-			|| !(ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType) || body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+			|| !SupportsReturn(body, body.Signature.ReturnType)
 			|| body.Signature.Parameters.Any(parameter => !IsSupportedParameter(body, parameter)))
 			return false;
 
@@ -202,6 +296,25 @@ internal sealed class MirCallEffects
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// Result outcome proofs currently cover only non-owning scalar or
+	/// enum payloads. No by-value owner entry transfer is inferred here.
+	/// </summary>
+	private static bool SupportsReturn(MirBody body, TypeIdentity type)
+	{
+		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.Void.Identity))
+			return true;
+
+		return body.StorageShapes.GetValueOrDefault(type) is HirResultShape result
+			&& ScalarPayload(result.Ok.Payload) && ScalarPayload(result.Err.Payload);
+
+		bool ScalarPayload(TypeIdentity payload)
+		{
+			return ScalarPrimitiveFacts.IsScalar(payload) || payload.Equals(TypeSymbol.Void.Identity)
+				|| body.StorageShapes.GetValueOrDefault(payload) is HirEnumShape;
+		}
 	}
 
 	private static bool IsSupportedParameter(MirBody body, HirParameter parameter)
@@ -223,6 +336,8 @@ internal sealed class MirCallEffects
 			MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant
 				or MirDefaultConstant or MirFormDefault or MirBlockParameter or MirIntegerConvert or MirFloatingConvert
 				or MirScalarUnary or MirScalarBinary => instruction is MirValueInstruction value && ScalarPrimitiveFacts.IsScalar(value.Type),
+			MirEnumConstant constant => body.StorageShapes.GetValueOrDefault(constant.Type) is HirEnumShape,
+			MirResultValue result => SupportsReturn(body, result.Type),
 			MirStorageBegin begin => ScalarPrimitiveFacts.IsScalar(body.Locals[begin.Local.Ordinal].Type),
 			MirInitialize initialize => ScalarPrimitiveFacts.IsScalar(body.Locals[initialize.Local.Ordinal].Type),
 			MirLocalAddress => true,
@@ -317,3 +432,9 @@ internal sealed class MirCallEffects
 		return body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
 	}
 }
+
+/// <summary>
+/// May-write alternatives on the exact canonical ordinary Result return.
+/// Neither alternative is a postcondition, owner transfer or failure edge.
+/// </summary>
+internal sealed record MirResultWriteEffects(TypeIdentity Type, ImmutableHashSet<int> Ok, ImmutableHashSet<int> Err);

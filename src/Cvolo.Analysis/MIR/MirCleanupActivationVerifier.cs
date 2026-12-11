@@ -66,6 +66,7 @@ internal static class MirCleanupActivationVerifier
 			var storage = state.Storage;
 			var registrations = state.Pending;
 			var arrays = state.Arrays;
+			MirArrayStateFlow.Snapshot? beforeLast = null;
 			var backings = state.Backings;
 			MirReplacementTransaction? replacement = null;
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
@@ -90,6 +91,9 @@ internal static class MirCleanupActivationVerifier
 					return false;
 
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
+				if (ordinal == block.Instructions.Length - 1)
+					beforeLast = arrays;
+
 				arrayFlow.Apply(block, ordinal, consumed, ref arrays, false);
 				foreach (var operand in consumed)
 				{
@@ -252,7 +256,7 @@ internal static class MirCleanupActivationVerifier
 
 					foreach (var edge in MirControlFlow.Successors(block.Terminator))
 					{
-						if (!Follow(position, edge, position.ActiveInvocation, active, owners, storage, registrations, arrayFlow.Refine(block.Terminator, edge, arrays), backings))
+						if (!Follow(position, edge, position.ActiveInvocation, active, owners, storage, registrations, arrayFlow.Refine(block.Terminator, edge, arrays, beforeLast), backings))
 							return false;
 					}
 

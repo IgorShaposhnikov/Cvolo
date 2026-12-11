@@ -175,6 +175,69 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[second].At(0));
 	}
 
+	/// <summary>
+	/// Common writes are present on both ordinary outcomes. A selected
+	/// Result edge preserves only facts outside its actual may-target
+	/// set. Joined, stale and opaque results cannot restore old facts.
+	/// </summary>
+	[Fact]
+	public void ImmediateResultDiscriminatorRefinesVerifiedWrites()
+	{
+		var (_, context) = AnalyzeProject("TryCatch/BoundResultCallEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, "Calculate");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirResultBranch);
+		var branch = Assert.IsType<MirResultBranch>(block.Terminator);
+		var call = Assert.IsType<MirInvoke>(block.Instructions[^1]);
+		Assert.Equal(new MirValueId(block.Id, block.Instructions.Length - 1), branch.Result);
+		var outcomes = Assert.IsType<MirResultWriteEffects>(effects.ResultWrites(graph, call));
+		Assert.True(outcomes.Ok.SetEquals(new[] { 0, 1 }));
+		Assert.True(outcomes.Err.SetEquals(new[] { 0, 2 }));
+		Assert.True(effects.WrittenParameters(graph, call)!.SetEquals(new[] { 0, 1, 2 }));
+
+		var roots = call.Arguments.Take(3).Select(argument =>
+		{
+			var borrow = Assert.IsType<MirBorrow>(graph.Blocks[argument.Block.Ordinal].Instructions[argument.Ordinal]);
+			return Assert.IsType<MirLocalAddress>(graph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]).Local;
+		}).ToArray();
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var before = empty with
+		{
+			Locals = roots.ToImmutableDictionary(root => root, _ => MirArrayStateFlow.Mask.Live),
+			Exposed = roots.ToImmutableHashSet(),
+			Origins = empty.Origins with
+			{
+				Values = call.Arguments.Take(3).Select((argument, index) => (argument, root: roots[index]))
+					.ToImmutableDictionary(pair => pair.argument, pair => new MirOriginFact(ImmutableHashSet.Create(pair.root))),
+				Locals = roots.ToImmutableDictionary(root => root, root => new MirOriginFact(ImmutableHashSet.Create(root)))
+			}
+		};
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), effects: effects);
+		var joined = before;
+		Assert.True(flow.Apply(block, block.Instructions.Length - 1, [], ref joined, true));
+		Assert.All(roots, root => Assert.Equal(MirArrayStateFlow.Availability.Unknown, joined.Locals[root].At(0)));
+
+		var ok = flow.Refine(branch, branch.Ok, joined, before);
+		var err = flow.Refine(branch, branch.Err, joined, before);
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, ok.Locals[roots[0]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, err.Locals[roots[0]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, ok.Locals[roots[1]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, ok.Locals[roots[2]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, err.Locals[roots[1]].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, err.Locals[roots[2]].At(0));
+		Assert.Equal(roots[2], Assert.Single(ok.Origins.Locals.Keys));
+		Assert.Equal(roots[1], Assert.Single(err.Origins.Locals.Keys));
+		Assert.True(joined.Equivalent(ok.Join(err)));
+
+		Assert.True(joined.Equivalent(flow.Refine(branch, branch.Ok, joined)));
+		var unrelated = branch with { Result = call.Arguments[0] };
+		Assert.True(joined.Equivalent(flow.Refine(unrelated, unrelated.Ok, joined, before)));
+		var opaque = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		Assert.True(joined.Equivalent(opaque.Refine(branch, branch.Ok, joined, before)));
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+	}
+
 	private static MirBody Lower(BindingContext context, string name)
 	{
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);

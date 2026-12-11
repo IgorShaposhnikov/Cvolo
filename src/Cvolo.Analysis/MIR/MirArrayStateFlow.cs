@@ -548,17 +548,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		{
 			if (instruction is MirInvoke invocation && writes is not null)
 			{
-				var possible = exposed.Union(origins.ExposedStorage);
-				var targets = ImmutableHashSet<HirLocalId>.Empty;
-				foreach (var parameter in writes)
-				{
-					var receiverCount = invocation.Selection.ReceiverParameterCount;
-					var roots = parameter < receiverCount && invocation.Receiver is { } receiverPlace
-						? origins.PossibleTargets(body, receiverPlace, possible)
-						: origins.PossibleValueTargets(invocation.Arguments[parameter - receiverCount], possible);
-					targets = targets.Union(roots);
-				}
-
+				var targets = CallTargets(invocation, writes, origins, exposed);
 				locals = InvalidateExposed(locals, targets);
 				origins = origins.InvalidateStorage(targets);
 			}
@@ -618,8 +608,29 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// A direct constant-index liveness query refines its selected slot.
 	/// A false result for an invalid index establishes no vacant slot.
 	/// </summary>
-	internal Snapshot Refine(MirTerminator terminator, MirEdge edge, Snapshot state)
+	internal Snapshot Refine(MirTerminator terminator, MirEdge edge, Snapshot state, Snapshot? beforeLast = null)
 	{
+		// An immediate discriminator has no intervening operation that
+		// could invalidate the pre-call facts. Never use an older
+		// invocation, transported tag or modified descriptor to restore
+		// facts after additional operations.
+		if (beforeLast is not null && terminator is MirResultBranch result
+			&& body.Blocks[result.Result.Block.Ordinal] is { } block
+			&& ReferenceEquals(block.Terminator, terminator)
+			&& result.Result.Ordinal == block.Instructions.Length - 1
+			&& Instruction(result.Result) is MirInvoke call
+			&& effects?.ResultWrites(body, call) is { } outcomes && outcomes.Type.Equals(call.Type)
+			&& result.Ok.Target != result.Err.Target && (edge == result.Ok || edge == result.Err))
+		{
+			var writes = edge == result.Ok ? outcomes.Ok : outcomes.Err;
+			var targets = CallTargets(call, writes, beforeLast.Origins, beforeLast.Exposed);
+			return state with
+			{
+				Locals = InvalidateExposed(beforeLast.Locals, targets),
+				Origins = state.Origins with { Locals = beforeLast.Origins.Locals.RemoveRange(targets) }
+			};
+		}
+
 		if (terminator is not MirBranch branch || Instruction(branch.Condition) is not MirIsLive query
 			|| Instruction(query.Index) is not MirIntegerConstant index || index.Value >= (ulong)query.Extent
 			|| Instruction(query.Array) is not MirLocalAddress array || branch.WhenTrue.Target == branch.WhenFalse.Target)
@@ -631,6 +642,28 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 		var availability = edge == branch.WhenTrue ? Availability.Live : Availability.Unavailable;
 		return state with { Locals = state.Locals.SetItem(array.Local, mask.Set((int)index.Value, availability)) };
+	}
+
+	/// <summary>
+	/// Substitutes the same actual evaluated operands for joined and
+	/// outcome-specific effects. Partial origins retain the conservative
+	/// set of exposed alternatives.
+	/// </summary>
+	private ImmutableHashSet<HirLocalId> CallTargets(MirInvoke call, ImmutableHashSet<int> writes,
+		MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> exposed)
+	{
+		var possible = exposed.Union(origins.ExposedStorage);
+		var targets = ImmutableHashSet<HirLocalId>.Empty;
+		foreach (var parameter in writes)
+		{
+			var receiverCount = call.Selection.ReceiverParameterCount;
+			var roots = parameter < receiverCount && call.Receiver is { } receiver
+				? origins.PossibleTargets(body, receiver, possible)
+				: origins.PossibleValueTargets(call.Arguments[parameter - receiverCount], possible);
+			targets = targets.Union(roots);
+		}
+
+		return targets;
 	}
 
 	/// <summary>
