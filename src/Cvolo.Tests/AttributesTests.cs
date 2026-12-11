@@ -426,6 +426,39 @@ public sealed class AttributesTests : CompilerTestBase
 		Assert.Contains("42", runStdout);
 	}
 
+	/// <summary>
+	/// The MIR proof covers branches and actual reads, not merely the
+	/// source-level mutable reference capability or number of writes.
+	/// Imported declarations retain only their explicit assertions.
+	/// </summary>
+	[Fact]
+	public void NoAlias_MirProofRequiresExclusiveAccessPath()
+	{
+		var (_, context) = AnalyzeProject("Attributes/NoAliasMirAccessPaths.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var selected = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "SetConditional");
+		var competing = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "ReadCompeting");
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "CallOpaque");
+		Assert.False(selected.RequiresNoAliasPrecondition);
+		Assert.Equal(1, Assert.Single(context.AbiPlans.GetDefinitionNoAlias(selected, null)).Index);
+		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(selected, null, isDefinition: false));
+		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(competing, null));
+		Assert.Empty(context.AbiPlans.GetDefinitionNoAlias(opaque, null));
+	}
+
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NoAlias_MirAccessPathsExecute(string optimization)
+	{
+		const string name = "NoAliasMirAccessPaths";
+		var fileName = $"Attributes/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		var (runCode, _) = ExecuteBinary(name, "Attributes");
+		Assert.Equal(0, runCode);
+	}
+
 	[Theory]
 	[InlineData("NoAliasOnFunctionFail", "Attribute '[NoAlias]' cannot be applied in Safe context.")]
 	[InlineData("ParamAttrContextFail", "Attribute '[NoAlias]' cannot be applied in Safe context.")]

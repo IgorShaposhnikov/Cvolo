@@ -531,7 +531,7 @@ internal sealed class DeclarationEmitter(
 				}
 			}
 
-			foreach (var attribute in BindingContext.AbiPlans.GetDefinitionNoAlias(symbol, nativePlan?.SemanticPlan))
+			foreach (var attribute in BindingContext.AbiPlans.GetDefinitionNoAlias(symbol, nativePlan?.SemanticPlan, !isExternalDeclaration && declaration.HasBody))
 			{
 				NativeAbiAttributeEmitter.AddEnumFunctionAttribute(codegen.LLVMContext, llvmFunction, (LLVMAttributeIndex)attribute.Index, "noalias");
 			}

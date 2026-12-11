@@ -61,7 +61,7 @@ internal sealed class MirCallEffects
 				};
 				if (symbol is null || symbol.IsExtern || symbol.IsNativeAbi || symbol.IsExported
 					|| declaration is FunctionDeclarationSyntax && symbol.CallableKind is not (CallableKind.Free or CallableKind.InstanceExtension)
-					|| symbol.DeclaringUnit is not { } unit || context.ExternalPackageUnits.Contains(unit)
+					|| !context.HasLocalEffectImplementation(symbol.DeclaringUnit)
 					|| context.GetHirBodyResult(declaration) is not HirConcreteBody input)
 					continue;
 
@@ -141,6 +141,42 @@ internal sealed class MirCallEffects
 		}
 
 		return new MirCallEffects(candidates.ToImmutableDictionary(), sources.ToImmutable(), writes.ToImmutableDictionary(), results.ToImmutable());
+	}
+
+	/// <summary>
+	/// Independent definition-level alias proof for a closed scalar body.
+	/// All actual external memory accesses must be based on the same
+	/// original mutable reference parameter, with at least one write.
+	/// A may-write set alone is insufficient: a competing read may alias.
+	/// Calls, callbacks, escapes and opaque operations are excluded.
+	/// </summary>
+	internal static int? ProveDefinitionNoAlias(MirBody body)
+	{
+		if (!IsCandidate(body) || body.Receiver is not null || body.DestructorOwner is not null
+			|| !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+			return null;
+
+		var writes = DirectWrites(body);
+		if (writes.Count != 1)
+			return null;
+
+		var parameter = writes.Single();
+		if (body.Signature.Parameters[parameter].PassingMode != HirPassingMode.MutableReference)
+			return null;
+
+		foreach (var instruction in body.Blocks.SelectMany(block => block.Instructions))
+		{
+			if (instruction is MirInvoke or MirDelegateInvoke or MirIntrinsic or MirFunctionDelegate)
+				return null;
+
+			// Reading the compiler-private reference descriptor itself
+			// does not access the referent. Only actual payload reads count.
+			if (instruction is MirRead read && ScalarPrimitiveFacts.IsScalar(read.Type)
+				&& PlaceTarget(body, read.Place) is not -1 && PlaceTarget(body, read.Place) != parameter)
+				return null;
+		}
+
+		return parameter;
 	}
 
 	/// <summary>

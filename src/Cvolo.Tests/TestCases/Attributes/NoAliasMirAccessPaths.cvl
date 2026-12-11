@@ -1,0 +1,41 @@
+/// <summary>
+/// Feature: Independent noalias evidence requires one actual external
+/// access path, including reads and all reachable control-flow paths.
+/// </summary>
+void SetConditional(refvar int value, bool choose)
+{
+    if (choose)
+    {
+        value = 42;
+    }
+    else
+    {
+        value = 41;
+    }
+}
+
+void ReadCompeting(refvar int first, ref int second)
+{
+    first = second;
+}
+
+void CallOpaque(refvar int value)
+{
+    SetConditional(refvar value, true);
+}
+
+int main()
+{
+    var int first = 0;
+    var int second = 7;
+    SetConditional(refvar first, false);
+    if (first != 41)
+        return 1;
+
+    ReadCompeting(refvar first, ref second);
+    if (first != 7)
+        return 2;
+
+    CallOpaque(refvar first);
+    return first - 42;
+}

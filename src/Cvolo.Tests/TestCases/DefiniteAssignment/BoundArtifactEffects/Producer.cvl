@@ -1,0 +1,8 @@
+/// <summary>
+/// Feature: A separately owned implementation has local effect evidence
+/// only when its body participates in the current compilation.
+/// </summary>
+int ArtifactLeaf(int value)
+{
+    return value + 1;
+}

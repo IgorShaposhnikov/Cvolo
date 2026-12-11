@@ -164,6 +164,26 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Architecture boundary regression: a source-shaped imported unit
+	/// cannot supply a local implementation proof even if its HIR exists.
+	/// The artifact fingerprint identifies bytes, not effect authority.
+	/// </summary>
+	[Fact]
+	public void ImportedImplementationDoesNotSupplyLocalEffects()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundArtifactEffects");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var graph = Lower(context, "Calculate");
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
+		Assert.True(MirCallEffects.Analyze(context).PreservesLocalFacts(graph, call));
+
+		var producer = Assert.Single(context.DeclaredFunctionSymbols.Values, function => function.Name == "ArtifactLeaf").DeclaringUnit!;
+		context.RegisterPackageUnit(producer.Context, "Effect.Producer", "1.0.0", "artifact-fingerprint");
+		context.ExternalPackageUnits.Add(producer);
+		Assert.False(MirCallEffects.Analyze(context).PreservesLocalFacts(graph, call));
+	}
+
+	/// <summary>
 	/// Equal source spelling in another binding universe cannot reuse
 	/// the earlier body's effect evidence.
 	/// </summary>

@@ -1,3 +1,5 @@
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Queries;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -106,6 +108,33 @@ internal sealed class NoAliasAnalyzer
 	}
 
 	/// <summary>
+	/// Extends the definition proof after the final HIR publication.
+	/// The bounded source proof remains responsible for explicit-contract
+	/// warnings. A richer CFG is never treated as an explicit promise.
+	/// </summary>
+	internal static void CompleteMir(BindingContext context)
+	{
+		if (context.Diagnostics.HasErrors)
+			return;
+
+		foreach (var (declaration, function) in context.DeclaredFunctionSymbols)
+		{
+			if (!declaration.HasBody || function.IsExtern || function.IsNativeAbi || function.IsExported
+				|| function.IsVariadic || function.CallableKind != CallableKind.Free || function.DeclaredParameterStart != 0
+				|| declaration.GenericParameters.Count != 0 || !ReferenceEquals(function.ReturnType, TypeSymbol.Void)
+				|| !context.HasLocalEffectImplementation(function.DeclaringUnit)
+				|| !function.Parameters.Any(IsIntegerReference)
+				|| context.GetHirBodyResult(declaration) is not HirConcreteBody input
+				|| MirLowerer.Lower(input) is not MirLoweredBody lowered
+				|| MirCallEffects.ProveDefinitionNoAlias(lowered.Body) is not { } ordinal
+				|| !IsIntegerReference(function.Parameters[ordinal]))
+				continue;
+
+			function.Parameters[ordinal].HasProvenNoAlias = true;
+		}
+	}
+
+	/// <summary>
 	/// Only a locally bound, nongeneric free function with the supported
 	/// signature can supply this definition proof. External and richer
 	/// callable contracts retain their existing explicit-assertion policy.
@@ -115,7 +144,7 @@ internal sealed class NoAliasAnalyzer
 		return declaration.HasBody && !function.IsExtern && !function.IsNativeAbi && !function.IsExported && !function.IsVariadic
 			&& function.CallableKind == CallableKind.Free && function.DeclaredParameterStart == 0
 			&& declaration.GenericParameters.Count == 0 && ReferenceEquals(function.ReturnType, TypeSymbol.Void)
-			&& function.DeclaringUnit is not null && !context.ExternalPackageUnits.Contains(function.DeclaringUnit)
+			&& context.HasLocalEffectImplementation(function.DeclaringUnit)
 			&& function.Parameters.Count > 0 && function.Parameters.All(IsIntegerReference);
 	}
 
