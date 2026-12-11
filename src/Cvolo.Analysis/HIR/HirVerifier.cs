@@ -1388,11 +1388,13 @@ internal static class HirVerifier
 					if (ret.Value is { } returned)
 					{
 						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
-							|| body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
+							|| ret.TransferredBacking is { } backing
+								&& !MatchesBackingReturn(body, result, backing)
+							|| ret.TransferredBacking is null && body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
 								&& !MatchesReferenceReturn(body, result))
 							return false;
 					}
-					else if (!body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+					else if (ret.TransferredBacking is not null || !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
 					{
 						return false;
 					}
@@ -2264,6 +2266,17 @@ internal static class HirVerifier
 	/// enclosing unsafe capability in lexical verification. More general
 	/// reference provenance remains a separate safety and MIR obligation.
 	/// </summary>
+	private static bool MatchesBackingReturn(HirBody body, HirValue value, HirLocalId backing)
+	{
+		return body.Root.OwnedCleanup.Contains(backing)
+			&& value is HirBorrow borrow
+			&& body.GetOperation(borrow.Place) is HirLocalPlace place && place.Local == backing
+			&& body.Locals[backing.Ordinal].IsHeapAllocated
+			&& body.StorageShapes.GetValueOrDefault(place.Type) is HirStructShape { Destructor: null }
+			&& body.StorageShapes.GetValueOrDefault(value.Type) is HirReferenceShape reference
+			&& reference.Referent.Equals(place.Type);
+	}
+
 	private static bool MatchesReferenceReturn(HirBody body, HirValue value)
 	{
 		if (value is HirLocalReference reference)

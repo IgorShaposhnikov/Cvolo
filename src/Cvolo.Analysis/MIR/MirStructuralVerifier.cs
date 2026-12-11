@@ -741,7 +741,19 @@ internal static class MirStructuralVerifier
 					return !returned.ExitedScopes.IsDefault && returned.ExitedScopes.SequenceEqual(scopePath)
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
-							: body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
+								&& (returned.TransferredBacking is not { } backing || VerifyBackingReturn(backing, value))
+							: returned.TransferredBacking is null && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
+
+					bool VerifyBackingReturn(MirPlaceId backing, MirValueInstruction value)
+					{
+						var use = block.Instructions.Length;
+						return Allocation(backing, use) is { Kind: HirHeapKind.Object } reservation
+							&& root.OwnedCleanup.Contains(reservation.Local)
+							&& value is MirBorrow borrow && Place(borrow.Place, use) is MirLocalAddress address
+							&& address.Local == reservation.Local && address.Type.Equals(reservation.Type)
+							&& body.StorageShapes.GetValueOrDefault(value.Type) is HirReferenceShape reference
+							&& reference.Referent.Equals(reservation.Type);
+					}
 
 				default:
 					return false;

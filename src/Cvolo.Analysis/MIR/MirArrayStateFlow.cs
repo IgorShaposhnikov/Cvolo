@@ -722,13 +722,16 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		}
 
 		var ended = edge.ExitedScopes.SelectMany(scope => _declaredStorage[scope]).ToImmutableHashSet();
+		var expired = ended.Where(local => !body.Locals[local.Ordinal].IsHeapAllocated)
+			.Concat(obligations.Where(obligation => obligation.ReleasesBacking).Select(obligation => obligation.Local))
+			.ToImmutableHashSet();
 		return new Snapshot(locals, values)
 		{
 			PendingCaptures = state.PendingCaptures,
 			Exposed = exposed,
 			Suspended = state.Suspended,
 			Origins = (hasEffect ? state.Origins.InvalidateExposedStorage() : state.Origins)
-				.Follow(edge, ended, ended.Where(local => !body.Locals[local.Ordinal].IsHeapAllocated).ToImmutableHashSet())
+				.Follow(edge, ended, expired)
 		};
 	}
 

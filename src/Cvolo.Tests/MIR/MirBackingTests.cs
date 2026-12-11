@@ -87,6 +87,50 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Each return transfers its own published reservation. The final
+	/// cleanup graph must release all other backing owners in reverse
+	/// lexical order, and cannot silently omit a required transfer.
+	/// </summary>
+	[Fact]
+	public void DirectReturnTransfersExactBacking()
+	{
+		var (hir, graph) = Lower("Memory/BoundHeapReturn.cvl", "Choose");
+		var allocations = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, allocations.Length);
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(new HirLocalId?[] { allocations[0].Local, allocations[1].Local }, returns.Select(returned => returned.TransferredBacking));
+
+		var exits = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, exits.Length);
+		foreach (var block in exits)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			Assert.True(returned.TransferredBacking.HasValue);
+			var reservation = returned.TransferredBacking.Value;
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]);
+			var borrow = Assert.IsType<MirBorrow>(Instruction(graph, returned.Value!.Value));
+			var address = Assert.IsType<MirLocalAddress>(graph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]);
+			Assert.Equal(address.Local, owner.Local);
+			var expected = allocations.Reverse().Where(allocation => allocation.Local != owner.Local).Select(allocation => (HirLocalId?)allocation.Local);
+			Assert.Equal(expected, returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+			Assert.DoesNotContain(returned.CleanupOperations, step => step.Local == owner.Local);
+
+			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
+				.Single(item => item.instruction is MirHeapReserve reserve && reserve.Local == allocations[2].Local);
+			var invalid = returned with { TransferredBacking = new MirPlaceId(wrong.candidate.Id, wrong.ordinal) };
+			var omitted = returned with { TransferredBacking = null };
+			foreach (var fault in new[] { invalid, omitted })
+			{
+				var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = fault }) };
+				Assert.False(MirStructuralVerifier.IsValid(changed));
+			}
+		}
+
+		var first = returns[0];
+		Assert.False(HirVerifier.IsValid(hir with { Operations = hir.Operations.SetItem(first.Id.Ordinal, first with { TransferredBacking = allocations[2].Local }) }));
+	}
+
+	/// <summary>
 	/// A dynamic bounds proof cannot authorize another descriptor's
 	/// extent. Removing backing publication or initializing a field twice
 	/// must also fail structural verification.

@@ -25,6 +25,7 @@ internal sealed class MirLowerer
 	private readonly List<ExitFrame> _exitFrames = [];
 	private readonly Dictionary<HirRegionId, JumpTarget> _jumpTargets = [];
 	private readonly Dictionary<HirOperationId, MirValueId> _capturedLoans = [];
+	private readonly Dictionary<HirLocalId, MirPlaceId> _heapReservations = [];
 	private int _cleanupDepth;
 	private HirDefer? _activeDefer;
 	private readonly Dictionary<HirRegionId, List<(HirDefer Defer, bool Variable)>> _dynamicDefers = [];
@@ -367,7 +368,18 @@ internal sealed class MirLowerer
 		var actions = _exitFrames.AsEnumerable().Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse());
 		value = RouteThroughCleanups(actions, returned.Origin, value, value.HasValue ? _source.Signature.ReturnType : null);
 		if (_builder.Current is not null)
-			_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()));
+		{
+			MirPlaceId? transferredBacking = null;
+			if (returned.TransferredBacking is { } backing)
+			{
+				if (!_heapReservations.TryGetValue(backing, out var reservation))
+					throw Unsupported(returned);
+
+				transferredBacking = reservation;
+			}
+
+			_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()) { TransferredBacking = transferredBacking });
+		}
 	}
 
 	/// <summary>
@@ -888,6 +900,7 @@ internal sealed class MirLowerer
 		}
 
 		_builder.Append(new MirHeapPublish(allocation.Origin, place));
+		_heapReservations[local.Id] = place;
 	}
 
 	private bool IsOwned(TypeIdentity type)

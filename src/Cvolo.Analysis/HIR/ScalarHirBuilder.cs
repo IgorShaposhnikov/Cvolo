@@ -33,6 +33,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
 	private int _regionCount;
 	private TypeIdentity? _referenceReturn;
+	private IReadOnlyDictionary<ReturnStatementSyntax, VariableDeclarationSyntax>? _directHeapReturns;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
 	private readonly HashSet<TypeIdentity> _activeShapes = [];
@@ -58,6 +59,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	internal Publication? Build(FunctionDeclarationSyntax declaration, FunctionSymbol callable, bool isConstructor = false, CallExpressionSyntax? delegation = null, bool isDestructor = false)
 	{
 		var receiverCount = callable.IsInstanceExtension || isConstructor ? 1 : 0;
+		_directHeapReturns = ownershipReady ? context.GetDirectHeapReturnPlan(declaration) : null;
 		if (!isConstructor && CaptureReferenceReturnStorage(callable.ReturnType))
 		{
 			_referenceReturn = callable.ReturnType.Identity;
@@ -1508,7 +1510,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (ret.Expression is not null && value is null)
 					return null;
 
-				return Add(new HirReturn(NextId(), Origin(ret), value?.Id)).Id;
+				HirLocalId? transferredBacking = null;
+				if (_directHeapReturns?.TryGetValue(ret, out var owner) == true)
+				{
+					if (FindLocal(owner.Name) is not { IsHeapAllocated: true } local || local.Origin != Origin(owner))
+						return null;
+
+					transferredBacking = local.Id;
+				}
+
+				return Add(new HirReturn(NextId(), Origin(ret), value?.Id) { TransferredBacking = transferredBacking }).Id;
 			}
 
 			case ExpressionStatementSyntax { Expression: UnaryExpressionSyntax unary }:

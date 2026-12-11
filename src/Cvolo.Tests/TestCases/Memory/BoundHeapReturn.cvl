@@ -1,0 +1,29 @@
+/// <summary>
+/// Feature: Direct reference return transfers a single published heap
+/// reservation; the other acquired backing owners remain local.
+/// </summary>
+struct Point
+{
+	int X;
+}
+
+unbound ref Point Choose(bool firstSelected)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+
+	if (firstSelected)
+	{
+		return ref first;
+	}
+
+	return ref second;
+}
+
+int main()
+{
+	ref first = Choose(true);
+	ref second = Choose(false);
+	return first.X + second.X - 30;
+}

@@ -237,6 +237,17 @@ internal static class MirCleanupActivationVerifier
 					if (returned.Value is { } value && !Consume(value, ref owners))
 						return false;
 
+					if (returned.TransferredBacking is { } transferred)
+					{
+						if (returned.Value is null || !TryGetBacking(transferred, backings, out var transferredOwner, out var transferredState)
+							|| !transferredState.Published || !storage.Contains(transferredOwner.Local))
+							return false;
+
+						// Only the allocation obligation leaves. The lexical
+						// storage activation is still ended by RecordExit.
+						backings = backings.Remove(transferredOwner.Local);
+					}
+
 					if (!active.IsEmpty || !registrations.IsEmpty || position.ActiveInvocation is not null || !owners.IsEmpty
 						|| !arrays.Suspended.IsEmpty
 						|| !RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage, ref backings)
@@ -266,7 +277,7 @@ internal static class MirCleanupActivationVerifier
 
 		// Availability and known stack expiration are checked on the fixed
 		// point, not an incomplete predecessor state encountered at a join.
-		var stackLocals = body.Locals.Where(local => !local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet();
+		var localStorage = body.Locals.Select(local => local.Id).ToImmutableHashSet();
 		var valueLiveness = MirValueLiveness.Analyze(body, transitions);
 		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
 		foreach (var (position, state) in worklist.States)
@@ -290,11 +301,20 @@ internal static class MirCleanupActivationVerifier
 					return false;
 			}
 
-			if (!checksLifetime)
-				continue;
+			if (block.Terminator is MirReturn { Value: { } transferredValue, TransferredBacking: { } reservation })
+			{
+				if (body.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve owner
+					|| !arrays.Origins.Values.TryGetValue(transferredValue, out var origin)
+					|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals([owner.Local]))
+					return false;
+			}
+			else if (checksLifetime && block.Terminator is MirReturn { Value: { } returned }
+				&& !arrays.Origins.CanReturn(returned, localStorage))
+			{
+				return false;
+			}
 
-			if (arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, block.Terminator))
-				|| block.Terminator is MirReturn { Value: { } returned } && !arrays.Origins.CanReturn(returned, stackLocals))
+			if (checksLifetime && arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, block.Terminator)))
 				return false;
 		}
 

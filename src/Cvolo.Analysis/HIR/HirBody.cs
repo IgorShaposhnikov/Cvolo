@@ -784,7 +784,14 @@ internal enum HirHeapKind
 /// </summary>
 internal sealed record HirHeapDeclaration(HirOperationId Id, HirOrigin Origin, HirLocalId Local,
 	HirHeapKind Kind, TypeIdentity AllocatedType, HirOperationId Operand) : HirOperation(Id, Origin);
-internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin);
+internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperationId? Value) : HirOperation(Id, Origin)
+{
+	/// <summary>
+	/// The selected direct heap owner whose allocation responsibility
+	/// leaves this function with the returned reference.
+	/// </summary>
+	internal HirLocalId? TransferredBacking { get; init; }
+}
 /// <summary>
 /// A console formatting statement evaluates its value once and formats
 /// the selected active payload. The context controls the newline, not a
