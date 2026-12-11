@@ -172,7 +172,10 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 				Type: ArrayTypeSymbol array
 			} root
 			|| !(ScalarPrimitiveFacts.IsScalar(array.ElementType.Identity)
-				|| array.ElementType is StructTypeSymbol && OwnershipTypeFacts.NeedsDestruction(array.ElementType, context))
+				|| array.ElementType is StructTypeSymbol structure && (OwnershipTypeFacts.NeedsDestruction(structure, context)
+					|| structure.IsLayoutComplete && !structure.HasDestructor && structure.EmbeddedType is null
+						&& !structure.IsCanonicalFormatter && structure.ProjectOpenFields is null
+						&& structure.Fields.All(field => !field.IsCycleCut && ScalarPrimitiveFacts.IsScalar(field.Type.Identity))))
 			|| !context.VariableSymbols.TryGetValue(declaration, out var symbol)
 			|| symbol.Type is not PointerTypeSymbol reference || !reference.ReferencedType.Equals(array.ElementType)
 			|| reference.IsMutable != borrow.IsMutable)

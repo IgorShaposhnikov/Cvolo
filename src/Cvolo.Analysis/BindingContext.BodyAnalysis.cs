@@ -514,7 +514,7 @@ public sealed partial class BindingContext
 	/// <summary>
 	/// Admits ownership-dependent bodies only after the existing safety and
 	/// ownership passes have supplied their facts. Already published bodies
-	/// retain their revision and invocation index.
+	/// retain their revision and invocation index unless safety selected P04.
 	/// </summary>
 	internal void PublishOwnedLocalHir()
 	{
@@ -527,10 +527,13 @@ public sealed partial class BindingContext
 		{
 			foreach (var (declaration, callable) in DeclaredFunctionSymbols.Concat(_declaredExtensionSymbols))
 			{
-				var captured = ContainsCapturedLoan(declaration.Body);
-				if (_hirBodies.ContainsKey(declaration) && !captured || GetBodyBindingObservation(declaration) is not { HasNewErrors: false }
+				if (!declaration.HasBody || GetBodyBindingObservation(declaration) is not { HasNewErrors: false }
 					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
 					|| callable.CallableKind is not (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension) || callable.IsExtern)
+					continue;
+
+				var captured = ResolvedCapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
+				if (_hirBodies.ContainsKey(declaration) && !captured)
 					continue;
 
 				CurrentUnit = unit;

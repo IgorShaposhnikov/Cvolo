@@ -1049,7 +1049,7 @@ internal static class MirStructuralVerifier
 
 				if (borrow.CapturesIndex)
 				{
-					if (borrowed is not MirIndexAddress captured || !(IsOwned(captured.Type) || ScalarPrimitiveFacts.IsScalar(captured.Type))
+					if (borrowed is not MirIndexAddress captured || !SupportsCapturedElement(captured.Type)
 						|| Place(captured.Receiver, use) is not MirLocalAddress { IsWritable: true } root
 						|| GetLocal(root.Local) is not { IsParameter: false })
 						return false;
@@ -1072,6 +1072,15 @@ internal static class MirStructuralVerifier
 				return HasLiveGuard(block.Id, borrow.Place);
 			}
 
+			// Copy structs with scalar fields have logical index identity,
+			// but no per-element destruction obligation.
+			bool SupportsCapturedElement(TypeIdentity type)
+			{
+				return IsOwned(type) || ScalarPrimitiveFacts.IsScalar(type)
+					|| body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure
+						&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+			}
+
 			bool HasLiveGuard(MirBlockId target, MirPlaceId place)
 			{
 				return flow!.Predecessors(target) is { Count: 1 } predecessors
@@ -1082,7 +1091,7 @@ internal static class MirStructuralVerifier
 			bool VerifyIndexConflicts(MirPlaceId place, bool isMutable, ImmutableArray<MirValueId> loans, int use)
 			{
 				if (loans.IsDefaultOrEmpty || loans.Distinct().Count() != loans.Length
-					|| Place(place, use) is not MirIndexAddress index || !(IsOwned(index.Type) || ScalarPrimitiveFacts.IsScalar(index.Type))
+					|| Place(place, use) is not MirIndexAddress index || !SupportsCapturedElement(index.Type)
 					|| Place(index.Receiver, use) is not MirLocalAddress { IsWritable: true } root
 					|| GetLocal(root.Local) is not { IsParameter: false })
 					return false;

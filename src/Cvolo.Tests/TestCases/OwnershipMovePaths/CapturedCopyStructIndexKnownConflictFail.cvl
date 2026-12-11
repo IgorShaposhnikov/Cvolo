@@ -1,0 +1,21 @@
+/// <summary>
+/// Feature: Statically identical Copy-struct element loans with
+/// incompatible mutability are rejected (CVL4013).
+/// </summary>
+struct Point
+{
+	int X;
+}
+
+int main()
+{
+	var Point[3] values =
+	{
+		Point { X: 10 },
+		Point { X: 20 },
+		Point { X: 30 }
+	};
+	refvar Point first = refvar values[0];
+	ref Point second = ref values[0];
+	return first.X + second.X;
+}

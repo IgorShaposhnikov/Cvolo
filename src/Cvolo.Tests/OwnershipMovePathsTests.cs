@@ -512,6 +512,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[Theory]
 	[InlineData("CapturedIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedCopyIndexKnownConflictFail", "CVL4013")]
+	[InlineData("CapturedCopyStructIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedIndexUnknownAliasFail", "CVL4001")]
 	public void CapturedIndexLoansRejectUnsupportedOverlap(string name, string diagnostic)
 	{
@@ -528,6 +529,10 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("CapturedCopyIndexLoans", "-O3", false)]
 	[InlineData("CapturedCopyIndexConflictPanic", "-O0", true)]
 	[InlineData("CapturedCopyIndexConflictPanic", "-O3", true)]
+	[InlineData("CapturedCopyStructIndexLoans", "-O0", false)]
+	[InlineData("CapturedCopyStructIndexLoans", "-O3", false)]
+	[InlineData("CapturedCopyStructIndexConflictPanic", "-O0", true)]
+	[InlineData("CapturedCopyStructIndexConflictPanic", "-O3", true)]
 	public void CapturedCopyIndexLoansExecute(string name, string optimization, bool conflict)
 	{
 		var file = $"{Category}/{name}.cvl";

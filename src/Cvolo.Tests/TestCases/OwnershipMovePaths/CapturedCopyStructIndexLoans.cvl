@@ -1,0 +1,59 @@
+/// <summary>
+/// Feature: P04 captures logical indices of Copy-struct array elements.
+/// Scalar field reads keep both loans live without owner-state metadata.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+int Calculate(int firstIndex, int secondIndex)
+{
+	var Point[3] values =
+	{
+		Point { X: 10 },
+		Point { X: 20 },
+		Point { X: 30 }
+	};
+	var i = firstIndex;
+	refvar Point first = refvar values[i];
+	i = 1;
+	ref Point second = ref values[secondIndex];
+	return first.X + second.X;
+}
+
+int KnownDistinct()
+{
+	var Point[3] values =
+	{
+		Point { X: 10 },
+		Point { X: 20 },
+		Point { X: 30 }
+	};
+	refvar Point first = refvar values[0];
+	ref Point second = ref values[1];
+	return first.X + second.X;
+}
+
+int ReadOnly()
+{
+	var Point[3] values =
+	{
+		Point { X: 10 },
+		Point { X: 20 },
+		Point { X: 30 }
+	};
+	ref Point first = ref values[0];
+	ref Point second = ref values[0];
+	return first.X + second.X;
+}
+
+int main()
+{
+	Console.WriteLine(Calculate(0, 1));
+	Console.WriteLine(KnownDistinct());
+	Console.WriteLine(ReadOnly());
+	return 0;
+}

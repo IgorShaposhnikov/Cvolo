@@ -567,12 +567,15 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	/// Copy arrays capture indices without introducing D09 live-state guards.
 	/// </summary>
 	[Theory]
-	[InlineData("Calculate", 1)]
-	[InlineData("KnownDistinct", 0)]
-	[InlineData("ReadOnly", 0)]
-	public void CopyArrayLoansNeedNoAvailabilityGuard(string function, int conflicts)
+	[InlineData("CapturedCopyIndexLoans", "Calculate", 1)]
+	[InlineData("CapturedCopyIndexLoans", "KnownDistinct", 0)]
+	[InlineData("CapturedCopyIndexLoans", "ReadOnly", 0)]
+	[InlineData("CapturedCopyStructIndexLoans", "Calculate", 1)]
+	[InlineData("CapturedCopyStructIndexLoans", "KnownDistinct", 0)]
+	[InlineData("CapturedCopyStructIndexLoans", "ReadOnly", 0)]
+	public void CopyArrayLoansNeedNoAvailabilityGuard(string fixture, string function, int conflicts)
 	{
-		var (hir, graph) = Lower("CapturedCopyIndexLoans", function);
+		var (hir, graph) = Lower(fixture, function);
 		var loans = hir.Operations.OfType<HirBorrow>().Where(borrow => borrow.CapturesIndex).ToArray();
 		Assert.Equal(2, loans.Length);
 		Assert.Empty(loans[0].ConflictingLoans);
