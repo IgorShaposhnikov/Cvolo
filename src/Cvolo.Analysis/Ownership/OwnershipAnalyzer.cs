@@ -1,4 +1,3 @@
-using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Passes.Safety;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -21,7 +20,7 @@ namespace Cvolo.Analysis.Ownership;
 internal sealed class OwnershipAnalyzer(BindingContext context)
 {
 	private readonly SafetyExpressionFacts _facts = new(context);
-	private MirCallEffects? _heapReturnEffects;
+	private readonly HashSet<FunctionDeclarationSyntax> _heapReturnCandidates = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<MovePath, OwnershipState> _state = new();
 	private int _repeatedDepth;
 
@@ -82,9 +81,21 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		}
 
 		AnalyzeBlock(context.GetExecutableBody(func.Body), scope);
-		context.DirectHeapReturnPlans.Remove(func);
-		if (DirectHeapReturnPlan.TryBind(context, func, () => _heapReturnEffects ??= MirCallEffects.Analyze(context)) is { } heapReturns)
-			context.DirectHeapReturnPlans.Add(func, heapReturns);
+		if (context.DeclaredFunctionSymbols.TryGetValue(func, out var callable)
+			&& callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
+			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol))
+			_heapReturnCandidates.Add(func);
+	}
+
+	/// <summary>
+	/// Completes return transfer selection only after every callable has
+	/// received its ordinary ownership facts. The source adapter is a
+	/// fallback of the binding publication, not a second ownership pass.
+	/// </summary>
+	internal void CompleteHeapReturnPlans()
+	{
+		context.CompleteHeapReturnPlans(_heapReturnCandidates);
+		_heapReturnCandidates.Clear();
 	}
 
 	private void AnalyzeBlock(BlockStatementSyntax? block, SymbolTable scope)

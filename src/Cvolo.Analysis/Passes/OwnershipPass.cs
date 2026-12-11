@@ -72,5 +72,7 @@ public sealed class OwnershipPass(BindingContext context)
 				_analyzer.Analyze(ctor.ToFunctionDeclaration());
 			}
 		}
+
+		_analyzer.CompleteHeapReturnPlans();
 	}
 }

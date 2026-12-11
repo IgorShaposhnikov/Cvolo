@@ -427,19 +427,59 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Selects transfers for the ordinary source definitions visited by
+	/// ownership analysis. Only a failed MIR inference enters the AST
+	/// compatibility analyzer. Each attempt uses the declaring unit;
+	/// neither speculative bodies nor failed selections are published.
+	/// </summary>
+	internal void CompleteHeapReturnPlans(IEnumerable<FunctionDeclarationSyntax> candidates)
+	{
+		if (Diagnostics.HasErrors)
+			return;
+
+		var previousUnit = CurrentUnit;
+		var previousNamespace = CurrentNamespace;
+		MirCallEffects? fallbackEffects = null;
+		try
+		{
+			foreach (var declaration in candidates)
+			{
+				if (!DeclaredFunctionSymbols.TryGetValue(declaration, out var callable)
+					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit))
+					continue;
+
+				CurrentUnit = unit;
+				CurrentNamespace = unit.NamespaceDeclaration?.Name;
+				DirectHeapReturnPlans.Remove(declaration);
+				if (GetBodyBindingObservation(declaration) is { HasNewErrors: false }
+					&& TryPublishInferredHeapReturn(declaration, callable, null))
+					continue;
+
+				if (DirectHeapReturnPlan.TryBind(this, declaration, () => fallbackEffects ??= MirCallEffects.Analyze(this)) is { } fallback)
+					DirectHeapReturnPlans.Add(declaration, fallback);
+			}
+		}
+		finally
+		{
+			CurrentUnit = previousUnit;
+			CurrentNamespace = previousNamespace;
+		}
+	}
+
+	/// <summary>
 	/// Publishes only a fully represented body and its exact invocation index.
 	/// The specialization identity is already canonical, including any selected
 	/// constraint evidence incorporated by the generic kernel.
 	/// </summary>
 	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false, bool isDestructor = false)
 	{
-		// Prefer independent MIR inference even for bodies admitted by
-		// the source adapter. The existing split contract is still needed
-		// when a single source return has different predecessor backings.
+		// Ordinary source functions have already attempted inference at
+		// the end of ownership analysis. Retain the generated-body seam
+		// for non-specialized callable adapters that lack that source slot.
 		if (ownershipReady && specialization is null && !isDestructor
+			&& !DeclaredFunctionSymbols.ContainsKey(declaration)
 			&& callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
 			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol)
-			&& GetDirectHeapReturnPlan(declaration)?.Values.Any(selection => selection.ElseBackings is not null || selection.SplitPredecessor) != true
 			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs))
 			return;
 
@@ -507,6 +547,7 @@ public sealed partial class BindingContext
 		// graph has passed strict verification and every return maps to
 		// its original syntax. A failed attempt leaves the old plan intact.
 		DirectHeapReturnPlans[declaration] = plan.ToImmutable();
+		RemoveHirPublication(declaration);
 		RegisterHirPublication(declaration, publication);
 		return true;
 	}
@@ -602,7 +643,7 @@ public sealed partial class BindingContext
 					continue;
 
 				var captured = ResolvedCapturedIndexLoans.Count != 0 && ContainsCapturedLoan(declaration.Body);
-				if (_hirBodies.ContainsKey(declaration) && !captured)
+				if (_hirBodies.ContainsKey(declaration) && (!captured || HasInferredHeapReturnPlan(declaration)))
 					continue;
 
 				CurrentUnit = unit;

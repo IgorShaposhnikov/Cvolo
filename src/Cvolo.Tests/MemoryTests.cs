@@ -356,8 +356,7 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Previously admitted source plans are replaced by independent MIR
-	/// inference when their typed graph has one exit per written return.
+	/// Independent MIR inference precedes source transfer analysis.
 	/// Split alternatives continue to use the checked compatibility plan.
 	/// </summary>
 	[Theory]
@@ -369,7 +368,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("CalledHeapReturnCleanup", "Choose", true)]
 	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", false)]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build", false)]
-	public void MirInferenceTakesPriorityOverSourceTransferSelection(string fixture, string functionName, bool inferred)
+	public void MirInferencePrecedesSourceTransferFallback(string fixture, string functionName, bool inferred)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
