@@ -516,6 +516,7 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	[InlineData("CapturedProjectedIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedZeroSizedIndexKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedIndexUnknownAliasFail", "CVL4001")]
+	[InlineData("CapturedReadOnlyAliasKnownConflictFail", "CVL4013")]
 	[InlineData("CapturedOwningZeroSizedOpaqueCallFail", "CVL4001")]
 	[InlineData("CapturedOwningZeroSizedKnownConflictFail", "CVL4013")]
 	public void CapturedIndexLoansRejectUnsupportedOverlap(string name, string diagnostic)
@@ -638,6 +639,34 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 		{
 			Assert.Equal(0, runCode);
 			Assert.Equal("size=0\ndrop-token\ndrop-token\ndynamic\ndrop-token\ndrop-token\nstatic", output.Replace("\r\n", "\n").Trim());
+		}
+	}
+
+	/// <summary>
+	/// A copied readonly descriptor keeps the original loan alive after
+	/// its written source name has no further uses.
+	/// </summary>
+	[Theory]
+	[InlineData("CapturedReadOnlyAliasLoans", "-O0", false)]
+	[InlineData("CapturedReadOnlyAliasLoans", "-O3", false)]
+	[InlineData("CapturedReadOnlyAliasConflictPanic", "-O0", true)]
+	[InlineData("CapturedReadOnlyAliasConflictPanic", "-O3", true)]
+	public void CapturedReadOnlyAliasLoansExecute(string name, string optimization, bool conflict)
+	{
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		if (conflict)
+		{
+			Assert.NotEqual(0, runCode);
+			Assert.Contains("Conflicting indexed borrow.", output);
+			Assert.DoesNotContain("after-loan", output);
+		}
+		else
+		{
+			Assert.Equal(0, runCode);
+			Assert.Equal("30\n40\n30", output.Replace("\r\n", "\n").Trim());
 		}
 	}
 

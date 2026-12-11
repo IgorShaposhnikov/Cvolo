@@ -15,8 +15,9 @@ namespace Cvolo.Analysis.Passes.Safety;
 
 /// <summary>
 /// Establishes the first closed captured-index domain: direct declaration
-/// loans of one local fixed array, in one lexical block, with no retained
-/// reference, rebind, hidden receiver access or unmodelled control effect.
+/// loans of one local fixed array in one lexical block. Immutable readonly
+/// copies retain the selected loan; escaping references, rebinds, hidden
+/// receiver access and unmodelled control effects remain excluded.
 /// It only gates newly admitted combinations; it does not weaken the
 /// ordinary safety or ownership checks.
 /// </summary>
@@ -123,6 +124,19 @@ internal static class CapturedIndexLoanDomain
 		return true;
 	}
 
+	/// <summary>
+	/// A readonly descriptor copy preserves the exact existing referent.
+	/// Neither a writable descriptor slot nor a capability conversion
+	/// participates in this bounded retention rule.
+	/// </summary>
+	internal static bool IsReadOnlyCopy(BindingContext context, VariableDeclarationSyntax declaration, PointerTypeSymbol source)
+	{
+		return !source.IsMutable && declaration.Initializer is IdentifierExpressionSyntax
+			&& context.VariableSymbols.TryGetValue(declaration, out var symbol)
+			&& !symbol.IsMutable && symbol.Type is PointerTypeSymbol { IsMutable: false } target
+			&& target.Identity.Equals(source.Identity) && !context.ResolvedValueConversions.ContainsKey(declaration);
+	}
+
 	internal static bool IsClosed(BindingContext context, FunctionDeclarationSyntax function, BlockStatementSyntax block, VariableSymbol root,
 		Func<HirCallSelection, bool> provesNonRetainingCall)
 	{
@@ -155,11 +169,35 @@ internal static class CapturedIndexLoanDomain
 			indices.Add(GetIndex(borrow.Expression)!);
 			references.Add(declaration.Name, reference);
 		}
+		// Discover immutable copies in declaration order. A copy can
+		// depend on a direct loan or an earlier copy, never on a later
+		// binding or a name in a different lexical region.
+		var retained = new Dictionary<string, VariableDeclarationSyntax>(StringComparer.Ordinal);
+		foreach (var declaration in block.Statements.OfType<VariableDeclarationSyntax>())
+		{
+			if (declarations.Contains(declaration))
+			{
+				retained.Add(declaration.Name, declaration);
+				continue;
+			}
+
+			if (declaration.Initializer is not IdentifierExpressionSyntax source
+				|| !retained.ContainsKey(source.Name) || !IsReadOnlyCopy(context, declaration, references[source.Name]))
+				continue;
+
+			if (!borrowers.Add(declaration.Name) || declaration.Name == root.Name
+				|| function.Parameters.Any(parameter => parameter.Name == declaration.Name))
+				return false;
+
+			retained.Add(declaration.Name, declaration);
+			references.Add(declaration.Name, references[source.Name]);
+		}
+
 		var firstBorrow = declarations.Min(declaration => declaration.Span.Start);
 		var ancestors = new List<SyntaxNode>();
 		var rootDeclarations = 0;
 		var seenLoans = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
-		return Visit(context.GetExecutableBody(function.Body)) && rootDeclarations == 1 && seenLoans.Count == declarations.Length;
+		return Visit(context.GetExecutableBody(function.Body)) && rootDeclarations == 1 && seenLoans.Count == retained.Count;
 
 		bool Visit(SyntaxNode node)
 		{
@@ -179,7 +217,7 @@ internal static class CapturedIndexLoanDomain
 				}
 				else if (borrowers.Contains(declaration.Name))
 				{
-					if (!declarations.Contains(declaration) || !seenLoans.Add(declaration))
+					if (!retained.TryGetValue(declaration.Name, out var selected) || !ReferenceEquals(selected, declaration) || !seenLoans.Add(declaration))
 						return false;
 				}
 			}
@@ -198,6 +236,11 @@ internal static class CapturedIndexLoanDomain
 				else if (borrowers.Contains(id.Name))
 				{
 					var reference = references[id.Name];
+					if (parent is VariableDeclarationSyntax copy
+						&& retained.TryGetValue(copy.Name, out var selected) && ReferenceEquals(copy, selected)
+						&& ReferenceEquals(copy.Initializer, id) && IsReadOnlyCopy(context, copy, reference))
+						return true;
+
 					if (IsVerifiedReborrowCall(id, reference))
 						return true;
 

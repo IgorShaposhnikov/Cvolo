@@ -602,6 +602,9 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	/// </summary>
 	[Theory]
 	[InlineData("CapturedCopyIndexLoans", "Calculate", 1)]
+	[InlineData("CapturedReadOnlyAliasLoans", "Calculate", 1)]
+	[InlineData("CapturedReadOnlyAliasLoans", "MultipleCopies", 1)]
+	[InlineData("CapturedReadOnlyAliasLoans", "KnownDistinct", 0)]
 	[InlineData("CapturedCopyIndexLoans", "KnownDistinct", 0)]
 	[InlineData("CapturedCopyIndexLoans", "ReadOnly", 0)]
 	[InlineData("CapturedCopyStructIndexLoans", "Calculate", 1)]

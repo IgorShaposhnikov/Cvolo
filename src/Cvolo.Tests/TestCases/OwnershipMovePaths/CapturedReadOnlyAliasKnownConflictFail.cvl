@@ -1,0 +1,12 @@
+/// <summary>
+/// Feature: A readonly copy retains the known conflicting indexed loan
+/// after the original reference name dies (CVL4013).
+/// </summary>
+int main()
+{
+	var int[3] values = { 10, 20, 30 };
+	ref first = ref values[0];
+	ref int alias = first;
+	refvar second = refvar values[0];
+	return alias + second;
+}

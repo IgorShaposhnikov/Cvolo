@@ -1,0 +1,23 @@
+/// <summary>
+/// Feature: A retained readonly copy conflicts with a mutable loan of
+/// the original evaluated slot, not the later value of its index.
+/// </summary>
+using System;
+
+int Calculate(int firstIndex, int secondIndex)
+{
+	var int[3] values = { 10, 20, 30 };
+	var i = firstIndex;
+	ref first = ref values[i];
+	ref int alias = first;
+	i = 1;
+	refvar second = refvar values[secondIndex];
+	return alias + second;
+}
+
+int main()
+{
+	int result = Calculate(0, 0);
+	Console.WriteLine("after-loan");
+	return result;
+}

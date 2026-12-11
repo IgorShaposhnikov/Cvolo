@@ -28,7 +28,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	private readonly Dictionary<string, DirectLoan> _indexedLoans = [];
 	private readonly Stack<BlockStatementSyntax> _loanBlocks = [];
 
-	private sealed record DirectLoan(VariableSymbol Root, BlockStatementSyntax Block, BorrowExpressionSyntax Borrow, IndexExpressionSyntax Place, ImmutableArray<int> Fields);
+	private sealed record DirectLoan(VariableSymbol Root, BlockStatementSyntax Block, BorrowExpressionSyntax Borrow, IndexExpressionSyntax Place, ImmutableArray<int> Fields, VariableSymbol Binding);
 	private readonly Dictionary<string, (string BorrowedName, bool IsMutable, int LastUseEnd, TextSpan DeclSpan)> _activeRefs = [];
 	private readonly Dictionary<string, HashSet<string>> _parentLocks = [];
 	// Entry snapshots protect outer references from inner-block NLL scans that
@@ -122,6 +122,9 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	/// </summary>
 	public void VerifyDeclarationBorrow(VariableDeclarationSyntax varDecl, SymbolTable scope, FunctionDeclarationSyntax function)
 	{
+		if (TryRetainReadOnlyLoan(varDecl, scope))
+			return;
+
 		var direct = DirectIndexedLoan(varDecl, scope);
 		if ((varDecl.Type is "refvar" or "ref" || direct is not null) && varDecl.Initializer is BorrowExpressionSyntax borrow)
 		{
@@ -173,6 +176,26 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 	}
 
 	/// <summary>
+	/// A readonly copy keeps its own parent lock and the original
+	/// evaluated index. Releasing the written source name must not
+	/// release the backing while this descriptor is still needed.
+	/// </summary>
+	private bool TryRetainReadOnlyLoan(VariableDeclarationSyntax declaration, SymbolTable scope)
+	{
+		if (_getCurrentTier() != SafetyTier.Safe || declaration.Initializer is not IdentifierExpressionSyntax source
+			|| !_indexedLoans.TryGetValue(source.Name, out var prior)
+			|| !ReferenceEquals(scope.Lookup(source.Name), prior.Binding)
+			|| prior.Binding.Type is not PointerTypeSymbol reference
+			|| !CapturedIndexLoanDomain.IsReadOnlyCopy(context, declaration, reference)
+			|| !context.VariableSymbols.TryGetValue(declaration, out var symbol))
+			return false;
+
+		RegisterBorrow(declaration.Name, prior.Root.Name, false, declaration.Span);
+		_indexedLoans[declaration.Name] = prior with { Binding = symbol };
+		return true;
+	}
+
+	/// <summary>
 	/// Recognizes the exact local backing and the actual evaluated
 	/// index expression. A reference alias is not an eligible backing.
 	/// </summary>
@@ -193,7 +216,7 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 			|| reference.IsMutable != borrow.IsMutable)
 			return null;
 
-		return new DirectLoan(root, _loanBlocks.Peek(), borrow, place, fields);
+		return new DirectLoan(root, _loanBlocks.Peek(), borrow, place, fields, symbol);
 	}
 
 	/// <summary>
@@ -212,11 +235,15 @@ internal sealed class BorrowTracker(BindingContext context, Func<ExpressionSynta
 
 		var conflicts = ImmutableArray.CreateBuilder<BorrowExpressionSyntax>();
 		var previous = new List<DirectLoan>();
+		var seen = new HashSet<BorrowExpressionSyntax>(ReferenceEqualityComparer.Instance);
 		foreach (var loan in active)
 		{
 			if (!_indexedLoans.TryGetValue(loan.BorrowerName, out var prior)
 				|| !ReferenceEquals(prior.Root, current.Root) || !ReferenceEquals(prior.Block, current.Block))
 				return false;
+
+			if (!seen.Add(prior.Borrow))
+				continue;
 
 			previous.Add(prior);
 			if (!current.Borrow.IsMutable && !loan.IsMutable || CapturedIndexLoan.AreFieldsDisjoint(current.Fields, prior.Fields))

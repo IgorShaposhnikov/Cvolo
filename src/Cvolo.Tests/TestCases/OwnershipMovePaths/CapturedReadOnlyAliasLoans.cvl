@@ -1,0 +1,43 @@
+/// <summary>
+/// Feature: P04 retains readonly copies of an evaluated indexed loan.
+/// Multiple live copies of one loan require only one comparison.
+/// </summary>
+using System;
+
+int Calculate(int firstIndex, int secondIndex)
+{
+	var int[3] values = { 10, 20, 30 };
+	var i = firstIndex;
+	ref first = ref values[i];
+	ref int alias = first;
+	i = 1;
+	refvar second = refvar values[secondIndex];
+	return alias + second;
+}
+
+int MultipleCopies(int firstIndex, int secondIndex)
+{
+	var int[3] values = { 10, 20, 30 };
+	ref first = ref values[firstIndex];
+	ref int alias = first;
+	ref int retained = alias;
+	refvar second = refvar values[secondIndex];
+	return first + retained + second;
+}
+
+int KnownDistinct()
+{
+	var int[3] values = { 10, 20, 30 };
+	ref first = ref values[0];
+	ref int alias = first;
+	refvar second = refvar values[1];
+	return alias + second;
+}
+
+int main()
+{
+	Console.WriteLine(Calculate(0, 1));
+	Console.WriteLine(MultipleCopies(0, 1));
+	Console.WriteLine(KnownDistinct());
+	return 0;
+}
