@@ -755,9 +755,9 @@ internal static class DirectHeapReturnPlan
 					return scalarLocals.GetValueOrDefault(identifier.Name);
 				case CallExpressionSyntax call when allowCalls:
 				{
-					var result = context.GetCallSelection(call)?.Signature.ReturnType;
-					var type = TypeSymbol.Int.Identity.Equals(result) ? TypeSymbol.Int
-						: TypeSymbol.Bool.Identity.Equals(result) ? TypeSymbol.Bool : null;
+					var returnType = context.GetCallSelection(call)?.Signature.ReturnType;
+					var type = TypeSymbol.Int.Identity.Equals(returnType) ? TypeSymbol.Int
+						: TypeSymbol.Bool.Identity.Equals(returnType) ? TypeSymbol.Bool : null;
 					return type is not null && IsBackingPreservingCall(call, type) ? type : null;
 				}
 				case BinaryExpressionSyntax binary:
