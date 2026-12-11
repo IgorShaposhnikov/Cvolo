@@ -746,7 +746,7 @@ internal static class MirStructuralVerifier
 								&& (body.StorageShapes.GetValueOrDefault(value.Type) is not HirOptionShape { IsNpo: true }
 									|| value is MirTaggedValue or MirFormDefault or MirBlockParameter || IsLocalDescriptorRead(value))
 								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
-							: returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
+							: !returned.HasExactBackingSelection && returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
 				default:
 					return false;

@@ -1543,7 +1543,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			case ReturnStatementSyntax ret:
 			{
 				var selection = _directHeapReturns?.GetValueOrDefault(ret);
-				if (selection is { SplitPredecessor: true })
+				if (_directHeapReturns is not null && selection is null || selection is { SplitPredecessor: true })
 					return null;
 
 				if (selection?.ElseBackings is { } otherwise)
@@ -1581,7 +1581,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					}
 				}
 
-				return Add(new HirReturn(NextId(), Origin(ret), value?.Id) { TransferredBackings = transferredBackings.ToImmutable() }).Id;
+				return Add(new HirReturn(NextId(), Origin(ret), value?.Id)
+				{
+					TransferredBackings = transferredBackings.ToImmutable(),
+					HasExactBackingSelection = selection is not null
+				}).Id;
 			}
 
 			case ExpressionStatementSyntax { Expression: UnaryExpressionSyntax unary }:
@@ -1770,7 +1774,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			backings.Add(local.Id);
 		}
 
-		return Add(new HirReturn(NextId(), Origin(returned), value.Id) { TransferredBackings = backings.MoveToImmutable() });
+		return Add(new HirReturn(NextId(), Origin(returned), value.Id)
+		{
+			TransferredBackings = backings.MoveToImmutable(),
+			HasExactBackingSelection = true
+		});
 	}
 
 	private HirRegion? BindBranch(SyntaxNode statement)

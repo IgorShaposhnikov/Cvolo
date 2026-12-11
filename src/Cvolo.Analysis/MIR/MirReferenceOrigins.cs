@@ -643,7 +643,7 @@ internal sealed record MirReferenceOrigins(
 			is HirReferenceShape or HirSliceShape or HirDelegateShape { NativeAbi: null }));
 	}
 
-	private static bool CarriesOrigin(MirBody body, TypeIdentity type)
+	internal static bool CarriesOrigin(MirBody body, TypeIdentity type)
 	{
 		return body.StorageShapes.GetValueOrDefault(type) switch
 		{

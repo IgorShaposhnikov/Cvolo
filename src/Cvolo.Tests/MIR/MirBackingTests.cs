@@ -207,6 +207,49 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An exact empty selection must still prove the transitive calls
+	/// that precede it. Mixed Some/None exits also retain this contract.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", 2)]
+	[InlineData("Absent", 1)]
+	public void EmptyBackingSelectionRequiresClosedCallEvidence(string function, int returnCount)
+	{
+		var (_, context) = AnalyzeProject("Memory/EmptyHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var source = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var missing = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(candidate => candidate.Name != "Update"));
+		var hirReturns = source.Body.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(returnCount, hirReturns.Length);
+		Assert.All(hirReturns, returned => Assert.True(returned.HasExactBackingSelection));
+		Assert.Single(hirReturns, returned => returned.TransferredBackings.IsEmpty);
+		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(source));
+		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(source, missing));
+
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(source, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(MirStructuralVerifier.IsValid(graph, missing));
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+		var returns = graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		Assert.Equal(returnCount, returns.Length);
+		Assert.All(returns, returned => Assert.True(returned.HasExactBackingSelection));
+		var absent = Assert.Single(returns, returned => returned.TransferredBackings.IsEmpty);
+		var owners = source.Body.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(owners.Reverse().Select(owner => (HirLocalId?)owner.Local),
+			absent.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+		if (returnCount == 2)
+		{
+			var present = Assert.Single(returns, returned => !returned.TransferredBackings.IsEmpty);
+			var reservation = Assert.Single(present.TransferredBackings);
+			Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local);
+			Assert.Equal(owners.Skip(1).Reverse().Select(owner => (HirLocalId?)owner.Local),
+				present.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+		}
+	}
+
+	/// <summary>
 	/// Pure descriptor copies after a conflicting rebind execute on
 	/// the original predecessor, with separate lexical identities.
 	/// Neither alternative may transfer the other reservation.

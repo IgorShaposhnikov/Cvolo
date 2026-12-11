@@ -1086,8 +1086,7 @@ internal static class DirectHeapReturnPlan
 				return null;
 			}
 
-			var independent = type.Equals(TypeSymbol.Int) && expression is IntegerLiteralExpressionSyntax
-				|| type.Equals(TypeSymbol.Bool) && expression is BooleanLiteralExpressionSyntax
+			var independent = IsControlScalar(type) && ScalarType(expression)?.Equals(type) == true
 				|| type.Equals(TypeSymbol.Void) && expression is VoidLiteralExpressionSyntax;
 			return independent ? new DescriptorFact([]) : null;
 		}

@@ -119,6 +119,19 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Returning an absent descriptor does not prove that preceding
+	/// opaque calls failed to retain its local allocations.
+	/// </summary>
+	[Fact]
+	public void OpaqueCallBeforeAbsentReturnHasNoExactPlan()
+	{
+		var (_, context) = AnalyzeProject("Memory/EmptyHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+	}
+
+	/// <summary>
 	/// A call between the branch and return is outside the pure copy
 	/// suffix contract. Never transfer both possible owners as a fallback.
 	/// </summary>
@@ -223,6 +236,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ProjectedHeapReturnCleanup", "ChooseAlias", 2)]
 	[InlineData("MutatedHeapReturnCleanup", "Choose", 2)]
 	[InlineData("CalledHeapReturnCleanup", "Choose", 2)]
+	[InlineData("EmptyHeapReturnCleanup", "Build", 2)]
+	[InlineData("EmptyHeapReturnCleanup", "Absent", 1)]
 	[InlineData("LexicalHeapReturnCleanup", "Choose", 2)]
 	[InlineData("LexicalHeapReturnCleanup", "Absent", 1)]
 	[InlineData("DefaultHeapReturnCleanup", "Build", 2)]
@@ -374,6 +389,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ForInvariantHeapReturnCleanup", "-O3", "80\n90\n10\n70\n70\n70\n80\n90\n10\n60\n60\n10\n60\n20\n40\n50\n70\n40\n50\n70\n80\n90\n10")]
 	[InlineData("LoopRecoveredHeapReturnCleanup", "-O0", "90\n10\n70\n70\n90\n10\n90\n20\n80\n80\n90\n20\n60\n90\n10\n60\n60\n90\n20")]
 	[InlineData("LoopRecoveredHeapReturnCleanup", "-O3", "90\n10\n70\n70\n90\n10\n90\n20\n80\n80\n90\n20\n60\n90\n10\n60\n60\n90\n20")]
+	[InlineData("EmptyHeapReturnCleanup", "-O0", "90\n10\n8\n90\n0\n70\n0")]
+	[InlineData("EmptyHeapReturnCleanup", "-O3", "90\n10\n8\n90\n0\n70\n0")]
 	public void TaggedHeapReturnDischargesUnrelatedOwners(string name, string optimization, string expected)
 	{
 		var file = $"Memory/{name}.cvl";

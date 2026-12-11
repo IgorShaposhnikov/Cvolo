@@ -791,6 +791,12 @@ internal sealed record HirReturn(HirOperationId Id, HirOrigin Origin, HirOperati
 	/// this function with the returned reference or aggregate.
 	/// </summary>
 	internal ImmutableArray<HirLocalId> TransferredBackings { get; init; } = [];
+
+	/// <summary>
+	/// The source selected an exact disposition even when no backing
+	/// leaves on this edge. An empty set is not missing escape evidence.
+	/// </summary>
+	internal bool HasExactBackingSelection { get; init; }
 }
 /// <summary>
 /// A console formatting statement evaluates its value once and formats

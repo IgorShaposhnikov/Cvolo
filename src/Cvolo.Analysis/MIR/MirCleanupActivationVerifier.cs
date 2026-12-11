@@ -281,7 +281,7 @@ internal static class MirCleanupActivationVerifier
 		var valueLiveness = MirValueLiveness.Analyze(body, transitions);
 		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
 		var capturedRoots = MirCapturedLoanVerifier.CapturedRoots(body);
-		var exactBackingTransfer = body.Blocks.Any(block => block.Terminator is MirReturn { TransferredBackings.IsEmpty: false });
+		var exactBackingTransfer = body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true } or MirReturn { TransferredBackings.IsEmpty: false });
 		var heapRoots = exactBackingTransfer
 			? body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet()
 			: ImmutableHashSet<HirLocalId>.Empty;
@@ -311,7 +311,7 @@ internal static class MirCleanupActivationVerifier
 			}
 
 			if (block.Terminator is MirReturn { Value: { } transferredValue } transfer
-				&& (!transfer.TransferredBackings.IsEmpty
+				&& (exactBackingTransfer
 					|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirOptionShape { IsNpo: true }))
 			{
 				var selected = ImmutableHashSet.CreateBuilder<HirLocalId>();
@@ -322,10 +322,17 @@ internal static class MirCleanupActivationVerifier
 						return false;
 				}
 
-				if (!arrays.Origins.Values.TryGetValue(transferredValue, out var origin)
-					|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals(selected)
-					|| !origin.RequiredRoots.SetEquals(selected))
+				if (MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType))
+				{
+					if (!arrays.Origins.Values.TryGetValue(transferredValue, out var origin)
+						|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals(selected)
+						|| !origin.RequiredRoots.SetEquals(selected))
+						return false;
+				}
+				else if (selected.Count != 0)
+				{
 					return false;
+				}
 			}
 			else if (checksLifetime && block.Terminator is MirReturn { Value: { } returned }
 				&& !arrays.Origins.CanReturn(returned, localStorage))

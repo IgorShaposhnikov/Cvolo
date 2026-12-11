@@ -1411,13 +1411,13 @@ internal static class HirVerifier
 					if (ret.Value is { } returned)
 					{
 						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
-							|| (!ret.TransferredBackings.IsEmpty || body.StorageShapes.GetValueOrDefault(result.Type) is HirOptionShape { IsNpo: true })
+							|| (ret.HasExactBackingSelection || !ret.TransferredBackings.IsEmpty || body.StorageShapes.GetValueOrDefault(result.Type) is HirOptionShape { IsNpo: true })
 								&& !MatchesBackingReturn(body, result, ret.TransferredBackings)
-							|| ret.TransferredBackings.IsEmpty && body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
+							|| !ret.HasExactBackingSelection && ret.TransferredBackings.IsEmpty && body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
 								&& !MatchesReferenceReturn(body, result))
 							return false;
 					}
-					else if (!ret.TransferredBackings.IsEmpty || !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+					else if (ret.HasExactBackingSelection || !ret.TransferredBackings.IsEmpty || !body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
 					{
 						return false;
 					}
@@ -2330,6 +2330,11 @@ internal static class HirVerifier
 
 		bool Collect(HirValue current, HashSet<HirLocalId> dependencies)
 		{
+			// Typed scalar values carry no backing. Their ordinary operand
+			// verification and the MIR call-effect checks remain mandatory.
+			if (current.Type.Equals(TypeSymbol.Int.Identity) || current.Type.Equals(TypeSymbol.Bool.Identity))
+				return true;
+
 			// Follow earlier immutable descriptor initializations.
 			// Mutable reference slots are evaluated by MIR dataflow;
 			// copying their value must not retain the descriptor storage.
