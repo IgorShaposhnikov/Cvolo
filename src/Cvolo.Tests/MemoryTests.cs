@@ -446,6 +446,96 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Migration gate for every ordinary function admitted by the old
+	/// transfer analyzer in the existing positive fixture corpus. Check
+	/// actual declaration identities and both terminal sets, not only
+	/// the presence of a compatibility plan. A common backing set may
+	/// use either a single exit or two equivalent terminal alternatives.
+	/// </summary>
+	[Theory]
+	[InlineData("AggregateHeapReturnCleanup")]
+	[InlineData("AliasHeapReturnCleanup")]
+	[InlineData("BoundAggregateHeapReturn")]
+	[InlineData("BoundHeapReturn")]
+	[InlineData("CallbackHeapReturnCleanup")]
+	[InlineData("CalledHeapReturnCleanup")]
+	[InlineData("ComputedHeapReturnCleanup")]
+	[InlineData("ConditionalDistinctHeapReturnCleanup")]
+	[InlineData("ConditionalHeapReturnCleanup")]
+	[InlineData("DefaultHeapReturnCleanup")]
+	[InlineData("DirectHeapReturnCleanup")]
+	[InlineData("EmptyHeapReturnCleanup")]
+	[InlineData("ForInvariantHeapReturnCleanup")]
+	[InlineData("LexicalHeapReturnCleanup")]
+	[InlineData("LocalAggregateHeapReturnCleanup")]
+	[InlineData("LoopInvariantHeapReturnCleanup")]
+	[InlineData("LoopRecoveredHeapReturnCleanup")]
+	[InlineData("MutableDescriptorHeapReturnCleanup")]
+	[InlineData("MutatedHeapReturnCleanup")]
+	[InlineData("NullableHeapReturnCleanup")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup")]
+	[InlineData("ProjectedHeapReturnCleanup")]
+	[InlineData("ReboundHeapReturnCleanup")]
+	[InlineData("TaggedHeapReturnCleanup")]
+	public void LegacyHeapTransferFixtureHasIndependentMirSelection(string fixture)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		Cvolo.Analysis.MIR.MirCallEffects? effects = null;
+		var admitted = 0;
+		var gaps = new List<string>();
+		foreach (var function in context.DeclaredFunctionSymbols.Keys)
+		{
+			var source = Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+				() => effects ??= Cvolo.Analysis.MIR.MirCallEffects.Analyze(context));
+			if (source is null)
+				continue;
+
+			admitted++;
+			var selected = context.GetDirectHeapReturnPlan(function);
+			if (!context.HasInferredHeapReturnPlan(function) || selected is null)
+			{
+				gaps.Add(function.Name);
+				continue;
+			}
+
+			Assert.Equal(source.Count, selected.Count);
+			foreach (var (returned, claim) in source)
+			{
+				var actual = selected[returned];
+				Assert.Equal(claim.Backings.ToArray(), actual.Backings.ToArray());
+				Assert.Equal((claim.ElseBackings ?? claim.Backings).ToArray(), (actual.ElseBackings ?? actual.Backings).ToArray());
+			}
+		}
+
+		Assert.True(admitted > 0, $"No compatibility selection was exercised in {fixture}.");
+		Assert.True(gaps.Count == 0, $"AST-only transfer selections in {fixture}: {string.Join(", ", gaps)}");
+	}
+
+	/// <summary>
+	/// A tagged non-owning result carries only its active payload's
+	/// backing. Scalar aggregates carry none, but still require
+	/// independent non-retention checks before releasing owners.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "selected;")]
+	[InlineData("BuildScalar", "")]
+	public void MirInfersTaggedAndIndependentHeapReturns(string functionName, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredTaggedHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal(expected, string.Join(";", plan.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Backings.Select(owner => owner.Name)))));
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
 	/// The production LLVM adapter consumes an independent projection of
 	/// the verified graph, not the source plan instance. Both original
 	/// and rebuilt callable containers retain the exact syntax identities.
@@ -477,6 +567,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredPredecessorHeapReturnCleanup", "Select")]
 	[InlineData("InferredPredecessorHeapReturnCleanup", "Copy")]
 	[InlineData("InferredPredecessorHeapReturnCleanup", "Project")]
+	[InlineData("InferredTaggedHeapReturnCleanup", "Build")]
+	[InlineData("InferredTaggedHeapReturnCleanup", "BuildScalar")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -663,6 +755,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[Theory]
 	[InlineData("TaggedHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0")]
 	[InlineData("TaggedHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
+	[InlineData("InferredTaggedHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n7")]
+	[InlineData("InferredTaggedHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n7")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

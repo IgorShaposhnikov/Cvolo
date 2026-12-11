@@ -2344,7 +2344,7 @@ internal static class HirVerifier
 		{
 			// Typed scalar values carry no backing. Their ordinary operand
 			// verification and the MIR call-effect checks remain mandatory.
-			if (current.Type.Equals(TypeSymbol.Int.Identity) || current.Type.Equals(TypeSymbol.Bool.Identity))
+			if (IsScalar(current.Type))
 				return true;
 
 			// Follow earlier immutable descriptor initializations.
@@ -2469,24 +2469,15 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
-	/// Admits finite reference-bearing descriptors for provisional transfer
-	/// inference. This is a shape check, not evidence of retained origins.
-	/// A scalar-only or owning result does not enter this path.
+	/// Admits finite non-owning results for provisional backing inference.
+	/// The result may contain no reference at all; that still requires
+	/// independent evidence that earlier operations did not retain a
+	/// backing. Owning, raw and opaque shapes remain outside this path.
 	/// </summary>
 	internal static bool IsBackingInferenceStorage(HirBody body, TypeIdentity type)
 	{
-		return ContainsReference(type) && IsDescriptor(type);
-
-		bool ContainsReference(TypeIdentity candidate)
-		{
-			return body.StorageShapes.GetValueOrDefault(candidate) switch
-			{
-				HirReferenceShape => true,
-				HirStructShape structure => structure.Fields.Any(field => ContainsReference(field.Type)),
-				HirOptionShape option => ContainsReference(option.Payload),
-				_ => false
-			};
-		}
+		return body.StorageShapes.GetValueOrDefault(type) is (HirReferenceShape or HirStructShape or HirOptionShape or HirUnionShape)
+			&& IsDescriptor(type);
 
 		bool IsDescriptor(TypeIdentity candidate)
 		{
@@ -2495,6 +2486,7 @@ internal static class HirVerifier
 				HirReferenceShape => IsReferenceReturnStorage(body, candidate),
 				HirStructShape { Destructor: null } structure => structure.Fields.All(field => IsDescriptor(field.Type)),
 				HirOptionShape option => IsDescriptor(option.Payload),
+				HirUnionShape union => union.Variants.All(variant => variant.Type.Equals(TypeSymbol.Void.Identity) || IsDescriptor(variant.Type)),
 				_ => false
 			});
 		}
