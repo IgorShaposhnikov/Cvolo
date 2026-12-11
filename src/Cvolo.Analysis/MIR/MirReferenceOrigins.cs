@@ -12,16 +12,60 @@ namespace Cvolo.Analysis.MIR;
 internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool IsComplete = true, bool MayBeExpired = false)
 {
 	internal static MirOriginFact Unknown => new(ImmutableHashSet<HirLocalId>.Empty, false);
+	internal static MirOriginFact Independent => new(ImmutableHashSet<HirLocalId>.Empty);
+
+	/// <summary>
+	/// A composite retains logical field, element or variant identities.
+	/// Its summary is used only for whole-value retention, never as the
+	/// referent of a particular selected component.
+	/// </summary>
+	internal ImmutableDictionary<int, MirOriginFact>? Components { get; init; }
+
+	internal static MirOriginFact Composite(ImmutableDictionary<int, MirOriginFact> components, bool complete = true)
+	{
+		var roots = components.Values.SelectMany(fact => fact.Roots).ToImmutableHashSet();
+		return new MirOriginFact(roots, complete && components.Values.All(fact => fact.IsComplete),
+			components.Values.Any(fact => fact.MayBeExpired)) { Components = components };
+	}
+
+	internal MirOriginFact Select(int ordinal)
+	{
+		return Components?.GetValueOrDefault(ordinal) ?? Unknown;
+	}
 
 	internal MirOriginFact Join(MirOriginFact other)
 	{
+		if (Components is not null || other.Components is not null)
+		{
+			var keys = (Components?.Keys ?? Enumerable.Empty<int>()).Union(other.Components?.Keys ?? Enumerable.Empty<int>());
+			var components = keys.ToImmutableDictionary(key => key, key => Select(key).Join(other.Select(key)));
+			return Composite(components, IsComplete && other.IsComplete);
+		}
+
 		return new MirOriginFact(Roots.Union(other.Roots), IsComplete && other.IsComplete, MayBeExpired || other.MayBeExpired);
+	}
+
+	/// <summary>
+	/// Updates only the selected direct logical component. An unknown
+	/// enclosing value cannot establish completeness of its siblings.
+	/// </summary>
+	internal MirOriginFact Replace(ImmutableArray<MirLogicalProjection> path, int index, MirOriginFact value)
+	{
+		if (index == path.Length)
+			return value;
+
+		var ordinal = path[index].Ordinal;
+		var components = Components ?? ImmutableDictionary<int, MirOriginFact>.Empty;
+		return Composite(components.SetItem(ordinal, Select(ordinal).Replace(path, index + 1, value)), IsComplete);
 	}
 
 	internal MirOriginFact EndStorage(ImmutableHashSet<HirLocalId> ended, ImmutableHashSet<HirLocalId> stackEnded)
 	{
 		if (!Roots.Overlaps(ended))
 			return this;
+
+		if (Components is not null)
+			return Composite(Components.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.EndStorage(ended, stackEnded)), IsComplete);
 
 		// Heap ownership escape still lacks a verified transfer contract.
 		// Ending its lexical slot loses precision, not proof of release.
@@ -30,7 +74,14 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 
 	internal bool Equivalent(MirOriginFact other)
 	{
-		return IsComplete == other.IsComplete && MayBeExpired == other.MayBeExpired && Roots.SetEquals(other.Roots);
+		if (IsComplete != other.IsComplete || MayBeExpired != other.MayBeExpired || !Roots.SetEquals(other.Roots))
+			return false;
+
+		if (Components is null || other.Components is null)
+			return Components is null && other.Components is null;
+
+		return Components.Count == other.Components.Count
+			&& Components.All(pair => other.Components.TryGetValue(pair.Key, out var fact) && pair.Value.Equivalent(fact));
 	}
 }
 
@@ -49,15 +100,23 @@ internal sealed record MirReferenceOrigins(
 		ImmutableDictionary<MirValueId, MirOriginFact>.Empty,
 		ImmutableDictionary<MirBlockId, MirOriginFact>.Empty);
 
+	/// <summary>
+	/// Possible address exposure of local content, independent of whether
+	/// that content carries an owning resource. Opaque effects cannot
+	/// preserve a descriptor merely because it is non-owning.
+	/// </summary>
+	internal ImmutableHashSet<HirLocalId> ExposedStorage { get; init; } = ImmutableHashSet<HirLocalId>.Empty;
+
 	internal MirReferenceOrigins Join(MirReferenceOrigins other)
 	{
 		return new MirReferenceOrigins(JoinFacts(Locals, other.Locals), JoinFacts(Values, other.Values),
-			JoinFacts(Suspended, other.Suspended));
+			JoinFacts(Suspended, other.Suspended)) { ExposedStorage = ExposedStorage.Union(other.ExposedStorage) };
 	}
 
 	internal bool Equivalent(MirReferenceOrigins other)
 	{
-		return SameFacts(Locals, other.Locals) && SameFacts(Values, other.Values) && SameFacts(Suspended, other.Suspended);
+		return SameFacts(Locals, other.Locals) && SameFacts(Values, other.Values) && SameFacts(Suspended, other.Suspended)
+			&& ExposedStorage.SetEquals(other.ExposedStorage);
 	}
 
 	/// <summary>
@@ -68,7 +127,10 @@ internal sealed record MirReferenceOrigins(
 	internal MirReferenceOrigins EndStorage(ImmutableHashSet<HirLocalId> ended, ImmutableHashSet<HirLocalId> stackEnded)
 	{
 		return new MirReferenceOrigins(EndFacts(Locals.RemoveRange(ended), ended, stackEnded),
-			EndFacts(Values, ended, stackEnded), EndFacts(Suspended, ended, stackEnded));
+			EndFacts(Values, ended, stackEnded), EndFacts(Suspended, ended, stackEnded))
+		{
+			ExposedStorage = ExposedStorage.Except(ended)
+		};
 	}
 
 	internal MirReferenceOrigins Suspend(MirBlockId invocation, MirValueId value)
@@ -105,8 +167,28 @@ internal sealed record MirReferenceOrigins(
 				return EndStorage(ended, stackEnded);
 			}
 
-			case MirInitialize initialize when body.StorageShapes.GetValueOrDefault(body.Locals[initialize.Local.Ordinal].Type) is HirReferenceShape:
+			case MirInitialize initialize when CarriesOrigin(body, body.Locals[initialize.Local.Ordinal].Type):
 				return this with { Locals = Set(Locals, initialize.Local, Get(Values, initialize.Value)) };
+
+			case MirStore store:
+				return WritePlace(body, store.Place, Get(Values, store.Value));
+
+			case MirInstallReplacement install:
+				return WritePlace(body, install.Destination, Get(Values, install.Staged));
+
+			case MirConstructInto construct:
+				return WritePlace(body, construct.Destination, MirOriginFact.Unknown);
+
+			case MirRawAddress address:
+				var exposed = Expose(body, address.Place);
+				return exposed with { Values = exposed.Values.Remove(id) };
+
+			case MirStageMove move when CarriesOrigin(body, move.Type):
+			{
+				var fact = ReadPlace(body, move.Source);
+				var moved = WritePlace(body, move.Source, MirOriginFact.Unknown);
+				return moved with { Values = Set(moved.Values, id, fact) };
+			}
 
 			case MirRebindReference rebind when Instruction(body, rebind.Slot) is MirLocalAddress slot:
 				return this with { Locals = Set(Locals, slot.Local, Get(Values, rebind.Value)) };
@@ -128,11 +210,28 @@ internal sealed record MirReferenceOrigins(
 					MirBorrow borrow => Origin(body, borrow.Place),
 					MirSliceView view => Origin(body, view.Array),
 					MirQualifyReference qualify => Get(Values, qualify.Operand),
-					MirRead read when Instruction(body, read.Place) is MirLocalAddress local => Get(Locals, local.Local),
+					MirRead read => ReadPlace(body, read.Place),
+					MirStructValue structure => Components(structure.Fields.Select(field => (field.FieldOrdinal, field.Value))),
+					MirArrayValue array => Components(array.Elements.Select((element, index) => (index, element))),
+					MirTaggedValue tagged => Variant(tagged.VariantOrdinal, tagged.Payload),
+					MirResultValue result => Variant(result.VariantOrdinal, result.Payload),
+					MirOptionPayload payload => Get(Values, payload.Option).Select(((HirOptionShape)body.StorageShapes[Value(body, payload.Option).Type]).SomeOrdinal),
+					MirResultPayload payload => Get(Values, payload.Result).Select(payload.VariantOrdinal),
+					MirPatternPayload payload => Get(Values, payload.Subject).Select(payload.VariantOrdinal),
+					MirValueField field => Get(Values, field.Receiver).Select(field.FieldOrdinal),
+					MirBoundMethodDelegate method => Get(Values, method.Receiver),
+					MirLambda lambda => Captures(lambda.Captures),
+					MirFunctionDelegate => MirOriginFact.Independent,
 					_ => MirOriginFact.Unknown
 				};
 
-				return this with { Values = Set(Values, id, fact) };
+				var state = this with { Values = Set(Values, id, fact) };
+				return instruction switch
+				{
+					MirBorrow borrow => state.Expose(body, borrow.Place),
+					MirSliceView view => state.Expose(body, view.Array),
+					_ => state
+				};
 			}
 
 			case MirValueInstruction:
@@ -141,6 +240,88 @@ internal sealed record MirReferenceOrigins(
 			default:
 				return this;
 		}
+
+		MirOriginFact Components(IEnumerable<(int Ordinal, MirValueId Value)> operands)
+		{
+			var components = operands.Where(operand => CarriesOrigin(body, Value(body, operand.Value).Type))
+				.ToImmutableDictionary(operand => operand.Ordinal, operand => Get(Values, operand.Value));
+			return MirOriginFact.Composite(components);
+		}
+
+		MirOriginFact Variant(int ordinal, MirValueId? payload)
+		{
+			return payload is { } operand ? Components([(ordinal, operand)])
+				: MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty);
+		}
+
+		MirOriginFact Captures(ImmutableArray<MirValueId> captures)
+		{
+			var fact = MirOriginFact.Independent;
+			foreach (var capture in captures)
+			{
+				if (CarriesOrigin(body, Value(body, capture).Type))
+				{
+					var retained = Get(Values, capture);
+					// A delegate retains the union of all captured dependencies,
+					// not an aggregate with the captures' field identities.
+					fact = fact.Join(new MirOriginFact(retained.Roots, retained.IsComplete, retained.MayBeExpired));
+				}
+			}
+
+			return fact;
+		}
+	}
+
+	/// <summary>
+	/// Unknown effects may change exposed descriptor storage, but not
+	/// already evaluated reference, aggregate or delegate values.
+	/// </summary>
+	internal MirReferenceOrigins InvalidateExposedStorage()
+	{
+		return this with { Locals = Locals.RemoveRange(ExposedStorage) };
+	}
+
+	private MirReferenceOrigins Expose(MirBody body, MirPlaceId place)
+	{
+		return this with { ExposedStorage = ExposedStorage.Union(Origin(body, place).Roots) };
+	}
+
+	/// <summary>
+	/// A direct fixed logical path selects the contents, not the address
+	/// origin. Indirect or dynamic selection lacks exact content identity.
+	/// </summary>
+	private MirOriginFact ReadPlace(MirBody body, MirPlaceId place)
+	{
+		if (MirDirectPlace.Resolve(body, place) is not { HasDynamicIndex: false } direct)
+			return MirOriginFact.Unknown;
+
+		var fact = Get(Locals, direct.Local);
+		foreach (var projection in direct.Projections)
+		{
+			fact = fact.Select(projection.Ordinal);
+		}
+
+		return fact;
+	}
+
+	private MirReferenceOrigins WritePlace(MirBody body, MirPlaceId place, MirOriginFact value)
+	{
+		if (MirDirectPlace.Resolve(body, place) is { } direct)
+		{
+			if (!CarriesOrigin(body, ((MirPlaceInstruction)Instruction(body, place)).Type))
+				return this;
+
+			if (direct.HasDynamicIndex)
+				return this with { Locals = Locals.Remove(direct.Local) };
+
+			var fact = Get(Locals, direct.Local).Replace(direct.Projections, 0, value);
+			return this with { Locals = Set(Locals, direct.Local, fact) };
+		}
+
+		// Do not substitute a may-target root for an exact projection.
+		// Invalidate all potential local contents when the target is opaque.
+		var targets = Resolve(body, place) ?? ExposedStorage.Union(Origin(body, place).Roots);
+		return this with { Locals = Locals.RemoveRange(targets) };
 	}
 
 	/// <summary>
@@ -207,9 +388,34 @@ internal sealed record MirReferenceOrigins(
 		return values.Any(value => Get(Values, value).MayBeExpired);
 	}
 
+	/// <summary>
+	/// Only evaluated leaf handles are directly used by this check.
+	/// Aggregate selection, tag inspection and destruction need not use
+	/// every contained reference; whole return retention is checked separately.
+	/// </summary>
+	internal bool HasExpiredUse(MirBody body, IEnumerable<MirValueId> values)
+	{
+		return HasExpiredUse(values.Where(value => body.StorageShapes.GetValueOrDefault(Value(body, value).Type)
+			is HirReferenceShape or HirSliceShape or HirDelegateShape { NativeAbi: null }));
+	}
+
 	private static bool CarriesOrigin(MirBody body, TypeIdentity type)
 	{
-		return body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape or HirSliceShape;
+		return body.StorageShapes.GetValueOrDefault(type) switch
+		{
+			HirReferenceShape or HirSliceShape or HirDelegateShape { NativeAbi: null } => true,
+			HirStructShape structure => structure.Fields.Any(field => CarriesOrigin(body, field.Type)),
+			HirArrayShape array => CarriesOrigin(body, array.Element),
+			HirOptionShape option => CarriesOrigin(body, option.Payload),
+			HirResultShape result => CarriesOrigin(body, result.Ok.Payload) || CarriesOrigin(body, result.Err.Payload),
+			HirUnionShape union => union.Variants.Any(variant => CarriesOrigin(body, variant.Type)),
+			_ => false
+		};
+	}
+
+	private static MirValueInstruction Value(MirBody body, MirValueId id)
+	{
+		return (MirValueInstruction)body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal];
 	}
 
 	private static MirInstruction Instruction(MirBody body, MirPlaceId place)

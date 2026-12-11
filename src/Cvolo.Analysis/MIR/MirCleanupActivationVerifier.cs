@@ -270,7 +270,7 @@ internal static class MirCleanupActivationVerifier
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
-				if (checksLifetime && arrays.Origins.HasExpiredUse(MirOperandUses.Values(body, instruction)))
+				if (checksLifetime && arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, instruction)))
 					return false;
 
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
@@ -281,7 +281,7 @@ internal static class MirCleanupActivationVerifier
 			if (!checksLifetime)
 				continue;
 
-			if (arrays.Origins.HasExpiredUse(MirOperandUses.Values(body, block.Terminator))
+			if (arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, block.Terminator))
 				|| block.Terminator is MirReturn { Value: { } returned } && !arrays.Origins.CanReturn(returned, stackLocals))
 				return false;
 		}

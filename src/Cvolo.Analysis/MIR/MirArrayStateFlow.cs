@@ -532,6 +532,8 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				_ => null
 			};
 			locals = InvalidateExposed(locals, target is null ? exposed : exposed.Intersect(target));
+			if (instruction is not (MirStore or MirInstallReplacement))
+				origins = origins.InvalidateExposedStorage();
 		}
 
 		foreach (var operand in consumed)
@@ -629,7 +631,8 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			PendingCaptures = state.PendingCaptures,
 			Exposed = exposed,
 			Suspended = state.Suspended,
-			Origins = state.Origins.Follow(edge, ended, ended.Where(local => !body.Locals[local.Ordinal].IsHeapAllocated).ToImmutableHashSet())
+			Origins = (hasEffect ? state.Origins.InvalidateExposedStorage() : state.Origins)
+				.Follow(edge, ended, ended.Where(local => !body.Locals[local.Ordinal].IsHeapAllocated).ToImmutableHashSet())
 		};
 	}
 

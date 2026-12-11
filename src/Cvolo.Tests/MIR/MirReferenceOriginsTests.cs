@@ -136,11 +136,79 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 		Assert.False(newLoan.CanReturn(value, exited));
 	}
 
-	private MirBody Lower()
+	/// <summary>
+	/// Selecting a component cannot inherit a sibling dependency.
+	/// Replacement removes only the overwritten component, and expiry
+	/// continues to be visible in the remaining part of the composite.
+	/// </summary>
+	[Fact]
+	public void CompositeOriginsRetainIndependentLogicalComponents()
 	{
-		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundReferenceAssignments.cvl");
+		var body = Lower();
+		var block = Assert.Single(body.Blocks);
+		var borrows = block.Instructions.OfType<MirBorrow>().ToArray();
+		var first = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[0].Place.Ordinal]);
+		var second = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[1].Place.Ordinal]);
+		var left = new MirOriginFact(ImmutableHashSet.Create(first.Local));
+		var right = new MirOriginFact(ImmutableHashSet.Create(second.Local));
+		var composite = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, left).Add(1, right));
+		Assert.True(composite.Roots.SetEquals(new[] { first.Local, second.Local }));
+		Assert.True(composite.Select(0).Equivalent(left));
+		Assert.True(composite.Select(1).Equivalent(right));
+		var ended = ImmutableHashSet.Create(first.Local);
+		var expired = composite.EndStorage(ended, ended);
+		Assert.True(expired.MayBeExpired);
+		Assert.True(expired.Select(0).MayBeExpired);
+		Assert.False(expired.Select(1).MayBeExpired);
+
+		var updated = expired.Replace([new MirLogicalProjection(MirProjectionKind.Field, 0, first.Type)], 0, MirOriginFact.Independent);
+		Assert.False(updated.MayBeExpired);
+		Assert.Equal(second.Local, Assert.Single(updated.Roots));
+		var joined = composite.Join(MirOriginFact.Unknown);
+		Assert.False(joined.IsComplete);
+		Assert.False(joined.Select(0).IsComplete);
+		Assert.Equal(first.Local, Assert.Single(joined.Select(0).Roots));
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+	}
+
+	/// <summary>
+	/// Existing NPO and bound-method formations retain their actual
+	/// borrowed local through construction and local descriptor storage.
+	/// </summary>
+	[Theory]
+	[InlineData("NPO/BoundNullablePatterns.cvl", "Match", false)]
+	[InlineData("Delegates/BoundMethodHir.cvl", "FromLocal", true)]
+	public void FormedHandleRetainsBorrowedDependency(string file, string function, bool method)
+	{
+		var body = Lower(file, function);
+		var block = Assert.Single(body.Blocks, candidate => candidate.Instructions.Any(instruction =>
+			method ? instruction is MirBoundMethodDelegate : instruction is MirTaggedValue));
+		var formed = Assert.Single(block.Instructions, instruction => method ? instruction is MirBoundMethodDelegate : instruction is MirTaggedValue);
+		var index = block.Instructions.IndexOf(formed);
+		var id = new MirValueId(block.Id, index);
+		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id));
+		var state = flow.Entry();
+		for (var ordinal = 0; ordinal <= index; ordinal++)
+		{
+			Assert.True(flow.Apply(block, ordinal, [], ref state, true));
+		}
+
+		var fact = state.Origins.Values[id];
+		var root = Assert.Single(fact.Roots);
+		Assert.False(state.Origins.CanReturn(id, ImmutableHashSet.Create(root)));
+		if (formed is MirTaggedValue tagged)
+			Assert.Equal(root, Assert.Single(fact.Select(tagged.VariantOrdinal).Roots));
+
+		var initialize = Assert.Single(block.Instructions.OfType<MirInitialize>(), instruction => instruction.Value == id);
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(initialize), [], ref state, true));
+		Assert.True(fact.Equivalent(state.Origins.Locals[initialize.Local]));
+	}
+
+	private MirBody Lower(string file = "DefiniteAssignment/BoundReferenceAssignments.cvl", string function = "UpdateReference")
+	{
+		var (_, context) = AnalyzeProject(file);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
-		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "UpdateReference");
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
 		var result = MirLowerer.Lower(input);
 		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
