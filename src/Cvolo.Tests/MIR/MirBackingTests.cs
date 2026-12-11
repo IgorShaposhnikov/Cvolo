@@ -173,6 +173,123 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.Equal(allocation.Local, release.Local);
 	}
 
+	/// <summary>
+	/// Cleanup tracks acquired backing rather than storage declarations.
+	/// Early exits before reservation and publication release different owners.
+	/// </summary>
+	[Fact]
+	public void ExitCleanupDistinguishesStorageFromAcquiredBacking()
+	{
+		var graph = BuildAcquisitionBranches();
+		var first = Assert.Single(graph.Blocks[0].Instructions.OfType<MirHeapReserve>()).Local;
+		var second = Assert.Single(graph.Blocks[2].Instructions.OfType<MirHeapReserve>()).Local;
+		Assert.True(MirStructuralVerifier.TryVerifySymbolic(graph, out var cleanup));
+		var beforeReserve = cleanup[new MirExitSite(graph.Blocks[1].Id, null)];
+		Assert.Equal(first, Assert.Single(beforeReserve).Local);
+		Assert.True(Assert.Single(beforeReserve).ReleasesBacking);
+
+		foreach (var index in new[] { 3, 4 })
+		{
+			var obligations = cleanup[new MirExitSite(graph.Blocks[index].Id, null)];
+			Assert.Equal(new[] { second, first }, obligations.Select(step => step.Local));
+			Assert.All(obligations, obligation => Assert.True(obligation.ReleasesBacking));
+		}
+
+		graph = new MirCleanupElaboration(graph with { ExitCleanup = cleanup, DropRecipes = MirDropRecipes.Create(graph) }).Elaborate();
+		Assert.True(MirStructuralVerifier.IsValid(graph));
+		Assert.Equal(first, Assert.Single(Assert.IsType<MirReturn>(graph.Blocks[1].Terminator).CleanupOperations,
+			step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Local);
+
+		foreach (var index in new[] { 3, 4 })
+		{
+			var releases = Assert.IsType<MirReturn>(graph.Blocks[index].Terminator).CleanupOperations
+				.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking);
+			Assert.Equal(new HirLocalId?[] { second, first }, releases.Select(step => step.Local));
+		}
+	}
+
+	/// <summary>
+	/// Activation independently rejects ordinary use before publication
+	/// and a second publication of the same reservation.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void RejectsInvalidBackingPhase(bool duplicatePublication)
+	{
+		var graph = BuildAcquisitionBranches();
+		var block = graph.Blocks[duplicatePublication ? 4 : 3];
+		var owner = Assert.Single(graph.Blocks[2].Instructions.OfType<MirHeapReserve>());
+		MirInstruction invalid = duplicatePublication
+			? Assert.Single(block.Instructions.OfType<MirHeapPublish>())
+			: new MirLocalAddress(owner.Origin, owner.Type, graph.Locals[owner.Local.Ordinal].IsMutable, owner.Local);
+		graph = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Instructions = block.Instructions.Add(invalid) }) };
+		Assert.False(MirCleanupActivationVerifier.TryAnalyze(graph, graph.Scopes.ToDictionary(scope => scope.Id), out _));
+	}
+
+	/// <summary>
+	/// Uses the existing heap fixture's selected locals and shapes to
+	/// exercise internal exits between declaration, reservation and publication.
+	/// </summary>
+	private MirBody BuildAcquisitionBranches()
+	{
+		var (_, graph) = Lower("Memory/BoundHeapBody.cvl", "Calculate");
+		var instructions = graph.Blocks.SelectMany(block => block.Instructions).ToArray();
+		var first = Assert.Single(instructions.OfType<MirHeapReserve>(), reserve => reserve.Kind == HirHeapKind.Object);
+		var second = Assert.Single(instructions.OfType<MirHeapReserve>(), reserve => reserve.Kind == HirHeapKind.Array);
+		var entry = new MirBlockId(graph.Revision, 0);
+		var early = new MirBlockId(graph.Revision, 1);
+		var acquire = new MirBlockId(graph.Revision, 2);
+		var forming = new MirBlockId(graph.Revision, 3);
+		var published = new MirBlockId(graph.Revision, 4);
+		var firstReservation = new MirPlaceId(entry, 1);
+		var secondReservation = new MirPlaceId(acquire, 1);
+		var condition = new MirValueId(entry, 8);
+		var origin = first.Origin;
+
+		return graph with
+		{
+			Blocks =
+			[
+				new MirBlock(entry, graph.RootScope,
+				[
+					new MirStorageBegin(first.Origin, first.Local),
+					first,
+					new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 10),
+					new MirHeapInitializeField(first.Origin, firstReservation, 0, new MirValueId(entry, 2)),
+					new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 20),
+					new MirHeapInitializeField(first.Origin, firstReservation, 1, new MirValueId(entry, 4)),
+					new MirHeapPublish(first.Origin, firstReservation),
+					new MirStorageBegin(second.Origin, second.Local),
+					new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)
+				], new MirBranch(origin, condition, Edge(early), Edge(acquire))),
+				Return(early),
+				new MirBlock(acquire, graph.RootScope,
+				[
+					new MirIntegerConstant(second.Origin, TypeSymbol.Int.Identity, 3),
+					second with { Count = new MirValueId(acquire, 0) }
+				], new MirBranch(origin, condition, Edge(forming), Edge(published))),
+				Return(forming),
+				new MirBlock(published, graph.RootScope,
+				[
+					new MirHeapPublish(second.Origin, secondReservation),
+					new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 0)
+				], new MirReturn(origin, new MirValueId(published, 1), [graph.RootScope]))
+			]
+		};
+
+		MirBlock Return(MirBlockId id)
+		{
+			return new MirBlock(id, graph.RootScope, [new MirIntegerConstant(origin, TypeSymbol.Int.Identity, 0)],
+				new MirReturn(origin, new MirValueId(id, 0), [graph.RootScope]));
+		}
+
+		static MirEdge Edge(MirBlockId target)
+		{
+			return new MirEdge(target, [], []);
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string function)
 	{
 		var (_, context) = AnalyzeProject(file);
