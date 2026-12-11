@@ -74,7 +74,7 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 /// <summary>
 /// A bounded compatibility proof for direct unbound heap returns before
 /// escaping backing is represented by HIR/MIR. Fresh objects in lexical
-/// blocks, scalar literal initialization, exact reference slot rebindings,
+/// blocks, checked scalar initialization, exact reference slot rebindings,
 /// scalar condition parameters and direct aggregate descriptor stores are admitted.
 /// Direct field borrows retain the enclosing allocation, not a field-sized
 /// allocation. Only active initializer fields contribute backing obligations.
@@ -190,7 +190,7 @@ internal static class DirectHeapReturnPlan
 
 			if (!local.IsHeapAllocated && IsControlScalar(local.Type) && declaration.Initializer is { } scalar)
 			{
-				if (ScalarType(scalar) is not { } valueType || !valueType.Equals(local.Type))
+				if (ScalarType(scalar, allowCalls: true) is not { } valueType || !valueType.Equals(local.Type))
 					return false;
 
 				scalarLocals.Add(declaration.Name, local.Type);
@@ -230,11 +230,12 @@ internal static class DirectHeapReturnPlan
 
 			if (declaration.Initializer is not HeapAllocationExpressionSyntax { Expression: StructInitializationExpressionSyntax initializer }
 				|| !local.IsHeapAllocated || local.Type is not StructTypeSymbol structure
-				|| structure.Fields.Any(field => field.IsCycleCut || !field.Type.Equals(TypeSymbol.Int))
+				|| structure.Fields.Any(field => field.IsCycleCut || !IsControlScalar(field.Type))
 				|| initializer.Initializers.Count != structure.Fields.Count
 				|| !initializer.Initializers.Select(field => field.MemberName).ToHashSet(StringComparer.Ordinal)
 					.SetEquals(structure.Fields.Select(field => field.Name))
-				|| initializer.Initializers.Any(field => field.Expression is not IntegerLiteralExpressionSyntax))
+				|| initializer.Initializers.Any(field => structure.FindField(field.MemberName) is not { } selected
+					|| ScalarType(field.Expression, allowCalls: true)?.Equals(selected.Type) != true))
 				return false;
 
 			owners.Add(declaration.Name, declaration);
@@ -444,7 +445,7 @@ internal static class DirectHeapReturnPlan
 					return true;
 
 				case ExpressionStatementSyntax { Expression: CallExpressionSyntax call }:
-					return IsBackingPreservingCall(call);
+					return IsBackingPreservingCall(call, TypeSymbol.Void);
 
 				case IfStatementSyntax branch:
 					return ScalarType(branch.Condition)?.Equals(TypeSymbol.Bool) == true && BindBranch(branch);
@@ -680,11 +681,11 @@ internal static class DirectHeapReturnPlan
 		// Only actual selected arguments with scalar payloads or complete
 		// local backing identity enter a closed safe non-retaining call.
 		// Neither the signature nor a may-write summary alone authorizes it.
-		bool IsBackingPreservingCall(CallExpressionSyntax call)
+		bool IsBackingPreservingCall(CallExpressionSyntax call, TypeSymbol resultType)
 		{
 			if (context.GetCallSelection(call) is not { Kind: CallableKind.Free, ReceiverParameterCount: 0 } selection
 				|| selection.IsNative || selection.IsDelegate || selection.IsVariadic || selection.Intrinsic is not null
-				|| !selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+				|| !selection.Signature.ReturnType.Equals(resultType.Identity)
 				|| context.GetSelectedCallParameterTypes(call) is not { } types
 				|| context.GetEffectiveCallArguments(call) is not { } operands
 				|| selection.WrittenArgumentCount != operands.Count || selection.Arguments.Length != operands.Count
@@ -738,11 +739,11 @@ internal static class DirectHeapReturnPlan
 			return getEffects().ProvesBackingPreservingCall(selection);
 		}
 
-		// Scalar control is independent of backing only when every operand
-		// is a local scalar or literal and binding selected a builtin
-		// operation with identity conversions. No calls, indirect reads
-		// or mutation are hidden in a condition or counter expression.
-		TypeSymbol? ScalarType(ExpressionSyntax expression)
+		// Scalar control uses independent locals and selected builtin
+		// operations. Initializers may additionally invoke closed scalar
+		// calls at their current flow point. Loop conditions, increments
+		// and replayable descriptor suffixes retain the call-free contract.
+		TypeSymbol? ScalarType(ExpressionSyntax expression, bool allowCalls = false)
 		{
 			switch (expression)
 			{
@@ -752,6 +753,13 @@ internal static class DirectHeapReturnPlan
 					return TypeSymbol.Bool;
 				case IdentifierExpressionSyntax identifier:
 					return scalarLocals.GetValueOrDefault(identifier.Name);
+				case CallExpressionSyntax call when allowCalls:
+				{
+					var result = context.GetCallSelection(call)?.Signature.ReturnType;
+					var type = TypeSymbol.Int.Identity.Equals(result) ? TypeSymbol.Int
+						: TypeSymbol.Bool.Identity.Equals(result) ? TypeSymbol.Bool : null;
+					return type is not null && IsBackingPreservingCall(call, type) ? type : null;
+				}
 				case BinaryExpressionSyntax binary:
 					if (!context.ResolvedBinaryExpressions.TryGetValue(binary, out var binding) || !binding.IsSuccess
 						|| binding.IsUserDefined || binding.LeftConversion is not { IsIdentity: true }
@@ -761,7 +769,7 @@ internal static class DirectHeapReturnPlan
 							or BuiltinBinaryOperatorKind.BooleanLogicalAnd or BuiltinBinaryOperatorKind.BooleanLogicalOr)
 						|| binding.LeftType is not { } left || binding.RightType is not { } right
 						|| binding.ResultType is not { } result || !IsControlScalar(result)
-						|| ScalarType(binary.Left)?.Equals(left) != true || ScalarType(binary.Right)?.Equals(right) != true)
+						|| ScalarType(binary.Left, allowCalls)?.Equals(left) != true || ScalarType(binary.Right, allowCalls)?.Equals(right) != true)
 						return null;
 
 					return result;

@@ -551,7 +551,7 @@ internal static class MirCleanupActivationVerifier
 	/// <summary>
 	/// An exact backing-transfer body cannot rely on an opaque call
 	/// to keep its allocations private. The bounded source contract
-	/// permits only closed scalar/borrowed void invocations, with actual
+	/// permits only closed scalar/borrowed void or scalar invocations, with actual
 	/// complete live heap origins for borrowed arguments.
 	/// </summary>
 	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins,

@@ -61,6 +61,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("CalledHeapReturnCleanup", "-O3")]
 	[InlineData("CallbackHeapReturnCleanup", "-O0")]
 	[InlineData("CallbackHeapReturnCleanup", "-O3")]
+	[InlineData("ComputedHeapReturnCleanup", "-O0")]
+	[InlineData("ComputedHeapReturnCleanup", "-O3")]
 	public void DirectHeapReturnDischargesUnrelatedOwners(string name, string optimization)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -114,6 +116,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[Theory]
 	[InlineData("CalledHeapReturnCleanup")]
 	[InlineData("CallbackHeapReturnCleanup")]
+	[InlineData("ComputedHeapReturnCleanup")]
 	public void OpaqueHeapLoanCallHasNoExactTransferPlan(string fixture)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -217,6 +220,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("MutatedHeapReturnCleanup")]
 	[InlineData("CalledHeapReturnCleanup")]
 	[InlineData("CallbackHeapReturnCleanup")]
+	[InlineData("ComputedHeapReturnCleanup")]
 	public void DirectHeapReturnSelectsExactAllocationPerEdge(string name)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
@@ -242,6 +246,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("MutatedHeapReturnCleanup", "Choose", 2)]
 	[InlineData("CalledHeapReturnCleanup", "Choose", 2)]
 	[InlineData("CallbackHeapReturnCleanup", "Choose", 2)]
+	[InlineData("ComputedHeapReturnCleanup", "Choose", 2)]
 	[InlineData("EmptyHeapReturnCleanup", "Build", 2)]
 	[InlineData("EmptyHeapReturnCleanup", "Absent", 1)]
 	[InlineData("LexicalHeapReturnCleanup", "Choose", 2)]

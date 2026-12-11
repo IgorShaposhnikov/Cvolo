@@ -711,7 +711,8 @@ internal sealed class MirCallEffects
 	/// </summary>
 	private bool PreservesReceiverAtClosedCall(MirBody body, MirInvoke call)
 	{
-		if (!ProvesBackingPreservingCall(body, call) || !IsLocalOperation(body, call))
+		if (!call.Selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			|| !ProvesBackingPreservingCall(body, call) || !IsLocalOperation(body, call))
 			return false;
 
 		return call.Selection.Signature.Parameters.All(parameter =>
@@ -818,19 +819,22 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal bool ProvesNonRetainingLoanCall(HirCallSelection selection)
 	{
-		return ProvesBackingPreservingCall(selection) && _writes[selection.Signature.Callable].IsEmpty;
+		return selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			&& ProvesBackingPreservingCall(selection) && _writes[selection.Signature.Callable].IsEmpty;
 	}
 
 	/// <summary>
 	/// A selected closed safe call may read or write scalar payloads
 	/// through its parameters, but cannot replace, publish or consume a
-	/// reference descriptor or its backing. This is not a purity proof.
-	/// Callers must independently establish actual argument provenance.
+	/// reference descriptor or its backing. A scalar result carries no
+	/// returned retention. This is not a purity proof; callers must
+	/// independently establish actual argument provenance.
 	/// </summary>
 	internal bool ProvesBackingPreservingCall(HirCallSelection selection)
 	{
 		return selection.Kind == CallableKind.Free && selection.ReceiverParameterCount == 0
-			&& selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+			&& (selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+				|| ScalarPrimitiveFacts.IsScalar(selection.Signature.ReturnType))
 			&& _nonRetaining.Contains(selection.Signature.Callable)
 			&& Matches(_candidates, selection, hasReceiver: false);
 	}

@@ -172,6 +172,7 @@ public sealed class MirBackingTests : CompilerTestBase
 	[Theory]
 	[InlineData("CalledHeapReturnCleanup", "Update")]
 	[InlineData("CallbackHeapReturnCleanup", "Increment")]
+	[InlineData("ComputedHeapReturnCleanup", "Update")]
 	public void ClosedHeapLoanCallsPreserveActualBacking(string fixture, string missingTarget)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
