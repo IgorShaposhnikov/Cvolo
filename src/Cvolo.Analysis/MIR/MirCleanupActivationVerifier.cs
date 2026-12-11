@@ -314,7 +314,8 @@ internal static class MirCleanupActivationVerifier
 				}
 
 				if (!arrays.Origins.Values.TryGetValue(transferredValue, out var origin)
-					|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals(selected))
+					|| !origin.IsComplete || origin.MayBeExpired || !origin.Roots.SetEquals(selected)
+					|| !origin.RequiredRoots.SetEquals(selected))
 					return false;
 			}
 			else if (checksLifetime && block.Terminator is MirReturn { Value: { } returned }

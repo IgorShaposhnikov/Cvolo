@@ -1,0 +1,50 @@
+/// <summary>
+/// Feature: Conditional aggregate returns with equal backing sets
+/// preserve selected field order and release every unrelated owner.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Pair
+{
+	ref Point First;
+	ref Point Second;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Pair Build(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	return choose ? Pair { First: firstAlias, Second: secondAlias } : Pair { First: secondAlias, Second: firstAlias };
+}
+
+int main()
+{
+	var Pair left = Build(true);
+	Console.WriteLine(left.First.X);
+	Console.WriteLine(left.Second.X);
+	var Pair right = Build(false);
+	Console.WriteLine(right.First.X);
+	Console.WriteLine(right.Second.X);
+	return 0;
+}

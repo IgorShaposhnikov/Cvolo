@@ -245,6 +245,44 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Whole-value must retention can survive a swap of field origins
+	/// even though no individual field retains a singleton identity.
+	/// A missing alternative removes the guarantee, not the may root.
+	/// </summary>
+	[Fact]
+	public void JoinSeparatesRequiredBackingFromPossibleBacking()
+	{
+		var body = Lower();
+		var first = body.Locals[0].Id;
+		var second = body.Locals[1].Id;
+		var a = new MirOriginFact(ImmutableHashSet.Create(first));
+		var b = new MirOriginFact(ImmutableHashSet.Create(second));
+		var left = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, a).Add(1, b));
+		var right = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, b).Add(1, a));
+		var joined = left.Join(right);
+		Assert.True(joined.IsComplete);
+		Assert.True(joined.Roots.SetEquals(new[] { first, second }));
+		Assert.True(joined.RequiredRoots.SetEquals(joined.Roots));
+		Assert.Empty(joined.Select(0).RequiredRoots);
+		Assert.Empty(joined.Select(1).RequiredRoots);
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+
+		var onlyFirst = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, a).Add(1, a));
+		var varying = joined.Join(onlyFirst);
+		Assert.True(varying.IsComplete);
+		Assert.True(varying.Roots.SetEquals(joined.Roots));
+		Assert.Equal(first, Assert.Single(varying.RequiredRoots));
+		Assert.True(varying.Equivalent(left.Join(right.Join(onlyFirst))));
+		Assert.Empty(a.Join(MirOriginFact.Independent).RequiredRoots);
+		Assert.Empty(a.Join(MirOriginFact.Unknown).RequiredRoots);
+
+		var ended = ImmutableHashSet.Create(first);
+		Assert.Empty(varying.EndStorage(ended, ended).RequiredRoots);
+		var path = ImmutableArray.Create(new MirLogicalProjection(MirProjectionKind.Field, 0, body.Locals[0].Type));
+		Assert.Empty(joined.Replace(path, 0, MirOriginFact.Independent).RequiredRoots);
+	}
+
+	/// <summary>
 	/// Existing NPO and bound-method formations retain their actual
 	/// borrowed local through construction and local descriptor storage.
 	/// </summary>

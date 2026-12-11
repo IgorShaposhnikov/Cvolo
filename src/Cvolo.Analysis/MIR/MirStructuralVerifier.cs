@@ -744,7 +744,7 @@ internal static class MirStructuralVerifier
 						&& (returned.Value is { } result
 							? Value(result, block.Instructions.Length) is { } value && value.Type.Equals(body.Signature.ReturnType)
 								&& (body.StorageShapes.GetValueOrDefault(value.Type) is not HirOptionShape { IsNpo: true }
-									|| value is MirTaggedValue || IsImmutableDescriptorRead(value))
+									|| value is MirTaggedValue or MirBlockParameter || IsImmutableDescriptorRead(value))
 								&& returned.TransferredBackings.All(backing => VerifyBackingReturn(backing, value))
 							: returned.TransferredBackings.IsEmpty && body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity));
 
@@ -772,7 +772,8 @@ internal static class MirStructuralVerifier
 
 				// Composite formation is checked by the typed operands and
 				// the complete evaluated origin set in activation analysis.
-				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue || IsImmutableDescriptorRead(resultValue))
+				if (resultValue is MirStructValue or MirTaggedValue or MirResultValue || IsImmutableDescriptorRead(resultValue)
+					|| resultValue is MirBlockParameter && body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
 					return !IsOwned(resultValue.Type);
 
 				if (body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference

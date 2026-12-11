@@ -101,6 +101,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("BoundAggregateHeapReturn", "BuildLocalNullable", 2)]
 	[InlineData("BoundAggregateHeapReturn", "BuildLocalAbsent", 1)]
 	[InlineData("LocalAggregateHeapReturnCleanup", "Build", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildConditional", 1)]
+	[InlineData("BoundAggregateHeapReturn", "BuildConditionalNullable", 1)]
+	[InlineData("ConditionalHeapReturnCleanup", "Build", 1)]
 	public void PostBindingLoweringPreservesBackingTransferPlan(string name, string functionName, int returnCount)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{name}.cvl");
@@ -183,6 +186,24 @@ public sealed class MemoryTests : CompilerTestBase
 		var (runCode, output) = ExecuteBinary(name, "Memory");
 		Assert.Equal(0, runCode);
 		Assert.Equal("90\n30", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Different field origins on the two arms can still transfer the
+	/// same backing set. The unrelated resource must drop on either arm.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConditionalHeapReturnTransfersCommonBacking(string optimization)
+	{
+		const string name = "ConditionalHeapReturnCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("90\n10\n20\n90\n20\n10", output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>

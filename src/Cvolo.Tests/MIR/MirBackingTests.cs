@@ -176,6 +176,8 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("BuildLocalPair", 2)]
 	[InlineData("BuildLocalNullable", 1)]
 	[InlineData("BuildLocalAbsent", 0)]
+	[InlineData("BuildConditional", 2)]
+	[InlineData("BuildConditionalNullable", 1)]
 	public void AggregateReturnsTransferDistinctActiveBackings(string function, int count)
 	{
 		var (hir, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", function);
@@ -187,6 +189,8 @@ public sealed class MirBackingTests : CompilerTestBase
 			var value = Instruction(graph, returned.Value!.Value);
 			if (function is "BuildLocalPair" or "BuildLocalAbsent")
 				Assert.IsType<MirRead>(value);
+			if (function is "BuildConditional" or "BuildConditionalNullable")
+				Assert.IsType<MirBlockParameter>(value);
 
 			var selected = returned.TransferredBackings.Select(id =>
 				Assert.IsType<MirHeapReserve>(graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal]).Local).ToArray();
@@ -226,6 +230,25 @@ public sealed class MirBackingTests : CompilerTestBase
 				Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
 			}
 		}
+	}
+
+	/// <summary>
+	/// A complete may set is not enough to transfer backing at a join.
+	/// Replacing one Some arm with None must invalidate the same plan,
+	/// even though the other arm still retains the selected allocation.
+	/// </summary>
+	[Fact]
+	public void ConditionalTransferRejectsBackingAbsentOnOneAlternative()
+	{
+		var (_, graph) = Lower("Memory/BoundAggregateHeapReturn.cvl", "BuildConditionalNullable");
+		var option = Assert.IsType<HirOptionShape>(graph.StorageShapes[graph.Signature.ReturnType]);
+		var block = graph.Blocks.First(candidate => candidate.Instructions.OfType<MirTaggedValue>().Any());
+		var formed = Assert.Single(block.Instructions.OfType<MirTaggedValue>());
+		Assert.NotNull(formed.Payload);
+		var absent = formed with { VariantOrdinal = option.NoneOrdinal, Payload = null };
+		var changed = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(formed), absent) };
+		var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, changed) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
 	}
 
 	/// <summary>

@@ -104,6 +104,26 @@ unbound Option<ref Point> BuildLocalAbsent()
 	return descriptor;
 }
 
+unbound Pair BuildConditional(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+	return choose ? Pair { First: firstAlias, Second: secondAlias, Again: firstAlias }
+		: Pair { First: secondAlias, Second: firstAlias, Again: secondAlias };
+}
+
+unbound Option<ref Point> BuildConditionalNullable(bool choose)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	return choose ? Option<ref Point> { Some: firstAlias } : Option<ref Point> { Some: firstAlias };
+}
+
 int main()
 {
 	return 0;

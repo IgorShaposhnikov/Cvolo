@@ -123,6 +123,19 @@ internal static class DirectHeapReturnPlan
 
 		bool Collect(ExpressionSyntax expression, TypeSymbol type, HashSet<VariableDeclarationSyntax> selected)
 		{
+			if (expression is TernaryExpressionSyntax { Condition: IdentifierExpressionSyntax condition } conditional
+				&& type is StructTypeSymbol or UnionTypeSymbol && parameters.Contains(condition.Name))
+			{
+				var thenBackings = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+				var elseBackings = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+				if (!Collect(conditional.ThenExpression, type, thenBackings) || !Collect(conditional.ElseExpression, type, elseBackings)
+					|| !thenBackings.SetEquals(elseBackings))
+					return false;
+
+				selected.UnionWith(thenBackings);
+				return true;
+			}
+
 			if (type is PointerTypeSymbol reference)
 			{
 				var owner = expression switch

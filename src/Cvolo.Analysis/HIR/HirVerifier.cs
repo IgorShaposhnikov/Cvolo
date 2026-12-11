@@ -2280,9 +2280,9 @@ internal static class HirVerifier
 			return false;
 
 		var retained = new HashSet<HirLocalId>();
-		return Collect(value) && selected.SetEquals(retained);
+		return Collect(value, retained) && selected.SetEquals(retained);
 
-		bool Collect(HirValue current)
+		bool Collect(HirValue current, HashSet<HirLocalId> dependencies)
 		{
 			// Follow only earlier immutable descriptor initializations.
 			// Copying a descriptor retains the backing, not its own slot.
@@ -2312,24 +2312,37 @@ internal static class HirVerifier
 					|| !selected.Contains(place.Local) || !reference.Referent.Equals(place.Type))
 					return false;
 
-				retained.Add(place.Local);
+				dependencies.Add(place.Local);
 				return true;
 			}
 
 			return current switch
 			{
-				HirStructValue structure => structure.Fields.All(field => CollectOperand(field.Value)),
-				HirOptionValue option => option.Payload is null || CollectOperand(option.Payload.Value),
-				HirResultValue result => result.Payload is null || CollectOperand(result.Payload.Value),
-				HirUnionValue union => union.Payload is null || CollectOperand(union.Payload.Value),
+				HirStructValue structure => structure.Fields.All(field => CollectOperand(field.Value, dependencies)),
+				HirOptionValue option => option.Payload is null || CollectOperand(option.Payload.Value, dependencies),
+				HirResultValue result => result.Payload is null || CollectOperand(result.Payload.Value, dependencies),
+				HirUnionValue union => union.Payload is null || CollectOperand(union.Payload.Value, dependencies),
+				HirConditional conditional => CollectConditional(conditional, dependencies),
 				HirInteger or HirBoolean => true,
 				_ => false
 			};
 		}
 
-		bool CollectOperand(HirOperationId operand)
+		bool CollectConditional(HirConditional conditional, HashSet<HirLocalId> dependencies)
 		{
-			return body.GetOperation(operand) is HirValue child && Collect(child);
+			var thenBackings = new HashSet<HirLocalId>();
+			var elseBackings = new HashSet<HirLocalId>();
+			if (!CollectOperand(conditional.Then, thenBackings) || !CollectOperand(conditional.Else, elseBackings)
+				|| !thenBackings.SetEquals(elseBackings))
+				return false;
+
+			dependencies.UnionWith(thenBackings);
+			return true;
+		}
+
+		bool CollectOperand(HirOperationId operand, HashSet<HirLocalId> dependencies)
+		{
+			return body.GetOperation(operand) is HirValue child && Collect(child, dependencies);
 		}
 	}
 
@@ -2348,7 +2361,7 @@ internal static class HirVerifier
 			&& body.Operations.OfType<HirReturn>().All(returned => returned.Value is { } value
 				&& ReferenceEquals(value.Revision, body.Revision)
 				&& value.Ordinal >= 0 && value.Ordinal < body.Operations.Length
-				&& body.Operations[value.Ordinal] is HirOptionValue or HirLocalReference);
+				&& body.Operations[value.Ordinal] is HirOptionValue or HirLocalReference or HirConditional);
 	}
 
 	private static bool MatchesReferenceReturn(HirBody body, HirValue value)
