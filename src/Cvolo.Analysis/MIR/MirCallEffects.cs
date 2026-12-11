@@ -601,8 +601,10 @@ internal sealed class MirCallEffects
 	/// <summary>
 	/// Proves that the checked user body leaves the receiver's child owners
 	/// available on every normal exit. The scalar effect vocabulary excludes
-	/// owner consumption, raw access and reference publication. Primitive
-	/// console formatting is admitted without granting external purity.
+	/// owner consumption, raw access and reference publication. Closed
+	/// scalar void calls preserve child responsibility without receiving
+	/// cleanup authority. Primitive console formatting is admitted without
+	/// granting external purity.
 	/// A direct runtime wrapper additionally requires the checked definition
 	/// and the compiler's existing console runtime boundary.
 	/// </summary>
@@ -684,6 +686,24 @@ internal sealed class MirCallEffects
 	private bool PreservesReceiverAtConsoleCall(MirBody body, MirInvoke call)
 	{
 		return _sources.ContainsKey(body.SourceRevision) && Matches(_consoleWrites, call);
+	}
+
+	/// <summary>
+	/// A closed ordinary void call may receive scalar snapshots or loans
+	/// of scalar payloads, but never the pending owner or an owning child.
+	/// Check actual operand origins as well as the transitive definition:
+	/// no cleanup authority is passed to the callee.
+	/// </summary>
+	private bool PreservesReceiverAtClosedCall(MirBody body, MirInvoke call)
+	{
+		if (!ProvesBackingPreservingCall(body, call) || !IsLocalOperation(body, call))
+			return false;
+
+		return call.Selection.Signature.Parameters.All(parameter =>
+			parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)
+			|| parameter.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference
+				&& body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+				&& ScalarPrimitiveFacts.IsScalar(reference.Referent));
 	}
 
 	/// <summary>
@@ -890,7 +910,8 @@ internal sealed class MirCallEffects
 			{
 				if (allowChildDestructor)
 				{
-					if (instruction is MirInvoke call && childEffects?.PreservesReceiverAtConsoleCall(body, call) == true)
+					if (instruction is MirInvoke call && childEffects is not null
+						&& (childEffects.PreservesReceiverAtConsoleCall(body, call) || childEffects.PreservesReceiverAtClosedCall(body, call)))
 						continue;
 
 					if (instruction is MirInvoke or MirDelegateInvoke or MirIntrinsic or MirFunctionDelegate)

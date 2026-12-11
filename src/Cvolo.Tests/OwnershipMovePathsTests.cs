@@ -62,6 +62,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Closed helper calls can mutate scalar snapshots in a destructor
+	/// without taking the remaining child owners. Both normal exits and
+	/// replacement must still discharge every child exactly once.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ClosedDestructorCallsDischargeRemainingChildrenOnce(string optimization)
+	{
+		const string name = "ClosedDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("11\n99\n1\n2\n21\n3\n4\n31\n99\n5\n6\n41\n99\n7\n8", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Each selected arm creates one owner, and its final boundary
 	/// destroys it once without evaluating the other arm.
 	/// </summary>

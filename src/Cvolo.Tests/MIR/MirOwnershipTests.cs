@@ -69,6 +69,42 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Child authority requires the closed scalar call graph. A helper
+	/// with an opaque transitive leaf cannot authorize an automatic epilogue.
+	/// </summary>
+	[Theory]
+	[InlineData("Parent", true)]
+	[InlineData("OpaqueParent", false)]
+	public void DestructorChildAuthorityChecksTransitiveScalarCalls(string name, bool expected)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/ClosedDestructorChildCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes.Values.Single(type => type.Name == name);
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var body = Assert.IsType<HirBody>(context.GetHirBody(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(new HirConcreteBody(body), effects)).Body;
+
+		var helper = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()),
+			call => call.Selection.Signature.Parameters.Any(parameter => parameter.PassingMode == HirPassingMode.MutableReference));
+		Assert.Equal(expected, effects.ProvesBackingPreservingCall(graph, helper));
+		Assert.False(MirCallEffects.PreservesDestructorChildren(body));
+		Assert.Equal(expected, MirCallEffects.PreservesDestructorChildren(body, effects));
+		Assert.Equal(expected, effects.HasDestructorChildAuthority(body));
+		Assert.Equal(expected, context.HasAutomaticDestructorChildren(symbol));
+		Assert.Equal(expected, context.GetDestructorChildPlan(symbol) is not null);
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+
+		var returns = graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		Assert.NotEmpty(returns);
+		Assert.All(returns, returned => Assert.Equal(expected ? 2 : 0,
+			returned.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)));
+		if (expected)
+			Assert.False(MirStructuralVerifier.IsValid(graph));
+	}
+
+	/// <summary>
 	/// Each selected replacement preserves its source state contract,
 	/// exact destination and staged operand through all four phases.
 	/// </summary>
@@ -2445,6 +2481,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[Theory]
 	[InlineData("BoundDestructorChildAuthority", "Calculate", 1)]
 	[InlineData("NonEmptyDestructorChildCleanup", "Scope", 2)]
+	[InlineData("ClosedDestructorChildCleanup", "Scope", 2)]
 	public void VerifiedDestructorEpilogueDischargesExactChildren(string fixture, string caller, int returnCount)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{fixture}.cvl");
