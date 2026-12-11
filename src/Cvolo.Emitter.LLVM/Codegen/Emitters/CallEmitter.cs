@@ -366,7 +366,9 @@ internal sealed class CallEmitter(
 				&& valTy is PointerTypeSymbol ptrTy
 				&& val.TypeOf.Kind == LLVMTypeKind.LLVMPointerTypeKind
 				&& !paramTy.Equals(valTy)
-				&& paramTy is not PointerTypeSymbol)
+				&& (paramTy is not PointerTypeSymbol
+					|| paramTy.Equals(ptrTy.ReferencedType)
+						&& BindingContext.GetSelectedCallConversion(call, i, valTy, paramTy) == CallArgumentConversionKind.Dereference))
 			{
 				val = Builder.BuildLoad2(codegen.Types.Lower(ptrTy.ReferencedType), val, "deref_arg");
 				valTy = ptrTy.ReferencedType;

@@ -94,6 +94,13 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		var forwarding = Lower(context, "Forward");
 		var forwarded = Assert.Single(forwarding.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
 		Assert.Equal(target.Signature.Callable, forwarded.Selection.Signature.Callable);
+		var argument = Assert.Single(forwarded.Arguments);
+		var reborrow = Assert.IsType<MirBorrow>(forwarding.Blocks[argument.Block.Ordinal].Instructions[argument.Ordinal]);
+		var referent = Assert.IsType<MirDereferenceAddress>(forwarding.Blocks[reborrow.Place.Block.Ordinal].Instructions[reborrow.Place.Ordinal]);
+		var descriptor = Assert.IsType<MirRead>(forwarding.Blocks[referent.Reference.Block.Ordinal].Instructions[referent.Reference.Ordinal]);
+		var slot = Assert.IsType<MirLocalAddress>(forwarding.Blocks[descriptor.Place.Block.Ordinal].Instructions[descriptor.Place.Ordinal]);
+		Assert.Equal(1, slot.Local.Ordinal);
+		Assert.True(reborrow.IsMutable);
 		var effects = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys);
 		Assert.Equal(0, Assert.Single(effects.WrittenParameters(forwarding, forwarded)!));
 		var graph = Lower(context, "Calculate");

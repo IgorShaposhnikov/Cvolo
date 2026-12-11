@@ -65,6 +65,24 @@ public sealed class DefiniteAssignmentTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Explicit borrowed-parameter forwarding must pass the referent,
+	/// rather than the address of the caller's reference descriptor.
+	/// Both direct and implicit receiver calls exercise the production ABI.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BorrowedCallEffectsPreserveActualStorage(string optimization)
+	{
+		const string name = "BoundBorrowedCallEffects";
+		var fileName = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(fileName, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, fileName);
+		var (runCode, _) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+	}
+
 	[Theory]
 	[InlineData("IfElseAllPaths")]
 	[InlineData("SwitchAllPaths")]

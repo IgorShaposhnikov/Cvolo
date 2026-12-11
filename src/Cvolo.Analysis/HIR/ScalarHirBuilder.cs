@@ -4226,6 +4226,14 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return Add(new HirBorrow(NextId(), Origin(expression), target, place.Id, reference.IsMutable));
 		}
 
+		// A selected dereference of an explicit borrow of a reference slot
+		// forwards the existing referent capability. Do not materialize a
+		// nested reference descriptor in the finite HIR storage domain.
+		if (kind == CallArgumentConversionKind.Dereference && expression is BorrowExpressionSyntax reborrow
+			&& parameter is PointerTypeSymbol referenceParameter && referenceParameter.Identity.Equals(target)
+			&& source.MatchesReference(target, reborrow.IsMutable) && CaptureReference(referenceParameter))
+			return BindBorrow(reborrow, target);
+
 		var written = expression is BorrowExpressionSyntax borrow ? BindBorrow(borrow, source) : BindValue(expression);
 		if (written is null || !written.Type.Equals(source))
 			return null;
