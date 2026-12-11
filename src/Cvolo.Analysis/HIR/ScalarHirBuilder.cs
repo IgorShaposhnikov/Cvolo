@@ -44,7 +44,20 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	private readonly Dictionary<LambdaExpressionSyntax, Publication> _nestedBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _heapOwners = [];
-	private readonly Dictionary<HirOperationId, ReturnStatementSyntax> _heapReturnSites = [];
+	private readonly Dictionary<HirOperationId, HeapReturnSite> _heapReturnSites = [];
+
+	/// <summary>
+	/// Distinguishes the original return from terminal alternatives
+	/// introduced by conditional or predecessor splitting.
+	/// </summary>
+	internal enum HeapReturnArm
+	{
+		Single,
+		Then,
+		Else
+	}
+
+	internal sealed record HeapReturnSite(ReturnStatementSyntax Syntax, HeapReturnArm Arm);
 
 	internal sealed record Publication(HirBody Body, ImmutableDictionary<CallExpressionSyntax, HirOperationId> Calls,
 		ImmutableDictionary<LambdaExpressionSyntax, Publication> NestedBodies)
@@ -54,7 +67,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		/// are not semantic operands of HIR and never authorize retention.
 		/// </summary>
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> HeapOwners { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
-		internal ImmutableDictionary<HirOperationId, ReturnStatementSyntax> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, ReturnStatementSyntax>.Empty;
+		internal ImmutableDictionary<HirOperationId, HeapReturnSite> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, HeapReturnSite>.Empty;
 	}
 
 	private Publication? Freeze(HirBody body)
@@ -1564,8 +1577,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				{
 					if (ret.Expression is not TernaryExpressionSyntax conditional
 						|| BindValue(conditional.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
-						|| BindBackingReturnArm(ret, conditional.ThenExpression, selection.Backings) is not { } thenRegion
-						|| BindBackingReturnArm(ret, conditional.ElseExpression, otherwise) is not { } elseRegion)
+						|| BindBackingReturnArm(ret, conditional.ThenExpression, selection.Backings, HeapReturnArm.Then) is not { } thenRegion
+						|| BindBackingReturnArm(ret, conditional.ElseExpression, otherwise, HeapReturnArm.Else) is not { } elseRegion)
 						return null;
 
 					return Add(new HirIf(NextId(), Origin(ret), condition.Id, thenRegion, elseRegion)).Id;
@@ -1601,7 +1614,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					HasExactBackingSelection = selection is not null
 				});
 				if (selection is not null)
-					_heapReturnSites.Add(returned.Id, ret);
+					_heapReturnSites.Add(returned.Id, new HeapReturnSite(ret, HeapReturnArm.Single));
 
 				return returned.Id;
 			}
@@ -1712,9 +1725,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// Each arm keeps the ordinary return and lexical cleanup contract.
 	/// </summary>
 	private HirRegion? BindBackingReturnArm(ReturnStatementSyntax returned, ExpressionSyntax expression,
-		IReadOnlyList<VariableDeclarationSyntax> selected)
+		IReadOnlyList<VariableDeclarationSyntax> selected, HeapReturnArm arm)
 	{
-		var result = BindBackingReturn(returned, expression, selected);
+		var result = BindBackingReturn(returned, expression, selected, arm);
 		return result is null ? null : new HirRegion(NewRegion(), Origin(expression), [result.Id]);
 	}
 
@@ -1729,17 +1742,17 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise
 			|| BindValue(branch.Condition) is not { } condition || !condition.Type.Equals(TypeSymbol.Bool.Identity)
 			|| BindBranch(branch.ThenStatement) is not { OwnedCleanup.IsEmpty: true } thenRegion
-			|| AppendReturn(thenRegion, selection.Backings) is not { } thenArm)
+			|| AppendReturn(thenRegion, selection.Backings, HeapReturnArm.Then) is not { } thenArm)
 			return null;
 
 		var elseRegion = branch.ElseClause is { } alternative
 			? BindRegion(alternative.Body, NewRegion()) : new HirRegion(NewRegion(), Origin(branch), []);
-		if (elseRegion is not { OwnedCleanup.IsEmpty: true } || AppendReturn(elseRegion, otherwise) is not { } elseArm)
+		if (elseRegion is not { OwnedCleanup.IsEmpty: true } || AppendReturn(elseRegion, otherwise, HeapReturnArm.Else) is not { } elseArm)
 			return null;
 
 		return Add(new HirIf(NextId(), Origin(branch), condition.Id, thenArm, elseArm));
 
-		HirRegion? AppendReturn(HirRegion region, IReadOnlyList<VariableDeclarationSyntax> backings)
+		HirRegion? AppendReturn(HirRegion region, IReadOnlyList<VariableDeclarationSyntax> backings, HeapReturnArm arm)
 		{
 			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
 			try
@@ -1767,7 +1780,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					statements.Add(id);
 				}
 
-				if (BindBackingReturn(returned, expression, backings) is not { } result)
+				if (BindBackingReturn(returned, expression, backings, arm) is not { } result)
 					return null;
 
 				statements.Add(result.Id);
@@ -1781,7 +1794,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	private HirReturn? BindBackingReturn(ReturnStatementSyntax returned, ExpressionSyntax expression,
-		IReadOnlyList<VariableDeclarationSyntax> selected)
+		IReadOnlyList<VariableDeclarationSyntax> selected, HeapReturnArm arm)
 	{
 		if (BindValue(expression) is not { } operand || ApplyBoundaryConversion(returned, operand) is not { } value)
 			return null;
@@ -1795,11 +1808,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			backings.Add(local.Id);
 		}
 
-		return Add(new HirReturn(NextId(), Origin(returned), value.Id)
+		var result = Add(new HirReturn(NextId(), Origin(returned), value.Id)
 		{
 			TransferredBackings = backings.MoveToImmutable(),
 			HasExactBackingSelection = true
 		});
+		_heapReturnSites.Add(result.Id, new HeapReturnSite(returned, arm));
+		return result;
 	}
 
 	private HirRegion? BindBranch(SyntaxNode statement)

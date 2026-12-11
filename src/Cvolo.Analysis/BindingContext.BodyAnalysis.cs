@@ -678,17 +678,16 @@ public sealed partial class BindingContext
 
 	/// <summary>
 	/// Projects independently checked MIR return dispositions to the
-	/// exact declaration identities still consumed by LLVM. Only the
-	/// one-to-one return adapter is admitted here; split alternatives
-	/// and unavailable graphs retain the existing compatibility path.
+	/// exact declaration identities still consumed by LLVM. Terminal
+	/// alternatives retain their original branch identities; unavailable
+	/// graphs retain the existing compatibility path.
 	/// The result is local to this emission, not a reusable body cache.
 	/// </summary>
 	public IReadOnlyDictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> PrepareVerifiedHeapReturnPlans()
 	{
 		var result = new Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
 		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
-			GetDirectHeapReturnPlan(declaration) is { } plan
-			&& plan.Values.All(selection => !selection.SplitPredecessor && selection.ElseBackings is null)).ToArray();
+			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
 		if (Diagnostics.HasErrors || candidates.Length == 0)
 			return result;
 
@@ -725,12 +724,22 @@ public sealed partial class BindingContext
 		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
 			return null;
 
-		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		var arms = new Dictionary<ReturnStatementSyntax, Dictionary<ScalarHirBuilder.HeapReturnArm, IReadOnlyList<VariableDeclarationSyntax>>>(ReferenceEqualityComparer.Instance);
 		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
 		{
 			if (!returned.HasExactBackingSelection || returned.SourceReturn is not { } site
-				|| !publication.HeapReturnSites.TryGetValue(site, out var syntax)
-				|| !source.TryGetValue(syntax, out var claim) || result.ContainsKey(syntax))
+				|| !publication.HeapReturnSites.TryGetValue(site, out var identity)
+				|| !source.TryGetValue(identity.Syntax, out var claim))
+				return null;
+
+			var expected = identity.Arm switch
+			{
+				ScalarHirBuilder.HeapReturnArm.Single when claim.ElseBackings is null => claim.Backings,
+				ScalarHirBuilder.HeapReturnArm.Then when claim.ElseBackings is not null => claim.Backings,
+				ScalarHirBuilder.HeapReturnArm.Else => claim.ElseBackings,
+				_ => null
+			};
+			if (expected is null)
 				return null;
 
 			var owners = new List<VariableDeclarationSyntax>();
@@ -743,13 +752,51 @@ public sealed partial class BindingContext
 				owners.Add(declaration);
 			}
 
-			if (!owners.SequenceEqual(claim.Backings, ReferenceEqualityComparer.Instance))
+			if (!owners.SequenceEqual(expected, ReferenceEqualityComparer.Instance))
 				return null;
 
-			result.Add(syntax, new HeapReturnSelection(owners.AsReadOnly()));
+			if (!arms.TryGetValue(identity.Syntax, out var alternatives))
+			{
+				alternatives = [];
+				arms.Add(identity.Syntax, alternatives);
+			}
+
+			if (!alternatives.TryAdd(identity.Arm, owners.AsReadOnly()))
+				return null;
 		}
 
-		return result.Count == source.Count ? result.ToImmutable() : null;
+		if (arms.Count != source.Count)
+			return null;
+
+		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		foreach (var (syntax, claim) in source)
+		{
+			if (!arms.TryGetValue(syntax, out var alternatives))
+				return null;
+
+			if (claim.ElseBackings is null)
+			{
+				if (alternatives.Count != 1 || !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Single, out var single))
+					return null;
+
+				result.Add(syntax, new HeapReturnSelection(single));
+				continue;
+			}
+
+			if (alternatives.Count != 2 || !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Then, out var then)
+				|| !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Else, out var otherwise))
+				return null;
+
+			// Only the syntax replay contract comes from the source
+			// adapter. Both backing sets come from the verified graph.
+			result.Add(syntax, new HeapReturnSelection(then, otherwise)
+			{
+				SplitPredecessor = claim.SplitPredecessor,
+				PredecessorStatements = claim.PredecessorStatements
+			});
+		}
+
+		return result.ToImmutable();
 	}
 
 	/// <summary>

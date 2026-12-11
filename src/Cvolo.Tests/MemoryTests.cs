@@ -244,6 +244,15 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ProjectedDescriptorHeapReturnCleanup", "RetainSibling")]
 	[InlineData("LexicalHeapReturnCleanup", "Absent")]
 	[InlineData("CalledHeapReturnCleanup", "Choose")]
+	[InlineData("ReboundHeapReturnCleanup", "Ambiguous")]
+	[InlineData("ReboundHeapReturnCleanup", "AmbiguousWithElse")]
+	[InlineData("ReboundHeapReturnCleanup", "NonAdjacent")]
+	[InlineData("MutableDescriptorHeapReturnCleanup", "SelectNullable")]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "DifferentFields")]
+	[InlineData("BoundAggregateHeapReturn", "BuildDistinct")]
+	[InlineData("BoundAggregateHeapReturn", "BuildMaybe")]
+	[InlineData("ConditionalHeapReturnCleanup", "Build")]
+	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -263,7 +272,19 @@ public sealed class MemoryTests : CompilerTestBase
 			var actual = verified[returned];
 			Assert.NotSame(selection, actual);
 			Assert.Equal(selection.Backings.ToArray(), actual.Backings.ToArray());
-			Assert.Null(actual.ElseBackings);
+			Assert.NotSame(selection.Backings, actual.Backings);
+			Assert.Equal(selection.SplitPredecessor, actual.SplitPredecessor);
+			Assert.Equal(selection.PredecessorStatements.ToArray(), actual.PredecessorStatements.ToArray());
+			if (selection.ElseBackings is null)
+			{
+				Assert.Null(actual.ElseBackings);
+			}
+			else
+			{
+				Assert.NotNull(actual.ElseBackings);
+				Assert.NotSame(selection.ElseBackings, actual.ElseBackings);
+				Assert.Equal(selection.ElseBackings.ToArray(), actual.ElseBackings!.ToArray());
+			}
 		}
 	}
 
