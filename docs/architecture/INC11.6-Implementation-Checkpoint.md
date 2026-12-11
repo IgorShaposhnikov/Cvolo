@@ -23,7 +23,7 @@ Authority: INC 11.6 v0.5.0 R3 + ID1, §§3–8, 12–15, 22–29; joint INC 11.7
 
 ## Remaining implementation boundaries
 
-`MirLowerer` deliberately returns unavailable results for unsupported operations; these are not proof of source rejection. Known explicit gates include unreachable statement lowering, cleanup without represented normal exit, nonreturning cleanup and selected try regions without checked alternatives. A complete valid-body inventory must establish which are reachable from accepted source and prioritize the affected families.
+`MirLowerer` deliberately returns unavailable results for unsupported operations; these are not proof of source rejection. Ordinary lexical regions now omit validated suffixes after a definite return or jump, including two-sided terminating branches and non-breakable blocks; the corresponding MIR and O0/O3 tests await CI. Remaining explicit gates include other unreachable statement shapes (including selected try plans), cleanup without represented normal exit, nonreturning cleanup and selected try regions without checked alternatives. A complete valid-body inventory must establish which are reachable from accepted source and prioritize the affected families.
 
 The driver still prepares executable try/catch projections and uses the LLVM code generator. Passing native compatibility fixtures does not establish that the production backend consumes verified MIR. Do not count legacy output as evidence of executable MIR authority. Preserve existing test expectations and compare exact D06/P02 and D09/P05 traces and diagnostics independently; complete full corpus and production verification before declaring normative closure.
 
