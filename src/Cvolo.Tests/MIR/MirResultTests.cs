@@ -283,6 +283,48 @@ public sealed class MirResultTests : CompilerTestBase
 		Assert.Empty(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()));
 	}
 
+	/// <summary>
+	/// Selected catch seams remain in their lexical activation instead of
+	/// becoming ordinary source pattern tests. Loop continuations leave
+	/// the iteration scope and retain the existing bound loop target.
+	/// </summary>
+	[Theory]
+	[InlineData("Branch", false)]
+	[InlineData("Loop", true)]
+	[InlineData("WithDefer", false)]
+	public void CatchSeamsPreserveLexicalActivation(string name, bool loop)
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCatchLexicalScopes.cvl", name);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var source = graph.Blocks[branch.Result.Block.Ordinal];
+		Assert.IsType<MirInvoke>(Instruction(graph, branch.Result));
+		Assert.Equal(catcher.Type, Assert.IsType<MirResultPayload>(graph.Blocks[branch.Ok.Target.Ordinal].Instructions[0]).Type);
+		var success = Assert.IsType<MirGoto>(graph.Blocks[branch.Ok.Target.Ordinal].Terminator).Edge;
+		var failure = Assert.IsType<MirGoto>(graph.Blocks[branch.Err.Target.Ordinal].Terminator).Edge;
+		Assert.Equal(success.Target, failure.Target);
+		var join = graph.Blocks[success.Target.Ordinal];
+		Assert.Equal(source.Scope, join.Scope);
+		Assert.Equal(catcher.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+
+		if (loop)
+		{
+			var iteration = Assert.Single(hir.Operations.OfType<HirWhile>());
+			Assert.Equal(iteration.Body.Id, source.Scope);
+			var continuation = Assert.IsType<MirGoto>(join.Terminator).Edge;
+			Assert.Contains(iteration.Body.Id, continuation.ExitedScopes);
+		}
+		else if (name == "WithDefer")
+		{
+			Assert.Single(hir.Operations.OfType<HirDefer>());
+			Assert.IsType<MirEnterCleanup>(join.Terminator);
+		}
+		else
+		{
+			Assert.Equal(Assert.Single(hir.Operations.OfType<HirIf>()).Then.Id, source.Scope);
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);

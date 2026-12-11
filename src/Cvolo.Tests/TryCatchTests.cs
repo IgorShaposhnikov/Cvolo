@@ -144,6 +144,22 @@ public sealed class TryCatchTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Nested branches and loop activations retain the selected catch seam.
+	/// An enclosing defer executes after the fallback and subsequent work.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CatchInLexicalScopesPreservesControlAndCleanup(string optimization)
+	{
+		const string file = "TryCatch/BoundCatchLexicalScopes.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundCatchLexicalScopes", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
 	[Fact]
 	public void CatchExpressionRejectsAnUnattributedResultLookalike()
 	{

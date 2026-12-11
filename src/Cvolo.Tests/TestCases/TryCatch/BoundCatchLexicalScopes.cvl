@@ -1,0 +1,98 @@
+/// <summary>
+/// Feature: Selected catch seams inside lexical branch and loop blocks
+/// retain their activation and compose with an enclosing defer.
+/// </summary>
+[Error]
+enum LexicalFailure : int
+{
+    Failed = 1
+}
+
+global var int trace = 0;
+
+void Record(int digit)
+{
+    trace = trace * 10 + digit;
+}
+
+Result<int, LexicalFailure> Read(int input)
+{
+    Record(1);
+    if (input < 0)
+    {
+        return Result<int, LexicalFailure> { Err: LexicalFailure.Failed };
+    }
+
+    return Result<int, LexicalFailure> { Ok: input };
+}
+
+int Recover()
+{
+    Record(2);
+    return 7;
+}
+
+int Branch(bool enabled)
+{
+    if (enabled)
+    {
+        return Read(-1) catch Recover();
+    }
+
+    return 0;
+}
+
+int Loop()
+{
+    var int index = -1;
+    var int total = 0;
+    while (index < 1)
+    {
+        int value = Read(index) catch Recover();
+        total = total + value;
+        index = index + 1;
+    }
+
+    return total;
+}
+
+int WithDefer(int input)
+{
+    defer Record(4);
+    int value = Read(input) catch Recover();
+    Record(3);
+    return value;
+}
+
+int main()
+{
+    if (Branch(false) != 0 || trace != 0)
+    {
+        return 1;
+    }
+
+    if (Branch(true) != 7 || trace != 12)
+    {
+        return 2;
+    }
+
+    trace = 0;
+    if (Loop() != 7 || trace != 121)
+    {
+        return 3;
+    }
+
+    trace = 0;
+    if (WithDefer(-1) != 7 || trace != 1234)
+    {
+        return 4;
+    }
+
+    trace = 0;
+    if (WithDefer(5) != 5 || trace != 134)
+    {
+        return 5;
+    }
+
+    return 0;
+}

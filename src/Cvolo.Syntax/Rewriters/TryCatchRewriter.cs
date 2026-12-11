@@ -77,8 +77,7 @@ public sealed class TryCatchRewriter(
 				if (CanDeferToBinding(function))
 					_deferredTries.UnionWith(Descendants(function.Body).OfType<TryStatementSyntax>());
 
-				if (CanDeferCatchSeams(function))
-					_deferredCatchSeams.UnionWith(function.Body.Statements.Where(statement => GetCatchSeam(statement) is not null));
+				_deferredCatchSeams.UnionWith(SelectDeferredCatchSeams(function));
 			}
 		}
 
@@ -167,23 +166,34 @@ public sealed class TryCatchRewriter(
 	}
 
 	/// <summary>
-	/// Keep complete direct catch seams in concrete free bodies until binding.
-	/// Cleanup-spliced, nested and specialized seams retain the legacy route
-	/// until their source/generated body identities are migrated.
+	/// Retains complete statement seams in concrete lexical blocks, including
+	/// branches and loop bodies. Literal non-return seams can coexist with
+	/// enclosing defers: no catch is cloned into a cleanup or rewritten as an
+	/// inferred return temporary. Other compositions retain the legacy route.
 	/// </summary>
-	private static bool CanDeferCatchSeams(FunctionDeclarationSyntax function)
+	private static IReadOnlyList<SyntaxNode> SelectDeferredCatchSeams(FunctionDeclarationSyntax function)
 	{
 		if (!function.HasBody || function.GenericParameters.Count != 0)
-			return false;
+			return [];
 
 		var nodes = Descendants(function.Body).ToArray();
-		if (nodes.Any(node => node is TryStatementSyntax or DeferStatementSyntax or LambdaExpressionSyntax))
-			return false;
+		if (nodes.Any(node => node is TryStatementSyntax or LambdaExpressionSyntax))
+			return [];
 
-		var seams = function.Body.Statements.Select(GetCatchSeam).OfType<CatchExpressionSyntax>().ToArray();
-		return seams.Length > 0 && nodes.OfType<CatchExpressionSyntax>().Count() == seams.Length
-			&& function.Body.Statements.All(statement => statement is not ExpressionStatementSyntax
-				{ Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax, Left: not IdentifierExpressionSyntax } });
+		var seams = nodes.OfType<BlockStatementSyntax>().SelectMany(block => block.Statements)
+			.Where(statement => GetCatchSeam(statement) is not null).ToArray();
+		if (seams.Length == 0 || nodes.OfType<CatchExpressionSyntax>().Count() != seams.Length
+			|| seams.Any(statement => statement is ExpressionStatementSyntax
+				{ Expression: BinaryExpressionSyntax { Operator: "=", Right: CatchExpressionSyntax, Left: not IdentifierExpressionSyntax } })
+			|| seams.Any(statement => Descendants(GetCatchSeam(statement)!).OfType<CatchExpressionSyntax>().Skip(1).Any()))
+			return [];
+
+		var defers = nodes.OfType<DeferStatementSyntax>().ToArray();
+		if (defers.Length > 0 && (seams.Any(statement => statement is ReturnStatementSyntax || GetCatchSeam(statement)!.Lambda is not null)
+			|| defers.Any(defer => Descendants(defer).OfType<CatchExpressionSyntax>().Any())))
+			return [];
+
+		return seams;
 	}
 
 	/// <summary>
