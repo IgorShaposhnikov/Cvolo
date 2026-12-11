@@ -88,7 +88,14 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundBorrowedCallEffects.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		// Require actual represented bodies, rather than attributing a
+		// missing summary to the caller's alias substitution.
+		var target = Lower(context, "Update");
+		var forwarding = Lower(context, "Forward");
+		var forwarded = Assert.Single(forwarding.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()));
+		Assert.Equal(target.Signature.Callable, forwarded.Selection.Signature.Callable);
 		var effects = MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys);
+		Assert.Equal(0, Assert.Single(effects.WrittenParameters(forwarding, forwarded)!));
 		var graph = Lower(context, "Calculate");
 		var block = Assert.Single(graph.Blocks);
 		var call = Assert.Single(block.Instructions.OfType<MirInvoke>());

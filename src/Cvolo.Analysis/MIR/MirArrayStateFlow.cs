@@ -173,7 +173,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 		internal bool Equivalent(Snapshot other)
 		{
-			return SameFacts(Locals, other.Locals) && SameFacts(Values, other.Values)
+			return SameLocalFacts(Locals, other.Locals) && SameFacts(Values, other.Values)
 				&& SameFacts(PendingCaptures, other.PendingCaptures) && Exposed.SetEquals(other.Exposed)
 				&& SameFacts(Suspended, other.Suspended) && Origins.Equivalent(other.Origins);
 		}
@@ -193,6 +193,17 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			}
 
 			return result.ToImmutable();
+		}
+
+		/// <summary>
+		/// Absent local facts denote Unknown, just like an explicit
+		/// invalidated mask. Pending captures and suspended values retain
+		/// their distinct presence semantics in the other comparisons.
+		/// </summary>
+		private static bool SameLocalFacts(ImmutableDictionary<HirLocalId, Mask> left, ImmutableDictionary<HirLocalId, Mask> right)
+		{
+			return left.Keys.Union(right.Keys).All(key =>
+				left.GetValueOrDefault(key, Mask.Unknown).Equivalent(right.GetValueOrDefault(key, Mask.Unknown)));
 		}
 
 		private static bool SameFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right) where TKey : notnull

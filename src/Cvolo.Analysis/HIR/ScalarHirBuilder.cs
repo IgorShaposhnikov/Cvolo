@@ -2901,8 +2901,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private HirBorrow? BindBorrow(BorrowExpressionSyntax borrow, TypeIdentity type)
 	{
 		if (_shapes.GetValueOrDefault(type) is not HirReferenceShape shape
-			|| shape.IsMutable != borrow.IsMutable || BindPlace(borrow.Expression) is not { } place
-			|| !place.Type.Equals(shape.Referent) || shape.IsMutable && !place.IsWritable)
+			|| shape.IsMutable != borrow.IsMutable || BindPlace(borrow.Expression) is not { } place)
+			return null;
+
+		// Reborrowing a checked reference binding selects its referent,
+		// not the storage containing the reference descriptor. Retain
+		// the existing capability of that evaluated handle.
+		if (!place.Type.Equals(shape.Referent) && _shapes.GetValueOrDefault(place.Type) is HirReferenceShape source
+			&& source.Referent.Equals(shape.Referent))
+		{
+			var reference = Add(new HirLoad(NextId(), place.Origin, place.Type, place.Id));
+			if (Dereference(reference) is not { } referent)
+				return null;
+
+			place = referent;
+		}
+
+		if (!place.Type.Equals(shape.Referent) || shape.IsMutable && !place.IsWritable)
 			return null;
 
 		if (!context.ResolvedCapturedIndexLoans.TryGetValue(borrow, out var selected))
