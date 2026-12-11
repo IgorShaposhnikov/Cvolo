@@ -1066,6 +1066,8 @@ internal sealed class MirLowerer
 			HirOptionalField field => _builder.AppendValue(new MirValueField(chain.Origin, chain.MemberType, payload, field.Ordinal)),
 			HirOptionalMethod method => _builder.AppendValue(new MirOptionalInvoke(chain.Origin, chain.MemberType,
 				method.Signature, payload, chain.Arguments.Select(LowerValue).ToImmutableArray())),
+			HirOptionalDelegate callable => _builder.AppendValue(new MirDelegateInvoke(chain.Origin, chain.MemberType,
+				callable.Selection, payload, chain.Arguments.Select(LowerValue).ToImmutableArray(), null)),
 			_ => throw Unsupported(chain)
 		};
 
@@ -1939,6 +1941,12 @@ internal sealed class MirLowerer
 			case HirUnary unary:
 				return LowerUnary(unary);
 
+			case HirUserUnary unary:
+				return LowerUserOperator(unary.Origin, unary.Signature, unary.Operand);
+
+			case HirUserBinary binary:
+				return LowerUserOperator(binary.Origin, binary.Signature, binary.Left, binary.Right);
+
 			case HirMutation mutation:
 				return LowerMutation(mutation);
 
@@ -2000,6 +2008,29 @@ internal sealed class MirLowerer
 			default:
 				throw Unsupported(operation);
 		}
+	}
+
+	/// <summary>
+	/// A callable operator is an ordinary receiverless associated invocation.
+	/// HIR already selected its signature and converted its operands; MIR
+	/// neither resolves the spelling again nor applies another conversion.
+	/// </summary>
+	private MirValueId LowerUserOperator(HirOrigin origin, HirSignature signature, params HirOperationId[] operands)
+	{
+		var arguments = ImmutableArray.CreateBuilder<MirValueId>(operands.Length);
+		var effective = ImmutableArray.CreateBuilder<HirCallArgument>(operands.Length);
+		for (var index = 0; index < operands.Length; index++)
+		{
+			var operand = operands[index];
+			var parameter = signature.Parameters[index];
+			arguments.Add(LowerValue(operand));
+			effective.Add(new HirCallArgument(index, parameter.Type, parameter.PassingMode,
+				_source.GetOperation(operand).Origin, null, null));
+		}
+
+		var selection = new HirCallSelection(signature, CallableKind.Associated, 0, false, false, false,
+			operands.Length, effective.MoveToImmutable());
+		return _builder.AppendValue(new MirInvoke(origin, signature.ReturnType, selection, arguments.MoveToImmutable()));
 	}
 
 	/// <summary>

@@ -3125,9 +3125,10 @@ internal sealed class ExpressionValidator(
 			memberType = fieldType;
 		}
 
-		var exactMethodArguments = allArgumentsTyped && method is not null
-			&& method.DeclaredParameterStart == 1 && method.Parameters.Count == argumentTypes.Count + 1
-			&& method.Parameters.Skip(1).Select(parameter => parameter.Type).SequenceEqual(argumentTypes);
+		var exactMethodArguments = allArgumentsTyped
+			&& (method is not null && method.DeclaredParameterStart == 1 && method.Parameters.Count == argumentTypes.Count + 1
+				&& method.Parameters.Skip(1).Select(parameter => parameter.Type).SequenceEqual(argumentTypes)
+				|| delegateType is not null && delegateType.Parameters.Select(parameter => parameter.Type).SequenceEqual(argumentTypes));
 
 		// A `void` member produces no value at all: no Option<void> is synthesized, so the None
 		// branch is a plain no-op.
@@ -3761,6 +3762,16 @@ internal sealed class ExpressionValidator(
 	/// </summary>
 	public void CheckDelegateValue(ExpressionSyntax expr, DelegateTypeSymbol delegateType, SymbolTable scope)
 	{
+		CheckDelegateValue(expr, delegateType, scope, out _);
+	}
+
+	/// <summary>
+	/// Exposes the actual type of an already typed delegate operand to
+	/// aggregate binding. Contextual conversions remain separate facts.
+	/// </summary>
+	private void CheckDelegateValue(ExpressionSyntax expr, DelegateTypeSymbol delegateType, SymbolTable scope, out TypeSymbol? valueType)
+	{
+		valueType = null;
 		if (expr is UnaryExpressionSyntax { Operator: "&" } functionAddress
 			&& IsFunctionAddressOperand(functionAddress.Operand, scope))
 		{
@@ -3835,6 +3846,7 @@ internal sealed class ExpressionValidator(
 			var actualType = GetType(expr, scope);
 			if (actualType is DelegateTypeSymbol actualDelegate)
 			{
+				valueType = actualDelegate;
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
 				if (actualDelegate.IsNative != delegateType.IsNative)
 				{
@@ -3935,6 +3947,7 @@ internal sealed class ExpressionValidator(
 				$"Cannot initialize private field '{init.MemberName}' using an external struct literal. Use an authorized constructor within the type's defining package module boundary.", DiagnosticIds.PrivateFieldLiteralInit);
 		}
 
+		TypeSymbol? delegateValueType = null;
 		if (init.Expression is DefaultExpressionSyntax slotDefault)
 		{
 			// A default expression directly occupying a field slot is
@@ -3949,7 +3962,7 @@ internal sealed class ExpressionValidator(
 		}
 		else if (field.Type is DelegateTypeSymbol delegateFieldType)
 		{
-			CheckDelegateValue(init.Expression, delegateFieldType, scope);
+			CheckDelegateValue(init.Expression, delegateFieldType, scope, out delegateValueType);
 		}
 		else
 		{
@@ -3981,8 +3994,11 @@ internal sealed class ExpressionValidator(
 		if (context.HasInvalidAggregateMembers(unionType.Name, isUnion: true))
 			return null;
 
+		// Delegate validation can supply an exact already typed value without
+		// rechecking the expression or changing contextual conversion rules.
+		var selectedType = delegateValueType ?? initType;
 		if (!unionType.Identity.IsDependent
-			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && initType is not null && field.Type.Equals(initType))
+			&& context.Diagnostics.Diagnostics.Count == diagnosticCount && selectedType is not null && field.Type.Equals(selectedType))
 		{
 			var ordinal = Array.IndexOf(unionType.Fields.ToArray(), field);
 			if (ordinal >= 0)

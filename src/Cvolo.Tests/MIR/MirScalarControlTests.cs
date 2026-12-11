@@ -168,6 +168,167 @@ public sealed class MirScalarControlTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 	}
 
+	/// <summary>
+	/// User operators retain the exact selected signatures and reuse
+	/// ordinary invocation after each operand has been evaluated once.
+	/// </summary>
+	[Theory]
+	[InlineData("Calculate", 3)]
+	[InlineData("Compound", 1)]
+	public void UserOperatorsLowerToSelectedInvocations(string function, int operatorCount)
+	{
+		var (hir, graph) = Lower("OperatorOverloads/BoundMirOperatorOrder.cvl", function);
+		var operators = hir.Operations.Where(operation => operation is HirUserBinary or HirUserUnary).ToArray();
+		Assert.Equal(operatorCount, operators.Length);
+		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
+		foreach (var operation in operators)
+		{
+			var signature = operation switch
+			{
+				HirUserBinary binary => binary.Signature,
+				HirUserUnary unary => unary.Signature,
+				_ => throw new InvalidOperationException()
+			};
+			var call = Assert.Single(calls, candidate => candidate.Origin == operation.Origin
+				&& candidate.Selection.Signature.Callable.Equals(signature.Callable));
+			Assert.Same(signature, call.Selection.Signature);
+			Assert.Null(call.Receiver);
+			Assert.Equal(signature.Parameters.Length, call.Arguments.Length);
+			Assert.Equal(signature.Parameters.Select(parameter => parameter.Type),
+				call.Arguments.Select(argument => Assert.IsAssignableFrom<MirValueInstruction>(Value(graph, argument)).Type));
+		}
+
+		foreach (var source in hir.Operations.OfType<HirCall>())
+		{
+			Assert.Single(calls, call => ReferenceEquals(call.Selection, source.Selection));
+		}
+	}
+
+	/// <summary>
+	/// The overload's float parameter receives the already selected
+	/// conversion. Reversing operands of an otherwise well-typed binary
+	/// overload must fail the same evaluation-order check as a direct call.
+	/// </summary>
+	[Fact]
+	public void OperatorInvocationPreservesConversionAndOrder()
+	{
+		var (hir, graph) = Lower("BinaryBinding/Operators/BoundOperatorBody.cvl", "Calculate");
+		var multiply = Assert.Single(hir.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "*");
+		var calls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()).ToArray();
+		var selected = Assert.Single(calls, call => ReferenceEquals(call.Selection.Signature, multiply.Signature));
+		var conversion = Assert.IsType<MirFloatingConvert>(Value(graph, selected.Arguments[1]));
+		Assert.Equal(TypeSymbol.Float.Identity, conversion.Type);
+
+		var add = Assert.Single(hir.Operations.OfType<HirUserBinary>(), operation => operation.Operator == "+");
+		var invocation = Assert.Single(calls, call => ReferenceEquals(call.Selection.Signature, add.Signature));
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(invocation));
+		var invalid = invocation with { Arguments = [invocation.Arguments[1], invocation.Arguments[0]] };
+		block = block with { Instructions = block.Instructions.SetItem(block.Instructions.IndexOf(invocation), invalid) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
+	}
+
+	/// <summary>
+	/// The argument-producing calls are on the Some edge only. Their
+	/// selected aggregate identities and source order survive lowering.
+	/// </summary>
+	[Fact]
+	public void OptionalAggregateArgumentsRemainOnSomeEdge()
+	{
+		var (hir, graph) = Lower("OptionalChaining/BoundAggregateChain/BoundAggregateChain.cvl", "ReadOptionalBox");
+		var source = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var none = graph.Blocks[branch.None.Target.Ordinal];
+		var invoke = Assert.Single(some.Instructions.OfType<MirOptionalInvoke>());
+		var method = Assert.IsType<HirOptionalMethod>(source.Member);
+		Assert.Same(method.Signature, invoke.Signature);
+		Assert.Equal(2, invoke.Arguments.Length);
+		Assert.Equal(some.Id, invoke.Arguments[0].Block);
+		Assert.Equal(some.Id, invoke.Arguments[1].Block);
+		Assert.True(invoke.Arguments[0].Ordinal < invoke.Arguments[1].Ordinal);
+		Assert.IsType<HirStructShape>(graph.StorageShapes[Assert.IsType<MirInvoke>(Value(graph, invoke.Arguments[0])).Type]);
+		Assert.IsType<HirStructShape>(graph.StorageShapes[Assert.IsType<MirInvoke>(Value(graph, invoke.Arguments[1])).Type]);
+		Assert.Empty(none.Instructions.OfType<MirInvoke>());
+		Assert.Empty(none.Instructions.OfType<MirOptionalInvoke>());
+		var invalid = invoke with { Arguments = [invoke.Arguments[1], invoke.Arguments[0]] };
+		some = some with { Instructions = some.Instructions.SetItem(some.Instructions.IndexOf(invoke), invalid) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(some.Id.Ordinal, some) }));
+	}
+
+	/// <summary>
+	/// Optional delegate invocation uses the guarded payload directly as
+	/// the callable value, with arguments evaluated only on Some.
+	/// Void invocations do not form an Option result.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadOptionalHandler", false)]
+	[InlineData("ObserveOptionalHandler", true)]
+	public void OptionalDelegateUsesGuardedCallable(string name, bool returnsVoid)
+	{
+		var (hir, graph) = Lower("OptionalChaining/BoundDelegateChain/BoundDelegateChain.cvl", name);
+		var chain = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
+		var selected = Assert.IsType<HirOptionalDelegate>(chain.Member);
+		var formation = Assert.Single(hir.Operations.OfType<HirOptionValue>(), value => value.Payload.HasValue);
+		var formedCallable = Assert.IsType<HirLocalReference>(hir.GetOperation(formation.Payload!.Value));
+		var shape = Assert.IsType<HirOptionShape>(hir.StorageShapes[formation.Type]);
+		Assert.Equal(shape.SomeOrdinal, formation.VariantOrdinal);
+		Assert.Equal(shape.Payload, formedCallable.Type);
+		Assert.Equal(selected.Selection.Signature.Callable, formedCallable.Type);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var none = graph.Blocks[branch.None.Target.Ordinal];
+		var invocation = Assert.Single(some.Instructions.OfType<MirDelegateInvoke>());
+		Assert.Same(selected.Selection, invocation.Selection);
+		Assert.Null(invocation.NativeAbi);
+		var payload = Assert.IsType<MirOptionPayload>(Value(graph, invocation.Callable));
+		Assert.Equal(branch.Option, payload.Option);
+		Assert.Equal(payload.Type, invocation.Selection.Signature.Callable);
+		Assert.Equal(2, invocation.Arguments.Length);
+		Assert.All(invocation.Arguments, argument =>
+		{
+			Assert.Equal(some.Id, argument.Block);
+			Assert.True(invocation.Callable.Ordinal < argument.Ordinal);
+			Assert.IsType<MirInvoke>(Value(graph, argument));
+		});
+		Assert.Empty(none.Instructions.OfType<MirInvoke>());
+		Assert.Empty(none.Instructions.OfType<MirDelegateInvoke>());
+		Assert.Equal(returnsVoid, !some.Instructions.OfType<MirTaggedValue>().Any());
+		var invalid = invocation with { Arguments = [invocation.Arguments[1], invocation.Arguments[0]] };
+		some = some with { Instructions = some.Instructions.SetItem(some.Instructions.IndexOf(invocation), invalid) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(some.Id.Ordinal, some) }));
+	}
+
+	/// <summary>
+	/// Each selected arm passes its actual nominal value to the typed
+	/// join. The other arm's invocation is neither eager nor duplicated.
+	/// </summary>
+	[Theory]
+	[InlineData("ChoosePoint")]
+	[InlineData("ChooseColor")]
+	[InlineData("ChooseOption")]
+	public void ConditionalAggregateJoinsActualBranchValues(string function)
+	{
+		var (hir, graph) = Lower("Flow/BoundConditionalValues.cvl", function);
+		var source = Assert.Single(hir.Operations.OfType<HirConditional>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var thenCall = Assert.Single(then.Instructions.OfType<MirInvoke>());
+		var elseCall = Assert.Single(otherwise.Instructions.OfType<MirInvoke>());
+		Assert.Equal(source.Type, thenCall.Type);
+		Assert.Equal(source.Type, elseCall.Type);
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		Assert.Same(thenCall, Value(graph, Assert.Single(thenEdge.Arguments)));
+		Assert.Same(elseCall, Value(graph, Assert.Single(elseEdge.Arguments)));
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		Assert.Equal(source.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		Assert.DoesNotContain(graph.Blocks.SelectMany(block => block.Instructions), instruction => instruction is MirFormDefault);
+		var invalid = then with { Terminator = new MirGoto(then.Terminator.Origin, thenEdge with { Arguments = [] }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(then.Id.Ordinal, invalid) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);

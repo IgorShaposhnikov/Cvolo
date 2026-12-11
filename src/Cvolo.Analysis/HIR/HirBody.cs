@@ -231,6 +231,7 @@ internal sealed record HirOptionValue(HirOperationId Id, HirOrigin Origin, TypeI
 internal abstract record HirOptionalMember;
 internal sealed record HirOptionalField(int Ordinal) : HirOptionalMember;
 internal sealed record HirOptionalMethod(HirSignature Signature) : HirOptionalMember;
+internal sealed record HirOptionalDelegate(HirCallSelection Selection) : HirOptionalMember;
 
 /// <summary>
 /// Evaluates Receiver once. Only Some projects the field or invokes the

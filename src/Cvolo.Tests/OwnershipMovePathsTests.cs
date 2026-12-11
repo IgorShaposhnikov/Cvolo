@@ -25,6 +25,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The returned array retains its actual live slots through lexical
+	/// cleanup. The removed element is destroyed before the deferred action;
+	/// the remaining element belongs to the caller.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void StagedArrayReturnExecutesCleanupOnce(string optimization)
+	{
+		const string name = "BoundStagedArrayReturn";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("2\n9\n1", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Field state must reflect the actual branch and be initialized on
 	/// each loop activation; replacement drops only the still-live value.
 	/// </summary>

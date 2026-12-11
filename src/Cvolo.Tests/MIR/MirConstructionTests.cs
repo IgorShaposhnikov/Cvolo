@@ -129,6 +129,49 @@ public sealed class MirConstructionTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, invalid) }));
 	}
 
+	/// <summary>
+	/// Recursive default formation retains the actual aggregate element
+	/// and its canonical tagged Option, not a scalar zero-filled array.
+	/// </summary>
+	[Fact]
+	public void AggregateArrayDefaultRetainsLogicalElementShape()
+	{
+		var (hir, graph) = Lower("ContextualDefault/BoundAggregateArray.cvl", "Calculate");
+		var source = Assert.Single(hir.Operations.OfType<HirFormDefault>());
+		var formation = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirFormDefault>()));
+		Assert.Equal(source.Type, formation.Type);
+		Assert.Equal(source.Formation, formation.Formation);
+		var array = Assert.IsType<HirArrayShape>(graph.StorageShapes[formation.Type]);
+		Assert.Equal(3, array.Extent);
+		var element = Assert.IsType<HirStructShape>(graph.StorageShapes[array.Element]);
+		Assert.IsType<HirOptionShape>(graph.StorageShapes[element.Fields[0].Type]);
+		Assert.True(HirDefaultRecipe.IsSupported(array.Type, graph.StorageShapes));
+		var indices = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirIndexAddress>()).ToArray();
+		Assert.NotEmpty(indices);
+		Assert.All(indices, index =>
+		{
+			Assert.Equal(array.Element, index.Type);
+			Assert.Equal(array.Extent, index.Extent);
+		});
+	}
+
+	/// <summary>
+	/// Nominal enum array elements are formed and projected with their
+	/// declaration identity rather than the underlying integer type.
+	/// </summary>
+	[Fact]
+	public void EnumArrayRetainsNominalElementType()
+	{
+		var (_, graph) = Lower("ContextualDefault/BoundAggregateArray.cvl", "SelectEnum");
+		var array = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirArrayValue>()));
+		var shape = Assert.IsType<HirArrayShape>(graph.StorageShapes[array.Type]);
+		Assert.IsType<HirEnumShape>(graph.StorageShapes[shape.Element]);
+		Assert.All(array.Elements, operand =>
+			Assert.Equal(shape.Element, Assert.IsType<MirEnumConstant>(Value(graph, operand)).Type));
+		var projection = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirIndexAddress>()));
+		Assert.Equal(shape.Element, projection.Type);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);

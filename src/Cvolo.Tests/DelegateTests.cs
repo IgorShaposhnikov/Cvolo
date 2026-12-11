@@ -46,6 +46,24 @@ public sealed class DelegateTests : CompilerTestBase
 		Assert.Equal(expected.Replace("\r\n", "\n").Trim(), runStdout.Replace("\r\n", "\n").Trim());
 	}
 
+	/// <summary>
+	/// Safe aggregate arguments and results use the existing thunk ABI
+	/// at either optimization level.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void AggregateDelegatesExecute(string optimization)
+	{
+		const string name = "BoundAggregateDelegates";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("7\n5\n1", output.Replace("\r\n", "\n").Trim());
+	}
+
 	// A bound-method delegate stores a context pointer to its receiver, which would need an
 	// exclusive mutable borrow-lock for the delegate's whole live range. That contract is not
 	// defined yet, so conversion must fail with CVL1322 whenever the selected method's effective

@@ -256,16 +256,33 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Freezes non-owning scalar array storage from its bound declaration type.
+	/// Freezes finite non-owning array storage using the existing logical
+	/// payload domain, including nominal enum and aggregate elements.
 	/// Owned arrays are admitted only through CaptureOwnedStorage.
 	/// </summary>
 	private bool CaptureFixedArray(TypeSymbol type)
 	{
-		if (type is not ArrayTypeSymbol { Size: > 0 } array || !IsScalar(array.ElementType))
+		if (type is not ArrayTypeSymbol { Size: > 0 } array)
 			return false;
 
-		_shapes.TryAdd(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
-		return true;
+		if (_shapes.TryGetValue(type.Identity, out var existing))
+			return existing is HirArrayShape && !IsOwnedStorage(type.Identity);
+
+		if (!_activeShapes.Add(type.Identity))
+			return false;
+
+		try
+		{
+			if (!CaptureOptionPayload(array.ElementType))
+				return false;
+
+			_shapes.Add(type.Identity, new HirArrayShape(type.Identity, array.ElementType.Identity, array.Size));
+			return true;
+		}
+		finally
+		{
+			_activeShapes.Remove(type.Identity);
+		}
 	}
 
 	/// <summary>
@@ -303,7 +320,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private bool CaptureRawPointer(TypeSymbol type)
 	{
 		if (type is not RawPointerTypeSymbol pointer
-			|| !(pointer.ElementType.Equals(TypeSymbol.Void) || IsScalar(pointer.ElementType) || CaptureFixedArray(pointer.ElementType)))
+			|| !(pointer.ElementType.Equals(TypeSymbol.Void) || IsScalar(pointer.ElementType)
+				|| pointer.ElementType is ArrayTypeSymbol array && IsScalar(array.ElementType) && CaptureFixedArray(array)))
 			return false;
 
 		_shapes.TryAdd(type.Identity, new HirRawPointerShape(type.Identity, pointer.ElementType.Identity));
@@ -345,8 +363,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Freezes the selected nominal safe delegate signature. Only scalar
-	/// parameters and scalar or void results are admitted in this slice.
+	/// Freezes the nominal delegate signature. Safe delegates transport
+	/// finite copyable values; native delegates retain their scalar ABI.
 	/// </summary>
 	private bool CaptureDelegate(TypeSymbol type)
 	{
@@ -355,8 +373,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		if (type is not DelegateTypeSymbol callable || type.Identity.IsDependent
 			|| callable.IsTemplate && !callable.IsInstantiation || callable.OpenApplication is not null
-			|| callable.ReturnType != TypeSymbol.Void && !IsScalar(callable.ReturnType)
-			|| callable.Parameters.Any(parameter => !IsScalar(parameter.Type) || parameter.HasDefault))
+			|| callable.ReturnType != TypeSymbol.Void && !CaptureDelegateValue(callable.ReturnType, callable.IsNative)
+			|| callable.Parameters.Any(parameter => parameter.HasDefault || !CaptureDelegateValue(parameter.Type, callable.IsNative)))
 			return false;
 
 		AbiSignatureIdentity? nativeAbi = null;
@@ -372,6 +390,15 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		_shapes.Add(type.Identity, new HirDelegateShape(type.Identity, callable.ReturnType.Identity,
 			[.. callable.Parameters.Select(parameter => parameter.Type.Identity)], nativeAbi));
 		return true;
+	}
+
+	/// <summary>
+	/// Captures only the finite value domain selected for this callable
+	/// representation. No new native or partial-owner ABI is inferred.
+	/// </summary>
+	private bool CaptureDelegateValue(TypeSymbol type, bool native)
+	{
+		return native ? IsScalar(type) : CaptureOptionPayload(type) && HirCopyableCallValue.Supports(type.Identity, _shapes);
 	}
 
 	/// <summary>
@@ -558,7 +585,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			var parameter = lambda.Parameters[index];
 			var type = binding.ParameterTypes[index];
-			if (!IsScalar(type) || !AddLocal(parameter.Name, type, parameter, true, false, out _))
+			if (!CaptureDelegateValue(type, native: false) || !AddLocal(parameter.Name, type, parameter, true, false, out _))
 				return null;
 
 			parameters.Add(new HirParameter(type.Identity, null));
@@ -678,7 +705,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		try
 		{
-			if (!(option.IsNpoEligible ? CaptureReference(some.Type) : CaptureTaggedPayload(some.Type)))
+			if (!(option.IsNpoEligible ? CaptureReference(some.Type)
+				: some.Type is DelegateTypeSymbol { IsNative: false } ? CaptureDelegate(some.Type) : CaptureTaggedPayload(some.Type)))
 				return false;
 
 			var fields = option.Fields.ToArray();
@@ -3262,7 +3290,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		if (!context.ResolvedOptionalChains.TryGetValue(syntax, out var selected) || !selected.IsSuccess
 			|| selected.OptionType is not { } option || !CaptureOption(option)
 			|| selected.ReceiverType is not { } receiverType || !receiverType.Identity.Equals(option.Identity)
-			|| selected.PayloadType is not { } payload || _shapes.GetValueOrDefault(payload.Identity) is not HirStructShape
+			|| selected.PayloadType is not { } payload
+			|| _shapes.GetValueOrDefault(payload.Identity) is not (HirStructShape or HirDelegateShape { NativeAbi: null })
 			|| selected.MemberType is not { } memberType || selected.ResultType is not { } result || !IsReturnStorage(result)
 			|| selected.Lifts != (memberType != TypeSymbol.Void)
 			|| BindValue(syntax.Receiver) is not { } receiver || !receiver.Type.Equals(option.Identity))
@@ -3270,7 +3299,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		HirOptionalMember member;
 		var arguments = ImmutableArray.CreateBuilder<HirOperationId>();
-		if (selected.MemberKind == OptionalChainMemberKind.Field && selected.FieldOrdinal is { } ordinal && !syntax.IsInvocation)
+		if (selected.MemberKind == OptionalChainMemberKind.Field && selected.FieldOrdinal is { } ordinal && !syntax.IsInvocation
+			&& _shapes.GetValueOrDefault(payload.Identity) is HirStructShape)
 		{
 			member = new HirOptionalField(ordinal);
 		}
@@ -3284,13 +3314,38 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			for (var index = 0; index < written.Count; index++)
 			{
 				var parameter = method.Parameters[index + 1];
-				if (!IsScalar(parameter.Type) || BindValue(written[index]) is not { } argument || !argument.Type.Equals(parameter.Type.Identity))
+				if (!CaptureOptionPayload(parameter.Type) || !HirCopyableCallValue.Supports(parameter.Type.Identity, _shapes)
+					|| BindValue(written[index]) is not { } argument || !argument.Type.Equals(parameter.Type.Identity))
 					return null;
 
 				arguments.Add(argument.Id);
 			}
 
 			member = new HirOptionalMethod(Signature(method));
+		}
+		else if (selected.MemberKind == OptionalChainMemberKind.DelegateInvoke && selected.HasExactMethodArguments
+			&& selected.DelegateType is { IsNative: false } target && target.Identity.Equals(payload.Identity)
+			&& syntax.Arguments is { } delegateArguments && target.Parameters.Count == delegateArguments.Count
+			&& CaptureDelegate(target) && target.ReturnType.Equals(memberType))
+		{
+			var parameters = ImmutableArray.CreateBuilder<HirParameter>(delegateArguments.Count);
+			var effective = ImmutableArray.CreateBuilder<HirCallArgument>(delegateArguments.Count);
+			for (var index = 0; index < delegateArguments.Count; index++)
+			{
+				var parameter = target.Parameters[index];
+				if (!CaptureDelegateValue(parameter.Type, native: false) || BindValue(delegateArguments[index]) is not { } argument
+					|| !argument.Type.Equals(parameter.Type.Identity))
+					return null;
+
+				parameters.Add(new HirParameter(argument.Type, null));
+				arguments.Add(argument.Id);
+				effective.Add(new HirCallArgument(index, argument.Type, HirPassingMode.Value, argument.Origin, null,
+					new HirArgumentConversion(CallArgumentConversionKind.Identity, argument.Type, argument.Type)));
+			}
+
+			var signature = new HirSignature(target.Identity, target.Name, target.ReturnType.Identity, parameters.MoveToImmutable());
+			member = new HirOptionalDelegate(new HirCallSelection(signature, CallableKind.Free, 0, true, false, false,
+				delegateArguments.Count, effective.MoveToImmutable()));
 		}
 		else
 		{

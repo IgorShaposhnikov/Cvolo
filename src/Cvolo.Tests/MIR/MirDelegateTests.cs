@@ -141,6 +141,38 @@ public sealed class MirDelegateTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block) }));
 	}
 
+	/// <summary>
+	/// Safe aggregate calls retain nominal value identities and a separate
+	/// generated body with the same parameter and result contract.
+	/// </summary>
+	[Theory]
+	[InlineData("FromGroup", false, false)]
+	[InlineData("FromLambda", true, false)]
+	[InlineData("FromEnum", false, true)]
+	public void AggregateDelegateRetainsSelectedValueSignature(string function, bool isLambda, bool isEnum)
+	{
+		var (_, graph) = Lower("BoundAggregateDelegates", function);
+		var instructions = graph.Blocks.SelectMany(block => block.Instructions).ToArray();
+		var invoke = Assert.Single(instructions.OfType<MirDelegateInvoke>());
+		var shape = Assert.IsType<HirDelegateShape>(graph.StorageShapes[invoke.Selection.Signature.Callable]);
+		if (isEnum)
+			Assert.IsType<HirEnumShape>(graph.StorageShapes[shape.ReturnType]);
+		else
+			Assert.IsType<HirStructShape>(graph.StorageShapes[shape.ReturnType]);
+
+		Assert.Equal(shape.ReturnType, Assert.Single(shape.Parameters));
+		Assert.Equal(shape.ReturnType, invoke.Type);
+		Assert.Null(invoke.NativeAbi);
+		Assert.Equal(shape.ReturnType, Assert.IsAssignableFrom<MirValueInstruction>(Instruction(graph, Assert.Single(invoke.Arguments))).Type);
+
+		var generated = isLambda ? Assert.Single(instructions.OfType<MirLambda>()).Implementation
+			: Assert.Single(instructions.OfType<MirFunctionDelegate>()).Thunk;
+		Assert.NotSame(graph.Revision, generated.Revision);
+		Assert.Equal(shape.ReturnType, generated.Signature.ReturnType);
+		Assert.Equal(shape.Parameters.ToArray(), generated.Signature.Parameters.Select(parameter => parameter.Type).ToArray());
+		Assert.True(MirStructuralVerifier.IsValid(generated));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string function)
 	{
 		var (_, context) = AnalyzeProject($"Delegates/{file}.cvl");

@@ -99,8 +99,8 @@ public sealed class ResolvedOptionalChainExpression
 	internal int? FieldOrdinal { get; init; }
 
 	/// <summary>
-	/// True only when all written method arguments were typed and matched
-	/// the selected parameters by identity, without a recovery type.
+	/// True only when all written invocation arguments were typed and matched
+	/// the selected method or delegate parameters by identity, without a recovery type.
 	/// </summary>
 	internal bool HasExactMethodArguments { get; init; }
 

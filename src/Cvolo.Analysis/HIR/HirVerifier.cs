@@ -333,7 +333,7 @@ internal static class HirVerifier
 					if (Operand(conditional.Condition) is not { } testValue || !testValue.Type.Equals(TypeSymbol.Bool.Identity)
 						|| Operand(conditional.Then) is not { } thenValue || !thenValue.Type.Equals(conditional.Type)
 						|| Operand(conditional.Else) is not { } elseValue || !elseValue.Type.Equals(conditional.Type)
-						|| !(IsScalar(conditional.Type) || conditional.Type.Equals(TypeSymbol.String.Identity))
+						|| !IsConditionalValue(body, conditional.Type)
 						|| conditional.Condition.Ordinal >= conditional.Then.Ordinal
 						|| conditional.Then.Ordinal >= conditional.Else.Ordinal)
 						return false;
@@ -444,21 +444,22 @@ internal static class HirVerifier
 				{
 					if (Operand(chain.Receiver) is not { } chainReceiver
 						|| body.StorageShapes.GetValueOrDefault(chainReceiver.Type) is not HirOptionShape chainOption
-						|| body.StorageShapes.GetValueOrDefault(chainOption.Payload) is not HirStructShape chainPayload
-						|| !IsValidOptionalResult(body, chain))
+						|| chain.Arguments.IsDefault || !IsValidOptionalResult(body, chain))
 						return false;
 
 					if (chain.Member is HirOptionalField fieldMember)
 					{
-						if (!chain.Arguments.IsEmpty || fieldMember.Ordinal < 0 || fieldMember.Ordinal >= chainPayload.Fields.Length
+						if (body.StorageShapes.GetValueOrDefault(chainOption.Payload) is not HirStructShape chainPayload
+							|| !chain.Arguments.IsEmpty || fieldMember.Ordinal < 0 || fieldMember.Ordinal >= chainPayload.Fields.Length
 							|| !chain.MemberType.Equals(chainPayload.Fields[fieldMember.Ordinal].Type))
 							return false;
 					}
 					else if (chain.Member is HirOptionalMethod methodMember)
 					{
 						var signature = methodMember.Signature;
-						if (signature.Callable.IsDependent || !signature.ReturnType.Equals(chain.MemberType)
-							|| signature.Parameters.Length != chain.Arguments.Length + 1
+						if (body.StorageShapes.GetValueOrDefault(chainOption.Payload) is not HirStructShape
+							|| signature.Callable.IsDependent || !signature.ReturnType.Equals(chain.MemberType)
+							|| signature.Parameters.IsDefaultOrEmpty || signature.Parameters.Length != chain.Arguments.Length + 1
 							|| signature.Parameters[0].PassingMode != HirPassingMode.ReadOnlyReference
 							|| !signature.Parameters[0].Type.MatchesReference(chainOption.Payload, false))
 							return false;
@@ -469,10 +470,36 @@ internal static class HirVerifier
 							var parameter = signature.Parameters[argumentIndex + 1];
 							var argumentId = chain.Arguments[argumentIndex];
 							if (argumentId.Ordinal <= previous || Operand(argumentId) is not { } argument
-								|| !IsScalar(parameter.Type) || parameter.PassingMode != HirPassingMode.Value || !argument.Type.Equals(parameter.Type))
+								|| !HirCopyableCallValue.Supports(parameter.Type, body.StorageShapes)
+								|| parameter.PassingMode != HirPassingMode.Value || parameter.ArrayState is not null || !argument.Type.Equals(parameter.Type))
 								return false;
 
 							previous = argumentId.Ordinal;
+						}
+					}
+					else if (chain.Member is HirOptionalDelegate delegateMember)
+					{
+						var selection = delegateMember.Selection;
+						if (chainOption.IsNpo || body.StorageShapes.GetValueOrDefault(chainOption.Payload) is not HirDelegateShape { NativeAbi: null } callable
+							|| !selection.IsDelegate || selection.IsNative || selection.IsVariadic || selection.Kind != CallableKind.Free
+							|| selection.Receiver is not null || selection.DelegateGlobal is not null || selection.Intrinsic is not null
+							|| !selection.Signature.Callable.Equals(callable.Type) || !selection.Signature.ReturnType.Equals(chain.MemberType)
+							|| selection.Arguments.IsDefault || selection.Signature.Parameters.IsDefault || !selection.IsValid()
+							|| !MatchesDelegateSignature(callable, selection.Signature)
+							|| selection.WrittenArgumentCount != chain.Arguments.Length || selection.Arguments.Length != chain.Arguments.Length)
+							return false;
+
+						var previous = chain.Receiver.Ordinal;
+						for (var argumentIndex = 0; argumentIndex < chain.Arguments.Length; argumentIndex++)
+						{
+							var id = chain.Arguments[argumentIndex];
+							var selected = selection.Arguments[argumentIndex];
+							if (id.Ordinal <= previous || Operand(id) is not { } argument
+								|| !argument.Type.Equals(selected.ParameterType) || argument.Origin != selected.Origin
+								|| selected.Conversion is not { Kind: CallArgumentConversionKind.Identity })
+								return false;
+
+							previous = id.Ordinal;
 						}
 					}
 					else
@@ -1499,6 +1526,12 @@ internal static class HirVerifier
 			return false;
 		}
 
+		bool DelegateValue(TypeIdentity value, HirDelegateShape callable)
+		{
+			return callable.NativeAbi is not null ? IsScalar(value)
+				: HirCopyableCallValue.Supports(value, body.StorageShapes) && Visit(value);
+		}
+
 		bool Visit(TypeIdentity type)
 		{
 			if (IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || verified.Contains(type))
@@ -1543,8 +1576,8 @@ internal static class HirVerifier
 					&& body.StorageShapes.GetValueOrDefault(result.Err.Payload) is not HirReferenceShape
 					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload)) && Visit(result.Err.Payload),
 				HirDelegateShape callable => (type.IsNominalDeclaration || type.ConstructedArity > 0)
-					&& (IsScalar(callable.ReturnType) || callable.ReturnType.Equals(TypeSymbol.Void.Identity))
-					&& callable.Parameters.All(IsScalar)
+					&& (callable.ReturnType.Equals(TypeSymbol.Void.Identity) || DelegateValue(callable.ReturnType, callable))
+					&& callable.Parameters.All(parameter => DelegateValue(parameter, callable))
 					&& (callable.NativeAbi is null || callable.NativeAbi.MatchesNativeSourceSignature(callable.ReturnType, callable.Parameters)),
 				HirFormatterShape => type.IsNominalDeclaration && ReferenceEquals(type.Universe, body.Signature.Callable.Universe),
 				HirReferenceShape reference => type.MatchesReference(reference.Referent, reference.IsMutable)
@@ -2197,13 +2230,28 @@ internal static class HirVerifier
 	}
 
 	/// <summary>
+	/// A conditional value uses the same finite logical storage on both
+	/// arms. Ownership transfer and reference-slot joins require their own
+	/// contracts; no default or physical layout is selected at this join.
+	/// </summary>
+	private static bool IsConditionalValue(HirBody body, TypeIdentity type)
+	{
+		if (IsOwned(body, type))
+			return false;
+
+		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity)
+			|| body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirEnumShape or HirArrayShape
+				or HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape;
+	}
+
+	/// <summary>
 	/// The chain adds exactly one Option layer to the declared member type.
 	/// Void is the sole result that is not lifted.
 	/// </summary>
 	private static bool IsValidOptionalResult(HirBody body, HirOptionalChain chain)
 	{
 		if (chain.MemberType.Equals(TypeSymbol.Void.Identity))
-			return chain.Type.Equals(TypeSymbol.Void.Identity) && chain.Member is HirOptionalMethod;
+			return chain.Type.Equals(TypeSymbol.Void.Identity) && chain.Member is (HirOptionalMethod or HirOptionalDelegate);
 
 		return body.StorageShapes.GetValueOrDefault(chain.Type) is HirOptionShape result && result.Payload.Equals(chain.MemberType);
 	}

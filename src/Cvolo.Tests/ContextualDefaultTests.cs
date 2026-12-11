@@ -20,6 +20,7 @@ public sealed class ContextualDefaultTests : CompilerTestBase
 	[InlineData("GlobalBareFieldDefaults", "0")]
 	[InlineData("GlobalTaggedDefaults", "NNN 0")]
 	[InlineData("DefaultArrayOfTaggedOption", "NNN 0")]
+	[InlineData("BoundAggregateArray", "7\n1")]
 	[InlineData("DefaultNestedStructOption", "none 0")]
 	[InlineData("DefaultEmptyArrayInit", "NN")]
 	[InlineData("GenericDefaultEligible", "0 0")]

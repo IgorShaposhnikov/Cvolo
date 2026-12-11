@@ -1,6 +1,6 @@
 /// <summary>
 /// Feature: A fixed-array result is staged before a lexical defer and
-/// returned with the original ownership state.
+/// returned with the original ownership state, including an unavailable slot.
 /// </summary>
 using System;
 
@@ -20,6 +20,10 @@ extension Resource
 Resource[2] Make()
 {
     var Resource[2] items = { Resource { Id: 1 }, Resource { Id: 2 } };
+    {
+        Resource removed = items[1];
+    }
+
     defer
     {
         Console.WriteLine(9);

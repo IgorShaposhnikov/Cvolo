@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
@@ -675,10 +676,13 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	[Fact]
 	public void StagedArrayReturnSurvivesCleanupInvocation()
 	{
-		var (_, graph) = Lower("BoundStagedArrayReturn", "Make");
+		var (_, graph) = Lower("BoundStagedArrayReturn", "Make", prepareExecution: true);
 		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirEnterCleanup { Staged: not null });
 		var enter = Assert.IsType<MirEnterCleanup>(block.Terminator);
 		var staged = enter.Staged!.Value;
+		var move = Assert.IsType<MirStageMove>(Value(graph, staged));
+		Assert.NotNull(graph.Signature.ReturnArrayState);
+		Assert.Equal(graph.Signature.ReturnArrayState, move.ArrayState);
 		var continuation = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirCleanupValue>().Any());
 		var resumed = Assert.Single(continuation.Instructions.OfType<MirCleanupValue>());
 		Assert.Equal(block.Id, resumed.Invocation);
@@ -696,9 +700,43 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(flow.Apply(continuation, ordinal, [], ref state, true));
 	}
 
-	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
+	/// <summary>
+	/// The direct array ABI carries a logical mask on both sides of an
+	/// ordinary invocation, including an incoming partially live owner.
+	/// The signature is independent of the caller's current slot facts.
+	/// </summary>
+	[Fact]
+	public void DirectArrayCallsRetainStateContracts()
 	{
-		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl");
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/DirectArrayOwnershipTransport.cvl", prepareExecution: true);
+		var (hir, graph) = Lower(context, "RoundTrip");
+		var state = Assert.Single(graph.Signature.Parameters).ArrayState;
+		Assert.NotNull(state);
+		Assert.Equal(state, graph.Signature.ReturnArrayState);
+		Assert.Equal(hir.Signature.ReturnArrayState, graph.Signature.ReturnArrayState);
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.Equal(state, Assert.IsType<MirStageMove>(Value(graph, returned.Value!.Value)).ArrayState);
+
+		var (_, caller) = Lower(context, "main");
+		var calls = caller.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>())
+			.Where(call => call.Selection.Signature.Callable.Equals(graph.Signature.Callable)).ToArray();
+		Assert.Equal(2, calls.Length);
+		foreach (var call in calls)
+		{
+			Assert.Equal(state, call.Selection.Signature.ReturnArrayState);
+			Assert.Equal(state, Assert.Single(call.Selection.Signature.Parameters).ArrayState);
+			Assert.Equal(state, Assert.IsType<MirStageMove>(Value(caller, Assert.Single(call.Arguments))).ArrayState);
+		}
+	}
+
+	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
+	{
+		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
+		return Lower(context, name);
+	}
+
+	private static (HirBody Hir, MirBody Mir) Lower(BindingContext context, string name)
+	{
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
