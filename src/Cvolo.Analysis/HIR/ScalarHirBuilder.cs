@@ -21,7 +21,7 @@ namespace Cvolo.Analysis.HIR;
 /// Only completed ordinary binding or its validated replay may enter here.
 /// This adapter does not select overloads or infer types for unsupported nodes.
 /// </summary>
-internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false, bool inferBackingTransfers = false, bool splitConditionalReturns = false)
+internal sealed class ScalarHirBuilder(BindingContext context, string filePath, HirAggregateBindings? aggregates = null, bool ownershipReady = false, bool inferBackingTransfers = false, bool splitConditionalReturns = false, bool splitPredecessorReturns = false)
 {
 	private readonly HirBodyRevision _revision = new();
 	private readonly List<HirOperation> _operations = [];
@@ -43,7 +43,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Dictionary<BorrowExpressionSyntax, HirOperationId> _capturedLoans = new(ReferenceEqualityComparer.Instance);
 
 	private readonly Dictionary<LambdaExpressionSyntax, Publication> _nestedBodies = new(ReferenceEqualityComparer.Instance);
-	private readonly HashSet<string> _inferenceLocalNames = new(StringComparer.Ordinal);
+	private readonly Dictionary<string, SyntaxNode> _inferenceLocalNames = new(StringComparer.Ordinal);
+	private bool _replayingHeapReturnSuffix;
 	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _heapOwners = [];
 	private readonly Dictionary<HirOperationId, HeapReturnSite> _heapReturnSites = [];
 
@@ -58,7 +59,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		Else
 	}
 
-	internal sealed record HeapReturnSite(ReturnStatementSyntax Syntax, HeapReturnArm Arm);
+	internal sealed record HeapReturnSite(ReturnStatementSyntax Syntax, HeapReturnArm Arm, IReadOnlyList<SyntaxNode>? PredecessorStatements = null);
 
 	internal sealed record Publication(HirBody Body, ImmutableDictionary<CallExpressionSyntax, HirOperationId> Calls,
 		ImmutableDictionary<LambdaExpressionSyntax, Publication> NestedBodies)
@@ -1053,7 +1054,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		// The legacy emitter still addresses local backing flags by name.
 		// Distinct HIR identities alone cannot make a reused name safe
 		// until the backend consumes those identities directly.
-		if (inferBackingTransfers && !_inferenceLocalNames.Add(name))
+		if (inferBackingTransfers && !_inferenceLocalNames.TryAdd(name, syntax)
+			&& !(_replayingHeapReturnSuffix && syntax is VariableDeclarationSyntax
+				&& ReferenceEquals(_inferenceLocalNames[name], syntax)))
 			return false;
 
 		if (!_scopes.Peek().TryAdd(name, local))
@@ -1252,7 +1255,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			{
 				var statement = block.Statements[index];
 				if (statement is IfStatementSyntax branch
-					&& HeapReturnSelection.FindSplit(block, index, _directHeapReturns) is { } selected)
+					&& (inferBackingTransfers && splitPredecessorReturns
+						? FindInferencePredecessorSplit(block, index, branch)
+						: HeapReturnSelection.FindSplit(block, index, _directHeapReturns)) is { } selected)
 				{
 					if (BindSplitBackingReturn(branch, selected.Returned, selected.Selection, selected.Suffix) is not { } split)
 						return null;
@@ -1748,6 +1753,69 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
+	/// Finds the finite syntax replay shape only. No origin or owner is
+	/// selected here. Both branch scopes contain assignments only, and
+	/// the suffix consists of reference copies or projected stores with
+	/// no calls. The typed operations and actual backing sets are checked
+	/// independently by the normal HIR and MIR verification.
+	/// </summary>
+	private (ReturnStatementSyntax Returned, HeapReturnSelection Selection, IReadOnlyList<SyntaxNode> Suffix)? FindInferencePredecessorSplit(
+		BlockStatementSyntax block, int branchIndex, IfStatementSyntax branch)
+	{
+		if (!IsAssignmentArm(branch.ThenStatement)
+			|| branch.ElseClause is { } alternative && !IsAssignmentArm(alternative.Body))
+			return null;
+
+		var suffix = new List<SyntaxNode>();
+		for (var index = branchIndex + 1; index < block.Statements.Count; index++)
+		{
+			var statement = block.Statements[index];
+			if (statement is ReturnStatementSyntax { Expression: IdentifierExpressionSyntax } returned)
+				return (returned, new HeapReturnSelection([], []) { SplitPredecessor = true }, suffix.AsReadOnly());
+
+			if (statement is VariableDeclarationSyntax { Initializer: IdentifierExpressionSyntax } copy
+				&& context.VariableSymbols.TryGetValue(copy, out var symbol)
+				&& !symbol.IsHeapAllocated && symbol.Type is PointerTypeSymbol)
+			{
+				suffix.Add(copy);
+				continue;
+			}
+
+			if (statement is ExpressionStatementSyntax
+				{ Expression: BinaryExpressionSyntax { Operator: "=", Left: MemberAccessExpressionSyntax } }
+				&& !ContainsCall(statement))
+			{
+				suffix.Add(statement);
+				continue;
+			}
+
+			return null;
+		}
+
+		return null;
+
+		static bool IsAssignmentArm(SyntaxNode node)
+		{
+			return node switch
+			{
+				BlockStatementSyntax { DeferredAction: null, IsFinallyExitCopy: false } region => region.Statements.All(IsAssignment),
+				_ => IsAssignment(node)
+			};
+		}
+
+		static bool IsAssignment(SyntaxNode node)
+		{
+			return node is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Operator: "=" } }
+				&& !ContainsCall(node);
+		}
+
+		static bool ContainsCall(SyntaxNode node)
+		{
+			return node is CallExpressionSyntax or LambdaExpressionSyntax || node.GetChildren().Any(ContainsCall);
+		}
+	}
+
+	/// <summary>
 	/// Places checked descriptor copies or projected stores and return
 	/// on both original predecessors before provenance joins. The
 	/// suffix introduces no ownership or cleanup obligation.
@@ -1774,6 +1842,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			try
 			{
 				var statements = region.Statements.ToBuilder();
+				_replayingHeapReturnSuffix = inferBackingTransfers;
 				foreach (var statement in suffix)
 				{
 					if (BindStatement(statement) is not { } id)
@@ -1799,11 +1868,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (BindBackingReturn(returned, expression, backings, arm) is not { } result)
 					return null;
 
+				_heapReturnSites[result.Id] = _heapReturnSites[result.Id] with { PredecessorStatements = suffix };
 				statements.Add(result.Id);
 				return region with { Statements = statements.ToImmutable() };
 			}
 			finally
 			{
+				_replayingHeapReturnSuffix = false;
 				_scopes.Pop();
 			}
 		}

@@ -511,9 +511,17 @@ public sealed partial class BindingContext
 	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs)
 	{
 		MirCallEffects? effects = null;
-		var attempt = TryInfer(splitConditionalReturns: false);
-		if (attempt is null && ContainsConditionalReturn(declaration.Body))
-			attempt = TryInfer(splitConditionalReturns: true);
+		var attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: false);
+		var hasConditional = ContainsConditionalReturn(declaration.Body);
+		if (attempt is null && hasConditional)
+			attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: false);
+
+		if (attempt is null && ContainsBranch(declaration.Body))
+		{
+			attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: true);
+			if (attempt is null && hasConditional)
+				attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: true);
+		}
 
 		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
 			return false;
@@ -526,10 +534,11 @@ public sealed partial class BindingContext
 		RegisterHirPublication(declaration, verified.Publication);
 		return true;
 
-		(ScalarHirBuilder.Publication Publication, MirBody Graph)? TryInfer(bool splitConditionalReturns)
+		(ScalarHirBuilder.Publication Publication, MirBody Graph)? TryInfer(bool splitConditionalReturns, bool splitPredecessorReturns)
 		{
 			var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs,
-				ownershipReady: true, inferBackingTransfers: true, splitConditionalReturns: splitConditionalReturns);
+				ownershipReady: true, inferBackingTransfers: true, splitConditionalReturns: splitConditionalReturns,
+				splitPredecessorReturns: splitPredecessorReturns);
 			if (builder.Build(declaration, callable) is not { } provisional)
 				return null;
 
@@ -546,6 +555,11 @@ public sealed partial class BindingContext
 		{
 			return node is ReturnStatementSyntax { Expression: TernaryExpressionSyntax }
 				|| node is not null && node.GetChildren().Any(ContainsConditionalReturn);
+		}
+
+		static bool ContainsBranch(SyntaxNode? node)
+		{
+			return node is IfStatementSyntax || node is not null && node.GetChildren().Any(ContainsBranch);
 		}
 	}
 
@@ -831,11 +845,23 @@ public sealed partial class BindingContext
 			return null;
 
 		var arms = new Dictionary<ReturnStatementSyntax, Dictionary<ScalarHirBuilder.HeapReturnArm, IReadOnlyList<VariableDeclarationSyntax>>>(ReferenceEqualityComparer.Instance);
+		var replays = new Dictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>?>(ReferenceEqualityComparer.Instance);
 		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
 		{
 			if (!returned.HasExactBackingSelection || returned.SourceReturn is not { } site
 				|| !publication.HeapReturnSites.TryGetValue(site, out var identity))
 				return null;
+
+			if (replays.TryGetValue(identity.Syntax, out var replay))
+			{
+				if ((replay is null) != (identity.PredecessorStatements is null)
+					|| replay is not null && !replay.SequenceEqual(identity.PredecessorStatements!, ReferenceEqualityComparer.Instance))
+					return null;
+			}
+			else
+			{
+				replays.Add(identity.Syntax, identity.PredecessorStatements);
+			}
 
 			var owners = new List<VariableDeclarationSyntax>();
 			foreach (var reservation in returned.TransferredBackings)
@@ -859,7 +885,9 @@ public sealed partial class BindingContext
 					ScalarHirBuilder.HeapReturnArm.Else => claim.ElseBackings,
 					_ => null
 				};
-				if (expected is null || !owners.SequenceEqual(expected, ReferenceEqualityComparer.Instance))
+				if (expected is null || !owners.SequenceEqual(expected, ReferenceEqualityComparer.Instance)
+					|| claim.SplitPredecessor != (identity.PredecessorStatements is not null)
+					|| claim.SplitPredecessor && !claim.PredecessorStatements.SequenceEqual(identity.PredecessorStatements!, ReferenceEqualityComparer.Instance))
 					return null;
 			}
 
@@ -881,9 +909,10 @@ public sealed partial class BindingContext
 		foreach (var (syntax, alternatives) in arms)
 		{
 			var claim = source?.GetValueOrDefault(syntax);
+			var replay = replays[syntax];
 			if (alternatives.Count == 1 && alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Single, out var single))
 			{
-				if (claim?.ElseBackings is not null)
+				if (claim?.ElseBackings is not null || replay is not null)
 					return null;
 
 				result.Add(syntax, new HeapReturnSelection(single));
@@ -892,15 +921,16 @@ public sealed partial class BindingContext
 
 			if (alternatives.Count != 2 || !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Then, out var then)
 				|| !alternatives.TryGetValue(ScalarHirBuilder.HeapReturnArm.Else, out var otherwise)
-				|| claim is null && syntax.Expression is not TernaryExpressionSyntax)
+				|| replay is null && syntax.Expression is not TernaryExpressionSyntax
+				|| replay is not null && syntax.Expression is not IdentifierExpressionSyntax)
 				return null;
 
-			// Only the predecessor replay contract comes from the source
-			// adapter. A conditional expression needs no source selection.
+			// The replay shape is carried by the HIR source identities.
+			// Only the verified reservations determine either owner set.
 			result.Add(syntax, new HeapReturnSelection(then, otherwise)
 			{
-				SplitPredecessor = claim?.SplitPredecessor ?? false,
-				PredecessorStatements = claim?.PredecessorStatements ?? []
+				SplitPredecessor = replay is not null,
+				PredecessorStatements = replay ?? []
 			});
 		}
 

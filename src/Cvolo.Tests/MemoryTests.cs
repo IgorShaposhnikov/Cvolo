@@ -357,7 +357,7 @@ public sealed class MemoryTests : CompilerTestBase
 
 	/// <summary>
 	/// Independent MIR inference precedes source transfer analysis.
-	/// Predecessor replay still uses the checked compatibility plan.
+	/// Both conditional and finite predecessor replay use verified MIR.
 	/// </summary>
 	[Theory]
 	[InlineData("BoundHeapReturn", "Choose", true)]
@@ -366,7 +366,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("BoundAggregateHeapReturn", "BuildAbsent", true)]
 	[InlineData("LoopRecoveredHeapReturnCleanup", "Run", true)]
 	[InlineData("CalledHeapReturnCleanup", "Choose", true)]
-	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", false)]
+	[InlineData("ReboundHeapReturnCleanup", "Ambiguous", true)]
+	[InlineData("ReboundHeapReturnCleanup", "NonAdjacent", true)]
+	[InlineData("ProjectedDescriptorHeapReturnCleanup", "DifferentFields", true)]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "Build", true)]
 	[InlineData("BoundAggregateHeapReturn", "BuildDistinct", true)]
 	[InlineData("BoundAggregateHeapReturn", "BuildMaybe", true)]
@@ -415,6 +417,35 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The replay adapter preserves the written suffix identities while
+	/// MIR independently selects the backing for each predecessor.
+	/// </summary>
+	[Theory]
+	[InlineData("Select", "second", "first", 0)]
+	[InlineData("Copy", "second", "first", 2)]
+	[InlineData("Project", "first,second", "second", 0)]
+	public void MirInfersPredecessorReturnsWithoutSourceSelection(string functionName, string thenBacking, string elseBacking, int copies)
+	{
+		var (_, context) = AnalyzeProject("Memory/InferredPredecessorHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.Null(Cvolo.Analysis.Ownership.DirectHeapReturnPlan.TryBind(context, function,
+			() => Cvolo.Analysis.MIR.MirCallEffects.Analyze(context)));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		var selection = Assert.Single(plan).Value;
+		Assert.True(selection.SplitPredecessor);
+		Assert.Equal(copies, selection.PredecessorCopies);
+		Assert.Equal(functionName == "Project" ? 1 : copies, selection.PredecessorStatements.Count);
+		Assert.Equal(thenBacking, string.Join(",", selection.Backings.Select(owner => owner.Name)));
+		Assert.NotNull(selection.ElseBackings);
+		Assert.Equal(elseBacking, string.Join(",", selection.ElseBackings!.Select(owner => owner.Name)));
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
 	/// The production LLVM adapter consumes an independent projection of
 	/// the verified graph, not the source plan instance. Both original
 	/// and rebuilt callable containers retain the exact syntax identities.
@@ -443,6 +474,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredLoopHeapReturnCleanup", "RunFor")]
 	[InlineData("InferredConditionalHeapReturnCleanup", "Build")]
 	[InlineData("InferredConditionalHeapReturnCleanup", "BuildMaybe")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "Select")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "Copy")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "Project")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
@@ -635,6 +669,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O3", "90\n10\n90\n0")]
 	[InlineData("InferredConditionalHeapReturnCleanup", "-O0", "90\n10\n90\n20\n90\n10\n90\n0")]
 	[InlineData("InferredConditionalHeapReturnCleanup", "-O3", "90\n10\n90\n20\n90\n10\n90\n0")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "-O0", "90\n20\n90\n10\n90\n20\n90\n10\n90\n30\n90\n40")]
+	[InlineData("InferredPredecessorHeapReturnCleanup", "-O3", "90\n20\n90\n10\n90\n20\n90\n10\n90\n30\n90\n40")]
 	[InlineData("DefaultHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n0")]
 	[InlineData("DefaultHeapReturnCleanup", "-O3", "90\n10\n90\n0\n70\n0")]
 	[InlineData("MutableDescriptorHeapReturnCleanup", "-O0", "90\n20\n90\n10\n90\n20\n90\n20\n90\n20\n90\n10\n90\n20\n90\n0\n90\n0")]
