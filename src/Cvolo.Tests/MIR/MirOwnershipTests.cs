@@ -2081,6 +2081,37 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Empty resource elements have distinct logical move paths even
+	/// when their payload layout has zero stride. Moving one must not
+	/// consume another element's ownership obligation.
+	/// </summary>
+	[Fact]
+	public void ZeroSizedOwnersUseDistinctLogicalSlots()
+	{
+		var (_, graph) = Lower("ZeroSizedArrayState", "KnownSlots");
+		var moves = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirStageMove>().ToArray();
+		Assert.Equal(2, moves.Length);
+		var first = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, moves[0].Source));
+		var second = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(graph, moves[1].Source));
+		var array = Assert.IsType<HirArrayShape>(graph.StorageShapes[first.RootType]);
+		var element = Assert.IsType<HirStructShape>(graph.StorageShapes[array.Element]);
+		Assert.Equal(2, array.Extent);
+		Assert.Empty(element.Fields);
+		Assert.NotNull(element.Destructor);
+		Assert.Equal(first.Local, second.Local);
+		Assert.Equal(MirLogicalRelation.Disjoint, first.Relate(second));
+		Assert.Equal(MirLogicalRelation.Identical, first.Relate(first));
+
+		var firstIndex = Assert.IsType<MirIndexAddress>(Place(graph, moves[0].Source));
+		var secondIndex = Assert.IsType<MirIndexAddress>(Place(graph, moves[1].Source));
+		var literal = Assert.IsType<MirIntegerConstant>(Value(graph, secondIndex.Index));
+		var original = Assert.IsType<MirIntegerConstant>(Value(graph, firstIndex.Index));
+		var block = graph.Blocks[secondIndex.Index.Block.Ordinal];
+		var changed = block with { Instructions = block.Instructions.SetItem(secondIndex.Index.Ordinal, literal with { Value = original.Value }) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, changed) }, out _));
+	}
+
+	/// <summary>
 	/// Sparse weak updates agree with independent enumeration of all
 	/// possible selected indices, without losing unaffected must facts.
 	/// </summary>

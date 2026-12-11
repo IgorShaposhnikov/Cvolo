@@ -548,6 +548,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Zero-byte payloads still require logical liveness transport and
+	/// one destructor per actual owner, independently of physical stride.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ZeroSizedArrayOwnersRetainIndependentAvailability(string optimization)
+	{
+		const string name = "ZeroSizedArrayState";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("size=0\ndrop\ndrop\nknown\ndrop\nq0=0 q1=1\ndrop\ntransfer\ndrop\nend", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Returned owners are discharged before the next statement, including
 	/// partially available array results.
 	/// </summary>
