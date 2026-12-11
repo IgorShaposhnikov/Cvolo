@@ -34,17 +34,18 @@ internal sealed class MirCallEffects
 	/// opaque. Each candidate is lowered and independently verified
 	/// without any inferred call effect assumptions.
 	/// </summary>
-	internal static MirCallEffects Analyze(BindingContext context, IEnumerable<FunctionDeclarationSyntax> declarations)
+	internal static MirCallEffects Analyze(BindingContext context, IEnumerable<FunctionDeclarationSyntax>? declarations = null)
 	{
 		var candidates = new Dictionary<TypeIdentity, MirBody>();
 		var ambiguous = new HashSet<TypeIdentity>();
 		var sources = ImmutableHashSet.CreateBuilder<HirBodyRevision>();
 		if (!context.Diagnostics.HasErrors)
 		{
-			foreach (var declaration in declarations.Distinct())
+			foreach (var declaration in (declarations ?? context.GetPublishedFunctionDeclarations()).Distinct())
 			{
-				if (!context.DeclaredFunctionSymbols.TryGetValue(declaration, out var symbol)
-					|| symbol.IsExtern || symbol.IsNativeAbi || symbol.IsExported || symbol.CallableKind != CallableKind.Free
+				var symbol = context.DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? context.FindDeclaredExtensionSymbol(declaration);
+				if (symbol is null || symbol.IsExtern || symbol.IsNativeAbi || symbol.IsExported
+					|| symbol.CallableKind is not (CallableKind.Free or CallableKind.InstanceExtension)
 					|| symbol.DeclaringUnit is not { } unit || context.ExternalPackageUnits.Contains(unit)
 					|| context.GetHirBodyResult(declaration) is not HirConcreteBody input)
 					continue;
@@ -98,7 +99,7 @@ internal sealed class MirCallEffects
 				{
 					foreach (var ordinal in writes[call.Selection.Signature.Callable])
 					{
-						var target = ReferenceTarget(graph, call.Arguments[ordinal]);
+						var target = ParameterTarget(graph, call, ordinal);
 						if (target is >= 0)
 							next = next.Add(target.Value);
 					}
@@ -139,15 +140,34 @@ internal sealed class MirCallEffects
 	private static bool Matches(IReadOnlyDictionary<TypeIdentity, MirBody> candidates, MirInvoke call)
 	{
 		var selected = call.Selection;
-		if (call.Receiver is not null || selected.Receiver is not null || selected.IsNative || selected.IsDelegate || selected.IsVariadic
-			|| selected.Intrinsic is not null || selected.Kind != CallableKind.Free
+		if (selected.IsNative || selected.IsDelegate || selected.IsVariadic || selected.Intrinsic is not null
+			|| selected.Kind is not (CallableKind.Free or CallableKind.InstanceExtension)
 			|| !candidates.TryGetValue(selected.Signature.Callable, out var target))
 			return false;
+
+		var receiverCount = selected.ReceiverParameterCount;
+		if ((selected.Kind == CallableKind.InstanceExtension) != target.Receiver.HasValue
+			|| receiverCount != (target.Receiver.HasValue ? 1 : 0))
+			return false;
+
+		if (receiverCount == 1)
+		{
+			if (call.Receiver is null || selected.Receiver is not { } receiver || target.Signature.Parameters.IsEmpty)
+				return false;
+
+			var parameter = target.Signature.Parameters[0];
+			if (!parameter.Type.Equals(receiver.ParameterType) || parameter.PassingMode != receiver.PassingMode)
+				return false;
+		}
+		else if (call.Receiver is not null || selected.Receiver is not null)
+		{
+			return false;
+		}
 
 		var signature = selected.Signature;
 		return target.Signature.ReturnType.Equals(signature.ReturnType)
 			&& Equals(target.Signature.ReturnArrayState, signature.ReturnArrayState)
-			&& target.Signature.Parameters.SequenceEqual(signature.Parameters);
+			&& target.Signature.Parameters.Skip(receiverCount).SequenceEqual(signature.Parameters);
 	}
 
 	/// <summary>
@@ -158,7 +178,7 @@ internal sealed class MirCallEffects
 	/// </summary>
 	private static bool IsCandidate(MirBody body)
 	{
-		if (body.AllowsUnsafe || body.NativeExport is not null || body.Receiver is not null
+		if (body.AllowsUnsafe || body.NativeExport is not null
 			|| body.ConstructorOwner is not null || body.DestructorOwner is not null || body.LambdaOrigin is not null
 			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty || !body.ExitCleanup.IsEmpty
 			|| body.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
@@ -216,12 +236,27 @@ internal sealed class MirCallEffects
 				&& ScalarPrimitiveFacts.IsScalar(place.Type) && PlaceTarget(body, store.Place).HasValue,
 			MirIntrinsic intrinsic => intrinsic.Selection.Intrinsic is { } selected && selected.Matches(intrinsic.Selection),
 			MirInvoke call => call.Arguments.Length == call.Selection.Signature.Parameters.Length
+				&& (call.Receiver is not { } receiver || PlaceTarget(body, receiver).HasValue)
 				&& call.Selection.Signature.Parameters.Select((parameter, index) => (parameter, index)).All(entry =>
 					entry.parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(entry.parameter.Type)
 					|| (entry.parameter.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
 						&& ReferenceTarget(body, call.Arguments[entry.index]).HasValue),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// Maps the target body's parameter ordinal to the caller's actual
+	/// receiver place or evaluated argument. Receiver slot zero is not
+	/// part of the declared argument vector in a selected instance call.
+	/// </summary>
+	private static int? ParameterTarget(MirBody body, MirInvoke call, int ordinal)
+	{
+		var receiverCount = call.Selection.ReceiverParameterCount;
+		if (ordinal < receiverCount)
+			return call.Receiver is { } receiver ? PlaceTarget(body, receiver) : null;
+
+		return ReferenceTarget(body, call.Arguments[ordinal - receiverCount]);
 	}
 
 	private static ImmutableHashSet<int> DirectWrites(MirBody body)

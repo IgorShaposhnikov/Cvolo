@@ -124,6 +124,57 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.True(state.Origins.Values[call.Arguments[1]].Equivalent(second));
 	}
 
+	/// <summary>
+	/// Receiver writes use the callee's synthetic parameter slot zero,
+	/// not the first declared argument. Forwarding a receiver through
+	/// a borrowed parameter retains the original source ordinal.
+	/// </summary>
+	[Fact]
+	public void SelectedReceiverEffectsMapToActualStorage()
+	{
+		var (_, context) = AnalyzeProject("DefiniteAssignment/BoundBorrowedCallEffects.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Lower(context, "CalculateReceiver");
+		var block = Assert.Single(graph.Blocks);
+		var calls = block.Instructions.OfType<MirInvoke>().ToArray();
+		Assert.Equal(3, calls.Length);
+		var read = Assert.Single(calls, call => call.Selection.Receiver?.PassingMode == HirPassingMode.ReadOnlyReference);
+		var write = Assert.Single(calls, call => call.Selection.Receiver?.PassingMode == HirPassingMode.MutableReference);
+		var forward = Assert.Single(calls, call => call.Receiver is null);
+
+		Assert.Empty(effects.WrittenParameters(graph, read)!);
+		Assert.Equal(0, Assert.Single(effects.WrittenParameters(graph, write)!));
+		Assert.Equal(1, Assert.Single(effects.WrittenParameters(graph, forward)!));
+
+		var firstPlace = read.Receiver!.Value;
+		var secondPlace = write.Receiver!.Value;
+		var first = Assert.IsType<MirLocalAddress>(graph.Blocks[firstPlace.Block.Ordinal].Instructions[firstPlace.Ordinal]).Local;
+		var second = Assert.IsType<MirLocalAddress>(graph.Blocks[secondPlace.Block.Ordinal].Instructions[secondPlace.Ordinal]).Local;
+		Assert.NotEqual(first, second);
+
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var initial = empty with
+		{
+			Locals = empty.Locals.Add(first, MirArrayStateFlow.Mask.Live).Add(second, MirArrayStateFlow.Mask.Live),
+			Exposed = ImmutableHashSet.Create(first, second)
+		};
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), effects: effects);
+		var state = initial;
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(read), [], ref state, true));
+		Assert.True(initial.Equivalent(state));
+
+		Assert.True(flow.Apply(block, block.Instructions.IndexOf(write), [], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, state.Locals[first].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[second].At(0));
+
+		var opaque = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		state = initial;
+		Assert.True(opaque.Apply(block, block.Instructions.IndexOf(write), [], ref state, true));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[first].At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[second].At(0));
+	}
+
 	private static MirBody Lower(BindingContext context, string name)
 	{
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);

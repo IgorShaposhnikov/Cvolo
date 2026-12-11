@@ -27,7 +27,35 @@ int Calculate()
     return first.X + second.X - 6;
 }
 
+extension Pair
+{
+    int ReadX(ref this)
+    {
+        return X;
+    }
+
+    void SetX(refvar this, int value)
+    {
+        X = value;
+    }
+}
+
+void ForwardReceiver(refvar Pair first, refvar Pair second)
+{
+    second.SetX(5);
+}
+
+int CalculateReceiver()
+{
+    var Pair first(X: 1, Y: 2);
+    var Pair second(X: 3, Y: 4);
+    val observed = first.ReadX();
+    second.SetX(5);
+    ForwardReceiver(refvar first, refvar second);
+    return observed + second.X - 6;
+}
+
 int main()
 {
-    return Calculate();
+    return Calculate() + CalculateReceiver();
 }

@@ -535,10 +535,10 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 		}
 
-		// A selected mutable receiver is an address operand, not
-		// necessarily an explicit MirBorrow. Its reachable storage must
-		// participate in the unknown callee effect.
-		if (MutableReceiver(instruction) is { } receiver)
+		var writes = instruction is MirInvoke selectedCall ? effects?.WrittenParameters(body, selectedCall) : null;
+		// An opaque mutable receiver may retain its address. A verified
+		// closed call instead invalidates only its summarized targets.
+		if (writes is null && MutableReceiver(instruction) is { } receiver)
 		{
 			ExposeOrigins(receiver);
 			origins = origins.Expose(body, receiver);
@@ -546,11 +546,19 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 		if (MayInvokeEffect(block, ordinal))
 		{
-			var writes = instruction is MirInvoke call ? effects?.WrittenParameters(body, call) : null;
 			if (instruction is MirInvoke invocation && writes is not null)
 			{
 				var possible = exposed.Union(origins.ExposedStorage);
-				var targets = writes.SelectMany(parameter => origins.PossibleValueTargets(invocation.Arguments[parameter], possible)).ToImmutableHashSet();
+				var targets = ImmutableHashSet<HirLocalId>.Empty;
+				foreach (var parameter in writes)
+				{
+					var receiverCount = invocation.Selection.ReceiverParameterCount;
+					var roots = parameter < receiverCount && invocation.Receiver is { } receiverPlace
+						? origins.PossibleTargets(body, receiverPlace, possible)
+						: origins.PossibleValueTargets(invocation.Arguments[parameter - receiverCount], possible);
+					targets = targets.Union(roots);
+				}
+
 				locals = InvalidateExposed(locals, targets);
 				origins = origins.InvalidateStorage(targets);
 			}
