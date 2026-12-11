@@ -2186,7 +2186,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	/// <summary>
 	/// Consumes the already checked catch dispatch for a stable local store.
 	/// Whole owning results use the selected staging slot and replacement
-	/// plan; other stores retain the identity scalar assignment contract.
+	/// plan; copyable local values retain the selected identity assignment.
 	/// </summary>
 	private HirOperationId? BindCatchAssignment(SyntaxNode statement, BinaryExpressionSyntax assignment, CatchExpressionSyntax catcher, HirCatchExpressionPlan plan)
 	{
@@ -2221,7 +2221,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				(_shapes.GetValueOrDefault(local.Type) as HirStructShape)?.Destructor)).Id;
 		}
 
-		if (!ScalarPrimitiveFacts.IsScalar(local.Type) || projection.Count != 2
+		if (!HirCopyableCallValue.Supports(local.Type, _shapes) || projection.Count != 2
 			|| !MatchesCatchStore(thenBlock, local.Type, plan.HasHandlerBinding, destination.Name)
 			|| !MatchesCatchStore(alternative.Body, local.Type, target: destination.Name)
 			|| BindCatchValue(catcher) is not { } value
@@ -3869,7 +3869,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return value is HirCall { Selection: { IsNative: false, IsDelegate: false } };
 
 		return type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity)
-			|| ScalarPrimitiveFacts.IsScalar(type) || _shapes.GetValueOrDefault(type) is HirEnumShape
+			|| HirCopyableCallValue.Supports(type, _shapes)
 			|| _shapes.GetValueOrDefault(type) is HirReferenceShape reference
 				&& IsReferenceResultReferent(reference.Referent);
 	}

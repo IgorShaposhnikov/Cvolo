@@ -226,6 +226,63 @@ public sealed class MirResultTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// Copyable aggregates and enums use the actual Result payload and
+	/// fallback value at one typed join, followed by the selected local store.
+	/// No owner state or synthesized aggregate is necessary.
+	/// </summary>
+	[Theory]
+	[InlineData("AssignPair")]
+	[InlineData("AssignEnum")]
+	public void CatchAssignmentStoresCopyableJoin(string name)
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCopyableCatch.cvl", name);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var assignment = Assert.Single(hir.Operations.OfType<HirAssignment>());
+		Assert.Equal(catcher.Id, assignment.Value);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var success = Assert.IsType<MirGoto>(ok.Terminator).Edge;
+		var failure = Assert.IsType<MirGoto>(err.Terminator).Edge;
+		Assert.Equal(success.Target, failure.Target);
+		var payload = Assert.IsType<MirResultPayload>(Instruction(graph, Assert.Single(success.Arguments)));
+		Assert.Equal(branch.Result, payload.Result);
+		Assert.Equal(catcher.Type, payload.Type);
+		Assert.Equal(catcher.Type, Assert.IsType<MirInvoke>(Instruction(graph, Assert.Single(failure.Arguments))).Type);
+		var join = graph.Blocks[success.Target.Ordinal];
+		Assert.Equal(catcher.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		var store = Assert.Single(join.Instructions.OfType<MirStore>());
+		Assert.Equal(new MirValueId(join.Id, 0), store.Value);
+		Assert.Empty(ok.Instructions.OfType<MirStore>());
+		Assert.Empty(err.Instructions.OfType<MirStore>());
+		Assert.Empty(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()));
+	}
+
+	/// <summary>
+	/// Discarding a copyable aggregate fallback evaluates its effects only
+	/// on Err without reading Ok or requiring any value at the join.
+	/// </summary>
+	[Theory]
+	[InlineData("DiscardPair")]
+	[InlineData("IgnorePair")]
+	public void CatchDiscardDoesNotManufactureAggregateJoin(string name)
+	{
+		var (hir, graph) = Lower("TryCatch/BoundCopyableCatch.cvl", name);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchDiscard>());
+		Assert.Null(catcher.ErrorBinding);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var fallback = Assert.Single(err.Instructions.OfType<MirInvoke>());
+		Assert.IsType<HirStructShape>(graph.StorageShapes[fallback.Type]);
+		var edge = Assert.IsType<MirGoto>(err.Terminator).Edge;
+		Assert.Equal(branch.Ok.Target, edge.Target);
+		Assert.Empty(edge.Arguments);
+		Assert.Empty(graph.Blocks[edge.Target.Ordinal].Instructions.OfType<MirBlockParameter>());
+		Assert.Empty(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirResultPayload>()));
+		Assert.Empty(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file);

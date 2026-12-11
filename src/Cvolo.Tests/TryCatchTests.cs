@@ -128,6 +128,22 @@ public sealed class TryCatchTests : CompilerTestBase
 		Assert.Equal(0, runCode);
 	}
 
+	/// <summary>
+	/// Copyable Result assignment and discarded aggregate fallback retain
+	/// selected branch values and single evaluation at both optimizations.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CopyableCatchPreservesValuesAndEffects(string optimization)
+	{
+		const string file = "TryCatch/BoundCopyableCatch.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundCopyableCatch", "TryCatch");
+		Assert.Equal(0, runCode);
+	}
+
 	[Fact]
 	public void CatchExpressionRejectsAnUnattributedResultLookalike()
 	{

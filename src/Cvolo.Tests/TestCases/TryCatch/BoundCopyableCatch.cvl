@@ -1,0 +1,106 @@
+/// <summary>
+/// Feature: Selected catch assignment and discard of copyable aggregate
+/// and enum values preserve the branch, value and fallback effects.
+/// </summary>
+struct CatchPair
+{
+    int X;
+    int Y;
+}
+
+enum CatchChoice : int
+{
+    First = 1,
+    Second = 2
+}
+
+[Error]
+enum CatchFailure : int
+{
+    Failed = 1
+}
+
+global var int calls = 0;
+
+Result<CatchPair, CatchFailure> ReadPair(bool success)
+{
+    calls = calls + 1;
+    if (success)
+    {
+        return Result<CatchPair, CatchFailure> { Ok: CatchPair { X: 3, Y: 4 } };
+    }
+
+    return Result<CatchPair, CatchFailure> { Err: CatchFailure.Failed };
+}
+
+CatchPair RecoverPair()
+{
+    calls = calls + 10;
+    return CatchPair { X: 5, Y: 6 };
+}
+
+Result<CatchChoice, CatchFailure> ReadChoice(bool success)
+{
+    calls = calls + 1;
+    if (success)
+    {
+        return Result<CatchChoice, CatchFailure> { Ok: CatchChoice.First };
+    }
+
+    return Result<CatchChoice, CatchFailure> { Err: CatchFailure.Failed };
+}
+
+CatchChoice RecoverChoice()
+{
+    calls = calls + 10;
+    return CatchChoice.Second;
+}
+
+int AssignPair(bool success)
+{
+    var CatchPair pair = CatchPair { X: 0, Y: 0 };
+    pair = ReadPair(success) catch RecoverPair();
+    return pair.X + pair.Y;
+}
+
+CatchChoice AssignEnum(bool success)
+{
+    var CatchChoice choice = CatchChoice.First;
+    choice = ReadChoice(success) catch RecoverChoice();
+    return choice;
+}
+
+void DiscardPair(bool success)
+{
+    _ = ReadPair(success) catch RecoverPair();
+}
+
+void IgnorePair(bool success)
+{
+    ReadPair(success) catch RecoverPair();
+}
+
+int main()
+{
+    if (AssignPair(true) != 7 || AssignPair(false) != 11)
+    {
+        return 1;
+    }
+
+    if (AssignEnum(true) != CatchChoice.First || AssignEnum(false) != CatchChoice.Second)
+    {
+        return 2;
+    }
+
+    DiscardPair(true);
+    DiscardPair(false);
+    IgnorePair(true);
+    IgnorePair(false);
+
+    if (calls != 48)
+    {
+        return 3;
+    }
+
+    return 0;
+}

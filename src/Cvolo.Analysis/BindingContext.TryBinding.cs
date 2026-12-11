@@ -2,6 +2,7 @@ using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Syntax.Rewriters;
 using Cvolo.Core.AST.Statements;

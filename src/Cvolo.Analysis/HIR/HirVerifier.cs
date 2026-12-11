@@ -1719,8 +1719,8 @@ internal static class HirVerifier
 		if (IsOwned(body, type))
 			return value is HirCall { Selection: { IsNative: false, IsDelegate: false } };
 
-		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
-			|| body.StorageShapes.GetValueOrDefault(type) is HirEnumShape || IsReferenceReturnStorage(body, type);
+		return type.Equals(TypeSymbol.String.Identity) || type.Equals(TypeSymbol.Void.Identity)
+			|| HirCopyableCallValue.Supports(type, body.StorageShapes) || IsReferenceReturnStorage(body, type);
 	}
 
 	/// <summary>
