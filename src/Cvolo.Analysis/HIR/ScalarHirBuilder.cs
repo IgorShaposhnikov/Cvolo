@@ -1238,6 +1238,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return operation switch
 		{
 			HirReturn or HirJump => true,
+			HirWhile loop => _operations[loop.Condition.Ordinal] is HirBoolean { Value: true } && !HasBreak(loop.Body.Id),
 			HirBlock block => EndsInTransfer(block.Body) && (!block.IsBreakTarget || !HasBreak(block.Body.Id)),
 			HirIf { Else: { } alternative } branch => EndsInTransfer(branch.Then) && EndsInTransfer(alternative),
 			HirSwitch dispatch => (dispatch.TrapUnmatched || dispatch.Arms.Any(arm => arm.VariantOrdinal is null))

@@ -858,6 +858,36 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.Equal(conditional, action.IsCounted);
 	}
 
+	/// <summary>
+	/// Registration is executable even when its action has no reachable
+	/// invocation. Structural checking retains its local storage without
+	/// adding a cleanup edge or a fictitious callable return.
+	/// </summary>
+	[Theory]
+	[InlineData("DormantBehindEndlessDefer", 2, 1)]
+	[InlineData("DormantInEndlessLoop", 1, 0)]
+	public void UninvokedCleanupRemainsDetached(string name, int actions, int invocations)
+	{
+		var (hir, graph) = Lower("Finally/BoundNonreturningCleanup.cvl", name);
+		Assert.Equal(actions, hir.Operations.OfType<HirDefer>().Count());
+		Assert.Equal(actions, graph.CleanupActions.Length);
+		var entries = graph.Blocks.Select(block => block.Terminator).OfType<MirEnterCleanup>().ToArray();
+		Assert.Equal(invocations, entries.Length);
+		var dormant = Assert.Single(graph.CleanupActions, action => entries.All(entry => entry.Action != action.Scope));
+		var flow = Assert.IsType<MirControlFlow>(MirControlFlow.Create(graph));
+		Assert.False(flow.IsReachable(dormant.Entry));
+		Assert.Empty(flow.Predecessors(dormant.Entry));
+		var resume = Assert.Single(graph.Blocks, block => block.Terminator is MirResumeCleanup completion && completion.Action == dormant.Scope);
+		Assert.Empty(Assert.IsType<MirResumeCleanup>(resume.Terminator).Routes);
+		Assert.False(flow.IsReachable(resume.Id));
+		Assert.Equal(actions, graph.Blocks.SelectMany(block => block.Instructions).OfType<MirDeferRegister>().Count());
+		Assert.Empty(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+
+		var entryBlock = graph.Blocks[graph.Entry.Ordinal];
+		var invalid = entryBlock with { Terminator = new MirGoto(entryBlock.Terminator.Origin, new MirEdge(dormant.Entry, [], [])) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(entryBlock.Id.Ordinal, invalid) }));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);

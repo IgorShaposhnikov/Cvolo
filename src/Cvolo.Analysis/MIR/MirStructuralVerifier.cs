@@ -212,7 +212,7 @@ internal static class MirStructuralVerifier
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
 			&& VerifyReplacementSources(body, flow)
 			&& (!elaborated || MirDropRecipes.Matches(body))
-			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated);
+			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow);
 
 		bool VerifyForwardingBody()
 		{
@@ -725,7 +725,7 @@ internal static class MirStructuralVerifier
 						&& VerifyEdge(enter.Entry);
 
 				case MirResumeCleanup resume:
-					return !resume.Routes.IsDefaultOrEmpty && resume.Routes.All(route => VerifyEdge(route.Continuation));
+					return !resume.Routes.IsDefault && resume.Routes.All(route => VerifyEdge(route.Continuation));
 
 				case MirReturn returned:
 					return !returned.ExitedScopes.IsDefault && returned.ExitedScopes.SequenceEqual(scopePath)

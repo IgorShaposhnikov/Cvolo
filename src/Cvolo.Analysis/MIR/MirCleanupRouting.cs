@@ -173,7 +173,7 @@ internal sealed class MirCleanupRouting
 					break;
 
 				case MirResumeCleanup resume:
-					if (!actions.ContainsKey(resume.Action) || resume.Action != block.Scope || resume.Routes.IsDefaultOrEmpty
+					if (!actions.ContainsKey(resume.Action) || resume.Action != block.Scope || resume.Routes.IsDefault
 						|| !resumes.TryAdd(resume.Action, (block.Id, resume)))
 						return null;
 
@@ -258,7 +258,13 @@ internal sealed class MirCleanupRouting
 		{
 			var entries = invocations.Where(pair => pair.Value.Action == action.Scope).ToArray();
 			if (entries.Length == 0)
-				return null;
+			{
+				if (flow.IsReachable(action.Entry) || flow.Predecessors(action.Entry).Count != 0
+					|| resumes.TryGetValue(action.Scope, out var dormant) && !dormant.Resume.Routes.IsEmpty)
+					return null;
+
+				continue;
+			}
 
 			// Every edge leaving an action scope was checked above. Without
 			// a resume, an invocation can only remain in the action or abort;
@@ -302,6 +308,9 @@ internal sealed class MirCleanupRouting
 			}
 
 			var (resumeBlock, resume) = completion;
+			if (resume.Routes.IsEmpty)
+				return null;
+
 			foreach (var route in resume.Routes)
 			{
 				var target = route.Continuation.Target;

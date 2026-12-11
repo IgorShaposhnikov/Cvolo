@@ -558,7 +558,7 @@ internal sealed class MirLowerer
 		if (action.Prepared)
 			return;
 
-		var previous = _builder.Current ?? throw new InvalidOperationException("Cleanup preparation requires an open block.");
+		var previous = _builder.Current;
 		_builder.SelectBlock(action.Plan.Entry);
 		var previousDefer = _activeDefer;
 		_activeDefer = action.Plan.Registration is { } registration ? (HirDefer)_source.GetOperation(registration) : null;
@@ -588,22 +588,21 @@ internal sealed class MirLowerer
 		}
 		action.Resume = _builder.Current;
 		action.Prepared = true;
-		_builder.SelectBlock(previous);
+		if (previous is { } continuation)
+			_builder.SelectBlock(continuation);
 	}
 
 	/// <summary>
 	/// Seal the shared normal exit after all invocation routes are known.
-	/// A nonreturning action has no resume terminator.
+	/// A dormant action retains its independently checked body but has
+	/// no outgoing invocation route. A nonreturning action has no resume.
 	/// </summary>
 	private void FinishCleanup(CleanupAction action)
 	{
-		if (!action.Prepared)
-			throw new UnsupportedOperation(action.Plan.Origin, "Cleanup action has no represented invocation.");
-
+		var previous = _builder.Current;
+		PrepareCleanup(action);
 		if (action.Resume is not { } resume)
 			return;
-
-		var previous = _builder.Current;
 		_builder.SelectBlock(resume);
 		var routes = action.Routes.Select(route => new MirCleanupRoute(route.Invocation, _builder.Edge(route.Continuation))).ToImmutableArray();
 		_builder.Terminate(new MirResumeCleanup(action.Plan.Origin, action.Plan.Scope, routes));
@@ -1207,7 +1206,7 @@ internal sealed class MirLowerer
 
 		Goto(loop.Origin, test);
 		_builder.SelectBlock(test);
-		if (_cleanupDepth != 0 && _source.GetOperation(loop.Condition) is HirBoolean { Value: true })
+		if (_source.GetOperation(loop.Condition) is HirBoolean { Value: true })
 		{
 			Goto(loop.Origin, body);
 		}

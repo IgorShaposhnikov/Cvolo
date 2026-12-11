@@ -29,9 +29,12 @@ internal static class MirCleanupActivationVerifier
 	}
 
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
-		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false)
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false, MirControlFlow? flow = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
+		flow ??= MirControlFlow.Create(body);
+		if (flow is null)
+			return false;
 		var exits = new Dictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>();
 		var trackedStorage = scopes.Values.SelectMany(scope => scope.OwnedCleanup).ToImmutableHashSet();
 		var parameters = body.Locals.Where(local => local.IsParameter && trackedStorage.Contains(local.Id))
@@ -251,7 +254,7 @@ internal static class MirCleanupActivationVerifier
 			}
 		}
 
-		if (dynamicActions.IsEmpty && visited.Count != body.Blocks.Length)
+		if (dynamicActions.IsEmpty && body.Blocks.Any(block => flow.IsReachable(block.Id) && !visited.Contains(block.Id)))
 			return false;
 
 		exitCleanup = exits.Where(pair => !pair.Value.IsEmpty).ToImmutableDictionary();

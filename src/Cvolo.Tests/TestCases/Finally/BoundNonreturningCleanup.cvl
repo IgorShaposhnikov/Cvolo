@@ -76,6 +76,44 @@ int ConditionalEndlessDefer(bool enabled)
 	}
 }
 
+void RecordDigit(int digit)
+{
+	trace = digit;
+}
+
+void DormantBehindEndlessDefer()
+{
+	defer
+	{
+		int digit = 3;
+		RecordDigit(digit);
+	}
+
+	defer
+	{
+		while (true)
+		{
+			Record();
+		}
+	}
+
+	return;
+}
+
+void DormantInEndlessLoop()
+{
+	defer
+	{
+		int digit = 4;
+		RecordDigit(digit);
+	}
+
+	while (true)
+	{
+		Record();
+	}
+}
+
 int main()
 {
 	return 0;
