@@ -21,6 +21,22 @@ unbound ref Point Choose(bool firstSelected)
 	return ref second;
 }
 
+unbound ref Point ChooseAlias(bool firstSelected)
+{
+	var Point first = heap Point { X: 10 };
+	var Point second = heap Point { X: 20 };
+	var Point unrelated = heap Point { X: 90 };
+	ref firstAlias = ref first;
+	ref secondAlias = ref second;
+
+	if (firstSelected)
+	{
+		return firstAlias;
+	}
+
+	return secondAlias;
+}
+
 int ReadNested()
 {
 	var int result = 0;

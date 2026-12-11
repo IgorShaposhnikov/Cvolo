@@ -751,12 +751,23 @@ internal static class MirStructuralVerifier
 			bool VerifyBackingReturn(MirPlaceId selected, MirValueInstruction resultValue)
 			{
 				var use = block.Instructions.Length;
-				return Allocation(selected, use) is { Kind: HirHeapKind.Object } reservation
-					&& root.OwnedCleanup.Contains(reservation.Local)
-					&& resultValue is MirBorrow borrow && Place(borrow.Place, use) is MirLocalAddress address
-					&& address.Local == reservation.Local && address.Type.Equals(reservation.Type)
-					&& body.StorageShapes.GetValueOrDefault(resultValue.Type) is HirReferenceShape reference
-					&& reference.Referent.Equals(reservation.Type);
+				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
+					|| !root.OwnedCleanup.Contains(reservation.Local)
+					|| body.StorageShapes.GetValueOrDefault(resultValue.Type) is not HirReferenceShape reference
+					|| !reference.Referent.Equals(reservation.Type))
+					return false;
+
+				// For descriptor reads, the activation verifier must prove
+				// the evaluated value has the exact complete backing origin.
+				return resultValue switch
+				{
+					MirBorrow borrow => Place(borrow.Place, use) is MirLocalAddress address
+						&& address.Local == reservation.Local && address.Type.Equals(reservation.Type),
+					MirRead read when !reference.IsMutable => Place(read.Place, use) is MirLocalAddress slot
+						&& GetLocal(slot.Local) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false }
+						&& slot.Type.Equals(resultValue.Type),
+					_ => false
+				};
 			}
 
 			bool VerifyGuard(MirEdge valid, MirEdge invalid, MirTrapKind kind)

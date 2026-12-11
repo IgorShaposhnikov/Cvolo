@@ -1388,8 +1388,8 @@ internal static class HirVerifier
 					if (ret.Value is { } returned)
 					{
 						if (Operand(returned) is not { } result || !result.Type.Equals(body.Signature.ReturnType)
-							|| ret.TransferredBacking is { } backing
-								&& !MatchesBackingReturn(body, result, backing)
+							|| ret.TransferredBacking is { } returnBackingOwner
+								&& !MatchesBackingReturn(body, result, returnBackingOwner)
 							|| ret.TransferredBacking is null && body.StorageShapes.GetValueOrDefault(result.Type) is HirReferenceShape
 								&& !MatchesReferenceReturn(body, result))
 							return false;
@@ -2268,13 +2268,33 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool MatchesBackingReturn(HirBody body, HirValue value, HirLocalId backing)
 	{
-		return body.Root.OwnedCleanup.Contains(backing)
-			&& value is HirBorrow borrow
-			&& body.GetOperation(borrow.Place) is HirLocalPlace place && place.Local == backing
-			&& body.Locals[backing.Ordinal].IsHeapAllocated
-			&& body.StorageShapes.GetValueOrDefault(place.Type) is HirStructShape { Destructor: null }
-			&& body.StorageShapes.GetValueOrDefault(value.Type) is HirReferenceShape reference
-			&& reference.Referent.Equals(place.Type);
+		if (!ReferenceEquals(backing.Revision, body.Revision) || backing.Ordinal < 0 || backing.Ordinal >= body.Locals.Length
+			|| !body.Root.OwnedCleanup.Contains(backing) || !body.Locals[backing.Ordinal].IsHeapAllocated
+			|| body.StorageShapes.GetValueOrDefault(body.Locals[backing.Ordinal].Type) is not HirStructShape { Destructor: null }
+			|| body.StorageShapes.GetValueOrDefault(value.Type) is not HirReferenceShape reference
+			|| !reference.Referent.Equals(body.Locals[backing.Ordinal].Type))
+			return false;
+
+		// Follow only earlier, immutable descriptor initializations.
+		// A reference slot is not itself the transferred allocation.
+		while (value is HirLocalReference alias)
+		{
+			var local = body.Locals[alias.Local.Ordinal];
+			if (reference.IsMutable || local.IsParameter || local.IsMutable || local.IsHeapAllocated
+				|| !local.Type.Equals(alias.Type))
+				return false;
+
+			var declarations = body.Operations.OfType<HirDeclaration>().Where(declaration => declaration.Local == alias.Local).Take(2).ToArray();
+			if (declarations.Length != 1 || declarations[0].Id.Ordinal >= alias.Id.Ordinal
+				|| declarations[0].Initializer is not { } initializer || initializer.Ordinal >= declarations[0].Id.Ordinal
+				|| body.GetOperation(initializer) is not HirValue initialValue || !initialValue.Type.Equals(alias.Type))
+				return false;
+
+			value = initialValue;
+		}
+
+		return value is HirBorrow borrow && body.GetOperation(borrow.Place) is HirLocalPlace place
+			&& place.Local == backing && reference.Referent.Equals(place.Type);
 	}
 
 	private static bool MatchesReferenceReturn(HirBody body, HirValue value)

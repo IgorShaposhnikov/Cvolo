@@ -132,6 +132,40 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Returning an immutable descriptor reads its evaluated referent
+	/// origin, not the descriptor's own local storage identity.
+	/// </summary>
+	[Fact]
+	public void AliasReturnTransfersReferentNotDescriptor()
+	{
+		var (hir, graph) = Lower("Memory/BoundHeapReturn.cvl", "ChooseAlias");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var returns = hir.Operations.OfType<HirReturn>().ToArray();
+		Assert.Equal(new HirLocalId?[] { owners[0].Local, owners[1].Local }, returns.Select(returned => returned.TransferredBacking));
+		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirReturn))
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var selected = returned.TransferredBacking!.Value;
+			var reserve = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]);
+			var read = Assert.IsType<MirRead>(Instruction(graph, returned.Value!.Value));
+			var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]);
+			Assert.NotEqual(reserve.Local, slot.Local);
+			Assert.False(graph.Locals[slot.Local.Ordinal].IsHeapAllocated);
+			Assert.Equal(owners.Reverse().Where(owner => owner.Local != reserve.Local).Select(owner => (HirLocalId?)owner.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			// A different reservation of the same type is structurally
+			// plausible but cannot pass actual origin verification.
+			var wrong = graph.Blocks.SelectMany(candidate => candidate.Instructions.Select((instruction, ordinal) => (candidate, instruction, ordinal)))
+				.Single(item => item.instruction is MirHeapReserve allocation && allocation.Local == owners[2].Local);
+			var changed = returned with { TransferredBacking = new MirPlaceId(wrong.candidate.Id, wrong.ordinal) };
+			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = changed }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(invalid, out _));
+		}
+	}
+
+	/// <summary>
 	/// The real scope-exit obligation expires a previously evaluated
 	/// borrow, even though its referent was not allocated on the stack.
 	/// A new activation cannot restore the expired generation.
