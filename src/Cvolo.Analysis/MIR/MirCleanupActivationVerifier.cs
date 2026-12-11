@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols.Base;
 
 namespace Cvolo.Analysis.MIR;
 
@@ -16,21 +17,44 @@ internal static class MirCleanupActivationVerifier
 
 	private readonly record struct Position(MirBlockId Block, Invocation? ActiveInvocation);
 
+	private sealed record State(ImmutableArray<HirRegionId> Actions, ImmutableHashSet<MirValueId> Owners);
+
 	internal static bool IsValid(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes)
 	{
-		var states = new Dictionary<Position, ImmutableArray<HirRegionId>>();
+		var states = new Dictionary<Position, State>();
 		var pending = new Queue<Position>();
 		var visited = new HashSet<MirBlockId>();
-		if (!Enqueue(new Position(body.Entry, null), []))
+		if (!Enqueue(new Position(body.Entry, null), [], ImmutableHashSet<MirValueId>.Empty))
 			return false;
 
 		while (pending.TryDequeue(out var position))
 		{
 			visited.Add(position.Block);
 			var block = body.Blocks[position.Block.Ordinal];
-			var active = states[position];
-			foreach (var instruction in block.Instructions)
+			var state = states[position];
+			var active = state.Actions;
+			var owners = state.Owners;
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
+				var instruction = block.Instructions[ordinal];
+				foreach (var operand in ConsumedOperands(instruction))
+				{
+					if (!Consume(operand, ref owners))
+						return false;
+				}
+
+				if (instruction is MirBeginReplacement begin && !AvailableOwner(begin.Staged, owners))
+					return false;
+
+				if (instruction is MirValueInstruction value && IsOwned(value.Type))
+				{
+					var identity = new MirValueId(block.Id, ordinal);
+					if (owners.Contains(identity))
+						return false;
+
+					owners = owners.Add(identity);
+				}
+
 				var registered = instruction switch
 				{
 					MirDeferRegister registration => (HirRegionId?)registration.Action,
@@ -62,8 +86,11 @@ internal static class MirCleanupActivationVerifier
 
 					active = active.RemoveAt(active.Length - 1);
 
+					if (enter.Staged is { } staged && !Consume(staged, ref owners))
+						return false;
+
 					var next = new Invocation(block.Id, enter.Action, position.ActiveInvocation);
-					if (!Follow(enter.Entry, next, active))
+					if (!Follow(enter.Entry, next, active, owners))
 						return false;
 
 					break;
@@ -75,22 +102,33 @@ internal static class MirCleanupActivationVerifier
 						return false;
 
 					var route = resume.Routes.SingleOrDefault(candidate => candidate.Invocation == invocation.Block);
-					if (route is null || !Follow(route.Continuation, invocation.Parent, active))
+					if (route is null || !Follow(route.Continuation, invocation.Parent, active, owners))
 						return false;
 
 					break;
 				}
 
-				case MirReturn:
-					if (!active.IsEmpty || position.ActiveInvocation is not null)
+				case MirReturn returned:
+					if (returned.Value is { } value && !Consume(value, ref owners))
+						return false;
+
+					if (!active.IsEmpty || position.ActiveInvocation is not null || !owners.IsEmpty)
 						return false;
 
 					break;
 
+				case MirTrap:
+					// Fatal termination has no normal unwinding obligation.
+					break;
+
 				default:
+					if (block.Terminator is MirResultBranch branch && !AvailableOwner(branch.Result, owners)
+						|| block.Terminator is MirOptionBranch option && !AvailableOwner(option.Option, owners))
+						return false;
+
 					foreach (var edge in MirControlFlow.Successors(block.Terminator))
 					{
-						if (!Follow(edge, position.ActiveInvocation, active))
+						if (!Follow(edge, position.ActiveInvocation, active, owners))
 							return false;
 					}
 
@@ -100,23 +138,81 @@ internal static class MirCleanupActivationVerifier
 
 		return visited.Count == body.Blocks.Length;
 
-		bool Follow(MirEdge edge, Invocation? invocation, ImmutableArray<HirRegionId> active)
+		bool IsOwned(TypeIdentity type)
+		{
+			return MirTypeContracts.IsOwned(type, body.StorageShapes);
+		}
+
+		bool IsOwnedOperand(MirValueId id)
+		{
+			return body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] is MirValueInstruction value && IsOwned(value.Type);
+		}
+
+		bool AvailableOwner(MirValueId id, ImmutableHashSet<MirValueId> owners)
+		{
+			return !IsOwnedOperand(id) || owners.Contains(id);
+		}
+
+		bool Consume(MirValueId id, ref ImmutableHashSet<MirValueId> owners)
+		{
+			if (!IsOwnedOperand(id))
+				return true;
+
+			if (!owners.Contains(id))
+				return false;
+
+			owners = owners.Remove(id);
+			return true;
+		}
+
+		bool Follow(MirEdge edge, Invocation? invocation, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners)
 		{
 			// A lexical activation cannot survive an exit from its owner.
 			if (active.Any(action => scopes[action].Parent is { } owner && edge.ExitedScopes.Contains(owner)))
 				return false;
 
-			return Enqueue(new Position(edge.Target, invocation), active);
+			foreach (var operand in edge.Arguments)
+			{
+				if (!Consume(operand, ref owners))
+					return false;
+			}
+
+			return Enqueue(new Position(edge.Target, invocation), active, owners);
 		}
 
-		bool Enqueue(Position position, ImmutableArray<HirRegionId> active)
+		bool Enqueue(Position position, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners)
 		{
 			if (states.TryGetValue(position, out var previous))
-				return previous.SequenceEqual(active);
+				return previous.Actions.SequenceEqual(active) && previous.Owners.SetEquals(owners);
 
-			states.Add(position, active);
+			states.Add(position, new State(active, owners));
 			pending.Enqueue(position);
 			return true;
 		}
+	}
+
+	/// <summary>
+	/// Every owning input of these operations transfers exactly once.
+	/// Scalar operands pass through unchanged; branch discriminators and
+	/// replacement preparation merely inspect the still-live temporary.
+	/// </summary>
+	private static IEnumerable<MirValueId> ConsumedOperands(MirInstruction instruction)
+	{
+		return instruction switch
+		{
+			MirInitialize initialize => [initialize.Value],
+			MirInstallReplacement install => [install.Staged],
+			MirConstruct construct => construct.Arguments,
+			MirConstructInto construct => construct.Arguments,
+			MirDiscardOwner discard => [discard.Value],
+			MirStructValue structure => structure.Fields.Select(field => field.Value),
+			MirArrayValue array => array.Elements,
+			MirTaggedValue { Payload: { } payload } => [payload],
+			MirResultValue { Payload: { } payload } => [payload],
+			MirResultPayload payload => [payload.Result],
+			MirOptionPayload payload => [payload.Option],
+			MirInvoke invoke => invoke.Arguments,
+			_ => []
+		};
 	}
 }

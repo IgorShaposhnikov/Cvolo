@@ -6,42 +6,118 @@ using Cvolo.Analysis.Symbols.Base;
 namespace Cvolo.Analysis.MIR;
 
 /// <summary>
-/// The current normalized value subset uses scalar and nominal enum
-/// transport plus non-owning Result payloads. All aggregate facts are
+/// The current normalized value subset uses finite logical storage.
+/// All aggregate facts are
 /// taken from the frozen HIR storage contracts.
 /// </summary>
 internal static class MirTypeContracts
 {
+	/// <summary>
+	/// Admits finite logical value storage, without assigning physical layout
+	/// or treating a resource-bearing aggregate as a copyable scalar.
+	/// </summary>
 	internal static bool SupportsValue(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		if (SupportsPayload(type, shapes))
-			return true;
+		var active = new HashSet<TypeIdentity>();
+		var verified = new HashSet<TypeIdentity>();
+		return Visit(type);
 
-		return shapes.GetValueOrDefault(type) is HirResultShape result && result.Type.Equals(type)
-			&& (type.IsNominalDeclaration || type.ConstructedArity > 0)
-			&& result.Ok.Ordinal is 0 or 1 && result.Err.Ordinal == 1 - result.Ok.Ordinal
-			&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || SupportsPayload(result.Ok.Payload, shapes))
-			&& SupportsPayload(result.Err.Payload, shapes);
+		bool Visit(TypeIdentity candidate)
+		{
+			if (candidate.IsDependent)
+				return false;
+
+			if (ScalarPrimitiveFacts.IsScalar(candidate) || verified.Contains(candidate))
+				return true;
+
+			if (!active.Add(candidate) || !shapes.TryGetValue(candidate, out var shape) || !shape.Type.Equals(candidate))
+				return false;
+
+			var nominal = candidate.IsNominalDeclaration || candidate.ConstructedArity > 0;
+			var valid = shape switch
+			{
+				HirEnumShape enumeration => candidate.IsNominalDeclaration && HirVerifier.IsValidEnumStorage(enumeration),
+				HirStructShape structure => nominal && !structure.Fields.IsDefault
+					&& structure.Fields.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == structure.Fields.Length
+					&& (structure.Destructor is null || !structure.Destructor.IsDependent
+						&& ReferenceEquals(structure.Destructor.Universe, candidate.Universe))
+					&& structure.Fields.All(field => shapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
+				HirArrayShape array => array.Extent > 0 && candidate.MatchesArray(array.Element, array.Extent)
+					&& shapes.GetValueOrDefault(array.Element) is not HirReferenceShape && Visit(array.Element),
+				HirReferenceShape reference => candidate.MatchesReference(reference.Referent, reference.IsMutable)
+					&& shapes.GetValueOrDefault(reference.Referent) is not HirReferenceShape && Visit(reference.Referent),
+				HirOptionShape option => !option.IsNpo && candidate.MatchesSingleTypeArgument(option.Payload)
+					&& option.SomeOrdinal is 0 or 1 && option.NoneOrdinal == 1 - option.SomeOrdinal
+					&& shapes.GetValueOrDefault(option.Payload) is not HirReferenceShape && Visit(option.Payload),
+				HirResultShape result => nominal && result.Ok.Ordinal is 0 or 1 && result.Err.Ordinal == 1 - result.Ok.Ordinal
+					&& shapes.GetValueOrDefault(result.Ok.Payload) is not HirReferenceShape
+					&& shapes.GetValueOrDefault(result.Err.Payload) is not HirReferenceShape
+					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload)) && Visit(result.Err.Payload),
+				HirUnionShape union => nominal && !union.Variants.IsDefaultOrEmpty
+					&& union.Variants.Select(field => field.Name).Distinct(StringComparer.Ordinal).Count() == union.Variants.Length
+					&& union.Variants.All(field => field.Type.Equals(TypeSymbol.Void.Identity)
+						|| shapes.GetValueOrDefault(field.Type) is not HirReferenceShape && Visit(field.Type)),
+				_ => false
+			};
+
+			active.Remove(candidate);
+			if (valid)
+				verified.Add(candidate);
+
+			return valid;
+		}
 	}
 
-	private static bool SupportsPayload(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	/// <summary>
+	/// Logical ownership for already admitted finite storage. This does
+	/// not imply that any particular instance or projection is live.
+	/// </summary>
+	internal static bool IsOwned(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
-		return !type.IsDependent && (ScalarPrimitiveFacts.IsScalar(type)
-			|| shapes.GetValueOrDefault(type) is HirEnumShape enumeration && enumeration.Type.Equals(type)
-				&& type.IsNominalDeclaration && HirVerifier.IsValidEnumStorage(enumeration));
+		return shapes.GetValueOrDefault(type) switch
+		{
+			HirStructShape structure => structure.Destructor is not null || structure.Fields.Any(field => IsOwned(field.Type, shapes)),
+			HirArrayShape array => IsOwned(array.Element, shapes),
+			HirOptionShape option => !option.IsNpo && IsOwned(option.Payload, shapes),
+			HirResultShape result => IsOwned(result.Ok.Payload, shapes) || IsOwned(result.Err.Payload, shapes),
+			HirUnionShape union => union.Variants.Any(field => IsOwned(field.Type, shapes)),
+			_ => false
+		};
+	}
+
+	internal static TypeIdentity? VariantPayload(TypeIdentity type, int variant, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return shapes.GetValueOrDefault(type) switch
+		{
+			HirOptionShape option when variant == option.SomeOrdinal => option.Payload,
+			HirOptionShape option when variant == option.NoneOrdinal => TypeSymbol.Void.Identity,
+			HirResultShape result when variant == result.Ok.Ordinal => result.Ok.Payload,
+			HirResultShape result when variant == result.Err.Ordinal => result.Err.Payload,
+			HirUnionShape union when variant >= 0 && variant < union.Variants.Length => union.Variants[variant].Type,
+			_ => null
+		};
 	}
 
 	internal static bool SupportsSignature(HirSignature signature, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
 		return !signature.Parameters.IsDefault
 			&& (SupportsValue(signature.ReturnType, shapes) || signature.ReturnType.Equals(TypeSymbol.Void.Identity))
-			&& signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && SupportsValue(parameter.Type, shapes));
+			&& signature.Parameters.All(parameter => SupportsValue(parameter.Type, shapes)
+				&& (shapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+					? parameter.Default is null && parameter.PassingMode == (reference.IsMutable ? HirPassingMode.MutableReference : HirPassingMode.ReadOnlyReference)
+					: parameter.PassingMode == HirPassingMode.Value));
 	}
 
 	internal static bool SupportsCall(HirCallSelection selection, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
 		return !selection.Arguments.IsDefault && SupportsSignature(selection.Signature, shapes) && selection.IsValid()
-			&& selection.Kind is (CallableKind.Free or CallableKind.Associated) && selection.ReceiverParameterCount == 0 && !selection.IsDelegate
-			&& !selection.IsNative && !selection.IsVariadic && selection.Intrinsic is null;
+			&& !selection.IsDelegate && !selection.IsNative && !selection.IsVariadic && selection.Intrinsic is null
+			&& (selection.Receiver is { } receiver
+				? receiver.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference
+					&& (receiver.Source.Kind is HirReceiverKind.ConstructorDestination or HirReceiverKind.DelegatingDestination
+						? selection.Kind == CallableKind.Free && receiver.PassingMode == HirPassingMode.MutableReference
+						: selection.Kind == CallableKind.InstanceExtension
+							&& receiver.Source.Kind is HirReceiverKind.ExplicitValue or HirReceiverKind.ImplicitThis)
+				: selection.Kind is CallableKind.Free or CallableKind.Associated);
 	}
 }

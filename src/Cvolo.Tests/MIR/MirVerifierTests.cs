@@ -157,18 +157,22 @@ public sealed class MirVerifierTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Guarded or not yet lowered operation families remain explicitly
-	/// unavailable; no partially constructed graph is published.
+	/// Previously unavailable guarded scalar expressions now produce a
+	/// complete graph with explicit failure edges and a typed merge.
 	/// </summary>
 	[Fact]
-	public void UnsupportedFamiliesDoNotPublishGraph()
+	public void GuardedScalarFamilyPublishesCompleteGraph()
 	{
 		var (_, context) = AnalyzeProject("DefaultFunctionParameters/ScalarNumericBoundBody.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
-		var result = Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(input));
-		Assert.Equal(MirUnavailableKind.UnsupportedOperation, result.Kind);
+		var result = MirLowerer.Lower(input);
+		Assert.True(result is MirLoweredBody, result is MirUnavailableBody unavailable ? unavailable.Reason : "Unexpected lowering result.");
+		var graph = Assert.IsType<MirLoweredBody>(result).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph));
+		Assert.Equal(2, graph.Blocks.Count(block => block.Terminator is MirIntegerBranch));
+		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirBlockParameter>()));
 	}
 
 	/// <summary>

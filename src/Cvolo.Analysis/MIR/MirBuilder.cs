@@ -30,6 +30,7 @@ internal sealed class MirBuilder(HirBody source)
 	internal void AddScope(HirRegion region, HirRegionId? parent)
 	{
 		AddScope(region.Id, region.Origin, parent);
+		_scopes[region.Id] = _scopes[region.Id] with { OwnedCleanup = region.OwnedCleanup };
 	}
 
 	internal void AddScope(HirRegionId id, HirOrigin origin, HirRegionId? parent)
@@ -132,7 +133,11 @@ internal sealed class MirBuilder(HirBody source)
 		{
 			StorageShapes = source.StorageShapes,
 			CleanupActions = _cleanupActions.ToImmutableArray(),
-			GlobalStorage = source.GlobalStorage
+			GlobalStorage = source.GlobalStorage,
+			Receiver = source.Receiver,
+			ConstructorOwner = source.ConstructorOwner,
+			DestructorOwner = source.DestructorOwner,
+			HasDelegation = source.Delegation is not null
 		};
 	}
 
