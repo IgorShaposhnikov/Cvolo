@@ -1027,6 +1027,29 @@ public sealed class TryCatchRewriter(
 		};
 	}
 
+	/// <summary>
+	/// Stages the selected owning result in a private uninitialized slot.
+	/// The handler finishes lexical cleanup before the written destination
+	/// is replaced. Both arms retain their original selected operands.
+	/// </summary>
+	public static SelectedCatchExecution StageSelectedCatchAssignment(SelectedCatchExecution execution, string type, string destination)
+	{
+		var dispatch = execution.Statements.OfType<IfStatementSyntax>().Single();
+		var handler = (BlockStatementSyntax)dispatch.ThenStatement;
+		var failure = (BinaryExpressionSyntax)((ExpressionStatementSyntax)handler.Statements.Last()).Expression;
+		var success = (BinaryExpressionSyntax)((ExpressionStatementSyntax)dispatch.ElseClause!.Body.Statements.Single()).Expression;
+		var span = dispatch.Span;
+		var stage = execution.Temporary.Name + "_value";
+		var slot = new VariableDeclarationSyntax(span, true, type, stage, null);
+		var err = new BlockStatementSyntax(handler.Span, [.. handler.Statements.SkipLast(1), AssignStatement(failure.Span, stage, failure.Right)]);
+		var ok = new ElseClauseSyntax(span, new BlockStatementSyntax(span, [AssignStatement(success.Span, stage, success.Right)]));
+		var branch = new IfStatementSyntax(span, dispatch.Condition, err, ok);
+		return execution with
+		{
+			Statements = [execution.Temporary, slot, branch, AssignStatement(span, destination, Identifier(span, stage))]
+		};
+	}
+
 	// ── catch expression lowering
 	private SyntaxNode LowerCatchVarDecl(VariableDeclarationSyntax vd)
 	{

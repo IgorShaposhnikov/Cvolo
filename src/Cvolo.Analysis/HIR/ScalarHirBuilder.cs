@@ -2184,22 +2184,46 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Consumes the already checked catch dispatch for a scalar local store
-	/// or discard. Both branches of a store must select identity assignment;
-	/// differing branch conversions and owned payloads remain separate plans.
+	/// Consumes the already checked catch dispatch for a stable local store.
+	/// Whole owning results use the selected staging slot and replacement
+	/// plan; other stores retain the identity scalar assignment contract.
 	/// </summary>
 	private HirOperationId? BindCatchAssignment(SyntaxNode statement, BinaryExpressionSyntax assignment, CatchExpressionSyntax catcher, HirCatchExpressionPlan plan)
 	{
-		if (!ScalarPrimitiveFacts.IsScalar(plan.Shape.Ok.Payload)
-			|| context.GetExecutableCatchStatements(statement) is not { Count: 2 } projection
-			|| projection[1] is not IfStatementSyntax dispatch
-			|| assignment.Left is not IdentifierExpressionSyntax destination)
+		if (plan.Seam != HirCatchSeam.Assignment || assignment.Left is not IdentifierExpressionSyntax destination
+			|| FindLocal(destination.Name) is not { IsMutable: true } local || !local.Type.Equals(plan.Shape.Ok.Payload)
+			|| context.GetExecutableCatchStatements(statement) is not { } projection
+			|| context.GetExecutableCatchDispatch(catcher) is not { ElseClause: { } alternative, ThenStatement: BlockStatementSyntax thenBlock })
 			return null;
 
-		if (plan.Seam != HirCatchSeam.Assignment || FindLocal(destination.Name) is not { IsMutable: true } local
-			|| !local.Type.Equals(plan.Shape.Ok.Payload) || dispatch.ElseClause is null
-			|| dispatch.ThenStatement is not BlockStatementSyntax thenBlock
-			|| !MatchesCatchStore(thenBlock, local.Type, plan.HasHandlerBinding) || !MatchesCatchStore(dispatch.ElseClause.Body, local.Type)
+		if (IsOwnedStorage(local.Type))
+		{
+			if (!ownershipReady || local.IsParameter || projection.Count != 4
+				|| projection[1] is not VariableDeclarationSyntax { Initializer: null } stage
+				|| !context.VariableSymbols.TryGetValue(stage, out var slot) || !slot.Type.Identity.Equals(local.Type)
+				|| projection[3] is not ExpressionStatementSyntax { Expression: BinaryExpressionSyntax transfer }
+				|| transfer.Left is not IdentifierExpressionSyntax target || target.Name != destination.Name
+				|| transfer.Right is not IdentifierExpressionSyntax source || source.Name != stage.Name
+				|| !context.ResolvedAssignments.TryGetValue(transfer, out var replacement)
+				|| !replacement.DestinationType.Identity.Equals(local.Type) || replacement.DestinationOwnershipRegion is not null
+				|| replacement.DestinationMovePath is not { Depth: 0 } path || path.Root != destination.Name
+				|| replacement.SourceMovePath is not { Depth: 0 } sourcePath || sourcePath.Root != stage.Name
+				|| replacement.ReplacementKind != ReplacementKind.Ordinary
+				|| !MatchesOwnedReplacementSource(source, replacement, path) || !MatchesReplacementCleanup(local.Type, replacement)
+				|| !MatchesCatchStore(thenBlock, local.Type, plan.HasHandlerBinding, stage.Name)
+				|| !MatchesCatchStore(alternative.Body, local.Type, target: stage.Name)
+				|| BindPlace(destination) is not HirLocalPlace { IsWritable: true } ownerPlace
+				|| BindCatchValue(catcher) is not { } owner || !owner.Type.Equals(ownerPlace.Type))
+				return null;
+
+			return Add(new HirOwnedReplace(NextId(), Origin(assignment), ownerPlace.Id, owner.Id,
+				replacement.DestinationOwnershipState, replacement.DestinationCleanupPlan,
+				(_shapes.GetValueOrDefault(local.Type) as HirStructShape)?.Destructor)).Id;
+		}
+
+		if (!ScalarPrimitiveFacts.IsScalar(local.Type) || projection.Count != 2
+			|| !MatchesCatchStore(thenBlock, local.Type, plan.HasHandlerBinding, destination.Name)
+			|| !MatchesCatchStore(alternative.Body, local.Type, target: destination.Name)
 			|| BindCatchValue(catcher) is not { } value
 			|| BindPlace(destination) is not HirLocalPlace { IsWritable: true } place || !place.Type.Equals(value.Type))
 			return null;
@@ -2207,10 +2231,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return Add(new HirAssignment(NextId(), Origin(assignment), place.Id, value.Id)).Id;
 	}
 
-	private bool MatchesCatchStore(BlockStatementSyntax block, TypeIdentity destination, bool hasHandler = false)
+	private bool MatchesCatchStore(BlockStatementSyntax block, TypeIdentity destination, bool hasHandler = false, string? target = null)
 	{
 		return (hasHandler || block.Statements.Count == 1)
 			&& block.Statements.LastOrDefault() is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax assignment }
+			&& (target is null || assignment.Left is IdentifierExpressionSyntax identifier && identifier.Name == target)
 			&& context.ResolvedBinaryExpressions.TryGetValue(assignment, out var selected) && selected.IsSuccess
 			&& selected.BuiltinOperatorKind == BuiltinBinaryOperatorKind.Assignment
 			&& selected.LeftConversion is { IsIdentity: true } && selected.RightConversion is { IsIdentity: true }

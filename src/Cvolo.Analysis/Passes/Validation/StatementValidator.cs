@@ -702,6 +702,13 @@ internal sealed class StatementValidator(
 			&& ResultTryBinder.IsWholeErrorPayload(error.Type, context))
 			execution = TryCatchRewriter.BindSelectedCatchOwner(execution);
 
+		if (statement is ExpressionStatementSyntax { Expression: BinaryExpressionSyntax { Left: IdentifierExpressionSyntax target } }
+			&& target.Name != "_" && scope.Lookup(target.Name) is VariableSymbol { IsGlobal: false, IsMutable: true } destination
+			&& temporary?.Type is UnionTypeSymbol ownerResult && ownerResult.FindField("Ok") is { Type: StructTypeSymbol success }
+			&& destination.Type.Identity.Equals(success.Identity) && OwnershipTypeFacts.HasUserDestructor(success, context)
+			&& ResultTryBinder.IsWholeErrorPayload(success, context))
+			execution = TryCatchRewriter.StageSelectedCatchAssignment(execution, success.Name, target.Name);
+
 		foreach (var operation in execution.Statements.Skip(1))
 			CheckStatement(operation, scope, function);
 

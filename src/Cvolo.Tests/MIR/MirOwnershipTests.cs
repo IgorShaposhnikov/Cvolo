@@ -1659,6 +1659,49 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(err.Id.Ordinal, invalid) }));
 	}
 
+	/// <summary>
+	/// Catch replacement consumes the joined value only after the actual
+	/// handler exit. The old destination is not destroyed on either arm.
+	/// </summary>
+	[Theory]
+	[InlineData("AssignLocal", true)]
+	[InlineData("AssignFresh", true)]
+	[InlineData("AssignFallback", false)]
+	public void CatchReplacementUsesSelectedOwnerAfterCleanup(string name, bool handler)
+	{
+		var (hir, graph) = Lower("BoundCatchOwnerRecovery", name);
+		var catcher = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var replacement = Assert.Single(hir.Operations.OfType<HirOwnedReplace>());
+		Assert.Equal(catcher.Id, replacement.Value);
+		Assert.Equal(DestinationOwnershipState.WholeLive, replacement.PreviousState);
+		Assert.Equal(DestinationCleanupPlan.WholeLive, replacement.Cleanup);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var success = Assert.IsType<MirGoto>(ok.Terminator).Edge;
+		var failure = Assert.IsType<MirGoto>(err.Terminator).Edge;
+		Assert.Equal(success.Target, failure.Target);
+		Assert.Empty(ok.Instructions.OfType<MirDestroyOld>());
+		Assert.Empty(err.Instructions.OfType<MirDestroyOld>());
+
+		if (handler)
+		{
+			var scope = Assert.IsType<HirRegion>(catcher.Handler);
+			Assert.Contains(scope.Id, failure.ExitedScopes);
+			Assert.Equal(catcher.ErrorBinding!.Value, graph.ExitCleanup[new MirExitSite(err.Id, failure.Target)][^1].Local);
+		}
+
+		var join = graph.Blocks[success.Target.Ordinal];
+		var parameter = Assert.IsType<MirBlockParameter>(join.Instructions[0]);
+		var begin = Assert.Single(join.Instructions.OfType<MirBeginReplacement>());
+		var index = join.Instructions.IndexOf(begin);
+		Assert.Equal(catcher.Type, parameter.Type);
+		Assert.Equal(new MirValueId(join.Id, 0), begin.Staged);
+		Assert.Equal(begin.Destination, Assert.IsType<MirDestroyOld>(join.Instructions[index + 1]).Destination);
+		Assert.Equal(begin.Staged, Assert.IsType<MirInstallReplacement>(join.Instructions[index + 2]).Staged);
+		Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(join.Instructions[index + 3]).Destination);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

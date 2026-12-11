@@ -74,6 +74,42 @@ RecoveryResource DeclareFresh(bool success)
     return value;
 }
 
+RecoveryResource AssignLocal(bool success)
+{
+    var RecoveryResource value = RecoveryResource { Id: 60 };
+    value = ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource owner = RecoveryResource { Id: 30 };
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        return owner;
+    };
+    return value;
+}
+
+RecoveryResource AssignFresh(bool success)
+{
+    var RecoveryResource value = RecoveryResource { Id: 60 };
+    value = ReadRecovery(success) catch (error) =>
+    {
+        RecoveryResource other = RecoveryResource { Id: 40 };
+        return RecoveryResource { Id: 50 };
+    };
+    return value;
+}
+
+RecoveryResource RecoverFresh()
+{
+    Console.WriteLine(70);
+    return RecoveryResource { Id: 80 };
+}
+
+RecoveryResource AssignFallback(bool success)
+{
+    var RecoveryResource value = RecoveryResource { Id: 60 };
+    value = ReadRecovery(success) catch RecoverFresh();
+    return value;
+}
+
 int main()
 {
     {
@@ -106,6 +142,30 @@ int main()
     Console.WriteLine(90);
     {
         RecoveryResource result = DeclareFresh(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignLocal(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignLocal(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignFresh(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignFresh(false);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignFallback(true);
+    }
+    Console.WriteLine(90);
+    {
+        RecoveryResource result = AssignFallback(false);
     }
     Console.WriteLine(90);
     return 0;

@@ -190,6 +190,17 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// A selected catch destination or staging slot is storage only until
+	/// one actual branch initializes it. It must not acquire an implicit
+	/// live owner from the legacy bare-declaration convention.
+	/// </summary>
+	public bool IsSelectedCatchUninitializedSlot(VariableDeclarationSyntax declaration)
+	{
+		return declaration.Initializer is null && _executableCatchSeams.Values.Any(execution =>
+			execution.Statements.Any(statement => ReferenceEquals(statement, declaration)));
+	}
+
+	/// <summary>
 	/// Returns the exact validated dispatch for a written catch occurrence.
 	/// The selected guard carries the error binding, and its body retains
 	/// the already checked handler statements and boundary conversion.
