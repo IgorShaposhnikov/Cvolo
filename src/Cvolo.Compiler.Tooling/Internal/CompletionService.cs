@@ -417,7 +417,10 @@ internal static class CompletionService
 				if (!seen.Add((candidate.Label, kind)))
 					continue;
 
-				var expanded = ExpandOverloads(analyzedForCandidates?.BinderContext, candidate.CallableGroupKey, candidate.Label, kind, doc.Text, span);
+				var expanded = analyzedForCandidates?.BinderContext is { } expansionContext
+					? ObservedBinderLock.Run(project.Observer, expansionContext, "binder_context.lock_wait",
+						() => ExpandOverloads(expansionContext, candidate.CallableGroupKey, candidate.Label, kind, doc.Text, span))
+					: null;
 				if (expanded is not null)
 				{
 					candidates.AddRange(expanded);
@@ -551,12 +554,18 @@ internal static class CompletionService
 		if (!BinderTokenTable.TryGetValue(context, out var token) || token.Value != itemId.SnapshotToken)
 			return null;
 
-		var all = EnumerateAll(context);
-		if ((uint)itemId.Value >= (uint)all.Count)
-			return null;
+		// Detail and documentation still resolve declaration parameter types
+		// against the shared binder. Serialize them with completion queries,
+		// which temporarily change the active unit and namespace.
+		return ObservedBinderLock.Run<CompletionResolvedInfo?>(snapshot.Observer, context, "binder_context.lock_wait", () =>
+		{
+			var all = EnumerateAll(context);
+			if ((uint)itemId.Value >= (uint)all.Count)
+				return null;
 
-		var function = all[itemId.Value];
-		return new CompletionResolvedInfo(DetailOf(context, function), DocumentationOf(context, function));
+			var function = all[itemId.Value];
+			return new CompletionResolvedInfo(DetailOf(context, function), DocumentationOf(context, function));
+		});
 	}
 
 	/// <summary>
