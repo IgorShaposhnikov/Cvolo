@@ -1456,7 +1456,9 @@ internal static class MirStructuralVerifier
 				if (Value(call.Receiver, use) is not MirOptionPayload receiver || IsOwned(receiver.Type)
 					|| signature.Callable.IsDependent || !ReferenceEquals(signature.Callable.Universe, body.Signature.Callable.Universe)
 					|| signature.Parameters.IsDefaultOrEmpty || call.Arguments.IsDefault || signature.Parameters.Length != call.Arguments.Length + 1
-					|| !signature.ReturnType.Equals(call.Type) || IsOwned(call.Type)
+					|| !signature.ReturnType.Equals(call.Type)
+					|| IsOwned(call.Type) && (body.StorageShapes.GetValueOrDefault(call.Type) is not HirStructShape { Destructor: not null } owner
+						|| owner.Fields.Any(field => IsOwned(field.Type)))
 					|| !(call.Type.Equals(TypeSymbol.Void.Identity) || MirTypeContracts.SupportsValue(call.Type, body.StorageShapes))
 					|| signature.Parameters[0].PassingMode != HirPassingMode.ReadOnlyReference
 					|| !signature.Parameters[0].Type.MatchesReference(receiver.Type, false))

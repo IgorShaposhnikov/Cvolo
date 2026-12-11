@@ -2884,6 +2884,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			TernaryExpressionSyntax conditional => BindValue(conditional),
 			CoalesceExpressionSyntax coalesce => BindCoalesce(coalesce),
 			CatchExpressionSyntax catcher => BindCatchValue(catcher),
+			OptionalChainExpressionSyntax chain => BindOptionalChain(chain),
 			_ => null
 		};
 

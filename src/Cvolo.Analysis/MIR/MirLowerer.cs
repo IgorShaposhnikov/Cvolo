@@ -1050,7 +1050,7 @@ internal sealed class MirLowerer
 	{
 		var receiverType = ((HirValue)_source.GetOperation(chain.Receiver)).Type;
 		if (_source.StorageShapes.GetValueOrDefault(receiverType) is not HirOptionShape { IsNpo: false } shape
-			|| IsOwned(receiverType) || IsOwned(chain.MemberType))
+			|| IsOwned(receiverType))
 			throw Unsupported(chain);
 
 		var receiver = LowerValue(chain.Receiver);

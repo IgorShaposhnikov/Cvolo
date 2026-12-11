@@ -1007,6 +1007,9 @@ internal sealed class StatementEmitter(
 		Builder.BuildCondBr(condition, thenBlock, elseBlock);
 
 		Builder.PositionAtEnd(thenBlock);
+		if (ifStmt.Condition is IsPatternExpressionSyntax guard && BindingContext.GetUnboundCatchErrorOwner(guard) is { } errorOwner)
+			cleanup.EmitScopeCleanup(Function, [errorOwner]);
+
 		EmitStatement(ifStmt.ThenStatement);
 		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
 			Builder.BuildBr(mergeBlock);

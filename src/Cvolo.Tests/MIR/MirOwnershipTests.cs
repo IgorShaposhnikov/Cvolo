@@ -1321,6 +1321,63 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// The unbound error is consumed before recovery begins, whether
+	/// the successful payload itself is scalar or a whole resource.
+	/// </summary>
+	[Theory]
+	[InlineData("RecoverErrorScalar", false)]
+	[InlineData("RecoverErrorOwner", true)]
+	public void OwningErrorFallbackConsumesBeforeRecovery(string name, bool ownedSuccess)
+	{
+		var (hir, graph) = Lower("BoundOwningLazyResults", name);
+		var source = Assert.Single(hir.Operations.OfType<HirCatchValue>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var failure = graph.Blocks[branch.Err.Target.Ordinal];
+		var success = graph.Blocks[branch.Ok.Target.Ordinal];
+		var discarded = Assert.Single(failure.Instructions.OfType<MirDiscardOwner>());
+		var fallback = Assert.Single(failure.Instructions.OfType<MirInvoke>());
+		Assert.Equal(branch.Result, discarded.Value);
+		Assert.True(failure.Instructions.IndexOf(discarded) < failure.Instructions.IndexOf(fallback));
+		var payload = Assert.Single(success.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(branch.Result, payload.Result);
+		Assert.Equal(source.Type, payload.Type);
+		Assert.Equal(ownedSuccess, graph.StorageShapes.GetValueOrDefault(payload.Type) is HirStructShape { Destructor: not null });
+		var successEdge = Assert.IsType<MirGoto>(success.Terminator).Edge;
+		var failureEdge = Assert.IsType<MirGoto>(failure.Terminator).Edge;
+		Assert.Equal(successEdge.Target, failureEdge.Target);
+		Assert.Equal(source.Type, Assert.IsType<MirBlockParameter>(graph.Blocks[successEdge.Target.Ordinal].Instructions[0]).Type);
+
+		var invalid = failure with { Instructions = failure.Instructions.SetItem(failure.Instructions.IndexOf(discarded),
+			new MirIntegerConstant(discarded.Origin, Cvolo.Analysis.Symbols.Base.TypeSymbol.Int.Identity, 0)) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(failure.Id.Ordinal, invalid) }));
+	}
+
+	/// <summary>
+	/// A readonly optional method can produce a fresh owner. Only Some
+	/// executes the method, and the lifted Option takes that owner once.
+	/// </summary>
+	[Fact]
+	public void OptionalMethodTransfersFreshOwnerIntoLiftedResult()
+	{
+		var (hir, graph) = Lower("BoundOwningLazyResults", "ChainOwner");
+		var source = Assert.Single(hir.Operations.OfType<HirOptionalChain>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+		var some = graph.Blocks[branch.Some.Target.Ordinal];
+		var none = graph.Blocks[branch.None.Target.Ordinal];
+		var invoke = Assert.Single(some.Instructions.OfType<MirOptionalInvoke>());
+		Assert.Same(Assert.IsType<HirOptionalMethod>(source.Member).Signature, invoke.Signature);
+		var wrapped = Assert.Single(some.Instructions.OfType<MirTaggedValue>());
+		var absent = Assert.Single(none.Instructions.OfType<MirTaggedValue>());
+		var shape = Assert.IsType<HirOptionShape>(graph.StorageShapes[source.Type]);
+		Assert.Equal(shape.SomeOrdinal, wrapped.VariantOrdinal);
+		Assert.Equal(new MirValueId(some.Id, some.Instructions.IndexOf(invoke)), wrapped.Payload);
+		Assert.Equal(shape.NoneOrdinal, absent.VariantOrdinal);
+		Assert.Null(absent.Payload);
+		Assert.Empty(none.Instructions.OfType<MirOptionalInvoke>());
+		Assert.Equal(Assert.IsType<MirGoto>(some.Terminator).Edge.Target, Assert.IsType<MirGoto>(none.Terminator).Edge.Target);
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

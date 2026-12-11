@@ -108,6 +108,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Unbound Err owners drop before recovery, and optional methods
+	/// transfer their returned resource into the lifted Option exactly once.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwningLazyResultsPreserveCleanupOrder(string optimization)
+	{
+		const string name = "BoundOwningLazyResults";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\n10\n7\n20\n2\n30\n3\n30\n8\n40\n4\n50\n5\n60", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The checked success temporary drops before subsequent work.
 	/// Raw results survive until lexical cleanup; Err skips the rest
 	/// of the try and preserves the registered defer/finally order.

@@ -136,6 +136,31 @@ public sealed partial class BindingContext
 		return _executableTries.Values.Any(execution => execution.ErrorExits.Any(exit => ReferenceEquals(exit, statement)));
 	}
 
+	/// <summary>
+	/// Identifies the exact selected Err guard whose unbound resource
+	/// must be discharged before the fallback runs. Bound handlers retain
+	/// their error value and ordinary pattern tests do not consume it.
+	/// </summary>
+	public string? GetUnboundCatchErrorOwner(IsPatternExpressionSyntax guard)
+	{
+		if (guard.BoundName is not null)
+			return null;
+
+		foreach (var execution in _executableCatchSeams.Values)
+		{
+			if (!ReferenceEquals(execution.Guard, guard))
+				continue;
+
+			if (VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
+				&& result.FindField("Err") is { } error && OwnershipTypeFacts.NeedsDestruction(error.Type, this))
+				return execution.Temporary.Name;
+
+			break;
+		}
+
+		return null;
+	}
+
 	internal HirCatchExpressionPlan? GetCatchExpressionPlan(CatchExpressionSyntax catcher)
 	{
 		return _boundCatchExpressions.GetValueOrDefault(catcher);

@@ -413,8 +413,10 @@ internal static class HirVerifier
 						|| !catcher.Type.Equals(caughtShape.Ok.Payload) || catcher.Type.Equals(TypeSymbol.Void.Identity)
 						|| Operand(catcher.Fallback) is not { } recovery || !recovery.Type.Equals(catcher.Type)
 						|| catcher.Operand.Ordinal >= catcher.Fallback.Ordinal
-						|| IsOwned(body, caught.Type) && (!IsWholeFallbackPayload(body, caughtShape.Ok.Payload)
-							|| IsOwned(body, caughtShape.Err.Payload) || !IsFreshFallbackCall(body, caught) || !IsFreshFallbackCall(body, recovery)))
+						|| IsOwned(body, caught.Type) && (!IsWholeErrorPayload(body, caughtShape.Err.Payload)
+							|| !IsFreshFallbackCall(body, caught)
+							|| IsOwned(body, caughtShape.Ok.Payload) && (!IsWholeFallbackPayload(body, caughtShape.Ok.Payload)
+								|| !IsFreshFallbackCall(body, recovery))))
 						return false;
 
 					break;
@@ -447,7 +449,9 @@ internal static class HirVerifier
 				{
 					if (Operand(chain.Receiver) is not { } chainReceiver
 						|| body.StorageShapes.GetValueOrDefault(chainReceiver.Type) is not HirOptionShape chainOption
-						|| chain.Arguments.IsDefault || !IsValidOptionalResult(body, chain))
+						|| chain.Arguments.IsDefault || !IsValidOptionalResult(body, chain)
+						|| IsOwned(body, chain.MemberType) && (chain.Member is not HirOptionalMethod
+							|| IsOwned(body, chainReceiver.Type) || !IsWholeFallbackPayload(body, chain.MemberType)))
 						return false;
 
 					if (chain.Member is HirOptionalField fieldMember)
