@@ -1212,6 +1212,61 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// The increment is a full expression reached by continue and normal
+	/// completion, but never by break. Reuse the selected owner transaction
+	/// or discard obligation rather than a special loop-only operation.
+	/// </summary>
+	[Theory]
+	[InlineData("ReplaceInStep", "replace")]
+	[InlineData("ChangeVariantInStep", "union")]
+	[InlineData("CallInStep", "call")]
+	[InlineData("DiscardInStep", "discard")]
+	public void ForIncrementRetainsOwnerOperations(string name, string kind)
+	{
+		var (hir, graph) = Lower("BoundForOwnerSteps", name);
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var test = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var condition = Assert.IsType<MirBranch>(test.Terminator);
+		var continued = Assert.Single(hir.Operations.OfType<HirJump>(), jump => jump.IsContinue);
+		var stopped = Assert.Single(hir.Operations.OfType<HirJump>(), jump => !jump.IsContinue);
+		var next = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirGoto>(), jump => jump.Origin == continued.Origin).Edge;
+		var exit = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirGoto>(), jump => jump.Origin == stopped.Origin).Edge;
+		var increment = graph.Blocks[next.Target.Ordinal];
+		Assert.Equal(loop.InitializerScope, increment.Scope);
+		Assert.Equal(condition.WhenFalse.Target, exit.Target);
+		Assert.NotEqual(next.Target, exit.Target);
+		Assert.Equal(test.Id, Assert.IsType<MirGoto>(increment.Terminator).Edge.Target);
+
+		if (kind is "replace" or "union")
+		{
+			if (kind == "replace")
+				Assert.IsType<HirOwnedReplace>(hir.GetOperation(loop.Increment));
+			else
+				Assert.True(Assert.IsType<HirUnionStore>(hir.GetOperation(loop.Increment)).TagAwareCleanup);
+
+			var begin = Assert.Single(increment.Instructions.OfType<MirBeginReplacement>());
+			var index = increment.Instructions.IndexOf(begin);
+			Assert.Equal(begin.Destination, Assert.IsType<MirDestroyOld>(increment.Instructions[index + 1]).Destination);
+			Assert.Equal(begin.Staged, Assert.IsType<MirInstallReplacement>(increment.Instructions[index + 2]).Staged);
+			Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(increment.Instructions[index + 3]).Destination);
+			var invalid = increment with { Instructions = increment.Instructions.RemoveAt(index + 1) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(increment.Id.Ordinal, invalid) }, out _));
+		}
+		else
+		{
+			if (kind == "call")
+				Assert.IsType<HirExpressionStatement>(hir.GetOperation(loop.Increment));
+			else
+				Assert.IsType<HirDiscard>(hir.GetOperation(loop.Increment));
+
+			var discard = Assert.Single(increment.Instructions.OfType<MirDiscardOwner>());
+			Assert.IsType<MirInvoke>(Value(graph, discard.Value));
+			var invalid = increment with { Instructions = increment.Instructions.RemoveAt(increment.Instructions.IndexOf(discard)) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(increment.Id.Ordinal, invalid) }, out _));
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

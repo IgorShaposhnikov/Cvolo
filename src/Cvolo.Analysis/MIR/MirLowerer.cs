@@ -1197,8 +1197,20 @@ internal sealed class MirLowerer
 					LowerCompound(compound);
 					break;
 
+				case HirOwnedReplace replacement:
+					LowerReplacement(replacement);
+					break;
+
+				case HirUnionStore store:
+					LowerUnionStore(store);
+					break;
+
 				case HirExpressionStatement statement:
 					LowerDiscard(statement.Value);
+					break;
+
+				case HirDiscard discard:
+					LowerDiscard(discard.Value);
 					break;
 
 				default:

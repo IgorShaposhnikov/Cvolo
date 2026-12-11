@@ -1444,8 +1444,8 @@ internal static class HirVerifier
 
 		bool IsLoopIncrement(HirOperation? operation)
 		{
-			return operation is HirAssignment or HirCompoundAssignment or HirUnionStore || operation is HirExpressionStatement statement
-				&& body.GetOperation(statement.Value) is HirMutation;
+			return operation is HirAssignment or HirCompoundAssignment or HirOwnedReplace or HirUnionStore or HirDiscard
+				|| operation is HirExpressionStatement statement && body.GetOperation(statement.Value) is HirMutation or HirCall;
 		}
 
 		/// <summary>

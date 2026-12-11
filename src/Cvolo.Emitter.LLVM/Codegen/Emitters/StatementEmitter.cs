@@ -1097,7 +1097,7 @@ internal sealed class StatementEmitter(
 			Function.LabeledBreaks.Pop();
 
 		Builder.PositionAtEnd(incBlock);
-		emitExpression(forStmt.Increment);
+		EmitExpressionStatement(forStmt.Increment);
 		Builder.BuildBr(condBlock);
 
 		Builder.PositionAtEnd(endBlock);

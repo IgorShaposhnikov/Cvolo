@@ -183,6 +183,26 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Each executed increment replaces or discards its actual owner.
+	/// Continue reaches the increment; break skips it. The temporary
+	/// from an unused call is destroyed before the next condition.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ForOwnerStepsPreserveFullExpressionCleanup(string optimization)
+	{
+		const string name = "BoundForOwnerSteps";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("101\n10\n102\n11\n200\n12\n10\n11\n200\n12\n200\n10\n101\n20\n102\n200\n20\n200\n200\n20\n101\n31\n102\n32\n200\n31\n32\n200\n200\n101\n41\n102\n42\n200\n41\n42\n200\n200",
+			output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Direct calls and returns transport actual array state with one stable
 	/// internal ABI for fully-live and partial callers.
 	/// </summary>
