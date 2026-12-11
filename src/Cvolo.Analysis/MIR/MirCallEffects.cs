@@ -95,7 +95,7 @@ internal sealed class MirCallEffects
 					destructorSources.Add(input.Body);
 				}
 
-				if (declaration is FunctionDeclarationSyntax function && IsRuntimeConsoleWrite(context, function, symbol, graph)
+				if (declaration is FunctionDeclarationSyntax consoleDeclaration && IsRuntimeConsoleWrite(context, consoleDeclaration, symbol, graph)
 					&& !consoleWrites.TryAdd(graph.Signature.Callable, graph))
 				{
 					ambiguousConsole.Add(graph.Signature.Callable);
