@@ -484,6 +484,10 @@ internal sealed class StatementEmitter(
 	/// </summary>
 	private void EmitReturnStatement(ReturnStatementSyntax ret)
 	{
+		IReadOnlyList<VariableDeclarationSyntax>? selectedBackings = null;
+		if (Function.DirectHeapReturnPlan is { } heapReturns && !heapReturns.TryGetValue(ret, out selectedBackings))
+			throw new InvalidOperationException("Return edge is missing its checked backing transfer plan.");
+
 		if (ret.Expression is not null)
 		{
 			// 1. Handle Null Returns on Options (Lowers null to Option.None)
@@ -528,7 +532,7 @@ internal sealed class StatementEmitter(
 
 			// A selected direct heap return transfers this allocation on
 			// the executed edge, not every backing owner in the frame.
-			if (Function.DirectHeapReturnPlan?.TryGetValue(ret, out var selectedBackings) == true)
+			if (selectedBackings is not null)
 			{
 				foreach (var backing in selectedBackings)
 				{

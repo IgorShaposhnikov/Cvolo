@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: Active tagged reference returns transfer only their selected
+/// backing; None transfers nothing. Unrelated owners drop in reverse order.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct SingleReference
+{
+	ref Point Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound Option<SingleReference> Build(bool some)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource first = heap Resource { Id: 80 };
+	var Resource second = heap Resource { Id: 90 };
+	ref alias = ref selected;
+
+	if (some)
+	{
+		return Option<SingleReference> { Some: SingleReference { Value: alias } };
+	}
+
+	return Option<SingleReference> { None: void };
+}
+
+int main()
+{
+	var some = Build(true);
+	if (some is Some value)
+	{
+		Console.WriteLine(value.Value.X);
+	}
+
+	var none = Build(false);
+	if (none is None)
+	{
+		Console.WriteLine(0);
+	}
+
+	return 0;
+}
