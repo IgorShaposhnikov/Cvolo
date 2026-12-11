@@ -1036,13 +1036,12 @@ internal static class HirVerifier
 						|| body.StorageShapes.GetValueOrDefault(resultCall.Type) is not HirResultShape resultShape || resultShape != step.Selection.Shape)
 						return false;
 
-					// The finite checked-owner seam consumes a whole Result. Raw
-					// storage keeps its active payload; checked discard releases
-					// it. Checked extraction needs a selected payload-transfer
-					// contract in the compatibility execution view as well.
+					// Checked Result payload transport has no nested partial
+					// masks. Whole success and whole tagged error owners retain
+					// the existing active-variant responsibility.
 					if (IsOwned(body, resultShape.Type)
-						&& (step.Selection.Disposition == HirResultDisposition.CheckedValue
-							|| !IsWholeFallbackPayload(body, resultShape.Ok.Payload) || IsOwned(body, resultShape.Err.Payload)))
+						&& (IsOwned(body, resultShape.Ok.Payload) && !IsWholeFallbackPayload(body, resultShape.Ok.Payload)
+							|| !IsWholeErrorPayload(body, resultShape.Err.Payload)))
 						return false;
 
 					var consumed = step.Selection.Disposition == HirResultDisposition.Raw ? resultShape.Type : resultShape.Ok.Payload;
@@ -1061,9 +1060,16 @@ internal static class HirVerifier
 						if (step.Local is { } destinationId && (Local(destinationId) is not { IsParameter: false } success || !success.Type.Equals(consumed)))
 							return false;
 
-						if (step.Place is { } destinationPlace && (Use(destinationPlace) is not HirPlace { IsWritable: true } target
-							|| !target.Type.Equals(consumed) || destinationPlace.Ordinal <= step.Call.Ordinal))
-							return false;
+						if (step.Place is { } destinationPlace)
+						{
+							if (Use(destinationPlace) is not HirPlace { IsWritable: true } target
+								|| !target.Type.Equals(consumed) || destinationPlace.Ordinal <= step.Call.Ordinal)
+								return false;
+
+							if (step.Selection.Disposition == HirResultDisposition.CheckedValue && IsOwned(body, consumed)
+								&& (target is not HirLocalPlace direct || Local(direct.Local) is not { IsParameter: false }))
+								return false;
+						}
 					}
 
 					break;
@@ -1107,7 +1113,9 @@ internal static class HirVerifier
 					foreach (var handler in attempt.Catches)
 					{
 						var pattern = handler.Pattern;
-						if (bare || !CheckRegion(handler.Body, index) || pattern.Origin.FilePath != attempt.Origin.FilePath
+						var incoming = handler.Binding is { } bound && Local(bound) is { } boundLocal && IsOwned(body, boundLocal.Type)
+							? ImmutableArray.Create(bound) : ImmutableArray<HirLocalId>.Empty;
+						if (bare || !CheckRegion(handler.Body, index, incoming) || pattern.Origin.FilePath != attempt.Origin.FilePath
 							|| pattern.Origin.DefaultParameter is not null || (pattern.Binding is null) != (handler.Binding is null))
 							return false;
 
@@ -1140,7 +1148,10 @@ internal static class HirVerifier
 							return false;
 					}
 
-					if (!bare && errors.Any(error => !covered.Contains(error))
+					// An owning error must reach a whole-type or bare handler.
+					// With no binding the staged temporary is consumed at dispatch.
+					if (errors.Any(error => IsOwned(body, error) && !bare && !whole.Contains(error))
+						|| !bare && errors.Any(error => !covered.Contains(error))
 						|| attempt.Finally is { } cleanup && !CheckRegion(cleanup, index))
 						return false;
 
@@ -1433,8 +1444,8 @@ internal static class HirVerifier
 
 		bool IsLoopIncrement(HirOperation? operation)
 		{
-			return operation is HirAssignment or HirCompoundAssignment or HirUnionStore || operation is HirExpressionStatement statement
-				&& body.GetOperation(statement.Value) is HirMutation;
+			return operation is HirAssignment or HirCompoundAssignment or HirOwnedReplace or HirUnionStore or HirDiscard
+				|| operation is HirExpressionStatement statement && body.GetOperation(statement.Value) is HirMutation or HirCall;
 		}
 
 		/// <summary>
@@ -1873,7 +1884,7 @@ internal static class HirVerifier
 			|| mutable && selection.Enumerator is not null && !selection.CurrentReturnsReference)
 			return false;
 
-		return IsScalar(selection.Element) && selection.Binding.MatchesReference(selection.Element, mutable)
+		return IsReferenceResultReferent(body, selection.Element) && selection.Binding.MatchesReference(selection.Element, mutable)
 			&& body.StorageShapes.GetValueOrDefault(selection.Binding) is HirReferenceShape reference
 			&& reference.IsMutable == mutable && reference.Referent.Equals(selection.Element);
 	}
@@ -2363,6 +2374,19 @@ internal static class HirVerifier
 	private static bool IsFreshFallbackCall(HirBody body, HirValue value)
 	{
 		return value is HirCall && IsConditionalOwner(body, value);
+	}
+
+	/// <summary>
+	/// The checked error boundary admits whole resources and tagged errors
+	/// with whole resource variants, not partially available aggregates.
+	/// </summary>
+	private static bool IsWholeErrorPayload(HirBody body, TypeIdentity type)
+	{
+		if (!IsOwned(body, type) || IsWholeFallbackPayload(body, type))
+			return true;
+
+		return body.StorageShapes.GetValueOrDefault(type) is HirUnionShape union
+			&& union.Variants.All(variant => !IsOwned(body, variant.Type) || IsWholeFallbackPayload(body, variant.Type));
 	}
 
 	private static bool IsValidDefault(HirBody body, HirDefault argument)

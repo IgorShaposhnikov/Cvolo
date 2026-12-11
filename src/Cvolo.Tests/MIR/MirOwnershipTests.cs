@@ -1082,6 +1082,245 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, ok) }, out _));
 	}
 
+	/// <summary>
+	/// A checked success transfers the active owner into new storage or a
+	/// captured replacement destination. Err does not install a value or
+	/// begin replacement, so a previous destination owner remains live.
+	/// </summary>
+	[Theory]
+	[InlineData("RunCheckedDeclaration", false)]
+	[InlineData("RunCheckedReplacement", true)]
+	public void CheckedSuccessTransfersWholeOwner(string name, bool replacement)
+	{
+		var (hir, graph) = Lower("BoundCheckedOwnerTransfer", name, prepareExecution: true);
+		var step = Assert.Single(hir.Operations.OfType<HirTryStep>());
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		Assert.IsType<MirInvoke>(Value(graph, branch.Result));
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var payload = Assert.Single(ok.Instructions.OfType<MirResultPayload>());
+		var error = Assert.Single(err.Instructions.OfType<MirResultPayload>());
+		Assert.Equal(branch.Result, payload.Result);
+		Assert.Equal(branch.Result, error.Result);
+		Assert.Equal(step.Selection.Shape.Ok.Ordinal, payload.VariantOrdinal);
+		Assert.Equal(step.Selection.Shape.Err.Ordinal, error.VariantOrdinal);
+		var value = new MirValueId(ok.Id, ok.Instructions.IndexOf(payload));
+		Assert.True(MirTypeContracts.IsOwned(payload.Type, graph.StorageShapes));
+		Assert.Empty(ok.Instructions.OfType<MirDiscardOwner>());
+		Assert.Empty(err.Instructions.OfType<MirBeginReplacement>());
+
+		if (replacement)
+		{
+			Assert.Null(step.Local);
+			Assert.NotNull(step.Place);
+			var begin = Assert.Single(ok.Instructions.OfType<MirBeginReplacement>());
+			Assert.Equal(value, begin.Staged);
+			Assert.IsType<MirLocalAddress>(Place(graph, begin.Destination));
+			Assert.Equal(DestinationCleanupPlan.ConditionalProjectionAware, begin.Cleanup);
+			var index = ok.Instructions.IndexOf(begin);
+			Assert.Equal(begin.Destination, Assert.IsType<MirDestroyOld>(ok.Instructions[index + 1]).Destination);
+			Assert.Equal(value, Assert.IsType<MirInstallReplacement>(ok.Instructions[index + 2]).Staged);
+			Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(ok.Instructions[index + 3]).Destination);
+
+			var omitted = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+			var invalid = ok with { Instructions = ok.Instructions.SetItem(index, omitted) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, invalid) }, out _));
+		}
+		else
+		{
+			Assert.NotNull(step.Local);
+			var initialize = Assert.Single(ok.Instructions.OfType<MirInitialize>());
+			Assert.Equal(step.Local!.Value, initialize.Local);
+			Assert.Equal(value, initialize.Value);
+			Assert.DoesNotContain(err.Instructions.OfType<MirInitialize>(), initialization => initialization.Local == initialize.Local);
+		}
+
+		var inactive = payload with { VariantOrdinal = error.VariantOrdinal };
+		ok = ok with { Instructions = ok.Instructions.SetItem(value.Ordinal, inactive) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, ok) }, out _));
+	}
+
+	/// <summary>
+	/// Err remains an owned value while the success-region defer runs.
+	/// Its continuation forwards the actual error to a handler local
+	/// that participates in lexical destruction before finally.
+	/// </summary>
+	[Fact]
+	public void CheckedErrorOwnerSurvivesCleanupAndBindsHandler()
+	{
+		var (hir, graph) = Lower("BoundCheckedErrorOwner", "RunCheckedErrorOwner", prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var handler = Assert.Single(attempt.Catches);
+		var binding = Assert.IsType<HirLocalId>(handler.Binding);
+		Assert.Equal(binding, Assert.Single(handler.Body.OwnedCleanup));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var payload = Assert.Single(err.Instructions.OfType<MirResultPayload>());
+		Assert.True(MirTypeContracts.IsOwned(payload.Type, graph.StorageShapes));
+		var staged = new MirValueId(err.Id, err.Instructions.IndexOf(payload));
+		var enter = Assert.IsType<MirEnterCleanup>(err.Terminator);
+		Assert.Equal(staged, enter.Staged);
+		var resume = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirCleanupValue>()));
+		Assert.Equal(payload.Type, resume.Type);
+		Assert.Equal(err.Id, resume.Invocation);
+
+		var entry = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirInitialize>().Any(init => init.Local == binding));
+		var parameter = Assert.IsType<MirBlockParameter>(entry.Instructions[0]);
+		Assert.Equal(payload.Type, parameter.Type);
+		Assert.Equal(new MirValueId(entry.Id, 0), Assert.Single(entry.Instructions.OfType<MirInitialize>()).Value);
+		var scope = Assert.Single(graph.Scopes, scope => scope.Id == entry.Scope);
+		Assert.Contains(binding, scope.OwnedCleanup);
+
+		var invalid = scope with { OwnedCleanup = scope.OwnedCleanup.Remove(binding) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Scopes = graph.Scopes.SetItem(graph.Scopes.IndexOf(scope), invalid) }, out _));
+	}
+
+	/// <summary>
+	/// An unbound error retains its owner through defer, then consumes
+	/// the actual dispatch parameter before entering the shared handler.
+	/// </summary>
+	[Theory]
+	[InlineData("RunTypedDiscard", 1)]
+	[InlineData("RunBareDiscard", 2)]
+	public void CheckedUnboundErrorIsConsumedAtDispatch(string name, int errorCount)
+	{
+		var (hir, graph) = Lower("BoundUnboundErrorOwner", name, prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var handler = Assert.Single(attempt.Catches);
+		Assert.Null(handler.Binding);
+		Assert.Equal(errorCount, attempt.ErrorAlternatives.Length);
+		var discards = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()
+			.Select(discard => (Block: block, Discard: discard))).ToArray();
+		Assert.Equal(errorCount, discards.Length);
+		MirBlockId? handlerTarget = null;
+		foreach (var (block, discard) in discards)
+		{
+			var parameter = Assert.IsType<MirBlockParameter>(Value(graph, discard.Value));
+			Assert.Contains(parameter.Type, attempt.ErrorAlternatives);
+			Assert.True(MirTypeContracts.IsOwned(parameter.Type, graph.StorageShapes));
+			Assert.Equal(block.Id, discard.Value.Block);
+			var edge = Assert.IsType<MirGoto>(block.Terminator).Edge;
+			Assert.Empty(edge.Arguments);
+			if (handlerTarget is { } target)
+				Assert.Equal(target, edge.Target);
+
+			handlerTarget = edge.Target;
+			Assert.Equal(handler.Body.Id, graph.Blocks[edge.Target.Ordinal].Scope);
+
+			var omitted = block with { Instructions = block.Instructions.RemoveAt(block.Instructions.IndexOf(discard)) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, omitted) }, out _));
+		}
+	}
+
+	/// <summary>
+	/// The increment is a full expression reached by continue and normal
+	/// completion, but never by break. Reuse the selected owner transaction
+	/// or discard obligation rather than a special loop-only operation.
+	/// </summary>
+	[Theory]
+	[InlineData("ReplaceInStep", "replace")]
+	[InlineData("ChangeVariantInStep", "union")]
+	[InlineData("CallInStep", "call")]
+	[InlineData("DiscardInStep", "discard")]
+	public void ForIncrementRetainsOwnerOperations(string name, string kind)
+	{
+		var (hir, graph) = Lower("BoundForOwnerSteps", name);
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var test = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var condition = Assert.IsType<MirBranch>(test.Terminator);
+		var continued = Assert.Single(hir.Operations.OfType<HirJump>(), jump => jump.IsContinue);
+		var stopped = Assert.Single(hir.Operations.OfType<HirJump>(), jump => !jump.IsContinue);
+		var next = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirGoto>(), jump => jump.Origin == continued.Origin).Edge;
+		var exit = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirGoto>(), jump => jump.Origin == stopped.Origin).Edge;
+		var increment = graph.Blocks[next.Target.Ordinal];
+		Assert.Equal(loop.InitializerScope, increment.Scope);
+		Assert.Equal(condition.WhenFalse.Target, exit.Target);
+		Assert.NotEqual(next.Target, exit.Target);
+		Assert.Equal(test.Id, Assert.IsType<MirGoto>(increment.Terminator).Edge.Target);
+
+		if (kind is "replace" or "union")
+		{
+			if (kind == "replace")
+				Assert.IsType<HirOwnedReplace>(hir.GetOperation(loop.Increment));
+			else
+				Assert.True(Assert.IsType<HirUnionStore>(hir.GetOperation(loop.Increment)).TagAwareCleanup);
+
+			var begin = Assert.Single(increment.Instructions.OfType<MirBeginReplacement>());
+			var index = increment.Instructions.IndexOf(begin);
+			Assert.Equal(begin.Destination, Assert.IsType<MirDestroyOld>(increment.Instructions[index + 1]).Destination);
+			Assert.Equal(begin.Staged, Assert.IsType<MirInstallReplacement>(increment.Instructions[index + 2]).Staged);
+			Assert.Equal(begin.Destination, Assert.IsType<MirPublishReplacement>(increment.Instructions[index + 3]).Destination);
+			var invalid = increment with { Instructions = increment.Instructions.RemoveAt(index + 1) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(increment.Id.Ordinal, invalid) }, out _));
+		}
+		else
+		{
+			if (kind == "call")
+				Assert.IsType<HirExpressionStatement>(hir.GetOperation(loop.Increment));
+			else
+				Assert.IsType<HirDiscard>(hir.GetOperation(loop.Increment));
+
+			var discard = Assert.Single(increment.Instructions.OfType<MirDiscardOwner>());
+			Assert.IsType<MirInvoke>(Value(graph, discard.Value));
+			var invalid = increment with { Instructions = increment.Instructions.RemoveAt(increment.Instructions.IndexOf(discard)) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(increment.Id.Ordinal, invalid) }, out _));
+		}
+	}
+
+	/// <summary>
+	/// An owning for initializer is activated once. Each iteration owns
+	/// its own local, and continue retains the initializer while break,
+	/// condition exhaustion and return all discharge it.
+	/// </summary>
+	[Fact]
+	public void ForInitializerHasItsOwnCleanupScope()
+	{
+		var (hir, graph) = Lower("BoundForOwnerLifetime", "RunOwnerLoop");
+		var loop = Assert.Single(hir.Operations.OfType<HirFor>());
+		var initializer = Assert.IsType<HirDeclaration>(hir.GetOperation(loop.Initializer)).Local;
+		var iteration = Assert.Single(loop.Body.OwnedCleanup);
+		var scope = Assert.Single(graph.Scopes, candidate => candidate.Id == loop.InitializerScope);
+		Assert.Equal(initializer, Assert.Single(scope.OwnedCleanup));
+		var header = Assert.Single(graph.Blocks, block => block.Terminator is MirBranch branch && branch.Origin == loop.Origin);
+		var condition = Assert.IsType<MirBranch>(header.Terminator);
+		Assert.Equal(initializer, Assert.Single(graph.ExitCleanup[new MirExitSite(header.Id, condition.WhenFalse.Target)]).Local);
+
+		foreach (var jump in hir.Operations.OfType<HirJump>())
+		{
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			var obligations = graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)].Select(step => step.Local);
+			Assert.Equal(jump.IsContinue ? new[] { iteration } : new[] { iteration, initializer }, obligations);
+		}
+
+		var returned = Assert.Single(graph.ExitCleanup, pair => pair.Key.Target is null && pair.Value.Any(step => step.Local == initializer));
+		Assert.Equal(new[] { iteration, initializer }, returned.Value.Select(step => step.Local));
+		var invalid = scope with { OwnedCleanup = [] };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Scopes = graph.Scopes.SetItem(graph.Scopes.IndexOf(scope), invalid) }, out _));
+	}
+
+	/// <summary>
+	/// A nonlocal continue leaves the inner initializer but not the
+	/// outer initializer. A nonlocal break leaves both in reverse order.
+	/// </summary>
+	[Fact]
+	public void NestedForTransfersDischargeOnlyExitedInitializers()
+	{
+		var (hir, graph) = Lower("BoundForOwnerLifetime", "RunNestedOwnerLoops");
+		var loops = hir.Operations.OfType<HirFor>().ToArray();
+		Assert.Equal(2, loops.Length);
+		var inner = Assert.IsType<HirDeclaration>(hir.GetOperation(loops[0].Initializer)).Local;
+		var outer = Assert.IsType<HirDeclaration>(hir.GetOperation(loops[1].Initializer)).Local;
+		foreach (var jump in hir.Operations.OfType<HirJump>())
+		{
+			Assert.Equal(loops[1].Body.Id, jump.Target);
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			Assert.Equal(jump.IsContinue ? new[] { inner } : new[] { inner, outer },
+				graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)].Select(step => step.Local));
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

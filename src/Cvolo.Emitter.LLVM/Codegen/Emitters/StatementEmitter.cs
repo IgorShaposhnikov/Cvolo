@@ -1029,11 +1029,11 @@ internal sealed class StatementEmitter(
 		var bodyBlock = currentFunc.AppendBasicBlock(prefix + "whilebody");
 		var endBlock = currentFunc.AppendBasicBlock(prefix + "whileend");
 
-		var ctx = new LoopCodegenFrame(whileStmt.Label, endBlock, condBlock);
+		var ctx = new LoopCodegenFrame(whileStmt.Label, endBlock, condBlock) { EnclosingBlockDepth = Function.LexicalBlocks.Count };
 		Function.LoopContexts.Push(ctx);
 		if (!string.IsNullOrEmpty(whileStmt.Label))
 		{
-			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(whileStmt.Label!, endBlock));
+			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(whileStmt.Label!, endBlock) { EnclosingBlockDepth = ctx.EnclosingBlockDepth });
 		}
 
 		Builder.BuildBr(condBlock);
@@ -1064,6 +1064,8 @@ internal sealed class StatementEmitter(
 	public void EmitForStatement(ForStatementSyntax forStmt)
 	{
 		EmitVariableDeclaration(forStmt.Initializer);
+		var initializerScope = new List<string> { forStmt.Initializer.Name };
+		Function.LexicalBlocks.Push(initializerScope);
 
 		var currentFunc = Builder.InsertBlock.Parent;
 		var prefix = !string.IsNullOrEmpty(forStmt.Label) ? forStmt.Label + "." : "";
@@ -1072,11 +1074,11 @@ internal sealed class StatementEmitter(
 		var incBlock = currentFunc.AppendBasicBlock(prefix + "forinc");
 		var endBlock = currentFunc.AppendBasicBlock(prefix + "forend");
 
-		var ctx = new LoopCodegenFrame(forStmt.Label, endBlock, incBlock);
+		var ctx = new LoopCodegenFrame(forStmt.Label, endBlock, incBlock) { EnclosingBlockDepth = Function.LexicalBlocks.Count };
 		Function.LoopContexts.Push(ctx);
 		if (!string.IsNullOrEmpty(forStmt.Label))
 		{
-			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(forStmt.Label!, endBlock));
+			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(forStmt.Label!, endBlock) { EnclosingBlockDepth = ctx.EnclosingBlockDepth });
 		}
 
 		Builder.BuildBr(condBlock);
@@ -1097,10 +1099,12 @@ internal sealed class StatementEmitter(
 			Function.LabeledBreaks.Pop();
 
 		Builder.PositionAtEnd(incBlock);
-		emitExpression(forStmt.Increment);
+		EmitExpressionStatement(forStmt.Increment);
 		Builder.BuildBr(condBlock);
 
 		Builder.PositionAtEnd(endBlock);
+		EmitExitedOwnerCleanup(ctx.EnclosingBlockDepth - 1);
+		Function.LexicalBlocks.Pop();
 	}
 
 	/// <summary>
@@ -1155,10 +1159,10 @@ internal sealed class StatementEmitter(
 		var incBlock = currentFunc.AppendBasicBlock(prefix + "feinc");
 		var endBlock = currentFunc.AppendBasicBlock(prefix + "feend");
 
-		var ctx = new LoopCodegenFrame(fe.Label, endBlock, incBlock);
+		var ctx = new LoopCodegenFrame(fe.Label, endBlock, incBlock) { EnclosingBlockDepth = Function.LexicalBlocks.Count };
 		Function.LoopContexts.Push(ctx);
 		if (!string.IsNullOrEmpty(fe.Label))
-			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(fe.Label!, endBlock));
+			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(fe.Label!, endBlock) { EnclosingBlockDepth = ctx.EnclosingBlockDepth });
 
 		Builder.BuildBr(condBlock);
 
@@ -1230,10 +1234,10 @@ internal sealed class StatementEmitter(
 		var incBlock = currentFunc.AppendBasicBlock(prefix + "feinc");
 		var endBlock = currentFunc.AppendBasicBlock(prefix + "feend");
 
-		var ctx = new LoopCodegenFrame(fe.Label, endBlock, incBlock);
+		var ctx = new LoopCodegenFrame(fe.Label, endBlock, incBlock) { EnclosingBlockDepth = Function.LexicalBlocks.Count };
 		Function.LoopContexts.Push(ctx);
 		if (!string.IsNullOrEmpty(fe.Label))
-			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(fe.Label!, endBlock));
+			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(fe.Label!, endBlock) { EnclosingBlockDepth = ctx.EnclosingBlockDepth });
 
 		Builder.BuildBr(condBlock);
 
@@ -1310,6 +1314,20 @@ internal sealed class StatementEmitter(
 		var enumeratorAlloca = memory.BuildEntryAlloca(enumeratorLlvmType, "__fe_enumerator");
 		Builder.BuildStore(getEnumeratorResult, enumeratorAlloca);
 
+		// Register the hidden owner in the same lexical cleanup domain as
+		// source locals, so returns and jumps past this loop discharge it.
+		var iteratorScope = new List<string>();
+		if (cleanup.TypeRequiresDestruction(enumeratorType))
+		{
+			var iteratorName = $"<foreach.iterator.{Function.Locals.Count}>";
+			Function.Locals.Add(iteratorName, enumeratorAlloca);
+			Function.VariableTypes.Add(iteratorName, enumeratorType);
+			cleanup.SetLiveFlag(Function, iteratorName, true);
+			cleanup.InitializeFieldOwnership(Function, iteratorName, enumeratorType);
+			iteratorScope.Add(iteratorName);
+		}
+		Function.LexicalBlocks.Push(iteratorScope);
+
 		var itemSlotTy = fe.IsReferenceBinding ? LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0) : codegen.Types.Lower(itemType);
 		var itemAlloca = memory.BuildEntryAlloca(itemSlotTy, fe.ItemName);
 		Function.Locals[fe.ItemName] = itemAlloca;
@@ -1319,11 +1337,11 @@ internal sealed class StatementEmitter(
 		var bodyBlock = currentFunc.AppendBasicBlock(prefix + "febody");
 		var endBlock = currentFunc.AppendBasicBlock(prefix + "feend");
 
-		var ctx = new LoopCodegenFrame(fe.Label, endBlock, condBlock);
+		var ctx = new LoopCodegenFrame(fe.Label, endBlock, condBlock) { EnclosingBlockDepth = Function.LexicalBlocks.Count };
 		Function.LoopContexts.Push(ctx);
 		if (!string.IsNullOrEmpty(fe.Label))
 		{
-			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(fe.Label!, endBlock));
+			Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(fe.Label!, endBlock) { EnclosingBlockDepth = ctx.EnclosingBlockDepth });
 		}
 
 		Builder.BuildBr(condBlock);
@@ -1366,7 +1384,21 @@ internal sealed class StatementEmitter(
 
 		Builder.PositionAtEnd(endBlock);
 
-		cleanup.EmitForEachEnumeratorCleanup(enumeratorAlloca, enumeratorType);
+		EmitExitedOwnerCleanup(ctx.EnclosingBlockDepth - 1);
+		Function.LexicalBlocks.Pop();
+	}
+
+	/// <summary>
+	/// Discharges the flagged owners in exactly the exited lexical blocks.
+	/// The target may retain a loop-lifetime owner until its common exit.
+	/// Runtime flags preserve sibling paths and prevent a later return
+	/// from destroying the same storage again.
+	/// </summary>
+	private void EmitExitedOwnerCleanup(int retainedDepth)
+	{
+		var exited = Function.LexicalBlocks.Take(Function.LexicalBlocks.Count - retainedDepth).Reverse();
+		var owners = exited.SelectMany(locals => locals).Where(Function.LiveFlags.ContainsKey).ToArray();
+		cleanup.EmitScopeCleanup(Function, owners, skipHeapFree: Function.OwnershipTransferFunction);
 	}
 
 	/// <summary>
@@ -1382,12 +1414,8 @@ internal sealed class StatementEmitter(
 			{
 				if (target.Label == brk.TargetLabel)
 				{
-					if (BindingContext.IsSelectedResultErrorExit(brk) && target.EnclosingBlockDepth is { } depth)
-					{
-						var exited = Function.LexicalBlocks.Take(Function.LexicalBlocks.Count - depth).Reverse();
-						var owners = exited.SelectMany(locals => locals).Where(Function.LiveFlags.ContainsKey).ToArray();
-						cleanup.EmitScopeCleanup(Function, owners, skipHeapFree: Function.OwnershipTransferFunction);
-					}
+					if (target.EnclosingBlockDepth is { } depth)
+						EmitExitedOwnerCleanup(depth);
 
 					Builder.BuildBr(target.BreakBlock);
 					return;
@@ -1400,13 +1428,17 @@ internal sealed class StatementEmitter(
 		// (CVL1070/CVL1066), so there is nothing meaningful to lower.
 		if (Function.SwitchBreaks.Count > 0)
 		{
-			Builder.BuildBr(Function.SwitchBreaks.Peek());
+			var target = Function.SwitchBreaks.Peek();
+			EmitExitedOwnerCleanup(target.EnclosingBlockDepth);
+			Builder.BuildBr(target.Target);
 			return;
 		}
 
 		if (Function.LoopContexts.Count > 0)
 		{
-			Builder.BuildBr(Function.LoopContexts.Peek().BreakBlock);
+			var target = Function.LoopContexts.Peek();
+			EmitExitedOwnerCleanup(target.EnclosingBlockDepth);
+			Builder.BuildBr(target.BreakBlock);
 		}
 	}
 
@@ -1424,13 +1456,16 @@ internal sealed class StatementEmitter(
 			{
 				if (ctx.Label == cont.Label)
 				{
+					EmitExitedOwnerCleanup(ctx.EnclosingBlockDepth);
 					Builder.BuildBr(ctx.ContinueBlock);
 					return;
 				}
 			}
 		}
 
-		Builder.BuildBr(Function.LoopContexts.Peek().ContinueBlock);
+		var target = Function.LoopContexts.Peek();
+		EmitExitedOwnerCleanup(target.EnclosingBlockDepth);
+		Builder.BuildBr(target.ContinueBlock);
 	}
 
 	/// <summary>
@@ -1484,7 +1519,7 @@ internal sealed class StatementEmitter(
 		var currentFunc = Builder.InsertBlock.Parent;
 		var endBlock = currentFunc.AppendBasicBlock("sw_end");
 		var nextCheckBlock = Builder.InsertBlock;
-		Function.SwitchBreaks.Push(endBlock);
+		Function.SwitchBreaks.Push((endBlock, Function.LexicalBlocks.Count));
 
 		try
 		{
@@ -1560,7 +1595,7 @@ internal sealed class StatementEmitter(
 		var endBlock = currentFunc.AppendBasicBlock("sw_end");
 		var nextCheckBlock = Builder.InsertBlock;
 		var hasDefault = false;
-		Function.SwitchBreaks.Push(endBlock);
+		Function.SwitchBreaks.Push((endBlock, Function.LexicalBlocks.Count));
 
 		try
 		{

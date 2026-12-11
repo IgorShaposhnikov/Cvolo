@@ -1916,6 +1916,9 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				if (BindRegion(clause.Body, NewRegion(), nested: false) is not { } handler)
 					return null;
 
+				if (binding is { } owner && IsCleanupLocal(owner))
+					handler = handler with { OwnedCleanup = handler.OwnedCleanup.Add(owner) };
+
 				catches.Add(new HirCatchRegion(pattern, binding, handler));
 			}
 			finally
@@ -2109,7 +2112,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return plan.BindingKind is ForEachVariableKind.Val or ForEachVariableKind.Var
 				&& plan.Binding.Equals(plan.Element) && !IsOwnedStorage(plan.Element);
 
-		if (!ScalarPrimitiveFacts.IsScalar(plan.Element))
+		if (!IsReferenceResultReferent(plan.Element))
 			return false;
 
 		var mutable = plan.BindingKind == ForEachVariableKind.RefVar;
@@ -2496,15 +2499,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// The loop step may be an assignment or a selected local mutation
-	/// whose expression result is discarded.
+	/// The loop step executes the selected assignment, mutation or call
+	/// as a full expression. A discarded owning call result keeps its
+	/// cleanup obligation just as it does in an ordinary statement.
 	/// </summary>
 	private HirOperationId? BindForIncrement(ExpressionSyntax expression)
 	{
 		return expression switch
 		{
+			BinaryExpressionSyntax { Operator: "=", Left: IdentifierExpressionSyntax { Name: "_" } } discard => BindDiscard(discard, discard),
 			BinaryExpressionSyntax assignment => BindAssignment(assignment)?.Id,
 			UnaryExpressionSyntax unary => BindMutationStatement(unary, unary),
+			CallExpressionSyntax call when BindCall(call) is { } value && IsDiscardableCallResult(value)
+				=> Add(new HirExpressionStatement(NextId(), Origin(call), value.Id)).Id,
 			_ => null
 		};
 	}

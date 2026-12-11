@@ -58,6 +58,7 @@ public sealed class TryCatchRewriter(
 	private readonly Dictionary<IsPatternExpressionSyntax, string> _selectedGuards = new(ReferenceEqualityComparer.Instance);
 	private readonly List<SelectedTryHandler> _selectedHandlers = [];
 	private readonly List<BreakStatementSyntax> _selectedErrorExits = [];
+	private readonly Dictionary<MemberAccessExpressionSyntax, string> _selectedConsumedPayloads = new(ReferenceEqualityComparer.Instance);
 	private SelectedTryExecution? _execution;
 
 	private int _tempCounter;
@@ -228,6 +229,7 @@ public sealed class TryCatchRewriter(
 		_selectedGuards.Clear();
 		_selectedHandlers.Clear();
 		_selectedErrorExits.Clear();
+		_selectedConsumedPayloads.Clear();
 		_execution = null;
 		try
 		{
@@ -397,7 +399,8 @@ public sealed class TryCatchRewriter(
 				new Dictionary<IsPatternExpressionSyntax, string>(_selectedGuards, ReferenceEqualityComparer.Instance),
 				scalarDecls.ToArray(), labeledBlock.Body, _selectedHandlers.ToArray(), tryStmt.FinallyBody)
 			{
-				ErrorExits = _selectedErrorExits.ToArray()
+				ErrorExits = _selectedErrorExits.ToArray(),
+				ConsumedPayloads = new Dictionary<MemberAccessExpressionSyntax, string>(_selectedConsumedPayloads, ReferenceEqualityComparer.Instance)
 			};
 			return executionBody;
 		}
@@ -737,10 +740,15 @@ public sealed class TryCatchRewriter(
 		var slotName = slotNames[errType];
 		var tagIndex = tagIndices[errType];
 
+		var errorPayload = MemberField(resName, "Err", _selected is null ? null : operand.Span);
+		if (_selected is not null && operand is CallExpressionSyntax errorCall
+			&& _selected.Steps.TryGetValue(errorCall, out var errorStep) && errorStep.ConsumeOwnedError)
+			_selectedConsumedPayloads.Add(errorPayload, resName);
+
 		var errorStatements = new List<SyntaxNode>
 		{
-			_selected is null ? AssignStatement(span, slotName, MemberField(resName, "Err"))
-				: new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, MemberField(slotName, "Some", operand.Span), "=", MemberField(resName, "Err", operand.Span))),
+			_selected is null ? AssignStatement(span, slotName, errorPayload)
+				: new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, MemberField(slotName, "Some", operand.Span), "=", errorPayload)),
 			AssignStatement(span, tagName, new IntegerLiteralExpressionSyntax(span, (ulong)tagIndex, "int")),
 			AssignStatement(span, failName, new BooleanLiteralExpressionSyntax(span, true)),
 		};
@@ -755,10 +763,11 @@ public sealed class TryCatchRewriter(
 			_selectedErrorExits.Add(errorExit);
 
 		ElseClauseSyntax? elseClause = null;
+		MemberAccessExpressionSyntax? successPayload = null;
 		if (dst is not null)
 		{
-			var okAssign = new ExpressionStatementSyntax(span,
-				new BinaryExpressionSyntax(span, dst, "=", MemberField(resName, "Ok", _selected is null ? null : operand.Span)));
+			successPayload = MemberField(resName, "Ok", _selected is null ? null : operand.Span);
+			var okAssign = new ExpressionStatementSyntax(span, new BinaryExpressionSyntax(span, dst, "=", successPayload));
 			elseClause = new ElseClauseSyntax(span, new BlockStatementSyntax(span, [okAssign]));
 		}
 
@@ -776,9 +785,14 @@ public sealed class TryCatchRewriter(
 		};
 		if (declaration is not null)
 		{
+			successPayload = MemberField(resName, "Ok", operand.Span);
 			statements.Add(new VariableDeclarationSyntax(declaration.Span, declaration.IsMutable, declaration.Type, declaration.Name,
-				MemberField(resName, "Ok", operand.Span), declaration.IsExplicitVal));
+				successPayload, declaration.IsExplicitVal));
 		}
+
+		if (successPayload is not null && operand is CallExpressionSyntax checkedCall && _selected is not null
+			&& _selected.Steps.TryGetValue(checkedCall, out var checkedStep) && checkedStep.ConsumeOwnedSuccess)
+			_selectedConsumedPayloads.Add(successPayload, resName);
 
 		// Keep a discarded owning Result in its own full-expression
 		// scope. On Ok it is destroyed before the next step; on Err the
@@ -809,6 +823,9 @@ public sealed class TryCatchRewriter(
 			if (pattern.IsBare)
 			{
 				bareBody = _selected is null ? RewriteBlock(pattern.Clause.Body) : pattern.Clause.Body;
+				if (_selected is not null)
+					bareBody = DiscardUnboundErrors(bareBody, slotNames, _selected.Steps.Values.Where(step => step.ConsumeOwnedError).Select(step => step.ErrorKey).Distinct());
+
 				break;
 			}
 		}
@@ -860,15 +877,46 @@ public sealed class TryCatchRewriter(
 		var body = _selected is null ? RewriteBlock(pattern.Clause.Body) : pattern.Clause.Body;
 		if (pattern.Binding is { } binding)
 		{
+			var slot = slotNames[pattern.ErrorType!];
+			var payload = ErrorPayload(slot, pattern.Clause.Span);
+			if (payload is MemberAccessExpressionSyntax member && _selected is not null
+				&& _selected.Catches.Any(handler => ReferenceEquals(handler.Clause, pattern.Clause) && handler.ConsumeOwnedBinding))
+				_selectedConsumedPayloads.Add(member, slot);
+
 			var statements = new List<SyntaxNode>
 			{
-				new VariableDeclarationSyntax(pattern.Clause.Span, false, ErrorTypeName(pattern.ErrorType!), binding,
-					ErrorPayload(slotNames[pattern.ErrorType!], pattern.Clause.Span)),
+				new VariableDeclarationSyntax(pattern.Clause.Span, false, ErrorTypeName(pattern.ErrorType!), binding, payload),
 			};
 			statements.AddRange(body.Statements);
 			return new BlockStatementSyntax(pattern.Clause.Span, statements);
 		}
+
+		if (_selected is not null && pattern.ErrorType is { } error && _selected.Steps.Values.Any(step => step.ConsumeOwnedError && step.ErrorKey == error))
+			return DiscardUnboundErrors(body, slotNames, [error]);
+
 		return body;
+	}
+
+	/// <summary>
+	/// A selected unbound error ends at dispatch, before handler work.
+	/// Reset the compatibility Option slots using ordinary tag-aware
+	/// replacement. Only the actual Some carries a destruction obligation;
+	/// no inactive error payload is read or constructed.
+	/// </summary>
+	private BlockStatementSyntax DiscardUnboundErrors(BlockStatementSyntax body, Dictionary<string, string> slotNames, IEnumerable<string> errors)
+	{
+		var statements = new List<SyntaxNode>();
+		foreach (var error in errors)
+		{
+			var type = $"Option<{ErrorTypeName(error)}>";
+			statements.Add(AssignStatement(body.Span, slotNames[error], new DefaultExpressionSyntax(body.Span, type)));
+		}
+
+		if (statements.Count == 0)
+			return body;
+
+		statements.AddRange(body.Statements);
+		return new BlockStatementSyntax(body.Span, statements);
 	}
 
 	private ExpressionSyntax ErrorPayload(string slot, TextSpan span)

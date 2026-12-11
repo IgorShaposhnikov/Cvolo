@@ -17,9 +17,26 @@ public sealed record SelectedTryStep(string OkType, string ErrorKey, bool IsRaw,
 	/// at the end of the entire try body.
 	/// </summary>
 	public bool DiscardOwnedResult { get; init; }
+
+	/// <summary>
+	/// The checked value step transfers its whole active success owner.
+	/// The temporary Result no longer owns that payload after the read.
+	/// </summary>
+	public bool ConsumeOwnedSuccess { get; init; }
+
+	/// <summary>
+	/// The Err edge transfers its active owner to the selected dispatch slot.
+	/// </summary>
+	public bool ConsumeOwnedError { get; init; }
 }
 
-public sealed record SelectedTryCatch(CatchClauseSyntax Clause, string? ErrorKey, string? Variant, bool CoversError = false);
+public sealed record SelectedTryCatch(CatchClauseSyntax Clause, string? ErrorKey, string? Variant, bool CoversError = false)
+{
+	/// <summary>
+	/// The named handler takes the owner from its selected dispatch slot.
+	/// </summary>
+	public bool ConsumeOwnedBinding { get; init; }
+}
 
 public sealed record SelectedTryLowering(int SourceStart, IReadOnlyDictionary<CallExpressionSyntax, SelectedTryStep> Steps,
 	IReadOnlyList<SelectedTryCatch> Catches, IReadOnlyDictionary<string, string> ErrorTypes);
@@ -36,6 +53,14 @@ public sealed record SelectedTryExecution(BlockStatementSyntax Body, IReadOnlyDi
 	/// success region after its registered defers have run.
 	/// </summary>
 	public IReadOnlyList<BreakStatementSyntax> ErrorExits { get; init; } = [];
+
+	/// <summary>
+	/// Exact generated consuming payload reads and their temporary roots.
+	/// This is a projection of the selected checked transfer, not a
+	/// permission to consume an arbitrary tagged member.
+	/// </summary>
+	public IReadOnlyDictionary<MemberAccessExpressionSyntax, string> ConsumedPayloads { get; init; }
+		= new Dictionary<MemberAccessExpressionSyntax, string>(ReferenceEqualityComparer.Instance);
 }
 
 /// <summary>

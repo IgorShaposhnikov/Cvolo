@@ -21,8 +21,8 @@ internal sealed class LabeledBreakCodegenFrame(string label, LLVMBasicBlockRef b
 	public LLVMBasicBlockRef BreakBlock { get; } = breakBlock;
 
 	/// <summary>
-	/// Number of lexical blocks outside a labeled block's body. Loop
-	/// targets retain their separate control-flow contract.
+	/// Number of lexical blocks retained at the target. A loop's common
+	/// exit may still need to discharge its own initializer or iterator.
 	/// </summary>
 	public int? EnclosingBlockDepth { get; init; }
 }

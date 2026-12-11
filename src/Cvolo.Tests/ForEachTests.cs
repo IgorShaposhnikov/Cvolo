@@ -22,6 +22,7 @@ public sealed class ForEachTests : CompilerTestBase
 	[InlineData("VarRefCurrent", "1000,2000,3000,|10,20,30")]
 	[InlineData("RefVarEnumerator", "100,200,300")]
 	[InlineData("AmbiguousOverloadsOk", "0123")]
+	[InlineData("BoundAggregateForeach", "5")]
 	public void ForEachBehavior(string caseName, string expected)
 	{
 		var fileName = $"ForEach/{caseName}.cvl";
@@ -31,6 +32,24 @@ public sealed class ForEachTests : CompilerTestBase
 		var (runCode, runStdout) = ExecuteBinary(caseName, "ForEach");
 		Assert.Equal(0, runCode);
 		Assert.Equal(expected, runStdout);
+	}
+
+	/// <summary>
+	/// Owning iteration cleans the hidden iterator on normal and
+	/// nonlocal exits at both optimization levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void OwnedEnumeratorLifetime(string optimization)
+	{
+		const string name = "BoundOwnedEnumerator";
+		var file = $"ForEach/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, "ForEach");
+		Assert.Equal(0, runCode);
+		Assert.Equal(string.Empty, output);
 	}
 
 	[Theory]

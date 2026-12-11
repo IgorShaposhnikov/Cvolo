@@ -1156,7 +1156,10 @@ internal sealed class MirLowerer
 	/// </summary>
 	private void LowerFor(HirFor loop, HirRegionId scope)
 	{
-		_builder.AddScope(loop.InitializerScope, loop.Origin, scope);
+		var declaration = (HirDeclaration)_source.GetOperation(loop.Initializer);
+		var cleanup = IsOwned(_source.Locals[declaration.Local.Ordinal].Type)
+			? ImmutableArray.Create(declaration.Local) : ImmutableArray<HirLocalId>.Empty;
+		_builder.AddScope(new HirRegion(loop.InitializerScope, loop.Origin, []) { OwnedCleanup = cleanup }, scope);
 		_builder.AddScope(loop.Body, loop.InitializerScope);
 		var initialization = _builder.CreateBlock(loop.InitializerScope);
 		var test = _builder.CreateBlock(loop.InitializerScope);
@@ -1165,10 +1168,6 @@ internal sealed class MirLowerer
 
 		Goto(loop.Origin, initialization);
 		_builder.SelectBlock(initialization);
-		var declaration = (HirDeclaration)_source.GetOperation(loop.Initializer);
-		if (IsOwned(_source.Locals[declaration.Local.Ordinal].Type))
-			throw Unsupported(loop);
-
 		LowerDeclaration(declaration);
 		Goto(loop.Origin, test);
 
@@ -1197,8 +1196,20 @@ internal sealed class MirLowerer
 					LowerCompound(compound);
 					break;
 
+				case HirOwnedReplace replacement:
+					LowerReplacement(replacement);
+					break;
+
+				case HirUnionStore store:
+					LowerUnionStore(store);
+					break;
+
 				case HirExpressionStatement statement:
 					LowerDiscard(statement.Value);
+					break;
+
+				case HirDiscard discard:
+					LowerDiscard(discard.Value);
 					break;
 
 				default:
@@ -1573,6 +1584,12 @@ internal sealed class MirLowerer
 				}
 				else
 				{
+					// An unbound checked error has no extended handler lifetime.
+					// Consume the staged owner after the success-region cleanups,
+					// before entering the selected handler's lexical scope.
+					if (handler.Binding is null && IsOwned(errorType))
+						_builder.Append(new MirDiscardOwner(pattern.Origin, error));
+
 					_builder.Terminate(new MirGoto(pattern.Origin, edge));
 					break;
 				}

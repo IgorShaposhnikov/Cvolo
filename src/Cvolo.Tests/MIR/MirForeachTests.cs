@@ -132,6 +132,62 @@ public sealed class MirForeachTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(arrayGraph with { Blocks = arrayGraph.Blocks.SetItem(itemBlock.Id.Ordinal, itemBlock) }));
 	}
 
+	/// <summary>
+	/// An aggregate refvar item borrows the selected element place rather
+	/// than copying a scalar or reconstructing a collection expression.
+	/// </summary>
+	[Fact]
+	public void AggregateForeachUsesSelectedElementLoan()
+	{
+		var (hir, graph) = Lower("ForEach/BoundAggregateForeach.cvl", "UpdateAggregateItems");
+		var loop = Assert.Single(hir.Operations.OfType<HirForeach>(), candidate => candidate.Selection.IsReferenceBinding);
+		var header = Assert.Single(graph.Blocks, block => block.Scope == loop.LoopScope && block.Terminator is MirArrayIterationBranch);
+		var branch = Assert.IsType<MirArrayIterationBranch>(header.Terminator);
+		var body = graph.Blocks[branch.InRange.Target.Ordinal];
+		var address = Assert.Single(body.Instructions.OfType<MirIndexAddress>());
+		var borrow = Assert.Single(body.Instructions.OfType<MirBorrow>());
+		Assert.Equal(branch.Array, address.Receiver);
+		Assert.Equal(branch.Index, address.Index);
+		Assert.True(borrow.IsMutable);
+		Assert.Equal(new MirPlaceId(body.Id, body.Instructions.IndexOf(address)), borrow.Place);
+		Assert.Equal(loop.Selection.Binding, borrow.Type);
+		Assert.Equal(loop.Item, Assert.Single(body.Instructions.OfType<MirInitialize>()).Local);
+	}
+
+	/// <summary>
+	/// The hidden resource iterator is discharged on a return or a
+	/// transfer past the loop, including nonlocal continue and break.
+	/// </summary>
+	[Theory]
+	[InlineData("ReturnOwnedEnumerator")]
+	[InlineData("ContinuePastOwnedEnumerator")]
+	[InlineData("BreakPastOwnedEnumerator")]
+	public void OwnedEnumeratorFollowsNonlocalExits(string function)
+	{
+		var (hir, graph) = Lower("ForEach/BoundOwnedEnumerator.cvl", function);
+		var loop = Assert.Single(hir.Operations.OfType<HirForeach>());
+		Assert.True(loop.RequiresIteratorCleanup);
+		var iterator = loop.Iterator!.Value;
+		var scope = Assert.Single(graph.Scopes, candidate => candidate.Id == loop.LoopScope);
+		Assert.Equal(iterator, Assert.Single(scope.OwnedCleanup));
+		var header = Assert.Single(graph.Blocks, block => block.Scope == loop.LoopScope && block.Terminator is MirBranch);
+		var branch = Assert.IsType<MirBranch>(header.Terminator);
+		Assert.Equal(iterator, Assert.Single(graph.ExitCleanup[new MirExitSite(header.Id, branch.WhenFalse.Target)]).Local);
+
+		if (function == "ReturnOwnedEnumerator")
+		{
+			var exit = Assert.Single(graph.ExitCleanup, pair => pair.Key.Target is null && pair.Value.Any(step => step.Local == iterator));
+			Assert.Equal(iterator, Assert.Single(exit.Value).Local);
+		}
+		else
+		{
+			var jump = Assert.Single(hir.Operations.OfType<HirJump>());
+			var source = Assert.Single(graph.Blocks, block => block.Terminator is MirGoto transfer && transfer.Origin == jump.Origin);
+			var edge = Assert.IsType<MirGoto>(source.Terminator).Edge;
+			Assert.Equal(iterator, Assert.Single(graph.ExitCleanup[new MirExitSite(source.Id, edge.Target)]).Local);
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string function)
 	{
 		var (_, context) = AnalyzeProject(file);

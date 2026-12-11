@@ -1,0 +1,76 @@
+/// <summary>
+/// Feature: Owning for initializers survive iteration exits but are
+/// destroyed on exhaustion, break, return and nonlocal loop exits.
+/// </summary>
+using System;
+
+struct LoopOwner
+{
+    int Id;
+}
+
+extension LoopOwner
+{
+    ~LoopOwner()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+int RunOwnerLoop(int limit, int mode)
+{
+    var i = 0;
+    for (LoopOwner owner = LoopOwner { Id: 10 }; i < limit; i = i + 1)
+    {
+        LoopOwner iteration = LoopOwner { Id: 20 + i };
+        if (mode == 1)
+        {
+            continue;
+        }
+
+        if (mode == 2)
+        {
+            break;
+        }
+
+        if (mode == 3)
+        {
+            return 1;
+        }
+    }
+
+    Console.WriteLine(200);
+    return 0;
+}
+
+void RunNestedOwnerLoops(bool stop)
+{
+    var i = 0;
+    outer: for (LoopOwner outerOwner = LoopOwner { Id: 30 }; i < 2; i = i + 1)
+    {
+        var j = 0;
+        for (LoopOwner innerOwner = LoopOwner { Id: 40 + i }; j < 1; j = j + 1)
+        {
+            if (stop)
+            {
+                break outer;
+            }
+
+            continue outer;
+        }
+    }
+
+    Console.WriteLine(300);
+}
+
+int main()
+{
+    _ = RunOwnerLoop(0, 0);
+    _ = RunOwnerLoop(2, 0);
+    _ = RunOwnerLoop(2, 1);
+    _ = RunOwnerLoop(2, 2);
+    _ = RunOwnerLoop(2, 3);
+    RunNestedOwnerLoops(false);
+    RunNestedOwnerLoops(true);
+    return 0;
+}
