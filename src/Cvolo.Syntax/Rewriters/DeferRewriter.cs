@@ -624,6 +624,9 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 				CollectDeclaredNames(whileStmt.Body, declared);
 				break;
 			case ForStatementSyntax forStmt:
+				// The initializer belongs to the deferred action, not to
+				// the enclosing registration scope.
+				CollectDeclaredNames(forStmt.Initializer, declared);
 				CollectDeclaredNames(forStmt.Body, declared);
 				break;
 			case ForEachStatementSyntax forEach:

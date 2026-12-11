@@ -36,6 +36,8 @@ internal sealed class MirLowerer
 		internal HirRegionId Owner { get; } = owner;
 		internal MirCleanupAction Plan { get; } = plan;
 		internal List<(MirBlockId Invocation, MirBlockId Continuation)> Routes { get; } = [];
+		internal bool Prepared { get; set; }
+		internal MirBlockId? Resume { get; set; }
 	}
 
 	private sealed class ExitFrame(HirRegionId scope)
@@ -355,7 +357,8 @@ internal sealed class MirLowerer
 		MirValueId? value = returned.Value is { } operand ? LowerValue(operand) : null;
 		var actions = _exitFrames.AsEnumerable().Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse());
 		value = RouteThroughCleanups(actions, returned.Origin, value, value.HasValue ? _source.Signature.ReturnType : null);
-		_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()));
+		if (_builder.Current is not null)
+			_builder.Terminate(new MirReturn(returned.Origin, value, _builder.ExitPath()));
 	}
 
 	/// <summary>
@@ -426,8 +429,8 @@ internal sealed class MirLowerer
 	/// <summary>
 	/// Connects each actual exit to the shared action graph, in logical
 	/// order. Its continuation carries the original staged value through
-	/// the action, if any. Action bodies are lowered once after collecting
-	/// all invocation routes, not cloned for every return or Err.
+	/// the action, if any. The shared body is lowered on first invocation
+	/// so a nonreturning action never manufactures a normal continuation.
 	/// </summary>
 	private MirValueId? RouteThroughCleanups(IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
 	{
@@ -453,9 +456,13 @@ internal sealed class MirLowerer
 				continue;
 			}
 
+			PrepareCleanup(action);
 			var invocation = _builder.Current ?? throw new InvalidOperationException("Cleanup invocation requires an open block.");
-			var continuation = _builder.CreateBlock(action.Owner);
 			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), staged));
+			if (action.Resume is null)
+				return null;
+
+			var continuation = _builder.CreateBlock(action.Owner);
 			action.Routes.Add((invocation, continuation));
 			_builder.SelectBlock(continuation);
 			if (type is not null)
@@ -472,9 +479,9 @@ internal sealed class MirLowerer
 	/// </summary>
 	private MirValueId? DrainCountedAction(CleanupAction action, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
 	{
+		PrepareCleanup(action);
 		var check = _builder.CreateBlock(action.Owner);
 		var invoke = _builder.CreateBlock(action.Owner);
-		var resume = _builder.CreateBlock(action.Owner);
 		var done = _builder.CreateBlock(action.Owner);
 		Goto(origin, check, staged);
 
@@ -487,11 +494,14 @@ internal sealed class MirLowerer
 		_builder.Terminate(new MirDeferPending(origin, action.Plan.Scope, _builder.Edge(invoke), empty));
 		_builder.SelectBlock(invoke);
 		_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), parameter));
-		action.Routes.Add((invoke, resume));
-
-		_builder.SelectBlock(resume);
-		MirValueId? returned = type is null ? null : _builder.AppendValue(new MirCleanupValue(origin, type, invoke));
-		Goto(origin, check, returned);
+		if (action.Resume is not null)
+		{
+			var resume = _builder.CreateBlock(action.Owner);
+			action.Routes.Add((invoke, resume));
+			_builder.SelectBlock(resume);
+			MirValueId? returned = type is null ? null : _builder.AppendValue(new MirCleanupValue(origin, type, invoke));
+			Goto(origin, check, returned);
+		}
 
 		_builder.SelectBlock(done);
 		return type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
@@ -506,7 +516,11 @@ internal sealed class MirLowerer
 	{
 		var check = _builder.CreateBlock(owner);
 		var done = _builder.CreateBlock(owner);
-		var routes = actions.Select(action => (Action: action, Invoke: _builder.CreateBlock(owner), Resume: _builder.CreateBlock(owner))).ToArray();
+		var routes = actions.Select(action => (Action: action, Invoke: _builder.CreateBlock(owner))).ToArray();
+		foreach (var (action, _) in routes)
+		{
+			PrepareCleanup(action);
+		}
 		Goto(origin, check, staged);
 
 		_builder.SelectBlock(check);
@@ -517,12 +531,15 @@ internal sealed class MirLowerer
 
 		var arms = routes.Select(route => new MirDeferDispatchArm(route.Action.Plan.Scope, _builder.Edge(route.Invoke))).ToImmutableArray();
 		_builder.Terminate(new MirDeferDispatch(origin, owner, arms, empty));
-		foreach (var (action, invoke, resume) in routes)
+		foreach (var (action, invoke) in routes)
 		{
 			_builder.SelectBlock(invoke);
 			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), parameter));
-			action.Routes.Add((invoke, resume));
+			if (action.Resume is null)
+				continue;
 
+			var resume = _builder.CreateBlock(owner);
+			action.Routes.Add((invoke, resume));
 			_builder.SelectBlock(resume);
 			MirValueId? returned = type is null ? null : _builder.AppendValue(new MirCleanupValue(origin, type, invoke));
 			Goto(origin, check, returned);
@@ -532,10 +549,14 @@ internal sealed class MirLowerer
 		return type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
 	}
 
-	private void FinishCleanup(CleanupAction action)
+	/// <summary>
+	/// Lower the action exactly once, retaining its open normal exit only
+	/// if one exists. Invocation sites do not execute the action inline.
+	/// </summary>
+	private void PrepareCleanup(CleanupAction action)
 	{
-		if (action.Routes.Count == 0)
-			throw new UnsupportedOperation(action.Plan.Origin, "Cleanup action has no represented normal exit.");
+		if (action.Prepared)
+			return;
 
 		var previous = _builder.Current;
 		_builder.SelectBlock(action.Plan.Entry);
@@ -565,9 +586,24 @@ internal sealed class MirLowerer
 			_cleanupDepth--;
 			_activeDefer = previousDefer;
 		}
-		if (_builder.Current is null)
-			throw new UnsupportedOperation(action.Plan.Origin, "Nonreturning cleanup requires explicit termination lowering.");
+		action.Resume = _builder.Current;
+		action.Prepared = true;
+		if (previous is { } continuation)
+			_builder.SelectBlock(continuation);
+	}
 
+	/// <summary>
+	/// Seal the shared normal exit after all invocation routes are known.
+	/// A dormant action retains its independently checked body but has
+	/// no outgoing invocation route. A nonreturning action has no resume.
+	/// </summary>
+	private void FinishCleanup(CleanupAction action)
+	{
+		var previous = _builder.Current;
+		PrepareCleanup(action);
+		if (action.Resume is not { } resume)
+			return;
+		_builder.SelectBlock(resume);
 		var routes = action.Routes.Select(route => new MirCleanupRoute(route.Invocation, _builder.Edge(route.Continuation))).ToImmutableArray();
 		_builder.Terminate(new MirResumeCleanup(action.Plan.Origin, action.Plan.Scope, routes));
 		if (previous is { } continuation)
@@ -1170,8 +1206,15 @@ internal sealed class MirLowerer
 
 		Goto(loop.Origin, test);
 		_builder.SelectBlock(test);
-		var condition = LowerValue(loop.Condition);
-		_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+		if (_source.GetOperation(loop.Condition) is HirBoolean { Value: true })
+		{
+			Goto(loop.Origin, body);
+		}
+		else
+		{
+			var condition = LowerValue(loop.Condition);
+			_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+		}
 
 		_jumpTargets.Add(loop.Body.Id, target);
 		_builder.SelectBlock(body);
@@ -1180,7 +1223,8 @@ internal sealed class MirLowerer
 		if (_builder.Current is not null)
 			Goto(loop.Origin, test);
 
-		_builder.SelectBlock(target.Break!.Value);
+		if (target.Break is { } continuation)
+			_builder.SelectBlock(continuation);
 	}
 
 	/// <summary>
@@ -1216,8 +1260,15 @@ internal sealed class MirLowerer
 		Goto(loop.Origin, test);
 
 		_builder.SelectBlock(test);
-		var condition = LowerValue(loop.Condition);
-		_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+		if (_source.GetOperation(loop.Condition) is HirBoolean { Value: true })
+		{
+			Goto(loop.Origin, body);
+		}
+		else
+		{
+			var condition = LowerValue(loop.Condition);
+			_builder.Terminate(new MirBranch(loop.Origin, condition, _builder.Edge(body), _builder.Edge(BreakDestination(target))));
+		}
 
 		_jumpTargets.Add(loop.Body.Id, target);
 		_builder.SelectBlock(body);
@@ -1262,7 +1313,9 @@ internal sealed class MirLowerer
 
 			Goto(loop.Origin, test);
 		}
-		_builder.SelectBlock(target.Break!.Value);
+
+		if (target.Break is { } continuation)
+			_builder.SelectBlock(continuation);
 	}
 
 	/// <summary>
@@ -1440,10 +1493,13 @@ internal sealed class MirLowerer
 			|| jump.IsContinue && target.ContinueScope is null)
 			throw Unsupported(jump);
 
-		var destination = jump.IsContinue ? ContinueDestination(target) : BreakDestination(target);
 		var actions = _exitFrames.Skip(target.FrameDepth).Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse());
 		RouteThroughCleanups(actions, jump.Origin, null, null);
-		Goto(jump.Origin, destination);
+		if (_builder.Current is not null)
+		{
+			var destination = jump.IsContinue ? ContinueDestination(target) : BreakDestination(target);
+			Goto(jump.Origin, destination);
+		}
 	}
 
 	private MirBlockId BreakDestination(JumpTarget target)
@@ -1584,7 +1640,8 @@ internal sealed class MirLowerer
 			throw Unsupported(step);
 
 		var staged = RouteThroughCleanups(actions, step.Origin, error, shape.Err.Payload);
-		Goto(step.Origin, attempt.Dispatch[shape.Err.Payload], staged);
+		if (_builder.Current is not null)
+			Goto(step.Origin, attempt.Dispatch[shape.Err.Payload], staged);
 
 		_builder.SelectBlock(ok);
 		if (step.Selection.Disposition == HirResultDisposition.CheckedValue)
@@ -1633,9 +1690,6 @@ internal sealed class MirLowerer
 	/// </summary>
 	private void LowerTry(HirTry attempt, HirRegionId scope)
 	{
-		if (attempt.ErrorAlternatives.IsEmpty)
-			throw Unsupported(attempt);
-
 		var control = attempt.ControlScope;
 		_builder.AddScope(control, attempt.Origin, scope);
 		_builder.AddScope(attempt.Body, control);
@@ -1722,13 +1776,16 @@ internal sealed class MirLowerer
 		if (finallyFrame.Actions.Count != 0)
 		{
 			var cleanup = finallyFrame.Actions[0];
-			for (var index = 0; index < exits.Count; index++)
+			var continuations = new List<MirBlockId>();
+			foreach (var exit in exits)
 			{
-				_builder.SelectBlock(exits[index]);
+				_builder.SelectBlock(exit);
 				RouteThroughCleanups(finallyFrame.Actions, attempt.Origin, null, null);
-				exits[index] = _builder.Current!.Value;
+				if (_builder.Current is { } continuation)
+					continuations.Add(continuation);
 			}
 
+			exits = continuations;
 			FinishCleanup(cleanup);
 		}
 

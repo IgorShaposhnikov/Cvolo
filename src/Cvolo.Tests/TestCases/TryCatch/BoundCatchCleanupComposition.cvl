@@ -271,6 +271,52 @@ int DeadTrySuffix(int input)
 	return 0;
 }
 
+int DeadNominalHandler(int input)
+{
+	try
+	{
+		_ = Read(input);
+		return 7;
+		_ = ReadExplicit(-1);
+	}
+	catch (CompositionFailure)
+	{
+		return 5;
+	}
+	catch (ExplicitFailure)
+	{
+		defer Record(9);
+		int deadValue = Recover();
+		return deadValue;
+	}
+	finally
+	{
+		Record(8);
+	}
+
+	int deadSuffix = Recover();
+	return deadSuffix;
+}
+
+int DeadAllHandlers()
+{
+	try
+	{
+		return 7;
+		_ = ReadExplicit(-1);
+	}
+	catch (ExplicitFailure)
+	{
+		return Recover();
+	}
+	finally
+	{
+		Record(8);
+	}
+
+	return Recover();
+}
+
 int main()
 {
 	if (ArrowValue(-1) != 7 || trace != 15234)
@@ -454,6 +500,24 @@ int main()
 	if (DeadTrySuffix(-1) != 0 || trace != 1658)
 	{
 		return 30;
+	}
+
+	trace = 0;
+	if (DeadNominalHandler(5) != 7 || trace != 18)
+	{
+		return 31;
+	}
+
+	trace = 0;
+	if (DeadNominalHandler(-1) != 5 || trace != 18)
+	{
+		return 32;
+	}
+
+	trace = 0;
+	if (DeadAllHandlers() != 7 || trace != 8)
+	{
+		return 33;
 	}
 
 	return 0;

@@ -51,6 +51,76 @@ int LoopExit(bool skip)
     return Read(index + 1);
 }
 
+enum Choice : int
+{
+    First = 1,
+    Second = 2
+}
+
+void RecordDead()
+{
+    trace = trace * 10 + 9;
+}
+
+int DeadDefer()
+{
+    return 6;
+    defer
+    {
+        RecordDead();
+    }
+    return 0;
+}
+
+int LabeledReturn()
+{
+    outer:
+    {
+        return 7;
+    }
+
+    int deadValue = Read(9);
+    return deadValue;
+}
+
+int LabeledBreak()
+{
+    outer:
+    {
+        break outer;
+        int deadValue = Read(9);
+    }
+
+    return 8;
+}
+
+int SwitchReturn(Choice choice)
+{
+    switch (choice)
+    {
+        case First:
+            return 4;
+        default:
+            return 5;
+    }
+
+    int deadValue = Read(9);
+    return deadValue;
+}
+
+int SwitchBreak(Choice choice)
+{
+    switch (choice)
+    {
+        case First:
+            break;
+        default:
+            return 5;
+    }
+
+    return 4;
+}
+
 int main()
 {
     if (Direct() != 3 || BothBranches(true) != 4 || BothBranches(false) != 5 || trace != 0)
@@ -66,6 +136,17 @@ int main()
     if (LoopExit(false) != 1 || trace != 31)
     {
         return 3;
+    }
+
+    if (DeadDefer() != 6 || LabeledReturn() != 7 || LabeledBreak() != 8)
+    {
+        return 4;
+    }
+
+    if (SwitchReturn(Choice.First) != 4 || SwitchReturn(Choice.Second) != 5
+        || SwitchBreak(Choice.First) != 4 || SwitchBreak(Choice.Second) != 5 || trace != 31)
+    {
+        return 5;
     }
 
     return 0;

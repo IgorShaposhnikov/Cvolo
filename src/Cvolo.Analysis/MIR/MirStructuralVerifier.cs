@@ -212,7 +212,7 @@ internal static class MirStructuralVerifier
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
 			&& VerifyReplacementSources(body, flow)
 			&& (!elaborated || MirDropRecipes.Matches(body))
-			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated);
+			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow);
 
 		bool VerifyForwardingBody()
 		{
@@ -725,7 +725,7 @@ internal static class MirStructuralVerifier
 						&& VerifyEdge(enter.Entry);
 
 				case MirResumeCleanup resume:
-					return !resume.Routes.IsDefaultOrEmpty && resume.Routes.All(route => VerifyEdge(route.Continuation));
+					return !resume.Routes.IsDefault && resume.Routes.All(route => VerifyEdge(route.Continuation));
 
 				case MirReturn returned:
 					return !returned.ExitedScopes.IsDefault && returned.ExitedScopes.SequenceEqual(scopePath)
@@ -848,7 +848,22 @@ internal static class MirStructuralVerifier
 			{
 				return GetLocal(id) is { } local && scopePath.Contains(declarations[id])
 					&& cleanup!.AllowsLocal(scopePath, declarations[id], id)
-					&& (local.IsParameter || declarationSites.TryGetValue(id, out var site) && Available(site.Block, site.Ordinal, use));
+					&& (local.IsParameter || declarationSites.TryGetValue(id, out var site)
+						&& StorageAvailable(id, site.Block, site.Ordinal, use));
+			}
+
+			/// <summary>
+			/// Detached cleanup bodies have no executable predecessor. Outer
+			/// storage must dominate their activation rather than their body;
+			/// inner storage and ordinary uses still require CFG dominance.
+			/// </summary>
+			bool StorageAvailable(HirLocalId local, MirBlockId definition, int ordinal, int use)
+			{
+				if (Available(definition, ordinal, use))
+					return true;
+
+				return !flow!.IsReachable(block.Id) && cleanup!.TryGetDetachedActivation(scopePath, declarations[local], out var activation)
+					&& (definition == activation.Block ? ordinal < activation.Ordinal : flow.Dominates(definition, activation.Block));
 			}
 
 			MirValueInstruction? Value(MirValueId id, int use)
@@ -884,7 +899,7 @@ internal static class MirStructuralVerifier
 			bool HeapAvailable(HirLocalId local, int use)
 			{
 				return !heapReservations.TryGetValue(local, out var reservation)
-					|| heapPublications.TryGetValue(reservation, out var publication) && Available(publication.Block, publication.Ordinal, use);
+					|| heapPublications.TryGetValue(reservation, out var publication) && StorageAvailable(local, publication.Block, publication.Ordinal, use);
 			}
 
 			MirHeapReserve? Allocation(MirPlaceId id, int use)
