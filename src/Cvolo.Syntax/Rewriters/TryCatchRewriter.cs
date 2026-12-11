@@ -130,8 +130,10 @@ public sealed class TryCatchRewriter(
 
 		var nodes = Descendants(function.Body).ToArray();
 		var attempts = nodes.OfType<TryStatementSyntax>().ToArray();
+		// Targeted defer registrations retain their lexical owner in the
+		// shared registry. A checked error exits only the try body, not
+		// an enclosing labeled activation with pending registrations.
 		if (attempts.Length == 0 || nodes.Any(node => node is CatchExpressionSyntax or LambdaExpressionSyntax
-			|| node is DeferStatementSyntax { TargetLabel: not null }
 			|| node is DeferStatementSyntax deferred && Descendants(deferred).OfType<TryStatementSyntax>().Any()))
 			return false;
 

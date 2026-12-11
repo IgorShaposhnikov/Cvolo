@@ -88,4 +88,32 @@ public sealed class FinallyTests : CompilerTestBase
 		Assert.Contains("Option<Failure>", stdout, StringComparison.Ordinal);
 	}
 
+	/// <summary>
+	/// The enclosing activation survives both checked outcomes. Its pending
+	/// actions retain dynamic LIFO order and registration-time snapshots.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void SelectedResultPreservesTargetedDefers(string optimization)
+	{
+		const string file = "Finally/BoundResultTargetedDefers.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, _) = ExecuteBinary("BoundResultTargetedDefers", "Finally");
+		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// This composition must retain the selected checked Result path.
+	/// </summary>
+	[Fact]
+	public void TargetedResultDefersUseSelectedExecution()
+	{
+		const string file = "Finally/BoundResultTargetedDefers.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, "--emit-lowered");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		Assert.Contains("__try_res_bound_", stdout, StringComparison.Ordinal);
+		Assert.Contains("Option<Failure>", stdout, StringComparison.Ordinal);
+	}
 }

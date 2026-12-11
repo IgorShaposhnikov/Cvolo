@@ -787,6 +787,54 @@ public sealed class MirCleanupTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.IsValid(graph));
 	}
 
+	/// <summary>
+	/// Checked errors leave the success region without draining registrations
+	/// owned by an enclosing label. That owner's drain covers all sites,
+	/// including the ones reached only on success or in the error handler.
+	/// </summary>
+	[Theory]
+	[InlineData("Counted", 1)]
+	[InlineData("Stacked", 4)]
+	public void CheckedErrorPreservesTargetedDeferActivation(string function, int count)
+	{
+		var (hir, graph) = Lower("Finally/BoundResultTargetedDefers.cvl", function);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var outer = Assert.Single(hir.Operations.OfType<HirBlock>(), block => block.IsBreakTarget);
+		var targeted = hir.Operations.OfType<HirDefer>().Where(defer => defer.Scope == outer.Body.Id).ToArray();
+		Assert.Equal(count, targeted.Length);
+
+		var step = Assert.Single(hir.Operations.OfType<HirTryStep>());
+		var local = Assert.Single(hir.Operations.OfType<HirDefer>(), defer => defer.Scope == attempt.Body.Id);
+		Assert.Equal(local.Id, Assert.Single(step.ErrorDefers));
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var error = graph.Blocks[branch.Err.Target.Ordinal];
+		var cleanup = Assert.IsType<MirEnterCleanup>(error.Terminator);
+		Assert.Equal(local.Action.Id, cleanup.Action);
+		Assert.NotNull(cleanup.Staged);
+
+		if (count == 1)
+		{
+			var check = Assert.Single(graph.Blocks, block => block.Terminator is MirDeferPending);
+			Assert.Equal(outer.Body.Id, check.Scope);
+			var pending = Assert.IsType<MirDeferPending>(check.Terminator);
+			Assert.Equal(targeted[0].Action.Id, pending.Action);
+			Assert.Null(Assert.IsType<MirEnterCleanup>(graph.Blocks[pending.Pending.Target.Ordinal].Terminator).Staged);
+		}
+		else
+		{
+			var check = Assert.Single(graph.Blocks, block => block.Terminator is MirDeferDispatch);
+			Assert.Equal(outer.Body.Id, check.Scope);
+			var dispatch = Assert.IsType<MirDeferDispatch>(check.Terminator);
+			Assert.Equal(outer.Body.Id, dispatch.Owner);
+			Assert.Equal(count, dispatch.Arms.Length);
+			foreach (var defer in targeted)
+			{
+				var arm = Assert.Single(dispatch.Arms, candidate => candidate.Action == defer.Action.Id);
+				Assert.Null(Assert.IsType<MirEnterCleanup>(graph.Blocks[arm.Edge.Target.Ordinal].Terminator).Staged);
+			}
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name)
 	{
 		var (_, context) = AnalyzeProject(file, prepareExecution: true);
