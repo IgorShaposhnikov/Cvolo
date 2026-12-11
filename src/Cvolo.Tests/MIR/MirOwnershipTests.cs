@@ -866,6 +866,222 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// The array result join transfers each incoming mask with its value.
+	/// Common live slots survive the analysis join; different holes do not
+	/// become definitely initialized.
+	/// </summary>
+	[Theory]
+	[InlineData("SelectConditionalArray")]
+	[InlineData("InitializeConditionalArray")]
+	[InlineData("ReplaceConditionalArray")]
+	[InlineData("PassConditionalArray")]
+	public void ConditionalArrayResultsPreserveTransport(string name)
+	{
+		var (hir, graph) = Lower("BoundConditionalArrayResults", name);
+		var conditional = Assert.Single(hir.Operations.OfType<HirConditional>());
+		var first = Assert.IsType<HirCall>(hir.GetOperation(conditional.Then));
+		var second = Assert.IsType<HirCall>(hir.GetOperation(conditional.Else));
+		var plan = Assert.IsType<OwnershipArrayStatePlan>(first.Signature.ReturnArrayState);
+		Assert.Equal(plan, second.Signature.ReturnArrayState);
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		var thenValue = Assert.Single(thenEdge.Arguments);
+		var elseValue = Assert.Single(elseEdge.Arguments);
+		Assert.Equal(plan, Assert.IsType<MirInvoke>(Value(graph, thenValue)).Selection.Signature.ReturnArrayState);
+		Assert.Equal(plan, Assert.IsType<MirInvoke>(Value(graph, elseValue)).Selection.Signature.ReturnArrayState);
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		Assert.Equal(plan.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		var parameter = new MirValueId(join.Id, 0);
+
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id), true);
+		var left = MirArrayStateFlow.Mask.Live.Set(0, MirArrayStateFlow.Availability.Unavailable);
+		var right = MirArrayStateFlow.Mask.Live.Set(1, MirArrayStateFlow.Availability.Unavailable);
+		var empty = MirArrayStateFlow.Snapshot.Empty;
+		var leftState = flow.Follow(thenEdge, empty with { Values = empty.Values.Add(thenValue, left) }, []);
+		var rightState = flow.Follow(elseEdge, empty with { Values = empty.Values.Add(elseValue, right) }, []);
+		Assert.Same(left, leftState.Values[parameter]);
+		Assert.Same(right, rightState.Values[parameter]);
+		Assert.False(leftState.Values.ContainsKey(thenValue));
+		Assert.False(rightState.Values.ContainsKey(elseValue));
+		var merged = leftState.Join(rightState).Values[parameter];
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, merged.At(0));
+		Assert.Equal(MirArrayStateFlow.Availability.Unknown, merged.At(1));
+		Assert.Equal(MirArrayStateFlow.Availability.Live, merged.At(2));
+
+		switch (name)
+		{
+			case "SelectConditionalArray":
+				Assert.Equal(plan, graph.Signature.ReturnArrayState);
+				Assert.Equal(parameter, Assert.IsType<MirReturn>(join.Terminator).Value);
+				break;
+
+			case "InitializeConditionalArray":
+				Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirInitialize>()).Value);
+				break;
+
+			case "ReplaceConditionalArray":
+				Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirBeginReplacement>()).Staged);
+				break;
+
+			case "PassConditionalArray":
+				Assert.Equal(parameter, Assert.Single(Assert.Single(join.Instructions.OfType<MirInvoke>()).Arguments));
+				break;
+		}
+	}
+
+	/// <summary>
+	/// Direct array alternatives stage each distinct mask before the join.
+	/// A forged later move of either possible source must fail verification.
+	/// </summary>
+	[Theory]
+	[InlineData(true)]
+	[InlineData(false)]
+	public void ConditionalArrayMovesRetainRootAvailability(bool firstSource)
+	{
+		var (hir, graph) = Lower("BoundConditionalArrayMoves", "ChooseConditionalArray");
+		var conditional = Assert.Single(hir.Operations.OfType<HirConditional>());
+		var first = Assert.IsType<HirOwnedMove>(hir.GetOperation(conditional.Then));
+		var second = Assert.IsType<HirOwnedMove>(hir.GetOperation(conditional.Else));
+		Assert.NotNull(first.ArrayState);
+		Assert.Equal(first.ArrayState, second.ArrayState);
+
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirBranch>());
+		var then = graph.Blocks[branch.WhenTrue.Target.Ordinal];
+		var otherwise = graph.Blocks[branch.WhenFalse.Target.Ordinal];
+		var thenMove = Assert.Single(then.Instructions.OfType<MirStageMove>());
+		var elseMove = Assert.Single(otherwise.Instructions.OfType<MirStageMove>());
+		Assert.Equal(first.ArrayState, thenMove.ArrayState);
+		Assert.Equal(second.ArrayState, elseMove.ArrayState);
+		var thenEdge = Assert.IsType<MirGoto>(then.Terminator).Edge;
+		var elseEdge = Assert.IsType<MirGoto>(otherwise.Terminator).Edge;
+		Assert.Equal(thenEdge.Target, elseEdge.Target);
+		Assert.Same(thenMove, Value(graph, Assert.Single(thenEdge.Arguments)));
+		Assert.Same(elseMove, Value(graph, Assert.Single(elseEdge.Arguments)));
+		var join = graph.Blocks[thenEdge.Target.Ordinal];
+		var parameter = new MirValueId(join.Id, 0);
+		Assert.Equal(first.Type, Assert.IsType<MirBlockParameter>(join.Instructions[0]).Type);
+		Assert.Equal(parameter, Assert.Single(join.Instructions.OfType<MirInitialize>()).Value);
+
+		var subsequent = Assert.Single(join.Instructions.OfType<MirStageMove>());
+		var source = Assert.IsType<MirLocalAddress>(Place(graph, subsequent.Source));
+		var moved = Assert.IsType<MirLocalAddress>(Place(graph, (firstSource ? thenMove : elseMove).Source));
+		Assert.NotEqual(source.Local, moved.Local);
+		join = join with
+		{
+			Instructions = join.Instructions.SetItem(subsequent.Source.Ordinal, source with { Local = moved.Local, IsWritable = moved.IsWritable })
+		};
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(join.Id.Ordinal, join) }, out _));
+	}
+
+	/// <summary>
+	/// Fresh tagged owners have exactly one consumption on either edge:
+	/// transfer the active payload or whole Option, or discard the absent
+	/// or failed temporary before evaluating its replacement.
+	/// </summary>
+	[Theory]
+	[InlineData("ExtractOwner", false, false)]
+	[InlineData("PreserveOwner", false, true)]
+	[InlineData("WrapOwner", false, true)]
+	[InlineData("RecoverOwner", true, false)]
+	public void FreshTaggedFallbackConsumesSelectedOwner(string name, bool isResult, bool preservesOption)
+	{
+		var (hir, graph) = Lower("BoundOwnedFallback", name);
+		MirValueId operand;
+		MirEdge present;
+		MirEdge absent;
+		if (isResult)
+		{
+			Assert.Single(hir.Operations.OfType<HirCatchValue>());
+			var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+			operand = branch.Result;
+			present = branch.Ok;
+			absent = branch.Err;
+		}
+		else
+		{
+			Assert.Single(hir.Operations.OfType<HirCoalesce>());
+			var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirOptionBranch>());
+			operand = branch.Option;
+			present = branch.Some;
+			absent = branch.None;
+		}
+
+		Assert.IsType<MirInvoke>(Value(graph, operand));
+		var success = graph.Blocks[present.Target.Ordinal];
+		var failure = graph.Blocks[absent.Target.Ordinal];
+		var successEdge = Assert.IsType<MirGoto>(success.Terminator).Edge;
+		var failureEdge = Assert.IsType<MirGoto>(failure.Terminator).Edge;
+		var selected = Assert.Single(successEdge.Arguments);
+		if (preservesOption)
+			Assert.Equal(operand, selected);
+		else if (isResult)
+			Assert.Equal(operand, Assert.IsType<MirResultPayload>(Value(graph, selected)).Result);
+		else
+			Assert.Equal(operand, Assert.IsType<MirOptionPayload>(Value(graph, selected)).Option);
+
+		Assert.Empty(success.Instructions.OfType<MirInvoke>());
+		var discarded = Assert.Single(failure.Instructions.OfType<MirDiscardOwner>());
+		var fallback = Assert.Single(failure.Instructions.OfType<MirInvoke>());
+		Assert.Equal(operand, discarded.Value);
+		Assert.True(failure.Instructions.IndexOf(discarded) < failure.Instructions.IndexOf(fallback));
+		Assert.Equal(successEdge.Target, failureEdge.Target);
+		var join = graph.Blocks[successEdge.Target.Ordinal];
+		var parameter = Assert.IsType<MirBlockParameter>(join.Instructions[0]);
+		Assert.True(MirTypeContracts.IsOwned(parameter.Type, graph.StorageShapes));
+
+		// Discarding a live owner must not be silently replaced with a
+		// second consumption of the later fallback.
+		var invalid = discarded with { Value = new MirValueId(failure.Id, failure.Instructions.IndexOf(fallback)) };
+		failure = failure with { Instructions = failure.Instructions.SetItem(failure.Instructions.IndexOf(discarded), invalid) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(failure.Id.Ordinal, failure) }, out _));
+	}
+
+	/// <summary>
+	/// P03 keeps raw owning Result values intact. Only the checked
+	/// discard branches, releasing its successful owner before the
+	/// next statement and dispatching the actual Err on failure.
+	/// </summary>
+	[Fact]
+	public void CheckedDiscardAndRawResultRetainSeparateOwnership()
+	{
+		var (hir, graph) = Lower("BoundCheckedOwnerDiscard", "RunCheckedOwner", prepareExecution: true);
+		var steps = hir.Operations.OfType<HirTryStep>().ToArray();
+		Assert.Equal(3, steps.Length);
+		Assert.NotNull(steps[0].Local);
+		Assert.NotNull(steps[1].Local);
+		Assert.Null(steps[2].Local);
+		Assert.Null(steps[2].Place);
+
+		var branch = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirResultBranch>());
+		var invocation = Assert.IsType<MirInvoke>(Value(graph, branch.Result));
+		var rawCalls = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>())
+			.Where(call => call.Selection.Signature.Callable.Equals(invocation.Selection.Signature.Callable) && !ReferenceEquals(call, invocation)).ToArray();
+		Assert.Equal(2, rawCalls.Length);
+		foreach (var call in rawCalls)
+		{
+			var source = Assert.Single(graph.Blocks, block => block.Instructions.Contains(call));
+			var id = new MirValueId(source.Id, source.Instructions.IndexOf(call));
+			Assert.Single(source.Instructions.OfType<MirInitialize>(), initialize => initialize.Value == id);
+		}
+
+		var ok = graph.Blocks[branch.Ok.Target.Ordinal];
+		var err = graph.Blocks[branch.Err.Target.Ordinal];
+		var discarded = Assert.Single(ok.Instructions.OfType<MirDiscardOwner>());
+		Assert.Equal(branch.Result, discarded.Value);
+		Assert.Equal(branch.Result, Assert.Single(err.Instructions.OfType<MirResultPayload>()).Result);
+		Assert.Empty(err.Instructions.OfType<MirDiscardOwner>());
+
+		// A missing discard would leave the temporary owner live beyond
+		// the full-expression boundary, including at function exit.
+		ok = ok with { Instructions = ok.Instructions.RemoveAt(ok.Instructions.IndexOf(discarded)) };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(ok.Id.Ordinal, ok) }, out _));
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);

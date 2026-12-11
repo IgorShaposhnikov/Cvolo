@@ -54,6 +54,79 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The chosen producer transfers its actual holes through all four
+	/// direct boundaries. Skipped producers neither run nor drop resources.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConditionalArrayResultsPreserveActualSlots(string optimization)
+	{
+		const string name = "BoundConditionalArrayResults";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\nstate=0,1,1\n3\n2\n20\n5\nstate=1,0,1\n6\n4\n10\n1\nstate=0,1,1\n3\n2\n20\n5\n9\n8\n7\nstate=1,0,1\n6\n4\n10\n1\nstate=0,1,1\n3\n2", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Moving a partially available local array transfers only the chosen
+	/// root and its live slots, leaving the other root for lexical cleanup.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConditionalArrayMovesPreserveActualSlots(string optimization)
+	{
+		const string name = "BoundConditionalArrayMoves";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1\n5\nstate=0,1,1\n3\n2\n6\n4\n1\n5\nstate=1,0,1\n6\n4\n3\n2", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// Fresh Option and Result fallback paths transfer a selected owner
+	/// without destroying its payload twice or evaluating a skipped call.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void FreshTaggedFallbackDestroysSelectedOwnerOnce(string optimization)
+	{
+		const string name = "BoundOwnedFallback";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\n10\n20\n2\n10\n1\n10\n30\n3\n10\n1\n10\n20\n2\n40\n4\n40\n20\n2", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
+	/// The checked success temporary drops before subsequent work.
+	/// Raw results survive until lexical cleanup; Err skips the rest
+	/// of the try and preserves the registered defer/finally order.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CheckedDiscardAndRawResultExecuteActualCleanup(string optimization)
+	{
+		const string name = "BoundCheckedOwnerDiscard";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n10\n10\n7\n20\n30\n7\n50\n10\n10\n10\n30\n7\n40\n50", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Direct calls and returns transport actual array state with one stable
 	/// internal ABI for fully-live and partial callers.
 	/// </summary>

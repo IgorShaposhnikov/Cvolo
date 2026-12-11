@@ -112,4 +112,10 @@ internal sealed class FunctionCodegenContext
 	/// Active labeled break targets used to resolve labeled <c>break</c> statements.
 	/// </summary>
 	public Stack<LabeledBreakCodegenFrame> LabeledBreaks { get; } = [];
+
+	/// <summary>
+	/// Lexical blocks active at the current emission point, containing
+	/// only declarations already emitted in each block.
+	/// </summary>
+	public Stack<List<string>> LexicalBlocks { get; } = [];
 }

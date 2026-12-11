@@ -2392,7 +2392,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 		return plan.SourceOwnershipAction == SourceOwnershipAction.Copy && plan.SourceMovePath is null
 			&& plan.MovePathRelation == MovePathRelation.None && source is StructInitializationExpressionSyntax
-				or ParenthesizedStructInitializerExpressionSyntax or CallExpressionSyntax or TernaryExpressionSyntax;
+				or ParenthesizedStructInitializerExpressionSyntax or CallExpressionSyntax or TernaryExpressionSyntax
+				or CoalesceExpressionSyntax or CatchExpressionSyntax;
 	}
 
 	/// <summary>
@@ -2867,6 +2868,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			IndexExpressionSyntax index => BindOwnedMove(index),
 			CallExpressionSyntax call => BindCall(call),
 			TernaryExpressionSyntax conditional => BindValue(conditional),
+			CoalesceExpressionSyntax coalesce => BindCoalesce(coalesce),
+			CatchExpressionSyntax catcher => BindCatchValue(catcher),
 			_ => null
 		};
 
@@ -3254,6 +3257,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					|| BindValue(conditional.ThenExpression) is not { } thenValue
 					|| BindValue(conditional.ElseExpression) is not { } elseValue
 					|| !thenValue.Type.Equals(elseValue.Type) || thenValue.Type.Equals(TypeSymbol.Void.Identity))
+					return null;
+
+				if (_shapes.GetValueOrDefault(thenValue.Type) is HirArrayShape && IsOwnedStorage(thenValue.Type)
+					&& context.GetResolvedConditionalArrayResult(conditional)?.Identity.Equals(thenValue.Type) != true)
 					return null;
 
 				return Add(new HirConditional(NextId(), Origin(conditional), thenValue.Type, condition.Id, thenValue.Id, elseValue.Id));

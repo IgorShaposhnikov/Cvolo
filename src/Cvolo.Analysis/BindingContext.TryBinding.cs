@@ -1,4 +1,6 @@
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Expressions;
 using Cvolo.Syntax.Rewriters;
@@ -13,6 +15,7 @@ public sealed partial class BindingContext
 	private readonly HashSet<IsPatternExpressionSyntax> _executableResultGuards = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, SelectedCatchExecution> _executableCatchSeams = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<CatchExpressionSyntax, HirCatchExpressionPlan> _boundCatchExpressions = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<MemberAccessExpressionSyntax, string> _consumedCatchPayloads = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// Enables the private execution projection for source try statements left
@@ -76,7 +79,11 @@ public sealed partial class BindingContext
 	{
 		_boundCatchExpressions.Remove(catcher);
 		if (_executableCatchSeams.Remove(statement, out var previous))
+		{
 			_executableResultGuards.Remove(previous.Guard);
+			if (previous.SuccessPayload is { } payload)
+				_consumedCatchPayloads.Remove(payload);
+		}
 
 		if (plan is null || execution is null)
 			return;
@@ -84,6 +91,29 @@ public sealed partial class BindingContext
 		_boundCatchExpressions.Add(catcher, plan);
 		_executableCatchSeams.Add(statement, execution);
 		_executableResultGuards.Add(execution.Guard);
+		if (execution.SuccessPayload is { } success
+			&& VariableSymbols.GetValueOrDefault(execution.Temporary)?.Type is UnionTypeSymbol result
+			&& result.FindField("Ok") is { } ok && OwnershipTypeFacts.NeedsDestruction(ok.Type, this))
+			_consumedCatchPayloads.Add(success, execution.Temporary.Name);
+	}
+
+	/// <summary>
+	/// Returns the temporary whose active payload is transferred by this
+	/// exact selected catch read. Ordinary union member access is excluded.
+	/// </summary>
+	public string? GetConsumedCatchPayloadOwner(MemberAccessExpressionSyntax expression)
+	{
+		return _consumedCatchPayloads.GetValueOrDefault(expression);
+	}
+
+	/// <summary>
+	/// Identifies only the generated Err exits of bound try regions.
+	/// Compatibility emission must finish their lexical cleanup before
+	/// entering catch dispatch.
+	/// </summary>
+	public bool IsSelectedResultErrorExit(BreakStatementSyntax statement)
+	{
+		return _executableTries.Values.Any(execution => execution.ErrorExits.Any(exit => ReferenceEquals(exit, statement)));
 	}
 
 	internal HirCatchExpressionPlan? GetCatchExpressionPlan(CatchExpressionSyntax catcher)

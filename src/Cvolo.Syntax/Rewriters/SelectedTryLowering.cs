@@ -10,7 +10,14 @@ namespace Cvolo.Syntax.Rewriters;
 /// retains source occurrences and canonical type spellings only to construct
 /// the private legacy execution view; it never performs overload selection.
 /// </summary>
-public sealed record SelectedTryStep(string OkType, string ErrorKey, bool IsRaw, BlockStatementSyntax? ErrorCleanup = null);
+public sealed record SelectedTryStep(string OkType, string ErrorKey, bool IsRaw, BlockStatementSyntax? ErrorCleanup = null)
+{
+	/// <summary>
+	/// A checked discarded owner ends at the statement boundary, not
+	/// at the end of the entire try body.
+	/// </summary>
+	public bool DiscardOwnedResult { get; init; }
+}
 
 public sealed record SelectedTryCatch(CatchClauseSyntax Clause, string? ErrorKey, string? Variant, bool CoversError = false);
 
@@ -22,7 +29,14 @@ public sealed record SelectedTryLowering(int SourceStart, IReadOnlyDictionary<Ca
 /// shape allows the flow solver to refine the complementary variant.
 /// </summary>
 public sealed record SelectedTryExecution(BlockStatementSyntax Body, IReadOnlyDictionary<IsPatternExpressionSyntax, string> ResultGuards,
-	IReadOnlyList<SyntaxNode> Entry, BlockStatementSyntax Steps, IReadOnlyList<SelectedTryHandler> Handlers, BlockStatementSyntax? FinallyBody);
+	IReadOnlyList<SyntaxNode> Entry, BlockStatementSyntax Steps, IReadOnlyList<SelectedTryHandler> Handlers, BlockStatementSyntax? FinallyBody)
+{
+	/// <summary>
+	/// Exact generated error exits of this selected try. They leave the
+	/// success region after its registered defers have run.
+	/// </summary>
+	public IReadOnlyList<BreakStatementSyntax> ErrorExits { get; init; } = [];
+}
 
 /// <summary>
 /// Exact generated handler entry and its remaining error-domain coverage.
@@ -37,4 +51,11 @@ public sealed record SelectedTryHandler(string? ErrorKey, bool CoversError, Expr
 /// declaration evaluates its operand exactly once; the guard identifies the
 /// complementary Result variant for the flow solver.
 /// </summary>
-public sealed record SelectedCatchExecution(VariableDeclarationSyntax Temporary, IReadOnlyList<SyntaxNode> Statements, IsPatternExpressionSyntax Guard);
+public sealed record SelectedCatchExecution(VariableDeclarationSyntax Temporary, IReadOnlyList<SyntaxNode> Statements, IsPatternExpressionSyntax Guard)
+{
+	/// <summary>
+	/// The generated consuming read on the successful continuation, if
+	/// the statement has a result destination.
+	/// </summary>
+	public MemberAccessExpressionSyntax? SuccessPayload { get; init; }
+}

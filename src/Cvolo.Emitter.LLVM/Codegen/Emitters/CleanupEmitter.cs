@@ -181,7 +181,8 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 
 	/// <summary>
 	/// Consumes a bound direct owner or forwards an already staged callable
-	/// result. No caller chooses a different physical signature.
+	/// result, including an actual conditional result. No caller chooses a
+	/// different physical signature or manufactures a join payload.
 	/// </summary>
 	public LLVMValueRef StageArrayTransport(FunctionCodegenContext function, ArrayTypeSymbol type, ExpressionSyntax expression, Func<ExpressionSyntax, LLVMValueRef> emit)
 	{
@@ -191,6 +192,30 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 		{
 			var (payload, state) = StageArrayOwner(function, owner.Root, type);
 			return InternalAbiLowering.PackArrayOwner(Builder, plan, payload, state);
+		}
+
+		if (expression is TernaryExpressionSyntax conditional && BindingContext.GetResolvedConditionalArrayResult(conditional)?.Equals(type) == true)
+		{
+			var condition = emit(conditional.Condition);
+			var current = Builder.InsertBlock.Parent;
+			var then = current.AppendBasicBlock("array_owner_then");
+			var otherwise = current.AppendBasicBlock("array_owner_else");
+			var join = current.AppendBasicBlock("array_owner_join");
+			Builder.BuildCondBr(condition, then, otherwise);
+
+			Builder.PositionAtEnd(then);
+			var first = StageArrayTransport(function, type, conditional.ThenExpression, emit);
+			var slot = memory.BuildEntryAlloca(first.TypeOf, "array_owner_result");
+			Builder.BuildStore(first, slot);
+			Builder.BuildBr(join);
+
+			Builder.PositionAtEnd(otherwise);
+			var second = StageArrayTransport(function, type, conditional.ElseExpression, emit);
+			Builder.BuildStore(second, slot);
+			Builder.BuildBr(join);
+
+			Builder.PositionAtEnd(join);
+			return Builder.BuildLoad2(first.TypeOf, slot, "array_owner_selected");
 		}
 
 		if (expression is CallExpressionSyntax call && BindingContext.ResolvedCalls.TryGetValue(call, out var target)

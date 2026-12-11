@@ -57,6 +57,7 @@ public sealed class TryCatchRewriter(
 	private SelectedTryLowering? _selected;
 	private readonly Dictionary<IsPatternExpressionSyntax, string> _selectedGuards = new(ReferenceEqualityComparer.Instance);
 	private readonly List<SelectedTryHandler> _selectedHandlers = [];
+	private readonly List<BreakStatementSyntax> _selectedErrorExits = [];
 	private SelectedTryExecution? _execution;
 
 	private int _tempCounter;
@@ -226,6 +227,7 @@ public sealed class TryCatchRewriter(
 		_selected = selected;
 		_selectedGuards.Clear();
 		_selectedHandlers.Clear();
+		_selectedErrorExits.Clear();
 		_execution = null;
 		try
 		{
@@ -393,7 +395,10 @@ public sealed class TryCatchRewriter(
 			var executionBody = new BlockStatementSyntax(span, dispatchStatements);
 			_execution = new SelectedTryExecution(executionBody,
 				new Dictionary<IsPatternExpressionSyntax, string>(_selectedGuards, ReferenceEqualityComparer.Instance),
-				scalarDecls.ToArray(), labeledBlock.Body, _selectedHandlers.ToArray(), tryStmt.FinallyBody);
+				scalarDecls.ToArray(), labeledBlock.Body, _selectedHandlers.ToArray(), tryStmt.FinallyBody)
+			{
+				ErrorExits = _selectedErrorExits.ToArray()
+			};
 			return executionBody;
 		}
 
@@ -744,7 +749,10 @@ public sealed class TryCatchRewriter(
 			&& _selected.Steps.TryGetValue(call, out var step) && step.ErrorCleanup is { } cleanup)
 			errorStatements.Add(cleanup);
 
-		errorStatements.Add(new BreakStatementSyntax(span, tryLabel));
+		var errorExit = new BreakStatementSyntax(span, tryLabel);
+		errorStatements.Add(errorExit);
+		if (_selected is not null)
+			_selectedErrorExits.Add(errorExit);
 
 		ElseClauseSyntax? elseClause = null;
 		if (dst is not null)
@@ -771,6 +779,13 @@ public sealed class TryCatchRewriter(
 			statements.Add(new VariableDeclarationSyntax(declaration.Span, declaration.IsMutable, declaration.Type, declaration.Name,
 				MemberField(resName, "Ok", operand.Span), declaration.IsExplicitVal));
 		}
+
+		// Keep a discarded owning Result in its own full-expression
+		// scope. On Ok it is destroyed before the next step; on Err the
+		// existing labeled exit still reaches the selected dispatch.
+		if (operand is CallExpressionSyntax discardedCall && _selected is not null
+			&& _selected.Steps.TryGetValue(discardedCall, out var discardedStep) && discardedStep.DiscardOwnedResult)
+			return [new BlockStatementSyntax(span, statements)];
 
 		return statements;
 	}
@@ -889,6 +904,7 @@ public sealed class TryCatchRewriter(
 			var temporary = new VariableDeclarationSyntax(span, false, null, resultName, catcher.Operand);
 			var statements = new List<SyntaxNode> { temporary };
 			IfStatementSyntax dispatch;
+			MemberAccessExpressionSyntax? successPayload = null;
 			if (statement is ReturnStatementSyntax)
 			{
 				var errStatements = catcher.Lambda is { } lambda
@@ -898,7 +914,8 @@ public sealed class TryCatchRewriter(
 					new IsPatternExpressionSyntax(span, Identifier(span, resultName), "Err", catcher.Lambda?.ErrorName),
 					new BlockStatementSyntax(span, errStatements), null);
 				statements.Add(dispatch);
-				statements.Add(new ReturnStatementSyntax(span, MemberField(resultName, "Ok", catcher.Span)));
+				successPayload = MemberField(resultName, "Ok", catcher.Span);
+				statements.Add(new ReturnStatementSyntax(span, successPayload));
 			}
 			else
 			{
@@ -918,11 +935,17 @@ public sealed class TryCatchRewriter(
 					destination = target.Name;
 				}
 
-				dispatch = (IfStatementSyntax)BuildCatchDispatch(span, destination, catcher, resultName);
+				if (destination is not null)
+					successPayload = MemberField(resultName, "Ok", catcher.Span);
+
+				dispatch = (IfStatementSyntax)BuildCatchDispatch(span, destination, catcher, resultName, successPayload);
 				statements.Add(dispatch);
 			}
 
-			return new SelectedCatchExecution(temporary, statements.ToArray(), (IsPatternExpressionSyntax)dispatch.Condition);
+			return new SelectedCatchExecution(temporary, statements.ToArray(), (IsPatternExpressionSyntax)dispatch.Condition)
+			{
+				SuccessPayload = successPayload
+			};
 		}
 		finally
 		{
@@ -1007,7 +1030,7 @@ public sealed class TryCatchRewriter(
 	/// null destination (a whole expression statement) the Ok branch is omitted and the handler
 	/// runs purely for its side effects.
 	/// </summary>
-	private SyntaxNode BuildCatchDispatch(TextSpan span, string? dstName, CatchExpressionSyntax catcher, string resName)
+	private SyntaxNode BuildCatchDispatch(TextSpan span, string? dstName, CatchExpressionSyntax catcher, string resName, MemberAccessExpressionSyntax? successPayload = null)
 	{
 		var errStatements = catcher.Lambda is { } lambda
 			? LambdaBodyStatements(lambda.Body, span,
@@ -1023,7 +1046,7 @@ public sealed class TryCatchRewriter(
 		var elseClause = dstName is null
 			? null
 			: new ElseClauseSyntax(span,
-				new BlockStatementSyntax(span, [AssignStatement(span, dstName, MemberField(resName, "Ok", _catchSourceStart is null ? null : catcher.Span))]));
+				new BlockStatementSyntax(span, [AssignStatement(span, dstName, successPayload ?? MemberField(resName, "Ok", _catchSourceStart is null ? null : catcher.Span))]));
 
 		return new IfStatementSyntax(span,
 			new IsPatternExpressionSyntax(span, Identifier(resName), "Err", catcher.Lambda?.ErrorName),

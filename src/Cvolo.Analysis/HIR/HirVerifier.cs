@@ -137,7 +137,7 @@ internal static class HirVerifier
 
 			if (operation is HirValue value && ((!IsStorage(body, value.Type) && !value.Type.Equals(TypeSymbol.Void.Identity))
 				|| value.Type.Equals(body.DestructorOwner)
-				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional)))
+				|| IsOwned(body, value.Type) && value is not (HirStructValue or HirArrayValue or HirOwnedMove or HirCall or HirOptionValue or HirResultValue or HirUnionValue or HirConditional or HirCoalesce or HirCatchValue)))
 				return false;
 
 			HirOperation? Use(HirOperationId id)
@@ -172,7 +172,7 @@ internal static class HirVerifier
 				if (used is HirValue ownedValue && IsOwned(body, ownedValue.Type)
 					&& operation is not (HirDeclaration or HirOwnedReplace or HirCall or HirReturn or HirStructValue or HirArrayValue
 						or HirOptionValue or HirResultValue or HirUnionValue or HirUnionStore { TagAwareCleanup: true }
-						or HirDiscard or HirExpressionStatement or HirConditional))
+						or HirDiscard or HirExpressionStatement or HirConditional or HirCoalesce or HirCatchValue or HirTryStep))
 					return null;
 
 				uses[id.Ordinal]++;
@@ -412,7 +412,9 @@ internal static class HirVerifier
 					if (Operand(catcher.Operand) is not { } caught || body.StorageShapes.GetValueOrDefault(caught.Type) is not HirResultShape caughtShape
 						|| !catcher.Type.Equals(caughtShape.Ok.Payload) || catcher.Type.Equals(TypeSymbol.Void.Identity)
 						|| Operand(catcher.Fallback) is not { } recovery || !recovery.Type.Equals(catcher.Type)
-						|| catcher.Operand.Ordinal >= catcher.Fallback.Ordinal)
+						|| catcher.Operand.Ordinal >= catcher.Fallback.Ordinal
+						|| IsOwned(body, caught.Type) && (!IsWholeFallbackPayload(body, caughtShape.Ok.Payload)
+							|| IsOwned(body, caughtShape.Err.Payload) || !IsFreshFallbackCall(body, caught) || !IsFreshFallbackCall(body, recovery)))
 						return false;
 
 					break;
@@ -1032,6 +1034,15 @@ internal static class HirVerifier
 						|| resultCall.Origin != step.Selection.Origin
 						|| step.Selection.Disposition == HirResultDisposition.Raw && (!step.ErrorDefers.IsEmpty || !step.Selection.ErrorCleanup.IsEmpty)
 						|| body.StorageShapes.GetValueOrDefault(resultCall.Type) is not HirResultShape resultShape || resultShape != step.Selection.Shape)
+						return false;
+
+					// The finite checked-owner seam consumes a whole Result. Raw
+					// storage keeps its active payload; checked discard releases
+					// it. Checked extraction needs a selected payload-transfer
+					// contract in the compatibility execution view as well.
+					if (IsOwned(body, resultShape.Type)
+						&& (step.Selection.Disposition == HirResultDisposition.CheckedValue
+							|| !IsWholeFallbackPayload(body, resultShape.Ok.Payload) || IsOwned(body, resultShape.Err.Payload)))
 						return false;
 
 					var consumed = step.Selection.Disposition == HirResultDisposition.Raw ? resultShape.Type : resultShape.Ok.Payload;
@@ -2243,13 +2254,13 @@ internal static class HirVerifier
 
 	/// <summary>
 	/// A conditional value uses the same finite logical storage on both
-	/// arms. Whole resources may transfer through the join; partial
-	/// owners and reference-slot joins require their own contracts.
+	/// arms. Whole resources and selected direct array results transfer
+	/// through the join; reference-slot joins require their own contracts.
 	/// </summary>
 	private static bool IsConditionalValue(HirBody body, TypeIdentity type)
 	{
 		if (IsOwned(body, type))
-			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null };
+			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } or HirArrayShape;
 
 		return IsScalar(type) || type.Equals(TypeSymbol.String.Identity)
 			|| body.StorageShapes.GetValueOrDefault(type) is HirStructShape or HirEnumShape or HirArrayShape
@@ -2262,6 +2273,18 @@ internal static class HirVerifier
 	/// </summary>
 	private static bool IsConditionalOwner(HirBody body, HirValue value)
 	{
+		if (body.StorageShapes.GetValueOrDefault(value.Type) is HirArrayShape array)
+		{
+			return value switch
+			{
+				HirCall { Selection: { IsNative: false, IsDelegate: false, Intrinsic: null, Receiver: null } } result
+					=> result.Arguments.IsEmpty && OwnershipArrayStatePlan.Matches(result.Signature.ReturnArrayState, array),
+				HirOwnedMove move => body.GetOperation(move.Place) is HirLocalPlace local
+					&& !body.Locals[local.Local.Ordinal].IsParameter && OwnershipArrayStatePlan.Matches(move.ArrayState, array),
+				_ => false
+			};
+		}
+
 		bool ScalarLeaf(HirOperationId id)
 		{
 			return body.GetOperation(id) is HirValue operand && IsScalar(operand.Type)
@@ -2299,6 +2322,10 @@ internal static class HirVerifier
 		if (body.StorageShapes.GetValueOrDefault(left.Type) is not HirOptionShape option)
 			return false;
 
+		if (IsOwned(body, left.Type) && (option.IsNpo || !IsWholeFallbackPayload(body, option.Payload)
+			|| !IsFreshFallbackCall(body, left) || !IsFreshFallbackCall(body, right)))
+			return false;
+
 		if (operation.RightConversion == CoalesceRightConversion.Payload)
 		{
 			if (!right.Type.Equals(option.Payload))
@@ -2316,6 +2343,26 @@ internal static class HirVerifier
 			CoalesceResultMode.PreserveOptionalOrFallback => operation.Type.Equals(left.Type),
 			_ => false
 		};
+	}
+
+	/// <summary>
+	/// The existing consuming tagged-result seam carries whole payloads,
+	/// not partial child masks. A custom destructor requires whole ownership.
+	/// </summary>
+	private static bool IsWholeFallbackPayload(HirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } structure
+			&& structure.Fields.All(field => !IsOwned(body, field.Type));
+	}
+
+	/// <summary>
+	/// A fresh internal call produces a temporary owner independently of
+	/// the caller's local owners. Restrict the lazy fallback to simple
+	/// scalar inputs until alternative argument consumption is analyzed.
+	/// </summary>
+	private static bool IsFreshFallbackCall(HirBody body, HirValue value)
+	{
+		return value is HirCall && IsConditionalOwner(body, value);
 	}
 
 	private static bool IsValidDefault(HirBody body, HirDefault argument)

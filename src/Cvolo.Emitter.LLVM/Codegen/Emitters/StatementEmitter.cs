@@ -65,24 +65,27 @@ internal sealed class StatementEmitter(
 		}
 
 		var blockVars = new List<string>();
-
-		foreach (var stmt in block.Statements)
+		Function.LexicalBlocks.Push(blockVars);
+		try
 		{
-			if (stmt is VariableDeclarationSyntax v)
+			foreach (var stmt in block.Statements)
 			{
-				blockVars.Add(v.Name);
-			}
+				// A terminated path does not activate subsequent storage.
+				if (Builder.InsertBlock.Terminator.Handle != IntPtr.Zero)
+					break;
 
-			// Skip statements after a terminator (e.g. a `break L;` that already branched).
-			if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
-			{
+				if (stmt is VariableDeclarationSyntax v)
+					blockVars.Add(v.Name);
+
 				EmitStatement(stmt);
 			}
-		}
 
-		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
+			if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
+				cleanup.EmitScopeCleanup(Function, blockVars, skipHeapFree: Function.OwnershipTransferFunction);
+		}
+		finally
 		{
-			cleanup.EmitScopeCleanup(Function, blockVars, skipHeapFree: Function.OwnershipTransferFunction);
+			Function.LexicalBlocks.Pop();
 		}
 	}
 
@@ -97,7 +100,10 @@ internal sealed class StatementEmitter(
 
 		Builder.BuildBr(bodyBlock);
 
-		Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(labeledBlock.Label, endBlock));
+		Function.LabeledBreaks.Push(new LabeledBreakCodegenFrame(labeledBlock.Label, endBlock)
+		{
+			EnclosingBlockDepth = Function.LexicalBlocks.Count
+		});
 		Builder.PositionAtEnd(bodyBlock);
 		EmitBlock(labeledBlock.Body);
 		if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
@@ -658,12 +664,20 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
-		if (varDecl.Initializer is CallExpressionSyntax returnedCall
-			&& BindingContext.ResolvedCalls.TryGetValue(returnedCall, out var returnedFunction)
-			&& !returnedFunction.IsExtern && !returnedFunction.IsExported && !returnedFunction.IsNativeAbi
-			&& returnedFunction.ReturnType is ArrayTypeSymbol returnedArray && BindingContext.AbiPlans.GetOwnershipArrayState(returnedArray) is not null)
+		ArrayTypeSymbol? returnedArray = null;
+		if (varDecl.Initializer is { } result)
 		{
-			var transport = cleanup.StageArrayTransport(Function, returnedArray, returnedCall, emitExpression);
+			returnedArray = BindingContext.GetResolvedConditionalArrayResult(result);
+			if (returnedArray is null && result is CallExpressionSyntax returnedCall
+				&& BindingContext.ResolvedCalls.TryGetValue(returnedCall, out var returnedFunction)
+				&& !returnedFunction.IsExtern && !returnedFunction.IsExported && !returnedFunction.IsNativeAbi)
+				returnedArray = returnedFunction.ReturnType as ArrayTypeSymbol;
+		}
+
+		if (returnedArray is not null && varDecl.Initializer is { } returnedExpression
+			&& BindingContext.AbiPlans.GetOwnershipArrayState(returnedArray) is not null)
+		{
+			var transport = cleanup.StageArrayTransport(Function, returnedArray, returnedExpression, emitExpression);
 			var (payload, state) = InternalAbiLowering.UnpackArrayOwner(Builder, transport);
 			Function.Locals[varDecl.Name] = memory.BuildEntryAlloca(codegen.Types.Lower(returnedArray), varDecl.Name);
 			Function.VariableTypes[varDecl.Name] = returnedArray;
@@ -1368,6 +1382,13 @@ internal sealed class StatementEmitter(
 			{
 				if (target.Label == brk.TargetLabel)
 				{
+					if (BindingContext.IsSelectedResultErrorExit(brk) && target.EnclosingBlockDepth is { } depth)
+					{
+						var exited = Function.LexicalBlocks.Take(Function.LexicalBlocks.Count - depth).Reverse();
+						var owners = exited.SelectMany(locals => locals).Where(Function.LiveFlags.ContainsKey).ToArray();
+						cleanup.EmitScopeCleanup(Function, owners, skipHeapFree: Function.OwnershipTransferFunction);
+					}
+
 					Builder.BuildBr(target.BreakBlock);
 					return;
 				}

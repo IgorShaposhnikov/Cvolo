@@ -458,6 +458,21 @@ public sealed partial class BindingContext
 	internal Dictionary<ExpressionSyntax, MovePath> ResolvedWholeOwnerMoves { get; } = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
+	/// Conditional array results selected at an approved direct-owner
+	/// boundary. The chosen arm supplies both payload and logical state.
+	/// </summary>
+	internal Dictionary<ExpressionSyntax, ArrayTypeSymbol> ResolvedConditionalArrayResults { get; } = new(ReferenceEqualityComparer.Instance);
+
+	/// <summary>
+	/// Returns the selected conditional array transport, not a newly
+	/// inferred result type. Compatibility emission uses this same fact.
+	/// </summary>
+	public ArrayTypeSymbol? GetResolvedConditionalArrayResult(ExpressionSyntax expression)
+	{
+		return ResolvedConditionalArrayResults.GetValueOrDefault(expression);
+	}
+
+	/// <summary>
 	/// Selected stable consuming reads through destructor-free struct fields
 	/// or a direct fixed resource-array element. Ownership validates the source path.
 	/// </summary>

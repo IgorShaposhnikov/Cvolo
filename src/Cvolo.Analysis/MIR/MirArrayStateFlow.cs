@@ -37,6 +37,13 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		internal static Mask Unavailable => Unknown with { Default = Availability.Unavailable };
 		internal static Mask Moved => Unavailable with { RootMoved = true };
 
+		/// <summary>
+		/// Root ownership is separate from element availability. After a
+		/// join, a moved root cannot be treated as an empty owning array.
+		/// </summary>
+		internal bool RootConditionallyMoved { get; init; }
+		internal bool RootMayBeMoved => RootMoved || RootConditionallyMoved;
+
 		internal Availability At(int slot)
 		{
 			return Slots.GetValueOrDefault(slot, Default);
@@ -49,7 +56,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 		internal Mask ForgetSlots()
 		{
-			return Unknown with { RootMoved = RootMoved };
+			return Unknown with { RootMoved = RootMoved, RootConditionallyMoved = RootConditionallyMoved };
 		}
 
 		internal Mask Join(Mask other)
@@ -65,12 +72,17 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 					result.Add(slot, common);
 			}
 
-			return new Mask(RootMoved && other.RootMoved, baseline, result.ToImmutable());
+			var bothMoved = RootMoved && other.RootMoved;
+			return new Mask(bothMoved, baseline, result.ToImmutable())
+			{
+				RootConditionallyMoved = !bothMoved && (RootMayBeMoved || other.RootMayBeMoved)
+			};
 		}
 
 		internal bool Equivalent(Mask other)
 		{
-			return RootMoved == other.RootMoved && Default == other.Default && Slots.Count == other.Slots.Count
+			return RootMoved == other.RootMoved && RootConditionallyMoved == other.RootConditionallyMoved
+				&& Default == other.Default && Slots.Count == other.Slots.Count
 				&& Slots.All(pair => other.Slots.TryGetValue(pair.Key, out var state) && state == pair.Value);
 		}
 	}
@@ -260,15 +272,15 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				var mask = locals.GetValueOrDefault(source.Local, Mask.Unknown);
 				if (source.Whole)
 				{
-					if (validate && mask.RootMoved)
+					if (validate && mask.RootMayBeMoved)
 						return false;
 
-					values = values.SetItem(id, mask with { RootMoved = false });
+					values = values.SetItem(id, mask with { RootMoved = false, RootConditionallyMoved = false });
 					locals = locals.SetItem(source.Local, Mask.Moved);
 				}
 				else
 				{
-					if (validate && !move.RuntimeSelected && (mask.RootMoved
+					if (validate && !move.RuntimeSelected && (mask.RootMayBeMoved
 						|| source.Index is { } fixedSlot && mask.At(fixedSlot) == Availability.Unavailable))
 						return false;
 
@@ -380,7 +392,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				}
 
 				var mask = locals.GetValueOrDefault(destination.Local, Mask.Unknown);
-				if (validate && mask.RootMoved)
+				if (validate && mask.RootMayBeMoved)
 					return false;
 
 				var updated = destination.Index is { } slot ? mask.Set(slot, Availability.Live) : mask.ForgetSlots();
