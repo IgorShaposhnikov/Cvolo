@@ -52,8 +52,8 @@ internal sealed record MirCleanupAction(HirRegionId Scope, MirBlockId Entry, Hir
 	internal bool IsCounted { get; init; }
 
 	/// <summary>
-	/// The owner uses a common ordered stack of capture-free registrations.
-	/// Each execution pushes this action identity, not an independent count.
+	/// The owner uses a common ordered stack of registrations.
+	/// Each execution pushes this action identity and its evaluated snapshots.
 	/// </summary>
 	internal bool IsStacked { get; init; }
 }
@@ -67,11 +67,31 @@ internal abstract record MirInstruction(HirOrigin Origin);
 internal sealed record MirFinallyActivate(HirOrigin Origin, HirRegionId Action) : MirInstruction(Origin);
 
 /// <summary>
-/// Activates the non-targeted deferred action for this lexical scope.
-/// Captures are the immutable snapshots established at registration.
+/// Activates the deferred action of the selected lexical owner.
+/// Snapshots are evaluated operands copied or transferred into this
+/// particular activation. Legacy lexical captures without explicit
+/// transport retain their existing storage contract.
 /// </summary>
 internal sealed record MirDeferRegister(HirOrigin Origin, HirOperationId Registration, HirRegionId Action,
-	ImmutableArray<HirLocalId> Captures) : MirInstruction(Origin);
+	ImmutableArray<HirLocalId> Captures) : MirInstruction(Origin)
+{
+	internal ImmutableArray<MirDeferSnapshot> Snapshots { get; init; } = [];
+}
+
+/// <summary>
+/// Associates a capture identity with the actual registration-time value.
+/// An owning snapshot additionally identifies its invocation-local owner.
+/// </summary>
+internal sealed record MirDeferSnapshot(HirLocalId Local, MirValueId Value)
+{
+	internal HirLocalId? Destination { get; init; }
+}
+
+/// <summary>
+/// Extracts a single owning snapshot from the current popped invocation.
+/// The value must initialize its corresponding action-local storage.
+/// </summary>
+internal sealed record MirTakeDeferOwner(HirOrigin Origin, TypeIdentity Type, HirRegionId Action, HirLocalId Source) : MirValueInstruction(Origin, Type);
 
 /// <summary>
 /// The instruction ordinal identifies its evaluated result. The initial
@@ -288,6 +308,13 @@ internal sealed record MirConstructInto(HirOrigin Origin, MirPlaceId Destination
 /// Initialize are also distinct: a declaration need not initialize storage.
 /// </summary>
 internal sealed record MirLocalAddress(HirOrigin Origin, TypeIdentity Type, bool IsWritable, HirLocalId Local) : MirPlaceInstruction(Origin, Type, IsWritable);
+
+/// <summary>
+/// Readonly address of a scalar snapshot belonging to the current cleanup
+/// invocation. The registration's lexical storage is not the backing of
+/// this place. Its lifetime ends when the invocation completes.
+/// </summary>
+internal sealed record MirDeferCaptureAddress(HirOrigin Origin, TypeIdentity Type, HirRegionId Action, HirLocalId Local) : MirPlaceInstruction(Origin, Type, false);
 /// <summary>
 /// Addresses the selected internal global storage without resolving its
 /// source name or copying the current value.

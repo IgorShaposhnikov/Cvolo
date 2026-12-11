@@ -1,0 +1,60 @@
+/// <summary>
+/// Feature: A whole resource moves into each targeted defer activation.
+/// The popped action owns it independently of the registering scope.
+/// Both an unconsumed capture and a by-value call destroy it once.
+/// </summary>
+using System;
+
+struct Resource
+{
+    int Id;
+}
+
+extension Resource
+{
+    ~Resource()
+    {
+        Console.WriteLine(Id);
+    }
+}
+
+void Consume(Resource value)
+{
+    Console.WriteLine(value.Id + 100);
+}
+
+int Run(int count)
+{
+    outer:
+    {
+        for (var int i = 0; i < count; i++)
+        {
+            if (i == 2)
+            {
+                return 9;
+            }
+
+            Resource first = Resource { Id: i + 1 };
+            defer outer
+            {
+                Console.WriteLine(first.Id + 10);
+            }
+
+            Resource second = Resource { Id: i + 3 };
+            defer outer
+            {
+                Consume(second);
+            }
+        }
+    }
+
+    return 8;
+}
+
+int main()
+{
+    Console.WriteLine(Run(0));
+    Console.WriteLine(Run(1));
+    Console.WriteLine(Run(3));
+    return 0;
+}

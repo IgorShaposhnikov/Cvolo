@@ -13,13 +13,13 @@ namespace Cvolo.Analysis.MIR;
 internal sealed class MirCleanupRouting
 {
 	private readonly Dictionary<MirBlockId, (MirBlockId Invocation, TypeIdentity Type, HirOrigin Origin)> _continuationValues;
-	private readonly Dictionary<HirRegionId, ImmutableArray<HirLocalId>> _captures;
+	private readonly Dictionary<HirRegionId, MirDeferRegister> _registrations;
 
 	private MirCleanupRouting(Dictionary<MirBlockId, (MirBlockId Invocation, TypeIdentity Type, HirOrigin Origin)> continuationValues,
-		Dictionary<HirRegionId, ImmutableArray<HirLocalId>> captures)
+		Dictionary<HirRegionId, MirDeferRegister> registrations)
 	{
 		_continuationValues = continuationValues;
-		_captures = captures;
+		_registrations = registrations;
 	}
 
 	internal bool IsContinuationValue(MirBlockId block, int ordinal, MirCleanupValue value)
@@ -33,11 +33,42 @@ internal sealed class MirCleanupRouting
 		var declarationIndex = scopePath.IndexOf(declaration);
 		for (var index = 0; index < declarationIndex; index++)
 		{
-			if (_captures.TryGetValue(scopePath[index], out var captures) && !captures.Contains(local))
+			if (_registrations.TryGetValue(scopePath[index], out var registration)
+				&& (!registration.Captures.Contains(local) || registration.Snapshots.Any(snapshot => snapshot.Local == local)))
 				return false;
 		}
 
 		return true;
+	}
+
+	/// <summary>
+	/// A capture address is available only inside the action that owns its
+	/// registration. A sibling action or ordinary continuation cannot use it.
+	/// </summary>
+	internal bool AllowsSnapshot(ImmutableArray<HirRegionId> scopePath, HirRegionId action, HirLocalId local)
+	{
+		foreach (var scope in scopePath)
+		{
+			if (_registrations.TryGetValue(scope, out var registration))
+				return scope == action && registration.Snapshots.Any(snapshot => snapshot.Local == local && snapshot.Destination is null);
+		}
+
+		return false;
+	}
+
+	/// <summary>
+	/// Only the corresponding action entry may extract an owning snapshot,
+	/// once, in the same order as registration. The prefix is checked
+	/// separately to ensure immediate initialization of the destination.
+	/// </summary>
+	internal bool AllowsOwnerTake(MirBlockId block, int ordinal, MirTakeDeferOwner take, MirBody body)
+	{
+		if (!_registrations.TryGetValue(take.Action, out var registration)
+			|| body.CleanupActions.Single(action => action.Scope == take.Action).Entry != block)
+			return false;
+
+		var owners = registration.Snapshots.Where(snapshot => snapshot.Destination.HasValue).ToArray();
+		return ordinal % 3 == 1 && ordinal / 3 < owners.Length && owners[ordinal / 3].Local == take.Source;
 	}
 
 	internal static MirCleanupRouting? Create(MirBody body, MirControlFlow flow, IReadOnlyDictionary<HirRegionId, MirScope> scopes)
@@ -62,7 +93,7 @@ internal sealed class MirCleanupRouting
 			var counted = group.Count(action => action.IsCounted);
 			var stacked = group.Count(action => action.IsStacked);
 			if (counted != 0 && (group.Count() != 1 || stacked != 0)
-				|| stacked != 0 && (stacked < 2 || stacked != group.Count())
+				|| stacked != 0 && stacked != group.Count()
 				|| group.Any(action => (action.IsCounted || action.IsStacked) && action.Registration is null))
 				return null;
 		}
@@ -95,8 +126,12 @@ internal sealed class MirCleanupRouting
 					|| action.Origin != register.Origin || scopes[register.Action].Parent is not { } owner
 					|| !MirScopeTransitions.ExitPath(scopes, block.Scope).Contains(owner)
 					|| register.Captures.IsDefault || register.Captures.Distinct().Count() != register.Captures.Length
-					|| (owner != block.Scope || action.IsCounted || action.IsStacked) && !register.Captures.IsEmpty
-					|| action.IsCounted && owner == block.Scope
+					|| register.Snapshots.IsDefault || register.Snapshots.Any(snapshot => snapshot is null)
+					|| !action.IsStacked && register.Snapshots.Any(snapshot => snapshot.Destination.HasValue)
+					|| action.IsCounted && (owner == block.Scope || !register.Captures.IsEmpty)
+					|| action.IsStacked && (register.Snapshots.Length != register.Captures.Length
+						|| groups[owner].Count() == 1 && register.Captures.IsEmpty)
+					|| owner != block.Scope && !action.IsStacked && !register.Captures.IsEmpty
 					|| !registrations.TryAdd(register.Action, (block.Id, register)))
 					return null;
 			}
@@ -175,6 +210,26 @@ internal sealed class MirCleanupRouting
 		if (resumes.Count != actions.Count || registrations.Count != actions.Values.Count(action => action.Registration.HasValue)
 			|| finallyActivations.Count != actions.Values.Count(action => action.Registration is null))
 			return null;
+
+		foreach (var (id, (_, registration)) in registrations)
+		{
+			var owners = registration.Snapshots.Where(snapshot => snapshot.Destination.HasValue).ToArray();
+			var entry = body.Blocks[actions[id].Entry.Ordinal];
+			if (owners.Length > entry.Instructions.Length / 3
+				|| owners.Select(snapshot => snapshot.Destination).Distinct().Count() != owners.Length)
+				return null;
+
+			for (var index = 0; index < owners.Length; index++)
+			{
+				var snapshot = owners[index];
+				var ordinal = index * 3;
+				if (entry.Instructions[ordinal] is not MirStorageBegin begin || begin.Local != snapshot.Destination
+					|| entry.Instructions[ordinal + 1] is not MirTakeDeferOwner take || take.Action != id || take.Source != snapshot.Local
+					|| entry.Instructions[ordinal + 2] is not MirInitialize initialize || initialize.Local != begin.Local
+					|| initialize.Value != new MirValueId(entry.Id, ordinal + 1))
+					return null;
+			}
+		}
 
 		var controlEntries = new Dictionary<HirRegionId, MirBlockId>();
 		foreach (var (action, activation) in finallyActivations)
@@ -268,7 +323,7 @@ internal sealed class MirCleanupRouting
 		if (routed.Count != invocations.Count)
 			return null;
 
-		return new MirCleanupRouting(continuationValues, registrations.ToDictionary(pair => pair.Key, pair => pair.Value.Register.Captures));
+		return new MirCleanupRouting(continuationValues, registrations.ToDictionary(pair => pair.Key, pair => pair.Value.Register));
 
 		bool IsBlock(MirBlockId id)
 		{

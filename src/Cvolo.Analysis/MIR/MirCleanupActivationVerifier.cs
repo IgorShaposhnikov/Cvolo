@@ -59,6 +59,10 @@ internal static class MirCleanupActivationVerifier
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
+				if (instruction is MirDeferCaptureAddress capture && position.ActiveInvocation?.Action != capture.Action
+					|| instruction is MirTakeDeferOwner take && position.ActiveInvocation?.Action != take.Action)
+					return false;
+
 				if (instruction is MirStorageBegin beginStorage && trackedStorage.Contains(beginStorage.Local))
 				{
 					if (storage.Contains(beginStorage.Local))
@@ -143,7 +147,7 @@ internal static class MirCleanupActivationVerifier
 					}
 
 					if (!Follow(block.Id, dispatch.Empty, position.ActiveInvocation, active, owners, storage,
-							registrations.Except(dispatch.Arms.Select(arm => arm.Action)), arrays))
+							registrations.Except(dispatch.Arms.Select(arm => arm.Action)), arrayFlow.ClearDispatchedCaptures(dispatch, arrays)))
 						return false;
 					break;
 
@@ -352,6 +356,7 @@ internal static class MirCleanupActivationVerifier
 	{
 		return instruction switch
 		{
+			MirDeferRegister register => register.Snapshots.Select(snapshot => snapshot.Value),
 			MirInitialize initialize => [initialize.Value],
 			MirInstallReplacement install => [install.Staged],
 			MirConstruct construct => construct.Arguments,

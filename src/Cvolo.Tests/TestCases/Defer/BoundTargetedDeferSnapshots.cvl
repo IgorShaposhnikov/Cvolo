@@ -1,0 +1,65 @@
+/// <summary>
+/// Feature: Targeted defer captures the actual scalar values of each
+/// registration, including a child scope that exits before its owner.
+/// Repeated sites and early exits preserve the dynamic LIFO order.
+/// </summary>
+using System;
+
+int Run(int count)
+{
+    var int value = 10;
+    outer:
+    {
+        for (var int i = 0; i < count; i++)
+        {
+            if (i == 3)
+            {
+                return value;
+            }
+
+            defer outer
+            {
+                Console.WriteLine(value + i);
+            }
+
+            if (i != 1)
+            {
+                int snapshot = 100 + i;
+                defer outer
+                {
+                    Console.WriteLine(snapshot);
+                }
+            }
+
+            value += 10;
+        }
+
+        return value;
+    }
+}
+
+int Single(int count)
+{
+    outer:
+    {
+        for (var int i = 0; i < count; i++)
+        {
+            defer outer
+            {
+                Console.WriteLine(i);
+            }
+        }
+    }
+
+    return 7;
+}
+
+int main()
+{
+    Console.WriteLine(Run(0));
+    Console.WriteLine(Run(2));
+    Console.WriteLine(Run(4));
+    Console.WriteLine(Single(0));
+    Console.WriteLine(Single(3));
+    return 0;
+}

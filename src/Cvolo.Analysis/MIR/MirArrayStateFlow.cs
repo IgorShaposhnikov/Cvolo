@@ -74,16 +74,31 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	/// </summary>
 	internal sealed record Snapshot(ImmutableDictionary<HirLocalId, Mask> Locals, ImmutableDictionary<MirValueId, Mask> Values)
 	{
+		/// <summary>
+		/// Facts common to all possibly pending payloads of each owning
+		/// capture site. The runtime stack retains each individual mask.
+		/// Absence means no known registration on that path, not an
+		/// all-live payload.
+		/// </summary>
+		internal ImmutableDictionary<HirLocalId, Mask> PendingCaptures { get; init; } = ImmutableDictionary<HirLocalId, Mask>.Empty;
+
 		internal static Snapshot Empty => new(ImmutableDictionary<HirLocalId, Mask>.Empty, ImmutableDictionary<MirValueId, Mask>.Empty);
 
 		internal Snapshot Join(Snapshot other)
 		{
-			return new Snapshot(JoinFacts(Locals, other.Locals), JoinFacts(Values, other.Values));
+			var pending = PendingCaptures;
+			foreach (var (key, mask) in other.PendingCaptures)
+			{
+				pending = pending.SetItem(key, pending.TryGetValue(key, out var previous) ? previous.Join(mask) : mask);
+			}
+
+			return new Snapshot(JoinFacts(Locals, other.Locals), JoinFacts(Values, other.Values)) { PendingCaptures = pending };
 		}
 
 		internal bool Equivalent(Snapshot other)
 		{
-			return SameFacts(Locals, other.Locals) && SameFacts(Values, other.Values);
+			return SameFacts(Locals, other.Locals) && SameFacts(Values, other.Values)
+				&& SameFacts(PendingCaptures, other.PendingCaptures);
 		}
 
 		private static ImmutableDictionary<TKey, Mask> JoinFacts<TKey>(ImmutableDictionary<TKey, Mask> left, ImmutableDictionary<TKey, Mask> right) where TKey : notnull
@@ -116,6 +131,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	{
 		var locals = state.Locals;
 		var values = state.Values;
+		var pending = state.PendingCaptures;
 		var id = new MirValueId(block.Id, ordinal);
 		var instruction = block.Instructions[ordinal];
 		switch (instruction)
@@ -154,6 +170,21 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 				break;
 			}
+
+			case MirDeferRegister registration:
+				foreach (var capture in registration.Snapshots)
+				{
+					if (!capture.Destination.HasValue || !IsArray(body.Locals[capture.Local.Ordinal].Type))
+						continue;
+
+					var mask = values.GetValueOrDefault(capture.Value, Mask.Unknown);
+					pending = pending.SetItem(capture.Local, pending.TryGetValue(capture.Local, out var previous) ? previous.Join(mask) : mask);
+				}
+				break;
+
+			case MirTakeDeferOwner take when IsArray(take.Type):
+				values = values.SetItem(id, pending.GetValueOrDefault(take.Source, Mask.Unknown));
+				break;
 
 			case MirInitialize initialize when IsArray(body.Locals[initialize.Local.Ordinal].Type):
 				locals = locals.SetItem(initialize.Local, values.GetValueOrDefault(initialize.Value, Mask.Unknown));
@@ -204,7 +235,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			values = values.Remove(operand);
 		}
 
-		state = new Snapshot(locals, values);
+		state = new Snapshot(locals, values) { PendingCaptures = pending };
 		return true;
 	}
 
@@ -244,7 +275,21 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				values = values.SetItem(parameter, state.Values.GetValueOrDefault(edge.Arguments[index], Mask.Unknown));
 		}
 
-		return new Snapshot(locals, values);
+		return new Snapshot(locals, values) { PendingCaptures = state.PendingCaptures };
+	}
+
+	/// <summary>
+	/// An empty dispatch discharges all registrations of that owner.
+	/// A single pop cannot erase may-pending facts for repeated sites.
+	/// </summary>
+	internal Snapshot ClearDispatchedCaptures(MirDeferDispatch dispatch, Snapshot state)
+	{
+		var actions = dispatch.Arms.Select(arm => arm.Action).ToHashSet();
+		var captures = body.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>())
+			.Where(register => actions.Contains(register.Action)).SelectMany(register => register.Snapshots)
+			.Select(snapshot => snapshot.Local);
+
+		return state with { PendingCaptures = state.PendingCaptures.RemoveRange(captures) };
 	}
 
 	private bool IsArray(TypeIdentity type)

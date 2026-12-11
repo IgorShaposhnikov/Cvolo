@@ -100,7 +100,7 @@ internal static class MirStructuralVerifier
 
 		var declarations = new Dictionary<HirLocalId, HirRegionId>();
 		var declarationSites = new Dictionary<HirLocalId, (MirBlockId Block, int Ordinal)>();
-		var initializationSites = new HashSet<HirLocalId>();
+		var initializationSites = new Dictionary<HirLocalId, (MirBlockId Block, int Ordinal)>();
 		var delegations = 0;
 		var heapReservations = new Dictionary<HirLocalId, MirPlaceId>();
 		var heapPublications = new Dictionary<MirPlaceId, MirValueId>();
@@ -151,7 +151,7 @@ internal static class MirStructuralVerifier
 					return false;
 				}
 
-				if (instruction is MirInitialize initialize && !initializationSites.Add(initialize.Local))
+				if (instruction is MirInitialize initialize && !initializationSites.TryAdd(initialize.Local, (block.Id, ordinal)))
 					return false;
 
 				if (instruction is MirInvoke { Selection.Receiver.Source.Kind: HirReceiverKind.DelegatingDestination })
@@ -309,9 +309,10 @@ internal static class MirStructuralVerifier
 					case MirFinallyActivate:
 						break;
 
-					case MirDeferRegister registration when !registration.Captures.IsDefault
-						&& registration.Captures.All(capture => GetLocal(capture) is { IsParameter: false, IsMutable: false }
-							&& LocalAvailable(capture, index)):
+					case MirDeferRegister registration when VerifyDeferRegistration(registration, index):
+						break;
+
+					case MirTakeDeferOwner take when VerifyDeferOwnerTake(take, index):
 						break;
 
 					case MirCleanupValue staged when cleanup!.IsContinuationValue(block.Id, index, staged):
@@ -324,6 +325,9 @@ internal static class MirStructuralVerifier
 
 					case MirLocalAddress address when GetLocal(address.Local) is { } addressed && LocalAvailable(address.Local, index)
 						&& HeapAvailable(address.Local, index) && addressed.Type.Equals(address.Type) && addressed.IsMutable == address.IsWritable:
+						break;
+
+					case MirDeferCaptureAddress address when ValidCaptureAddress(address):
 						break;
 
 					case MirGlobalAddress address when ValidGlobal(address):
@@ -639,7 +643,7 @@ internal static class MirStructuralVerifier
 						&& pending.Empty.ExitedScopes.IsEmpty && pending.Empty.EnteredScopes.IsEmpty;
 
 				case MirDeferDispatch dispatch:
-					return dispatch.Owner == block.Scope && !dispatch.Arms.IsDefaultOrEmpty && dispatch.Arms.Length > 1
+					return dispatch.Owner == block.Scope && !dispatch.Arms.IsDefaultOrEmpty
 						&& dispatch.Arms.All(arm => arm is not null && VerifyEdge(arm.Edge)
 							&& arm.Edge.ExitedScopes.IsEmpty && arm.Edge.EnteredScopes.IsEmpty)
 						&& dispatch.Arms.Select(arm => arm.Action).Distinct().Count() == dispatch.Arms.Length
@@ -769,6 +773,73 @@ internal static class MirStructuralVerifier
 					&& (definition == block.Id ? ordinal < use : flow!.Dominates(definition, block.Id));
 			}
 
+			/// <summary>
+			/// Each transported capture must carry the evaluated scalar value
+			/// or staged owner from its initialized registration-local storage,
+			/// in the bound capture order.
+			/// </summary>
+			bool VerifyDeferRegistration(MirDeferRegister registration, int use)
+			{
+				if (registration.Captures.IsDefault || registration.Snapshots.IsDefault
+					|| !registration.Captures.All(capture => GetLocal(capture) is { IsParameter: false, IsMutable: false }
+						&& LocalAvailable(capture, use)))
+					return false;
+
+				var stacked = body.CleanupActions.Single(action => action.Scope == registration.Action).IsStacked;
+				var expected = registration.Captures.Where(capture => ScalarPrimitiveFacts.IsScalar(GetLocal(capture)!.Type)
+					|| stacked && IsOwned(GetLocal(capture)!.Type));
+				if (!registration.Snapshots.Select(snapshot => snapshot.Local).SequenceEqual(expected))
+					return false;
+
+				foreach (var snapshot in registration.Snapshots)
+				{
+					var value = Value(snapshot.Value, use);
+					if (snapshot.Value.Block != block.Id || value is null || value.Origin != registration.Origin
+						|| !initializationSites.TryGetValue(snapshot.Local, out var initialized)
+						|| !Available(initialized.Block, initialized.Ordinal, snapshot.Value.Ordinal))
+						return false;
+
+					MirPlaceId source;
+					if (snapshot.Destination is { } destination)
+					{
+						if (!stacked || value is not MirStageMove { RuntimeSelected: false } move
+							|| GetLocal(destination) is not { IsMutable: false, IsParameter: false, IsHeapAllocated: false } local
+							|| !local.Type.Equals(value.Type) || declarations[destination] != registration.Action
+							|| !HirDeferOwnerCapture.SupportsTransport(value.Type, body.StorageShapes))
+							return false;
+
+						source = move.Source;
+					}
+					else
+					{
+						if (value is not MirRead read || !ScalarPrimitiveFacts.IsScalar(value.Type))
+							return false;
+
+						source = read.Place;
+					}
+
+					if (Place(source, snapshot.Value.Ordinal) is not MirLocalAddress { IsWritable: false } address
+						|| address.Local != snapshot.Local || !address.Type.Equals(value.Type))
+						return false;
+				}
+
+				return true;
+			}
+
+			bool VerifyDeferOwnerTake(MirTakeDeferOwner take, int use)
+			{
+				return GetLocal(take.Source) is { IsParameter: false, IsMutable: false, IsHeapAllocated: false } local
+					&& local.Type.Equals(take.Type) && HirDeferOwnerCapture.SupportsTransport(take.Type, body.StorageShapes)
+					&& cleanup!.AllowsOwnerTake(block.Id, use, take, body);
+			}
+
+			bool ValidCaptureAddress(MirDeferCaptureAddress address)
+			{
+				return GetLocal(address.Local) is { IsMutable: false, IsParameter: false } local
+					&& local.Type.Equals(address.Type) && ScalarPrimitiveFacts.IsScalar(address.Type)
+					&& cleanup!.AllowsSnapshot(scopePath, address.Action, address.Local);
+			}
+
 			bool LocalAvailable(HirLocalId id, int use)
 			{
 				return GetLocal(id) is { } local && scopePath.Contains(declarations[id])
@@ -791,6 +862,7 @@ internal static class MirStructuralVerifier
 				return body.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] switch
 				{
 					MirLocalAddress address when LocalAvailable(address.Local, use) && HeapAvailable(address.Local, use) => address,
+					MirDeferCaptureAddress address when ValidCaptureAddress(address) => address,
 					MirGlobalAddress address when ValidGlobal(address) => address,
 					MirFieldAddress field when BeforePlace(field.Receiver, id) && Place(field.Receiver, use) is not null => field,
 					MirIndexAddress projection when BeforePlace(projection.Receiver, id) && Place(projection.Receiver, use) is not null => projection,

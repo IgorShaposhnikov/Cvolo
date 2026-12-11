@@ -1041,7 +1041,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				break;
 			}
 
-			if (!found || owner != scope && site.Captures.Count != 0)
+			if (!found)
 				return null;
 		}
 
@@ -1053,14 +1053,69 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					|| ownershipReady && IsOwnedStorage(local.Type)))
 				return null;
 
+			if (owner != scope && !ScalarPrimitiveFacts.IsScalar(local.Type)
+				&& !(site.Stack is not null && CanTransportDeferOwner(local)))
+				return null;
+
 			captures.Add(local.Id);
 		}
 
-		var region = BindRegion(action, NewRegion());
-		return region is null ? null : Add(new HirDefer(NextId(), Origin(registration), owner, captures.ToImmutable(), region)
+		var transfers = ImmutableArray.CreateBuilder<HirDeferOwnerCapture>();
+		HirRegion? region;
+		if (site.Stack is not null && site.Captures.Count != 0)
 		{
-			IsTargeted = site.TargetLabel is not null
+			var slots = action.Statements.Take(site.Captures.Count).OfType<VariableDeclarationSyntax>().ToArray();
+			if (!slots.Select(slot => slot.Name).SequenceEqual(site.Captures))
+				return null;
+
+			_scopes.Push(new Dictionary<string, HirLocal>(StringComparer.Ordinal));
+			try
+			{
+				for (var index = 0; index < slots.Length; index++)
+				{
+					var source = _locals[captures[index].Ordinal];
+					if (!IsOwnedStorage(source.Type))
+						continue;
+
+					if (!CanTransportDeferOwner(source)
+						|| !AddLocal(slots[index].Name, source.Type, slots[index], false, false, out var destination))
+						return null;
+
+					transfers.Add(new HirDeferOwnerCapture(source.Id, destination.Id));
+				}
+
+				action = new BlockStatementSyntax(action.Span, action.Statements.Skip(slots.Length).ToArray());
+				region = BindRegion(action, NewRegion(), nested: false);
+			}
+			finally
+			{
+				_scopes.Pop();
+			}
+		}
+		else
+		{
+			region = BindRegion(action, NewRegion());
+		}
+
+		if (region is null)
+			return null;
+
+		region = region with { OwnedCleanup = region.OwnedCleanup.AddRange(transfers.Select(capture => capture.Destination).Reverse()) };
+		return Add(new HirDefer(NextId(), Origin(registration), owner, captures.ToImmutable(), region)
+		{
+			IsTargeted = site.TargetLabel is not null,
+			OwnerCaptures = transfers.ToImmutable()
 		}).Id;
+	}
+
+	/// <summary>
+	/// Admits whole scalar-field resources and direct arrays whose logical
+	/// element-state transport is represented by the existing array plan.
+	/// </summary>
+	private bool CanTransportDeferOwner(HirLocal local)
+	{
+		return !local.IsHeapAllocated && ownershipReady
+			&& HirDeferOwnerCapture.SupportsTransport(local.Type, _shapes);
 	}
 
 	/// <summary>

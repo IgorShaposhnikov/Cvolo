@@ -1,4 +1,5 @@
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Resolution;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
@@ -44,6 +45,18 @@ internal sealed class StatementValidator(
 	private OverloadResolver Overloads => overloads;
 	private CallResolver Calls => calls;
 	private SwitchValidator Switches => getSwitchValidator();
+
+	private sealed class StackedDeferBinding
+	{
+		internal TypeSymbol[]? Types { get; set; }
+		internal bool Failed { get; set; }
+		internal SymbolTable? RegistrationScope { get; set; }
+		internal int UnsafeDepth { get; set; }
+		internal List<BlockStatementSyntax> Pending { get; } = [];
+		internal HashSet<BlockStatementSyntax> Bound { get; } = new(ReferenceEqualityComparer.Instance);
+	}
+
+	private readonly Dictionary<(FunctionDeclarationSyntax Function, DeferSite Site), StackedDeferBinding> _stackedDeferBindings = [];
 
 	/// <summary>Delegates expression validation to the shared expression validator.</summary>
 	private void CheckExpression(ExpressionSyntax expression, SymbolTable scope, TypeSymbol? expectedType = null)
@@ -107,7 +120,7 @@ internal sealed class StatementValidator(
 		CheckBlock(block, scope, currentFunc, null);
 	}
 
-	private void CheckBlock(BlockStatementSyntax? block, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding)
+	private void CheckBlock(BlockStatementSyntax? block, SymbolTable scope, FunctionDeclarationSyntax currentFunc, ResultTryBinder? tryBinding, int skip = 0)
 	{
 		if (block is null)
 			return;
@@ -116,14 +129,21 @@ internal sealed class StatementValidator(
 		// blocks contribute to it; recursively demanded specializations have
 		// independent scopes and also contribute their actual reads to the caller.
 		using var reads = ReferenceEquals(block, currentFunc.Body) ? context.SemanticQueries.BeginReadCapture() : null;
+		if (reads is not null)
+		{
+			foreach (var key in _stackedDeferBindings.Keys.Where(key => ReferenceEquals(key.Function, currentFunc)).ToArray())
+			{
+				_stackedDeferBindings.Remove(key);
+			}
+		}
 		var errorsBefore = reads is null ? 0 : context.Diagnostics.Diagnostics.Count(d => d.Severity == DiagnosticSeverity.Error);
 		_validation.LabelScopes.Push([]);
 		try
 		{
-			foreach (var stmt in block.Statements)
+			for (var index = skip; index < block.Statements.Count; index++)
 			{
 				tryBinding?.BeginStatement();
-				CheckStatement(stmt, scope, currentFunc, tryBinding);
+				CheckStatement(block.Statements[index], scope, currentFunc, tryBinding);
 			}
 
 			if (reads is not null)
@@ -148,6 +168,12 @@ internal sealed class StatementValidator(
 			if (stmt is VariableDeclarationSyntax local && context.VariableSymbols.TryGetValue(local, out var symbol))
 				scope.Declare(symbol);
 
+			return;
+		}
+
+		if (stmt is BlockStatementSyntax { DeferredAction: { Stack: not null, Captures.Count: > 0 } site } deferred)
+		{
+			CheckStackedDefer(deferred, site, scope, currentFunc);
 			return;
 		}
 
@@ -730,6 +756,97 @@ internal sealed class StatementValidator(
 			context.PublishExecutableTry(statement, lowered);
 		else
 			context.PublishTryPlan(statement, null);
+	}
+
+	/// <summary>
+	/// Binds the generated exit slots from the registration's actual types.
+	/// Earlier exit copies may precede the registering declaration in the
+	/// tree; their bodies are checked once that site's binding is available.
+	/// No source name lookup or type inference is deferred to LLVM.
+	/// </summary>
+	private void CheckStackedDefer(BlockStatementSyntax block, DeferSite site, SymbolTable scope, FunctionDeclarationSyntax function)
+	{
+		var key = (function, site);
+		if (!_stackedDeferBindings.TryGetValue(key, out var binding))
+		{
+			binding = new StackedDeferBinding();
+			_stackedDeferBindings.Add(key, binding);
+		}
+
+		if (binding.Failed)
+			return;
+
+		if (!block.IsDeferRegistration)
+		{
+			if (binding.Types is null)
+				binding.Pending.Add(block);
+			else
+				CheckStackedDeferExit(block, site, binding, function);
+
+			return;
+		}
+
+		var types = new List<TypeSymbol>();
+		foreach (var name in site.Captures)
+		{
+			if (scope.Lookup(name) is not VariableSymbol symbol)
+			{
+				// The ordinary capture declaration already diagnosed the missing binding.
+				binding.Failed = true;
+				return;
+			}
+
+			var resourceType = symbol.Type is ArrayTypeSymbol array ? array.ElementType : symbol.Type;
+			if (!ScalarPrimitiveFacts.IsScalar(symbol.Type.Identity)
+				&& !(resourceType is StructTypeSymbol structure && OwnershipTypeFacts.HasUserDestructor(structure, context)
+					&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity))))
+			{
+				context.Diagnostics.Report(context.FileContexts[context.CurrentUnit!], block.Span,
+					$"Dynamic defer capture transport for '{symbol.Type.Name}' is not implemented.", DiagnosticIds.DynamicDeferCaptureUnsupported);
+				binding.Failed = true;
+				return;
+			}
+
+			types.Add(symbol.Type);
+		}
+
+		binding.Types = types.ToArray();
+		binding.RegistrationScope = scope;
+		binding.UnsafeDepth = _validation.UnsafeDepth;
+		foreach (var pending in binding.Pending)
+		{
+			CheckStackedDeferExit(pending, site, binding, function);
+		}
+
+		binding.Pending.Clear();
+	}
+
+	private void CheckStackedDeferExit(BlockStatementSyntax block, DeferSite site, StackedDeferBinding binding, FunctionDeclarationSyntax function)
+	{
+		if (!binding.Bound.Add(block))
+			return;
+
+		var scope = new SymbolTable(binding.RegistrationScope);
+		for (var index = 0; index < site.Captures.Count; index++)
+		{
+			if (block.Statements[index] is not VariableDeclarationSyntax slot || slot.Name != site.Captures[index] || slot.Initializer is not null)
+				throw new InvalidOperationException("Invalid defer invocation slot.");
+
+			var symbol = new VariableSymbol(slot.Name, binding.Types![index], false) { IsInitialized = true };
+			context.VariableSymbols[slot] = symbol;
+			scope.Declare(symbol);
+		}
+
+		var previousUnsafeDepth = _validation.UnsafeDepth;
+		_validation.UnsafeDepth = binding.UnsafeDepth;
+		try
+		{
+			CheckBlock(block, scope, function, null, site.Captures.Count);
+		}
+		finally
+		{
+			_validation.UnsafeDepth = previousUnsafeDepth;
+		}
 	}
 
 	/// <summary>

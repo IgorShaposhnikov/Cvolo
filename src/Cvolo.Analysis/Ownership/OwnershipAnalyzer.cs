@@ -85,7 +85,51 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 		if (block is null)
 			return;
 
-		foreach (var stmt in context.GetExecutableBody(block).Statements)
+		block = context.GetExecutableBody(block);
+		var start = 0;
+		if (block.DeferredAction is { Stack: not null } site)
+		{
+			if (block.IsDeferRegistration)
+			{
+				foreach (var name in site.Captures)
+				{
+					if (scope.Lookup(name) is VariableSymbol symbol && OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
+						MarkMoved(new MovePath(name));
+				}
+
+				return;
+			}
+
+			// These synthetic declarations receive the popped invocation
+			// payload, rather than declaring uninitialized source storage.
+			start = site.Captures.Count;
+			foreach (var slot in block.Statements.Take(start).OfType<VariableDeclarationSyntax>())
+			{
+				if (!context.VariableSymbols.TryGetValue(slot, out var symbol))
+					continue;
+
+				scope.Declare(symbol);
+				if (OwnershipTypeFacts.NeedsDestruction(symbol.Type, context))
+				{
+					var root = new MovePath(slot.Name);
+					foreach (var path in _state.Keys.Where(root.IsPrefixOf).ToArray())
+					{
+						_state.Remove(path);
+					}
+
+					_state[root] = OwnershipState.Live;
+					if (symbol.Type is ArrayTypeSymbol)
+					{
+						// Invocation slots can contain different holes on
+						// each pop. Never infer a uniformly live array.
+						_arraysWithPotentiallyUnavailableElements.Add(slot.Name);
+						InvalidateProofsFor(slot.Name);
+					}
+				}
+			}
+		}
+
+		foreach (var stmt in block.Statements.Skip(start))
 			AnalyzeStatement(stmt, scope);
 	}
 
