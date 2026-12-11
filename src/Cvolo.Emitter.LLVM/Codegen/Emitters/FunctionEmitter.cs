@@ -95,11 +95,18 @@ internal sealed class FunctionEmitter(
 		}
 
 		StructTypeSymbol? destructorOwner = null;
+		IReadOnlyList<(int Ordinal, TypeIdentity Type)>? destructorChildren = null;
 		if (functionSymbol is not null && BindingContext.HasAutomaticDestructorChildren(functionSymbol)
 			&& functionSymbol.Parameters.Count == 1
 			&& functionSymbol.Parameters[0].Type is PointerTypeSymbol { ReferencedType: StructTypeSymbol owner })
 		{
 			destructorOwner = owner;
+			destructorChildren = BindingContext.GetDestructorChildPlan(functionSymbol);
+			// Only the checked empty-source compatibility path may lack
+			// a representable MIR child plan.
+			if (destructorChildren is null && !BindingContext.IsEmptyLocalDestructorForEmission(functionSymbol))
+				throw new InvalidOperationException("Missing verified destructor child cleanup plan.");
+
 			Function.DestructorEpilogue = llvmFunction.AppendBasicBlock("destructor_children");
 		}
 
@@ -133,7 +140,7 @@ internal sealed class FunctionEmitter(
 		if (Function.DestructorEpilogue is { } epilogue && destructorOwner is not null)
 		{
 			Builder.PositionAtEnd(epilogue);
-			cleanup.EmitDestructorChildren(llvmFunction.GetParam(0), destructorOwner);
+			cleanup.EmitDestructorChildren(llvmFunction.GetParam(0), destructorOwner, destructorChildren);
 			Builder.BuildRetVoid();
 		}
 

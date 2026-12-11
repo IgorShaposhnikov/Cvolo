@@ -645,6 +645,35 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Exports only the common, verified receiver-child projections on
+	/// normal exits. LLVM's shared epilogue can consume this finite plan
+	/// without selecting child ownership again. A varying exit plan would
+	/// require an edge-specific lowering contract instead.
+	/// </summary>
+	internal ImmutableArray<(int Ordinal, TypeIdentity Type)>? GetDestructorChildPlan(HirBody body)
+	{
+		if (!HasDestructorChildAuthority(body))
+			return null;
+
+		var definition = _childDestructors[body.Signature.Callable];
+		var returns = definition.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		if (returns.Length == 0)
+			return null;
+
+		var selected = Select(returns[0]);
+		if (selected.IsEmpty || returns.Skip(1).Any(returned => !Select(returned).SequenceEqual(selected)))
+			return null;
+
+		return selected;
+
+		static ImmutableArray<(int Ordinal, TypeIdentity Type)> Select(MirReturn returned)
+		{
+			return returned.CleanupOperations.Where(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)
+				.Select(operation => (operation.Step.Slot!.Value, operation.Step.Type)).ToImmutableArray();
+		}
+	}
+
+	/// <summary>
 	/// Rechecks the actual user operations independently of the generated
 	/// return epilogue. This predicate never grants external-effect purity.
 	/// </summary>

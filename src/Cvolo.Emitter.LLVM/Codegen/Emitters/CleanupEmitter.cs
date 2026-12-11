@@ -868,13 +868,36 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	}
 
 	/// <summary>
-	/// Emits remaining child obligations of a whole live receiver
-	/// after its checked user destructor body. Children are not separate
-	/// frame locals; the caller holds the exact destructor authority.
+	/// Emits the selected normal-exit obligations of a whole live
+	/// receiver. The checked empty-body compatibility path may lack a
+	/// finite MIR shape; only that path uses the legacy field walk.
 	/// </summary>
-	public void EmitDestructorChildren(LLVMValueRef receiver, StructTypeSymbol owner)
+	public void EmitDestructorChildren(LLVMValueRef receiver, StructTypeSymbol owner, IReadOnlyList<(int Ordinal, TypeIdentity Type)>? children)
 	{
-		EmitNestedFieldDestruction(receiver, owner, "destructor_children", "destructor_children", null);
+		const string name = "destructor_children";
+		if (children is null)
+		{
+			EmitNestedFieldDestruction(receiver, owner, name, name, null);
+			return;
+		}
+
+		var layout = codegen.Types.Lower(owner);
+		var previous = -1;
+		foreach (var (ordinal, type) in children)
+		{
+			if (ordinal <= previous || ordinal >= owner.Fields.Count || !owner.Fields[ordinal].Type.Identity.Equals(type))
+				throw new InvalidOperationException("Destructor child projection differs from the selected MIR plan.");
+
+			var field = owner.Fields[ordinal];
+			var physicalIndex = codegen.AggregateLayout.GetFieldIndex(owner, field.Name);
+			var fieldPtr = Builder.BuildGEP2(layout, receiver, new LLVMValueRef[]
+			{
+				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
+				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)physicalIndex)
+			}, $"{name}_f_{field.Name}");
+			EmitElementDestructor(fieldPtr, field.Type, name);
+			previous = ordinal;
+		}
 	}
 
 	/// <summary>

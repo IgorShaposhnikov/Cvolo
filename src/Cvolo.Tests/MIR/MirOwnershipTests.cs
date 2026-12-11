@@ -31,6 +31,11 @@ public sealed class MirOwnershipTests : CompilerTestBase
 			Assert.Equal(expected, MirCallEffects.PreservesDestructorChildren(body, effects));
 			Assert.Equal(expected, effects.HasDestructorChildAuthority(body));
 			Assert.Equal(expected, context.HasAutomaticDestructorChildren(symbol));
+			var published = context.GetDestructorChildPlan(symbol);
+			Assert.Equal(expected, published is not null);
+			if (expected)
+				Assert.Equal(new[] { 1, 2 }, published!.Select(field => field.Ordinal));
+
 			var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(new HirConcreteBody(body), effects)).Body;
 			Assert.True(MirStructuralVerifier.IsValid(graph, effects));
 			if (expected)
@@ -2106,6 +2111,8 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		var returns = definition.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
 		Assert.Equal(returnCount, returns.Length);
 		var shape = Assert.IsType<HirStructShape>(definition.StorageShapes[owner.Identity]);
+		var published = context.GetDestructorChildPlan(symbol);
+		Assert.NotNull(published);
 		var slots = shape.Fields.Select((field, index) => (field, index))
 			.Where(entry => MirTypeContracts.IsOwned(entry.field.Type, definition.StorageShapes)).Select(entry => (int?)entry.index).ToArray();
 		Assert.Equal(2, slots.Length);
@@ -2114,6 +2121,7 @@ public sealed class MirOwnershipTests : CompilerTestBase
 			var returned = Assert.IsType<MirReturn>(block.Terminator);
 			var children = returned.CleanupOperations.Where(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild).ToArray();
 			Assert.Equal(slots, children.Select(operation => operation.Step.Slot));
+			Assert.Equal(published!.ToArray(), children.Select(operation => (operation.Step.Slot!.Value, operation.Step.Type)).ToArray());
 			Assert.All(returned.CleanupOperations, operation =>
 			{
 				Assert.Equal(definition.Receiver, operation.Receiver);

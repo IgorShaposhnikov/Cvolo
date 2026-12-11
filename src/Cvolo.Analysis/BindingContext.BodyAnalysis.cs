@@ -64,6 +64,8 @@ public sealed partial class BindingContext
 	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly HashSet<FunctionSymbol> _checkedDestructorChildren = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<FunctionSymbol, (DestructorDeclarationSyntax Declaration, HirBody Body, ImmutableArray<(int Ordinal, TypeIdentity Type)> Fields)>
+		_destructorChildPlans = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<OperatorDeclarationSyntax, FunctionSymbol> _declaredOperatorSymbols = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
@@ -124,6 +126,29 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Identifies the checked empty-body compatibility path for the
+	/// emitter when a finite MIR receiver shape is not available.
+	/// </summary>
+	public bool IsEmptyLocalDestructorForEmission(FunctionSymbol callable)
+	{
+		return HasAutomaticDestructorChildren(callable) && IsEmptyLocalDestructor(callable);
+	}
+
+	/// <summary>
+	/// Returns the shared normal-exit child projections selected by verified
+	/// MIR for the exact destructor publication. Logical ordinals remain
+	/// independent of the target's physical field layout.
+	/// </summary>
+	public IReadOnlyList<(int Ordinal, TypeIdentity Type)>? GetDestructorChildPlan(FunctionSymbol callable)
+	{
+		if (!HasAutomaticDestructorChildren(callable) || !_destructorChildPlans.TryGetValue(callable, out var plan)
+			|| !ReferenceEquals(GetHirBody(plan.Declaration), plan.Body))
+			return null;
+
+		return plan.Fields;
+	}
+
+	/// <summary>
 	/// Exact checked identities also drive the second cleanup-depth check;
 	/// reporting a depth error cannot erase the other admitted obligations.
 	/// </summary>
@@ -148,6 +173,7 @@ public sealed partial class BindingContext
 		// Retain the exact checked identity even when its owning receiver
 		// shape is not yet representable in the HIR migration seam.
 		_checkedDestructorChildren.Remove(callable);
+		_destructorChildPlans.Remove(callable);
 		if (IsEmptyLocalDestructor(callable) && GetExecutableBody(wrapper.Body).Statements.Count == 0)
 			_checkedDestructorChildren.Add(callable);
 
@@ -170,7 +196,7 @@ public sealed partial class BindingContext
 			return;
 
 		var pending = GetPublishedDestructorDeclarations().Where(declaration =>
-			FindDeclaredDestructor(declaration) is { } symbol && !_checkedDestructorChildren.Contains(symbol)
+			FindDeclaredDestructor(declaration) is not null
 			&& GetHirBody(declaration) is { DestructorOwner: { } owner } body
 			&& body.StorageShapes.GetValueOrDefault(owner) is HirStructShape shape
 			&& shape.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, body.StorageShapes))).ToArray();
@@ -182,8 +208,11 @@ public sealed partial class BindingContext
 		{
 			var symbol = FindDeclaredDestructor(declaration)!;
 			var body = GetHirBody(declaration)!;
-			if (effects.HasDestructorChildAuthority(body))
-				_checkedDestructorChildren.Add(symbol);
+			if (effects.GetDestructorChildPlan(body) is not { } plan)
+				continue;
+
+			_destructorChildPlans[symbol] = (declaration, body, plan);
+			_checkedDestructorChildren.Add(symbol);
 		}
 	}
 
