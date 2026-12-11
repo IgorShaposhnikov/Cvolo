@@ -22,12 +22,12 @@ internal sealed class MirCallEffects
 	private const int ReadOnlyCapture = -2;
 
 	private readonly ImmutableDictionary<TypeIdentity, MirBody> _candidates;
-	private readonly ImmutableHashSet<HirBodyRevision> _sources;
+	private readonly ImmutableDictionary<HirBodyRevision, HirBody> _sources;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _writes;
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> _accesses;
 	private readonly ImmutableDictionary<TypeIdentity, MirResultWriteEffects> _results;
 
-	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableHashSet<HirBodyRevision> sources,
+	private MirCallEffects(ImmutableDictionary<TypeIdentity, MirBody> candidates, ImmutableDictionary<HirBodyRevision, HirBody> sources,
 		ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> writes, ImmutableDictionary<TypeIdentity, ImmutableHashSet<int>> accesses,
 		ImmutableDictionary<TypeIdentity, MirResultWriteEffects> results)
 	{
@@ -48,7 +48,7 @@ internal sealed class MirCallEffects
 	{
 		var candidates = new Dictionary<TypeIdentity, MirBody>();
 		var ambiguous = new HashSet<TypeIdentity>();
-		var sources = ImmutableHashSet.CreateBuilder<HirBodyRevision>();
+		var sources = ImmutableDictionary.CreateBuilder<HirBodyRevision, HirBody>();
 		if (!context.Diagnostics.HasErrors)
 		{
 			var publications = declarations is null
@@ -68,7 +68,7 @@ internal sealed class MirCallEffects
 					|| context.GetHirBodyResult(declaration) is not HirConcreteBody input)
 					continue;
 
-				sources.Add(input.Body.Revision);
+				sources[input.Body.Revision] = input.Body;
 				if (MirLowerer.Lower(input) is not MirLoweredBody lowered || !IsCandidate(lowered.Body))
 					continue;
 
@@ -185,6 +185,15 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Evidence belongs to the exact immutable checked publication, not
+	/// a reconstructed body with the same signature or revision label.
+	/// </summary>
+	internal bool AppliesTo(HirBody body)
+	{
+		return ReferenceEquals(_sources.GetValueOrDefault(body.Revision), body);
+	}
+
+	/// <summary>
 	/// Independent definition-level alias proof over the actual closed
 	/// implementation and its dependencies. All external memory accesses
 	/// must be based on the same original mutable reference parameter,
@@ -193,16 +202,21 @@ internal sealed class MirCallEffects
 	internal int? ProveDefinitionNoAlias(HirBody body)
 	{
 		var identity = body.Signature.Callable;
-		if (!_candidates.TryGetValue(identity, out var graph) || !ReferenceEquals(graph.SourceRevision, body.Revision)
+		if (!AppliesTo(body) || !_candidates.TryGetValue(identity, out var graph) || !ReferenceEquals(graph.SourceRevision, body.Revision)
 			|| graph.Receiver is not null || graph.DestructorOwner is not null
 			|| !graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
 			|| _writes[identity].Count != 1)
 			return null;
 
 		var parameter = _writes[identity].Single();
-		return _accesses[identity].SetEquals(_writes[identity])
-			&& graph.Signature.Parameters[parameter].PassingMode == HirPassingMode.MutableReference
-			? parameter : null;
+		if (!_accesses[identity].SetEquals(_writes[identity])
+			|| graph.Signature.Parameters[parameter].PassingMode != HirPassingMode.MutableReference)
+			return null;
+
+		// The independent graph already passed symbolic verification
+		// and elaboration without inferred effects. Recheck the actual
+		// final graph under the evidence consumed by this ABI decision.
+		return MirStructuralVerifier.IsValid(graph, this) ? parameter : null;
 	}
 
 	/// <summary>
@@ -222,7 +236,7 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal bool PreservesLocalFacts(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins)
 	{
-		if (!_sources.Contains(caller.SourceRevision)
+		if (!_sources.ContainsKey(caller.SourceRevision)
 			|| ResolveCallback(caller, callback) is not { } resolved || origins.ExposedStorage.Contains(resolved.Slot))
 			return false;
 
@@ -391,7 +405,7 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal ImmutableHashSet<int>? WrittenParameters(MirBody caller, MirInvoke call)
 	{
-		return _sources.Contains(caller.SourceRevision) && Matches(_candidates, call)
+		return _sources.ContainsKey(caller.SourceRevision) && Matches(_candidates, call)
 			? _writes[call.Selection.Signature.Callable] : null;
 	}
 
@@ -487,7 +501,7 @@ internal sealed class MirCallEffects
 	/// </summary>
 	internal bool DestructorPreservesExternalFacts(MirBody caller, MirDropStep step)
 	{
-		if (!_sources.Contains(caller.SourceRevision) || step.Kind != MirDropStepKind.InvokeDestructor
+		if (!_sources.ContainsKey(caller.SourceRevision) || step.Kind != MirDropStepKind.InvokeDestructor
 			|| step.Callable is not { } callable || !_candidates.TryGetValue(callable, out var target)
 			|| !Equals(target.DestructorOwner, step.Type) || !HasScalarDestructorShape(target, step.Type)
 			|| caller.StorageShapes.GetValueOrDefault(step.Type) is not HirStructShape shape

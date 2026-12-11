@@ -62,6 +62,43 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The lowering consumer uses one publication-local evidence set for
+	/// symbolic and elaborated verification. Independently generated
+	/// graphs cannot turn a signature match into an implementation proof.
+	/// </summary>
+	[Theory]
+	[InlineData("DefiniteAssignment/BoundCallEffects.cvl")]
+	[InlineData("TryCatch/BoundResultCallEffects.cvl")]
+	[InlineData("OwnershipMovePaths/BoundLocalDestructorEffects.cvl")]
+	public void LoweringRechecksElaboratedGraphWithActualEvidence(string fixture)
+	{
+		var (_, context) = AnalyzeProject(fixture);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		Assert.True(effects.AppliesTo(input.Body));
+		Assert.False(effects.AppliesTo(input.Body with { }));
+
+		var independent = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input)).Body;
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.Same(input.Body.Revision, graph.SourceRevision);
+		Assert.NotSame(independent.Revision, graph.Revision);
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		Assert.True(MirStructuralVerifier.IsValid(independent));
+		Assert.Equal(independent.ExitCleanup.Count, graph.ExitCleanup.Count);
+
+		var (_, otherContext) = AnalyzeProject(fixture);
+		var otherDeclaration = Assert.Single(otherContext.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Calculate");
+		var other = Assert.IsType<HirConcreteBody>(otherContext.GetHirBodyResult(otherDeclaration));
+		Assert.False(effects.AppliesTo(other.Body));
+		var conservative = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(other, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(conservative));
+		Assert.All(conservative.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()),
+			call => Assert.Null(effects.WrittenParameters(conservative, call)));
+	}
+
+	/// <summary>
 	/// A verified callback consumes its actual formation and exact source
 	/// body evidence. Unknown or exposed descriptor storage remains opaque.
 	/// The same target proof participates in the direct-call closure.

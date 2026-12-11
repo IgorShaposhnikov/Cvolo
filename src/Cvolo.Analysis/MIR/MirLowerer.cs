@@ -79,7 +79,13 @@ internal sealed class MirLowerer
 		}
 	}
 
-	internal static MirLoweringResult Lower(HirBodyResult input)
+	/// <summary>
+	/// The independent producer uses no inferred effects. Consumers may
+	/// supply evidence from the exact checked HIR publication; symbolic
+	/// cleanup selection and final elaborated verification then use the
+	/// same evidence. Stale or unrelated input retains opaque barriers.
+	/// </summary>
+	internal static MirLoweringResult Lower(HirBodyResult input, MirCallEffects? effects = null)
 	{
 		if (input is HirUnavailableBody unavailable)
 			return new MirUnavailableBody(MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable);
@@ -88,6 +94,9 @@ internal sealed class MirLowerer
 			throw new ArgumentException("Unknown HIR result.", nameof(input));
 
 		var body = concrete.Body;
+		if (effects is not null && !effects.AppliesTo(body))
+			effects = null;
+
 		if (!HirVerifier.IsValid(body))
 			return new MirUnavailableBody(MirUnavailableKind.InvalidHir, body.Root.Origin, "Invalid concrete HIR.");
 
@@ -100,12 +109,12 @@ internal sealed class MirLowerer
 		try
 		{
 			var graph = new MirLowerer(body).Build();
-			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out var exitCleanup))
+			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out var exitCleanup, effects: effects))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Lowered graph failed structural verification.");
 
 			graph = graph with { ExitCleanup = exitCleanup, DropRecipes = MirDropRecipes.Create(graph) };
 			graph = new MirCleanupElaboration(graph).Elaborate();
-			if (!MirStructuralVerifier.IsValid(graph))
+			if (!MirStructuralVerifier.IsValid(graph, effects))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
 
 			return new MirLoweredBody(graph);
