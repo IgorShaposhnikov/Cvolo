@@ -163,6 +163,26 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An unbound checked error has no handler binding. Its active owner
+	/// drops after the success-region defer and before the handler body.
+	/// A bare handler can receive distinct nominal errors without copying
+	/// a resource or evaluating the skipped checked step.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void CheckedUnboundErrorDropsBeforeHandler(string optimization)
+	{
+		const string name = "BoundUnboundErrorOwner";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n20\n30\n50\n10\n30\n7\n40\n50\n10\n30\n7\n40\n50\n10\n11\n30\n8\n40\n50\n10\n11\n20\n30\n50", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Direct calls and returns transport actual array state with one stable
 	/// internal ABI for fully-live and partial callers.
 	/// </summary>

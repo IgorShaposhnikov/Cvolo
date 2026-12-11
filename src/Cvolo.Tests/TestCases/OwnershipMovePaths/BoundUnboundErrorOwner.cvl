@@ -1,0 +1,106 @@
+/// <summary>
+/// Feature: Unbound owning checked errors are consumed at dispatch.
+/// A bare handler accepts distinct nominal error owners without cloning its body.
+/// </summary>
+using System;
+
+struct UnboundErrorResource
+{
+	int Id;
+}
+
+extension UnboundErrorResource
+{
+	~UnboundErrorResource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+[Error]
+union UnboundFirstFailure
+{
+	UnboundErrorResource Item;
+	int Code;
+}
+
+[Error]
+union UnboundSecondFailure
+{
+	UnboundErrorResource Item;
+	bool Other;
+}
+
+Result<int, UnboundFirstFailure> ReadUnboundFirst(bool success)
+{
+	Console.WriteLine(10);
+	if (success)
+	{
+		return Result<int, UnboundFirstFailure> { Ok: 1 };
+	}
+
+	return Result<int, UnboundFirstFailure> { Err: UnboundFirstFailure { Item: UnboundErrorResource { Id: 7 } } };
+}
+
+Result<int, UnboundSecondFailure> ReadUnboundSecond(bool success)
+{
+	Console.WriteLine(11);
+	if (success)
+	{
+		return Result<int, UnboundSecondFailure> { Ok: 2 };
+	}
+
+	return Result<int, UnboundSecondFailure> { Err: UnboundSecondFailure { Item: UnboundErrorResource { Id: 8 } } };
+}
+
+void RecordUnboundError(int value)
+{
+	Console.WriteLine(value);
+}
+
+void RunTypedDiscard(bool success)
+{
+	try
+	{
+		defer RecordUnboundError(30);
+		val value = ReadUnboundFirst(success);
+		RecordUnboundError(20);
+	}
+	catch (UnboundFirstFailure)
+	{
+		RecordUnboundError(40);
+	}
+	finally
+	{
+		RecordUnboundError(50);
+	}
+}
+
+void RunBareDiscard(bool first, bool second)
+{
+	try
+	{
+		defer RecordUnboundError(30);
+		val a = ReadUnboundFirst(first);
+		val b = ReadUnboundSecond(second);
+		RecordUnboundError(20);
+	}
+	catch
+	{
+		RecordUnboundError(40);
+	}
+	finally
+	{
+		RecordUnboundError(50);
+	}
+}
+
+int main()
+{
+	RunTypedDiscard(true);
+	RunTypedDiscard(false);
+	RunBareDiscard(false, false);
+	RunBareDiscard(true, false);
+	RunBareDiscard(true, true);
+	return 0;
+}

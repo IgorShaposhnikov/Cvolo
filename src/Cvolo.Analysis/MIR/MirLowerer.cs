@@ -1573,6 +1573,12 @@ internal sealed class MirLowerer
 				}
 				else
 				{
+					// An unbound checked error has no extended handler lifetime.
+					// Consume the staged owner after the success-region cleanups,
+					// before entering the selected handler's lexical scope.
+					if (handler.Binding is null && IsOwned(errorType))
+						_builder.Append(new MirDiscardOwner(pattern.Origin, error));
+
 					_builder.Terminate(new MirGoto(pattern.Origin, edge));
 					break;
 				}

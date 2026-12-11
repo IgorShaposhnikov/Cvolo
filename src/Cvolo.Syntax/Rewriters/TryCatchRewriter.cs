@@ -823,6 +823,9 @@ public sealed class TryCatchRewriter(
 			if (pattern.IsBare)
 			{
 				bareBody = _selected is null ? RewriteBlock(pattern.Clause.Body) : pattern.Clause.Body;
+				if (_selected is not null)
+					bareBody = DiscardUnboundErrors(bareBody, slotNames, _selected.Steps.Values.Where(step => step.ConsumeOwnedError).Select(step => step.ErrorKey).Distinct());
+
 				break;
 			}
 		}
@@ -887,7 +890,33 @@ public sealed class TryCatchRewriter(
 			statements.AddRange(body.Statements);
 			return new BlockStatementSyntax(pattern.Clause.Span, statements);
 		}
+
+		if (_selected is not null && pattern.ErrorType is { } error && _selected.Steps.Values.Any(step => step.ConsumeOwnedError && step.ErrorKey == error))
+			return DiscardUnboundErrors(body, slotNames, [error]);
+
 		return body;
+	}
+
+	/// <summary>
+	/// A selected unbound error ends at dispatch, before handler work.
+	/// Reset the compatibility Option slots using ordinary tag-aware
+	/// replacement. Only the actual Some carries a destruction obligation;
+	/// no inactive error payload is read or constructed.
+	/// </summary>
+	private BlockStatementSyntax DiscardUnboundErrors(BlockStatementSyntax body, Dictionary<string, string> slotNames, IEnumerable<string> errors)
+	{
+		var statements = new List<SyntaxNode>();
+		foreach (var error in errors)
+		{
+			var type = $"Option<{ErrorTypeName(error)}>";
+			statements.Add(AssignStatement(body.Span, slotNames[error], new DefaultExpressionSyntax(body.Span, type)));
+		}
+
+		if (statements.Count == 0)
+			return body;
+
+		statements.AddRange(body.Statements);
+		return new BlockStatementSyntax(body.Span, statements);
 	}
 
 	private ExpressionSyntax ErrorPayload(string slot, TextSpan span)

@@ -1148,11 +1148,9 @@ internal static class HirVerifier
 							return false;
 					}
 
-					// A resource error must reach an explicit owning binding.
-					// Discard-only and bare handlers need their own approved
-					// temporary lifetime before they can consume this domain.
-					if (errors.Any(error => IsOwned(body, error) && !attempt.Catches.Any(handler =>
-						error.Equals(handler.Pattern.Error) && handler.Binding is not null && handler.Pattern.VariantOrdinal is null))
+					// An owning error must reach a whole-type or bare handler.
+					// With no binding the staged temporary is consumed at dispatch.
+					if (errors.Any(error => IsOwned(body, error) && !bare && !whole.Contains(error))
 						|| !bare && errors.Any(error => !covered.Contains(error))
 						|| attempt.Finally is { } cleanup && !CheckRegion(cleanup, index))
 						return false;

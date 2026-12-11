@@ -1175,6 +1175,43 @@ public sealed class MirOwnershipTests : CompilerTestBase
 		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Scopes = graph.Scopes.SetItem(graph.Scopes.IndexOf(scope), invalid) }, out _));
 	}
 
+	/// <summary>
+	/// An unbound error retains its owner through defer, then consumes
+	/// the actual dispatch parameter before entering the shared handler.
+	/// </summary>
+	[Theory]
+	[InlineData("RunTypedDiscard", 1)]
+	[InlineData("RunBareDiscard", 2)]
+	public void CheckedUnboundErrorIsConsumedAtDispatch(string name, int errorCount)
+	{
+		var (hir, graph) = Lower("BoundUnboundErrorOwner", name, prepareExecution: true);
+		var attempt = Assert.Single(hir.Operations.OfType<HirTry>());
+		var handler = Assert.Single(attempt.Catches);
+		Assert.Null(handler.Binding);
+		Assert.Equal(errorCount, attempt.ErrorAlternatives.Length);
+		var discards = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()
+			.Select(discard => (Block: block, Discard: discard))).ToArray();
+		Assert.Equal(errorCount, discards.Length);
+		MirBlockId? handlerTarget = null;
+		foreach (var (block, discard) in discards)
+		{
+			var parameter = Assert.IsType<MirBlockParameter>(Value(graph, discard.Value));
+			Assert.Contains(parameter.Type, attempt.ErrorAlternatives);
+			Assert.True(MirTypeContracts.IsOwned(parameter.Type, graph.StorageShapes));
+			Assert.Equal(block.Id, discard.Value.Block);
+			var edge = Assert.IsType<MirGoto>(block.Terminator).Edge;
+			Assert.Empty(edge.Arguments);
+			if (handlerTarget is { } target)
+				Assert.Equal(target, edge.Target);
+
+			handlerTarget = edge.Target;
+			Assert.Equal(handler.Body.Id, graph.Blocks[edge.Target.Ordinal].Scope);
+
+			var omitted = block with { Instructions = block.Instructions.RemoveAt(block.Instructions.IndexOf(discard)) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, omitted) }, out _));
+		}
+	}
+
 	private (HirBody Hir, MirBody Mir) Lower(string file, string name, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"OwnershipMovePaths/{file}.cvl", prepareExecution);
