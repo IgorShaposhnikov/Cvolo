@@ -1049,14 +1049,14 @@ internal sealed class ExpressionEmitter(
 			{
 				if (Function.Locals.TryGetValue(ctorId.Name, out var ptr))
 				{
-					EmitOwnershipPreStoreCleanup(bin, ptr, expressionTypes.Resolve(bin.Left), ctorId.Name);
-					calls.Emit(ctorCall, ptr);
+					calls.EmitConstructorReplacement(ctorCall, ptr,
+						() => EmitOwnershipPreStoreCleanup(bin, ptr, expressionTypes.Resolve(bin.Left), ctorId.Name));
 					return ptr;
 				}
 				else if (values.ResolveGlobalKey(ctorId.Name) is { } ctorGlobalKey && codegen.GlobalVariables.TryGetValue(ctorGlobalKey, out var ctorGlobalPtr))
 				{
-					EmitOwnershipPreStoreCleanup(bin, ctorGlobalPtr, expressionTypes.Resolve(bin.Left), ctorId.Name);
-					calls.Emit(ctorCall, ctorGlobalPtr);
+					calls.EmitConstructorReplacement(ctorCall, ctorGlobalPtr,
+						() => EmitOwnershipPreStoreCleanup(bin, ctorGlobalPtr, expressionTypes.Resolve(bin.Left), ctorId.Name));
 					return ctorGlobalPtr;
 				}
 				else if (Function.Locals.TryGetValue("this", out var thisPtr))
@@ -1066,8 +1066,8 @@ internal sealed class ExpressionEmitter(
 					if (structType?.FindField(ctorId.Name) is not null)
 					{
 						var (fieldPtr, _, _, _) = aggregates.GetFieldPointer(ctorId);
-						EmitOwnershipPreStoreCleanup(bin, fieldPtr, expressionTypes.Resolve(bin.Left), ctorId.Name);
-						calls.Emit(ctorCall, fieldPtr);
+						calls.EmitConstructorReplacement(ctorCall, fieldPtr,
+							() => EmitOwnershipPreStoreCleanup(bin, fieldPtr, expressionTypes.Resolve(bin.Left), ctorId.Name));
 						return fieldPtr;
 					}
 				}
@@ -1075,8 +1075,8 @@ internal sealed class ExpressionEmitter(
 			else if (bin.Left is MemberAccessExpressionSyntax m)
 			{
 				var (fieldPtr, _, _, _) = aggregates.GetFieldPointer(m);
-				EmitOwnershipPreStoreCleanup(bin, fieldPtr, expressionTypes.Resolve(bin.Left), m.MemberName);
-				calls.Emit(ctorCall, fieldPtr);
+				calls.EmitConstructorReplacement(ctorCall, fieldPtr,
+					() => EmitOwnershipPreStoreCleanup(bin, fieldPtr, expressionTypes.Resolve(bin.Left), m.MemberName));
 				return fieldPtr;
 			}
 			else if (bin.Left is IndexExpressionSyntax idx)
@@ -1108,39 +1108,42 @@ internal sealed class ExpressionEmitter(
 						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0),
 						LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)ctorElementIndex)
 					}, "elem_flag_ptr");
-					var ctorElementLive = Builder.BuildLoad2(LLVMTypeRef.Int1, ctorElementFlagPtr, "elem_live");
-					cleanup.EmitGuardedByCondition(ctorElementLive, () => cleanup.EmitDestructionAt(elementPtr, elementCtorType, "elem"));
-					calls.Emit(ctorCall, elementPtr);
+					calls.EmitConstructorReplacement(ctorCall, elementPtr, () =>
+					{
+						var ctorElementLive = Builder.BuildLoad2(LLVMTypeRef.Int1, ctorElementFlagPtr, "elem_live");
+						cleanup.EmitGuardedByCondition(ctorElementLive, () => cleanup.EmitDestructionAt(elementPtr, elementCtorType, "elem"));
+					});
 					cleanup.SetElementFlag(Function, ctorArrayId.Name, ctorArrayType.Size, ctorElementIndex, true);
 					return elementPtr;
 				}
 				if (dynamicCtorArrayId is not null && dynamicCtorArrayType is not null && dynamicCtorIndex is not null)
 				{
-					var dynamicCtorLive = cleanup.LoadElementFlag(
-						Function, dynamicCtorArrayId.Name, dynamicCtorArrayType.Size, dynamicCtorIndex.Value);
-					cleanup.EmitGuardedByCondition(dynamicCtorLive,
-						() => cleanup.EmitDestructionAt(elementPtr, elementCtorType, "elem"));
-					calls.Emit(ctorCall, elementPtr);
+					calls.EmitConstructorReplacement(ctorCall, elementPtr, () =>
+					{
+						var dynamicCtorLive = cleanup.LoadElementFlag(Function, dynamicCtorArrayId.Name, dynamicCtorArrayType.Size, dynamicCtorIndex.Value);
+						cleanup.EmitGuardedByCondition(dynamicCtorLive,
+							() => cleanup.EmitDestructionAt(elementPtr, elementCtorType, "elem"));
+					});
 					cleanup.SetElementFlagByValue(
 						Function, dynamicCtorArrayId.Name, dynamicCtorArrayType.Size, dynamicCtorIndex.Value, true);
 					return elementPtr;
 				}
-				EmitOwnershipPreStoreCleanup(bin, elementPtr, expressionTypes.Resolve(bin.Left), "elem");
-				calls.Emit(ctorCall, elementPtr);
+				calls.EmitConstructorReplacement(ctorCall, elementPtr,
+					() => EmitOwnershipPreStoreCleanup(bin, elementPtr, expressionTypes.Resolve(bin.Left), "elem"));
 				return elementPtr;
 			}
 			else if (bin.Left is UnaryExpressionSyntax { Operator: "*" } deref)
 			{
 				var targetPtr = Emit(deref.Operand);
-				EmitOwnershipPreStoreCleanup(bin, targetPtr, expressionTypes.Resolve(bin.Left), "deref");
-				calls.Emit(ctorCall, targetPtr);
+				calls.EmitConstructorReplacement(ctorCall, targetPtr,
+					() => EmitOwnershipPreStoreCleanup(bin, targetPtr, expressionTypes.Resolve(bin.Left), "deref"));
 				return targetPtr;
 			}
 			else if (bin.Left is CallExpressionSyntax callLeft)
 			{
 				var targetPtr = calls.Emit(callLeft);
-				EmitOwnershipPreStoreCleanup(bin, targetPtr, expressionTypes.Resolve(bin.Left), "call_ret");
-				calls.Emit(ctorCall, targetPtr);
+				calls.EmitConstructorReplacement(ctorCall, targetPtr,
+					() => EmitOwnershipPreStoreCleanup(bin, targetPtr, expressionTypes.Resolve(bin.Left), "call_ret"));
 				return targetPtr;
 			}
 		}

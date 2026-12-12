@@ -193,6 +193,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Constructor replacement stages both arguments in source order,
+	/// destroys the selected old owner once, then initializes its storage.
+	/// Fixed and dynamic array slots retain their final cleanup obligations.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ConstructorReplacementStagesArgumentsBeforeOldCleanup(string optimization)
+	{
+		const string name = "ConstructorReplacementEvaluationOrder";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("1001\n101\n103\n2001\n1006\n2006\n110\n102\n2010\n1014\n2014\n2011\n120\n101\n2020\n1023\n130\n102\n2030\n1034\n2034\n2023", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The same compiled destructor has a normal child epilogue and a
 	/// fatal path. Read the divisor at runtime so neither path is a
 	/// compile-time constant. MIR tests independently check trap edges.
