@@ -111,6 +111,12 @@ internal sealed class FunctionCodegenContext
 	/// sites still use the explicitly bounded compatibility route.
 	/// </summary>
 	public IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? DirectHeapJumpReleases { get; set; }
+
+	/// <summary>
+	/// Checked normal completions indexed by exact owner declarations.
+	/// </summary>
+	public IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>? NormalHeapScopeReleases { get; set; }
+
 	/// <summary>Hidden native ABI sret destination for the current function, when present.</summary>
 	public LLVMValueRef? NativeSRetPointer { get; set; }
 	/// <summary>Resolved native ABI signature plan for the current function, when it crosses a native boundary.</summary>

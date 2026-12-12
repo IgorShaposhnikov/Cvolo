@@ -84,11 +84,20 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 
 /// <summary>
 /// Readonly compatibility projection for one verified callable. Direct
-/// jumps use their own edge obligations rather than a return disposition.
-/// Routed cleanup and ordinary fallthrough are not represented here.
+/// jumps and normal scope completion use their own edge obligations.
+/// Multi-edge routed exits are not represented as a single source jump.
 /// </summary>
 public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> Returns,
-	IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> DirectJumpReleases);
+	IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> DirectJumpReleases,
+	IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> NormalScopeReleases);
+
+/// <summary>
+/// One normal lexical completion, keyed by its exact heap declaration
+/// identities in cleanup order. The container may be rebuilt by lowering.
+/// Only ReleasedBackings authorizes destruction of backing storage.
+/// </summary>
+public sealed record VerifiedHeapScopeCompletion(IReadOnlyList<VariableDeclarationSyntax> Owners,
+	IReadOnlyList<VariableDeclarationSyntax> ReleasedBackings);
 
 /// <summary>
 /// Historical AST proof retained as an independent migration oracle for

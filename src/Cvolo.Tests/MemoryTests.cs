@@ -871,6 +871,52 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Normal block exit, loop backedge and condition exhaustion project
+	/// the exact acquired declarations, not the rebuilt source containers.
+	/// Terminal-only owners must not acquire a normal completion plan.
+	/// </summary>
+	[Theory]
+	[InlineData("LexicalHeapReturnCleanup", "Choose", "temporary")]
+	[InlineData("NormalScopeHeapReturnCleanup", "Choose", "elseOwner;second,first")]
+	[InlineData("LoopInvariantHeapReturnCleanup", "Run", "iteration")]
+	[InlineData("ForInvariantHeapReturnCleanup", "Run", "initializer;iteration")]
+	[InlineData("ForInvariantHeapReturnCleanup", "ReturnInitializer", "iteration;selected")]
+	public void VerifiedNormalScopeReleasesSurviveCallableLowering(string fixture, string functionName, string expected)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[original];
+		Assert.Same(plan, plans[lowered]);
+		var groups = plan.NormalScopeReleases.Values.Select(completion => string.Join(",", completion.ReleasedBackings.Select(owner => owner.Name)))
+			.Distinct(StringComparer.Ordinal).OrderBy(group => group, StringComparer.Ordinal);
+		Assert.Equal(expected, string.Join(";", groups));
+		foreach (var (owner, completion) in plan.NormalScopeReleases)
+		{
+			Assert.Contains(owner, completion.Owners);
+			Assert.Equal(completion.Owners.ToArray(), completion.ReleasedBackings.ToArray());
+			Assert.All(completion.Owners, declaration => Assert.Same(completion, plan.NormalScopeReleases[declaration]));
+			Assert.Contains(owner, Descendants(lowered.Body!));
+		}
+
+		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
+		{
+			yield return node;
+			foreach (var child in node.GetChildren())
+			{
+				foreach (var descendant in Descendants(child))
+				{
+					yield return descendant;
+				}
+			}
+		}
+	}
+
+	/// <summary>
 	/// A changed terminal owner selection cannot be projected for LLVM even
 	/// when the original body has a valid independent MIR publication.
 	/// </summary>
@@ -1046,6 +1092,8 @@ public sealed class MemoryTests : CompilerTestBase
 	/// branches are destroyed in reverse acquisition order.
 	/// </summary>
 	[Theory]
+	[InlineData("NormalScopeHeapReturnCleanup", "-O0", "80\n70\n90\n10\n60\n90\n10")]
+	[InlineData("NormalScopeHeapReturnCleanup", "-O3", "80\n70\n90\n10\n60\n90\n10")]
 	[InlineData("TaggedHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0")]
 	[InlineData("TaggedHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0")]
 	[InlineData("InferredTaggedHeapReturnCleanup", "-O0", "90\n10\n90\n0\n70\n7")]

@@ -832,8 +832,9 @@ public sealed partial class BindingContext
 			var publication = _hirBodies[declaration];
 			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects) is MirLoweredBody lowered
 				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection
-				&& ProjectVerifiedDirectJumps(publication, lowered.Body) is { } jumps)
-				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps));
+				&& ProjectVerifiedDirectJumps(publication, lowered.Body) is { } jumps
+				&& ProjectVerifiedScopeCompletions(publication, lowered.Body) is { } completions)
+				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps, completions));
 		}
 
 		// Post-binding lowering preserves the original plan and syntax
@@ -872,6 +873,53 @@ public sealed partial class BindingContext
 			var released = ProjectBackingReleases(publication, graph, jump.Edge.CleanupOperations);
 			if (released is null || !result.TryAdd(syntax, released))
 				return null;
+		}
+
+		return result.ToImmutable();
+	}
+
+	/// <summary>
+	/// Projects normal single-scope edges using the actual verified cleanup
+	/// programs. A source declaration survives container reconstruction;
+	/// neither names nor source spans identify an activation.
+	/// </summary>
+	private static IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>? ProjectVerifiedScopeCompletions(ScalarHirBuilder.Publication publication, MirBody graph)
+	{
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
+			return null;
+
+		var result = ImmutableDictionary.CreateBuilder<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>(ReferenceEqualityComparer.Instance);
+		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
+		foreach (var edge in graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)))
+		{
+			if (edge.CompletedScope is not { } completed)
+				continue;
+
+			var owners = new List<VariableDeclarationSyntax>();
+			foreach (var local in scopes[completed].OwnedCleanup.Where(local => graph.Locals[local.Ordinal].IsHeapAllocated))
+			{
+				if (!publication.HeapOwners.TryGetValue(local, out var declaration))
+					return null;
+
+				owners.Add(declaration);
+			}
+
+			var released = ProjectBackingReleases(publication, graph, edge.CleanupOperations);
+			if (released is null || released.Any(owner => !owners.Contains(owner, ReferenceEqualityComparer.Instance)))
+				return null;
+
+			// Only normal completions of acquired source declarations can be
+			// consumed by the current emitter. Detached or unactivated scopes
+			// are not a positive release authorization.
+			if (!owners.SequenceEqual(released, ReferenceEqualityComparer.Instance))
+				continue;
+
+			var completion = new VerifiedHeapScopeCompletion(owners.AsReadOnly(), released);
+			foreach (var owner in owners)
+			{
+				if (!result.TryAdd(owner, completion))
+					return null;
+			}
 		}
 
 		return result.ToImmutable();

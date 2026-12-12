@@ -89,7 +89,7 @@ internal sealed class StatementEmitter(
 			}
 
 			if (Builder.InsertBlock.Terminator.Handle == IntPtr.Zero)
-				cleanup.EmitScopeCleanup(Function, blockVars, skipHeapFree: Function.OwnershipTransferFunction);
+				EmitNormalScopeCleanup(blockVars, block.Statements.OfType<VariableDeclarationSyntax>().Where(declaration => blockVars.Contains(declaration.Name)));
 		}
 		finally
 		{
@@ -1268,7 +1268,7 @@ internal sealed class StatementEmitter(
 		Builder.BuildBr(condBlock);
 
 		Builder.PositionAtEnd(endBlock);
-		EmitExitedOwnerCleanup(ctx.EnclosingBlockDepth - 1);
+		EmitNormalScopeCleanup(initializerScope.Where(Function.LiveFlags.ContainsKey).ToArray(), [forStmt.Initializer]);
 		Function.LexicalBlocks.Pop();
 	}
 
@@ -1551,6 +1551,36 @@ internal sealed class StatementEmitter(
 
 		EmitExitedOwnerCleanup(ctx.EnclosingBlockDepth - 1);
 		Function.LexicalBlocks.Pop();
+	}
+
+	/// <summary>
+	/// Normal block and iteration completion uses the checked release set
+	/// for the actual declarations. A for initializer shares a guarded
+	/// common exit with breaks; an already discharged flag makes it a no-op.
+	/// Unrepresented source scopes retain the compatibility cleanup.
+	/// </summary>
+	private void EmitNormalScopeCleanup(IReadOnlyList<string> locals, IEnumerable<VariableDeclarationSyntax> declarations)
+	{
+		var owners = declarations.Where(declaration => Function.HeapAllocatedVars.Contains(declaration.Name)).Reverse().ToArray();
+		var plans = Function.NormalHeapScopeReleases;
+		var completion = owners.Select(owner => plans?.GetValueOrDefault(owner)).FirstOrDefault(plan => plan is not null);
+		if (plans is null || completion is null)
+		{
+			cleanup.EmitScopeCleanup(Function, locals, skipHeapFree: Function.OwnershipTransferFunction);
+			return;
+		}
+
+		if (!owners.SequenceEqual(completion.Owners, ReferenceEqualityComparer.Instance)
+			|| owners.Any(owner => !Function.Locals.ContainsKey(owner.Name) || !Function.LiveFlags.ContainsKey(owner.Name)
+				|| !ReferenceEquals(plans.GetValueOrDefault(owner), completion)))
+			throw new InvalidOperationException("Verified normal cleanup does not match acquired lexical owners.");
+
+		var released = completion.ReleasedBackings.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+		var selected = locals.Where(name => !Function.HeapAllocatedVars.Contains(name) || released.Contains(name)).ToArray();
+		if (!selected.Reverse().Where(released.Contains).SequenceEqual(completion.ReleasedBackings.Select(owner => owner.Name)))
+			throw new InvalidOperationException("Verified normal cleanup does not match lexical storage order.");
+
+		cleanup.EmitScopeCleanup(Function, selected);
 	}
 
 	/// <summary>

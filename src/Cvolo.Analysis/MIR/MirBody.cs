@@ -438,6 +438,12 @@ internal sealed record MirEdge(MirBlockId Target, ImmutableArray<HirRegionId> Ex
 {
 	internal ImmutableArray<MirValueId> Arguments { get; init; } = [];
 	internal ImmutableArray<MirBoundCleanupStep> CleanupOperations { get; init; } = [];
+
+	/// <summary>
+	/// Identifies a direct normal completion of one lexical activation
+	/// for the source backend adapter. Cleanup still belongs to this edge.
+	/// </summary>
+	internal HirRegionId? CompletedScope { get; init; }
 }
 
 internal abstract record MirTerminator(HirOrigin Origin);

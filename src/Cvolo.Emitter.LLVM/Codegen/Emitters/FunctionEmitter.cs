@@ -67,6 +67,7 @@ internal sealed class FunctionEmitter(
 		var verifiedHeapCleanup = codegen.VerifiedHeapCleanupPlans.GetValueOrDefault(function);
 		Function.DirectHeapReturnPlan = verifiedHeapCleanup?.Returns;
 		Function.DirectHeapJumpReleases = verifiedHeapCleanup?.DirectJumpReleases;
+		Function.NormalHeapScopeReleases = verifiedHeapCleanup?.NormalScopeReleases;
 		if (Function.DirectHeapReturnPlan is null && BindingContext.GetDirectHeapReturnPlan(function) is not null)
 			throw new InvalidOperationException("Heap return selection is missing its verified MIR projection.");
 
