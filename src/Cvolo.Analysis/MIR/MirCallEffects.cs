@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.Dataflow;
 using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
