@@ -1,8 +1,13 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Syntax.Rewriters;
 using Cvolo.Tests.Core;
+using CompilerHarness = Cvolo.Tests.Shared.CompilerHarness;
+using NativeToolchain = Cvolo.Tests.Shared.NativeToolchain;
+using TestCases = Cvolo.Tests.Shared.TestCases;
 
 namespace Cvolo.Tests;
 
@@ -62,6 +67,69 @@ public sealed class MemoryTests : CompilerTestBase
 		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
 		var (runCode, _) = ExecuteBinary(name, "Memory");
 		Assert.Equal(0, runCode);
+	}
+
+	/// <summary>
+	/// Observe the physical allocation and release identities in the
+	/// generated O0 program, independently of destructor output and MIR
+	/// projection assertions. Only the test runtime symbols are renamed;
+	/// the real CRT allocator still performs every allocation and release.
+	/// </summary>
+	[Theory]
+	[InlineData("DirectHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\nfree 4\n20")]
+	[InlineData("InferredTryHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n70\nfree 4\nalloc 5\n80\nfree 5\n90\nfree 3\nfree 2\n10\nalloc 6\nalloc 7\nalloc 8\nalloc 9\n70\nfree 9\nalloc 10\n80\nfree 10\n90\nfree 8\nfree 6\n20")]
+	[InlineData("PartialOpaqueHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n91\nfree 4\n21\nalloc 5\nalloc 6\n20\nalloc 7\n81\nfree 7\n91\nfree 6\n21")]
+	[InlineData("PartialOpaqueLexicalHeapCleanup", "alloc 1\n30\nalloc 2\nalloc 3\n61\nfree 3\n60\nfree 2\n31\nalloc 4\n30\nalloc 5\nalloc 6\n61\nfree 6\n60\nfree 5\nalloc 7\n70\nfree 7\nalloc 8\n70\nfree 8\nalloc 9\n70\nfree 9\n31\nalloc 10\n40\nalloc 11\n80\nfree 11\n41\nalloc 12\n40\nalloc 13\n80\nfree 13\n41")]
+	[InlineData("PartialOpaqueForeachHeapCleanup", "alloc 1\nalloc 2\n10\nalloc 3\n61\nfree 3\nalloc 4\n62\nfree 4\nalloc 5\n63\nfree 5\n90\nfree 2\n11\nalloc 6\nalloc 7\n10\nalloc 8\n61\nfree 8\nalloc 9\n62\nfree 9\n90\nfree 7\n11\nalloc 10\nalloc 11\n20\nalloc 12\n71\nfree 12\nalloc 13\n72\nfree 13\nalloc 14\n73\nfree 14\n91\nfree 11\n21\nalloc 15\nalloc 16\n20\nalloc 17\n71\nfree 17\nalloc 18\n72\nfree 18\n91\nfree 16\n21")]
+	[InlineData("PartialOpaqueProtectedHeapCleanup", "alloc 1\nalloc 2\n10\nalloc 3\nalloc 4\n80\nfree 4\n70\nfree 3\nalloc 5\n60\nfree 5\n90\nfree 2\n11\nalloc 6\nalloc 7\n10\nalloc 8\nalloc 9\n80\nfree 9\n70\nfree 8\nalloc 10\n60\nfree 10\n90\nfree 7\n11\nalloc 11\nalloc 12\n20\nalloc 13\n71\nfree 13\nalloc 14\n81\nfree 14\n91\nfree 12\n21\nalloc 15\nalloc 16\n20\nalloc 17\n81\nfree 17\n91\nfree 16\n21\nalloc 18\n30\nalloc 19\n72\nfree 19\n31\nalloc 20\n30\nalloc 21\nalloc 22\n73\nfree 22\n72\nfree 21\n31\nalloc 23\n30\nalloc 24\nalloc 25\n73\nfree 25\n72\nfree 24\n31")]
+	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
+	{
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, "--llvm", "--emit-ir", "-O0");
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		var irPath = GetCompilationArtifactPath(file, "obj", "Debug", name + ".ll");
+		var ir = File.ReadAllText(irPath);
+		Assert.Matches(@"\bcall\b[^\r\n]*@malloc\(", ir);
+		Assert.Matches(@"\bcall\b[^\r\n]*@free\(", ir);
+
+		// Rename the native declarations and their references together.
+		// The uninstrumented compiler IR remains available for inspection.
+		var tracedIr = Regex.Replace(ir, @"@malloc(?=\()", "@CvoloTestAlloc");
+		tracedIr = Regex.Replace(tracedIr, @"@free(?=\()", "@CvoloTestFree");
+		var tracedPath = GetCompilationArtifactPath(file, "obj", "Debug", "traced.ll");
+		File.WriteAllText(tracedPath, tracedIr);
+
+		var clang = NativeToolchain.FindClang();
+		Assert.NotNull(clang);
+		var binary = GetCompilationArtifactPath(file, "bin", "Debug", name + (OperatingSystem.IsWindows() ? ".exe" : string.Empty));
+		var start = new ProcessStartInfo
+		{
+			FileName = clang,
+			RedirectStandardOutput = true,
+			RedirectStandardError = true,
+			UseShellExecute = false,
+			CreateNoWindow = true
+		};
+
+		foreach (var argument in new[] { "-O0", tracedPath, TestCases.PathOf("Memory/Fixtures/backing_trace.c"), "-o", binary })
+		{
+			start.ArgumentList.Add(argument);
+		}
+
+		if (OperatingSystem.IsWindows())
+		{
+			start.ArgumentList.Add("-Xlinker");
+			start.ArgumentList.Add("/subsystem:console");
+		}
+
+		using var linker = Process.Start(start) ?? throw new InvalidOperationException("Cannot start native backing trace linker.");
+		var link = CompilerHarness.ReadProcessResult(linker, $"Backing trace for '{file}'", TimeSpan.FromMinutes(2));
+		AssertCompilationSucceeded(link.ExitCode, link.StdOut, link.StdErr, file);
+
+		var (runCode, output) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal(expected, output.Replace("\r\n", "\n").Trim());
 	}
 
 	/// <summary>
