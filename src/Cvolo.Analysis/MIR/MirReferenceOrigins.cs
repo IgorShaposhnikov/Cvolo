@@ -285,7 +285,12 @@ internal sealed record MirReferenceOrigins(
 		return (this with { Values = values }).EndStorage(ended, stackEnded);
 	}
 
-	internal MirReferenceOrigins Apply(MirBody body, MirBlock block, int ordinal)
+	/// <summary>
+	/// Records evaluated origins. The release-only verifier may omit
+	/// publication at a specific borrow whose entire use set is proved
+	/// confined to non-retaining calls. Its value provenance is unchanged.
+	/// </summary>
+	internal MirReferenceOrigins Apply(MirBody body, MirBlock block, int ordinal, bool exposeBorrow = true)
 	{
 		var instruction = block.Instructions[ordinal];
 		var id = new MirValueId(block.Id, ordinal);
@@ -368,7 +373,7 @@ internal sealed record MirReferenceOrigins(
 				var state = this with { Values = Set(Values, id, fact) };
 				return instruction switch
 				{
-					MirBorrow borrow => state.Expose(body, borrow.Place),
+					MirBorrow borrow when exposeBorrow => state.Expose(body, borrow.Place),
 					MirSliceView view => state.Expose(body, view.Array),
 					_ => state
 				};

@@ -12,7 +12,8 @@ namespace Cvolo.Analysis.MIR;
 /// joins retain only common facts. Unknown facts are not liveness proofs.
 /// This is not the final effect, borrow or runtime state analysis.
 /// </summary>
-internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes, bool elaborated = false, MirCallEffects? effects = null)
+internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes, bool elaborated = false, MirCallEffects? effects = null,
+	ImmutableHashSet<MirValueId>? confinedCallLoans = null)
 {
 	private readonly ImmutableDictionary<TypeIdentity, ImmutableArray<MirDropStep>> _recipes =
 		elaborated ? body.DropRecipes : MirDropRecipes.Create(body, effects);
@@ -270,8 +271,15 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		var origins = state.Origins;
 		var id = new MirValueId(block.Id, ordinal);
 		var instruction = block.Instructions[ordinal];
+		var confinedBorrow = instruction is MirBorrow && confinedCallLoans?.Contains(id) == true;
 		switch (instruction)
 		{
+			// Only the release-only query supplies independently checked
+			// SSA loan sites. Preserve the ordinary origin value and apply
+			// all subsequent argument-relative effects as usual.
+			case MirBorrow when confinedBorrow:
+				break;
+
 			case MirStorageBegin begin when TracksState(body.Locals[begin.Local.Ordinal].Type):
 				locals = locals.SetItem(begin.Local, Mask.Unavailable);
 				exposed = exposed.Remove(begin.Local);
@@ -656,7 +664,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			PendingCaptures = pending,
 			Exposed = exposed,
 			Suspended = suspended,
-			Origins = origins.Apply(body, block, ordinal)
+			Origins = origins.Apply(body, block, ordinal, exposeBorrow: !confinedBorrow)
 		};
 		return true;
 
