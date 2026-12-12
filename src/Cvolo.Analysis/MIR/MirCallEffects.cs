@@ -88,21 +88,23 @@ internal sealed class MirCallEffects
 					continue;
 
 				sources[input.Body.Revision] = input.Body;
+				// Receiver replacement can require the verified leaf effect
+				// before its first strict lowering. Collect the checked input,
+				// never a provisional graph, for the later fixed point.
+				if (declaration is DestructorDeclarationSyntax { IsBuiltin: false, IsDeclarationOnly: false }
+					&& input.Body.DestructorOwner is { } owner
+					&& input.Body.StorageShapes.GetValueOrDefault(owner) is HirStructShape shape
+					&& shape.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, input.Body.StorageShapes)))
+				{
+					destructorSources.Add(input.Body);
+				}
+
 				// Generated callers need their actual revision for strict backing
 				// verification. Do not extend the closed callee summary family.
 				if (generated is not null || MirLowerer.Lower(input) is not MirLoweredBody lowered)
 					continue;
 
 				var graph = lowered.Body;
-				// Receiver preservation and external-memory purity are
-				// separate. First collect actual checked implementations.
-				if (declaration is DestructorDeclarationSyntax { IsBuiltin: false, IsDeclarationOnly: false }
-					&& graph.DestructorOwner is { } owner
-					&& graph.StorageShapes.GetValueOrDefault(owner) is HirStructShape shape
-					&& shape.Fields.Any(field => MirTypeContracts.IsOwned(field.Type, graph.StorageShapes)))
-				{
-					destructorSources.Add(input.Body);
-				}
 
 				if (declaration is FunctionDeclarationSyntax consoleDeclaration && IsRuntimeConsoleWrite(context, consoleDeclaration, symbol, graph)
 					&& !consoleWrites.TryAdd(graph.Signature.Callable, graph))
@@ -781,6 +783,54 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Identifies a direct, writable logical child of the actual
+	/// destructor receiver. An alias or a nested owning projection
+	/// cannot establish the whole-live receiver entry invariant.
+	/// </summary>
+	internal static bool IsDestructorChildReplacementPlace(MirBody body, MirPlaceId place)
+	{
+		return body.DestructorOwner is { } owner && body.Receiver is { } receiver
+			&& Instruction(body, place) is MirFieldAddress { IsWritable: true } field
+			&& Instruction(body, field.Receiver) is MirDereferenceAddress { IsWritable: true } parent
+			&& parent.Type.Equals(owner)
+			&& Instruction(body, parent.Reference) is MirRead reference
+			&& Instruction(body, reference.Place) is MirLocalAddress slot && slot.Local == receiver
+			&& !field.Type.Equals(owner)
+			&& body.StorageShapes.GetValueOrDefault(field.Type) is HirStructShape { Destructor: not null } leaf
+			&& leaf.Fields.All(member => ScalarPrimitiveFacts.IsScalar(member.Type));
+	}
+
+	/// <summary>
+	/// Old-child destruction must have an actual local definition with
+	/// the same leaf shape and closed effects. A signature or a nominal
+	/// destructor identity alone does not exclude reentry or retention.
+	/// </summary>
+	private bool PreservesReceiverAtChildReplacement(MirBody body, MirBeginReplacement replacement)
+	{
+		if (!_sources.ContainsKey(body.SourceRevision)
+			|| !IsDestructorChildReplacementPlace(body, replacement.Destination)
+			|| replacement.PreviousState != DestinationOwnershipState.WholeLive
+			|| replacement.Cleanup != DestinationCleanupPlan.WholeLive
+			|| Instruction(body, replacement.Destination) is not MirFieldAddress field
+			|| Instruction(body, replacement.Staged) is not MirStructValue fresh || !fresh.Type.Equals(field.Type)
+			|| body.StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape actual
+			|| !Equals(actual.Destructor, replacement.Destructor))
+			return false;
+
+		var definitions = _sources.Values.Where(source => Equals(source.DestructorOwner, field.Type)
+			&& source.Signature.Callable.Equals(replacement.Destructor)).Take(2).ToArray();
+		if (definitions.Length != 1
+			|| definitions[0].StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape expected
+			|| !Equals(actual.Destructor, expected.Destructor) || actual.IsSequentialLayout != expected.IsSequentialLayout
+			|| !actual.Fields.SequenceEqual(expected.Fields)
+			|| MirLowerer.Lower(new HirConcreteBody(definitions[0])) is not MirLoweredBody lowered
+			|| !HasScalarDestructorShape(lowered.Body, field.Type))
+			return false;
+
+		return IsCandidate(lowered.Body, allowChildDestructor: true, childEffects: this);
+	}
+
+	/// <summary>
 	/// A context-free function delegate can only carry scalar snapshots.
 	/// The same verified forwarding thunk and transitive non-retention
 	/// evidence used by ordinary calls must identify its actual target.
@@ -1432,6 +1482,13 @@ internal sealed class MirCallEffects
 			|| body.Signature.Parameters.Any(parameter => !IsSupportedParameter(body, parameter)))
 			return false;
 
+		var replacements = allowChildDestructor
+			? body.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>().ToArray()
+			: [];
+		if (replacements.Length != 0
+			&& (childEffects is null || !replacements.All(replacement => childEffects.PreservesReceiverAtChildReplacement(body, replacement))))
+			return false;
+
 		foreach (var block in body.Blocks)
 		{
 			if (block.Terminator is not (MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirReturn or MirTrap))
@@ -1441,6 +1498,16 @@ internal sealed class MirCallEffects
 			{
 				if (allowChildDestructor)
 				{
+					// Structural verification groups the four operations
+					// into one transaction and verifies single consumption
+					// of the staged owner. No other owner mutation is admitted.
+					if (instruction is MirBeginReplacement
+						|| instruction is MirStructValue fresh && replacements.Any(replacement => ReferenceEquals(Instruction(body, replacement.Staged), fresh))
+						|| instruction is MirDestroyOld destroy && replacements.Any(replacement => replacement.Destination == destroy.Destination)
+						|| instruction is MirInstallReplacement install && replacements.Any(replacement => replacement.Destination == install.Destination && replacement.Staged == install.Staged)
+						|| instruction is MirPublishReplacement publish && replacements.Any(replacement => replacement.Destination == publish.Destination))
+						continue;
+
 					if (instruction is MirInvoke call && childEffects is not null
 						&& (childEffects.ProvesScalarConsoleCall(body, call) || childEffects.PreservesReceiverAtClosedCall(body, call)))
 						continue;

@@ -174,6 +174,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Replacement discharges the old child immediately; normal exit
+	/// discharges only the currently installed children, including a
+	/// branch that returns before the second replacement.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DestructorChildReplacementDropsOldAndInstalledOwnersOnce(string optimization)
+	{
+		const string name = "DestructorChildReplacement";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n1\n2\n99\n11\n22\n20\n3\n11\n4", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The same compiled destructor has a normal child epilogue and a
 	/// fatal path. Read the divisor at runtime so neither path is a
 	/// compile-time constant. MIR tests independently check trap edges.

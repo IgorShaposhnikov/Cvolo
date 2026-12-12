@@ -250,16 +250,46 @@ public sealed partial class BindingContext
 
 					_destructorChildPlans[symbol] = (declaration, body, plan);
 					_checkedDestructorChildren.Add(symbol);
+					PublishDestructorReplacements(declaration, body);
 					changed = true;
 				}
 			}
 			while (changed && _pendingDestructorHir.Count != 0);
+
+			// Do not expose a receiver replacement body as concrete HIR
+			// when its whole receiver preservation proof did not close.
+			foreach (var declaration in GetPublishedDestructorDeclarations().ToArray())
+			{
+				if (!_hirBodies[declaration].DestructorReplacements.IsEmpty
+					&& FindDeclaredDestructor(declaration) is { } callable && !_destructorChildPlans.ContainsKey(callable))
+					RemoveHirPublication(declaration);
+			}
 		}
 		finally
 		{
 			_pendingDestructorHir.Clear();
 			CurrentUnit = previousUnit;
 			CurrentNamespace = previousNamespace;
+		}
+	}
+
+	/// <summary>
+	/// Projects the exact verified transaction to the existing assignment
+	/// emission adapter. The checked syntax map contains no additional
+	/// ownership or effect claims.
+	/// </summary>
+	private void PublishDestructorReplacements(DestructorDeclarationSyntax declaration, HirBody body)
+	{
+		foreach (var (syntax, id) in _hirBodies[declaration].DestructorReplacements)
+		{
+			var replacement = (HirOwnedReplace)body.GetOperation(id);
+			var field = (HirFieldPlace)body.GetOperation(replacement.Place);
+			var shape = (HirStructShape)body.StorageShapes[field.Owner];
+			var selected = ResolvedOwnedInitializers[(StructInitializationExpressionSyntax)syntax.Right];
+			var path = new MovePath("this").Append(ProjectionStep.Field(shape.Fields[field.FieldOrdinal].Name));
+			ResolvedAssignments[syntax] = new ResolvedAssignmentOperation(syntax.Left, selected.Type, path, null,
+				replacement.PreviousState, replacement.Cleanup, ReplacementKind.Ordinary,
+				SourceOwnershipAction.Copy, null, MovePathRelation.None);
 		}
 	}
 

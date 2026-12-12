@@ -838,6 +838,13 @@ internal sealed class OwnershipAnalyzer(BindingContext context)
 	private void AnalyzeAssignment(BinaryExpressionSyntax bin, SymbolTable scope)
 	{
 		AnalyzeExpression(bin.Right, scope);
+		// The checked receiver transaction already carries its selected
+		// old-child disposition. Do not reinterpret it as a local name.
+		if (context.ResolvedAssignments.TryGetValue(bin, out var receiverPlan)
+			&& ResolveDestructorReceiverSource(bin.Left) is { } receiverPath
+			&& receiverPath.Equals(receiverPlan.DestinationMovePath))
+			return;
+
 		RequireConstantIndexUnaffectedByDynamicMove(bin.Left, scope);
 
 		// Any write can change the tracked array place or the index value used by an earlier

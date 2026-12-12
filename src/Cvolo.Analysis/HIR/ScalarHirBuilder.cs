@@ -33,6 +33,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly HashSet<DeferSite> _boundDefers = new(ReferenceEqualityComparer.Instance);
 	private int _regionCount;
 	private TypeIdentity? _referenceReturn;
+	private TypeIdentity? _destructorOwner;
+	private readonly Dictionary<BinaryExpressionSyntax, HirOperationId> _destructorReplacements = new(ReferenceEqualityComparer.Instance);
 	private IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? _directHeapReturns;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
 		(aggregates?.Shapes ?? ImmutableDictionary<TypeIdentity, HirStorageShape>.Empty).ToBuilder();
@@ -74,6 +76,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> HeapOwners { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> CleanupDeclarations { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirOperationId, HeapReturnSite> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, HeapReturnSite>.Empty;
+		internal ImmutableDictionary<BinaryExpressionSyntax, HirOperationId> DestructorReplacements { get; init; }
+			= ImmutableDictionary<BinaryExpressionSyntax, HirOperationId>.Empty;
 		internal ImmutableDictionary<HirOperationId, SyntaxNode> HeapJumpSites { get; init; } = ImmutableDictionary<HirOperationId, SyntaxNode>.Empty;
 		internal ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)> HeapErrorSites { get; init; }
 			= ImmutableDictionary<HirOperationId, (TryStatementSyntax Attempt, CallExpressionSyntax Call)>.Empty;
@@ -105,6 +109,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			HeapOwners = _heapOwners.ToImmutableDictionary(),
 			CleanupDeclarations = _cleanupDeclarations.ToImmutableDictionary(),
 			HeapReturnSites = _heapReturnSites.ToImmutableDictionary(),
+			DestructorReplacements = _destructorReplacements.ToImmutableDictionary(ReferenceEqualityComparer.Instance),
 			HeapJumpSites = _heapJumpSites.ToImmutableDictionary(),
 			HeapErrorSites = _heapErrorSites.ToImmutableDictionary()
 		};
@@ -130,6 +135,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				|| !destination.ReferencedType.Equals(callable.ReturnType))
 			|| delegation is not null && !isConstructor)
 			return null;
+
+		_destructorOwner = isDestructor ? ((PointerTypeSymbol)callable.Parameters[0].Type).ReferencedType.Identity : null;
 
 		HirNativeExport? nativeExport = null;
 		if (callable.IsExported)
@@ -180,7 +187,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			NativeExport = nativeExport,
 			Receiver = receiverCount == 1 ? _locals[0].Id : null,
 			ConstructorOwner = isConstructor ? callable.ReturnType.Identity : null,
-			DestructorOwner = isDestructor ? ((PointerTypeSymbol)callable.Parameters[0].Type).ReferencedType.Identity : null,
+			DestructorOwner = _destructorOwner,
 			Delegation = initializer,
 			AllowsUnsafe = callable.IsUnsafeBody || callable.SafetyTier == SafetyTier.Unsafe,
 			NativeIntegerBits = context.Target.PointerBytes * 8
@@ -2693,7 +2700,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return leftType is PointerTypeSymbol rebound ? BindReferenceRebind(assignment, selected, rebound) : null;
 
 		if (OwnershipTypeFacts.NeedsDestruction(leftType, context))
+		{
+			if (_destructorOwner is not null && context.ResolvedReceiverFields.ContainsKey(assignment.Left))
+				return BindDestructorChildReplacement(assignment, leftType.Identity);
+
 			return BindOwnedReplacement(assignment, leftType.Identity);
+		}
 
 		if (leftType is PointerTypeSymbol reference)
 			return OwnershipTypeFacts.NeedsDestruction(reference.ReferencedType, context)
@@ -2731,6 +2743,32 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return null;
 
 		return Add(new HirUnionStore(NextId(), Origin(syntax), place.Id, value.Id) { TagAwareCleanup = true });
+	}
+
+	/// <summary>
+	/// Captures a direct child replacement from ordinary checked field
+	/// and initializer selections. No consuming source or indirect
+	/// receiver is admitted. MIR must prove that the complete transaction
+	/// preserves all remaining receiver obligations before publication
+	/// of a legacy emission plan.
+	/// </summary>
+	private HirOwnedReplace? BindDestructorChildReplacement(BinaryExpressionSyntax syntax, TypeIdentity type)
+	{
+		if (_destructorOwner is not { } owner
+			|| !context.ResolvedReceiverFields.TryGetValue(syntax.Left, out var field) || !field.Owner.Equals(owner)
+			|| !field.Type.Equals(type) || type.Equals(owner)
+			|| syntax.Left is not (IdentifierExpressionSyntax or MemberAccessExpressionSyntax { Expression: IdentifierExpressionSyntax { Name: "this" } })
+			|| _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: { } destructor } leaf
+			|| !leaf.Fields.All(member => ScalarPrimitiveFacts.IsScalar(member.Type))
+			|| syntax.Right is not StructInitializationExpressionSyntax fresh
+			|| BindPlace(syntax.Left) is not HirFieldPlace { IsWritable: true } place
+			|| BindOwnedInitializer(fresh, type) is not { } value)
+			return null;
+
+		var replacement = Add(new HirOwnedReplace(NextId(), Origin(syntax), place.Id, value.Id,
+			DestinationOwnershipState.WholeLive, DestinationCleanupPlan.WholeLive, destructor));
+		_destructorReplacements.Add(syntax, replacement.Id);
+		return replacement;
 	}
 
 	/// <summary>

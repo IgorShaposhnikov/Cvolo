@@ -2695,6 +2695,60 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Both spellings of a direct receiver replacement consume a fresh
+	/// staged leaf, destroy the old leaf once and restore a whole-live
+	/// child before the normal epilogue. Missing effect evidence and a
+	/// forged unavailable disposition must fail strict verification.
+	/// </summary>
+	[Fact]
+	public void DestructorChildReplacementRequiresVerifiedOldDrop()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/DestructorChildReplacement.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes["Parent"];
+		var child = context.StructTypes["Child"];
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		Assert.Equal(2, input.Body.Operations.OfType<HirOwnedReplace>().Count());
+
+		var effects = MirCallEffects.Analyze(context);
+		Assert.True(effects.HasDestructorChildAuthority(input.Body));
+		Assert.NotNull(context.GetDestructorChildPlan(symbol));
+		Assert.IsType<MirUnavailableBody>(MirLowerer.Lower(input));
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(MirStructuralVerifier.IsValid(graph));
+		var sites = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirBeginReplacement>()
+			.Select(begin => (Block: block, Begin: begin))).ToArray();
+		Assert.Equal(2, sites.Length);
+		foreach (var (block, begin) in sites)
+		{
+			var index = block.Instructions.IndexOf(begin);
+			Assert.Equal(DestinationOwnershipState.WholeLive, begin.PreviousState);
+			Assert.Equal(DestinationCleanupPlan.WholeLive, begin.Cleanup);
+			var drop = Assert.IsType<MirDestroyOld>(block.Instructions[index + 1]);
+			Assert.Single(drop.Operations, operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor && operation.Step.Type.Equals(child.Identity));
+			Assert.IsType<MirInstallReplacement>(block.Instructions[index + 2]);
+			Assert.IsType<MirPublishReplacement>(block.Instructions[index + 3]);
+
+			var forged = begin with { PreviousState = DestinationOwnershipState.Unavailable, Cleanup = DestinationCleanupPlan.None };
+			var altered = block with { Instructions = block.Instructions.SetItem(index, forged) };
+			Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, altered) }, effects));
+		}
+
+		var plans = context.ResolvedAssignments.Values.Where(plan => plan.DestinationMovePath?.Root == "this").ToArray();
+		Assert.Equal(2, plans.Length);
+		Assert.All(plans, plan => Assert.Equal(DestinationCleanupPlan.WholeLive, plan.DestinationCleanupPlan));
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+			Assert.Equal(2, returned.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)));
+
+		var opaque = context.Destructors[context.StructTypes["OpaqueParent"].Identity];
+		Assert.False(context.HasAutomaticDestructorChildren(opaque));
+		Assert.Null(context.GetDestructorChildPlan(opaque));
+	}
+
+	/// <summary>
 	/// Fatal arithmetic edges in an admitted user destructor do not
 	/// enter its normal child epilogue. Verify the actual guarded graph,
 	/// not just the absence of buffered output from a trapped process.

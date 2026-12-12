@@ -1010,6 +1010,23 @@ internal static class HirVerifier
 						|| !Equals((body.StorageShapes.GetValueOrDefault(ownerPlace.Type) as HirStructShape)?.Destructor, ownedReplacement.Destructor))
 						return false;
 
+					if (ownerPlace is HirFieldPlace child && body.DestructorOwner is { } destroying
+						&& body.GetOperation(child.Receiver) is HirDereferencePlace parent
+						&& parent.Type.Equals(destroying)
+						&& body.GetOperation(parent.Reference) is HirLoad reference
+						&& body.GetOperation(reference.Place) is HirLocalPlace receiverSlot && receiverSlot.Local == body.Receiver)
+					{
+						if (ownedReplacement.RuntimeSelected || ownedSource is not HirStructValue
+							|| ownedReplacement.PreviousState != DestinationOwnershipState.WholeLive
+							|| ownedReplacement.Cleanup != DestinationCleanupPlan.WholeLive
+							|| child.Type.Equals(destroying)
+							|| body.StorageShapes.GetValueOrDefault(child.Type) is not HirStructShape { Destructor: not null } childShape
+							|| !childShape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+							return false;
+
+						break;
+					}
+
 					if (ownerPlace is HirDereferencePlace)
 					{
 						// Only a fresh scalar-field resource replacement is

@@ -380,6 +380,15 @@ internal static class MirStructuralVerifier
 			|| !VerifyReplacementSources(body, flow) || elaborated && !MirDropRecipes.Matches(body, effects))
 			return false;
 
+		// Receiver children enter whole-live. Only the closed destructor
+		// vocabulary and selected leaf drop evidence establish that every
+		// transaction restores this invariant before another operation.
+		if (body.DestructorOwner is not null
+			&& body.Blocks.SelectMany(block => block.Instructions).OfType<MirBeginReplacement>()
+				.Any(begin => MirCallEffects.IsDestructorChildReplacementPlace(body, begin.Destination))
+			&& !MirCallEffects.PreservesDestructorChildren(body, effects))
+			return false;
+
 		if (!privateRelease)
 			return MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers);
 
@@ -1468,7 +1477,8 @@ internal static class MirStructuralVerifier
 					|| Value(begin.Staged, use) is not { } staged || !destination.Type.Equals(staged.Type)
 					|| !IsOwned(destination.Type) || !(OwnedSource(destination, use,
 						destination is MirIndexAddress index && Value(index.Index, use) is not MirIntegerConstant)
-						|| destination is MirDereferenceAddress && staged is MirStructValue
+						|| (destination is MirDereferenceAddress || MirCallEffects.IsDestructorChildReplacementPlace(body, begin.Destination))
+							&& staged is MirStructValue
 							&& begin.PreviousState == DestinationOwnershipState.WholeLive && begin.Cleanup == DestinationCleanupPlan.WholeLive
 							&& body.StorageShapes.GetValueOrDefault(destination.Type) is HirStructShape { Destructor: not null } leaf
 							&& leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))

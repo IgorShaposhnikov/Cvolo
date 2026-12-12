@@ -1289,6 +1289,7 @@ internal sealed class ExpressionEmitter(
 					if (field is not null)
 					{
 						var (fieldPtr, _, _, tbaa) = aggregates.GetFieldPointer(id);
+						EmitOwnershipPreStoreCleanup(bin, fieldPtr, field.Type, id.Name);
 						if (field.Type is UnionTypeSymbol && bin.Right is StructInitializationExpressionSyntax fieldReinit)
 							aggregates.EmitStructInitializationInPlace(fieldReinit, fieldPtr);
 						else
