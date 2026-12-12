@@ -352,6 +352,43 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Private lexical releases must survive callable lowering without
+	/// promoting the opaque return owner to a verified transfer.
+	/// </summary>
+	[Theory]
+	[InlineData("Nested", "iteration;second,first", "", 2)]
+	[InlineData("Early", "nested", "nested;", 0)]
+	public void PrivateHeapReleasesCoverLexicalExits(string name, string expectedScopes, string expectedReturns, int expectedJumps)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueLexicalHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[original];
+		Assert.Same(plan, plans[lowered]);
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expectedReturns, string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+
+		var groups = plan.NormalScopeReleases.Values.Select(completion => string.Join(",", completion.ReleasedBackings.Select(owner => owner.Name)))
+			.Distinct(StringComparer.Ordinal).OrderBy(group => group, StringComparer.Ordinal);
+		Assert.Equal(expectedScopes, string.Join(";", groups));
+		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
+		if (expectedJumps != 0)
+		{
+			Assert.Equal("iteration", Assert.Single(Assert.Single(plan.DirectJumpReleases, pair => pair.Key is ContinueStatementSyntax).Value).Name);
+			Assert.Equal("iteration", Assert.Single(Assert.Single(plan.DirectJumpReleases, pair => pair.Key is BreakStatementSyntax).Value).Name);
+		}
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1406,6 +1443,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
 	[InlineData("PartialOpaqueHeapCleanup", "-O0", "10\n90\n11\n20\n91\n21\n20\n81\n91\n21")]
 	[InlineData("PartialOpaqueHeapCleanup", "-O3", "10\n90\n11\n20\n91\n21\n20\n81\n91\n21")]
+	[InlineData("PartialOpaqueLexicalHeapCleanup", "-O0", "30\n61\n60\n31\n30\n61\n60\n70\n70\n70\n31\n40\n80\n41\n40\n80\n41")]
+	[InlineData("PartialOpaqueLexicalHeapCleanup", "-O3", "30\n61\n60\n31\n30\n61\n60\n70\n70\n70\n31\n40\n80\n41\n40\n80\n41")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O0", "10\n90\n11")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O3", "10\n90\n11")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O0", "10\n90\n11\n80\n20\n70\n21")]

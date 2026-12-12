@@ -344,8 +344,7 @@ internal static class MirCleanupActivationVerifier
 		// of other owners, even if their evaluated return origins agree.
 		if (privateReleaseCandidates is not null)
 		{
-			exitCleanup = exits.Where(pair => pair.Key.Target is null)
-				.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.Where(owner =>
+			exitCleanup = exits.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.Where(owner =>
 					owner.ReleasesBacking && owner.DestroysValue && privateReleaseCandidates.Contains(owner.Local)).ToImmutableArray());
 		}
 		else

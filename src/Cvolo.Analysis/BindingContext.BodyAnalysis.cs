@@ -895,13 +895,10 @@ public sealed partial class BindingContext
 				// A changed evidence set cannot authorize a release. Unlike
 				// a full published transfer plan, this speculative subset
 				// may remain unavailable on the compatibility path.
-				if (ProjectPrivateBackingReleases(input, effects) is not { } releases)
+				if (ProjectPrivateBackingReleases(input, effects) is not { } projection)
 					continue;
 
-				partial = new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
-					ImmutableDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>.Empty,
-					ImmutableDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>.Empty,
-					ImmutableDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary>.Empty) { PartialTerminalReleases = releases };
+				partial = projection;
 				privatePlans.Add(input, partial);
 			}
 
@@ -912,40 +909,86 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Maps only independently verified releases to unsplit source
-	/// return sites. No returned owner is selected by this projection.
+	/// Maps independently verified releases to unsplit source exits.
+	/// No returned owner is selected and the provisional graph is not
+	/// published. Every nonempty edge must have an executable source site.
 	/// </summary>
-	private static IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? ProjectPrivateBackingReleases(
-		ScalarHirBuilder.Publication input, MirCallEffects? effects)
+	private static VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects)
 	{
-		if (MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not { } releases || releases.Count != input.HeapReturnSites.Count)
+		if (MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not { } verified)
 			return null;
 
-		var result = new Dictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
-		foreach (var (site, owners) in releases)
+		var graph = verified.Graph;
+		var releases = verified.Releases;
+		var returns = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
+		foreach (var block in graph.Blocks)
 		{
-			if (!input.HeapReturnSites.TryGetValue(site, out var identity) || identity.Arm != ScalarHirBuilder.HeapReturnArm.Single
-				|| identity.PredecessorStatements is not null || owners.Any(owner => !input.HeapOwners.ContainsKey(owner))
-				|| !result.TryAdd(identity.Syntax, owners.Select(owner => input.HeapOwners[owner]).ToArray()))
-				return null;
+			if (block.Terminator is MirReturn returned)
+			{
+				if (returned.SourceReturn is not { } site || !input.HeapReturnSites.TryGetValue(site, out var identity)
+					|| identity.Arm != ScalarHirBuilder.HeapReturnArm.Single || identity.PredecessorStatements is not null
+					|| ProjectPrivateEdgeReleases(input, releases, new MirExitSite(block.Id, null)) is not { } owners
+					|| !returns.TryAdd(identity.Syntax, owners))
+					return null;
+			}
+
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				if (releases.TryGetValue(new MirExitSite(block.Id, edge.Target), out var owners) && !owners.IsEmpty
+					&& edge.CompletedScope is null && block.Terminator is not MirGoto { SourceJump: not null })
+					return null;
+			}
 		}
 
-		return result;
+		if (returns.Count != input.HeapReturnSites.Count || returns.Count != input.Body.Operations.OfType<HirReturn>().Count()
+			|| ProjectVerifiedDirectJumps(input, graph, releases) is not { } jumps
+			|| ProjectVerifiedScopeCompletions(input, graph, releases) is not { } completions)
+			return null;
+
+		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
+			jumps, completions, ImmutableDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary>.Empty)
+		{
+			PartialTerminalReleases = returns.ToImmutable()
+		};
+	}
+
+	/// <summary>
+	/// Recovers source identities from the independently checked symbolic
+	/// obligations. An absent edge is not evidence for an empty release.
+	/// </summary>
+	private static IReadOnlyList<VariableDeclarationSyntax>? ProjectPrivateEdgeReleases(ScalarHirBuilder.Publication publication,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases, MirExitSite site)
+	{
+		if (!releases.TryGetValue(site, out var owners))
+			return null;
+
+		var result = new List<VariableDeclarationSyntax>();
+		foreach (var owner in owners)
+		{
+			if (!owner.ReleasesBacking || !owner.DestroysValue || !publication.HeapOwners.TryGetValue(owner.Local, out var declaration)
+				|| result.Contains(declaration, ReferenceEqualityComparer.Instance))
+				return null;
+
+			result.Add(declaration);
+		}
+
+		return result.AsReadOnly();
 	}
 
 	/// <summary>
 	/// The final jump edge supplies its own releases, independently of
 	/// any intermediate cleanup boundaries on the same source transfer.
 	/// </summary>
-	private static IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? ProjectVerifiedDirectJumps(ScalarHirBuilder.Publication publication, MirBody graph)
+	private static IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? ProjectVerifiedDirectJumps(ScalarHirBuilder.Publication publication, MirBody graph,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null)
 	{
 		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
 			return null;
 
 		var result = ImmutableDictionary.CreateBuilder<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
-		foreach (var jump in graph.Blocks.Select(block => block.Terminator).OfType<MirGoto>())
+		foreach (var block in graph.Blocks)
 		{
-			if (jump.SourceJump is not { } site)
+			if (block.Terminator is not MirGoto { SourceJump: { } site } jump)
 				continue;
 
 			if (!publication.HeapJumpSites.TryGetValue(site, out var syntax)
@@ -954,7 +997,9 @@ public sealed partial class BindingContext
 				|| syntax is not (BreakStatementSyntax or ContinueStatementSyntax))
 				return null;
 
-			var released = ProjectBackingReleases(publication, graph, jump.Edge.CleanupOperations);
+			var released = privateReleases is null
+				? ProjectBackingReleases(publication, graph, jump.Edge.CleanupOperations)
+				: ProjectPrivateEdgeReleases(publication, privateReleases, new MirExitSite(block.Id, jump.Edge.Target));
 			if (released is null || !result.TryAdd(syntax, released))
 				return null;
 		}
@@ -1060,15 +1105,16 @@ public sealed partial class BindingContext
 	/// programs. A source declaration survives container reconstruction;
 	/// neither names nor source spans identify an activation.
 	/// </summary>
-	private static IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>? ProjectVerifiedScopeCompletions(ScalarHirBuilder.Publication publication, MirBody graph)
+	private static IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>? ProjectVerifiedScopeCompletions(ScalarHirBuilder.Publication publication, MirBody graph,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null)
 	{
 		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
 			return null;
 
 		var result = ImmutableDictionary.CreateBuilder<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>(ReferenceEqualityComparer.Instance);
 		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
-		var completions = graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator))
-			.Where(edge => edge.CompletedScope.HasValue).GroupBy(edge => edge.CompletedScope!.Value);
+		var completions = graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator).Select(edge => (Block: block.Id, Edge: edge)))
+			.Where(pair => pair.Edge.CompletedScope.HasValue).GroupBy(pair => pair.Edge.CompletedScope!.Value);
 		foreach (var completionEdges in completions)
 		{
 			var owners = new List<VariableDeclarationSyntax>();
@@ -1082,19 +1128,29 @@ public sealed partial class BindingContext
 
 			var complete = true;
 			IReadOnlyList<VariableDeclarationSyntax>? verifiedReleases = null;
-			foreach (var edge in completionEdges)
+			foreach (var (block, edge) in completionEdges)
 			{
-				var released = ProjectBackingReleases(publication, graph, edge.CleanupOperations);
+				var released = privateReleases is null
+					? ProjectBackingReleases(publication, graph, edge.CleanupOperations)
+					: ProjectPrivateEdgeReleases(publication, privateReleases, new MirExitSite(block, edge.Target));
 				if (released is null || released.Any(owner => !owners.Contains(owner, ReferenceEqualityComparer.Instance)))
 					return null;
 
 				// All invocations of one shared action must agree. A dormant
 				// or differently activated route cannot authorize its copies.
-				complete &= owners.SequenceEqual(released, ReferenceEqualityComparer.Instance);
+				if (privateReleases is null)
+				{
+					complete &= owners.SequenceEqual(released, ReferenceEqualityComparer.Instance);
+				}
+				else if (verifiedReleases is not null && !verifiedReleases.SequenceEqual(released, ReferenceEqualityComparer.Instance))
+				{
+					return null;
+				}
+
 				verifiedReleases ??= released;
 			}
 
-			if (!complete || verifiedReleases is null)
+			if (!complete || verifiedReleases is null || privateReleases is not null && verifiedReleases.Count == 0)
 				continue;
 
 			var identities = owners.Select(owner => owner.CleanupOrigin ?? owner).ToImmutableArray();

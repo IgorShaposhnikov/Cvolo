@@ -48,7 +48,7 @@ internal static class MirStructuralVerifier
 	}
 
 	/// <summary>
-	/// Queries a strict subset of terminal release obligations. This
+	/// Queries a strict subset of lexical and terminal release obligations. This
 	/// cannot certify a complete graph or publish a transfer selection.
 	/// Root-only scalar-field allocations that are never addressed
 	/// cannot be reached through any of the admitted operand forms.
@@ -61,7 +61,6 @@ internal static class MirStructuralVerifier
 			|| !body.CaptureSlots.IsEmpty || !body.CleanupActions.IsEmpty
 			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not HirReferenceShape
 			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type))
-			|| body.Scopes.Any(scope => scope.Id != body.RootScope && !scope.OwnedCleanup.IsEmpty)
 			|| body.Locals.Any(local => !local.IsHeapAllocated && MirTypeContracts.IsOwned(local.Type, body.StorageShapes)))
 			return false;
 
