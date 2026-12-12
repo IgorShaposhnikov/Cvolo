@@ -887,6 +887,58 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// An opaque ordinary call can reach scalar stack slots without
+	/// reaching an acquired heap backing. Require its exact local
+	/// implementation signature and the evaluated loan roots, not just
+	/// the declared readonly or mutable capability. All other exposed
+	/// storage remains a barrier. This is not a non-retention summary.
+	/// </summary>
+	internal bool IsDisjointScalarLoanInvocation(MirBody caller, MirInvoke call, MirReferenceOrigins origins)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision) || caller.AllowsUnsafe || caller.Scopes.Any(scope => scope.IsUnsafe)
+			|| caller.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			|| call.Receiver is not null || call.Selection.Kind != CallableKind.Free
+			|| call.Selection.IsNative || call.Selection.IsDelegate || call.Selection.IsVariadic || call.Selection.Intrinsic is not null
+			|| !(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
+			|| origins.ExposedStorage.Any(local => !IsPrivateScalar(local)))
+			return false;
+
+		var signature = call.Selection.Signature;
+		var targets = _sources.Values.Where(source => source.Signature.Callable.Equals(signature.Callable)).Take(2).ToArray();
+		if (targets.Length != 1 || targets[0] is not { AllowsUnsafe: false, NativeExport: null, Receiver: null } target
+			|| target.Operations.OfType<HirBlock>().Any(block => block.IsUnsafe)
+			|| !target.Signature.ReturnType.Equals(signature.ReturnType)
+			|| !target.Signature.Parameters.SequenceEqual(signature.Parameters)
+			|| call.Arguments.Length != signature.Parameters.Length)
+			return false;
+
+		var hasLoan = false;
+		for (var index = 0; index < signature.Parameters.Length; index++)
+		{
+			var parameter = signature.Parameters[index];
+			if (parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+				continue;
+
+			if (parameter.PassingMode is not (HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
+				|| caller.StorageShapes.GetValueOrDefault(parameter.Type) is not HirReferenceShape reference
+				|| !ScalarPrimitiveFacts.IsScalar(reference.Referent)
+				|| !origins.Values.TryGetValue(call.Arguments[index], out var fact) || !IsExactLocalLoan(fact)
+				|| !IsPrivateScalar(fact.Roots.Single()) || !origins.ExposedStorage.Contains(fact.Roots.Single()))
+				return false;
+
+			hasLoan = true;
+		}
+
+		return hasLoan;
+
+		bool IsPrivateScalar(HirLocalId id)
+		{
+			var local = caller.Locals[id.Ordinal];
+			return !local.IsParameter && !local.IsHeapAllocated && ScalarPrimitiveFacts.IsScalar(local.Type);
+		}
+	}
+
+	/// <summary>
 	/// An evaluated local delegate preserves backing only with a closed
 	/// non-retaining implementation, unexposed descriptor slot and checked
 	/// capture context. Scalar snapshot arguments cannot carry new loans.
