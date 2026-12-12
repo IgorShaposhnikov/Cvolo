@@ -88,46 +88,79 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Checked slice element borrows retain the entire current array
-	/// reservation. Sibling arrays and heap objects are released; an
-	/// equal element type does not authorize transferring another array.
+	/// Checked slice accesses in a legal reference-returning callable
+	/// do not justify retaining an unrelated array. Returning an element
+	/// of a local heap slice is still outside the source escape contract.
 	/// </summary>
 	[Theory]
-	[InlineData("Choose", 2)]
-	[InlineData("Copy", 1)]
-	[InlineData("Object", 1)]
-	public void HeapSliceReturnsTransferOnlySelectedBacking(string function, int exits)
+	[InlineData("Object", true)]
+	[InlineData("Incoming", false)]
+	public void HeapSlicesAreReleasedOnIndependentReferenceReturns(string function, bool transfersObject)
 	{
 		var (hir, graph) = Lower("Memory/HeapSliceReturnCleanup.cvl", function);
 		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
 		Assert.Equal(3, owners.Length);
-		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
-		Assert.Equal(exits, returns.Length);
-
-		foreach (var block in returns)
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(block.Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		Assert.Equal(transfersObject ? 1 : 0, returned.TransferredBackings.Length);
+		if (transfersObject)
 		{
-			var returned = Assert.IsType<MirReturn>(block.Terminator);
-			Assert.True(returned.HasExactBackingSelection);
 			var selected = Assert.Single(returned.TransferredBackings);
 			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]);
-			Assert.Contains(owner.Local, owners.Take(function == "Choose" ? 2 : 1).Select(item => item.Local));
-			Assert.Equal(function == "Object" ? HirHeapKind.Object : HirHeapKind.Array, owner.Kind);
-			Assert.Equal(owners.Reverse().Where(item => item.Local != owner.Local).Select(item => (HirLocalId?)item.Local),
-				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
-
-			var release = returned.CleanupOperations.First(step => step.Step.Kind == MirDropStepKind.ReleaseBacking
-				&& step.Local == owners.First(item => item.Local != owner.Local).Local);
-			var forged = returned with { TransferredBackings = [release.Reservation!.Value] };
-			var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = forged }) };
-			Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
+			Assert.Equal(owners[0].Local, owner.Local);
+			Assert.Equal(HirHeapKind.Object, owner.Kind);
 
 			var omitted = returned with { TransferredBackings = [] };
 			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = omitted }) }, out _));
 		}
 
-		var guards = graph.Blocks.Select(block => block.Terminator).OfType<MirSliceBoundsBranch>().ToArray();
+		var releases = returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).ToArray();
+		Assert.Equal(owners.Reverse().Where(item => !transfersObject || item.Local != owners[0].Local).Select(item => (HirLocalId?)item.Local),
+			releases.Select(step => step.Local));
+		var array = releases.First(step => owners.Any(owner => owner.Local == step.Local && owner.Kind == HirHeapKind.Array));
+		var forged = returned with { TransferredBackings = [array.Reservation!.Value] };
+		Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = forged }) }, out _));
+
+		var guards = graph.Blocks.Select(candidate => candidate.Terminator).OfType<MirSliceBoundsBranch>().ToArray();
 		Assert.NotEmpty(guards);
 		Assert.All(guards, guard => Assert.Equal(MirTrapKind.Bounds, Assert.IsType<MirTrap>(graph.Blocks[guard.Invalid.Target.Ordinal].Terminator).Kind));
+	}
+
+	/// <summary>
+	/// The published slice descriptor and its checked address depend on
+	/// the current backing activation. Releasing it expires an already
+	/// evaluated descriptor; a new activation cannot revive that value.
+	/// </summary>
+	[Fact]
+	public void PublishedHeapSliceOriginsExpireWithBacking()
+	{
+		var (_, graph) = Lower("Memory/HeapSliceReturnCleanup.cvl", "Object");
+		var guard = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirSliceBoundsBranch>());
+		var publicationBlock = Assert.Single(graph.Blocks, block => block.Instructions.OfType<MirHeapPublish>().Any(publish =>
+			graph.Blocks[publish.Allocation.Block.Ordinal].Instructions[publish.Allocation.Ordinal] is MirHeapReserve { Kind: HirHeapKind.Array }));
+		var publication = Assert.Single(publicationBlock.Instructions.OfType<MirHeapPublish>(), publish =>
+			graph.Blocks[publish.Allocation.Block.Ordinal].Instructions[publish.Allocation.Ordinal] is MirHeapReserve { Kind: HirHeapKind.Array });
+		var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[publication.Allocation.Block.Ordinal].Instructions[publication.Allocation.Ordinal]);
+		var origins = MirReferenceOrigins.Empty.Apply(graph, publicationBlock, publicationBlock.Instructions.IndexOf(publication));
+		Assert.Equal(owner.Local, Assert.Single(origins.Locals[owner.Local].Roots));
+		Assert.True(origins.Locals[owner.Local].IsComplete);
+
+		var readBlock = graph.Blocks[guard.Slice.Block.Ordinal];
+		Assert.IsType<MirRead>(readBlock.Instructions[guard.Slice.Ordinal]);
+		origins = origins.Apply(graph, readBlock, guard.Slice.Ordinal);
+		var addressBlock = graph.Blocks[guard.Valid.Target.Ordinal];
+		var address = Assert.Single(addressBlock.Instructions.OfType<MirSliceAddress>());
+		var place = new MirPlaceId(addressBlock.Id, addressBlock.Instructions.IndexOf(address));
+		Assert.Equal(owner.Local, Assert.Single(origins.Resolve(graph, place)!));
+
+		var ended = ImmutableHashSet.Create(owner.Local);
+		var expired = origins.EndStorage(ended, ended);
+		Assert.True(expired.Values[guard.Slice].MayBeExpired);
+		Assert.Null(expired.Resolve(graph, place));
+		expired = expired.Apply(graph, publicationBlock, publicationBlock.Instructions.IndexOf(publication));
+		Assert.True(expired.Values[guard.Slice].MayBeExpired);
+		Assert.Null(expired.Resolve(graph, place));
 	}
 
 	/// <summary>

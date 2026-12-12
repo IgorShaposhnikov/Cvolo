@@ -637,9 +637,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "CopyIncoming")]
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "CopyGlobal")]
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "BuildPair")]
-	[InlineData("HeapSliceReturnCleanup", "Choose")]
-	[InlineData("HeapSliceReturnCleanup", "Copy")]
 	[InlineData("HeapSliceReturnCleanup", "Object")]
+	[InlineData("HeapSliceReturnCleanup", "Incoming")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution);
@@ -861,8 +860,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalHeapReturnCleanup", "-O3", "90\n10\n90\n20\n80\n30")]
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O0", "90\n20\n80\n30\n70\n30")]
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
-	[InlineData("HeapSliceReturnCleanup", "-O0", "90\n90\n80\n70")]
-	[InlineData("HeapSliceReturnCleanup", "-O3", "90\n90\n80\n70")]
+	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
+	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O0", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O3", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredDeferHeapReturnCleanup", "-O0", "80\n70\n90\n10")]
@@ -960,6 +959,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("MoveFail", "Use of moved variable 'r1'")]
 	[InlineData("BorrowFail", "Cannot borrow 'p' because an incompatible borrow is already active")]
 	[InlineData("DanglingFail", "Cannot return reference to local variable 'p'")]
+	[InlineData("HeapSliceDirectReturnFail", "reference 'values' targets local variable 'values' (dangling reference)")]
+	[InlineData("HeapSliceAliasReturnFail", "Cannot return reference to local variable 'copied'")]
 	[InlineData("MoveHeapArrayFail", "Use of moved variable 'buffer'")]
 	public void SafetyRejections(string caseName, string expectedError)
 	{

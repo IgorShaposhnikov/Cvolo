@@ -783,7 +783,7 @@ internal static class MirStructuralVerifier
 			bool VerifyBackingReturn(MirPlaceId selected, MirValueInstruction resultValue)
 			{
 				var use = block.Instructions.Length;
-				if (Allocation(selected, use) is not { } reservation
+				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
 					|| !scopePath.Any(scope => scopes[scope].OwnedCleanup.Contains(reservation.Local)) || IsOwned(reservation.Type))
 					return false;
 
@@ -810,11 +810,9 @@ internal static class MirStructuralVerifier
 				return resultValue switch
 				{
 					MirBorrow borrow => Place(borrow.Place, use) is { } referent && reference.Referent.Equals(referent.Type)
-						&& (reservation.Kind == HirHeapKind.Array
-							? referent is MirSliceAddress && reference.Referent.Equals(reservation.AllocatedType)
-							: MirDirectPlace.Resolve(body, borrow.Place) is { } direct
-								&& direct.Local == reservation.Local && direct.RootType.Equals(reservation.Type)
-								&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)),
+						&& MirDirectPlace.Resolve(body, borrow.Place) is { } direct
+						&& direct.Local == reservation.Local && direct.RootType.Equals(reservation.Type)
+						&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field),
 					MirRead read => Place(read.Place, use) is MirLocalAddress slot
 						&& GetLocal(slot.Local) is { IsParameter: false, IsHeapAllocated: false }
 						&& slot.Type.Equals(resultValue.Type),

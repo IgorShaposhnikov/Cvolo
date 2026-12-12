@@ -1,6 +1,6 @@
 /// <summary>
-/// Feature: Returning a checked heap-slice element transfers the entire
-/// selected array backing, and releases sibling arrays and objects.
+/// Feature: Local heap slices are released on legal object and external
+/// reference returns, even when their elements were accessed.
 /// </summary>
 using System;
 
@@ -22,32 +22,6 @@ extension Resource
 	}
 }
 
-unbound ref int Choose(bool chooseFirst, int index)
-{
-	var int[] first = heap int[3];
-	var int[] second = heap int[3];
-	var Resource unrelated = heap Resource { Id: 90 };
-	first[0] = 10;
-	second[0] = 20;
-	if (chooseFirst)
-	{
-		return ref first[index];
-	}
-
-	return ref second[index];
-}
-
-unbound ref int Copy(int index)
-{
-	var int[] selected = heap int[3];
-	var int[] unrelatedArray = heap int[3];
-	var Resource unrelated = heap Resource { Id: 80 };
-	selected[0] = 30;
-	unrelatedArray[0] = 40;
-	ref copied = ref selected[index];
-	return copied;
-}
-
 unbound ref Point Object()
 {
 	var Point selected = heap Point { X: 50 };
@@ -57,20 +31,23 @@ unbound ref Point Object()
 	return ref selected;
 }
 
+unbound ref Point Incoming(ref Point incoming)
+{
+	var int[] first = heap int[3];
+	var int[] second = heap int[3];
+	var Resource unrelated = heap Resource { Id: 80 };
+	first[0] = 10;
+	second[0] = 20;
+	return incoming;
+}
+
 int main()
 {
-	ref first = Choose(true, 0);
-	if (first != 10)
+	ref point = Object();
+	if (point.X != 50)
 		return 1;
 
-	ref second = Choose(false, 0);
-	if (second != 20)
-		return 2;
-
-	ref copied = Copy(0);
-	if (copied != 30)
-		return 3;
-
-	ref point = Object();
-	return point.X == 50 ? 0 : 4;
+	Point input = Point { X: 30 };
+	ref existing = Incoming(ref input);
+	return existing.X == 30 ? 0 : 2;
 }
