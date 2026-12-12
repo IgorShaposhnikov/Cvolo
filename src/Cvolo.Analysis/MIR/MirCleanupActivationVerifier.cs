@@ -615,11 +615,21 @@ internal static class MirCleanupActivationVerifier
 				return IsConfinedStore(install.Destination, install.Staged);
 
 			case MirDeferRegister registration:
-				// The bounded transfer proof admits scalar snapshots only.
-				// Captured descriptors or owners need an independent retention
-				// contract for the action's registration and invocation storage.
-				return registration.Captures.All(capture => ScalarPrimitiveFacts.IsScalar(body.Locals[capture.Ordinal].Type))
-					&& registration.Snapshots.All(snapshot => snapshot.Destination is null);
+				// Each independent resource is transferred to a distinct action
+				// slot. Routing and owner activation verify the matching take
+				// and drop; a reference-bearing snapshot is not admitted here.
+				return registration.Captures.All(capture => ScalarPrimitiveFacts.IsScalar(body.Locals[capture.Ordinal].Type)
+					|| IsIndependentOwner(capture) && registration.Snapshots.Any(snapshot => snapshot.Local == capture && snapshot.Destination.HasValue))
+					&& registration.Snapshots.All(snapshot => snapshot.Destination is { } destination
+						? IsIndependentOwner(snapshot.Local) && IsIndependentOwner(destination) && !CarriesOrigin(snapshot.Value)
+						: ScalarPrimitiveFacts.IsScalar(body.Locals[snapshot.Local.Ordinal].Type));
+
+			case MirStageMove move:
+				return !move.RuntimeSelected && body.Blocks[move.Source.Block.Ordinal].Instructions[move.Source.Ordinal] is MirLocalAddress source
+					&& IsIndependentOwner(source.Local);
+
+			case MirTakeDeferOwner take:
+				return IsIndependentOwner(take.Source);
 
 			case MirHeapInitializeField field:
 				// Heap objects admitted by the transfer contract contain
@@ -632,6 +642,12 @@ internal static class MirCleanupActivationVerifier
 
 			default:
 				return true;
+		}
+
+		bool IsIndependentOwner(HirLocalId local)
+		{
+			var storage = body.Locals[local.Ordinal];
+			return !storage.IsHeapAllocated && HirDeferOwnerCapture.SupportsBackingIndependentCapture(storage.Type, body.StorageShapes);
 		}
 
 		bool CarriesOrigin(MirValueId value)

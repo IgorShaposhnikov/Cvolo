@@ -688,6 +688,17 @@ internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destin
 	}
 
 	/// <summary>
+	/// A whole resource with scalar fields carries its own destruction
+	/// obligation but cannot retain an independently allocated backing.
+	/// The bounded heap-return proof admits only this owner capture shape.
+	/// </summary>
+	internal static bool SupportsBackingIndependentCapture(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return shapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } structure
+			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+	}
+
+	/// <summary>
 	/// Counts independently tracked owning fields in declaration preorder.
 	/// Only finite scalar/resource struct trees are admitted. A custom
 	/// destructor is a whole-resource leaf, not a source of child flags.

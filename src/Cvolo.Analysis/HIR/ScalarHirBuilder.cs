@@ -1041,7 +1041,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		return AddLocal(name, type.Identity, syntax, isParameter, isMutable, out local);
 	}
 
-	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local, bool isHeapAllocated = false)
+	private bool AddLocal(string name, TypeIdentity type, SyntaxNode syntax, bool isParameter, bool isMutable, out HirLocal local, bool isHeapAllocated = false, bool isDeferInvocationSlot = false)
 	{
 		local = new HirLocal(new HirLocalId(_revision, _locals.Count), type, Origin(syntax), isParameter, isMutable)
 		{
@@ -1053,8 +1053,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		};
 		// The legacy emitter still addresses local backing flags by name.
 		// Distinct HIR identities alone cannot make a reused name safe
-		// until the backend consumes those identities directly.
-		if (inferBackingTransfers && !_inferenceLocalNames.TryAdd(name, syntax)
+		// until the backend consumes those identities directly. A verified
+		// defer invocation slot is the non-heap destination of its synthetic
+		// registration capture, not a second named allocation obligation.
+		if (inferBackingTransfers && !isDeferInvocationSlot && !_inferenceLocalNames.TryAdd(name, syntax)
 			&& !(_replayingHeapReturnSuffix && syntax is VariableDeclarationSyntax
 				&& ReferenceEquals(_inferenceLocalNames[name], syntax)))
 			return false;
@@ -1183,7 +1185,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 						continue;
 
 					if (!CanTransportDeferOwner(source)
-						|| !AddLocal(slots[index].Name, source.Type, slots[index], false, false, out var destination))
+						|| !AddLocal(slots[index].Name, source.Type, slots[index], false, false, out var destination, isDeferInvocationSlot: true))
 						return null;
 
 					transfers.Add(new HirDeferOwnerCapture(source.Id, destination.Id));
