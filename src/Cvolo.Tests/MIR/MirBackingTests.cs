@@ -389,6 +389,31 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Distinguishes failed provisional HIR capture, symbolic inference
+	/// and strict lowering before checking the published transfer plan.
+	/// </summary>
+	[Theory]
+	[InlineData("Memory/InferredDeferHeapReturnCleanup.cvl", "Build")]
+	[InlineData("Memory/InferredTargetedDeferHeapReturnCleanup.cvl", "Counted")]
+	[InlineData("Memory/InferredTargetedDeferHeapReturnCleanup.cvl", "Stacked")]
+	public void DeferBackingInferencePassesEachVerificationBoundary(string fixture, string function)
+	{
+		var (_, context) = AnalyzeProject(fixture);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var provisional = builder.Build(declaration, callable);
+		Assert.True(provisional is not null, $"Provisional HIR capture failed for {function}.");
+		var inferred = MirLowerer.InferBackingTransfers(provisional!.Body, out var failure);
+		Assert.True(inferred.HasValue, failure);
+		Assert.True(context.HasInferredHeapReturnPlan(declaration), $"Verified backing inference was not published for {function}.");
+	}
+
+	/// <summary>
 	/// Counted and stacked targeted actions drain before the callable
 	/// return, transporting the same staged reference through each pop.
 	/// Their heap allocations belong to the action activation, not the

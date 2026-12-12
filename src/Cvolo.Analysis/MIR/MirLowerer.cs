@@ -136,6 +136,16 @@ internal sealed class MirLowerer
 	/// </summary>
 	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, MirCallEffects? effects = null)
 	{
+		return InferBackingTransfers(source, out _, effects);
+	}
+
+	/// <summary>
+	/// Reports the failing verification boundary without publishing a
+	/// provisional graph or a partial backing selection.
+	/// </summary>
+	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, out string? failure, MirCallEffects? effects = null)
+	{
+		failure = null;
 		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
 			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
@@ -143,7 +153,10 @@ internal sealed class MirLowerer
 				|| operation is HirDefer defer && (!defer.OwnerCaptures.IsEmpty
 					|| defer.Captures.Any(capture => !ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type))))
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
+		{
+			failure = "Provisional HIR failed the backing inference contract.";
 			return null;
+		}
 
 		try
 		{
@@ -151,7 +164,10 @@ internal sealed class MirLowerer
 			var selected = new Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>();
 			var callerEffects = effects?.ForBackingInferenceCaller(source);
 			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out _, effects: callerEffects, inferredTransfers: selected))
+			{
+				failure = "Provisional MIR failed symbolic backing verification.";
 				return null;
+			}
 
 			var returns = new Dictionary<HirOperationId, ImmutableArray<HirLocalId>>();
 			foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn))
@@ -160,12 +176,18 @@ internal sealed class MirLowerer
 				if (returned.SourceReturn is not { } site || !selected.TryGetValue(block.Id, out var reservations)
 					|| !returns.TryAdd(site, reservations.Select(reservation =>
 						((MirHeapReserve)graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local).ToImmutableArray()))
+				{
+					failure = "An inferred terminal backing set has no unique source return.";
 					return null;
+				}
 			}
 
 			var sourceReturns = source.Operations.OfType<HirReturn>().ToArray();
 			if (returns.Count != sourceReturns.Length || sourceReturns.Any(returned => !returns.ContainsKey(returned.Id)))
+			{
+				failure = "Not every source return has a verified terminal backing set.";
 				return null;
+			}
 
 			var checkedSource = source with
 			{
@@ -173,10 +195,16 @@ internal sealed class MirLowerer
 					? returned with { TransferredBackings = returns[returned.Id] } : operation).ToImmutableArray()
 			};
 			var checkedEffects = effects?.ForBackingInferenceCaller(checkedSource);
-			return Lower(new HirConcreteBody(checkedSource), checkedEffects) is MirLoweredBody lowered ? (checkedSource, lowered.Body) : null;
+			var result = Lower(new HirConcreteBody(checkedSource), checkedEffects);
+			if (result is MirLoweredBody lowered)
+				return (checkedSource, lowered.Body);
+
+			failure = result is MirUnavailableBody unavailable ? unavailable.Reason : "Strict backing lowering failed.";
+			return null;
 		}
-		catch (UnsupportedOperation)
+		catch (UnsupportedOperation error)
 		{
+			failure = error.Message;
 			return null;
 		}
 	}
