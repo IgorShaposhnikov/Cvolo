@@ -255,6 +255,42 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An opaque scalar invocation before acquisition does not receive
+	/// local backing. The same invocation with an active reservation or
+	/// a borrowed argument must still require non-retention evidence.
+	/// </summary>
+	[Theory]
+	[InlineData("Before")]
+	[InlineData("AfterCompletedScope")]
+	public void OpaqueScalarInvocationWithoutActiveBackingAllowsExactTransfer(string functionName)
+	{
+		var (_, context) = AnalyzeProject("Memory/IsolatedOpaqueHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		var selection = Assert.Single(plan.Returns).Value;
+		Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+		Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+
+		if (functionName == "AfterCompletedScope")
+			Assert.Equal("prior", Assert.Single(plan.NormalScopeReleases.Keys).Name);
+
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>());
+		Assert.False(effects.ProvesBackingPreservingCall(graph, call));
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+		foreach (var name in new[] { "WithActiveBacking", "WithBorrowedArgument", "WithExposedStorage" })
+		{
+			var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+			Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		}
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1307,6 +1343,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
 	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
+	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O0", "10\n90\n11\n80\n20\n70\n21")]
+	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O3", "10\n90\n11\n80\n20\n70\n21")]
 	[InlineData("TerminalHeapReleaseOrder", "-O0", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("TerminalHeapReleaseOrder", "-O3", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("GenericHeapReturnCleanup", "-O0", "90\n10\n80\n20")]

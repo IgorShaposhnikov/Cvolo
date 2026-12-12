@@ -869,6 +869,24 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Checks the actual transport and caller revision of an opaque
+	/// invocation that receives no local storage. Its caller must also
+	/// prove that no backing is active at this position. This is not a
+	/// callee effect summary: ordinary unknown-call invalidation remains.
+	/// </summary>
+	internal bool IsIsolatedScalarInvocation(MirBody caller, MirInvoke call, MirReferenceOrigins origins)
+	{
+		return _sources.ContainsKey(caller.SourceRevision)
+			&& !caller.AllowsUnsafe && caller.Scopes.All(scope => !scope.IsUnsafe)
+			&& origins.ExposedStorage.IsEmpty
+			&& caller.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			&& call.Receiver is null && call.Selection.Kind == CallableKind.Free
+			&& !call.Selection.IsNative && !call.Selection.IsDelegate && !call.Selection.IsVariadic
+			&& call.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			&& (ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity));
+	}
+
+	/// <summary>
 	/// An evaluated local delegate preserves backing only with a closed
 	/// non-retaining implementation, unexposed descriptor slot and checked
 	/// capture context. Scalar snapshot arguments cannot carry new loans.

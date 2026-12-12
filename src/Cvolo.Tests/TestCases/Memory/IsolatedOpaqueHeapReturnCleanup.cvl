@@ -1,0 +1,89 @@
+/// <summary>
+/// Feature: An opaque scalar-only invocation with no active backing
+/// and no exposed local storage permits subsequent exact heap transfer.
+/// Active backing, borrowed operands and exposed slots remain barriers.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value + 1;
+}
+
+void ObserveLoan(ref Point point)
+{
+	Console.WriteLine(point.X);
+}
+
+unbound ref Point Before()
+{
+	val observed = Observe(10);
+	var Point selected = heap Point { X: observed };
+	var Resource unrelated = heap Resource { Id: 90 };
+	return ref selected;
+}
+
+unbound ref Point AfterCompletedScope()
+{
+	{
+		var Resource prior = heap Resource { Id: 80 };
+	}
+
+	val observed = Observe(20);
+	var Point selected = heap Point { X: observed };
+	var Resource unrelated = heap Resource { Id: 70 };
+	return ref selected;
+}
+
+unbound ref Point WithActiveBacking()
+{
+	var Point selected = heap Point { X: 0 };
+	selected.X = Observe(30);
+	return ref selected;
+}
+
+unbound ref Point WithBorrowedArgument()
+{
+	Point local = Point { X: 40 };
+	ref alias = ref local;
+	ObserveLoan(ref alias);
+	var Point selected = heap Point { X: 40 };
+	return ref selected;
+}
+
+unbound ref Point WithExposedStorage()
+{
+	Point local = Point { X: 50 };
+	ref alias = ref local;
+	val observed = Observe(alias.X);
+	var Point selected = heap Point { X: observed };
+	return ref selected;
+}
+
+int main()
+{
+	ref first = Before();
+	Console.WriteLine(first.X);
+	ref second = AfterCompletedScope();
+	Console.WriteLine(second.X);
+	return 0;
+}

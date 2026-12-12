@@ -292,14 +292,15 @@ internal static class MirCleanupActivationVerifier
 						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
 					return false;
 
-				if (exactBackingTransfer && (!VerifyBackingTransferCall(body, instruction, arrays.Origins, effects)
+				if (exactBackingTransfer && (!VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty)
 					|| !VerifyBackingRetention(body, instruction, arrays.Origins)))
 					return false;
 
-				if (block.Terminator is MirReturn)
+				if (exactBackingTransfer || block.Terminator is MirReturn)
 				{
-					// Replay the activation component at this terminal
-					// position as well as the value/origin component.
+					// Replay activation at every exact-transfer position.
+					// An opaque call may precede acquisition in this block
+					// but not after an earlier reservation on the same path.
 					if (instruction is MirStorageBegin begin && trackedStorage.Contains(begin.Local))
 						storage = storage.Add(begin.Local);
 
@@ -676,11 +677,12 @@ internal static class MirCleanupActivationVerifier
 
 	/// <summary>
 	/// An exact backing-transfer body cannot rely on an opaque call
-	/// to keep its allocations private. Closed non-retaining calls may
-	/// use a checked receiver and live local or incoming loans. The
-	/// allocation selection remains a separate return-edge obligation.
+	/// to keep its active allocations private. A scalar-only call at
+	/// a position with no acquired backing or exposed storage needs no
+	/// callee retention assumption. All other calls require evidence.
+	/// The actual allocation selection remains a return-edge obligation.
 	/// </summary>
-	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects)
+	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects, bool noActiveBacking)
 	{
 		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
 			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
@@ -702,7 +704,7 @@ internal static class MirCleanupActivationVerifier
 			return true;
 
 		if (!effects.ProvesBackingPreservingCall(body, call))
-			return false;
+			return noActiveBacking && effects.IsIsolatedScalarInvocation(body, call, origins);
 
 		// A receiver is a place, not the first declared argument. Its
 		// evaluated local root must be known independently of the callee.
