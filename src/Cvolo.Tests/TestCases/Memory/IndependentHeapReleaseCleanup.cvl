@@ -1,7 +1,7 @@
 /// <summary>
 /// Feature: Private release proofs do not require a singleton returned
-/// backing. Closed scalar-field structural iterators use the same
-/// selected receiver effects for exact and release-only cleanup.
+/// backing. Closed or isolated scalar-field structural iterators use
+/// the same selected receiver evidence for exact and release-only cleanup.
 /// </summary>
 using System;
 

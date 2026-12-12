@@ -1,7 +1,7 @@
 /// <summary>
 /// Feature: A directly invoked local free-function delegate can prove
-/// non-retention for a heap return. An opaque target of the same delegate
-/// type must not authorize an exact backing transfer.
+/// non-retention or backing isolation for a heap return. Missing target
+/// identity must not authorize an exact backing transfer.
 /// </summary>
 using System;
 

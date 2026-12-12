@@ -1,7 +1,7 @@
 /// <summary>
-/// Feature: Opaque local lambda calls cannot suppress the independent
-/// backing cleanup when their scalar snapshots or readonly stack
-/// captures do not carry that backing.
+/// Feature: Opaque local lambda calls support exact heap-return
+/// cleanup when their scalar snapshots or readonly stack captures
+/// establish isolation from every local heap backing.
 /// </summary>
 using System;
 

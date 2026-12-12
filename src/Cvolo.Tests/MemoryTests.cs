@@ -247,7 +247,17 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, missing));
 
 		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
-		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.True(context.HasInferredHeapReturnPlan(opaque));
+		var opaqueSelection = Assert.Single(context.PrepareVerifiedHeapCleanupPlans()[opaque].Returns).Value;
+		Assert.Equal("selected", Assert.Single(opaqueSelection.Backings).Name);
+		Assert.Empty(opaqueSelection.ReleasedBackings!);
+
+		var opaqueSource = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(opaque));
+		var opaqueGraph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(opaqueSource, effects)).Body;
+		Assert.Single(opaqueGraph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirDelegateInvoke>());
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(opaqueGraph, effects));
+		var missingOpaque = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Observe"));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(opaqueGraph, missingOpaque));
 	}
 
 	/// <summary>
@@ -277,10 +287,14 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
 		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
 
-		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
-		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
-		var borrowed = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Borrowed");
-		Assert.Null(context.GetDirectHeapReturnPlan(borrowed));
+		foreach (var name in new[] { "Opaque", "Borrowed" })
+		{
+			var isolated = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+			Assert.True(context.HasInferredHeapReturnPlan(isolated));
+			var isolatedSelection = Assert.Single(context.PrepareVerifiedHeapCleanupPlans()[isolated].Returns).Value;
+			Assert.Equal("selected", Assert.Single(isolatedSelection.Backings).Name);
+			Assert.Empty(isolatedSelection.ReleasedBackings!);
+		}
 	}
 
 	/// <summary>
@@ -683,26 +697,32 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// A checked scalar closure context can authorize independent releases
-	/// across an opaque call without claiming a complete backing selection.
+	/// A checked scalar closure context isolated from every heap backing
+	/// permits a complete transfer plan even if its effects remain opaque.
 	/// </summary>
 	[Theory]
 	[InlineData("NoCapture")]
 	[InlineData("Snapshot")]
 	[InlineData("MovedScalar")]
 	[InlineData("Borrowed")]
-	public void PrivateHeapReleasesUseSelectedOpaqueLambdaContexts(string name)
+	public void IsolatedOpaqueLambdaContextsUseExactBackingCleanup(string name)
 	{
 		var (_, context) = AnalyzeProject("Memory/PartialOpaqueLambdaHeapCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
-		Assert.Null(context.GetDirectHeapReturnPlan(function));
-		Assert.False(context.HasInferredHeapReturnPlan(function));
+		Assert.True(context.HasInferredHeapReturnPlan(function));
 
 		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
-		Assert.Empty(plan.Returns);
-		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
-		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+		Assert.Null(plan.PartialTerminalReleases);
+		var selection = Assert.Single(plan.Returns).Value;
+		Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+		Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
 	}
 
 	/// <summary>
@@ -758,13 +778,13 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Structural iteration can use an actual closed receiver definition
-	/// without selecting releases for an opaque iterator implementation.
+	/// Structural iteration uses either closed receiver effects or a
+	/// selected detached iterator's isolation from every heap backing.
 	/// </summary>
 	[Theory]
 	[InlineData("Exact", true, "root", 2)]
 	[InlineData("Partial", false, "iteration,root;root", 1)]
-	[InlineData("Opaque", false, "root", 0)]
+	[InlineData("Opaque", true, "root", 0)]
 	public void HeapReleasesUseSelectedStructuralIteratorEffects(string name, bool exact, string expectedReturns, int expectedJumps)
 	{
 		var (_, context) = AnalyzeProject("Memory/IndependentHeapReleaseCleanup.cvl", prepareExecution: true);
