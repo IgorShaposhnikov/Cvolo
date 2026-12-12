@@ -59,7 +59,7 @@ internal static class MirStructuralVerifier
 	{
 		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.AllowsUnsafe || body.Receiver is not null || body.NativeExport is not null
-			|| !body.CaptureSlots.IsEmpty || !body.CleanupActions.IsEmpty
+			|| !body.CaptureSlots.IsEmpty || body.CleanupActions.Any(action => action.IsCounted || action.IsStacked)
 			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
 			|| MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes)
 			|| !MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType)
@@ -69,7 +69,7 @@ internal static class MirStructuralVerifier
 
 		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
 		if (instructions.Any(instruction => instruction is MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirDelegateInvoke
-			or MirGlobalAddress or MirDeferRegister or MirFinallyActivate))
+			or MirGlobalAddress))
 			return false;
 
 		var addressed = instructions.OfType<MirLocalAddress>().Select(address => address.Local).ToHashSet();

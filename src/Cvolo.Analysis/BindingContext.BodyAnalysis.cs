@@ -548,7 +548,7 @@ public sealed partial class BindingContext
 
 		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
 		{
-			if (privateReleaseInput is { } input && ProjectPrivateBackingReleases(input, effects) is not null)
+			if (privateReleaseInput is { } input && MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
 				_privateReleaseInputs[declaration] = input;
 
 			return false;
@@ -895,7 +895,7 @@ public sealed partial class BindingContext
 				// A changed evidence set cannot authorize a release. Unlike
 				// a full published transfer plan, this speculative subset
 				// may remain unavailable on the compatibility path.
-				if (ProjectPrivateBackingReleases(input, effects) is not { } projection)
+				if (ProjectPrivateBackingReleases(input, effects, declaration) is not { } projection)
 					continue;
 
 				partial = projection;
@@ -913,7 +913,7 @@ public sealed partial class BindingContext
 	/// No returned owner is selected and the provisional graph is not
 	/// published. Every nonempty edge must have an executable source site.
 	/// </summary>
-	private static VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects)
+	private static VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects, FunctionDeclarationSyntax declaration)
 	{
 		if (MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not { } verified)
 			return null;
@@ -935,18 +935,19 @@ public sealed partial class BindingContext
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
 				if (releases.TryGetValue(new MirExitSite(block.Id, edge.Target), out var owners) && !owners.IsEmpty
-					&& edge.CompletedScope is null && block.Terminator is not MirGoto { SourceJump: not null })
+					&& edge.CompletedScope is null && edge.CleanupBoundary is null && block.Terminator is not MirGoto { SourceJump: not null })
 					return null;
 			}
 		}
 
 		if (returns.Count != input.HeapReturnSites.Count || returns.Count != input.Body.Operations.OfType<HirReturn>().Count()
 			|| ProjectVerifiedDirectJumps(input, graph, releases) is not { } jumps
-			|| ProjectVerifiedScopeCompletions(input, graph, releases) is not { } completions)
+			|| ProjectVerifiedScopeCompletions(input, graph, releases) is not { } completions
+			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases) is not { } boundaries)
 			return null;
 
 		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
-			jumps, completions, ImmutableDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary>.Empty)
+			jumps, completions, boundaries)
 		{
 			PartialTerminalReleases = returns.ToImmutable()
 		};
@@ -1014,7 +1015,8 @@ public sealed partial class BindingContext
 	/// is moved across an action, even when the action body is shared.
 	/// </summary>
 	private static IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary>? ProjectVerifiedCleanupBoundaries(
-		ScalarHirBuilder.Publication publication, MirBody graph, FunctionDeclarationSyntax declaration)
+		ScalarHirBuilder.Publication publication, MirBody graph, FunctionDeclarationSyntax declaration,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null)
 	{
 		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision) || declaration.Body is null)
 			return null;
@@ -1045,7 +1047,10 @@ public sealed partial class BindingContext
 				if (edge.CleanupBoundary is not { } boundary)
 					continue;
 
-				var releases = ProjectBackingReleases(publication, graph, edge.CleanupOperations);
+				var exit = new MirExitSite(block.Id, edge.Target);
+				var releases = privateReleases is null
+					? ProjectBackingReleases(publication, graph, edge.CleanupOperations)
+					: ProjectPrivateEdgeReleases(publication, privateReleases, exit);
 				if (releases is null)
 					return null;
 
@@ -1070,7 +1075,7 @@ public sealed partial class BindingContext
 
 				var owners = new List<VariableDeclarationSyntax>();
 				var heapOwners = new List<VariableDeclarationSyntax>();
-				foreach (var obligation in graph.ExitCleanup.GetValueOrDefault(new MirExitSite(block.Id, edge.Target), []))
+				foreach (var obligation in (privateReleases ?? graph.ExitCleanup).GetValueOrDefault(exit, []))
 				{
 					if (!obligation.DestroysValue || !publication.CleanupDeclarations.TryGetValue(obligation.Local, out var owner))
 						return null;

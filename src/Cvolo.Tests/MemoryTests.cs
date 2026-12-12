@@ -418,6 +418,45 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Partial cleanup must use the source cleanup splice and preserve
+	/// the order of actions without publishing an opaque return owner.
+	/// </summary>
+	[Theory]
+	[InlineData("Deferred", "root;root", "innerAction;nested;outerAction")]
+	[InlineData("Protected", "root;root", "cleanup;temporary")]
+	public void PrivateHeapReleasesCoverProtectedExits(string name, string expectedReturns, string expectedScopes)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueProtectedHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		Assert.Empty(plan.Returns);
+		var unsupported = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "BeforeError");
+		Assert.Null(context.GetDirectHeapReturnPlan(unsupported));
+		Assert.False(plans.ContainsKey(unsupported));
+
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expectedReturns, string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+		var scopes = plan.NormalScopeReleases.Keys.Select(owner => owner.Name).OrderBy(owner => owner, StringComparer.Ordinal);
+		Assert.Equal(expectedScopes, string.Join(";", scopes));
+
+		if (name == "Deferred")
+		{
+			var boundary = Assert.Single(plan.RoutedReleases).Value;
+			Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
+			Assert.Equal(boundary.Owners.ToArray(), boundary.ReleasedBackings.ToArray());
+		}
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1476,6 +1515,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueLexicalHeapCleanup", "-O3", "30\n61\n60\n31\n30\n61\n60\n70\n70\n70\n31\n40\n80\n41\n40\n80\n41")]
 	[InlineData("PartialOpaqueDescriptorHeapCleanup", "-O0", "10\n90\n41\n20\n80\n21\n7\n20\n80\n0")]
 	[InlineData("PartialOpaqueDescriptorHeapCleanup", "-O3", "10\n90\n41\n20\n80\n21\n7\n20\n80\n0")]
+	[InlineData("PartialOpaqueProtectedHeapCleanup", "-O0", "10\n80\n70\n60\n90\n11\n10\n80\n70\n60\n90\n11\n20\n71\n81\n91\n21\n20\n81\n91\n21")]
+	[InlineData("PartialOpaqueProtectedHeapCleanup", "-O3", "10\n80\n70\n60\n90\n11\n10\n80\n70\n60\n90\n11\n20\n71\n81\n91\n21\n20\n81\n91\n21")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O0", "10\n90\n11")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O3", "10\n90\n11")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O0", "10\n90\n11\n80\n20\n70\n21")]

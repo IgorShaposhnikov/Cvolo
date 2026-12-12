@@ -223,7 +223,9 @@ internal sealed class MirLowerer
 	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects)
 	{
 		if (effects is null || !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| source.Operations.Any(operation => operation is HirForeach or HirDefer or HirTry))
+			|| source.Operations.Any(operation => operation is HirForeach
+				|| operation is HirDefer defer && defer.Captures.Any(capture => !ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)))
+			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 			return null;
 
 		try

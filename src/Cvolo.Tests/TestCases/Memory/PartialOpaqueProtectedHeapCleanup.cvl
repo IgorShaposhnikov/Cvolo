@@ -1,0 +1,132 @@
+/// <summary>
+/// Feature: Private backing releases follow checked defer and finally
+/// routes even when a different heap owner was exposed to an opaque call.
+/// </summary>
+using System;
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+Result<int, Failure> Check(bool accept)
+{
+	if (accept)
+	{
+		return Result<int, Failure> { Ok: 1 };
+	}
+
+	return Result<int, Failure> { Err: Failure.Failed };
+}
+
+unbound ref Point Deferred(bool early, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource root = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	defer
+	{
+		var Resource outerAction = heap Resource { Id: 60 };
+	}
+
+	{
+		var Resource nested = heap Resource { Id: 70 };
+		defer
+		{
+			var Resource innerAction = heap Resource { Id: 80 };
+		}
+
+		if (early)
+		{
+			return selectedAlias;
+		}
+	}
+
+	return selectedAlias;
+}
+
+unbound ref Point Protected(bool accept, long marker)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource root = heap Resource { Id: 91 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	try
+	{
+		val value = Check(accept);
+		var Resource temporary = heap Resource { Id: 71 };
+	}
+	catch (Failure)
+	{
+		return selectedAlias;
+	}
+	finally
+	{
+		var Resource cleanup = heap Resource { Id: 81 };
+	}
+
+	return selectedAlias;
+}
+
+// The generated checked error jump does not yet carry a private
+// release projection for owners acquired before the failing step.
+unbound ref Point BeforeError(bool accept, long marker)
+{
+	var Point selected = heap Point { X: 30 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	try
+	{
+		var Resource temporary = heap Resource { Id: 72 };
+		val value = Check(accept);
+	}
+	catch (Failure)
+	{
+		return selectedAlias;
+	}
+
+	return selectedAlias;
+}
+
+int main()
+{
+	long marker = 0;
+	ref early = Deferred(true, marker);
+	Console.WriteLine(early.X);
+	ref normal = Deferred(false, marker);
+	Console.WriteLine(normal.X);
+	ref success = Protected(true, marker);
+	Console.WriteLine(success.X);
+	ref failed = Protected(false, marker);
+	Console.WriteLine(failed.X);
+	return 0;
+}
