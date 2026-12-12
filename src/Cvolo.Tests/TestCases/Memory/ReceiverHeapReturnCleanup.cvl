@@ -1,0 +1,90 @@
+/// <summary>
+/// Feature: Closed receiver calls and independent local or incoming
+/// loans preserve the exact backing obligations on a reference return.
+/// Opaque receiver calls cannot authorize an exact transfer.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+extension Point
+{
+	void SetX(refvar this, int value)
+	{
+		X = value;
+	}
+
+	void ForwardX(refvar this, int value)
+	{
+		SetX(value);
+	}
+
+	void Observe(ref this)
+	{
+		Console.WriteLine(X);
+	}
+}
+
+int Read(ref Point value)
+{
+	return value.X;
+}
+
+void Update(refvar Point item, int value)
+{
+	item.X = value;
+}
+
+unbound ref Point Build(ref Point incoming)
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	var Point scratch = Point { X: 0 };
+	val value = Read(ref incoming);
+	Update(refvar scratch, value + 10);
+	selected.ForwardX(scratch.X);
+	return ref selected;
+}
+
+unbound ref Point BuildIncoming(ref Point incoming)
+{
+	var Point temporary = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	val value = Read(ref incoming);
+	temporary.SetX(value);
+	return incoming;
+}
+
+unbound ref Point Opaque()
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 70 };
+	selected.Observe();
+	return ref selected;
+}
+
+int main()
+{
+	Point incoming = Point { X: 10 };
+	ref selected = Build(ref incoming);
+	Console.WriteLine(selected.X);
+	ref existing = BuildIncoming(ref incoming);
+	Console.WriteLine(existing.X);
+	return 0;
+}

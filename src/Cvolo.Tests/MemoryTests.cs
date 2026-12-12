@@ -141,6 +141,36 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The closed definition graph includes actual receiver effects and
+	/// local or incoming loans. Missing or opaque definition evidence
+	/// must not authorize the same backing transfer.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "selected")]
+	[InlineData("BuildIncoming", "")]
+	public void VerifiedReceiverAndIndependentLoanCallsPreserveBacking(string functionName, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/ReceiverHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal(expected, string.Join(",", Assert.Single(plan).Value.Backings.Select(owner => owner.Name)));
+
+		var input = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(input, effects)).Body;
+		var calls = graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>().ToArray();
+		Assert.Contains(calls, call => call.Receiver.HasValue);
+		Assert.Contains(calls, call => call.Receiver is null);
+		Assert.All(calls, call => Assert.True(effects.ProvesBackingPreservingCall(graph, call)));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
 	/// A call between the branch and return is outside the pure copy
 	/// suffix contract. Never transfer both possible owners as a fallback.
 	/// </summary>
@@ -639,6 +669,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "BuildPair")]
 	[InlineData("HeapSliceReturnCleanup", "Object")]
 	[InlineData("HeapSliceReturnCleanup", "Incoming")]
+	[InlineData("ReceiverHeapReturnCleanup", "Build")]
+	[InlineData("ReceiverHeapReturnCleanup", "BuildIncoming")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution);
@@ -862,6 +894,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
 	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
+	[InlineData("ReceiverHeapReturnCleanup", "-O0", "90\n20\n80\n10")]
+	[InlineData("ReceiverHeapReturnCleanup", "-O3", "90\n20\n80\n10")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O0", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O3", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredDeferHeapReturnCleanup", "-O0", "80\n70\n90\n10")]

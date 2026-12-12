@@ -273,9 +273,6 @@ internal static class MirCleanupActivationVerifier
 		var slotLiveness = MirReferenceSlotLiveness.Analyze(body, transitions);
 		var capturedRoots = MirCapturedLoanVerifier.CapturedRoots(body);
 		var exactBackingTransfer = body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true } or MirReturn { TransferredBackings.IsEmpty: false });
-		var heapRoots = exactBackingTransfer
-			? body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet()
-			: ImmutableHashSet<HirLocalId>.Empty;
 		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
@@ -295,7 +292,7 @@ internal static class MirCleanupActivationVerifier
 						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
 					return false;
 
-				if (exactBackingTransfer && (!VerifyBackingTransferCall(body, instruction, arrays.Origins, heapRoots, effects)
+				if (exactBackingTransfer && (!VerifyBackingTransferCall(body, instruction, arrays.Origins, effects)
 					|| !VerifyBackingRetention(body, instruction, arrays.Origins)))
 					return false;
 
@@ -674,19 +671,22 @@ internal static class MirCleanupActivationVerifier
 
 	/// <summary>
 	/// An exact backing-transfer body cannot rely on an opaque call
-	/// to keep its allocations private. The bounded source contract
-	/// permits only closed scalar/borrowed invocations returning void,
-	/// scalars or non-retaining scalar/enum Result values, with actual
-	/// complete live heap origins for borrowed arguments.
+	/// to keep its allocations private. Closed non-retaining calls may
+	/// use a checked receiver and live local or incoming loans. The
+	/// allocation selection remains a separate return-edge obligation.
 	/// </summary>
-	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins,
-		ImmutableHashSet<HirLocalId> heapRoots, MirCallEffects? effects)
+	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects)
 	{
 		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
 			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
 			return true;
 
-		if (instruction is not MirInvoke { Receiver: null } call || effects?.ProvesBackingPreservingCall(body, call) != true)
+		if (instruction is not MirInvoke call || effects?.ProvesBackingPreservingCall(body, call) != true)
+			return false;
+
+		// A receiver is a place, not the first declared argument. Its
+		// evaluated local root must be known independently of the callee.
+		if (call.Receiver is { } receiver && origins.Resolve(body, receiver) is not { Count: 1 })
 			return false;
 
 		for (var index = 0; index < call.Arguments.Length; index++)
@@ -696,8 +696,8 @@ internal static class MirCleanupActivationVerifier
 				continue;
 
 			if (!origins.Values.TryGetValue(call.Arguments[index], out var origin)
-				|| !origin.IsComplete || origin.MayBeExpired || origin.Roots.Count != 1
-				|| !origin.Roots.IsSubsetOf(heapRoots) || !origin.RequiredRoots.SetEquals(origin.Roots))
+				|| !origin.HasCompleteBackingOrigins || origin.MayBeExpired || !origin.RequiredRoots.SetEquals(origin.Roots)
+				|| !origin.Roots.IsEmpty && (!origin.IsComplete || origin.Roots.Count != 1))
 				return false;
 		}
 

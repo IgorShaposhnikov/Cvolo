@@ -846,20 +846,30 @@ internal sealed class MirCallEffects
 	internal bool ProvesBackingPreservingCall(HirCallSelection selection)
 	{
 		return selection.Kind == CallableKind.Free && selection.ReceiverParameterCount == 0
-			&& _nonRetaining.Contains(selection.Signature.Callable)
-			&& _candidates.TryGetValue(selection.Signature.Callable, out var target)
-			&& SupportsReturn(target, selection.Signature.ReturnType)
-			&& Matches(_candidates, selection, hasReceiver: false);
+			&& ProvesBackingPreservingSelection(selection, hasReceiver: false);
 	}
 
 	/// <summary>
 	/// Revalidates a backing-preserving invocation against the analyzed
-	/// caller publication, not merely its selected target signature.
+	/// caller publication and its actual receiver convention. The source
+	/// overload retains its narrower free-call contract.
 	/// </summary>
 	internal bool ProvesBackingPreservingCall(MirBody caller, MirInvoke call)
 	{
-		return _sources.ContainsKey(caller.SourceRevision) && call.Receiver is null
-			&& ProvesBackingPreservingCall(call.Selection);
+		return _sources.ContainsKey(caller.SourceRevision)
+			&& ProvesBackingPreservingSelection(call.Selection, call.Receiver.HasValue);
+	}
+
+	/// <summary>
+	/// Both invocation forms require the same closed safe definition
+	/// evidence, with the selected receiver mapped to parameter zero.
+	/// </summary>
+	private bool ProvesBackingPreservingSelection(HirCallSelection selection, bool hasReceiver)
+	{
+		return _nonRetaining.Contains(selection.Signature.Callable)
+			&& _candidates.TryGetValue(selection.Signature.Callable, out var target)
+			&& SupportsReturn(target, selection.Signature.ReturnType)
+			&& Matches(_candidates, selection, hasReceiver);
 	}
 
 	/// <summary>
