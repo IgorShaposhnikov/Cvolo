@@ -1,0 +1,178 @@
+/// <summary>
+/// Feature: Deep copyable member projections bind and execute without
+/// repeatedly validating the same receiver at each nested level.
+/// </summary>
+using System;
+
+struct Leaf
+{
+	int Value;
+}
+
+struct Level31
+{
+	Leaf Child;
+}
+
+struct Level30
+{
+	Level31 Child;
+}
+
+struct Level29
+{
+	Level30 Child;
+}
+
+struct Level28
+{
+	Level29 Child;
+}
+
+struct Level27
+{
+	Level28 Child;
+}
+
+struct Level26
+{
+	Level27 Child;
+}
+
+struct Level25
+{
+	Level26 Child;
+}
+
+struct Level24
+{
+	Level25 Child;
+}
+
+struct Level23
+{
+	Level24 Child;
+}
+
+struct Level22
+{
+	Level23 Child;
+}
+
+struct Level21
+{
+	Level22 Child;
+}
+
+struct Level20
+{
+	Level21 Child;
+}
+
+struct Level19
+{
+	Level20 Child;
+}
+
+struct Level18
+{
+	Level19 Child;
+}
+
+struct Level17
+{
+	Level18 Child;
+}
+
+struct Level16
+{
+	Level17 Child;
+}
+
+struct Level15
+{
+	Level16 Child;
+}
+
+struct Level14
+{
+	Level15 Child;
+}
+
+struct Level13
+{
+	Level14 Child;
+}
+
+struct Level12
+{
+	Level13 Child;
+}
+
+struct Level11
+{
+	Level12 Child;
+}
+
+struct Level10
+{
+	Level11 Child;
+}
+
+struct Level9
+{
+	Level10 Child;
+}
+
+struct Level8
+{
+	Level9 Child;
+}
+
+struct Level7
+{
+	Level8 Child;
+}
+
+struct Level6
+{
+	Level7 Child;
+}
+
+struct Level5
+{
+	Level6 Child;
+}
+
+struct Level4
+{
+	Level5 Child;
+}
+
+struct Level3
+{
+	Level4 Child;
+}
+
+struct Level2
+{
+	Level3 Child;
+}
+
+struct Level1
+{
+	Level2 Child;
+}
+
+struct Level0
+{
+	Level1 Child;
+}
+
+int main()
+{
+	var Level0 root;
+	root.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Value = 42;
+	Console.WriteLine(root.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Child.Value);
+	return 0;
+}

@@ -1935,7 +1935,12 @@ internal sealed class ExpressionValidator(
 			return enumType;
 		}
 
-		Check(expr.Expression, scope);
+		// GetType already validates a member receiver and records its selected
+		// field. Checking it again doubles the recursive walk at every
+		// projection in a nested path.
+		if (expr.Expression is not MemberAccessExpressionSyntax)
+			Check(expr.Expression, scope);
+
 		var leftType = GetType(expr.Expression, scope);
 		if (leftType is null)
 			return null;
