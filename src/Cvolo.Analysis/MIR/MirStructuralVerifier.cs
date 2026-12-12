@@ -51,8 +51,9 @@ internal static class MirStructuralVerifier
 	/// Queries a strict subset of lexical and terminal release obligations. This
 	/// cannot certify a complete graph or publish a transfer selection.
 	/// Scalar-field allocations may be accessed directly without exposing
-	/// a reference to their backing. An evaluated scalar field loan used
-	/// exclusively by checked non-retaining calls can also remain private.
+	/// a reference to their backing. An evaluated scalar field or whole
+	/// non-owning scalar-field object loan used exclusively by checked
+	/// non-retaining calls can also remain private.
 	/// Scalar heap arrays with confined descriptor and element uses are
 	/// also independent allocations.
 	/// Counted and stacked actions use the same activation equations;
@@ -102,7 +103,7 @@ internal static class MirStructuralVerifier
 
 	/// <summary>
 	/// Collects release candidates only after the graph's operand and
-	/// control-flow contracts have been verified. A confined field loan
+	/// control-flow contracts have been verified. A confined call loan
 	/// does not publish the address, but the ordinary alias facts remain.
 	/// </summary>
 	private static ImmutableHashSet<HirLocalId> PrivateReleaseCandidates(MirBody body, MirCallEffects effects, ImmutableHashSet<MirValueId> confinedLoans)
@@ -271,10 +272,10 @@ internal static class MirStructuralVerifier
 	}
 
 	/// <summary>
-	/// Recognizes only direct scalar field loans whose complete SSA use
-	/// set consists of arguments to selected non-retaining free calls.
-	/// Storing, returning, forwarding, reborrowing or capturing the
-	/// evaluated handle invalidates this narrow proof.
+	/// Recognizes direct scalar field loans and whole non-owning scalar-field
+	/// object loans whose complete SSA use set consists of arguments to
+	/// selected non-retaining free calls. Storing, returning, forwarding,
+	/// reborrowing or capturing the evaluated handle invalidates this proof.
 	/// </summary>
 	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects)
 	{
@@ -299,11 +300,14 @@ internal static class MirStructuralVerifier
 
 		arguments.ExceptWith(otherUses);
 		return arguments.Where(value => body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is MirBorrow { CapturesIndex: false } borrow
-			&& MirDirectPlace.Resolve(body, borrow.Place) is { Projections.IsEmpty: false } direct
+			&& MirDirectPlace.Resolve(body, borrow.Place) is { } direct
 			&& body.Locals[direct.Local.Ordinal].IsHeapAllocated
 			&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
 			&& body.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal] is MirPlaceInstruction place
-			&& ScalarPrimitiveFacts.IsScalar(place.Type)).ToImmutableHashSet();
+			&& (direct.Projections.IsEmpty
+				? body.StorageShapes.GetValueOrDefault(place.Type) is HirStructShape { Destructor: null } structure
+					&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+				: ScalarPrimitiveFacts.IsScalar(place.Type))).ToImmutableHashSet();
 	}
 
 	/// <summary>

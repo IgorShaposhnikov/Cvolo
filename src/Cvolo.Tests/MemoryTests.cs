@@ -95,6 +95,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExtensionHeapReturnCleanup", "alloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\nalloc 4\n21\n80\nfree 4\n22\n11\nalloc 5\nalloc 6\n70\nfree 6\n50")]
 	[InlineData("GenericExtensionHeapReturnCleanup", "alloc 1\nalloc 2\n90\nfree 2\n10\nalloc 3\nalloc 4\n80\nfree 4\n20\nalloc 5\nalloc 6\n70\nfree 6\n30\nalloc 7\nalloc 8\n60\nfree 8\n40")]
 	[InlineData("PrivateScalarArrayCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\nalloc 5\n40\n10\n63\n90\nfree 5\nfree 4\nfree 2\n11\nalloc 6\nalloc 7\nalloc 8\nalloc 9\nfree 9\n91\nfree 8\n20\nalloc 10\nalloc 11\nalloc 12\nalloc 13\nfree 13\n91\nfree 12\n30")]
+	[InlineData("PrivateWholeObjectLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n111\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n61\n30\n141\nfree 8\nfree 5\n31")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -900,6 +901,27 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Empty(plan.Returns);
 		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
 		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// Whole-object loans must have the same complete checked use set as
+	/// scalar field loans. Neither a stored handle nor an opaque call can
+	/// turn a noncandidate backing into a release obligation.
+	/// </summary>
+	[Theory]
+	[InlineData("Direct")]
+	[InlineData("Mixed")]
+	public void PrivateWholeObjectLoansRequireConfinedUses(string name)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateWholeObjectLoanCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(new[] { "unrelated", "independent" }, Assert.Single(returns).Value.Select(owner => owner.Name).ToArray());
 	}
 
 	/// <summary>
@@ -2156,6 +2178,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateScalarArrayCleanup", "-O3", "40\n10\n63\n90\n11\n91\n20\n91\n30")]
 	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31\n40\n50\n60\n41\n60\n82\n61\n70\n91\n100\n71")]
 	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31\n40\n50\n60\n41\n60\n82\n61\n70\n91\n100\n71")]
+	[InlineData("PrivateWholeObjectLoanCleanup", "-O0", "10\n111\n11\n61\n30\n141\n31")]
+	[InlineData("PrivateWholeObjectLoanCleanup", "-O3", "10\n111\n11\n61\n30\n141\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

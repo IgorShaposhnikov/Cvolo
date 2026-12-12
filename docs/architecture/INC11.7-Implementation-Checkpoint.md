@@ -75,6 +75,12 @@ The ordinary extension boundary at `26737e88ac6f4b80472e9cd3a121be9853569d78` di
 
 The same ready-body inference and receiver restrictions now apply to generated extension definitions. LLVM emission consumes the registered concrete symbol rather than looking it up by linkage. `GenericExtensionHeapReturnCleanup` tests two concrete generic owners and both instance and associated members, separate source revisions and callable identities, strict re-verification with the selected Marker effect, physical releases and O0/O3 traces. No new receiver, ABI, generic or escape permissions are introduced. The new evidence is pending CI.
 
+## S6 whole-object confined call loans
+
+[CI #984](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49016457147) at `88b69b21af68a8e5dda7d9bafb2f6654fbdd1ca2` succeeded in all twelve jobs. Compiler shard 1/8 passed 928 tests, zero failed or skipped, including all ten regressions from #983. Its successor `45896970c35472fc1620368c857b9fcc98b9dff3` integrates borrowed constructor replacement and generated extension return cleanup and is being checked by #985.
+
+The independent release query previously required a nonempty direct field path for every confined call loan. Apply the same checked complete SSA use-set restriction to a whole non-owning struct with scalar fields and no destructor. The caller's exact origins, selected non-retaining free-call evidence and ordinary argument-relative effects remain required. `PrivateWholeObjectLoanCleanup` contrasts direct scalar payload read/write calls with a stored handle and an opaque call to another heap object. The release projection must include only the unrelated resource and confined object, with independent physical allocation identities and native O0/O3 traces. Existing expectations are unchanged. This adds no general loan-retention or caller-side release permission and does not establish dispositions for the stored or opaque noncandidates. New evidence is pending CI.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
