@@ -93,6 +93,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateBackingAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\nfree 3\n90\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n20\n60\n71\nfree 6\n21\nalloc 7\nalloc 8\nalloc 9\n30\n90\nfree 9\nfree 8\n31\nalloc 10\nalloc 11\nalloc 12\n40\n50\n60\nfree 12\n41\nalloc 13\nalloc 14\n60\n82\nfree 14\n61\nalloc 15\nalloc 16\nalloc 17\n70\n91\n100\nfree 17\n71")]
 	[InlineData("ScalarReferenceLocalCleanup", "alloc 1\nalloc 2\n10\n81\nfree 2\n11")]
 	[InlineData("ExtensionHeapReturnCleanup", "alloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\nalloc 4\n21\n80\nfree 4\n22\n11\nalloc 5\nalloc 6\n70\nfree 6\n50")]
+	[InlineData("GenericExtensionHeapReturnCleanup", "alloc 1\nalloc 2\n90\nfree 2\n10\nalloc 3\nalloc 4\n80\nfree 4\n20\nalloc 5\nalloc 6\n70\nfree 6\n30\nalloc 7\nalloc 8\n60\nfree 8\n40")]
 	[InlineData("PrivateScalarArrayCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\nalloc 5\n40\n10\n63\n90\nfree 5\nfree 4\nfree 2\n11\nalloc 6\nalloc 7\nalloc 8\nalloc 9\nfree 9\n91\nfree 8\n20\nalloc 10\nalloc 11\nalloc 12\nalloc 13\nfree 13\n91\nfree 12\n30")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
@@ -329,6 +330,41 @@ public sealed class MemoryTests : CompilerTestBase
 			Assert.Equal("selected", Assert.Single(selection.Backings).Name);
 			Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
 		}
+	}
+
+	/// <summary>
+	/// Generated instance and associated bodies retain their exact selected
+	/// symbol, revision and independent backing plan. The ordinary closed
+	/// Marker call requires caller evidence again at the emission boundary.
+	/// </summary>
+	[Fact]
+	public void GenericExtensionHeapReturnUsesConcreteVerifiedPlans()
+	{
+		var (_, context) = AnalyzeProject("Memory/GenericExtensionHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var declarations = context.MonomorphizedExtensionDecls.OfType<FunctionDeclarationSyntax>()
+			.Where(declaration => context.GetGeneratedFunctionSymbol(declaration).SafetyTier == Cvolo.Core.AST.Base.SafetyTier.Unbound).ToArray();
+		Assert.Equal(4, declarations.Length);
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		foreach (var declaration in declarations)
+		{
+			var symbol = context.GetGeneratedFunctionSymbol(declaration);
+			Assert.True(context.HasInferredHeapReturnPlan(declaration));
+			var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(declaration));
+			Assert.Equal(context.GetSelectedCallableIdentity(symbol), source.Body.Signature.Callable);
+			Assert.Equal(symbol.IsInstanceExtension, source.Body.Receiver.HasValue);
+			Assert.True(effects.AppliesTo(source.Body));
+			var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+			Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+			Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+			var selection = Assert.Single(plans[declaration].Returns).Value;
+			Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+			Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+		}
+
+		Assert.Equal(4, declarations.Select(declaration => context.GetSelectedCallableIdentity(context.GetGeneratedFunctionSymbol(declaration))).Distinct().Count());
+		Assert.Equal(4, declarations.Select(declaration => context.GetHirBody(declaration)!.Revision).Distinct().Count());
 	}
 
 	/// <summary>
@@ -2114,6 +2150,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ScalarReferenceLocalCleanup", "-O3", "10\n81\n11")]
 	[InlineData("ExtensionHeapReturnCleanup", "-O0", "90\n11\n21\n80\n22\n11\n70\n50")]
 	[InlineData("ExtensionHeapReturnCleanup", "-O3", "90\n11\n21\n80\n22\n11\n70\n50")]
+	[InlineData("GenericExtensionHeapReturnCleanup", "-O0", "90\n10\n80\n20\n70\n30\n60\n40")]
+	[InlineData("GenericExtensionHeapReturnCleanup", "-O3", "90\n10\n80\n20\n70\n30\n60\n40")]
 	[InlineData("PrivateScalarArrayCleanup", "-O0", "40\n10\n63\n90\n11\n91\n20\n91\n30")]
 	[InlineData("PrivateScalarArrayCleanup", "-O3", "40\n10\n63\n90\n11\n91\n20\n91\n30")]
 	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31\n40\n50\n60\n41\n60\n82\n61\n70\n91\n100\n71")]

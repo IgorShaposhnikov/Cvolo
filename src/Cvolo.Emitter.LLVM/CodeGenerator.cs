@@ -360,7 +360,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 				if (decl is FunctionDeclarationSyntax func)
 				{
-					_functions.EmitBody(func, emitName);
+					_functions.EmitBody(func, emitName, symbol);
 				}
 				else if (decl is ConstructorDeclarationSyntax ctor)
 				{

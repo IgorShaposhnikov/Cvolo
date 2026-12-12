@@ -80,7 +80,7 @@ internal sealed class MirCallEffects
 				var generated = symbol is null ? context.FindGeneratedFunctionSymbol(declaration) : null;
 				symbol ??= generated;
 				if (symbol is null || symbol.IsExtern || symbol.IsNativeAbi || symbol.IsExported
-					|| declaration is FunctionDeclarationSyntax && symbol.CallableKind is not (CallableKind.Free or CallableKind.InstanceExtension)
+					|| declaration is FunctionDeclarationSyntax && symbol.CallableKind is not (CallableKind.Free or CallableKind.InstanceExtension or CallableKind.Associated)
 					|| !context.HasLocalEffectImplementation(symbol.DeclaringUnit)
 					|| context.GetHirBodyResult(declaration) is not HirConcreteBody input)
 					continue;
@@ -100,9 +100,11 @@ internal sealed class MirCallEffects
 					destructorSources.Add(input.Body);
 				}
 
-				// Generated callers need their actual revision for strict backing
-				// verification. Do not extend the closed callee summary family.
-				if (generated is not null || MirLowerer.Lower(input) is not MirLoweredBody lowered)
+				// Generated and associated callers need their actual revision for
+				// strict backing verification. This does not extend the closed
+				// callee summary family or authorize effects at their call sites.
+				if (generated is not null || symbol.CallableKind == CallableKind.Associated
+					|| MirLowerer.Lower(input) is not MirLoweredBody lowered)
 					continue;
 
 				var graph = lowered.Body;

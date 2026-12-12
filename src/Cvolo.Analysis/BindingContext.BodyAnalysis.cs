@@ -462,7 +462,7 @@ public sealed partial class BindingContext
 	/// of rejected specialization dependencies. Reuse their registered symbol
 	/// and canonical specialization key; do not bind their syntax a second time.
 	/// After ownership analysis, retry unpublished bodies and refine ready
-	/// free-function heap returns without discarding their existing publication
+	/// callable heap returns without discarding their existing publication
 	/// when the exact backing proof is unavailable.
 	/// </summary>
 	internal void PublishReadyGeneratedHir(bool ownershipReady = false)
@@ -489,7 +489,7 @@ public sealed partial class BindingContext
 
 				var specialization = keys.GetValueOrDefault(symbol);
 				var existing = _hirBodies.ContainsKey(declaration);
-				if (existing && (!ownershipReady || !CanInferGeneratedHeapReturn(symbol) || HasInferredHeapReturnPlan(declaration)))
+				if (existing && (!ownershipReady || !CanInferHeapReturn(symbol) || HasInferredHeapReturnPlan(declaration)))
 					continue;
 
 				CurrentUnit = unit;
@@ -563,7 +563,7 @@ public sealed partial class BindingContext
 		// the end of ownership analysis. Generated concrete bodies use
 		// the same proof with their exact registered specialization key.
 		if (ownershipReady && !isDestructor && !DeclaredFunctionSymbols.ContainsKey(declaration)
-			&& FindDeclaredExtensionSymbol(declaration) is null && CanInferGeneratedHeapReturn(callable)
+			&& FindDeclaredExtensionSymbol(declaration) is null && CanInferHeapReturn(callable)
 			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs, specialization))
 			return;
 
@@ -585,15 +585,6 @@ public sealed partial class BindingContext
 		}
 
 		RegisterHirPublication(declaration, publication);
-	}
-
-	/// <summary>
-	/// Only concrete generated free functions enter the existing bounded
-	/// reference and aggregate backing-return inference contract.
-	/// </summary>
-	private static bool CanInferGeneratedHeapReturn(FunctionSymbol callable)
-	{
-		return callable.CallableKind == CallableKind.Free && CanInferHeapReturn(callable);
 	}
 
 	/// <summary>

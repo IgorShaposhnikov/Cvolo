@@ -69,6 +69,12 @@ At `88b69b21af68a8e5dda7d9bafb2f6654fbdd1ca2`, a constructor assignment to a loc
 
 Reuse the existing constructor transaction and exact borrowed-owner proof for a live local stack resource or a tracked scalar-field destructor leaf. Only scalar value constructor arguments are admitted in this extension. The captured referent is used before argument evaluation, old cleanup is checked at begin, and ordinary constructor effects remain a barrier. Successful publication restores only the selected leaf (and its enclosing path), not sibling availability. `BorrowedConstructorReplacement` exercises local and projected destinations, unavailable/unknown/expired origins, omitted cleanup, publication and native O0/O3 order. CI verification is pending. This does not establish borrowed parameters, dynamically selected referents, reference-bearing constructor arguments or non-returning constructor authority.
 
+## S6 generated extension return cleanup
+
+The ordinary extension boundary at `26737e88ac6f4b80472e9cd3a121be9853569d78` did not admit ready generated instance or associated bodies in the post-ownership inference entry. In addition, associated callers were omitted from the revision-local effect input index, so an inferred exact return requiring a checked call could lose that evidence during the final projection. Registering their published caller revision does not authorize a closed callee summary.
+
+The same ready-body inference and receiver restrictions now apply to generated extension definitions. LLVM emission consumes the registered concrete symbol rather than looking it up by linkage. `GenericExtensionHeapReturnCleanup` tests two concrete generic owners and both instance and associated members, separate source revisions and callable identities, strict re-verification with the selected Marker effect, physical releases and O0/O3 traces. No new receiver, ABI, generic or escape permissions are introduced. The new evidence is pending CI.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
