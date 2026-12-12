@@ -73,8 +73,8 @@ unbound ref Point WithScalarStackExposure()
 	var Point selected = heap Point { X: 0 };
 	var Resource unrelated = heap Resource { Id: 50 };
 	var local = 40;
-	refvar alias = refvar local;
-	ObserveScalar(refvar alias);
+	refvar localRef = refvar local;
+	ObserveScalar(refvar localRef);
 	selected.X = Observe(local);
 	return ref selected;
 }
@@ -82,9 +82,9 @@ unbound ref Point WithScalarStackExposure()
 unbound ref Point WithPreviouslyExposedBacking()
 {
 	var Point selected = heap Point { X: 10 };
-	ref alias = ref selected;
-	val observed = Observe(alias.X);
-	return alias;
+	ref selectedRef = ref selected;
+	val observed = Observe(selectedRef.X);
+	return selectedRef;
 }
 
 unbound ref Point WithBorrowedArgument()

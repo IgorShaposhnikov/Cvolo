@@ -930,7 +930,7 @@ internal sealed class MirCallEffects
 		if (!HasLocalOpaqueTarget(call))
 			return false;
 
-		if (call.Receiver is { } receiver && (!IsScalarBackingReceiver(caller, call.Selection) || !origins.HasExternalBacking(caller, receiver)))
+		if (call.Receiver is { } receiver && (!IsScalarBackingReceiver(caller, call.Selection, receiver) || !origins.HasExternalBacking(caller, receiver)))
 			return false;
 
 		var signature = call.Selection.Signature;
@@ -989,7 +989,7 @@ internal sealed class MirCallEffects
 			|| origins.ExposedStorage.Overlaps(candidates) || !HasLocalOpaqueTarget(call))
 			return false;
 
-		if (call.Receiver is { } receiver && (!IsScalarBackingReceiver(caller, call.Selection)
+		if (call.Receiver is { } receiver && (!IsScalarBackingReceiver(caller, call.Selection, receiver)
 			|| !origins.HasExternalBacking(caller, receiver)
 				&& (origins.Resolve(caller, receiver) is not { Count: 1 } roots || roots.Overlaps(candidates))))
 			return false;
@@ -1058,14 +1058,19 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// Only scalar-field receiver payloads enter this release-only
-	/// boundary. The actual origin is checked separately at invocation.
+	/// Only scalar-field receiver payloads enter this boundary. The
+	/// evaluated receiver is a place, not a materialized reference value.
+	/// Validate its type and capability against the selected parameter;
+	/// the caller need not have a storage shape for that reference type.
+	/// The actual origin is checked separately at invocation.
 	/// </summary>
-	private static bool IsScalarBackingReceiver(MirBody caller, HirCallSelection selection)
+	private static bool IsScalarBackingReceiver(MirBody caller, HirCallSelection selection, MirPlaceId place)
 	{
 		return selection.Receiver is { PassingMode: HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference } receiver
-			&& caller.StorageShapes.GetValueOrDefault(receiver.ParameterType) is HirReferenceShape reference
-			&& IsScalarFieldValue(caller, reference.Referent);
+			&& Instruction(caller, place) is MirPlaceInstruction payload
+			&& receiver.ParameterType.MatchesReference(payload.Type, receiver.PassingMode == HirPassingMode.MutableReference)
+			&& (receiver.PassingMode != HirPassingMode.MutableReference || payload.IsWritable)
+			&& IsScalarFieldValue(caller, payload.Type);
 	}
 
 	/// <summary>
@@ -1099,7 +1104,8 @@ internal sealed class MirCallEffects
 			return target.Receiver is null;
 
 		if (resolved.Formation is not MirBoundMethodDelegate method || target.Receiver is null
-			|| !IsScalarBackingReceiver(caller, target.Selection) || !HasExactBackingReceiver(caller, method, origins)
+			|| Instruction(caller, method.Receiver) is not MirBorrow borrow
+			|| !IsScalarBackingReceiver(caller, target.Selection, borrow.Place) || !HasExactBackingReceiver(caller, method, origins)
 			|| !origins.Values.TryGetValue(callback.Callable, out var retained) || !IsExactLocalLoan(retained)
 			|| !retained.Roots.SetEquals(origins.Values[method.Receiver].Roots))
 			return false;
