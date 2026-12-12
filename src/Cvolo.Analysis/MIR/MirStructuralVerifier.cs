@@ -906,6 +906,14 @@ internal static class MirStructuralVerifier
 				if (!edge.ExitedScopes.SequenceEqual(expected.ExitedScopes) || !edge.EnteredScopes.SequenceEqual(expected.EnteredScopes))
 					return false;
 
+				// Source-error metadata cannot disguise an ordinary jump or
+				// a different intermediate cleanup boundary.
+				if (block.Terminator is MirGoto { SourceError: { } error } errorJump
+					&& (!ReferenceEquals(error.Revision, body.SourceRevision) || error.Ordinal < 0
+						|| errorJump.SourceJump is not null || edge.CompletedScope is not null
+						|| edge.CleanupBoundary is not null || edge.ExitedScopes.IsEmpty || edge.Arguments.Length != 1))
+					return false;
+
 				if (edge.CompletedScope is { } completed && (completed != block.Scope || edge.ExitedScopes.Length != 1
 					|| edge.ExitedScopes[0] != completed || !scopes[completed].OwnedCleanup.Any(local => body.Locals[local.Ordinal].IsHeapAllocated)
 					|| !(block.Terminator is MirGoto { SourceJump: null } or MirBranch

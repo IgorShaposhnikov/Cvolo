@@ -1797,7 +1797,13 @@ internal sealed class MirLowerer
 
 		var staged = RouteThroughCleanups(actions, step.Origin, error, shape.Err.Payload);
 		if (_builder.Current is not null)
-			Goto(step.Origin, attempt.Dispatch[shape.Err.Payload], staged);
+		{
+			var edge = _builder.Edge(attempt.Dispatch[shape.Err.Payload]);
+			if (staged is { } argument)
+				edge = edge with { Arguments = [argument] };
+
+			_builder.Terminate(new MirGoto(step.Origin, edge) { SourceError = step.Id });
+		}
 
 		_builder.SelectBlock(ok);
 		if (step.Selection.Disposition == HirResultDisposition.CheckedValue)

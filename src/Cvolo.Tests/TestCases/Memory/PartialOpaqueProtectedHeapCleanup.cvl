@@ -96,9 +96,7 @@ unbound ref Point Protected(bool accept, long marker)
 	return selectedAlias;
 }
 
-// The generated checked error jump does not yet carry a private
-// release projection for owners acquired before the failing step.
-unbound ref Point BeforeError(bool accept, long marker)
+unbound ref Point BeforeError(bool first, bool second, long marker)
 {
 	var Point selected = heap Point { X: 30 };
 	refvar retained = refvar selected;
@@ -107,7 +105,9 @@ unbound ref Point BeforeError(bool accept, long marker)
 	try
 	{
 		var Resource temporary = heap Resource { Id: 72 };
-		val value = Check(accept);
+		val value = Check(first);
+		var Resource later = heap Resource { Id: 73 };
+		val next = Check(second);
 	}
 	catch (Failure)
 	{
@@ -128,5 +128,11 @@ int main()
 	Console.WriteLine(success.X);
 	ref failed = Protected(false, marker);
 	Console.WriteLine(failed.X);
+	ref first = BeforeError(false, true, marker);
+	Console.WriteLine(first.X);
+	ref second = BeforeError(true, false, marker);
+	Console.WriteLine(second.X);
+	ref both = BeforeError(true, true, marker);
+	Console.WriteLine(both.X);
 	return 0;
 }

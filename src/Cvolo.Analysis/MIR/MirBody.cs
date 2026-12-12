@@ -465,6 +465,12 @@ internal sealed record MirGoto(HirOrigin Origin, MirEdge Edge) : MirTerminator(O
 	/// boundaries are recorded on their own edges.
 	/// </summary>
 	internal HirOperationId? SourceJump { get; init; }
+
+	/// <summary>
+	/// Checked Result step whose Err leaves the success region after
+	/// its registered cleanup actions have completed.
+	/// </summary>
+	internal HirOperationId? SourceError { get; init; }
 }
 internal sealed record MirBranch(HirOrigin Origin, MirValueId Condition, MirEdge WhenTrue, MirEdge WhenFalse) : MirTerminator(Origin);
 /// <summary>

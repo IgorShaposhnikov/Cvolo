@@ -913,7 +913,7 @@ public sealed partial class BindingContext
 	/// No returned owner is selected and the provisional graph is not
 	/// published. Every nonempty edge must have an executable source site.
 	/// </summary>
-	private static VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects, FunctionDeclarationSyntax declaration)
+	private VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects, FunctionDeclarationSyntax declaration)
 	{
 		if (MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not { } verified)
 			return null;
@@ -935,7 +935,8 @@ public sealed partial class BindingContext
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
 				if (releases.TryGetValue(new MirExitSite(block.Id, edge.Target), out var owners) && !owners.IsEmpty
-					&& edge.CompletedScope is null && edge.CleanupBoundary is null && block.Terminator is not MirGoto { SourceJump: not null })
+					&& edge.CompletedScope is null && edge.CleanupBoundary is null
+					&& block.Terminator is not (MirGoto { SourceJump: not null } or MirGoto { SourceError: not null }))
 					return null;
 			}
 		}
@@ -980,7 +981,7 @@ public sealed partial class BindingContext
 	/// The final jump edge supplies its own releases, independently of
 	/// any intermediate cleanup boundaries on the same source transfer.
 	/// </summary>
-	private static IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? ProjectVerifiedDirectJumps(ScalarHirBuilder.Publication publication, MirBody graph,
+	private IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? ProjectVerifiedDirectJumps(ScalarHirBuilder.Publication publication, MirBody graph,
 		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null)
 	{
 		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
@@ -989,19 +990,49 @@ public sealed partial class BindingContext
 		var result = ImmutableDictionary.CreateBuilder<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
 		foreach (var block in graph.Blocks)
 		{
-			if (block.Terminator is not MirGoto { SourceJump: { } site } jump)
+			if (block.Terminator is not MirGoto jump || jump.SourceJump is null && jump.SourceError is null)
 				continue;
-
-			if (!publication.HeapJumpSites.TryGetValue(site, out var syntax)
-				|| publication.Body.GetOperation(site) is not HirJump source || source.Origin != jump.Origin
-				|| source.IsContinue != (syntax is ContinueStatementSyntax)
-				|| syntax is not (BreakStatementSyntax or ContinueStatementSyntax))
-				return null;
 
 			var released = privateReleases is null
 				? ProjectBackingReleases(publication, graph, jump.Edge.CleanupOperations)
 				: ProjectPrivateEdgeReleases(publication, privateReleases, new MirExitSite(block.Id, jump.Edge.Target));
-			if (released is null || !result.TryAdd(syntax, released))
+			if (released is null)
+				return null;
+
+			SyntaxNode syntax;
+			if (jump.SourceError is { } error)
+			{
+				if (jump.SourceJump is not null || !publication.HeapErrorSites.TryGetValue(error, out var identity)
+					|| publication.Body.GetOperation(error) is not HirTryStep step || step.Origin != jump.Origin
+					|| step.Selection.Disposition == HirResultDisposition.Raw)
+					return null;
+
+				// Managed queries without an execution view cannot authorize a
+				// partial release. Complete plans already cover ordinary lexical
+				// cleanup in that view, so retain their existing query behavior.
+				if (GetExecutableTryPlan(identity.Attempt)?.ErrorExitsByCall.GetValueOrDefault(identity.Call) is not { } generated)
+				{
+					if (privateReleases is not null && released.Count != 0)
+						return null;
+
+					continue;
+				}
+
+				syntax = generated;
+			}
+			else
+			{
+				var site = jump.SourceJump!.Value;
+				if (!publication.HeapJumpSites.TryGetValue(site, out var sourceSyntax)
+					|| publication.Body.GetOperation(site) is not HirJump source || source.Origin != jump.Origin
+					|| source.IsContinue != (sourceSyntax is ContinueStatementSyntax)
+					|| sourceSyntax is not (BreakStatementSyntax or ContinueStatementSyntax))
+					return null;
+
+				syntax = sourceSyntax;
+			}
+
+			if (!result.TryAdd(syntax, released))
 				return null;
 		}
 
