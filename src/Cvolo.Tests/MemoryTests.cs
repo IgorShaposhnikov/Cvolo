@@ -173,12 +173,22 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("Memory/ReceiverHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
-		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var callable = context.DeclaredFunctionSymbols[function];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var builder = new Cvolo.Analysis.HIR.ScalarHirBuilder(context, context.FileContexts[unit].FilePath,
+			ownershipReady: true, inferBackingTransfers: true);
+		var provisional = builder.Build(function, callable);
+		Assert.True(provisional is not null, $"Provisional HIR capture failed for {functionName}.");
+		var inferred = Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(provisional!.Body, out var failure, effects);
+		Assert.True(inferred.HasValue, failure);
+		Assert.True(context.HasInferredHeapReturnPlan(function), $"Verified backing inference was not published for {functionName}.");
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
 		Assert.Equal(expected, string.Join(",", Assert.Single(plan).Value.Backings.Select(owner => owner.Name)));
 
 		var input = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
-		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
 		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(input, effects)).Body;
 		var calls = graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>().ToArray();
 		Assert.Contains(calls, call => call.Receiver.HasValue);
@@ -227,6 +237,37 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
 		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
 		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
+	/// The previously opaque integer SDK calls now have an independent
+	/// non-retention proof. Preserve the original scenarios, including
+	/// deferred execution and tagged results, and separately exercise
+	/// calls that still lack that proof.
+	/// </summary>
+	[Theory]
+	[InlineData("InferredHeapReturnCleanup", "point", false)]
+	[InlineData("InferredDeferHeapReturnCleanup", "selected", true)]
+	[InlineData("InferredTaggedHeapReturnCleanup", "", false)]
+	[InlineData("InferredResultHeapReturnCleanup", "selected", false)]
+	public void VerifiedConsoleAndOpaqueEffectsRemainDistinct(string fixture, string expected, bool prepareExecution)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var verified = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "VerifiedConsole");
+		Assert.True(context.HasInferredHeapReturnPlan(verified));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(verified));
+		Assert.Equal(expected, string.Join(",", Assert.Single(plan).Value.Backings.Select(owner => owner.Name)));
+
+		var input = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(verified));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(input, effects)).Body;
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.False(context.HasInferredHeapReturnPlan(opaque));
 	}
 
 	/// <summary>

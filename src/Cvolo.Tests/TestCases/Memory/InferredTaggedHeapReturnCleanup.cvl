@@ -57,10 +57,17 @@ unbound Number BuildScalar(long marker)
 	return Number { Value: 7 };
 }
 
-unbound Number Opaque(long marker)
+unbound Number VerifiedConsole(long marker)
 {
 	var Resource unrelated = heap Resource { Id: 70 };
 	Console.WriteLine(unrelated.Id);
+	return Number { Value: 7 };
+}
+
+unbound Number Opaque(long marker)
+{
+	var Resource unrelated = heap Resource { Id: 70 };
+	Console.WriteLine(unrelated.Id == 70);
 	return Number { Value: 7 };
 }
 
