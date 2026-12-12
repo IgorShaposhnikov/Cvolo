@@ -28,6 +28,26 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An ordinary heap receiver must pass the allocation address rather
+	/// than its pointer slot, independently of reference-return inference.
+	/// The same extension also accepts stack storage and reference aliases.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void HeapReceiverUsesAllocationAddress(string optimization)
+	{
+		const string name = "HeapReceiverAddress";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		var (runCode, runStdout) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("31\n42\n53\n31\n42\n53\n90", runStdout.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Heap backing is freed on actual loop exits rather than retained
 	/// until function return or freed again by a later cleanup.
 	/// </summary>

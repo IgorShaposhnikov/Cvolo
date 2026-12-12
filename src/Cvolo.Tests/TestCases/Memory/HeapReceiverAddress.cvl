@@ -1,0 +1,63 @@
+/// <summary>
+/// Feature: Instance extension calls use the actual receiver storage
+/// for heap objects, stack objects and reference aliases.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+	int Y;
+}
+
+extension Point
+{
+	void Set(refvar this, int x, int y)
+	{
+		X = x;
+		Y = y;
+	}
+
+	void Forward(refvar this, int x, int y)
+	{
+		Set(x, y);
+	}
+
+	int Sum(ref this)
+	{
+		return X + Y;
+	}
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int main()
+{
+	var Resource cleanup = heap Resource { Id: 90 };
+	var Point first = heap Point { X: 1, Y: 2 };
+	var Point second = Point { X: 3, Y: 4 };
+	var Point third = heap Point { X: 5, Y: 6 };
+	first.Forward(30, 1);
+	second.Forward(40, 2);
+	refvar alias = refvar third;
+	alias.Forward(50, 3);
+
+	Console.WriteLine(first.Sum());
+	Console.WriteLine(second.Sum());
+	Console.WriteLine(alias.Sum());
+	Console.WriteLine(first.X + first.Y);
+	Console.WriteLine(second.X + second.Y);
+	Console.WriteLine(alias.X + alias.Y);
+	return 0;
+}
