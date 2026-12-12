@@ -100,6 +100,27 @@ public sealed class LifecycleTests : CompilerTestBase
 		Assert.All(errors, error => Assert.Equal(Cvolo.Core.Diagnostics.DiagnosticIds.CyclicDestructorDepthError, error.Id));
 		Assert.Contains(errors, error => error.Message.Contains("DeepBox<Layer0>", StringComparison.Ordinal));
 		Assert.Contains(errors, error => error.Message.Contains("DeepChoice<Layer0>", StringComparison.Ordinal));
+
+		// A finite deep argument is concrete, not an open application.
+		// Both accepted and rejected roots must have actual materialized fields.
+		foreach (var name in new[] { "DeepBox<Layer0>", "DeepBox<DeepBox<Layer1>>" })
+		{
+			var structure = context.StructTypes[name];
+			Assert.True(structure.IsLayoutComplete);
+			Assert.Null(structure.OpenApplication);
+			Assert.Single(structure.Fields);
+		}
+
+		foreach (var name in new[] { "DeepChoice<Layer0>", "DeepChoice<DeepBox<Layer1>>" })
+		{
+			var union = context.UnionTypes[name];
+			Assert.True(union.IsLayoutComplete);
+			Assert.Null(union.OpenApplication);
+			Assert.Equal(2, union.Fields.Count);
+		}
+
+		Assert.False(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter(context.StructTypes["Layer0"]));
+		Assert.True(Cvolo.Analysis.Passes.Validation.ExpressionValidator.ContainsTypeParameter(context.StructTypes["DeepBox"]));
 	}
 
 	[Fact]

@@ -1181,32 +1181,70 @@ internal sealed class ExpressionValidator(
 		_ => null,
 	};
 
-	internal static bool ContainsTypeParameter(TypeSymbol type) => ContainsTypeParameter(type, [], 0);
-
-	private static bool ContainsTypeParameter(TypeSymbol type, HashSet<TypeIdentity> active, int depth)
+	/// <summary>
+	/// Tests semantic dependence without imposing a depth limit on a
+	/// finite concrete storage graph. Open applications are recognized
+	/// before projecting their members, so this walk cannot demand an
+	/// expanding specialization. The binder's separate demand budget
+	/// still bounds actual generic instantiation.
+	/// </summary>
+	internal static bool ContainsTypeParameter(TypeSymbol type)
 	{
-		// Expanding generic fields produce fresh symbols at every level, so cycle-cutting alone
-		// cannot stop an unbounded identity chain. Treat it as open so the caller defers the
-		// specialization; the demand budget reports the diagnostic before emission.
-		if (depth > 32)
-			return true;
-		if (type.Identity.IsDependent || type.OpenApplication is not null || type is TypeParameterSymbol)
-			return true;
-		if (!active.Add(type.Identity))
-			return false;
+		var visited = new HashSet<TypeIdentity>();
+		var pending = new Stack<TypeSymbol>();
+		pending.Push(type);
 
-		return type switch
+		while (pending.TryPop(out var current))
 		{
-			StructTypeSymbol structType => structType.Fields.Any(field => ContainsTypeParameter(field.Type, active, depth + 1)),
-			UnionTypeSymbol unionType => unionType.Fields.Any(field => ContainsTypeParameter(field.Type, active, depth + 1)),
-			ArrayTypeSymbol arrayType => ContainsTypeParameter(arrayType.ElementType, active, depth + 1),
-			SliceTypeSymbol sliceType => ContainsTypeParameter(sliceType.ElementType, active, depth + 1),
-			PointerTypeSymbol pointerType => ContainsTypeParameter(pointerType.ReferencedType, active, depth + 1),
-			RawPointerTypeSymbol rawPointerType => ContainsTypeParameter(rawPointerType.ElementType, active, depth + 1),
-			DelegateTypeSymbol delegateType => delegateType.Parameters.Any(parameter => ContainsTypeParameter(parameter.Type, active, depth + 1))
-				|| ContainsTypeParameter(delegateType.ReturnType, active, depth + 1),
-			_ => false,
-		};
+			if (current.Identity.IsDependent || current.OpenApplication is not null || current is TypeParameterSymbol)
+				return true;
+
+			if (!visited.Add(current.Identity))
+				continue;
+
+			switch (current)
+			{
+				case StructTypeSymbol structure:
+					foreach (var field in structure.Fields)
+					{
+						pending.Push(field.Type);
+					}
+					break;
+
+				case UnionTypeSymbol union:
+					foreach (var field in union.Fields)
+					{
+						pending.Push(field.Type);
+					}
+					break;
+
+				case ArrayTypeSymbol array:
+					pending.Push(array.ElementType);
+					break;
+
+				case SliceTypeSymbol slice:
+					pending.Push(slice.ElementType);
+					break;
+
+				case PointerTypeSymbol reference:
+					pending.Push(reference.ReferencedType);
+					break;
+
+				case RawPointerTypeSymbol pointer:
+					pending.Push(pointer.ElementType);
+					break;
+
+				case DelegateTypeSymbol callable:
+					pending.Push(callable.ReturnType);
+					foreach (var parameter in callable.Parameters)
+					{
+						pending.Push(parameter.Type);
+					}
+					break;
+			}
+		}
+
+		return false;
 	}
 
 	/// <summary>

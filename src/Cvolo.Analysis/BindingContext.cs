@@ -234,8 +234,8 @@ public sealed partial class BindingContext
 	/// </summary>
 	internal IEnumerable<TypeSymbol> GetConstructedAggregateTypes()
 	{
-		return _constructedTypes.Values.Where(type => !type.Identity.IsDependent
-			&& type is (StructTypeSymbol or UnionTypeSymbol { IsUnsafe: false }));
+		return _constructedTypes.Values.Where(type => !type.Identity.IsDependent && type.OpenApplication is null
+			&& type is (StructTypeSymbol { IsLayoutComplete: true } or UnionTypeSymbol { IsUnsafe: false, IsLayoutComplete: true }));
 	}
 
 	// Per-compilation work budget for expanding specialization demands. The limit is a

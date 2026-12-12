@@ -117,8 +117,8 @@ internal sealed class DestructorValidator(BindingContext context)
 
 		void CheckDepth(TypeSymbol type, SyntaxNode declaration)
 		{
-			if (!checkedTypes.Add(type.Identity) || type.Identity.IsDependent
-				|| type is StructTypeSymbol { IsLayoutComplete: false })
+			if (!checkedTypes.Add(type.Identity) || type.Identity.IsDependent || type.OpenApplication is not null
+				|| type is (StructTypeSymbol { IsLayoutComplete: false } or UnionTypeSymbol { IsLayoutComplete: false }))
 				return;
 
 			if (DestructorDepth(type, new HashSet<TypeIdentity>(), checkedBodies, cleanupCache) <= MaxDestructorNestingDepth)
