@@ -29,6 +29,12 @@ Source inspection at `6e4d046630c399faf9e1ed0497828d5b2b457929`:
 
 The required follow-up is an actual receiver-place ownership binding, verified old-child destruction and fresh installation, and matched native traces for both implicit and explicit receiver-field forms, preserving the existing ancestor and overlap restrictions. Until then, receiver-owning replacements, arbitrary disposal methods and reentry remain outside the automatic epilogue proof. Closed scalar-only methods on a live child may be admitted through the exact selected receiver and transitive non-retention evidence; this does not prove manual disposal.
 
+## P02 inline array storage regression
+
+[CI #976](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49006817979), at `38d30bd11a0fd0ec836b6d05469cda456113dcd4`, failed both native `DestructorContainerChildrenAreDestroyedOnce` cases (O0/O3). The selected union payload and user destructor events were correct; the array child destructor read unrelated integer values instead of the initialized IDs. The remaining compiler shards and build/tooling checks passed.
+
+The explicit and contextual struct initializer paths wrote the pointer returned by `EmitArrayInitialization` into an inline array field; the union payload path had the same literal materialization error. Use the selected slot type and the existing in-place array initializer for these cases. No drop recipe or expected destruction trace is changed. Verify the original native regression and the separate scalar field/variant initialization trace on both optimization levels before closing this issue. Array transfers from existing owners and receiver-child replacement are not established by this literal-only fix.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

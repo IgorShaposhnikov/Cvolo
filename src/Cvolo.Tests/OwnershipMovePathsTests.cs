@@ -119,6 +119,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Array literals in explicit and contextual field slots are evaluated
+	/// in written order and stored inline, including a tagged payload.
+	/// Check the actual elements before destroying any owning containers.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void InlineArrayInitializersPreserveValuesAndEvaluationOrder(string optimization)
+	{
+		const string name = "InlineArrayFieldInitialization";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("101\n102\n1\n2\n103\n104\n3\n4\n105\n106\n5\n6", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Nested custom destructors discharge every child exactly once even
 	/// when the enclosing definition precedes its dependencies.
 	/// </summary>

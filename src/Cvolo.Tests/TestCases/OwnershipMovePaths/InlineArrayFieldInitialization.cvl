@@ -1,0 +1,38 @@
+/// <summary>
+/// Feature: Array literals materialize into the selected inline field
+/// or active tagged payload, preserving source evaluation order.
+/// </summary>
+using System;
+
+struct Pair
+{
+	int[2] Items;
+}
+
+union Choice
+{
+	int[2] Items;
+	int Code;
+}
+
+int Mark(int value)
+{
+	Console.WriteLine(100 + value);
+	return value;
+}
+
+int main()
+{
+	Pair first = Pair { Items = { Mark(1), Mark(2) } };
+	Console.WriteLine(first.Items[0]);
+	Console.WriteLine(first.Items[1]);
+
+	Pair second(Items: { Mark(3), Mark(4) });
+	Console.WriteLine(second.Items[0]);
+	Console.WriteLine(second.Items[1]);
+
+	Choice choice = Choice { Items = { Mark(5), Mark(6) } };
+	Console.WriteLine(choice.Items[0]);
+	Console.WriteLine(choice.Items[1]);
+	return 0;
+}
