@@ -364,7 +364,7 @@ internal static class MirCleanupActivationVerifier
 				{
 					if (!storage.Contains(root) || !backings.TryGetValue(root, out var backing)
 						|| !backing.Published || !TryGetBacking(backing.Reservation, backings, out var owner, out _)
-						|| owner.Local != root || owner.Kind != HirHeapKind.Object || IsOwned(owner.Type))
+						|| owner.Local != root || IsOwned(owner.Type))
 						return false;
 
 					selected.Add(backing.Reservation);

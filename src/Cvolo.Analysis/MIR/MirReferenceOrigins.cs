@@ -290,6 +290,11 @@ internal sealed record MirReferenceOrigins(
 				return EndStorage(ended, stackEnded);
 			}
 
+			case MirHeapPublish publish when Instruction(body, publish.Allocation) is MirHeapReserve { Kind: HirHeapKind.Array } reservation:
+				// The descriptor is formed only on publication. Its data
+				// address depends on the current allocation activation.
+				return this with { Locals = Set(Locals, reservation.Local, new MirOriginFact(ImmutableHashSet.Create(reservation.Local))) };
+
 			case MirInitialize initialize when CarriesOrigin(body, body.Locals[initialize.Local.Ordinal].Type):
 				return this with { Locals = Set(Locals, initialize.Local, Get(Values, initialize.Value)) };
 

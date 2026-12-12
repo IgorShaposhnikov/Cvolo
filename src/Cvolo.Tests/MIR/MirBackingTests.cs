@@ -88,6 +88,49 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Checked slice element borrows retain the entire current array
+	/// reservation. Sibling arrays and heap objects are released; an
+	/// equal element type does not authorize transferring another array.
+	/// </summary>
+	[Theory]
+	[InlineData("Choose", 2)]
+	[InlineData("Copy", 1)]
+	[InlineData("Object", 1)]
+	public void HeapSliceReturnsTransferOnlySelectedBacking(string function, int exits)
+	{
+		var (hir, graph) = Lower("Memory/HeapSliceReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(3, owners.Length);
+		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(exits, returns.Length);
+
+		foreach (var block in returns)
+		{
+			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			Assert.True(returned.HasExactBackingSelection);
+			var selected = Assert.Single(returned.TransferredBackings);
+			var owner = Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]);
+			Assert.Contains(owner.Local, owners.Take(function == "Choose" ? 2 : 1).Select(item => item.Local));
+			Assert.Equal(function == "Object" ? HirHeapKind.Object : HirHeapKind.Array, owner.Kind);
+			Assert.Equal(owners.Reverse().Where(item => item.Local != owner.Local).Select(item => (HirLocalId?)item.Local),
+				returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+			var release = returned.CleanupOperations.First(step => step.Step.Kind == MirDropStepKind.ReleaseBacking
+				&& step.Local == owners.First(item => item.Local != owner.Local).Local);
+			var forged = returned with { TransferredBackings = [release.Reservation!.Value] };
+			var changed = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = forged }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
+
+			var omitted = returned with { TransferredBackings = [] };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = omitted }) }, out _));
+		}
+
+		var guards = graph.Blocks.Select(block => block.Terminator).OfType<MirSliceBoundsBranch>().ToArray();
+		Assert.NotEmpty(guards);
+		Assert.All(guards, guard => Assert.Equal(MirTrapKind.Bounds, Assert.IsType<MirTrap>(graph.Blocks[guard.Invalid.Target.Ordinal].Terminator).Kind));
+	}
+
+	/// <summary>
 	/// Each return transfers its own published reservation. The final
 	/// cleanup graph must release all other backing owners in reverse
 	/// lexical order, and cannot silently omit a required transfer.

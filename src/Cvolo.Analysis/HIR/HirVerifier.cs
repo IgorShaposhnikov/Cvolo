@@ -2327,7 +2327,7 @@ internal static class HirVerifier
 		if (selected.Count != backings.Length || selected.Any(backing =>
 			!ReferenceEquals(backing.Revision, body.Revision) || backing.Ordinal < 0 || backing.Ordinal >= body.Locals.Length
 			|| !body.Locals[backing.Ordinal].IsHeapAllocated
-			|| body.StorageShapes.GetValueOrDefault(body.Locals[backing.Ordinal].Type) is not HirStructShape { Destructor: null }))
+			|| body.StorageShapes.GetValueOrDefault(body.Locals[backing.Ordinal].Type) is not (HirStructShape { Destructor: null } or HirSliceShape)))
 			return false;
 
 		var retained = new HashSet<HirLocalId>();
@@ -2391,6 +2391,18 @@ internal static class HirVerifier
 
 				if (place is HirGlobalPlace global && body.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false })
 					return true;
+
+				// A slice element retains its evaluated backing, not the
+				// descriptor slot or a separate element-sized allocation.
+				if (place is HirSliceIndexPlace element)
+				{
+					if (body.GetOperation(element.Slice) is not HirLocalReference slice
+						|| !body.Locals[slice.Local.Ordinal].IsHeapAllocated || !selected.Contains(slice.Local))
+						return false;
+
+					dependencies.Add(slice.Local);
+					return true;
+				}
 
 				while (place is HirFieldPlace field)
 				{

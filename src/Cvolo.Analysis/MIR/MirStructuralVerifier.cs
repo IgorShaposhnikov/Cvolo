@@ -219,6 +219,7 @@ internal static class MirStructuralVerifier
 			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
 				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
 					or MirLocalAddress or MirGlobalAddress or MirFieldAddress or MirIndexAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
+					or MirSliceLength or MirSliceAddress
 					or MirDeferRegister or MirDeferCaptureAddress or MirCleanupValue or MirFinallyActivate
 					or MirStageMove or MirTakeDeferOwner
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
@@ -782,7 +783,7 @@ internal static class MirStructuralVerifier
 			bool VerifyBackingReturn(MirPlaceId selected, MirValueInstruction resultValue)
 			{
 				var use = block.Instructions.Length;
-				if (Allocation(selected, use) is not { Kind: HirHeapKind.Object } reservation
+				if (Allocation(selected, use) is not { } reservation
 					|| !scopePath.Any(scope => scopes[scope].OwnedCleanup.Contains(reservation.Local)) || IsOwned(reservation.Type))
 					return false;
 
@@ -809,9 +810,11 @@ internal static class MirStructuralVerifier
 				return resultValue switch
 				{
 					MirBorrow borrow => Place(borrow.Place, use) is { } referent && reference.Referent.Equals(referent.Type)
-						&& MirDirectPlace.Resolve(body, borrow.Place) is { } direct
-						&& direct.Local == reservation.Local && direct.RootType.Equals(reservation.Type)
-						&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field),
+						&& (reservation.Kind == HirHeapKind.Array
+							? referent is MirSliceAddress && reference.Referent.Equals(reservation.AllocatedType)
+							: MirDirectPlace.Resolve(body, borrow.Place) is { } direct
+								&& direct.Local == reservation.Local && direct.RootType.Equals(reservation.Type)
+								&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)),
 					MirRead read => Place(read.Place, use) is MirLocalAddress slot
 						&& GetLocal(slot.Local) is { IsParameter: false, IsHeapAllocated: false }
 						&& slot.Type.Equals(resultValue.Type),
