@@ -1,0 +1,53 @@
+# INC 11.7 — ownership and effects integration checkpoint
+
+Authority: INC 11.7 v0.5.0, §6, §§8, 16, 27 and 41; Work Package 11.7; D01a pinned source audit; joint INC 11.8 acceptance. This checkpoint records implementation evidence, not normative approval or production cutover.
+
+## Pinned evidence
+
+- Verified baseline: `7260ce2bc7448a62aa2fc982aaf59dd9f7a5614a`, tree `635e4e9af78f40f368ee76f19d3b2d1f7523eb9c`. [CI #956](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/48984946474) succeeded in all twelve jobs; compiler shard 1/8 reported 853 passed, zero failed, zero skipped.
+- Current branch at inspection: `0497dea23ae9e770eb9cd8c11dcbb605ee20a0e3`. [CI #957](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/48986236520) had eleven successful jobs and one running compiler shard.
+- Prepared successor `32eb916a2d71ce2574feb443eb69ba76290f441e` extends selected opaque callback and iterator boundaries and physical traces; it had not been built or tested at inspection.
+- The source references below were inspected at the verified baseline unless otherwise stated. The successful workflow is corpus evidence; no exhaustive bound-form inventory, individual TRX audit, local build, sanitizer run or benchmark was performed here.
+
+## D01a evidence ledger
+
+| Gate | Existing source and test evidence | Remaining obligation |
+|---|---|---|
+| R1 — forwarding, rebind, receiver and protected scope | `BorrowLivenessHardeningTests.ReceiverOnlyUseDoesNotReleaseBorrowBeforeTheCall`, `EnclosingReferenceIsNotReleasedByAnInnerBlockScan`, `NestedExpressionVariantsDoNotSilentlyHideReferenceUse`; `SafetyTests.NestedNllMustNotPrematurelyReleaseOuterReference`; `MirReferenceOriginsTests.RebindRetainsEvaluatedOriginsAndTargetsStore` checks old/new evaluated roots and targeted store invalidation. | Inventory all currently accepted forwarding/reborrow forms and their positive/negative receiver/protected-scope combinations; show production consumers obey the common graph facts rather than infer a second name-based authority. No new source reborrow permission. |
+| R2 — tiers, escape and backing | `SafetyTests.LifetimeConstrained`, `BorrowLockRejections`; `MemoryTests.DirectHeapReturnDischargesUnrelatedOwners`, `ReboundHeapReturnReleasesUnrelatedOwners`, `PrivateHeapReleasesCoverProtectedExits`, `PrivateHeapReleasesFollowSelectedErrorExits` and physical traces below. `MirReferenceOriginsTests.FormedHandleRetainsBorrowedDependency` checks actual local dependency, not nominal handle type. | Enumerate nested tier paths and imported/indirect origins, including accepted bodies with no verified projection; resolve actual escape/retention and transferred-owner disposition. Retire broad suppression only after these are covered. |
+| R3 — destructor authority | `OwnershipMovePathsTests.EmptyDestructorDischargesRemainingChildrenOnce`, `NonEmptyDestructorDischargesChildrenOnEveryNormalExit`, `ClosedDestructorCallsDischargeRemainingChildrenOnce` assert independent exact O0/O3 traces for P02 normal exits, replacement and selected closed helper calls. | Manual child destruction permission and sole responsibility, reentry, abnormal exit, depth-limit behavior, and callback cases outside the closed family still require direct evidence. Normal-exit traces do not establish these contracts. |
+| R4 — checked extraction, temporaries and captures | `MirResultTests.CatchExpressionUsesGuardedPayloadAndTypedJoin`, `CheckedAndRawStepsShareOnlyNominalErrorDispatch`; `MirReferenceOriginsTests.MatchedPayloadRetainsActualStorageDependency`; `OwnershipMovePathsTests.CheckedDiscardAndRawResultExecuteActualCleanup`, `CheckedSuccessTransfersAndReplacesOwner`, `ForOwnerStepsPreserveFullExpressionCleanup`; `MirDelegateTests.LambdaRetainsGeneratedBodyAndCaptureMode`. | Complete grammar/bound-operation inventory, full-expression lifetime and all currently supported capture/checked-extraction combinations. Mixed owning defer capture expansion is pending CI #957. Do not infer additional extraction or manual-drop permissions. |
+
+## Physical evidence (S6 / A12)
+
+`MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
+
+- `DirectHeapReturnCleanup`: two selectable backings and an unrelated resource; release the nonselected backing and resource, retain the selected backing.
+- `InferredTryHeapReturnCleanup`: checked success/error routes and finally.
+- `PartialOpaqueHeapCleanup`: independent release alongside a retained opaque loan.
+- `PartialOpaqueLexicalHeapCleanup`: nested scopes, break, continue and early return.
+- `PartialOpaqueForeachHeapCleanup`: array/slice iteration and early exits.
+- `PartialOpaqueProtectedHeapCleanup`: defer/finally and distinct checked-error acquisition prefixes.
+
+All six belong to the successful #956 baseline. The probe rejects invalid and duplicate free. It does not establish eventual caller-side release of returned backings or general allocator correctness. Physical traces are O0; ordinary native destructor/result traces cover O0 and O3. Explicit Option.None and Result.Err physical traces and selected opaque callback/iterator traces are present in the prepared successor but not yet verified.
+
+## Retirement ledger
+
+| Mechanism | Current disposition |
+|---|---|
+| `CleanupEmitter.skipHeapFree` | Removed; physical destruction consumes selected owner storage. |
+| `FunctionCodegenContext.OwnershipTransferFunction` and `SelectCompatibilityCleanupOwners` | **Open.** The current compatibility path excludes all heap names when the function-level flag is set. |
+| `FunctionEmitter.CreateFunctionContext` | Still derives the flag from Unbound tier and `TypeEscapesHeap`; exact verified return projection disables it. |
+| `StatementEmitter.EmitReturnCleanup`, `EmitNormalScopeCleanup`, `EmitExitedOwnerCleanup` | Consume exact or partial MIR projections when available; otherwise invoke compatibility selection. Void fallthrough in `FunctionEmitter.EmitBody` also invokes compatibility selection. |
+| `BindingContext.TryPublishInferredHeapReturn`, `ProjectPrivateBackingReleases` | Full inference publishes exact selections; partial release proof selects only independent verified obligations, not a complete graph or transfer claim. Missing projection is not proof of retention. |
+| `OwnershipAnalyzer` and safety traversal | Still perform source-level ownership/provenance analysis. Their remaining semantic authority is not retired by the cleanup adapter. |
+
+The partial proof does not discharge all obligations for the noncandidate set. Unknown callback targets, non-admitted HIR/MIR bodies, receiver and native/unsafe boundaries, and ownership shapes outside the verified subset must be classified by actual supported source behavior. Removing or renaming the flag without resolving these dispositions would not satisfy S6. Do not turn absence of evidence into either a transfer or a release; do not add an equivalent broad bypass.
+
+## Exit conditions
+
+1. Complete per-owner dispositions for supported source bodies and all applicable exits, including previously unprojected cases, with exact source/revision identity; retire the blanket compatibility selection and its callers.
+2. Finish D01a-R1–R4 evidence inventory and permission gates; complete A12 and applicable S1–S9 checks, including post-elaboration verification, independently expected native traces and final successful CI.
+3. Keep the remaining production MIR consumer and competing-authority retirement obligations explicit for the joint INC 11.7/11.8 work. No FROZEN or acceptance claim follows from this checkpoint.
+
+No language or ABI permissions are changed by this document.
