@@ -42,10 +42,14 @@ public sealed class OwnershipPass(BindingContext context)
 						continue;
 					}
 
-					foreach (var method in extDecl.Methods
-						.Concat(extDecl.Destructors.Select(static d => d.ToFunctionDeclaration())))
+					foreach (var method in extDecl.Methods)
 					{
 						_analyzer.Analyze(method);
+					}
+
+					foreach (var destructor in extDecl.Destructors)
+					{
+						_analyzer.Analyze(destructor.ToFunctionDeclaration(), context.FindDeclaredDestructor(destructor));
 					}
 
 					foreach (var ctor in extDecl.Constructors)

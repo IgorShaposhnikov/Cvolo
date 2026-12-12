@@ -27,6 +27,8 @@ Source inspection at `6e4d046630c399faf9e1ed0497828d5b2b457929`:
 - `ExpressionEmitter.EmitAssignStore` has a separate implicit-field store path which does not call `EmitOwnershipPreStoreCleanup`. Explicit member stores do call the pre-store helper but still require an actual selected ownership operation. This is a source-level gap, not a proven manual discharge.
 - `ScalarHirBuilder.BindOwnedReplacement` admits selected local/field/array replacements; the existing borrowed replacement path requires an exact live borrowed owner in MIR. Neither is a blanket grant of authority over a Destroying receiver.
 
+The existing consuming-source ancestor restriction now also uses the exact selected destructor receiver and canonical logical field path for direct lifted/explicit receiver projections. The negative fixtures `DestructorReceiverImplicitMoveFail`, `DestructorReceiverExplicitMoveFail`, and `DestructorReceiverCallMoveFail` require CVL4215. This is not a replacement or alias-retention proof; indirect aliases, runtime indices and the full consuming-expression inventory remain open.
+
 The required follow-up is an actual receiver-place ownership binding, verified old-child destruction and fresh installation, and matched native traces for both implicit and explicit receiver-field forms, preserving the existing ancestor and overlap restrictions. Until then, receiver-owning replacements, arbitrary disposal methods and reentry remain outside the automatic epilogue proof. Closed scalar-only methods on a live child may be admitted through the exact selected receiver and transitive non-retention evidence; this does not prove manual disposal.
 
 ## P02 inline array storage regression
