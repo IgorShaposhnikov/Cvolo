@@ -5,6 +5,10 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<InternalsVisibleTo Include="Cvolo.Tests" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<PackageReference Include="xunit.v3.assert" />
 		<PackageReference Include="xunit.v3.extensibility.core" />
 	</ItemGroup>

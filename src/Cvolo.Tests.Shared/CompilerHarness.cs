@@ -16,6 +16,7 @@ namespace Cvolo.Tests.Shared;
 /// </summary>
 public sealed class CompilerHarness
 {
+	private static readonly TimeSpan ProcessTimeout = TimeSpan.FromMinutes(2);
 	private readonly string _isolationId = $"{Environment.ProcessId}-{Guid.NewGuid():N}";
 	private readonly Dictionary<string, string> _isolatedCaseDirectories = new(StringComparer.OrdinalIgnoreCase);
 
@@ -155,14 +156,7 @@ public sealed class CompilerHarness
 				process.StandardInput.Close();
 			}
 
-			var stdoutTask = process.StandardOutput.ReadToEndAsync();
-			var stderrTask = process.StandardError.ReadToEndAsync();
-			process.WaitForExit();
-
-			return new ProcessResult(
-				process.ExitCode,
-				stdoutTask.GetAwaiter().GetResult(),
-				stderrTask.GetAwaiter().GetResult());
+			return ReadProcessResult(process, $"Test binary '{folderPath}/{binaryName}'", ProcessTimeout);
 		}
 		finally
 		{
@@ -199,15 +193,44 @@ public sealed class CompilerHarness
 
 		using var process = Process.Start(psi)
 			?? throw new InvalidOperationException($"Failed to start compiler '{compilerExecutable}'.");
-		var stdoutTask = process.StandardOutput.ReadToEndAsync();
-		var stderrTask = process.StandardError.ReadToEndAsync();
-		process.WaitForExit();
+		var operation = useCheck ? "check" : "build";
+		var result = ReadProcessResult(process, $"Compiler {operation} for '{relativePath}'", ProcessTimeout);
+		return new CompilerInvocationResult(result.ExitCode, result.StdOut, result.StdErr, fullSourcePath);
+	}
 
-		return new CompilerInvocationResult(
-			process.ExitCode,
-			stdoutTask.GetAwaiter().GetResult(),
-			stderrTask.GetAwaiter().GetResult(),
-			fullSourcePath);
+	/// <summary>
+	/// Bounds both process execution and redirected output collection. A
+	/// timed-out case is a test failure, not a successful compiler exit.
+	/// Kill the running process tree so a stalled compiler or linker does
+	/// not prevent unrelated tests from running.
+	/// </summary>
+	internal static ProcessResult ReadProcessResult(Process process, string description, TimeSpan timeout)
+	{
+		var stdout = process.StandardOutput.ReadToEndAsync();
+		var stderr = process.StandardError.ReadToEndAsync();
+		try
+		{
+			Task.WhenAll(stdout, stderr, process.WaitForExitAsync()).WaitAsync(timeout).GetAwaiter().GetResult();
+		}
+		catch (TimeoutException error)
+		{
+			try
+			{
+				if (!process.HasExited)
+					process.Kill(entireProcessTree: true);
+			}
+			catch (InvalidOperationException) when (process.HasExited)
+			{
+				// The process exited concurrently with the timeout.
+			}
+
+			if (!process.WaitForExit(5000))
+				throw new TimeoutException($"{description} exceeded {timeout} and did not exit after termination.", error);
+
+			throw new TimeoutException($"{description} exceeded {timeout}.", error);
+		}
+
+		return new ProcessResult(process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
 	}
 
 	private string IsolateSingleFileCase(string relativeSourcePath)
