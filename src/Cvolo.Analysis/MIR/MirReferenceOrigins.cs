@@ -13,6 +13,14 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 {
 	internal static MirOriginFact Unknown => new(ImmutableHashSet<HirLocalId>.Empty, false);
 	internal static MirOriginFact Independent => new(ImmutableHashSet<HirLocalId>.Empty);
+	internal static MirOriginFact External => Unknown with { HasCompleteBackingOrigins = true };
+
+	/// <summary>
+	/// All callable-local backing dependencies are accounted for. An incoming
+	/// reference or internal global borrow can supply this narrower proof
+	/// without supplying an exhaustive alias target set.
+	/// </summary>
+	internal bool HasCompleteBackingOrigins { get; init; } = IsComplete;
 
 	/// <summary>
 	/// Dependencies retained on every represented alternative, rather
@@ -47,7 +55,8 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 		return Composite(components, complete, null);
 	}
 
-	private static MirOriginFact Composite(ImmutableDictionary<int, MirOriginFact> components, bool complete, MirOriginFact? unprojected)
+	private static MirOriginFact Composite(ImmutableDictionary<int, MirOriginFact> components, bool complete, MirOriginFact? unprojected,
+		bool? backingComplete = null)
 	{
 		if (unprojected is { Roots.IsEmpty: true, MayBeExpired: false })
 			unprojected = null;
@@ -61,6 +70,8 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 		{
 			Components = components,
 			Unprojected = unprojected,
+			HasCompleteBackingOrigins = (backingComplete ?? complete) && unprojected is null
+				&& components.Values.All(fact => fact.HasCompleteBackingOrigins),
 			RequiredRoots = components.Values.SelectMany(fact => fact.RequiredRoots).ToImmutableHashSet()
 		};
 	}
@@ -94,7 +105,8 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 			var left = Unattributed();
 			var right = other.Unattributed();
 			var unprojected = left is null ? right : right is null ? left : left.Join(right);
-			return Composite(components, IsComplete && other.IsComplete, unprojected) with
+			return Composite(components, IsComplete && other.IsComplete, unprojected,
+				HasCompleteBackingOrigins && other.HasCompleteBackingOrigins) with
 			{
 				RequiredRoots = RequiredRoots.Intersect(other.RequiredRoots)
 			};
@@ -103,6 +115,7 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 		return new MirOriginFact(Roots.Union(other.Roots), IsComplete && other.IsComplete, MayBeExpired || other.MayBeExpired)
 		{
 			DirectLoan = DirectLoan == other.DirectLoan ? DirectLoan : null,
+			HasCompleteBackingOrigins = HasCompleteBackingOrigins && other.HasCompleteBackingOrigins,
 			RequiredRoots = RequiredRoots.Intersect(other.RequiredRoots)
 		};
 	}
@@ -118,7 +131,8 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 
 		var ordinal = path[index].Ordinal;
 		var components = Components ?? ImmutableDictionary<int, MirOriginFact>.Empty;
-		return Composite(components.SetItem(ordinal, Component(ordinal).Replace(path, index + 1, value)), IsComplete, Unattributed());
+		return Composite(components.SetItem(ordinal, Component(ordinal).Replace(path, index + 1, value)), IsComplete, Unattributed(),
+			HasCompleteBackingOrigins);
 	}
 
 	/// <summary>
@@ -144,7 +158,8 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 
 		var ordinal = path[index].Ordinal;
 		var fields = Components ?? ImmutableDictionary<int, MirOriginFact>.Empty;
-		return Composite(fields.SetItem(ordinal, Component(ordinal).WeakReplace(path, index + 1, value)), IsComplete, Unattributed());
+		return Composite(fields.SetItem(ordinal, Component(ordinal).WeakReplace(path, index + 1, value)), IsComplete, Unattributed(),
+			HasCompleteBackingOrigins);
 	}
 
 	/// <summary>
@@ -164,7 +179,7 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 
 		if (Components is not null)
 			return Composite(Components.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.EndStorage(ended, stackEnded)),
-				IsComplete, Unprojected?.EndStorage(ended, stackEnded)) with { RequiredRoots = RequiredRoots.Except(ended) };
+				IsComplete, Unprojected?.EndStorage(ended, stackEnded), HasCompleteBackingOrigins) with { RequiredRoots = RequiredRoots.Except(ended) };
 
 		// An actual backing release expires a reference just as ending
 		// stack storage does. A lexical slot ending without a proved
@@ -177,7 +192,8 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 
 	internal bool Equivalent(MirOriginFact other)
 	{
-		if (IsComplete != other.IsComplete || MayBeExpired != other.MayBeExpired || DirectLoan != other.DirectLoan
+		if (IsComplete != other.IsComplete || HasCompleteBackingOrigins != other.HasCompleteBackingOrigins
+			|| MayBeExpired != other.MayBeExpired || DirectLoan != other.DirectLoan
 			|| !Roots.SetEquals(other.Roots) || !RequiredRoots.SetEquals(other.RequiredRoots))
 			return false;
 
@@ -356,6 +372,10 @@ internal sealed record MirReferenceOrigins(
 		// direct loan site. An additional projection cannot reuse its path.
 		MirOriginFact BorrowOrigin(MirBorrow borrow)
 		{
+			if (Instruction(body, borrow.Place) is MirGlobalAddress global
+				&& body.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false })
+				return MirOriginFact.External;
+
 			var origin = Origin(body, borrow.Place);
 			if (MirDirectPlace.Resolve(body, borrow.Place) is not null)
 				return origin with { DirectLoan = id };

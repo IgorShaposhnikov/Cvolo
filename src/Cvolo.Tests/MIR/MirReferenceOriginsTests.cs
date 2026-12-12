@@ -137,6 +137,44 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// External backing evidence cannot narrow alias effects or complete
+	/// an opaque alternative, but survives composite value transport.
+	/// </summary>
+	[Fact]
+	public void ExternalBackingEvidenceIsIndependentOfAliasCompleteness()
+	{
+		var body = Lower();
+		var root = body.Locals[0].Id;
+		var local = new MirOriginFact(ImmutableHashSet.Create(root));
+		var external = MirOriginFact.External;
+		Assert.False(external.IsComplete);
+		Assert.True(external.HasCompleteBackingOrigins);
+		Assert.False(external.Equivalent(MirOriginFact.Unknown));
+		Assert.True(external.Join(external).Equivalent(external));
+		Assert.False(external.Join(MirOriginFact.Unknown).HasCompleteBackingOrigins);
+
+		var alternatives = external.Join(local);
+		Assert.True(alternatives.HasCompleteBackingOrigins);
+		Assert.False(alternatives.IsComplete);
+		Assert.Equal(root, Assert.Single(alternatives.Roots));
+		Assert.Empty(alternatives.RequiredRoots);
+
+		var composite = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, external).Add(1, local));
+		Assert.True(composite.HasCompleteBackingOrigins);
+		Assert.False(composite.IsComplete);
+		Assert.Equal(root, Assert.Single(composite.RequiredRoots));
+		Assert.True(composite.Select(0).Equivalent(external));
+		Assert.True(composite.Join(composite).Equivalent(composite));
+		Assert.False(composite.Join(MirOriginFact.Unknown).HasCompleteBackingOrigins);
+
+		var ended = ImmutableHashSet.Create(root);
+		var expired = composite.EndStorage(ended, ended);
+		Assert.False(expired.HasCompleteBackingOrigins);
+		Assert.True(expired.MayBeExpired);
+		Assert.True(expired.Select(0).Equivalent(external));
+	}
+
+	/// <summary>
 	/// Selecting a component cannot inherit a sibling dependency.
 	/// Replacement removes only the overwritten component, and expiry
 	/// continues to be visible in the remaining part of the composite.

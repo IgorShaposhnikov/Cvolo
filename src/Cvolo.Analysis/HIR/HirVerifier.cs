@@ -2330,19 +2330,6 @@ internal static class HirVerifier
 			|| body.StorageShapes.GetValueOrDefault(body.Locals[backing.Ordinal].Type) is not HirStructShape { Destructor: null }))
 			return false;
 
-		// A directly returned incoming reference or direct global borrow
-		// predates all callable-local allocations. It cannot select one
-		// of those allocations; MIR must still check non-retention.
-		if (body.StorageShapes.GetValueOrDefault(value.Type) is HirReferenceShape)
-		{
-			if (value is HirLocalReference parameter && body.Locals[parameter.Local.Ordinal] is { IsParameter: true, IsMutable: false, IsHeapAllocated: false })
-				return selected.Count == 0;
-
-			if (value is HirBorrow external && body.GetOperation(external.Place) is HirGlobalPlace global
-				&& body.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false })
-				return selected.Count == 0;
-		}
-
 		var retained = new HashSet<HirLocalId>();
 		var requiresFlow = false;
 		if (!Collect(value, retained))
@@ -2369,8 +2356,13 @@ internal static class HirVerifier
 					return false;
 
 				var local = body.Locals[alias.Local.Ordinal];
-				if (local.IsParameter || local.IsHeapAllocated || IsOwned(body, local.Type) || !local.Type.Equals(alias.Type))
+				if (local.IsHeapAllocated || IsOwned(body, local.Type) || !local.Type.Equals(alias.Type))
 					return false;
+
+				// The incoming reference retains caller storage, not its
+				// descriptor slot. MIR verifies the evaluated origin.
+				if (local.IsParameter)
+					return !local.IsMutable && body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape;
 
 				if (local.IsMutable)
 				{
@@ -2396,6 +2388,9 @@ internal static class HirVerifier
 				if (current is not HirBorrow borrow || body.GetOperation(borrow.Place) is not HirPlace place
 					|| !reference.Referent.Equals(place.Type))
 					return false;
+
+				if (place is HirGlobalPlace global && body.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false })
+					return true;
 
 				while (place is HirFieldPlace field)
 				{

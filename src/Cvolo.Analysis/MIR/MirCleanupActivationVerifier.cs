@@ -352,15 +352,11 @@ internal static class MirCleanupActivationVerifier
 				var roots = ImmutableHashSet<HirLocalId>.Empty;
 				if (MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType))
 				{
-					if (origins.Values.TryGetValue(value, out var origin) && origin.IsComplete
-						&& !origin.MayBeExpired && origin.RequiredRoots.SetEquals(origin.Roots))
-					{
-						roots = origin.Roots;
-					}
-					else if (origin is { MayBeExpired: true } or { Roots.IsEmpty: false } || !IsDirectExternalReference(value, origins))
-					{
+					if (!origins.Values.TryGetValue(value, out var origin) || !origin.HasCompleteBackingOrigins
+						|| origin.MayBeExpired || !origin.RequiredRoots.SetEquals(origin.Roots))
 						return false;
-					}
+
+					roots = origin.Roots;
 				}
 
 				var selected = new HashSet<MirPlaceId>();
@@ -404,31 +400,6 @@ internal static class MirCleanupActivationVerifier
 
 			return RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage, ref backings)
 				&& storage.IsEmpty && backings.IsEmpty;
-		}
-
-		/// <summary>
-		/// A direct read of an unexposed immutable reference parameter, or
-		/// a direct borrow of internal global storage, retains no allocation
-		/// acquired by this callable. This is a return-only proof: external
-		/// origins remain unknown for alias and indirect call analysis.
-		/// </summary>
-		bool IsDirectExternalReference(MirValueId value, MirReferenceOrigins origins)
-		{
-			if (body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not HirReferenceShape)
-				return false;
-
-			switch (body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal])
-			{
-				case MirRead read when body.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal] is MirLocalAddress { IsWritable: false } address:
-					return body.Locals[address.Local.Ordinal] is { IsParameter: true, IsMutable: false, IsHeapAllocated: false }
-						&& !origins.ExposedStorage.Contains(address.Local);
-
-				case MirBorrow borrow when body.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal] is MirGlobalAddress global:
-					return body.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false };
-
-				default:
-					return false;
-			}
 		}
 
 		bool IsOwned(TypeIdentity type)

@@ -650,6 +650,39 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// External copies and mixed descriptors transfer only reservations
+	/// acquired by this callable, not the external or descriptor storage.
+	/// </summary>
+	[Theory]
+	[InlineData("CopyIncoming", false)]
+	[InlineData("CopyGlobal", false)]
+	[InlineData("BuildPair", true)]
+	public void IndirectExternalDescriptorsTransferOnlyLocalDependencies(string function, bool retainsLocal)
+	{
+		var (hir, graph) = Lower("Memory/ExternalDescriptorHeapReturnCleanup.cvl", function);
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		var exit = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var returned = Assert.IsType<MirReturn>(exit.Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		Assert.Equal(retainsLocal ? 1 : 0, returned.TransferredBackings.Length);
+		if (retainsLocal)
+		{
+			var reservation = Assert.Single(returned.TransferredBackings);
+			Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal]).Local);
+		}
+
+		Assert.Equal(owners.Reverse().Where(owner => !retainsLocal || owner.Local != owners[0].Local).Select(owner => (HirLocalId?)owner.Local),
+			returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+
+		if (retainsLocal)
+		{
+			var forged = returned with { TransferredBackings = [] };
+			var changed = graph with { Blocks = graph.Blocks.SetItem(exit.Id.Ordinal, exit with { Terminator = forged }) };
+			Assert.False(MirStructuralVerifier.TryVerifySymbolic(changed, out _));
+		}
+	}
+
+	/// <summary>
 	/// Pure descriptor copies after a conflicting rebind execute on
 	/// the original predecessor, with separate lexical identities.
 	/// Neither alternative may transfer the other reservation.
