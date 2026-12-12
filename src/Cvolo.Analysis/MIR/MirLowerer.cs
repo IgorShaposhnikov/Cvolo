@@ -216,6 +216,40 @@ internal sealed class MirLowerer
 	}
 
 	/// <summary>
+	/// Computes only independently releasable private owners from the
+	/// provisional source. The graph and its scratch return origins are
+	/// not published; full lowering still requires all transfer proofs.
+	/// </summary>
+	internal static IReadOnlyDictionary<HirOperationId, ImmutableArray<HirLocalId>>? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects)
+	{
+		if (effects is null || !HirVerifier.IsValid(source, inferBackingTransfers: true)
+			|| source.Operations.Any(operation => operation is HirForeach or HirDefer or HirTry))
+			return null;
+
+		try
+		{
+			var graph = new MirLowerer(source).Build();
+			if (!MirStructuralVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source), out var releases))
+				return null;
+
+			var result = new Dictionary<HirOperationId, ImmutableArray<HirLocalId>>();
+			foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn))
+			{
+				var returned = (MirReturn)block.Terminator;
+				if (returned.SourceReturn is not { } site || !releases.TryGetValue(new MirExitSite(block.Id, null), out var owners)
+					|| !result.TryAdd(site, owners.Select(owner => owner.Local).ToImmutableArray()))
+					return null;
+			}
+
+			return result.Count == source.Operations.OfType<HirReturn>().Count() && result.Values.Any(owners => !owners.IsEmpty) ? result : null;
+		}
+		catch (UnsupportedOperation)
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
 	/// Collects actions with supported capture transport by lexical owner before
 	/// lowering any exit. A sole variable site can use a count; multiple
 	/// sites require one ordered stack, including unconditional sites.

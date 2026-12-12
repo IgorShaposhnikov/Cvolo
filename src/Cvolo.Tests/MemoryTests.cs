@@ -324,6 +324,34 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Independent terminal releases are available even when the
+	/// exposed return owner has no exact transfer proof.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "unrelated")]
+	[InlineData("Choose", "first;last,first")]
+	public void PrivateHeapReleaseDoesNotClaimOpaqueTransfer(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		Assert.False(context.PrepareVerifiedHeapReturnPlans().ContainsKey(function));
+
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[function];
+		Assert.Empty(plan.Returns);
+		var releases = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(";", releases.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+
+		var exposed = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Exposed");
+		Assert.Null(context.GetDirectHeapReturnPlan(exposed));
+		Assert.False(plans.ContainsKey(exposed));
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1376,6 +1404,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
 	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
+	[InlineData("PartialOpaqueHeapCleanup", "-O0", "10\n90\n11\n20\n91\n21\n20\n81\n91\n21")]
+	[InlineData("PartialOpaqueHeapCleanup", "-O3", "10\n90\n11\n20\n91\n21\n20\n81\n91\n21")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O0", "10\n90\n11")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O3", "10\n90\n11")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O0", "10\n90\n11\n80\n20\n70\n21")]

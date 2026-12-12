@@ -44,6 +44,54 @@ internal static class MirStructuralVerifier
 	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false,
 		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null)
 	{
+		return TryVerifySymbolicCore(body, out exitCleanup, elaborated, effects, inferredTransfers, null);
+	}
+
+	/// <summary>
+	/// Queries a strict subset of terminal release obligations. This
+	/// cannot certify a complete graph or publish a transfer selection.
+	/// Root-only scalar-field allocations that are never addressed
+	/// cannot be reached through any of the admitted operand forms.
+	/// </summary>
+	internal static bool TryVerifyPrivateBackingReleases(MirBody body, MirCallEffects effects,
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases)
+	{
+		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
+		if (body.AllowsUnsafe || body.Receiver is not null || body.NativeExport is not null
+			|| !body.CaptureSlots.IsEmpty || !body.CleanupActions.IsEmpty
+			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not HirReferenceShape
+			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			|| body.Scopes.Any(scope => scope.Id != body.RootScope && !scope.OwnedCleanup.IsEmpty)
+			|| body.Locals.Any(local => !local.IsHeapAllocated && MirTypeContracts.IsOwned(local.Type, body.StorageShapes)))
+			return false;
+
+		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
+		if (instructions.Any(instruction => instruction is MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirDelegateInvoke
+			or MirGlobalAddress or MirDeferRegister or MirFinallyActivate))
+			return false;
+
+		var addressed = instructions.OfType<MirLocalAddress>().Select(address => address.Local).ToHashSet();
+		var candidates = instructions.OfType<MirHeapReserve>().Where(reserve =>
+			reserve.Kind == HirHeapKind.Object && !addressed.Contains(reserve.Local)
+			&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
+			&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
+			.Select(reserve => reserve.Local).ToImmutableHashSet();
+		if (candidates.IsEmpty)
+			return false;
+
+		// Inferred origins are scratch data for the existing activation
+		// equations. They must never become a published transfer claim.
+		return TryVerifySymbolicCore(body, out releases, false, effects, [], candidates);
+	}
+
+	/// <summary>
+	/// Runs the common structural and fixed-point verification. The
+	/// private-release mode is reachable only by the subset query above.
+	/// </summary>
+	private static bool TryVerifySymbolicCore(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup,
+		bool elaborated, MirCallEffects? effects, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers,
+		ImmutableHashSet<HirLocalId>? privateReleaseCandidates)
+	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
 			|| !MirTypeContracts.SupportsSignature(body.Signature, body.StorageShapes) || body.Blocks.IsDefaultOrEmpty || body.Scopes.IsDefaultOrEmpty
@@ -242,7 +290,7 @@ internal static class MirStructuralVerifier
 		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
 			&& VerifyReplacementSources(body, flow)
 			&& (!elaborated || MirDropRecipes.Matches(body, effects))
-			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers);
+			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, privateReleaseCandidates);
 
 		bool VerifyForwardingBody()
 		{

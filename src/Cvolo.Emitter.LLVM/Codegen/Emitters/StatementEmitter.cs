@@ -521,7 +521,11 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
-		EmitReturnValue(ret, ret.Expression, selection?.Backings, selection?.ReleasedBackings);
+		var releases = selection?.ReleasedBackings;
+		if (Function.PartialHeapReturnReleases is { } partial && !partial.TryGetValue(ret, out releases))
+			throw new InvalidOperationException("Return edge is missing its independent backing releases.");
+
+		EmitReturnValue(ret, ret.Expression, selection?.Backings, releases);
 	}
 
 	/// <summary>
@@ -568,7 +572,8 @@ internal sealed class StatementEmitter(
 	private void EmitReturnValue(ReturnStatementSyntax ret, ExpressionSyntax? expression,
 		IReadOnlyList<VariableDeclarationSyntax>? selectedBackings, IReadOnlyList<VariableDeclarationSyntax>? releasedBackings)
 	{
-		if ((selectedBackings is null) != (releasedBackings is null))
+		if (selectedBackings is not null && releasedBackings is null
+			|| selectedBackings is null && releasedBackings is not null && Function.PartialHeapReturnReleases is null)
 			throw new InvalidOperationException("Checked backing return is missing its release obligations.");
 
 		if (expression is not null)

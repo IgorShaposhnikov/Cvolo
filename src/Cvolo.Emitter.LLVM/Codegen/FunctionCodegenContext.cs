@@ -118,6 +118,13 @@ internal sealed class FunctionCodegenContext
 	public IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? DirectHeapReturnPlan { get; set; }
 
 	/// <summary>
+	/// Independently verified terminal releases without a complete
+	/// backing transfer selection. Other owners stay on the unresolved
+	/// compatibility route.
+	/// </summary>
+	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialHeapReturnReleases { get; set; }
+
+	/// <summary>
 	/// Ordered backing releases of direct verified source jumps. Missing
 	/// sites still use the explicitly bounded compatibility route.
 	/// </summary>

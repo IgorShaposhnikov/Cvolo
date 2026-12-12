@@ -903,15 +903,10 @@ internal sealed class MirCallEffects
 			|| origins.ExposedStorage.Any(local => !IsPrivateScalar(local)))
 			return false;
 
-		var signature = call.Selection.Signature;
-		var targets = _sources.Values.Where(source => source.Signature.Callable.Equals(signature.Callable)).Take(2).ToArray();
-		if (targets.Length != 1 || targets[0] is not { AllowsUnsafe: false, NativeExport: null, Receiver: null } target
-			|| target.Operations.OfType<HirBlock>().Any(block => block.IsUnsafe)
-			|| !target.Signature.ReturnType.Equals(signature.ReturnType)
-			|| !target.Signature.Parameters.SequenceEqual(signature.Parameters)
-			|| call.Arguments.Length != signature.Parameters.Length)
+		if (!HasLocalOpaqueTarget(call))
 			return false;
 
+		var signature = call.Selection.Signature;
 		var hasLoan = false;
 		for (var index = 0; index < signature.Parameters.Length; index++)
 		{
@@ -936,6 +931,51 @@ internal sealed class MirCallEffects
 			var local = caller.Locals[id.Ordinal];
 			return !local.IsParameter && !local.IsHeapAllocated && ScalarPrimitiveFacts.IsScalar(local.Type);
 		}
+	}
+
+	/// <summary>
+	/// A release-only proof admits an opaque local call with scalar
+	/// snapshots or exact loans of other scalar payloads. It grants no
+	/// disposition for those exposed roots. The private candidates must
+	/// independently have no address formation anywhere in the graph.
+	/// </summary>
+	internal bool IsPrivateBackingBoundary(MirBody caller, MirInvoke call, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision) || call.Receiver is not null
+			|| call.Selection.Kind != CallableKind.Free || call.Selection.IsNative || call.Selection.IsDelegate
+			|| call.Selection.IsVariadic || call.Selection.Intrinsic is not null
+			|| !(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
+			|| origins.ExposedStorage.Overlaps(candidates) || !HasLocalOpaqueTarget(call))
+			return false;
+
+		for (var index = 0; index < call.Arguments.Length; index++)
+		{
+			var parameter = call.Selection.Signature.Parameters[index];
+			if (parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+				continue;
+
+			if (!IsSupportedParameter(caller, parameter)
+				|| !origins.Values.TryGetValue(call.Arguments[index], out var fact) || !IsExactLocalLoan(fact)
+				|| fact.Roots.Overlaps(candidates))
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// Local implementation identity and signature are required even
+	/// when no non-retention or may-write summary can be derived.
+	/// </summary>
+	private bool HasLocalOpaqueTarget(MirInvoke call)
+	{
+		var signature = call.Selection.Signature;
+		var targets = _sources.Values.Where(source => source.Signature.Callable.Equals(signature.Callable)).Take(2).ToArray();
+		return targets.Length == 1 && targets[0] is { AllowsUnsafe: false, NativeExport: null, Receiver: null } target
+			&& !target.Operations.OfType<HirBlock>().Any(block => block.IsUnsafe)
+			&& target.Signature.ReturnType.Equals(signature.ReturnType)
+			&& target.Signature.Parameters.SequenceEqual(signature.Parameters)
+			&& call.Arguments.Length == signature.Parameters.Length;
 	}
 
 	/// <summary>

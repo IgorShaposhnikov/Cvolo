@@ -63,6 +63,9 @@ public sealed partial class BindingContext
 {
 	private readonly Dictionary<FunctionDeclarationSyntax, BodyBindingObservation> _bodyBindingObservations = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, ScalarHirBuilder.Publication> _hirBodies = new(ReferenceEqualityComparer.Instance);
+	// Unpublished inputs are retained only for rechecking the bounded
+	// release-only adapter, never for ordinary HIR or effect publication.
+	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _privateReleaseInputs = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly HashSet<FunctionSymbol> _checkedDestructorChildren = new(ReferenceEqualityComparer.Instance);
@@ -529,6 +532,8 @@ public sealed partial class BindingContext
 	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null)
 	{
 		MirCallEffects? effects = null;
+		ScalarHirBuilder.Publication? privateReleaseInput = null;
+		_privateReleaseInputs.Remove(declaration);
 		var attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: false);
 		var hasConditional = ContainsConditionalReturn(declaration.Body);
 		if (attempt is null && hasConditional)
@@ -542,7 +547,12 @@ public sealed partial class BindingContext
 		}
 
 		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
+		{
+			if (privateReleaseInput is { } input && ProjectPrivateBackingReleases(input, effects) is not null)
+				_privateReleaseInputs[declaration] = input;
+
 			return false;
+		}
 
 		// Replace the compatibility selection only after the inferred
 		// graph has passed strict verification and every return maps to
@@ -564,6 +574,9 @@ public sealed partial class BindingContext
 			var body = specialization is null ? provisional.Body : provisional.Body with { Specialization = specialization };
 			if (body.Operations.OfType<HirCall>().Any())
 				effects ??= MirCallEffects.Analyze(this);
+
+			if (!splitConditionalReturns && !splitPredecessorReturns)
+				privateReleaseInput = provisional with { Body = body };
 
 			if (MirLowerer.InferBackingTransfers(body, effects) is not { } inferred)
 				return null;
@@ -828,7 +841,8 @@ public sealed partial class BindingContext
 		var result = new Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, plan) in PrepareVerifiedHeapCleanupPlans())
 		{
-			result.Add(declaration, plan.Returns);
+			if (plan.PartialTerminalReleases is null)
+				result.Add(declaration, plan.Returns);
 		}
 
 		return result;
@@ -843,7 +857,7 @@ public sealed partial class BindingContext
 		var result = new Dictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
 			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
-		if (Diagnostics.HasErrors || candidates.Length == 0)
+		if (Diagnostics.HasErrors || candidates.Length == 0 && _privateReleaseInputs.Count == 0)
 			return result;
 
 		var effects = MirCallEffects.Analyze(this);
@@ -866,6 +880,54 @@ public sealed partial class BindingContext
 		{
 			if (verified.TryGetValue(plan, out var projection))
 				result.Add(declaration, projection);
+		}
+
+		// Recheck the exact provisional input at the emitter boundary.
+		// No complete HIR/MIR publication is inferred from this subset.
+		var privatePlans = new Dictionary<ScalarHirBuilder.Publication, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
+		foreach (var (declaration, input) in _privateReleaseInputs)
+		{
+			if (result.ContainsKey(declaration) || GetDirectHeapReturnPlan(declaration) is not null)
+				continue;
+
+			if (!privatePlans.TryGetValue(input, out var partial))
+			{
+				// A changed evidence set cannot authorize a release. Unlike
+				// a full published transfer plan, this speculative subset
+				// may remain unavailable on the compatibility path.
+				if (ProjectPrivateBackingReleases(input, effects) is not { } releases)
+					continue;
+
+				partial = new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
+					ImmutableDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>.Empty,
+					ImmutableDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>.Empty,
+					ImmutableDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary>.Empty) { PartialTerminalReleases = releases };
+				privatePlans.Add(input, partial);
+			}
+
+			result.Add(declaration, partial);
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Maps only independently verified releases to unsplit source
+	/// return sites. No returned owner is selected by this projection.
+	/// </summary>
+	private static IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? ProjectPrivateBackingReleases(
+		ScalarHirBuilder.Publication input, MirCallEffects? effects)
+	{
+		if (MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not { } releases || releases.Count != input.HeapReturnSites.Count)
+			return null;
+
+		var result = new Dictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
+		foreach (var (site, owners) in releases)
+		{
+			if (!input.HeapReturnSites.TryGetValue(site, out var identity) || identity.Arm != ScalarHirBuilder.HeapReturnArm.Single
+				|| identity.PredecessorStatements is not null || owners.Any(owner => !input.HeapOwners.ContainsKey(owner))
+				|| !result.TryAdd(identity.Syntax, owners.Select(owner => input.HeapOwners[owner]).ToArray()))
+				return null;
 		}
 
 		return result;

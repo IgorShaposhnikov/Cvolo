@@ -35,7 +35,8 @@ internal static class MirCleanupActivationVerifier
 
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false, MirControlFlow? flow = null,
-		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null)
+		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null,
+		ImmutableHashSet<HirLocalId>? privateReleaseCandidates = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		flow ??= MirControlFlow.Create(body);
@@ -292,9 +293,14 @@ internal static class MirCleanupActivationVerifier
 						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
 					return false;
 
-				if (exactBackingTransfer && (!VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty)
-					|| !VerifyBackingRetention(body, instruction, arrays.Origins)))
-					return false;
+				if (exactBackingTransfer)
+				{
+					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty);
+					var privateBoundary = privateReleaseCandidates is not null && instruction is MirInvoke call
+						&& effects?.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates) == true;
+					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins))
+						return false;
+				}
 
 				if (exactBackingTransfer || block.Terminator is MirReturn)
 				{
@@ -334,7 +340,19 @@ internal static class MirCleanupActivationVerifier
 		if (dynamicActions.IsEmpty && body.Blocks.Any(block => flow.IsReachable(block.Id) && !visited.Contains(block.Id)))
 			return false;
 
-		exitCleanup = exits.Where(pair => !pair.Value.IsEmpty).ToImmutableDictionary();
+		// A release-only query never exposes the provisional dispositions
+		// of other owners, even if their evaluated return origins agree.
+		if (privateReleaseCandidates is not null)
+		{
+			exitCleanup = exits.Where(pair => pair.Key.Target is null)
+				.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.Where(owner =>
+					owner.ReleasesBacking && owner.DestroysValue && privateReleaseCandidates.Contains(owner.Local)).ToImmutableArray());
+		}
+		else
+		{
+			exitCleanup = exits.Where(pair => !pair.Value.IsEmpty).ToImmutableDictionary();
+		}
+
 		return true;
 
 		// The selected source transfer is a claim to verify, not the
