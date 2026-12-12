@@ -610,6 +610,46 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An incoming reference or a direct global borrow transfers no local
+	/// allocation. The sibling local return still transfers exactly its
+	/// selected backing, and an external return cannot claim that owner.
+	/// </summary>
+	[Fact]
+	public void ExternalReferenceReturnsReleaseLocalBackings()
+	{
+		var (hir, graph) = Lower("Memory/ExternalHeapReturnCleanup.cvl", "Choose");
+		var owners = hir.Operations.OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, owners.Length);
+		var returns = graph.Blocks.Where(block => block.Terminator is MirReturn).ToArray();
+		Assert.Equal(2, returns.Length);
+		var external = Assert.Single(returns, block => ((MirReturn)block.Terminator).TransferredBackings.IsEmpty);
+		var local = Assert.Single(returns, block => !((MirReturn)block.Terminator).TransferredBackings.IsEmpty);
+		var returned = (MirReturn)external.Terminator;
+		Assert.True(returned.HasExactBackingSelection);
+		var read = Assert.IsType<MirRead>(Instruction(graph, returned.Value!.Value));
+		var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]);
+		Assert.True(graph.Locals[slot.Local.Ordinal].IsParameter);
+		Assert.Equal(owners.Reverse().Select(owner => (HirLocalId?)owner.Local), returned.CleanupOperations
+			.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Local));
+		var selected = Assert.IsType<MirReturn>(local.Terminator);
+		Assert.True(selected.HasExactBackingSelection);
+		var backing = Assert.Single(selected.TransferredBackings);
+		Assert.Equal(owners[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[backing.Block.Ordinal].Instructions[backing.Ordinal]).Local);
+		Assert.Equal(owners[1].Local, Assert.Single(selected.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		var forged = returned with { TransferredBackings = [backing] };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(external.Id.Ordinal, external with { Terminator = forged }) }));
+
+		var (globalHir, globalGraph) = Lower("Memory/ExternalHeapReturnCleanup.cvl", "FromGlobal");
+		var globalReturn = Assert.Single(globalGraph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		Assert.True(globalReturn.HasExactBackingSelection);
+		Assert.Empty(globalReturn.TransferredBackings);
+		var borrow = Assert.IsType<MirBorrow>(Instruction(globalGraph, globalReturn.Value!.Value));
+		Assert.IsType<MirGlobalAddress>(globalGraph.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal]);
+		Assert.Equal(Assert.Single(globalHir.Operations.OfType<HirHeapDeclaration>()).Local,
+			Assert.Single(globalReturn.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+	}
+
+	/// <summary>
 	/// Pure descriptor copies after a conflicting rebind execute on
 	/// the original predecessor, with separate lexical identities.
 	/// Neither alternative may transfer the other reservation.

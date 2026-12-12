@@ -2330,6 +2330,19 @@ internal static class HirVerifier
 			|| body.StorageShapes.GetValueOrDefault(body.Locals[backing.Ordinal].Type) is not HirStructShape { Destructor: null }))
 			return false;
 
+		// A directly returned incoming reference or direct global borrow
+		// predates all callable-local allocations. It cannot select one
+		// of those allocations; MIR must still check non-retention.
+		if (body.StorageShapes.GetValueOrDefault(value.Type) is HirReferenceShape)
+		{
+			if (value is HirLocalReference parameter && body.Locals[parameter.Local.Ordinal] is { IsParameter: true, IsMutable: false, IsHeapAllocated: false })
+				return selected.Count == 0;
+
+			if (value is HirBorrow external && body.GetOperation(external.Place) is HirGlobalPlace global
+				&& body.GlobalStorage.GetValueOrDefault(global.Global) is { IsForeign: false })
+				return selected.Count == 0;
+		}
+
 		var retained = new HashSet<HirLocalId>();
 		var requiresFlow = false;
 		if (!Collect(value, retained))

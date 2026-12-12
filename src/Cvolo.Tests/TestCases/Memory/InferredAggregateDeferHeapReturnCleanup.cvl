@@ -51,7 +51,7 @@ unbound ref Point Array(int count, long marker)
 {
 	var Point selected = heap Point { X: 10 };
 	var Resource unrelated = heap Resource { Id: 90 };
-	ref alias = ref selected;
+	ref selectedAlias = ref selected;
 	outer:
 	{
 		for (var int i = 0; i < count; i = i + 1)
@@ -74,7 +74,7 @@ unbound ref Point Array(int count, long marker)
 			}
 		}
 
-		return alias;
+		return selectedAlias;
 	}
 }
 
@@ -82,7 +82,7 @@ unbound ref Point Nested(int count, long marker)
 {
 	var Point selected = heap Point { X: 20 };
 	var Resource unrelated = heap Resource { Id: 90 };
-	ref alias = ref selected;
+	ref selectedAlias = ref selected;
 	outer:
 	{
 		for (var int i = 0; i < count; i = i + 1)
@@ -104,7 +104,7 @@ unbound ref Point Nested(int count, long marker)
 			}
 		}
 
-		return alias;
+		return selectedAlias;
 	}
 }
 
@@ -112,7 +112,7 @@ unbound ref Point Tagged(int count, long marker)
 {
 	var Point selected = heap Point { X: 30 };
 	var Resource unrelated = heap Resource { Id: 90 };
-	ref alias = ref selected;
+	ref selectedAlias = ref selected;
 	outer:
 	{
 		for (var int i = 0; i < count; i = i + 1)
@@ -135,7 +135,7 @@ unbound ref Point Tagged(int count, long marker)
 			}
 		}
 
-		return alias;
+		return selectedAlias;
 	}
 }
 
