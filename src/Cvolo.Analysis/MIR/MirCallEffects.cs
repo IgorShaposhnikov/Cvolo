@@ -706,11 +706,12 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// A verified console wrapper receives only a scalar snapshot, never
-	/// the pending resource or a callback. The call still invalidates
-	/// ordinary external facts through the normal opaque-effect path.
+	/// A verified SDK console wrapper receives only a scalar snapshot,
+	/// never a pending resource, local backing or callback. This is
+	/// separate from the closed definition and may-write summaries:
+	/// ordinary external facts still follow the opaque-effect path.
 	/// </summary>
-	private bool PreservesReceiverAtConsoleCall(MirBody body, MirInvoke call)
+	internal bool ProvesScalarConsoleCall(MirBody body, MirInvoke call)
 	{
 		return _sources.ContainsKey(body.SourceRevision) && Matches(_consoleWrites, call);
 	}
@@ -723,7 +724,7 @@ internal sealed class MirCallEffects
 	/// </summary>
 	private bool PreservesReceiverAtClosedCall(MirBody body, MirInvoke call)
 	{
-		if (!call.Selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+		if (call.Receiver is not null || !call.Selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
 			|| !ProvesBackingPreservingCall(body, call) || !IsLocalOperation(body, call))
 			return false;
 
@@ -953,7 +954,7 @@ internal sealed class MirCallEffects
 				if (allowChildDestructor)
 				{
 					if (instruction is MirInvoke call && childEffects is not null
-						&& (childEffects.PreservesReceiverAtConsoleCall(body, call) || childEffects.PreservesReceiverAtClosedCall(body, call)))
+						&& (childEffects.ProvesScalarConsoleCall(body, call) || childEffects.PreservesReceiverAtClosedCall(body, call)))
 						continue;
 
 					if (instruction is MirInvoke or MirDelegateInvoke or MirIntrinsic or MirFunctionDelegate)

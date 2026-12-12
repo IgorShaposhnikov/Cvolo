@@ -681,7 +681,16 @@ internal static class MirCleanupActivationVerifier
 			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
 			return true;
 
-		if (instruction is not MirInvoke call || effects?.ProvesBackingPreservingCall(body, call) != true)
+		if (instruction is not MirInvoke call || effects is null)
+			return false;
+
+		// The existing SDK proof checks the complete wrapper, selected
+		// runtime binding and scalar-only argument. It does not grant
+		// purity or authorize an arbitrary transitive native dependency.
+		if (effects.ProvesScalarConsoleCall(body, call))
+			return true;
+
+		if (!effects.ProvesBackingPreservingCall(body, call))
 			return false;
 
 		// A receiver is a place, not the first declared argument. Its

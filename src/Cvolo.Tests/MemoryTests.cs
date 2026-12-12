@@ -171,6 +171,45 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A verified SDK integer console call transports a scalar, not the
+	/// backing of the reference from which the scalar was obtained.
+	/// This does not establish general memory purity or permit the same
+	/// selected call without its checked definition evidence.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", "selected", 2)]
+	[InlineData("Incoming", "", 1)]
+	public void VerifiedScalarConsoleCallsPreserveBacking(string functionName, string expected, int callCount)
+	{
+		var (_, context) = AnalyzeProject("Memory/ConsoleHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
+		Assert.Equal(expected, string.Join(",", Assert.Single(plan).Value.Backings.Select(owner => owner.Name)));
+
+		var input = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(input, effects)).Body;
+		var calls = graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirInvoke>().ToArray();
+		Assert.Equal(callCount, calls.Length);
+		var missing = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, [function]);
+		Assert.All(calls, call =>
+		{
+			Assert.True(effects.ProvesScalarConsoleCall(graph, call));
+			Assert.False(effects.ProvesBackingPreservingCall(graph, call));
+			Assert.Null(effects.WrittenParameters(graph, call));
+			Assert.False(missing.ProvesScalarConsoleCall(graph, call));
+		});
+
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, missing));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
 	/// A call between the branch and return is outside the pure copy
 	/// suffix contract. Never transfer both possible owners as a fallback.
 	/// </summary>
@@ -671,6 +710,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("HeapSliceReturnCleanup", "Incoming")]
 	[InlineData("ReceiverHeapReturnCleanup", "Build")]
 	[InlineData("ReceiverHeapReturnCleanup", "BuildIncoming")]
+	[InlineData("ConsoleHeapReturnCleanup", "Build")]
+	[InlineData("ConsoleHeapReturnCleanup", "Incoming")]
 	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function, bool prepareExecution = false)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution);
@@ -896,6 +937,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
 	[InlineData("ReceiverHeapReturnCleanup", "-O0", "90\n20\n80\n10")]
 	[InlineData("ReceiverHeapReturnCleanup", "-O3", "90\n20\n80\n10")]
+	[InlineData("ConsoleHeapReturnCleanup", "-O0", "100\n90\n10\n30\n80\n30")]
+	[InlineData("ConsoleHeapReturnCleanup", "-O3", "100\n90\n10\n30\n80\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O0", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O3", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredDeferHeapReturnCleanup", "-O0", "80\n70\n90\n10")]
