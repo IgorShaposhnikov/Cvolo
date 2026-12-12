@@ -724,14 +724,14 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// A closed ordinary void call may receive scalar snapshots or loans
-	/// of scalar payloads, but never the pending owner or an owning child.
+	/// A closed ordinary scalar or void call may receive scalar snapshots
+	/// or loans of scalar payloads, but never the pending owner or an owning child.
 	/// Check actual operand origins as well as the transitive definition:
 	/// no cleanup authority is passed to the callee.
 	/// </summary>
 	private bool PreservesReceiverAtClosedCall(MirBody body, MirInvoke call)
 	{
-		if (call.Receiver is not null || !call.Selection.Signature.ReturnType.Equals(TypeSymbol.Void.Identity)
+		if (call.Receiver is not null || !(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
 			|| !ProvesBackingPreservingCall(body, call) || !IsLocalOperation(body, call))
 			return false;
 
@@ -740,6 +740,34 @@ internal sealed class MirCallEffects
 			|| parameter.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference
 				&& body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
 				&& ScalarPrimitiveFacts.IsScalar(reference.Referent));
+	}
+
+	/// <summary>
+	/// A context-free function delegate can only carry scalar snapshots.
+	/// The same verified forwarding thunk and transitive non-retention
+	/// evidence used by ordinary calls must identify its actual target.
+	/// No owning receiver, reference argument or captured authority is passed.
+	/// </summary>
+	private bool PreservesReceiverAtFunctionFormation(MirBody body, MirFunctionDelegate formation)
+	{
+		return _sources.ContainsKey(body.SourceRevision)
+			&& formation.Target.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			&& ForwardedCall(formation) is { Receiver: null } target
+			&& (ScalarPrimitiveFacts.IsScalar(target.Type) || target.Type.Equals(TypeSymbol.Void.Identity))
+			&& ProvesBackingPreservingSelection(target.Selection, hasReceiver: false);
+	}
+
+	/// <summary>
+	/// Resolve the actual immutable same-block descriptor. The surrounding
+	/// local-operation whitelist excludes descriptor exposure, replacement,
+	/// and reference-bearing calls, so no additional alias permission follows.
+	/// </summary>
+	private bool PreservesReceiverAtClosedCallback(MirBody body, MirDelegateInvoke callback)
+	{
+		return (ScalarPrimitiveFacts.IsScalar(callback.Type) || callback.Type.Equals(TypeSymbol.Void.Identity))
+			&& IsLocalOperation(body, callback)
+			&& ResolveCallback(body, callback) is { Formation: MirFunctionDelegate formation }
+			&& PreservesReceiverAtFunctionFormation(body, formation);
 	}
 
 	/// <summary>
@@ -1365,6 +1393,14 @@ internal sealed class MirCallEffects
 				{
 					if (instruction is MirInvoke call && childEffects is not null
 						&& (childEffects.ProvesScalarConsoleCall(body, call) || childEffects.PreservesReceiverAtClosedCall(body, call)))
+						continue;
+
+					if (instruction is MirFunctionDelegate formation && childEffects is not null
+						&& childEffects.PreservesReceiverAtFunctionFormation(body, formation))
+						continue;
+
+					if (instruction is MirDelegateInvoke callback && childEffects is not null
+						&& childEffects.PreservesReceiverAtClosedCallback(body, callback))
 						continue;
 
 					if (instruction is MirInvoke or MirDelegateInvoke or MirIntrinsic or MirFunctionDelegate)

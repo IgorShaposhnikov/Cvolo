@@ -81,6 +81,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A closed function delegate receives only scalar snapshots. Its
+	/// selected callback and direct scalar-return helper leave the pending
+	/// child owners to the normal epilogue on exit and replacement.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ClosedDestructorCallbacksDischargeRemainingChildrenOnce(string optimization)
+	{
+		const string name = "CallbackDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("12\n99\n1\n2\n22\n3\n4\n32\n99\n5\n6\n42\n99\n7\n8", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The same compiled destructor has a normal child epilogue and a
 	/// fatal path. Read the divisor at runtime so neither path is a
 	/// compile-time constant. MIR tests independently check trap edges.
