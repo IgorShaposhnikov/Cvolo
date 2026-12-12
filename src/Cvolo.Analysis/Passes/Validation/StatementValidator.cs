@@ -1234,6 +1234,16 @@ internal sealed class StatementValidator(
 				return;
 			}
 
+			// The selected reference read is part of the return conversion
+			// even when the referent needs no numeric adjustment.
+			var readsReference = originalActualType is PointerTypeSymbol && expectedType is not PointerTypeSymbol
+				&& ScalarPrimitiveFacts.IsScalar(actualType.Identity) && ScalarPrimitiveFacts.IsScalar(expectedType.Identity);
+			if (readsReference && actualType.Equals(expectedType))
+			{
+				context.ResolvedValueConversions[ret] = new BinaryOperandConversion(originalActualType, actualType, expectedType,
+					Dereference: true, BinaryNumericConversionKind.None);
+			}
+
 			if (!actualType.Equals(expectedType))
 			{
 				var isValidNull = actualType.Equals(TypeSymbol.Null) &&
@@ -1246,9 +1256,18 @@ internal sealed class StatementValidator(
 					ret.Expression,
 					context);
 
-				if (isImplicitConversion && ReferenceEquals(originalActualType, actualType)
-					&& NumericConversionSemantics.DescribeAcceptedConversion(actualType, expectedType) is { } conversion)
-					context.ResolvedValueConversions[ret] = conversion;
+				if (isImplicitConversion && NumericConversionSemantics.DescribeAcceptedConversion(actualType, expectedType) is { } conversion)
+				{
+					if (readsReference)
+					{
+						context.ResolvedValueConversions[ret] = new BinaryOperandConversion(originalActualType, actualType, expectedType,
+							Dereference: true, conversion.NumericKind);
+					}
+					else if (ReferenceEquals(originalActualType, actualType))
+					{
+						context.ResolvedValueConversions[ret] = conversion;
+					}
+				}
 
 				if (!isValidNull && !isImplicitConversion)
 				{

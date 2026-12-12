@@ -377,6 +377,12 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	{
 		var (_, context) = AnalyzeProject("Memory/PrivateBackingAccessCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "ReadField");
+		var sourceReturn = Assert.Single(declaration.Body!.Statements.OfType<Cvolo.Core.AST.Statements.ReturnStatementSyntax>());
+		Assert.True(context.TryGetResolvedValueConversion(sourceReturn, out var selected));
+		Assert.True(selected.Dereference);
+		Assert.Equal(Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, selected.ValueType);
+		Assert.Equal(Cvolo.Analysis.Semantics.BinaryNumericConversionKind.None, selected.NumericKind);
 		var graph = Lower(context, "ReadField");
 		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
 		var result = Assert.IsType<MirValueId>(returned.Value);
