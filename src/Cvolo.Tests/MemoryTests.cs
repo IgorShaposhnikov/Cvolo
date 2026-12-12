@@ -87,6 +87,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueCallbackHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n20\nalloc 3\nalloc 4\n20\n80\nfree 4\n30\nalloc 5\nalloc 6\n30\n39\n70\nfree 6\n40")]
 	[InlineData("IndependentHeapReleaseCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n90\nfree 3\n11\nalloc 4\nalloc 5\nalloc 6\n10\n90\nfree 6\n20\nalloc 7\nalloc 8\nalloc 9\n61\nfree 9\nalloc 10\n62\nfree 10\nalloc 11\n63\nfree 11\n91\nfree 8\n30\nalloc 12\nalloc 13\n40\nalloc 14\n71\nfree 14\nalloc 15\n72\nfree 15\nalloc 16\n73\nfree 16\n92\nfree 13\n41\nalloc 17\nalloc 18\n40\nalloc 19\n71\nfree 19\nalloc 20\n72\nfree 20\n92\nfree 18\n41\nalloc 21\nalloc 22\n50\nalloc 23\n81\nfree 23\nalloc 24\n82\nfree 24\n93\nfree 22\n50")]
 	[InlineData("PartialOpaqueReceiverHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n10\nalloc 3\nalloc 4\n20\n80\nfree 4\n21\nalloc 5\nalloc 6\n30\n31\n70\nfree 6\n30")]
+	[InlineData("PartialOpaqueLambdaHeapCleanup", "alloc 1\nalloc 2\n9\n90\nfree 2\n10\nalloc 3\nalloc 4\n19\n80\nfree 4\n20\nalloc 5\nalloc 6\n29\n70\nfree 6\n30\nalloc 7\nalloc 8\n39\n60\nfree 8\n40")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -654,6 +655,29 @@ public sealed class MemoryTests : CompilerTestBase
 	public void PrivateHeapReleasesUseSelectedOpaqueReceivers(string name)
 	{
 		var (_, context) = AnalyzeProject("Memory/PartialOpaqueReceiverHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+	}
+
+	/// <summary>
+	/// A checked scalar closure context can authorize independent releases
+	/// across an opaque call without claiming a complete backing selection.
+	/// </summary>
+	[Theory]
+	[InlineData("NoCapture")]
+	[InlineData("Snapshot")]
+	[InlineData("MovedScalar")]
+	[InlineData("Borrowed")]
+	public void PrivateHeapReleasesUseSelectedOpaqueLambdaContexts(string name)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueLambdaHeapCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
@@ -1922,6 +1946,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("IndependentHeapReleaseCleanup", "-O3", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41\n50\n81\n82\n93\n50")]
 	[InlineData("PartialOpaqueReceiverHeapCleanup", "-O0", "10\n90\n10\n20\n80\n21\n30\n31\n70\n30")]
 	[InlineData("PartialOpaqueReceiverHeapCleanup", "-O3", "10\n90\n10\n20\n80\n21\n30\n31\n70\n30")]
+	[InlineData("PartialOpaqueLambdaHeapCleanup", "-O0", "9\n90\n10\n19\n80\n20\n29\n70\n30\n39\n60\n40")]
+	[InlineData("PartialOpaqueLambdaHeapCleanup", "-O3", "9\n90\n10\n19\n80\n20\n29\n70\n30\n39\n60\n40")]
 	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
 	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]

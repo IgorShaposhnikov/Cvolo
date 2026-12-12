@@ -1046,18 +1046,29 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// A selected free-function or readonly bound-method callback can
-	/// have opaque effects without receiving any private allocation.
-	/// The evaluated descriptor and its context must agree; no general
-	/// non-retention summary or exact transfer selection is granted.
+	/// A selected local callback can have opaque effects without
+	/// receiving any private allocation. The evaluated descriptor and
+	/// its context must agree; no general non-retention summary or exact
+	/// transfer selection is granted.
 	/// </summary>
 	internal bool IsPrivateBackingBoundary(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || origins.ExposedStorage.Overlaps(candidates)
 			|| ResolveCallback(caller, callback) is not { } resolved || origins.ExposedStorage.Contains(resolved.Slot)
 			|| callback.Selection.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type))
-			|| !(ScalarPrimitiveFacts.IsScalar(callback.Type) || callback.Type.Equals(TypeSymbol.Void.Identity))
-			|| ForwardedCall(resolved.Formation) is not { } target || target.Selection.IsNative || target.Selection.IsDelegate
+			|| !(ScalarPrimitiveFacts.IsScalar(callback.Type) || callback.Type.Equals(TypeSymbol.Void.Identity)))
+			return false;
+
+		if (resolved.Formation is MirLambda lambda)
+		{
+			return PrivateCaptureRoots(caller, lambda, origins, candidates) is { } roots
+				&& MatchesCaptureContext(caller, callback, lambda, origins)
+				&& origins.Values.TryGetValue(callback.Callable, out var context) && context.IsComplete
+				&& context.HasCompleteBackingOrigins && !context.MayBeExpired
+				&& context.Roots.SetEquals(roots) && context.RequiredRoots.SetEquals(roots);
+		}
+
+		if (ForwardedCall(resolved.Formation) is not { } target || target.Selection.IsNative || target.Selection.IsDelegate
 			|| target.Selection.IsVariadic || target.Selection.Intrinsic is not null || !HasLocalOpaqueTarget(target))
 			return false;
 
@@ -1147,6 +1158,55 @@ internal sealed class MirCallEffects
 
 		return resolved.Formation is MirFunctionDelegate && target.Receiver is null
 			&& ProvesBackingPreservingSelection(target.Selection, hasReceiver: false);
+	}
+
+	/// <summary>
+	/// Computes the complete local dependency set of a checked scalar
+	/// closure for release-only verification. Snapshot fields carry no
+	/// origin; readonly captures must be exact loans of scalar stack
+	/// locals, disjoint from the independently selected allocations.
+	/// The child is checked without granting it an effect summary.
+	/// </summary>
+	internal static ImmutableHashSet<HirLocalId>? PrivateCaptureRoots(MirBody caller, MirLambda lambda, MirReferenceOrigins origins,
+		ImmutableHashSet<HirLocalId> candidates)
+	{
+		var child = lambda.Implementation;
+		var slots = child.CaptureSlots;
+		if (lambda.Captures.IsDefault || slots.IsDefault || slots.Length != lambda.Captures.Length
+			|| child.LambdaOrigin != lambda.Origin || child.AllowsUnsafe || child.NativeExport is not null
+			|| child.Scopes.Any(scope => scope.IsUnsafe) || !MirStructuralVerifier.IsValid(child))
+			return null;
+
+		var roots = ImmutableHashSet.CreateBuilder<HirLocalId>();
+		for (var index = 0; index < slots.Length; index++)
+		{
+			var slot = slots[index];
+			var capture = lambda.Captures[index];
+			if (!ScalarPrimitiveFacts.IsScalar(slot.Type))
+				return null;
+
+			if (slot.Mode is LambdaCaptureMode.Default or LambdaCaptureMode.Move)
+			{
+				if (Instruction(caller, capture) is not MirRead read || !read.Type.Equals(slot.Type)
+					|| Instruction(caller, read.Place) is not MirLocalAddress)
+					return null;
+
+				continue;
+			}
+
+			if (slot.Mode != LambdaCaptureMode.Ref || Instruction(caller, capture) is not MirBorrow { IsMutable: false } borrow
+				|| !borrow.Type.MatchesReference(slot.Type, false)
+				|| MirDirectPlace.Resolve(caller, borrow.Place) is not { Projections.IsEmpty: true } direct
+				|| !direct.RootType.Equals(slot.Type)
+				|| caller.Locals[direct.Local.Ordinal] is not { IsHeapAllocated: false, IsParameter: false }
+				|| !origins.Values.TryGetValue(capture, out var fact) || !IsExactLocalLoan(fact)
+				|| !fact.Roots.Contains(direct.Local) || candidates.Contains(direct.Local))
+				return null;
+
+			roots.Add(direct.Local);
+		}
+
+		return roots.ToImmutable();
 	}
 
 	/// <summary>

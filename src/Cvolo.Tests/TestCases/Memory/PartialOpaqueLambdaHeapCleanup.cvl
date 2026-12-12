@@ -1,0 +1,85 @@
+/// <summary>
+/// Feature: Opaque local lambda calls cannot suppress the independent
+/// backing cleanup when their scalar snapshots or readonly stack
+/// captures do not carry that backing.
+/// </summary>
+using System;
+
+delegate int Transform(int value);
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Observe(int value)
+{
+	Console.WriteLine(value);
+	return value + 1;
+}
+
+unbound ref Point NoCapture()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	Transform operation = (value) => Observe(value);
+	selected.X = operation(9);
+	return ref selected;
+}
+
+unbound ref Point Snapshot()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	var offset = 5;
+	Transform operation = (value) => Observe(value + offset);
+	offset = 100;
+	selected.X = operation(14);
+	return ref selected;
+}
+
+unbound ref Point MovedScalar()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 70 };
+	int offset = 10;
+	Transform operation = move (value) => Observe(value + offset);
+	selected.X = operation(19);
+	return ref selected;
+}
+
+unbound ref Point Borrowed()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 60 };
+	int offset = 5;
+	Transform operation = ref (value) => Observe(value + offset);
+	selected.X = operation(34);
+	return ref selected;
+}
+
+int main()
+{
+	ref first = NoCapture();
+	Console.WriteLine(first.X);
+	ref second = Snapshot();
+	Console.WriteLine(second.X);
+	ref third = MovedScalar();
+	Console.WriteLine(third.X);
+	ref fourth = Borrowed();
+	Console.WriteLine(fourth.X);
+	return 0;
+}

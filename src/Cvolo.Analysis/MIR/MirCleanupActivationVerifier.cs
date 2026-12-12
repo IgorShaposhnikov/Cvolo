@@ -303,7 +303,7 @@ internal static class MirCleanupActivationVerifier
 						MirIteratorInvoke iteration => effects.IsPrivateBackingBoundary(body, iteration, arrays.Origins, privateReleaseCandidates),
 						_ => false
 					});
-					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins))
+					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins, privateReleaseCandidates))
 						return false;
 				}
 
@@ -647,7 +647,7 @@ internal static class MirCleanupActivationVerifier
 	/// origin or an external referent cannot establish that confinement.
 	/// Raw address formation and opaque captures have no retention proof.
 	/// </summary>
-	private static bool VerifyBackingRetention(MirBody body, MirInstruction instruction, MirReferenceOrigins origins)
+	private static bool VerifyBackingRetention(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId>? privateReleaseCandidates)
 	{
 		switch (instruction)
 		{
@@ -687,7 +687,8 @@ internal static class MirCleanupActivationVerifier
 				return !CarriesOrigin(field.Value);
 
 			case MirLambda lambda:
-				return MirCallEffects.HasScalarSnapshotCaptures(lambda);
+				return MirCallEffects.HasScalarSnapshotCaptures(lambda)
+					|| privateReleaseCandidates is not null && MirCallEffects.PrivateCaptureRoots(body, lambda, origins, privateReleaseCandidates) is not null;
 
 			case MirBoundMethodDelegate method:
 				return MirCallEffects.HasExactBackingReceiver(body, method, origins);
