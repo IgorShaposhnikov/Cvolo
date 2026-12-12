@@ -65,7 +65,7 @@ extension OpaqueRange
 {
 	CleanupIterator GetEnumerator()
 	{
-		Console.WriteLine(true);
+		Console.WriteLine(50);
 		return CleanupIterator { Value: 0, End: End };
 	}
 }
@@ -165,5 +165,7 @@ int main()
 	Console.WriteLine(partial.X);
 	ref early = Partial(true, marker);
 	Console.WriteLine(early.X);
+	ref opaque = Opaque(marker);
+	Console.WriteLine(opaque.X);
 	return 0;
 }

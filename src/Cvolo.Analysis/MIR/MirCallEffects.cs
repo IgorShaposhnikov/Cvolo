@@ -995,12 +995,66 @@ internal sealed class MirCallEffects
 	private bool HasLocalOpaqueTarget(MirInvoke call)
 	{
 		var signature = call.Selection.Signature;
+		return call.Arguments.Length == signature.Parameters.Length && HasLocalOpaqueTarget(signature, hasReceiver: false);
+	}
+
+	private bool HasLocalOpaqueTarget(HirSignature signature, bool hasReceiver)
+	{
 		var targets = _sources.Values.Where(source => source.Signature.Callable.Equals(signature.Callable)).Take(2).ToArray();
-		return targets.Length == 1 && targets[0] is { AllowsUnsafe: false, NativeExport: null, Receiver: null } target
+		return targets.Length == 1 && targets[0] is { AllowsUnsafe: false, NativeExport: null } target
+			&& target.Receiver.HasValue == hasReceiver && target.DestructorOwner is null && target.ConstructorOwner is null
 			&& !target.Operations.OfType<HirBlock>().Any(block => block.IsUnsafe)
 			&& target.Signature.ReturnType.Equals(signature.ReturnType)
-			&& target.Signature.Parameters.SequenceEqual(signature.Parameters)
-			&& call.Arguments.Length == signature.Parameters.Length;
+			&& Equals(target.Signature.ReturnArrayState, signature.ReturnArrayState)
+			&& target.Signature.Parameters.SequenceEqual(signature.Parameters);
+	}
+
+	/// <summary>
+	/// A selected free-function callback with a null context can have
+	/// opaque effects without receiving any private allocation. This
+	/// grants no non-retention summary and no exact transfer selection.
+	/// </summary>
+	internal bool IsPrivateBackingBoundary(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
+	{
+		return _sources.ContainsKey(caller.SourceRevision) && !origins.ExposedStorage.Overlaps(candidates)
+			&& ResolveCallback(caller, callback) is { Formation: MirFunctionDelegate function } resolved
+			&& !origins.ExposedStorage.Contains(resolved.Slot)
+			&& callback.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			&& (ScalarPrimitiveFacts.IsScalar(callback.Type) || callback.Type.Equals(TypeSymbol.Void.Identity))
+			&& ForwardedCall(function) is { Receiver: null } target
+			&& target.Selection.Kind == CallableKind.Free && !target.Selection.IsNative && !target.Selection.IsDelegate
+			&& !target.Selection.IsVariadic && target.Selection.Intrinsic is null
+			&& HasLocalOpaqueTarget(target);
+	}
+
+	/// <summary>
+	/// A receiver-only iteration over a detached scalar-field collection
+	/// and iterator cannot transport a private backing. The actual
+	/// selected local definition is still required; ordinary invalidation
+	/// and the full transfer verifier retain their existing contracts.
+	/// </summary>
+	internal bool IsPrivateBackingBoundary(MirBody caller, MirIteratorInvoke iteration, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision) || origins.ExposedStorage.Overlaps(candidates)
+			|| origins.Resolve(caller, iteration.Receiver) is not { Count: 1 } roots || roots.Overlaps(candidates))
+			return false;
+
+		var local = caller.Locals[roots.Single().Ordinal];
+		if (local.IsParameter || local.IsHeapAllocated || !IsScalarFieldValue(caller, local.Type))
+			return false;
+
+		var signature = iteration.Phase switch
+		{
+			MirIteratorPhase.GetEnumerator => iteration.Selection.GetEnumerator,
+			MirIteratorPhase.MoveNext => iteration.Selection.MoveNext,
+			MirIteratorPhase.Current => iteration.Selection.Current,
+			_ => null
+		};
+		return signature is not null && signature.Parameters.Length == 1
+			&& signature.ReturnType.Equals(iteration.Type)
+			&& (iteration.Phase == MirIteratorPhase.GetEnumerator
+				? IsScalarFieldValue(caller, iteration.Type) : ScalarPrimitiveFacts.IsScalar(iteration.Type))
+			&& HasLocalOpaqueTarget(signature, hasReceiver: true);
 	}
 
 	/// <summary>

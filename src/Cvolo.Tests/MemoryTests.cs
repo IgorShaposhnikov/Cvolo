@@ -82,6 +82,10 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueLexicalHeapCleanup", "alloc 1\n30\nalloc 2\nalloc 3\n61\nfree 3\n60\nfree 2\n31\nalloc 4\n30\nalloc 5\nalloc 6\n61\nfree 6\n60\nfree 5\nalloc 7\n70\nfree 7\nalloc 8\n70\nfree 8\nalloc 9\n70\nfree 9\n31\nalloc 10\n40\nalloc 11\n80\nfree 11\n41\nalloc 12\n40\nalloc 13\n80\nfree 13\n41")]
 	[InlineData("PartialOpaqueForeachHeapCleanup", "alloc 1\nalloc 2\n10\nalloc 3\n61\nfree 3\nalloc 4\n62\nfree 4\nalloc 5\n63\nfree 5\n90\nfree 2\n11\nalloc 6\nalloc 7\n10\nalloc 8\n61\nfree 8\nalloc 9\n62\nfree 9\n90\nfree 7\n11\nalloc 10\nalloc 11\n20\nalloc 12\n71\nfree 12\nalloc 13\n72\nfree 13\nalloc 14\n73\nfree 14\n91\nfree 11\n21\nalloc 15\nalloc 16\n20\nalloc 17\n71\nfree 17\nalloc 18\n72\nfree 18\n91\nfree 16\n21")]
 	[InlineData("PartialOpaqueProtectedHeapCleanup", "alloc 1\nalloc 2\n10\nalloc 3\nalloc 4\n80\nfree 4\n70\nfree 3\nalloc 5\n60\nfree 5\n90\nfree 2\n11\nalloc 6\nalloc 7\n10\nalloc 8\nalloc 9\n80\nfree 9\n70\nfree 8\nalloc 10\n60\nfree 10\n90\nfree 7\n11\nalloc 11\nalloc 12\n20\nalloc 13\n71\nfree 13\nalloc 14\n81\nfree 14\n91\nfree 12\n21\nalloc 15\nalloc 16\n20\nalloc 17\n81\nfree 17\n91\nfree 16\n21\nalloc 18\n30\nalloc 19\n72\nfree 19\n31\nalloc 20\n30\nalloc 21\nalloc 22\n73\nfree 22\n72\nfree 21\n31\nalloc 23\n30\nalloc 24\nalloc 25\n73\nfree 25\n72\nfree 24\n31")]
+	[InlineData("NullableHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\n80\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\n80\nfree 5\nfree 4\n0\nalloc 7\n70\nfree 7\n0")]
+	[InlineData("InferredResultHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\n80\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\n80\nfree 5\nfree 4\n0")]
+	[InlineData("PartialOpaqueCallbackHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n20\nalloc 3\nalloc 4\n20\n80\nfree 4\n30\nalloc 5\nalloc 6\n30\n39\n70\nfree 6\n40")]
+	[InlineData("IndependentHeapReleaseCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n90\nfree 3\n11\nalloc 4\nalloc 5\nalloc 6\n10\n90\nfree 6\n20\nalloc 7\nalloc 8\nalloc 9\n61\nfree 9\nalloc 10\n62\nfree 10\nalloc 11\n63\nfree 11\n91\nfree 8\n30\nalloc 12\nalloc 13\n40\nalloc 14\n71\nfree 14\nalloc 15\n72\nfree 15\nalloc 16\n73\nfree 16\n92\nfree 13\n41\nalloc 17\nalloc 18\n40\nalloc 19\n71\nfree 19\nalloc 20\n72\nfree 20\n92\nfree 18\n41\nalloc 21\nalloc 22\n50\nalloc 23\n81\nfree 23\nalloc 24\n82\nfree 24\n93\nfree 22\n50")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -612,13 +616,14 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// A verified callback is not an opaque backing boundary. Unknown
-	/// targets retain the existing conservative behavior.
+	/// Local callback identity can authorize independent releases even
+	/// when the target has opaque effects. Unknown targets cannot.
 	/// </summary>
 	[Theory]
 	[InlineData("Closed")]
 	[InlineData("Snapshot")]
-	public void PrivateHeapReleasesRequireClosedCallbackEffects(string name)
+	[InlineData("Opaque")]
+	public void PrivateHeapReleasesRequireLocalCallbackIdentity(string name)
 	{
 		var (_, context) = AnalyzeProject("Memory/PartialOpaqueCallbackHeapCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
@@ -632,7 +637,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
 		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
 
-		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Unknown");
 		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
 		Assert.False(plans.ContainsKey(opaque));
 	}
@@ -662,7 +667,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[Theory]
 	[InlineData("Exact", true, "root", 2)]
 	[InlineData("Partial", false, "iteration,root;root", 1)]
-	public void HeapReleasesUseClosedStructuralIteratorEffects(string name, bool exact, string expectedReturns, int expectedJumps)
+	[InlineData("Opaque", false, "root", 0)]
+	public void HeapReleasesUseSelectedStructuralIteratorEffects(string name, bool exact, string expectedReturns, int expectedJumps)
 	{
 		var (_, context) = AnalyzeProject("Memory/IndependentHeapReleaseCleanup.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
@@ -710,9 +716,8 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
 		Assert.All(plan.DirectJumpReleases.Values, owners => Assert.Equal("iteration", Assert.Single(owners).Name));
 
-		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
-		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
-		Assert.False(plans.ContainsKey(opaque));
+		if (!exact)
+			Assert.Null(context.GetDirectHeapReturnPlan(original));
 	}
 
 	/// <summary>
@@ -1888,10 +1893,10 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueTargetedDeferHeapCleanup", "-O3", "10\n90\n11\n10\n60\n60\n90\n11\n20\n90\n21\n20\n71\n80\n70\n90\n21")]
 	[InlineData("PartialOpaqueForeachHeapCleanup", "-O0", "10\n61\n62\n63\n90\n11\n10\n61\n62\n90\n11\n20\n71\n72\n73\n91\n21\n20\n71\n72\n91\n21")]
 	[InlineData("PartialOpaqueForeachHeapCleanup", "-O3", "10\n61\n62\n63\n90\n11\n10\n61\n62\n90\n11\n20\n71\n72\n73\n91\n21\n20\n71\n72\n91\n21")]
-	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O0", "10\n90\n20\n20\n80\n30")]
-	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O3", "10\n90\n20\n20\n80\n30")]
-	[InlineData("IndependentHeapReleaseCleanup", "-O0", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41")]
-	[InlineData("IndependentHeapReleaseCleanup", "-O3", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41")]
+	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O0", "10\n90\n20\n20\n80\n30\n30\n39\n70\n40")]
+	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O3", "10\n90\n20\n20\n80\n30\n30\n39\n70\n40")]
+	[InlineData("IndependentHeapReleaseCleanup", "-O0", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41\n50\n81\n82\n93\n50")]
+	[InlineData("IndependentHeapReleaseCleanup", "-O3", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41\n50\n81\n82\n93\n50")]
 	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
 	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]

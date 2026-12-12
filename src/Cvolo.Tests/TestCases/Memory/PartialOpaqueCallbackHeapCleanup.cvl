@@ -1,6 +1,7 @@
 /// <summary>
-/// Feature: Closed local callbacks can coexist with an opaque loan of
-/// another heap owner. Unknown callbacks cannot authorize release.
+/// Feature: Selected local callbacks can coexist with an opaque loan of
+/// another heap owner, even with opaque scalar effects of their own.
+/// Unknown callback targets cannot authorize release.
 /// </summary>
 using System;
 
@@ -76,11 +77,21 @@ unbound ref Point Opaque()
 	return ref selected;
 }
 
+unbound ref Point Unknown(Transform operation)
+{
+	var Point selected = heap Point { X: 40 };
+	var Resource unrelated = heap Resource { Id: 60 };
+	selected.X = operation(39);
+	return ref selected;
+}
+
 int main()
 {
 	ref closed = Closed();
 	Console.WriteLine(closed.X);
 	ref snapshot = Snapshot();
 	Console.WriteLine(snapshot.X);
+	ref opaque = Opaque();
+	Console.WriteLine(opaque.X);
 	return 0;
 }

@@ -296,8 +296,13 @@ internal static class MirCleanupActivationVerifier
 				if (exactBackingTransfer)
 				{
 					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty);
-					var privateBoundary = privateReleaseCandidates is not null && instruction is MirInvoke call
-						&& effects?.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates) == true;
+					var privateBoundary = privateReleaseCandidates is not null && effects is not null && (instruction switch
+					{
+						MirInvoke call => effects.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates),
+						MirDelegateInvoke callback => effects.IsPrivateBackingBoundary(body, callback, arrays.Origins, privateReleaseCandidates),
+						MirIteratorInvoke iteration => effects.IsPrivateBackingBoundary(body, iteration, arrays.Origins, privateReleaseCandidates),
+						_ => false
+					});
 					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins))
 						return false;
 				}
