@@ -137,6 +137,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A closed receiver method can change a live child's scalar payload
+	/// without acquiring or discharging the pending parent's ownership.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DestructorChildReceiverCallsPreserveCleanup(string optimization)
+	{
+		const string name = "ReceiverDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("101\n11\n2", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The same compiled destructor has a normal child epilogue and a
 	/// fatal path. Read the divisor at runtime so neither path is a
 	/// compile-time constant. MIR tests independently check trap edges.

@@ -1,0 +1,69 @@
+/// <summary>
+/// Feature: A selected closed instance method on a live destructor child
+/// preserves automatic child cleanup; an opaque method does not.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	void Adjust(refvar this, int amount)
+	{
+		Id = Id + amount;
+	}
+
+	void Observe(ref this)
+	{
+		Console.WriteLine(Id);
+	}
+
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Parent
+{
+	int Id;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		Id = Id + 1;
+		First.Adjust(10);
+		Console.WriteLine(Id);
+	}
+}
+
+struct OpaqueParent
+{
+	Child First;
+}
+
+extension OpaqueParent
+{
+	~OpaqueParent()
+	{
+		First.Observe();
+	}
+}
+
+void Scope()
+{
+	Parent owner = Parent { Id = 100, First = Child { Id = 1 }, Second = Child { Id = 2 } };
+}
+
+int main()
+{
+	Scope();
+	return 0;
+}

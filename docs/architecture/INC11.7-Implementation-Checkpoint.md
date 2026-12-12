@@ -18,6 +18,17 @@ Authority: INC 11.7 v0.5.0, §6, §§8, 16, 27 and 41; Work Package 11.7; D01a p
 | R3 — destructor authority | `OwnershipMovePathsTests.EmptyDestructorDischargesRemainingChildrenOnce`, `NonEmptyDestructorDischargesChildrenOnEveryNormalExit`, `ClosedDestructorCallsDischargeRemainingChildrenOnce` assert independent exact O0/O3 traces for P02 normal exits, replacement and selected closed helper calls. | Manual child destruction permission and sole responsibility, reentry, abnormal exit, depth-limit behavior, and callback cases outside the closed family still require direct evidence. Normal-exit traces do not establish these contracts. |
 | R4 — checked extraction, temporaries and captures | `MirResultTests.CatchExpressionUsesGuardedPayloadAndTypedJoin`, `CheckedAndRawStepsShareOnlyNominalErrorDispatch`; `MirReferenceOriginsTests.MatchedPayloadRetainsActualStorageDependency`; `OwnershipMovePathsTests.CheckedDiscardAndRawResultExecuteActualCleanup`, `CheckedSuccessTransfersAndReplacesOwner`, `ForOwnerStepsPreserveFullExpressionCleanup`; `MirDelegateTests.LambdaRetainsGeneratedBodyAndCaptureMode`. | Complete grammar/bound-operation inventory, full-expression lifetime and all currently supported capture/checked-extraction combinations. Mixed owning defer capture expansion is pending CI #957. Do not infer additional extraction or manual-drop permissions. |
 
+## D01a-R3 receiver replacement boundary
+
+Source inspection at `6e4d046630c399faf9e1ed0497828d5b2b457929`:
+
+- P02 (approved decisions, item 5) requires sole ownership responsibility; it does not introduce manual child move-out or reentrant receiver permissions.
+- `FunctionBodyValidator.ValidateExtensionBody` binds the lifted field and the actual receiver identity. `OwnershipAnalyzer.Analyze` currently reconstructs a scope from declared parameters only, which does not include those lifted receiver fields or the implicit receiver. Its ordinary assignment and ancestor checks cannot be used as evidence of a completed receiver-child replacement.
+- `ExpressionEmitter.EmitAssignStore` has a separate implicit-field store path which does not call `EmitOwnershipPreStoreCleanup`. Explicit member stores do call the pre-store helper but still require an actual selected ownership operation. This is a source-level gap, not a proven manual discharge.
+- `ScalarHirBuilder.BindOwnedReplacement` admits selected local/field/array replacements; the existing borrowed replacement path requires an exact live borrowed owner in MIR. Neither is a blanket grant of authority over a Destroying receiver.
+
+The required follow-up is an actual receiver-place ownership binding, verified old-child destruction and fresh installation, and matched native traces for both implicit and explicit receiver-field forms, preserving the existing ancestor and overlap restrictions. Until then, receiver-owning replacements, arbitrary disposal methods and reentry remain outside the automatic epilogue proof. Closed scalar-only methods on a live child may be admitted through the exact selected receiver and transitive non-retention evidence; this does not prove manual disposal.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

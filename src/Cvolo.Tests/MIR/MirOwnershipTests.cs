@@ -2666,6 +2666,35 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Only a selected non-retaining method on a live child preserves
+	/// the pending parent's epilogue. An opaque child method is not
+	/// evidence of sole cleanup responsibility.
+	/// </summary>
+	[Theory]
+	[InlineData("Parent", true)]
+	[InlineData("OpaqueParent", false)]
+	public void DestructorChildAuthorityChecksInstanceCalls(string name, bool expected)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/ReceiverDestructorChildCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes[name];
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		var call = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirInvoke>()), candidate => candidate.Receiver.HasValue);
+		var receiver = call.Receiver!.Value;
+		Assert.IsType<MirFieldAddress>(graph.Blocks[receiver.Block.Ordinal].Instructions[receiver.Ordinal]);
+		Assert.Equal(expected, effects.ProvesBackingPreservingCall(graph, call));
+		Assert.Equal(expected, effects.HasDestructorChildAuthority(input.Body));
+		Assert.Equal(expected, context.GetDestructorChildPlan(symbol) is not null);
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+			Assert.Equal(expected ? 2 : 0, returned.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)));
+	}
+
+	/// <summary>
 	/// Fatal arithmetic edges in an admitted user destructor do not
 	/// enter its normal child epilogue. Verify the actual guarded graph,
 	/// not just the absence of buffered output from a trapped process.

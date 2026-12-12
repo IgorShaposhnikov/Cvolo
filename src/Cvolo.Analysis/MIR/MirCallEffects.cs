@@ -737,15 +737,18 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// A closed ordinary scalar or void call may receive scalar snapshots
-	/// or loans of scalar payloads, but never the pending owner or an owning child.
-	/// Check actual operand origins as well as the transitive definition:
-	/// no cleanup authority is passed to the callee.
+	/// A closed scalar or void call may receive scalar snapshots or loans
+	/// of scalar payloads. A selected instance method may also observe or
+	/// mutate a still-live scalar-field child through its ordinary receiver.
+	/// The pending parent itself and ownership-changing callees remain excluded.
 	/// </summary>
 	private bool PreservesReceiverAtClosedCall(MirBody body, MirInvoke call)
 	{
-		if (call.Receiver is not null || !(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
+		if (!(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
 			|| !ProvesBackingPreservingCall(body, call) || !IsLocalOperation(body, call))
+			return false;
+
+		if (call.Receiver is { } receiver && !IsClosedDestructorChildReceiver(body, call, receiver))
 			return false;
 
 		return call.Selection.Signature.Parameters.All(parameter =>
@@ -753,6 +756,28 @@ internal sealed class MirCallEffects
 			|| parameter.PassingMode is HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference
 				&& body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
 				&& ScalarPrimitiveFacts.IsScalar(reference.Referent));
+	}
+
+	/// <summary>
+	/// Checks the evaluated projection of a live child, not the spelling
+	/// of the receiver. The pending parent cannot be passed as a receiver.
+	/// The selected method must have the same finite scalar-field shape
+	/// in its independently verified definition.
+	/// </summary>
+	private bool IsClosedDestructorChildReceiver(MirBody body, MirInvoke call, MirPlaceId receiver)
+	{
+		if (Instruction(body, receiver) is not MirFieldAddress field || PlaceTarget(body, receiver) != 0
+			|| field.Type.Equals(body.DestructorOwner)
+			|| body.StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape actual
+			|| !actual.Fields.All(member => ScalarPrimitiveFacts.IsScalar(member.Type))
+			|| !_candidates.TryGetValue(call.Selection.Signature.Callable, out var target)
+			|| target.Receiver is null
+			|| target.StorageShapes.GetValueOrDefault(field.Type) is not HirStructShape expected)
+			return false;
+
+		return Equals(actual.Destructor, expected.Destructor)
+			&& actual.IsSequentialLayout == expected.IsSequentialLayout
+			&& actual.Fields.SequenceEqual(expected.Fields);
 	}
 
 	/// <summary>
