@@ -78,10 +78,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		internal bool HasInferredHeapReturns { get; init; }
 	}
 
+	/// <summary>
+	/// The first failed capture boundary for an unpublished body.
+	/// This is diagnostic context, never a substitute for verification.
+	/// </summary>
+	internal string? CaptureFailure { get; private set; }
+
 	private Publication? Freeze(HirBody body)
 	{
 		if (!HirVerifier.IsValid(body, inferBackingTransfers))
+		{
+			CaptureFailure ??= "Frozen HIR failed structural verification.";
 			return null;
+		}
 
 		return new Publication(body, _calls.ToImmutableDictionary(ReferenceEqualityComparer.Instance),
 			_nestedBodies.ToImmutableDictionary(ReferenceEqualityComparer.Instance))
@@ -1289,7 +1298,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 				}
 
 				if (BindStatement(statement) is not { } operation)
+				{
+					CaptureFailure ??= $"Cannot capture {statement.Kind} at source offset {statement.Span.Start}.";
 					return null;
+				}
 
 				statements.Add(operation);
 				if (LeavesRegion(_operations[operation.Ordinal]))
@@ -4446,7 +4458,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		else if (selected.IsInstanceExtension)
 		{
 			if (BindCallReceiver(call, selected, selection) is not { } receiver)
+			{
+				CaptureFailure ??= $"Cannot capture selected receiver of '{call.FunctionName}' at source offset {call.Span.Start}.";
 				return null;
+			}
 
 			receiverPlace = receiver.Id;
 		}
@@ -4487,7 +4502,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 			if (argument is null || !argument.Type.Equals(parameter.Type.Identity)
 				|| selection.Arguments[index].Conversion is null)
+			{
+				CaptureFailure ??= $"Cannot capture argument {index} of '{call.FunctionName}' with conversion {selection.Arguments[index].Conversion?.Kind} at source offset {call.Span.Start}.";
 				return null;
+			}
 
 			arguments.Add(argument.Id);
 		}

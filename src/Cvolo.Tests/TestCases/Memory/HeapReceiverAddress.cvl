@@ -50,14 +50,14 @@ int main()
 	var Point third = heap Point { X: 5, Y: 6 };
 	first.Forward(30, 1);
 	second.Forward(40, 2);
-	refvar alias = refvar third;
-	alias.Forward(50, 3);
+	refvar thirdRef = refvar third;
+	thirdRef.Forward(50, 3);
 
 	Console.WriteLine(first.Sum());
 	Console.WriteLine(second.Sum());
-	Console.WriteLine(alias.Sum());
+	Console.WriteLine(thirdRef.Sum());
 	Console.WriteLine(first.X + first.Y);
 	Console.WriteLine(second.X + second.Y);
-	Console.WriteLine(alias.X + alias.Y);
+	Console.WriteLine(thirdRef.X + thirdRef.Y);
 	return 0;
 }

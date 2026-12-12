@@ -181,7 +181,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var builder = new Cvolo.Analysis.HIR.ScalarHirBuilder(context, context.FileContexts[unit].FilePath,
 			ownershipReady: true, inferBackingTransfers: true);
 		var provisional = builder.Build(function, callable);
-		Assert.True(provisional is not null, $"Provisional HIR capture failed for {functionName}.");
+		Assert.True(provisional is not null, $"Provisional HIR capture failed for {functionName}: {builder.CaptureFailure ?? "No body was formed."}");
 		var inferred = Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(provisional!.Body, out var failure, effects);
 		Assert.True(inferred.HasValue, failure);
 		Assert.True(context.HasInferredHeapReturnPlan(function), $"Verified backing inference was not published for {functionName}.");
