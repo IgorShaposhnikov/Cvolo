@@ -81,6 +81,32 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The same compiled destructor has a normal child epilogue and a
+	/// fatal path. Read the divisor at runtime so neither path is a
+	/// compile-time constant. MIR tests independently check trap edges.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DestructorChildEpilogueRunsOnlyOnNormalExit(string optimization)
+	{
+		const string name = "DestructorTrapChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		var (normalCode, normalOutput) = ExecuteBinaryWithInput(name, Category, "1");
+		Assert.Equal(0, normalCode);
+		Assert.Equal("100\n11\n12\n99", normalOutput.Replace("\r\n", "\n").Trim());
+
+		var (trapCode, trapOutput) = ExecuteBinaryWithInput(name, Category, "0");
+		Assert.NotEqual(0, trapCode);
+		Assert.DoesNotContain("11", trapOutput);
+		Assert.DoesNotContain("12", trapOutput);
+		Assert.DoesNotContain("99", trapOutput);
+	}
+
+	/// <summary>
 	/// Each selected arm creates one owner, and its final boundary
 	/// destroys it once without evaluating the other arm.
 	/// </summary>

@@ -1,0 +1,48 @@
+/// <summary>
+/// Feature: A checked user destructor discharges its remaining owned
+/// children on normal return, but a fatal arithmetic guard must not
+/// execute the normal P02 epilogue or resume the caller.
+/// </summary>
+using System;
+
+struct Child
+{
+	int Id;
+}
+
+extension Child
+{
+	~Child()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Parent
+{
+	int Divisor;
+	Child First;
+	Child Second;
+}
+
+extension Parent
+{
+	~Parent()
+	{
+		val observed = 100 / Divisor;
+		Console.WriteLine(observed);
+	}
+}
+
+void Scope(int divisor)
+{
+	Parent owner = Parent { Divisor = divisor, First = Child { Id = 11 }, Second = Child { Id = 12 } };
+}
+
+int main()
+{
+	val divisor = Console.Read() - 48;
+	Scope(divisor);
+	Console.WriteLine(99);
+	return 0;
+}
