@@ -89,10 +89,21 @@ internal sealed class FunctionCodegenContext
 	/// </summary>
 	public int UnsafeDepth { get; set; }
 	/// <summary>
-	/// Indicates that the current function transfers ownership to its caller and therefore needs
-	/// the corresponding cleanup behavior on exits.
+	/// Indicates that the source compatibility adapter cannot yet prove
+	/// an exact backing disposition. This is not a transfer receipt and
+	/// must not affect the physical cleanup of explicitly selected owners.
 	/// </summary>
 	public bool OwnershipTransferFunction { get; set; }
+
+	/// <summary>
+	/// Selects the historical cleanup candidates only for source exits
+	/// without a verified projection. Preserve existing unresolved escape
+	/// behavior here, outside the physical destruction emitter.
+	/// </summary>
+	public IEnumerable<string> SelectCompatibilityCleanupOwners(IEnumerable<string> candidates)
+	{
+		return OwnershipTransferFunction ? candidates.Where(name => !HeapAllocatedVars.Contains(name)) : candidates;
+	}
 
 	/// <summary>
 	/// Shared normal exit for an admitted destructor's remaining children.

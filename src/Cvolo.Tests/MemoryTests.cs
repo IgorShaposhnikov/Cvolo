@@ -238,6 +238,23 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Terminal release order is the checked reverse lexical order, not
+	/// an unordered set or the order of every slot ever emitted.
+	/// </summary>
+	[Fact]
+	public void VerifiedTerminalBackingReleaseOrderIsLexical()
+	{
+		var (_, context) = AnalyzeProject("Memory/TerminalHeapReleaseOrder.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		var returns = context.PrepareVerifiedHeapCleanupPlans()[function].Returns.OrderBy(pair => pair.Key.Span.Start).ToArray();
+		Assert.Equal(2, returns.Length);
+		Assert.All(returns, pair => Assert.Equal("selected", Assert.Single(pair.Value.Backings).Name));
+		Assert.Equal("nested,last,first", string.Join(",", returns[0].Value.ReleasedBackings!.Select(owner => owner.Name)));
+		Assert.Equal("last,first", string.Join(",", returns[1].Value.ReleasedBackings!.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1290,6 +1307,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
 	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
+	[InlineData("TerminalHeapReleaseOrder", "-O0", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
+	[InlineData("TerminalHeapReleaseOrder", "-O3", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("GenericHeapReturnCleanup", "-O0", "90\n10\n80\n20")]
 	[InlineData("GenericHeapReturnCleanup", "-O3", "90\n10\n80\n20")]
 	[InlineData("CapturedCallbackHeapReturnCleanup", "-O0", "90\n10\n80\n20\n70\n30\n60\n40")]

@@ -124,10 +124,7 @@ internal sealed class FunctionEmitter(
 		{
 			if (function.ReturnType == "void")
 			{
-				cleanup.EmitScopeCleanup(
-					Function,
-					[.. Function.Locals.Keys],
-					skipHeapFree: Function.OwnershipTransferFunction);
+				cleanup.EmitScopeCleanup(Function, Function.SelectCompatibilityCleanupOwners(Function.Locals.Keys));
 				if (Function.DestructorEpilogue is { } target)
 					Builder.BuildBr(target);
 				else

@@ -724,7 +724,7 @@ internal sealed class StatementEmitter(
 	{
 		if (releasedBackings is null)
 		{
-			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
+			cleanup.EmitScopeCleanup(Function, Function.SelectCompatibilityCleanupOwners(Function.Locals.Keys));
 			return;
 		}
 
@@ -734,6 +734,9 @@ internal sealed class StatementEmitter(
 			throw new InvalidOperationException("Verified backing release has no acquired owner storage.");
 
 		var locals = Function.Locals.Keys.Where(name => !Function.HeapAllocatedVars.Contains(name) || names.Contains(name)).ToArray();
+		if (!locals.Reverse().Where(names.Contains).SequenceEqual(releasedBackings.Select(owner => owner.Name)))
+			throw new InvalidOperationException("Verified terminal cleanup does not match lexical storage order.");
+
 		cleanup.EmitScopeCleanup(Function, locals);
 	}
 
@@ -1571,7 +1574,7 @@ internal sealed class StatementEmitter(
 		var completion = identities.Select(owner => plans?.GetValueOrDefault(owner)).FirstOrDefault(plan => plan is not null);
 		if (plans is null || completion is null)
 		{
-			cleanup.EmitScopeCleanup(Function, locals, skipHeapFree: Function.OwnershipTransferFunction);
+			cleanup.EmitScopeCleanup(Function, Function.SelectCompatibilityCleanupOwners(locals));
 			return;
 		}
 
@@ -1621,7 +1624,7 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
-		cleanup.EmitScopeCleanup(Function, owners, skipHeapFree: Function.OwnershipTransferFunction);
+		cleanup.EmitScopeCleanup(Function, Function.SelectCompatibilityCleanupOwners(owners));
 	}
 
 	/// <summary>
