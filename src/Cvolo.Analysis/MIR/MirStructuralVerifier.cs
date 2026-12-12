@@ -50,8 +50,9 @@ internal static class MirStructuralVerifier
 	/// <summary>
 	/// Queries a strict subset of lexical and terminal release obligations. This
 	/// cannot certify a complete graph or publish a transfer selection.
-	/// Root-only scalar-field allocations that are never addressed
-	/// cannot be reached through any of the admitted operand forms.
+	/// Scalar-field allocations that are never addressed cannot be
+	/// reached through any admitted operand, including a nonowning
+	/// descriptor returned with local or incoming reference origins.
 	/// </summary>
 	internal static bool TryVerifyPrivateBackingReleases(MirBody body, MirCallEffects effects,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases)
@@ -59,8 +60,10 @@ internal static class MirStructuralVerifier
 		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.AllowsUnsafe || body.Receiver is not null || body.NativeExport is not null
 			|| !body.CaptureSlots.IsEmpty || !body.CleanupActions.IsEmpty
-			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not HirReferenceShape
-			|| body.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
+			|| MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes)
+			|| !MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType)
+			|| body.Signature.Parameters.Any(parameter => !IsPrivateReleaseParameter(parameter))
 			|| body.Locals.Any(local => !local.IsHeapAllocated && MirTypeContracts.IsOwned(local.Type, body.StorageShapes)))
 			return false;
 
@@ -81,6 +84,22 @@ internal static class MirStructuralVerifier
 		// Inferred origins are scratch data for the existing activation
 		// equations. They must never become a published transfer claim.
 		return TryVerifySymbolicCore(body, out releases, false, effects, [], candidates);
+
+		// Incoming references cannot designate allocations that have not
+		// yet been acquired by this invocation. Raw and owning parameters
+		// remain outside the subset; calls still require their own proof.
+		bool IsPrivateReleaseParameter(HirParameter parameter)
+		{
+			return parameter.PassingMode switch
+			{
+				HirPassingMode.Value => ScalarPrimitiveFacts.IsScalar(parameter.Type),
+				HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference =>
+					body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
+					&& (ScalarPrimitiveFacts.IsScalar(reference.Referent)
+						|| body.StorageShapes.GetValueOrDefault(reference.Referent) is HirStructShape),
+				_ => false
+			};
+		}
 	}
 
 	/// <summary>

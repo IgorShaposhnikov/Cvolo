@@ -352,6 +352,35 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A descriptor can carry local and external origins without granting
+	/// a complete transfer claim across an opaque call. The independent
+	/// release projection must also preserve absent tagged outcomes.
+	/// </summary>
+	[Theory]
+	[InlineData("Mixed", "unrelated")]
+	[InlineData("Tagged", "unrelated;unrelated")]
+	public void PrivateHeapReleaseSupportsNonowningDescriptors(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueDescriptorHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		Assert.False(context.PrepareVerifiedHeapReturnPlans().ContainsKey(function));
+
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[function];
+		Assert.Empty(plan.Returns);
+		var releases = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(";", releases.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+
+		var exposed = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "OnlyExposed");
+		Assert.Null(context.GetDirectHeapReturnPlan(exposed));
+		Assert.False(plans.ContainsKey(exposed));
+	}
+
+	/// <summary>
 	/// Private lexical releases must survive callable lowering without
 	/// promoting the opaque return owner to a verified transfer.
 	/// </summary>
@@ -1445,6 +1474,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueHeapCleanup", "-O3", "10\n90\n11\n20\n91\n21\n20\n81\n91\n21")]
 	[InlineData("PartialOpaqueLexicalHeapCleanup", "-O0", "30\n61\n60\n31\n30\n61\n60\n70\n70\n70\n31\n40\n80\n41\n40\n80\n41")]
 	[InlineData("PartialOpaqueLexicalHeapCleanup", "-O3", "30\n61\n60\n31\n30\n61\n60\n70\n70\n70\n31\n40\n80\n41\n40\n80\n41")]
+	[InlineData("PartialOpaqueDescriptorHeapCleanup", "-O0", "10\n90\n41\n20\n80\n21\n7\n20\n80\n0")]
+	[InlineData("PartialOpaqueDescriptorHeapCleanup", "-O3", "10\n90\n41\n20\n80\n21\n7\n20\n80\n0")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O0", "10\n90\n11")]
 	[InlineData("DisjointOpaqueHeapCleanup", "-O3", "10\n90\n11")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O0", "10\n90\n11\n80\n20\n70\n21")]
