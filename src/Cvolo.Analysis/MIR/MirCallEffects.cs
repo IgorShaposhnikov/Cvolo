@@ -61,7 +61,6 @@ internal sealed class MirCallEffects
 		var consoleWrites = new Dictionary<TypeIdentity, MirBody>();
 		var ambiguous = new HashSet<TypeIdentity>();
 		var safeDefinitions = new HashSet<TypeIdentity>();
-		var ambiguousChildren = new HashSet<TypeIdentity>();
 		var ambiguousConsole = new HashSet<TypeIdentity>();
 		var sources = ImmutableDictionary.CreateBuilder<HirBodyRevision, HirBody>();
 		if (!context.Diagnostics.HasErrors)
@@ -229,23 +228,37 @@ internal sealed class MirCallEffects
 				results.Add(identity, result);
 		}
 
+		// Resolve nested destructor obligations from the leaves outward.
+		// Only the actual epilogue must be closed: the definition's own
+		// unused receiver recipe can still contain its pending obligation.
+		var pendingDestructors = destructorSources.GroupBy(source => source.Signature.Callable)
+			.Where(group => group.Count() == 1).Select(group => group.Single()).ToArray();
 		var definitions = CreateEvidence();
-		foreach (var source in destructorSources)
+		do
 		{
-			if (MirLowerer.Lower(new HirConcreteBody(source), definitions) is not MirLoweredBody lowered
-				|| !PreservesDestructorChildren(lowered.Body, definitions))
-				continue;
+			changed = false;
+			foreach (var source in pendingDestructors)
+			{
+				if (childDestructors.ContainsKey(source.Signature.Callable)
+					|| MirLowerer.Lower(new HirConcreteBody(source), definitions) is not MirLoweredBody lowered
+					|| !PreservesDestructorChildren(lowered.Body, definitions))
+					continue;
 
-			if (!childDestructors.TryAdd(source.Signature.Callable, lowered.Body))
-				ambiguousChildren.Add(source.Signature.Callable);
+				if (lowered.Body.Blocks.Select(block => block.Terminator).OfType<MirReturn>()
+					.SelectMany(returned => returned.CleanupOperations)
+					.Any(operation => operation.Step.Kind == MirDropStepKind.RequiresChildAuthority))
+					continue;
+
+				childDestructors.Add(source.Signature.Callable, lowered.Body);
+				changed = true;
+			}
+
+			if (changed)
+				definitions = CreateEvidence();
 		}
+		while (changed && childDestructors.Count < pendingDestructors.Length);
 
-		foreach (var identity in ambiguousChildren)
-		{
-			childDestructors.Remove(identity);
-		}
-
-		return childDestructors.Count == 0 ? definitions : CreateEvidence();
+		return definitions;
 
 		MirCallEffects CreateEvidence()
 		{

@@ -2628,6 +2628,44 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A nested nonempty destructor is proved before its enclosing
+	/// definition, regardless of their source order. Opaque nested
+	/// definitions do not acquire an automatic epilogue by association.
+	/// </summary>
+	[Fact]
+	public void NestedDestructorAuthorityConvergesFromChildren()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/NestedDestructorChildCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var effects = MirCallEffects.Analyze(context);
+
+		foreach (var name in new[] { "Root", "Branch" })
+		{
+			var owner = context.StructTypes.Values.Single(type => type.Name == name);
+			var symbol = context.Destructors[owner.Identity];
+			var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+			var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+			Assert.True(effects.HasDestructorChildAuthority(input.Body));
+			Assert.NotNull(context.GetDestructorChildPlan(symbol));
+			var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+			Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+			var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+			var steps = returned.CleanupOperations.Select(operation => operation.Step).ToArray();
+			Assert.Equal(2, steps.Count(step => step.Kind == MirDropStepKind.SelectDestructorChild));
+			Assert.DoesNotContain(steps, step => step.Kind == MirDropStepKind.RequiresChildAuthority);
+			Assert.Equal(name == "Root" ? 2 : 0, steps.Count(step => step.Kind == MirDropStepKind.ChildDischargedByDestructor));
+			Assert.Equal(2, steps.Count(step => step.Kind == MirDropStepKind.InvokeDestructor));
+		}
+
+		foreach (var name in new[] { "OpaqueRoot", "OpaqueBranch" })
+		{
+			var symbol = context.Destructors[context.StructTypes[name].Identity];
+			Assert.False(context.HasAutomaticDestructorChildren(symbol));
+			Assert.Null(context.GetDestructorChildPlan(symbol));
+		}
+	}
+
+	/// <summary>
 	/// Fatal arithmetic edges in an admitted user destructor do not
 	/// enter its normal child epilogue. Verify the actual guarded graph,
 	/// not just the absence of buffered output from a trapped process.

@@ -119,6 +119,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Nested custom destructors discharge every child exactly once even
+	/// when the enclosing definition precedes its dependencies.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void NestedDestructorChildrenAreDestroyedOnce(string optimization)
+	{
+		const string name = "NestedDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("100\n200\n1\n2\n3", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The same compiled destructor has a normal child epilogue and a
 	/// fatal path. Read the divisor at runtime so neither path is a
 	/// compile-time constant. MIR tests independently check trap edges.
