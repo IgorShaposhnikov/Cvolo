@@ -912,13 +912,13 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// An opaque ordinary call can reach scalar stack slots without
-	/// reaching an acquired heap backing. Require its exact local
-	/// implementation signature and the evaluated loan roots, not just
-	/// the declared readonly or mutable capability. All other exposed
-	/// storage remains a barrier. This is not a non-retention summary.
+	/// An opaque local invocation can receive scalar snapshots or
+	/// exact loans of scalar stack slots without reaching an acquired
+	/// heap backing. Require the actual implementation and loan roots.
+	/// Every other exposed storage remains a barrier. This establishes
+	/// backing isolation, not a non-retention or may-write summary.
 	/// </summary>
-	internal bool IsDisjointScalarLoanInvocation(MirBody caller, MirInvoke call, MirReferenceOrigins origins)
+	internal bool IsDisjointScalarInvocation(MirBody caller, MirInvoke call, MirReferenceOrigins origins)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || caller.AllowsUnsafe || caller.Scopes.Any(scope => scope.IsUnsafe)
 			|| caller.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value || !ScalarPrimitiveFacts.IsScalar(parameter.Type))
@@ -932,7 +932,6 @@ internal sealed class MirCallEffects
 			return false;
 
 		var signature = call.Selection.Signature;
-		var hasLoan = false;
 		for (var index = 0; index < signature.Parameters.Length; index++)
 		{
 			var parameter = signature.Parameters[index];
@@ -945,11 +944,9 @@ internal sealed class MirCallEffects
 				|| !origins.Values.TryGetValue(call.Arguments[index], out var fact) || !IsExactLocalLoan(fact)
 				|| !IsPrivateScalar(fact.Roots.Single()) || !origins.ExposedStorage.Contains(fact.Roots.Single()))
 				return false;
-
-			hasLoan = true;
 		}
 
-		return hasLoan;
+		return true;
 
 		bool IsPrivateScalar(HirLocalId id)
 		{

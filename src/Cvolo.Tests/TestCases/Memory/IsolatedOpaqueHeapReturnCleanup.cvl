@@ -1,7 +1,7 @@
 /// <summary>
-/// Feature: An opaque scalar-only invocation with no active backing
-/// and no exposed local storage permits subsequent exact heap transfer.
-/// Active backing, borrowed operands and exposed slots remain barriers.
+/// Feature: Opaque scalar calls cannot reach unexposed heap backing.
+/// Exact local target evidence allows active allocations and disjoint
+/// scalar stack loans, but not actual or previously exposed heap loans.
 /// </summary>
 using System;
 
@@ -34,6 +34,12 @@ void ObserveLoan(ref Point point)
 	Console.WriteLine(point.X);
 }
 
+void ObserveScalar(refvar int value)
+{
+	Console.WriteLine(value);
+	value = value + 1;
+}
+
 unbound ref Point Before()
 {
 	val observed = Observe(10);
@@ -57,8 +63,28 @@ unbound ref Point AfterCompletedScope()
 unbound ref Point WithActiveBacking()
 {
 	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 60 };
 	selected.X = Observe(30);
 	return ref selected;
+}
+
+unbound ref Point WithScalarStackExposure()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 50 };
+	var local = 40;
+	refvar alias = refvar local;
+	ObserveScalar(refvar alias);
+	selected.X = Observe(local);
+	return ref selected;
+}
+
+unbound ref Point WithPreviouslyExposedBacking()
+{
+	var Point selected = heap Point { X: 10 };
+	ref alias = ref selected;
+	val observed = Observe(alias.X);
+	return alias;
 }
 
 unbound ref Point WithBorrowedArgument()
@@ -85,5 +111,9 @@ int main()
 	Console.WriteLine(first.X);
 	ref second = AfterCompletedScope();
 	Console.WriteLine(second.X);
+	ref third = WithActiveBacking();
+	Console.WriteLine(third.X);
+	ref fourth = WithScalarStackExposure();
+	Console.WriteLine(fourth.X);
 	return 0;
 }

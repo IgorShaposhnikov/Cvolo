@@ -727,8 +727,9 @@ internal static class MirCleanupActivationVerifier
 	/// <summary>
 	/// An exact backing-transfer body cannot rely on an opaque call
 	/// to keep its active allocations private. An isolated scalar call
-	/// before acquisition or a verified disjoint scalar stack loan
-	/// cannot reach a heap backing. All other calls require evidence.
+	/// before acquisition, or a verified local call receiving only
+	/// scalar snapshots and disjoint scalar stack loans, cannot reach
+	/// a heap backing. All other calls require separate evidence.
 	/// The actual allocation selection remains a return-edge obligation.
 	/// </summary>
 	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects, bool noActiveBacking)
@@ -757,7 +758,7 @@ internal static class MirCleanupActivationVerifier
 
 		if (!effects.ProvesBackingPreservingCall(body, call))
 			return noActiveBacking && effects.IsIsolatedScalarInvocation(body, call, origins)
-				|| effects.IsDisjointScalarLoanInvocation(body, call, origins);
+				|| effects.IsDisjointScalarInvocation(body, call, origins);
 
 		// A receiver is a place, not the first declared argument. Its
 		// evaluated local root must be known independently of the callee.
