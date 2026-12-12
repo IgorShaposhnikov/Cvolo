@@ -862,21 +862,82 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// A directly invoked free-function delegate may preserve backing
-	/// when its evaluated descriptor has one unexposed local formation.
-	/// The exact verified forwarding target must be non-retaining, and
-	/// the invocation transports only scalar snapshots, not loans.
+	/// An evaluated local delegate preserves backing only with a closed
+	/// non-retaining implementation, unexposed descriptor slot and checked
+	/// capture context. Scalar snapshot arguments cannot carry new loans.
 	/// </summary>
 	internal bool ProvesBackingPreservingCall(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision)
-			|| ResolveCallback(caller, callback) is not { Formation: MirFunctionDelegate function } resolved
+			|| ResolveCallback(caller, callback) is not { } resolved
 			|| origins.ExposedStorage.Contains(resolved.Slot)
-			|| !function.Target.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
-			|| ForwardedCall(function) is not { Receiver: null } target)
+			|| !callback.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)))
 			return false;
 
-		return ProvesBackingPreservingSelection(target.Selection, hasReceiver: false);
+		if (resolved.Formation is MirLambda lambda)
+		{
+			var implementation = lambda.Implementation;
+			return HasScalarSnapshotCaptures(lambda)
+				&& MatchesCaptureContext(caller, callback, lambda, origins)
+				&& implementation.LambdaOrigin == lambda.Origin && MirStructuralVerifier.IsValid(implementation)
+				&& IsCandidate(implementation, allowLambda: true)
+				&& implementation.Blocks.SelectMany(block => block.Instructions).All(instruction => instruction switch
+				{
+					MirInvoke call => ProvesBackingPreservingSelection(call.Selection, call.Receiver.HasValue),
+					MirIntrinsic or MirDelegateInvoke or MirFunctionDelegate => false,
+					_ => true
+				});
+		}
+
+		if (ForwardedCall(resolved.Formation) is not { } target)
+			return false;
+
+		if (resolved.Formation is MirBoundMethodDelegate method)
+		{
+			if (!HasExactBackingReceiver(caller, method, origins)
+				|| !origins.Values.TryGetValue(callback.Callable, out var retained)
+				|| !IsExactLocalLoan(retained) || !retained.Roots.SetEquals(origins.Values[method.Receiver].Roots)
+				|| target.Receiver is null)
+				return false;
+
+			return ProvesBackingPreservingSelection(target.Selection, hasReceiver: true);
+		}
+
+		return resolved.Formation is MirFunctionDelegate && target.Receiver is null
+			&& ProvesBackingPreservingSelection(target.Selection, hasReceiver: false);
+	}
+
+	/// <summary>
+	/// A scalar value capture owns no caller backing. Borrowed and
+	/// resource-bearing closure captures require a separate retention
+	/// proof and cannot use this formation rule.
+	/// </summary>
+	internal static bool HasScalarSnapshotCaptures(MirLambda lambda)
+	{
+		return !lambda.Captures.IsDefault && lambda.Implementation.CaptureSlots.Length == lambda.Captures.Length
+			&& lambda.Implementation.CaptureSlots.All(slot => ScalarPrimitiveFacts.IsScalar(slot.Type)
+				&& slot.Mode is (LambdaCaptureMode.Default or LambdaCaptureMode.Move));
+	}
+
+	/// <summary>
+	/// Forming a readonly method delegate retains its actual receiver
+	/// loan. An incomplete, expired or external origin cannot authorize
+	/// backing transfer through this bounded local callback route.
+	/// </summary>
+	internal static bool HasExactBackingReceiver(MirBody caller, MirBoundMethodDelegate method, MirReferenceOrigins origins)
+	{
+		return Instruction(caller, method.Receiver) is MirBorrow { IsMutable: false }
+			&& origins.Values.TryGetValue(method.Receiver, out var receiver) && IsExactLocalLoan(receiver);
+	}
+
+	/// <summary>
+	/// Requires the same single live local dependency on every alternative.
+	/// A possible receiver alone is not enough to authorize retention.
+	/// </summary>
+	private static bool IsExactLocalLoan(MirOriginFact fact)
+	{
+		return fact.IsComplete && fact.HasCompleteBackingOrigins && !fact.MayBeExpired
+			&& fact.Roots.Count == 1 && fact.RequiredRoots.SetEquals(fact.Roots);
 	}
 
 	/// <summary>

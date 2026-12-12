@@ -175,6 +175,39 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Heap return selection can consume closed scalar closure and
+	/// readonly receiver effects without extending their escape rights.
+	/// The exact owner survives while the unrelated owner is released.
+	/// </summary>
+	[Theory]
+	[InlineData("NoCapture")]
+	[InlineData("Snapshot")]
+	[InlineData("MovedScalar")]
+	[InlineData("BoundReceiver")]
+	public void DirectCapturedCallbackUsesVerifiedBackingCleanup(string functionName)
+	{
+		var (_, context) = AnalyzeProject("Memory/CapturedCallbackHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var selection = Assert.Single(context.PrepareVerifiedHeapCleanupPlans()[function].Returns).Value;
+		Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+		Assert.Equal(functionName == "BoundReceiver" ? "receiver,unrelated" : "unrelated", string.Join(",", selection.ReleasedBackings!.Select(owner => owner.Name)));
+
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirDelegateInvoke>());
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		var borrowed = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Borrowed");
+		Assert.Null(context.GetDirectHeapReturnPlan(borrowed));
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1227,6 +1260,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
 	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
+	[InlineData("CapturedCallbackHeapReturnCleanup", "-O0", "90\n10\n80\n20\n70\n30\n60\n40")]
+	[InlineData("CapturedCallbackHeapReturnCleanup", "-O3", "90\n10\n80\n20\n70\n30\n60\n40")]
 	[InlineData("DirectCallbackHeapReturnCleanup", "-O0", "90\n10")]
 	[InlineData("DirectCallbackHeapReturnCleanup", "-O3", "90\n10")]
 	[InlineData("ReceiverHeapReturnCleanup", "-O0", "90\n20\n80\n10")]

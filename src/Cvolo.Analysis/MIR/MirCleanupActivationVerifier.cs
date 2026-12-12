@@ -637,8 +637,13 @@ internal static class MirCleanupActivationVerifier
 				// scalar payloads, not independently retained descriptors.
 				return !CarriesOrigin(field.Value);
 
-			case MirRawAddress or MirRawCast or MirRawDereference or MirRawIndex
-				or MirInlineAsm or MirLambda or MirBoundMethodDelegate:
+			case MirLambda lambda:
+				return MirCallEffects.HasScalarSnapshotCaptures(lambda);
+
+			case MirBoundMethodDelegate method:
+				return MirCallEffects.HasExactBackingReceiver(body, method, origins);
+
+			case MirRawAddress or MirRawCast or MirRawDereference or MirRawIndex or MirInlineAsm:
 				return false;
 
 			default:

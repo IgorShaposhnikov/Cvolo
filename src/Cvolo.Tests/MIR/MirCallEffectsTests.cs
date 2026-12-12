@@ -147,6 +147,50 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Non-retention is narrower than preserving local facts. Captured
+	/// snapshots and exact readonly receivers can prove it; a borrowed
+	/// closure or incomplete receiver cannot reuse that proof.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundLambdaBodies", "NoCapture", true)]
+	[InlineData("BoundLambdaBodies", "Snapshot", true)]
+	[InlineData("BoundLambdaBodies", "MovedScalar", true)]
+	[InlineData("BoundLambdaBodies", "Borrowed", false)]
+	[InlineData("BoundMethodHir", "FromLocal", true)]
+	[InlineData("BoundMethodHir", "FromReference", false)]
+	public void CallbackBackingEffectsRequireExactRetentionEvidence(string fixture, string name, bool preserves)
+	{
+		var (_, context) = AnalyzeProject($"Delegates/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var graph = Lower(context, name);
+		var effects = MirCallEffects.Analyze(context);
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirDelegateInvoke>().Any());
+		var callback = Assert.Single(block.Instructions.OfType<MirDelegateInvoke>());
+		var read = Assert.IsType<MirRead>(graph.Blocks[callback.Callable.Block.Ordinal].Instructions[callback.Callable.Ordinal]);
+		var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]).Local;
+		var origins = MirReferenceOrigins.Empty;
+		for (var ordinal = 0; ordinal < block.Instructions.IndexOf(callback); ordinal++)
+		{
+			origins = origins.Apply(graph, block, ordinal);
+		}
+
+		Assert.Equal(preserves, effects.ProvesBackingPreservingCall(graph, callback, origins));
+		Assert.False(effects.ProvesBackingPreservingCall(graph, callback, origins with { ExposedStorage = origins.ExposedStorage.Add(slot) }));
+		Assert.False(MirCallEffects.Analyze(context, []).ProvesBackingPreservingCall(graph, callback, origins));
+
+		if (name == "FromLocal")
+		{
+			var retained = origins.Values[callback.Callable];
+			var expired = origins with { Values = origins.Values.SetItem(callback.Callable, retained with { MayBeExpired = true }) };
+			Assert.False(effects.ProvesBackingPreservingCall(graph, callback, expired));
+			var incomplete = origins with { Values = origins.Values.SetItem(callback.Callable, retained with { HasCompleteBackingOrigins = false }) };
+			Assert.False(effects.ProvesBackingPreservingCall(graph, callback, incomplete));
+			var unrelated = origins with { Values = origins.Values.SetItem(callback.Callable, MirOriginFact.Independent) };
+			Assert.False(effects.ProvesBackingPreservingCall(graph, callback, unrelated));
+		}
+	}
+
+	/// <summary>
 	/// Read-only capture effects use the evaluated callable's complete
 	/// retention fact, not the source variable or a new stack generation.
 	/// </summary>
