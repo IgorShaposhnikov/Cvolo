@@ -77,14 +77,21 @@ internal sealed class MirCallEffects
 					DestructorDeclarationSyntax destructor => context.FindDeclaredDestructor(destructor),
 					_ => null
 				};
+				var generated = symbol is null ? context.FindGeneratedFunctionSymbol(declaration) : null;
+				symbol ??= generated;
 				if (symbol is null || symbol.IsExtern || symbol.IsNativeAbi || symbol.IsExported
 					|| declaration is FunctionDeclarationSyntax && symbol.CallableKind is not (CallableKind.Free or CallableKind.InstanceExtension)
 					|| !context.HasLocalEffectImplementation(symbol.DeclaringUnit)
 					|| context.GetHirBodyResult(declaration) is not HirConcreteBody input)
 					continue;
 
+				if (generated is not null && context.GetMonomorphizationState(generated) != MonomorphizationState.Ready)
+					continue;
+
 				sources[input.Body.Revision] = input.Body;
-				if (MirLowerer.Lower(input) is not MirLoweredBody lowered)
+				// Generated callers need their actual revision for strict backing
+				// verification. Do not extend the closed callee summary family.
+				if (generated is not null || MirLowerer.Lower(input) is not MirLoweredBody lowered)
 					continue;
 
 				var graph = lowered.Body;

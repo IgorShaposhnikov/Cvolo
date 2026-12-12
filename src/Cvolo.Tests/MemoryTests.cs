@@ -208,6 +208,36 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Concrete generic return plans preserve their canonical identity and
+	/// independently select only the acquired backing returned to the caller.
+	/// </summary>
+	[Fact]
+	public void GenericHeapReturnUsesConcreteVerifiedPlans()
+	{
+		var (_, context) = AnalyzeProject("Memory/GenericHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var declarations = context.MonomorphizedFunctionDecls.Where(declaration => context.GetGeneratedFunctionSymbol(declaration).Name.StartsWith("Build<", StringComparison.Ordinal)).ToArray();
+		Assert.Equal(2, declarations.Length);
+		var template = context.GenericFunctionTemplates["Build"];
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		foreach (var type in new[] { Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, Cvolo.Analysis.Symbols.Base.TypeSymbol.Long })
+		{
+			var symbol = context.MonomorphizedFunctions[$"Build<{type.Name}>"];
+			var declaration = Assert.Single(declarations, candidate => ReferenceEquals(context.GetGeneratedFunctionSymbol(candidate), symbol));
+			Assert.True(context.HasInferredHeapReturnPlan(declaration));
+			var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(declaration));
+			Assert.Equal(context.GetFunctionSpecializationKey(template, [type]), source.Body.Specialization);
+			var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+			Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+			Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph));
+			var selection = Assert.Single(plans[declaration].Returns).Value;
+			Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+			Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+		}
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1260,6 +1290,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
 	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
+	[InlineData("GenericHeapReturnCleanup", "-O0", "90\n10\n80\n20")]
+	[InlineData("GenericHeapReturnCleanup", "-O3", "90\n10\n80\n20")]
 	[InlineData("CapturedCallbackHeapReturnCleanup", "-O0", "90\n10\n80\n20\n70\n30\n60\n40")]
 	[InlineData("CapturedCallbackHeapReturnCleanup", "-O3", "90\n10\n80\n20\n70\n30\n60\n40")]
 	[InlineData("DirectCallbackHeapReturnCleanup", "-O0", "90\n10")]

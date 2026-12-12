@@ -1,0 +1,45 @@
+/// <summary>
+/// Feature: Concrete generic free-function heap returns transfer only
+/// the selected allocation. Distinct specializations retain separate
+/// backing proofs and release the unrelated local owner.
+/// </summary>
+using System;
+
+struct Point<T>
+{
+	T Value;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+int Marker(int value)
+{
+	return value;
+}
+
+unbound ref Point<T> Build<T>(T value, int marker)
+{
+	var Point<T> selected = heap Point<T> { Value = value };
+	var Resource unrelated = heap Resource { Id = Marker(marker) };
+	return ref selected;
+}
+
+int main()
+{
+	ref first = Build<int>(10, 90);
+	Console.WriteLine(first.Value);
+	ref second = Build<long>(20L, 80);
+	Console.WriteLine(second.Value);
+	return 0;
+}

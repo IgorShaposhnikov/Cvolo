@@ -386,8 +386,9 @@ public sealed partial class BindingContext
 	/// Generated bodies are eligible only after deferred validation and closure
 	/// of rejected specialization dependencies. Reuse their registered symbol
 	/// and canonical specialization key; do not bind their syntax a second time.
-	/// After ownership analysis, retry only unpublished ready bodies that
-	/// require the newly available ownership facts.
+	/// After ownership analysis, retry unpublished bodies and refine ready
+	/// free-function heap returns without discarding their existing publication
+	/// when the exact backing proof is unavailable.
 	/// </summary>
 	internal void PublishReadyGeneratedHir(bool ownershipReady = false)
 	{
@@ -408,15 +409,27 @@ public sealed partial class BindingContext
 			{
 				if (syntax is not FunctionDeclarationSyntax declaration
 					|| GetMonomorphizationState(symbol) != MonomorphizationState.Ready
-					|| symbol.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit)
-					|| _hirBodies.ContainsKey(declaration))
+					|| symbol.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit))
+					continue;
+
+				var specialization = keys.GetValueOrDefault(symbol);
+				var existing = _hirBodies.ContainsKey(declaration);
+				if (existing && (!ownershipReady || !CanInferGeneratedHeapReturn(symbol) || HasInferredHeapReturnPlan(declaration)))
 					continue;
 
 				CurrentUnit = unit;
 				CurrentNamespace = unit.NamespaceDeclaration?.Name;
 				var owner = FindGeneratedExtensionOwner(declaration);
 				var isDestructor = owner is not null && ReferenceEquals(Destructors.GetValueOrDefault(owner.Identity), symbol);
-				PublishHirBody(declaration, symbol, null, keys.GetValueOrDefault(symbol), ownershipReady, isDestructor);
+				if (existing)
+				{
+					if (!isDestructor)
+						TryPublishInferredHeapReturn(declaration, symbol, null, specialization);
+
+					continue;
+				}
+
+				PublishHirBody(declaration, symbol, null, specialization, ownershipReady, isDestructor);
 			}
 		}
 		finally
@@ -471,13 +484,11 @@ public sealed partial class BindingContext
 	private void PublishHirBody(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null, bool ownershipReady = false, bool isDestructor = false)
 	{
 		// Ordinary source functions have already attempted inference at
-		// the end of ownership analysis. Retain the generated-body seam
-		// for non-specialized callable adapters that lack that source slot.
-		if (ownershipReady && specialization is null && !isDestructor
-			&& !DeclaredFunctionSymbols.ContainsKey(declaration)
-			&& callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
-			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol)
-			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs))
+		// the end of ownership analysis. Generated concrete bodies use
+		// the same proof with their exact registered specialization key.
+		if (ownershipReady && !isDestructor && !DeclaredFunctionSymbols.ContainsKey(declaration)
+			&& CanInferGeneratedHeapReturn(callable)
+			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs, specialization))
 			return;
 
 		var builder = new ScalarHirBuilder(this, FileContexts[CurrentUnit!].FilePath, aggregateInputs, ownershipReady);
@@ -501,11 +512,21 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// Only concrete generated free functions enter the existing bounded
+	/// reference and aggregate backing-return inference contract.
+	/// </summary>
+	private static bool CanInferGeneratedHeapReturn(FunctionSymbol callable)
+	{
+		return callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
+			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol);
+	}
+
+	/// <summary>
 	/// A failed speculative inference never changes the published body
 	/// or the compatibility plan. On success the legacy emitter adapter
 	/// is populated from the verified MIR reservations, not an AST proof.
 	/// </summary>
-	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs)
+	private bool TryPublishInferredHeapReturn(FunctionDeclarationSyntax declaration, FunctionSymbol callable, HirAggregateBindings? aggregateInputs, TypeIdentity? specialization = null)
 	{
 		MirCallEffects? effects = null;
 		var attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: false);
@@ -540,10 +561,11 @@ public sealed partial class BindingContext
 				|| !provisional.Body.Locals.Any(local => local.IsHeapAllocated))
 				return null;
 
-			if (provisional.Body.Operations.OfType<HirCall>().Any())
+			var body = specialization is null ? provisional.Body : provisional.Body with { Specialization = specialization };
+			if (body.Operations.OfType<HirCall>().Any())
 				effects ??= MirCallEffects.Analyze(this);
 
-			if (MirLowerer.InferBackingTransfers(provisional.Body, effects) is not { } inferred)
+			if (MirLowerer.InferBackingTransfers(body, effects) is not { } inferred)
 				return null;
 
 			return (provisional with { Body = inferred.Source, HasInferredHeapReturns = true }, inferred.Graph);
