@@ -479,6 +479,38 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Each dynamic action releases only its own acquired private backing.
+	/// The staged opaque reference is not a complete transfer receipt.
+	/// </summary>
+	[Theory]
+	[InlineData("Counted", "actionResource")]
+	[InlineData("Stacked", "actionResource;secondResource")]
+	public void PrivateHeapReleasesCoverDynamicCleanupActions(string name, string expectedScopes)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueTargetedDeferHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+		var scopes = plan.NormalScopeReleases.Keys.Select(owner => owner.Name).OrderBy(owner => owner, StringComparer.Ordinal);
+		Assert.Equal(expectedScopes, string.Join(";", scopes));
+		Assert.All(plan.NormalScopeReleases, pair =>
+		{
+			Assert.Same(pair.Key, Assert.Single(pair.Value.Owners));
+			Assert.Same(pair.Key, Assert.Single(pair.Value.ReleasedBackings));
+		});
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1565,6 +1597,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredDeferHeapReturnCleanup", "-O3", "80\n70\n90\n10")]
 	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O0", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]
 	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O3", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]
+	[InlineData("PartialOpaqueTargetedDeferHeapCleanup", "-O0", "10\n90\n11\n10\n60\n60\n90\n11\n20\n90\n21\n20\n71\n80\n70\n90\n21")]
+	[InlineData("PartialOpaqueTargetedDeferHeapCleanup", "-O3", "10\n90\n11\n10\n60\n60\n90\n11\n20\n90\n21\n20\n71\n80\n70\n90\n21")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

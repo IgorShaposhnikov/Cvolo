@@ -53,13 +53,15 @@ internal static class MirStructuralVerifier
 	/// Scalar-field allocations that are never addressed cannot be
 	/// reached through any admitted operand, including a nonowning
 	/// descriptor returned with local or incoming reference origins.
+	/// Counted and stacked actions use the same activation equations;
+	/// their registrations may only carry the supported scalar snapshots.
 	/// </summary>
 	internal static bool TryVerifyPrivateBackingReleases(MirBody body, MirCallEffects effects,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases)
 	{
 		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.AllowsUnsafe || body.Receiver is not null || body.NativeExport is not null
-			|| !body.CaptureSlots.IsEmpty || body.CleanupActions.Any(action => action.IsCounted || action.IsStacked)
+			|| !body.CaptureSlots.IsEmpty
 			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
 			|| MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes)
 			|| !MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType)
