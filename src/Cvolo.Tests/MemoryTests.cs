@@ -148,6 +148,33 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A directly invoked closed callback needs its exact forwarding
+	/// target and caller-local descriptor evidence, not just its type.
+	/// </summary>
+	[Fact]
+	public void DirectCallbackBackingTransferRequiresVerifiedTarget()
+	{
+		var (_, context) = AnalyzeProject("Memory/DirectCallbackHeapReturnCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		Assert.True(context.HasInferredHeapReturnPlan(function));
+		var selection = Assert.Single(context.PrepareVerifiedHeapCleanupPlans()[function].Returns).Value;
+		Assert.Equal("selected", Assert.Single(selection.Backings).Name);
+		Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+
+		var source = Assert.IsType<Cvolo.Analysis.HIR.HirConcreteBody>(context.GetHirBodyResult(function));
+		var effects = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(Cvolo.Analysis.MIR.MirLowerer.Lower(source, effects)).Body;
+		Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<Cvolo.Analysis.MIR.MirDelegateInvoke>());
+		Assert.True(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, effects));
+		var missing = Cvolo.Analysis.MIR.MirCallEffects.Analyze(context, context.DeclaredFunctionSymbols.Keys.Where(declaration => declaration.Name != "Increment"));
+		Assert.False(Cvolo.Analysis.MIR.MirStructuralVerifier.IsValid(graph, missing));
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1200,6 +1227,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O3", "90\n20\n80\n30\n70\n30")]
 	[InlineData("HeapSliceReturnCleanup", "-O0", "70\n80")]
 	[InlineData("HeapSliceReturnCleanup", "-O3", "70\n80")]
+	[InlineData("DirectCallbackHeapReturnCleanup", "-O0", "90\n10")]
+	[InlineData("DirectCallbackHeapReturnCleanup", "-O3", "90\n10")]
 	[InlineData("ReceiverHeapReturnCleanup", "-O0", "90\n20\n80\n10")]
 	[InlineData("ReceiverHeapReturnCleanup", "-O3", "90\n20\n80\n10")]
 	[InlineData("ConsoleHeapReturnCleanup", "-O0", "100\n90\n10\n30\n80\n30")]

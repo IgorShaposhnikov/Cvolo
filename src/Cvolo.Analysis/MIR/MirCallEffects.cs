@@ -862,6 +862,24 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// A directly invoked free-function delegate may preserve backing
+	/// when its evaluated descriptor has one unexposed local formation.
+	/// The exact verified forwarding target must be non-retaining, and
+	/// the invocation transports only scalar snapshots, not loans.
+	/// </summary>
+	internal bool ProvesBackingPreservingCall(MirBody caller, MirDelegateInvoke callback, MirReferenceOrigins origins)
+	{
+		if (!_sources.ContainsKey(caller.SourceRevision)
+			|| ResolveCallback(caller, callback) is not { Formation: MirFunctionDelegate function } resolved
+			|| origins.ExposedStorage.Contains(resolved.Slot)
+			|| !function.Target.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			|| ForwardedCall(function) is not { Receiver: null } target)
+			return false;
+
+		return ProvesBackingPreservingSelection(target.Selection, hasReceiver: false);
+	}
+
+	/// <summary>
 	/// Both invocation forms require the same closed safe definition
 	/// evidence, with the selected receiver mapped to parameter zero.
 	/// </summary>
