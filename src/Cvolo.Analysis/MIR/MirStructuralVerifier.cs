@@ -224,7 +224,10 @@ internal static class MirStructuralVerifier
 					or MirStageMove or MirTakeDeferOwner
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
 					or MirIntegerConstant or MirBooleanConstant or MirEnumConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
-					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirEnumTest)
+					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirEnumTest
+					// Formation and invocation are still checked by VerifyBlock
+					// and the activation verifier's retention/effect contracts.
+					or MirFunctionDelegate or MirLambda or MirBoundMethodDelegate or MirDelegateInvoke)
 				&& !(instruction is MirResultPayload payload && (ScalarPrimitiveFacts.IsScalar(payload.Type)
 					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape)))
 			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>
