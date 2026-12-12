@@ -572,7 +572,9 @@ public sealed partial class BindingContext
 				return null;
 
 			var body = specialization is null ? provisional.Body : provisional.Body with { Specialization = specialization };
-			if (body.Operations.OfType<HirCall>().Any())
+			// Structural foreach carries its selected calls in the iteration
+			// plan rather than as separate HirCall operations.
+			if (body.Operations.Any(operation => operation is HirCall or HirForeach { Selection.Enumerator: not null }))
 				effects ??= MirCallEffects.Analyze(this);
 
 			if (!splitConditionalReturns && !splitPredecessorReturns)

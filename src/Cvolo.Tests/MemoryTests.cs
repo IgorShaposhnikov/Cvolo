@@ -599,6 +599,20 @@ public sealed class MemoryTests : CompilerTestBase
 		var (_, context) = AnalyzeProject("Memory/IndependentHeapReleaseCleanup.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		if (exact)
+		{
+			var callable = context.DeclaredFunctionSymbols[original];
+			var unit = callable.DeclaringUnit!;
+			context.CurrentUnit = unit;
+			context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+			var builder = new Cvolo.Analysis.HIR.ScalarHirBuilder(context, context.FileContexts[unit].FilePath,
+				ownershipReady: true, inferBackingTransfers: true);
+			var provisional = builder.Build(original, callable);
+			Assert.True(provisional is not null, builder.CaptureFailure);
+			Assert.Empty(provisional!.Body.Operations.OfType<Cvolo.Analysis.HIR.HirCall>());
+			Assert.Contains(provisional.Body.Operations, operation => operation is Cvolo.Analysis.HIR.HirForeach { Selection.Enumerator: not null });
+		}
+
 		Assert.Equal(exact, context.HasInferredHeapReturnPlan(original));
 
 		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
@@ -631,6 +645,28 @@ public sealed class MemoryTests : CompilerTestBase
 		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
 		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
 		Assert.False(plans.ContainsKey(opaque));
+	}
+
+	/// <summary>
+	/// Direct scalar access preserves confinement, while a field loan
+	/// or a receiver is excluded from the independent release selection.
+	/// Unused slices carry a separate backing release obligation.
+	/// </summary>
+	[Theory]
+	[InlineData("Accessed", "unused,independent")]
+	[InlineData("Borrowed", "independent")]
+	[InlineData("Receiver", "independent")]
+	public void PrivateHeapReleasesDistinguishAccessFromExposure(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateBackingAccessCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
 	}
 
 	/// <summary>
@@ -1728,6 +1764,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O3", "10\n90\n20\n20\n80\n30")]
 	[InlineData("IndependentHeapReleaseCleanup", "-O0", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41")]
 	[InlineData("IndependentHeapReleaseCleanup", "-O3", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41")]
+	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
+	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

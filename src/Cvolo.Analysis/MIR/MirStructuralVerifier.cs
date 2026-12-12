@@ -50,9 +50,10 @@ internal static class MirStructuralVerifier
 	/// <summary>
 	/// Queries a strict subset of lexical and terminal release obligations. This
 	/// cannot certify a complete graph or publish a transfer selection.
-	/// Scalar-field allocations that are never addressed cannot be
-	/// reached through any admitted operand, including a nonowning
-	/// descriptor returned with local or incoming reference origins.
+	/// Scalar-field allocations may be accessed directly without exposing
+	/// a reference to their backing. Borrow formation and receiver
+	/// transport exclude an owner independently of its field accesses.
+	/// Unused scalar heap arrays are also independent allocations.
 	/// Counted and stacked actions use the same activation equations;
 	/// their registrations may only carry the supported scalar snapshots.
 	/// </summary>
@@ -77,11 +78,32 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var addressed = instructions.OfType<MirLocalAddress>().Select(address => address.Local).ToHashSet();
-		var candidates = instructions.OfType<MirHeapReserve>().Where(reserve =>
-			reserve.Kind == HirHeapKind.Object && !addressed.Contains(reserve.Local)
-			&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
-			&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)))
-			.Select(reserve => reserve.Local).ToImmutableHashSet();
+		var exposed = new HashSet<HirLocalId>();
+		foreach (var instruction in instructions)
+		{
+			var place = instruction switch
+			{
+				MirBorrow borrow => borrow.Place,
+				MirInvoke call => call.Receiver,
+				MirIteratorInvoke iterator => iterator.Receiver,
+				MirSliceView view => view.Array,
+				_ => (MirPlaceId?)null
+			};
+			if (place is { } selected && MirDirectPlace.Resolve(body, selected) is { } direct)
+				exposed.Add(direct.Local);
+		}
+
+		// The admitted operation set below cannot convert a direct scalar
+		// field access into a reference. Indirect exposure is also checked
+		// against the converged origins during activation verification.
+		var candidates = instructions.OfType<MirHeapReserve>().Where(reserve => !exposed.Contains(reserve.Local) && (reserve.Kind switch
+		{
+			HirHeapKind.Object => body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
+				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
+			HirHeapKind.Array => !addressed.Contains(reserve.Local)
+				&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
+			_ => false
+		})).Select(reserve => reserve.Local).ToImmutableHashSet();
 		if (candidates.IsEmpty)
 			return false;
 

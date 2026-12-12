@@ -962,7 +962,7 @@ internal sealed class MirCallEffects
 	/// A release-only proof admits an opaque local call with scalar
 	/// snapshots or exact loans of other scalar payloads. It grants no
 	/// disposition for those exposed roots. The private candidates must
-	/// independently have no address formation anywhere in the graph.
+	/// independently exclude backing exposure in the checked graph.
 	/// </summary>
 	internal bool IsPrivateBackingBoundary(MirBody caller, MirInvoke call, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
 	{

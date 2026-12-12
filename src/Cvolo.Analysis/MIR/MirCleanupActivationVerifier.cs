@@ -317,6 +317,9 @@ internal static class MirCleanupActivationVerifier
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
 				if (!arrayFlow.Apply(block, ordinal, consumed, ref arrays, true))
 					return false;
+
+				if (privateReleaseCandidates is not null && arrays.Origins.ExposedStorage.Overlaps(privateReleaseCandidates))
+					return false;
 			}
 
 			if (block.Terminator is MirReturn returned)
@@ -364,7 +367,7 @@ internal static class MirCleanupActivationVerifier
 		{
 			if (privateReleaseCandidates is not null)
 			{
-				// Candidates have no address formation in the checked graph.
+				// Candidates have no exposed backing in the checked graph.
 				// The return need not resolve to one exact noncandidate owner.
 				// Never turn its uncertainty into a transfer or release claim.
 				if (returned.Value is not { } result || !requiresExact
