@@ -92,9 +92,11 @@ public sealed class LifecycleTests : CompilerTestBase
 	[Fact]
 	public void ConcreteGenericDestructorDepthLimit()
 	{
-		var (_, context) = AnalyzeProject("Lifecycle/ConcreteGenericDestructorDepthExceeded.cvl");
+		const string file = "Lifecycle/ConcreteGenericDestructorDepthExceeded.cvl";
+		var (_, context) = AnalyzeProject(file);
 		var errors = context.Diagnostics.Diagnostics.Where(diagnostic => diagnostic.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error).ToArray();
-		Assert.Equal(2, errors.Length);
+		var diagnosticText = string.Join(Environment.NewLine, errors.Select(error => $"{error.Id}: {error}"));
+		Assert.True(errors.Length == 2, $"Expected exactly two cleanup-depth errors, got {errors.Length}:{Environment.NewLine}{diagnosticText}");
 		Assert.All(errors, error => Assert.Equal(Cvolo.Core.Diagnostics.DiagnosticIds.CyclicDestructorDepthError, error.Id));
 		Assert.Contains(errors, error => error.Message.Contains("DeepBox<Layer0>", StringComparison.Ordinal));
 		Assert.Contains(errors, error => error.Message.Contains("DeepChoice<Layer0>", StringComparison.Ordinal));
