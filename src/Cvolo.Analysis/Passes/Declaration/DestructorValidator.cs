@@ -59,13 +59,19 @@ internal sealed class DestructorValidator(BindingContext context)
 	}
 
 	/// <summary>
-	/// Pass 2. Enforces the destructor nesting-depth cap. The walk runs after every struct symbol
-	/// (including embeds) is fully materialized so the transitive ownership graph is complete.
-	/// Generic templates are skipped because their concrete ownership graph is checked after
-	/// instantiation. Pointer fields are excluded because they do not own their pointees.
+	/// Checks nominal cleanup roots after declaration registration, then
+	/// rechecks the final child authority and concrete generic roots after
+	/// body validation. A generic application can first appear inside a
+	/// function body and need not be reachable from a nominal struct.
 	/// </summary>
 	public void ValidateDepth(IEnumerable<CompilationUnitSyntax> units, bool checkedBodies = false)
 	{
+		var constructed = checkedBodies
+			? context.GetConstructedAggregateTypes().ToLookup(type => type.Identity.ConstructedDefinition)
+			: null;
+		var checkedTypes = new HashSet<TypeIdentity>();
+		var cleanupCache = new Dictionary<TypeIdentity, bool>();
+
 		foreach (var unit in units)
 		{
 			context.CurrentUnit = unit;
@@ -74,24 +80,55 @@ internal sealed class DestructorValidator(BindingContext context)
 			var members = context.CurrentNamespace != null ? unit.NamespaceDeclaration!.Members : unit.Members;
 			foreach (var member in members)
 			{
-				if (member is not StructDeclarationSyntax structDecl)
-					continue;
-
-				// Generic templates' fields are type-parameter placeholders; their concrete
-				// nesting is checked when an instantiation is registered.
-				if (structDecl.GenericParameters.Count > 0)
-					continue;
-
-				var mangledName = context.GetMangledName(structDecl.Name, context.CurrentNamespace);
-				if (!context.StructTypes.TryGetValue(mangledName, out var structType))
-					continue;
-
-				if (DestructorDepth(structType, new HashSet<TypeIdentity>(), checkedBodies) > MaxDestructorNestingDepth)
+				TypeSymbol? definition;
+				int arity;
+				switch (member)
 				{
-					var currentFileContext = context.FileContexts[context.CurrentUnit!];
-					context.Diagnostics.Report(currentFileContext, structDecl.Span, CyclicDestructorDepthError, DiagnosticIds.CyclicDestructorDepthError);
+					case StructDeclarationSyntax structure:
+						definition = context.StructTypes.GetValueOrDefault(context.GetMangledName(structure.Name, context.CurrentNamespace));
+						arity = structure.GenericParameters.Count;
+						break;
+
+					case UnionDeclarationSyntax { IsUnsafe: false } union:
+						definition = context.UnionTypes.GetValueOrDefault(context.GetMangledName(union.Name, context.CurrentNamespace));
+						arity = union.GenericParameters.Count;
+						break;
+
+					default:
+						continue;
+				}
+
+				if (definition is null)
+					continue;
+
+				if (arity == 0)
+				{
+					CheckDepth(definition, member);
+				}
+				else if (constructed is not null)
+				{
+					foreach (var concrete in constructed[definition.Identity])
+					{
+						CheckDepth(concrete, member);
+					}
 				}
 			}
+		}
+
+		void CheckDepth(TypeSymbol type, SyntaxNode declaration)
+		{
+			if (!checkedTypes.Add(type.Identity) || type.Identity.IsDependent
+				|| type is StructTypeSymbol { IsLayoutComplete: false })
+				return;
+
+			if (DestructorDepth(type, new HashSet<TypeIdentity>(), checkedBodies, cleanupCache) <= MaxDestructorNestingDepth)
+				return;
+
+			var message = type.Identity.ConstructedDefinition is not null
+				? $"{CyclicDestructorDepthError} Concrete type: '{type.Name}'."
+				: CyclicDestructorDepthError;
+			var file = context.FileContexts[context.CurrentUnit!];
+			context.Diagnostics.Report(file, declaration.Span, message, DiagnosticIds.CyclicDestructorDepthError);
 		}
 	}
 
@@ -100,7 +137,17 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// directly or through an owned aggregate field. Pointer and primitive/type-parameter values
 	/// do not contribute owned cleanup.
 	/// </summary>
-	private bool DestructorNeedsCleanup(TypeSymbol type) => DestructorNeedsCleanup(type, []);
+	private bool DestructorNeedsCleanup(TypeSymbol type, Dictionary<TypeIdentity, bool> cache)
+	{
+		// Only cache queries started with an empty active path. A recursive
+		// probe can be cut by a cycle and is not a context-free result.
+		if (cache.TryGetValue(type.Identity, out var cached))
+			return cached;
+
+		var result = DestructorNeedsCleanup(type, new HashSet<TypeIdentity>());
+		cache.Add(type.Identity, result);
+		return result;
+	}
 
 	/// <summary>
 	/// Aggregate payload graphs may be cyclic by value across declaration units, so the walk carries
@@ -149,38 +196,38 @@ internal sealed class DestructorValidator(BindingContext context)
 	/// body validation, the same walk uses the checked child authority.
 	/// The path set is a defensive cycle guard.
 	/// </summary>
-	private int DestructorDepth(TypeSymbol type, HashSet<TypeIdentity> path, bool checkedBodies)
+	private int DestructorDepth(TypeSymbol type, HashSet<TypeIdentity> path, bool checkedBodies, Dictionary<TypeIdentity, bool> cleanupCache)
 	{
 		if (type is ArrayTypeSymbol arr)
 		{
-			if (!DestructorNeedsCleanup(arr.ElementType))
+			if (!DestructorNeedsCleanup(arr.ElementType, cleanupCache))
 				return 0;
 			if (!path.Add(type.Identity))
 				return 0;
-			var depth = 1 + DestructorDepth(arr.ElementType, path, checkedBodies);
+			var depth = 1 + DestructorDepth(arr.ElementType, path, checkedBodies, cleanupCache);
 			path.Remove(type.Identity);
 			return depth;
 		}
 
 		if (type is SliceTypeSymbol slice)
 		{
-			if (!DestructorNeedsCleanup(slice.ElementType))
+			if (!DestructorNeedsCleanup(slice.ElementType, cleanupCache))
 				return 0;
 			if (!path.Add(type.Identity))
 				return 0;
-			var depth = 1 + DestructorDepth(slice.ElementType, path, checkedBodies);
+			var depth = 1 + DestructorDepth(slice.ElementType, path, checkedBodies, cleanupCache);
 			path.Remove(type.Identity);
 			return depth;
 		}
 
 		if (type is UnionTypeSymbol unionType)
 		{
-			var variants = unionType.Fields.Where(f => !f.IsVoidVariant && DestructorNeedsCleanup(f.Type)).ToList();
+			var variants = unionType.Fields.Where(f => !f.IsVoidVariant && DestructorNeedsCleanup(f.Type, cleanupCache)).ToList();
 			if (variants.Count == 0)
 				return 0;
 			if (!path.Add(type.Identity))
 				return 0;
-			var depth = 1 + variants.Max(f => DestructorDepth(f.Type, path, checkedBodies));
+			var depth = 1 + variants.Max(f => DestructorDepth(f.Type, path, checkedBodies, cleanupCache));
 			path.Remove(type.Identity);
 			return depth;
 		}
@@ -193,12 +240,12 @@ internal sealed class DestructorValidator(BindingContext context)
 				&& !(checkedBodies ? context.HasCheckedDestructorChildren(destructor) : context.IsEmptyLocalDestructor(destructor)))
 				return 0;
 
-			var fields = structType.Fields.Where(f => DestructorNeedsCleanup(f.Type)).ToList();
+			var fields = structType.Fields.Where(f => DestructorNeedsCleanup(f.Type, cleanupCache)).ToList();
 			if (fields.Count == 0)
 				return 0;
 			if (!path.Add(type.Identity))
 				return 0;
-			var result = 1 + fields.Max(f => DestructorDepth(f.Type, path, checkedBodies));
+			var result = 1 + fields.Max(f => DestructorDepth(f.Type, path, checkedBodies, cleanupCache));
 			path.Remove(type.Identity);
 			return result;
 		}

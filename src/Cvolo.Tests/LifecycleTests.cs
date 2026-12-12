@@ -85,6 +85,21 @@ public sealed class LifecycleTests : CompilerTestBase
 		}
 	}
 
+	/// <summary>
+	/// The last legal depth is 1024. Generic structs and tagged unions
+	/// instantiated only in a body must receive the same depth check.
+	/// </summary>
+	[Fact]
+	public void ConcreteGenericDestructorDepthLimit()
+	{
+		var (_, context) = AnalyzeProject("Lifecycle/ConcreteGenericDestructorDepthExceeded.cvl");
+		var errors = context.Diagnostics.Diagnostics.Where(diagnostic => diagnostic.Severity == Cvolo.Core.Diagnostics.DiagnosticSeverity.Error).ToArray();
+		Assert.Equal(2, errors.Length);
+		Assert.All(errors, error => Assert.Equal(Cvolo.Core.Diagnostics.DiagnosticIds.CyclicDestructorDepthError, error.Id));
+		Assert.Contains(errors, error => error.Message.Contains("DeepBox<Layer0>", StringComparison.Ordinal));
+		Assert.Contains(errors, error => error.Message.Contains("DeepChoice<Layer0>", StringComparison.Ordinal));
+	}
+
 	[Fact]
 	public void AutoInferWarning_Emits_CVL1011()
 	{

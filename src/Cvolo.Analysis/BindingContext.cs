@@ -227,6 +227,17 @@ public sealed partial class BindingContext
 	private readonly Dictionary<TypeIdentity, TypeSymbol> _constructedTypes = [];
 	private readonly Dictionary<SyntaxNode, TypeIdentity> _genericOwners = new(ReferenceEqualityComparer.Instance);
 
+	/// <summary>
+	/// Enumerates the concrete aggregate applications already materialized
+	/// by this compilation. Validation must not instantiate a new type
+	/// merely to inspect its cleanup graph.
+	/// </summary>
+	internal IEnumerable<TypeSymbol> GetConstructedAggregateTypes()
+	{
+		return _constructedTypes.Values.Where(type => !type.Identity.IsDependent
+			&& type is (StructTypeSymbol or UnionTypeSymbol { IsUnsafe: false }));
+	}
+
 	// Per-compilation work budget for expanding specialization demands. The limit is a
 	// resource guard (not a language nesting limit): finite nesting is a handful of
 	// levels, while an expanding pointee/body chain materializes a fresh specialization
