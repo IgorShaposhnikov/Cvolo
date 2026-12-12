@@ -577,7 +577,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[Fact]
 	public void MirInfersHeapReturnThroughLexicalDefer()
 	{
-		var (_, context) = AnalyzeProject("Memory/InferredDeferHeapReturnCleanup.cvl");
+		var (_, context) = AnalyzeProject("Memory/InferredDeferHeapReturnCleanup.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
 		Assert.True(context.HasInferredHeapReturnPlan(function));
@@ -624,12 +624,12 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredTaggedHeapReturnCleanup", "Build")]
 	[InlineData("InferredTaggedHeapReturnCleanup", "BuildScalar")]
 	[InlineData("InferredResultHeapReturnCleanup", "Build")]
-	[InlineData("InferredDeferHeapReturnCleanup", "Build")]
-	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Counted")]
-	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Stacked")]
-	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function)
+	[InlineData("InferredDeferHeapReturnCleanup", "Build", true)]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Counted", true)]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Stacked", true)]
+	public void VerifiedHeapReturnPlanSurvivesCallableLowering(string fixture, string function, bool prepareExecution = false)
 	{
-		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == function);
 		var source = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(original));

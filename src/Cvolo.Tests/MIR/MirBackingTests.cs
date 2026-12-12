@@ -357,7 +357,7 @@ public sealed class MirBackingTests : CompilerTestBase
 	[Fact]
 	public void LexicalDeferPreservesStagedHeapReturn()
 	{
-		var (hir, graph) = Lower("Memory/InferredDeferHeapReturnCleanup.cvl", "Build");
+		var (hir, graph) = Lower("Memory/InferredDeferHeapReturnCleanup.cvl", "Build", prepareExecution: true);
 		var defers = hir.Operations.OfType<HirDefer>().ToArray();
 		Assert.Equal(2, defers.Length);
 		Assert.Equal(2, graph.CleanupActions.Length);
@@ -398,7 +398,7 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("Memory/InferredTargetedDeferHeapReturnCleanup.cvl", "Stacked")]
 	public void DeferBackingInferencePassesEachVerificationBoundary(string fixture, string function)
 	{
-		var (_, context) = AnalyzeProject(fixture);
+		var (_, context) = AnalyzeProject(fixture, prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
 		var callable = context.DeclaredFunctionSymbols[declaration];
@@ -424,7 +424,7 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("Stacked", true, 2)]
 	public void TargetedDeferDrainPreservesStagedHeapReturn(string function, bool stacked, int actionCount)
 	{
-		var (hir, graph) = Lower("Memory/InferredTargetedDeferHeapReturnCleanup.cvl", function);
+		var (hir, graph) = Lower("Memory/InferredTargetedDeferHeapReturnCleanup.cvl", function, prepareExecution: true);
 		var owners = hir.Root.Statements.Select(hir.GetOperation).OfType<HirHeapDeclaration>().ToArray();
 		Assert.Equal(2, owners.Length);
 		var defers = hir.Operations.OfType<HirDefer>().ToArray();
@@ -1401,9 +1401,9 @@ public sealed class MirBackingTests : CompilerTestBase
 		}
 	}
 
-	private (HirBody Hir, MirBody Mir) Lower(string file, string function)
+	private (HirBody Hir, MirBody Mir) Lower(string file, string function, bool prepareExecution = false)
 	{
-		var (_, context) = AnalyzeProject(file);
+		var (_, context) = AnalyzeProject(file, prepareExecution);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
 		var published = context.GetHirBodyResult(declaration);
