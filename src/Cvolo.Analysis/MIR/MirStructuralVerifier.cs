@@ -839,7 +839,8 @@ internal static class MirStructuralVerifier
 
 				if (edge.CompletedScope is { } completed && (completed != block.Scope || edge.ExitedScopes.Length != 1
 					|| edge.ExitedScopes[0] != completed || !scopes[completed].OwnedCleanup.Any(local => body.Locals[local.Ordinal].IsHeapAllocated)
-					|| block.Terminator is not (MirGoto { SourceJump: null } or MirBranch)))
+					|| !(block.Terminator is MirGoto { SourceJump: null } or MirBranch
+						|| block.Terminator is MirResumeCleanup resume && resume.Action == completed)))
 					return false;
 
 				var parameters = body.Blocks[edge.Target.Ordinal].Instructions.TakeWhile(instruction => instruction is MirBlockParameter)

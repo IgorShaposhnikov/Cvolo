@@ -22,6 +22,12 @@ public sealed class VariableDeclarationSyntax(
 	public string Name { get; } = name;
 	public ExpressionSyntax? Initializer { get; } = initializer;
 
+	/// <summary>
+	/// Exact declaration identity shared by generated cleanup copies.
+	/// This is source provenance, not a binding or ownership proof.
+	/// </summary>
+	public VariableDeclarationSyntax? CleanupOrigin { get; init; }
+
 	public override IEnumerable<SyntaxNode> GetChildren()
 	{
 		if (Initializer is not null) yield return Initializer;

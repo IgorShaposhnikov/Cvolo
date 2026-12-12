@@ -53,6 +53,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 
 	private int _tempCounter;
 	private string? _returnType;
+	private bool _rewritingFinally;
 
 	private sealed class ScopeRegistry
 	{
@@ -197,6 +198,16 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			return spliced.Count == 1 ? spliced[0] : WrapSpliced(node.Span, spliced);
 		}
 
+		if (_rewritingFinally && node is VariableDeclarationSyntax declaration)
+		{
+			var initializer = declaration.Initializer is { } expression ? (ExpressionSyntax)Rewrite(expression) : null;
+			return new VariableDeclarationSyntax(declaration.Span, declaration.IsMutable, declaration.Type,
+				declaration.Name, initializer, declaration.IsExplicitVal)
+			{
+				CleanupOrigin = declaration.CleanupOrigin ?? declaration
+			};
+		}
+
 		return base.Rewrite(node);
 	}
 
@@ -263,8 +274,17 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			_registryStack.RemoveAt(_registryStack.Count - 1);
 		}
 
-		var finallyBody = attempt.FinallyBody is { } original ? RewriteBlock(original) : null;
-		return new TryStatementSyntax(attempt.Span, body, catches, finallyBody, errorExitCleanups);
+		var previousFinally = _rewritingFinally;
+		_rewritingFinally = true;
+		try
+		{
+			var finallyBody = attempt.FinallyBody is { } original ? RewriteBlock(original) : null;
+			return new TryStatementSyntax(attempt.Span, body, catches, finallyBody, errorExitCleanups);
+		}
+		finally
+		{
+			_rewritingFinally = previousFinally;
+		}
 	}
 
 	/// <summary>
@@ -922,7 +942,10 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	private VariableDeclarationSyntax CloneVarDecl(VariableDeclarationSyntax varDecl)
 	{
 		return new VariableDeclarationSyntax(varDecl.Span, varDecl.IsMutable, varDecl.Type, varDecl.Name,
-			varDecl.Initializer != null ? CloneExpression(varDecl.Initializer) : null, varDecl.IsExplicitVal);
+			varDecl.Initializer != null ? CloneExpression(varDecl.Initializer) : null, varDecl.IsExplicitVal)
+		{
+			CleanupOrigin = varDecl.CleanupOrigin ?? varDecl
+		};
 	}
 
 	private MemberInitializerSyntax CloneMemberInit(MemberInitializerSyntax init)

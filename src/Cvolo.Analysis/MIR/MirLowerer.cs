@@ -719,7 +719,8 @@ internal sealed class MirLowerer
 		if (action.Resume is not { } resume)
 			return;
 		_builder.SelectBlock(resume);
-		var routes = action.Routes.Select(route => new MirCleanupRoute(route.Invocation, _builder.Edge(route.Continuation))).ToImmutableArray();
+		var routes = action.Routes.Select(route => new MirCleanupRoute(route.Invocation,
+			MarkNormalCompletion(_builder.Edge(route.Continuation), action.Region))).ToImmutableArray();
 		_builder.Terminate(new MirResumeCleanup(action.Plan.Origin, action.Plan.Scope, routes));
 		if (previous is { } continuation)
 			_builder.SelectBlock(continuation);
@@ -1839,7 +1840,7 @@ internal sealed class MirLowerer
 		Goto(attempt.Origin, entry);
 		_builder.SelectBlock(entry);
 		LowerRegion(attempt.Body, new TryFrame(dispatch));
-		RecordExit();
+		RecordExit(attempt.Body);
 
 		foreach (var errorType in attempt.ErrorAlternatives)
 		{
@@ -1890,7 +1891,7 @@ internal sealed class MirLowerer
 			}
 
 			LowerRegion(handler.Body);
-			RecordExit();
+			RecordExit(handler.Body);
 		}
 
 		_exitFrames.RemoveAt(_exitFrames.Count - 1);
@@ -1922,10 +1923,24 @@ internal sealed class MirLowerer
 
 		_builder.SelectBlock(join);
 
-		void RecordExit()
+		void RecordExit(HirRegion? region = null)
 		{
-			if (_builder.Current is { } block)
-				exits.Add(block);
+			if (_builder.Current is not { } block)
+				return;
+
+			// The compatibility source executes the success/handler block
+			// cleanup before entering dispatch or finally. Retain that exact
+			// lexical completion even when the control scope also exits.
+			if (region is not null && _builder.CurrentScope == region.Id
+				&& region.OwnedCleanup.Any(local => _source.Locals[local.Ordinal].IsHeapAllocated))
+			{
+				var continuation = _builder.CreateBlock(control);
+				Goto(region.Origin, continuation, completedScope: region);
+				_builder.SelectBlock(continuation);
+				block = continuation;
+			}
+
+			exits.Add(block);
 		}
 	}
 

@@ -93,7 +93,8 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 
 /// <summary>
 /// One normal lexical completion, keyed by its exact heap declaration
-/// identities in cleanup order. The container may be rebuilt by lowering.
+/// identities in cleanup order. Shared cleanup copies retain the original
+/// declaration identity, never a name or source span.
 /// Only ReleasedBackings authorizes destruction of backing storage.
 /// </summary>
 public sealed record VerifiedHeapScopeCompletion(IReadOnlyList<VariableDeclarationSyntax> Owners,

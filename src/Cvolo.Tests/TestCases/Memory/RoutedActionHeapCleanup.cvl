@@ -1,0 +1,55 @@
+/// <summary>
+/// Feature: Shared defer cleanup releases its acquired heap owners
+/// on every actual invocation, including nested normal scope completion.
+/// Both source returns use the same checked action with distinct copies.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+unbound ref Point Build(bool early, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref selectedAlias = ref selected;
+	defer
+	{
+		var Resource outerResource = heap Resource { Id: 70 };
+		{
+			var Resource innerResource = heap Resource { Id: 80 };
+		}
+	}
+
+	if (early)
+	{
+		return selectedAlias;
+	}
+
+	return selectedAlias;
+}
+
+int main()
+{
+	long marker = 0;
+	ref first = Build(true, marker);
+	Console.WriteLine(first.X);
+	ref second = Build(false, marker);
+	Console.WriteLine(second.X);
+	return 0;
+}

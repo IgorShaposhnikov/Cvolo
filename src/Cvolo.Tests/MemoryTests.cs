@@ -917,6 +917,53 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Shared cleanup bodies retain the checked local releases across all
+	/// invocation copies, including the normal and explicit finally routes.
+	/// The source identity is independent of the generated declaration.
+	/// </summary>
+	[Theory]
+	[InlineData("RoutedActionHeapCleanup", "Build", "innerResource;outerResource", 2)]
+	[InlineData("InferredDeferHeapReturnCleanup", "Build", "innerResource;outerResource", 1)]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Counted", "actionResource", 1)]
+	[InlineData("InferredTargetedDeferHeapReturnCleanup", "Stacked", "actionResource;secondResource", 1)]
+	[InlineData("InferredTryHeapReturnCleanup", "Build", "cleanup;temporary", 2)]
+	public void VerifiedSharedCleanupReleasesSurviveActionCopies(string fixture, string functionName, string expected, int minimumCopies)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[lowered];
+		Assert.Equal(expected, string.Join(";", plan.NormalScopeReleases.Keys.Select(owner => owner.Name).OrderBy(name => name, StringComparer.Ordinal)));
+		var declarations = Descendants(lowered.Body!).OfType<VariableDeclarationSyntax>().ToArray();
+		foreach (var (identity, completion) in plan.NormalScopeReleases)
+		{
+			var copies = declarations.Where(declaration => ReferenceEquals(declaration.CleanupOrigin ?? declaration, identity)).ToArray();
+			Assert.NotEmpty(copies);
+			Assert.Contains(identity, completion.ReleasedBackings);
+			if (copies.Any(copy => copy.CleanupOrigin is not null))
+			{
+				Assert.True(copies.Length >= minimumCopies);
+				Assert.All(copies, copy => Assert.Same(identity, copy.CleanupOrigin));
+			}
+		}
+
+		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
+		{
+			yield return node;
+			foreach (var child in node.GetChildren())
+			{
+				foreach (var descendant in Descendants(child))
+				{
+					yield return descendant;
+				}
+			}
+		}
+	}
+
+	/// <summary>
 	/// A changed terminal owner selection cannot be projected for LLVM even
 	/// when the original body has a valid independent MIR publication.
 	/// </summary>
@@ -1116,6 +1163,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ConsoleHeapReturnCleanup", "-O3", "100\n90\n10\n30\n80\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O0", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O3", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
+	[InlineData("RoutedActionHeapCleanup", "-O0", "80\n70\n90\n10\n80\n70\n90\n10")]
+	[InlineData("RoutedActionHeapCleanup", "-O3", "80\n70\n90\n10\n80\n70\n90\n10")]
 	[InlineData("InferredDeferHeapReturnCleanup", "-O0", "80\n70\n90\n10")]
 	[InlineData("InferredDeferHeapReturnCleanup", "-O3", "80\n70\n90\n10")]
 	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O0", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]

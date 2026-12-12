@@ -1563,16 +1563,17 @@ internal sealed class StatementEmitter(
 	{
 		var owners = declarations.Where(declaration => Function.HeapAllocatedVars.Contains(declaration.Name)).Reverse().ToArray();
 		var plans = Function.NormalHeapScopeReleases;
-		var completion = owners.Select(owner => plans?.GetValueOrDefault(owner)).FirstOrDefault(plan => plan is not null);
+		var identities = owners.Select(owner => owner.CleanupOrigin ?? owner).ToArray();
+		var completion = identities.Select(owner => plans?.GetValueOrDefault(owner)).FirstOrDefault(plan => plan is not null);
 		if (plans is null || completion is null)
 		{
 			cleanup.EmitScopeCleanup(Function, locals, skipHeapFree: Function.OwnershipTransferFunction);
 			return;
 		}
 
-		if (!owners.SequenceEqual(completion.Owners, ReferenceEqualityComparer.Instance)
-			|| owners.Any(owner => !Function.Locals.ContainsKey(owner.Name) || !Function.LiveFlags.ContainsKey(owner.Name)
-				|| !ReferenceEquals(plans.GetValueOrDefault(owner), completion)))
+		if (!identities.SequenceEqual(completion.Owners, ReferenceEqualityComparer.Instance)
+			|| owners.Any(owner => !Function.Locals.ContainsKey(owner.Name) || !Function.LiveFlags.ContainsKey(owner.Name))
+			|| identities.Any(owner => !ReferenceEquals(plans.GetValueOrDefault(owner), completion)))
 			throw new InvalidOperationException("Verified normal cleanup does not match acquired lexical owners.");
 
 		var released = completion.ReleasedBackings.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);

@@ -890,13 +890,12 @@ public sealed partial class BindingContext
 
 		var result = ImmutableDictionary.CreateBuilder<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>(ReferenceEqualityComparer.Instance);
 		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
-		foreach (var edge in graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)))
+		var completions = graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator))
+			.Where(edge => edge.CompletedScope.HasValue).GroupBy(edge => edge.CompletedScope!.Value);
+		foreach (var completionEdges in completions)
 		{
-			if (edge.CompletedScope is not { } completed)
-				continue;
-
 			var owners = new List<VariableDeclarationSyntax>();
-			foreach (var local in scopes[completed].OwnedCleanup.Where(local => graph.Locals[local.Ordinal].IsHeapAllocated))
+			foreach (var local in scopes[completionEdges.Key].OwnedCleanup.Where(local => graph.Locals[local.Ordinal].IsHeapAllocated))
 			{
 				if (!publication.HeapOwners.TryGetValue(local, out var declaration))
 					return null;
@@ -904,20 +903,32 @@ public sealed partial class BindingContext
 				owners.Add(declaration);
 			}
 
-			var released = ProjectBackingReleases(publication, graph, edge.CleanupOperations);
-			if (released is null || released.Any(owner => !owners.Contains(owner, ReferenceEqualityComparer.Instance)))
-				return null;
+			var complete = true;
+			IReadOnlyList<VariableDeclarationSyntax>? verifiedReleases = null;
+			foreach (var edge in completionEdges)
+			{
+				var released = ProjectBackingReleases(publication, graph, edge.CleanupOperations);
+				if (released is null || released.Any(owner => !owners.Contains(owner, ReferenceEqualityComparer.Instance)))
+					return null;
 
-			// Only normal completions of acquired source declarations can be
-			// consumed by the current emitter. Detached or unactivated scopes
-			// are not a positive release authorization.
-			if (!owners.SequenceEqual(released, ReferenceEqualityComparer.Instance))
+				// All invocations of one shared action must agree. A dormant
+				// or differently activated route cannot authorize its copies.
+				complete &= owners.SequenceEqual(released, ReferenceEqualityComparer.Instance);
+				verifiedReleases ??= released;
+			}
+
+			if (!complete || verifiedReleases is null)
 				continue;
 
-			var completion = new VerifiedHeapScopeCompletion(owners.AsReadOnly(), released);
-			foreach (var owner in owners)
+			var identities = owners.Select(owner => owner.CleanupOrigin ?? owner).ToImmutableArray();
+			if (identities.Distinct(ReferenceEqualityComparer.Instance).Count() != owners.Count)
+				return null;
+
+			var releaseIdentities = verifiedReleases.Select(owner => owner.CleanupOrigin ?? owner).ToImmutableArray();
+			var completion = new VerifiedHeapScopeCompletion(identities, releaseIdentities);
+			foreach (var identity in identities)
 			{
-				if (!result.TryAdd(owner, completion))
+				if (!result.TryAdd(identity, completion))
 					return null;
 			}
 		}
