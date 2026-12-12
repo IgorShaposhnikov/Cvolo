@@ -35,6 +35,11 @@ extension Point
 		SetX(value);
 	}
 
+	int ReadX(ref this)
+	{
+		return X;
+	}
+
 	void Observe(ref this)
 	{
 		Console.WriteLine(X);
@@ -58,7 +63,7 @@ unbound ref Point Build(ref Point incoming)
 	var Point scratch = Point { X: 0 };
 	val value = Read(ref incoming);
 	Update(refvar scratch, value + 10);
-	selected.ForwardX(scratch.X);
+	selected.ForwardX(scratch.X + selected.ReadX());
 	return ref selected;
 }
 

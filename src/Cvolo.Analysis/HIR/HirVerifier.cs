@@ -165,11 +165,17 @@ internal static class HirVerifier
 					return null;
 
 				// Heap backing remains a unique allocation obligation. A
-				// checked borrow of an object creates a reference, not a
-				// second owner. Its lifetime is verified by the MIR flow.
+				// field projection, checked borrow or selected reference
+				// receiver uses the existing object, not a second owner.
+				// Call capability and lifetime are checked independently.
 				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }
 					&& operation is not HirFieldPlace
-					&& !(operation is HirBorrow && body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirStructShape { Destructor: null })
+					&& !(body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirStructShape { Destructor: null }
+						&& (operation is HirBorrow || operation is HirCall
+						{
+							Selection: { Kind: CallableKind.InstanceExtension, IsNative: false, IsDelegate: false },
+							ReceiverPlace: { } receiver
+						} && receiver == id))
 					|| used is HirLocalReference heapValue && Local(heapValue.Local) is { IsHeapAllocated: true }
 					&& operation is not (HirSliceIndexPlace or HirSliceLength))
 					return null;

@@ -182,7 +182,21 @@ public sealed class MemoryTests : CompilerTestBase
 			ownershipReady: true, inferBackingTransfers: true);
 		var provisional = builder.Build(function, callable);
 		Assert.True(provisional is not null, $"Provisional HIR capture failed for {functionName}: {builder.CaptureFailure ?? "No body was formed."}");
-		var inferred = Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(provisional!.Body, out var failure, effects);
+		var source = provisional!.Body;
+		var receiverCalls = source.Operations.OfType<Cvolo.Analysis.HIR.HirCall>().Where(call => call.ReceiverPlace.HasValue).ToArray();
+		Assert.NotEmpty(receiverCalls);
+		Assert.All(receiverCalls, call =>
+		{
+			var place = Assert.IsType<Cvolo.Analysis.HIR.HirLocalPlace>(source.GetOperation(call.ReceiverPlace!.Value));
+			Assert.True(source.Locals[place.Local.Ordinal].IsHeapAllocated);
+			var copy = new Cvolo.Analysis.HIR.HirLoad(call.Id, call.Origin, place.Type, place.Id);
+			Assert.False(Cvolo.Analysis.HIR.HirVerifier.IsValid(source with
+			{
+				Operations = source.Operations.SetItem(call.Id.Ordinal, copy)
+			}, inferBackingTransfers: true));
+		});
+
+		var inferred = Cvolo.Analysis.MIR.MirLowerer.InferBackingTransfers(source, out var failure, effects);
 		Assert.True(inferred.HasValue, failure);
 		Assert.True(context.HasInferredHeapReturnPlan(function), $"Verified backing inference was not published for {functionName}.");
 		var plan = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>>(context.GetDirectHeapReturnPlan(function));
