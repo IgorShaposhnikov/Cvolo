@@ -979,14 +979,17 @@ internal sealed class MirCallEffects
 	/// A release-only proof admits an opaque local call with scalar
 	/// snapshots or loans disjoint from the private candidates. External
 	/// backing evidence accounts for local dependencies without granting
-	/// alias completeness. No exposed root receives a disposition.
+	/// alias completeness. Only independently verified confined call
+	/// loans may be excluded from the address exposure barrier.
 	/// </summary>
-	internal bool IsPrivateBackingBoundary(MirBody caller, MirInvoke call, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates)
+	internal bool IsPrivateBackingBoundary(MirBody caller, MirInvoke call, MirReferenceOrigins origins, ImmutableHashSet<HirLocalId> candidates,
+		ImmutableHashSet<HirLocalId>? confinedCallRoots = null)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || call.Selection.IsNative || call.Selection.IsDelegate
 			|| call.Selection.IsVariadic || call.Selection.Intrinsic is not null
 			|| !(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
-			|| origins.ExposedStorage.Overlaps(candidates) || !HasLocalOpaqueTarget(call))
+			|| origins.ExposedStorage.Any(local => candidates.Contains(local) && confinedCallRoots?.Contains(local) != true)
+			|| !HasLocalOpaqueTarget(call))
 			return false;
 
 		if (call.Receiver is { } receiver && (!IsScalarBackingReceiver(caller, call.Selection, receiver)

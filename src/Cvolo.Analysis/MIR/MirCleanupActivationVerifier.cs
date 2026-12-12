@@ -36,7 +36,7 @@ internal static class MirCleanupActivationVerifier
 	internal static bool TryAnalyze(MirBody body, IReadOnlyDictionary<HirRegionId, MirScope> scopes,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false, MirControlFlow? flow = null,
 		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null,
-		ImmutableHashSet<HirLocalId>? privateReleaseCandidates = null)
+		ImmutableHashSet<HirLocalId>? privateReleaseCandidates = null, ImmutableHashSet<MirValueId>? confinedCallLoans = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		flow ??= MirControlFlow.Create(body);
@@ -284,6 +284,11 @@ internal static class MirCleanupActivationVerifier
 			isolatedBackings = body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id).ToImmutableHashSet();
 		}
 
+		var confinedCallRoots = confinedCallLoans?.Select(value =>
+			MirDirectPlace.Resolve(body, ((MirBorrow)body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal]).Place)!.Local)
+			.Where(local => privateReleaseCandidates?.Contains(local) == true).ToImmutableHashSet()
+			?? ImmutableHashSet<HirLocalId>.Empty;
+
 		foreach (var (position, state) in worklist.States)
 		{
 			var block = body.Blocks[position.Block.Ordinal];
@@ -303,11 +308,29 @@ internal static class MirCleanupActivationVerifier
 						valueLiveness.Before(position, ordinal + 1), slotLiveness.Before(position, ordinal + 1)))
 					return false;
 
+				// Only the verified loan sites may contribute address exposure
+				// to these candidates. Reject every other possible exposure
+				// using the converged (unfiltered) alias facts.
+				if (!confinedCallRoots.IsEmpty)
+				{
+					var exposedPlace = instruction switch
+					{
+						MirBorrow loan when confinedCallLoans?.Contains(new MirValueId(block.Id, ordinal)) != true => loan.Place,
+						MirSliceView view => view.Array,
+						MirInvoke invocation when effects?.ProvesBackingPreservingCall(body, invocation) != true => invocation.Receiver,
+						MirIteratorInvoke iterator => iterator.Receiver,
+						MirRawAddress raw => raw.Place,
+						_ => (MirPlaceId?)null
+					};
+					if (exposedPlace is { } place && arrays.Origins.PossibleTargets(body, place, arrays.Origins.ExposedStorage).Overlaps(confinedCallRoots))
+						return false;
+				}
+
 				if (exactBackingTransfer)
 				{
 					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty, isolatedBackings);
 					var privateBoundary = privateReleaseCandidates is not null && effects is not null && instruction is MirInvoke call
-						&& effects.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates);
+						&& effects.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates, confinedCallRoots);
 					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins, isolatedBackings))
 						return false;
 				}
@@ -328,7 +351,8 @@ internal static class MirCleanupActivationVerifier
 				if (!arrayFlow.Apply(block, ordinal, consumed, ref arrays, true))
 					return false;
 
-				if (privateReleaseCandidates is not null && arrays.Origins.ExposedStorage.Overlaps(privateReleaseCandidates))
+				if (privateReleaseCandidates is not null && arrays.Origins.ExposedStorage.Any(local =>
+					privateReleaseCandidates.Contains(local) && !confinedCallRoots.Contains(local)))
 					return false;
 			}
 
@@ -394,6 +418,12 @@ internal static class MirCleanupActivationVerifier
 				if (returned.Value is not { } result || !requiresExact
 					|| origins.Values.TryGetValue(result, out var known)
 						&& (known.MayBeExpired || known.Roots.Overlaps(privateReleaseCandidates)))
+					return false;
+
+				// An addressed candidate also requires complete return
+				// dependencies; a missing fact cannot discharge its backing.
+				if (origins.ExposedStorage.Overlaps(confinedCallRoots)
+					&& (!origins.Values.TryGetValue(result, out var returnedOrigin) || !returnedOrigin.HasCompleteBackingOrigins))
 					return false;
 
 				backings = backings.RemoveRange(backings.Keys.Where(local => !privateReleaseCandidates.Contains(local)));

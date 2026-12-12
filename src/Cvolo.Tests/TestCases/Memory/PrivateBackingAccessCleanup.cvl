@@ -1,8 +1,7 @@
 /// <summary>
 /// Feature: Direct scalar field access and checked non-retaining
-/// receiver calls do not publish backing storage. Independent owners
-/// retain their release obligations across opaque calls; explicitly
-/// borrowed or opaque receiver backing remains unresolved.
+/// receiver or field-loan calls do not publish backing storage.
+/// Other uses of the same loan or owner retain the exposure barrier.
 /// </summary>
 using System;
 
@@ -53,6 +52,16 @@ void ObserveField(ref int item)
 	Console.WriteLine(item);
 }
 
+int ReadField(ref int item)
+{
+	return item;
+}
+
+void UpdateField(refvar int item)
+{
+	item = item + 1;
+}
+
 unbound refvar Point Accessed(int count)
 {
 	var Point selected = heap Point { X: 10 };
@@ -101,6 +110,30 @@ unbound refvar Point OpaqueReceiver()
 	return retained;
 }
 
+unbound refvar Point ConfinedLoan()
+{
+	var Point selected = heap Point { X: 60 };
+	var Resource independent = heap Resource { Id: 80 };
+	UpdateField(refvar independent.Id);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	val value = ReadField(ref independent.Id);
+	independent.Id = value + 1;
+	return retained;
+}
+
+unbound refvar Point ConfinedAndOpaque()
+{
+	var Point selected = heap Point { X: 70 };
+	var Resource exposed = heap Resource { Id: 90 };
+	var Resource independent = heap Resource { Id: 100 };
+	UpdateField(refvar exposed.Id);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ObserveField(ref exposed.Id);
+	return retained;
+}
+
 int main()
 {
 	refvar accessed = Accessed(3);
@@ -111,5 +144,9 @@ int main()
 	Console.WriteLine(receiver.X);
 	refvar opaque = OpaqueReceiver();
 	Console.WriteLine(opaque.X);
+	refvar confined = ConfinedLoan();
+	Console.WriteLine(confined.X);
+	refvar mixed = ConfinedAndOpaque();
+	Console.WriteLine(mixed.X);
 	return 0;
 }

@@ -44,15 +44,15 @@ internal static class MirStructuralVerifier
 	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false,
 		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null)
 	{
-		return TryVerifySymbolicCore(body, out exitCleanup, elaborated, effects, inferredTransfers, null);
+		return TryVerifySymbolicCore(body, out exitCleanup, elaborated, effects, inferredTransfers, privateRelease: false);
 	}
 
 	/// <summary>
 	/// Queries a strict subset of lexical and terminal release obligations. This
 	/// cannot certify a complete graph or publish a transfer selection.
 	/// Scalar-field allocations may be accessed directly without exposing
-	/// a reference to their backing. Borrow formation and receiver
-	/// transport exclude an owner independently of its field accesses.
+	/// a reference to their backing. An evaluated scalar field loan used
+	/// exclusively by checked non-retaining calls can also remain private.
 	/// Unused scalar heap arrays are also independent allocations.
 	/// Counted and stacked actions use the same activation equations;
 	/// registrations may carry scalar snapshots or independent owners
@@ -79,43 +79,7 @@ internal static class MirStructuralVerifier
 		if (instructions.Any(instruction => instruction is MirGlobalAddress))
 			return false;
 
-		var addressed = instructions.OfType<MirLocalAddress>().Select(address => address.Local).ToHashSet();
-		var exposed = new HashSet<HirLocalId>();
-		foreach (var instruction in instructions)
-		{
-			var place = instruction switch
-			{
-				MirBorrow borrow => borrow.Place,
-				// The selected closed method cannot retain its receiver.
-				// Its direct place access is not a backing exposure. The
-				// activation verifier independently checks actual origins.
-				MirInvoke call when !effects.ProvesBackingPreservingCall(body, call) => call.Receiver,
-				MirIteratorInvoke iterator => iterator.Receiver,
-				MirSliceView view => view.Array,
-				_ => (MirPlaceId?)null
-			};
-			if (place is { } selected && MirDirectPlace.Resolve(body, selected) is { } direct)
-				exposed.Add(direct.Local);
-		}
-
-		// Direct scalar field access and selected non-retaining receiver
-		// calls do not publish a backing. Explicit loans and opaque
-		// receivers remain excluded; indirect exposure is also checked
-		// against converged origins during activation verification.
-		var candidates = instructions.OfType<MirHeapReserve>().Where(reserve => !exposed.Contains(reserve.Local) && (reserve.Kind switch
-		{
-			HirHeapKind.Object => body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
-				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
-			HirHeapKind.Array => !addressed.Contains(reserve.Local)
-				&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
-			_ => false
-		})).Select(reserve => reserve.Local).ToImmutableHashSet();
-		if (candidates.IsEmpty)
-			return false;
-
-		// The release-only query uses the same activation equations but
-		// must not infer a complete transfer of any noncandidate backing.
-		return TryVerifySymbolicCore(body, out releases, false, effects, null, candidates);
+		return TryVerifySymbolicCore(body, out releases, false, effects, null, privateRelease: true);
 
 		// Incoming references cannot designate allocations that have not
 		// yet been acquired by this invocation. Raw and owning parameters
@@ -136,12 +100,86 @@ internal static class MirStructuralVerifier
 	}
 
 	/// <summary>
+	/// Collects release candidates only after the graph's operand and
+	/// control-flow contracts have been verified. A confined field loan
+	/// does not publish the address, but the ordinary alias facts remain.
+	/// </summary>
+	private static ImmutableHashSet<HirLocalId> PrivateReleaseCandidates(MirBody body, MirCallEffects effects, ImmutableHashSet<MirValueId> confinedLoans)
+	{
+		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
+		var addressed = instructions.OfType<MirLocalAddress>().Select(address => address.Local).ToHashSet();
+		var exposed = new HashSet<HirLocalId>();
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var instruction = block.Instructions[ordinal];
+				var place = instruction switch
+				{
+					MirBorrow borrow when !confinedLoans.Contains(new MirValueId(block.Id, ordinal)) => borrow.Place,
+					MirInvoke call when !effects.ProvesBackingPreservingCall(body, call) => call.Receiver,
+					MirIteratorInvoke iterator => iterator.Receiver,
+					MirSliceView view => view.Array,
+					_ => (MirPlaceId?)null
+				};
+				if (place is { } selected && MirDirectPlace.Resolve(body, selected) is { } direct)
+					exposed.Add(direct.Local);
+			}
+		}
+
+		return instructions.OfType<MirHeapReserve>().Where(reserve => !exposed.Contains(reserve.Local) && (reserve.Kind switch
+		{
+			HirHeapKind.Object => body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
+				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
+			HirHeapKind.Array => !addressed.Contains(reserve.Local)
+				&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
+			_ => false
+		})).Select(reserve => reserve.Local).ToImmutableHashSet();
+	}
+
+	/// <summary>
+	/// Recognizes only direct scalar field loans whose complete SSA use
+	/// set consists of arguments to selected non-retaining free calls.
+	/// Storing, returning, forwarding, reborrowing or capturing the
+	/// evaluated handle invalidates this narrow proof.
+	/// </summary>
+	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects)
+	{
+		var arguments = new HashSet<MirValueId>();
+		var otherUses = new HashSet<MirValueId>();
+		foreach (var block in body.Blocks)
+		{
+			foreach (var instruction in block.Instructions)
+			{
+				if (instruction is MirInvoke { Receiver: null } call && effects.ProvesBackingPreservingCall(body, call))
+					arguments.UnionWith(call.Arguments);
+				else
+					otherUses.UnionWith(MirOperandUses.Values(body, instruction));
+			}
+
+			otherUses.UnionWith(MirOperandUses.Values(body, block.Terminator));
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				otherUses.UnionWith(edge.Arguments);
+			}
+		}
+
+		arguments.ExceptWith(otherUses);
+		return arguments.Where(value => body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is MirBorrow { CapturesIndex: false } borrow
+			&& MirDirectPlace.Resolve(body, borrow.Place) is { Projections.IsEmpty: false } direct
+			&& body.Locals[direct.Local.Ordinal].IsHeapAllocated
+			&& direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
+			&& body.Blocks[borrow.Place.Block.Ordinal].Instructions[borrow.Place.Ordinal] is MirPlaceInstruction place
+			&& ScalarPrimitiveFacts.IsScalar(place.Type)).ToImmutableHashSet();
+	}
+
+	/// <summary>
 	/// Runs the common structural and fixed-point verification. The
 	/// private-release mode is reachable only by the subset query above.
 	/// </summary>
 	private static bool TryVerifySymbolicCore(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup,
 		bool elaborated, MirCallEffects? effects, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers,
-		ImmutableHashSet<HirLocalId>? privateReleaseCandidates)
+		bool privateRelease)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
@@ -313,7 +351,7 @@ internal static class MirStructuralVerifier
 				return false;
 		}
 
-		if ((inferredTransfers is not null || privateReleaseCandidates is not null) && (elaborated || body.AllowsUnsafe
+		if ((inferredTransfers is not null || privateRelease) && (elaborated || body.AllowsUnsafe
 			|| body.Scopes.Any(scope => scope.IsUnsafe)
 			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
 				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
@@ -338,10 +376,28 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var cleanup = MirCleanupRouting.Create(body, flow, scopes);
-		return cleanup is not null && body.Blocks.All(VerifyBlock) && VerifyForwardingBody()
-			&& VerifyReplacementSources(body, flow)
-			&& (!elaborated || MirDropRecipes.Matches(body, effects))
-			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, privateReleaseCandidates);
+		if (cleanup is null || !body.Blocks.All(VerifyBlock) || !VerifyForwardingBody()
+			|| !VerifyReplacementSources(body, flow) || elaborated && !MirDropRecipes.Matches(body, effects))
+			return false;
+
+		if (!privateRelease)
+			return MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers);
+
+		if (effects is null)
+			return false;
+
+		var strict = PrivateReleaseCandidates(body, effects, ImmutableHashSet<MirValueId>.Empty);
+		var confinedLoans = FindConfinedCallLoans(body, effects);
+		if (!confinedLoans.IsEmpty)
+		{
+			var expanded = PrivateReleaseCandidates(body, effects, confinedLoans);
+			if (!expanded.SetEquals(strict)
+				&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, expanded, confinedLoans))
+				return true;
+		}
+
+		// Unproved confinement must not discard previously checked releases.
+		return !strict.IsEmpty && MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, strict);
 
 		bool VerifyForwardingBody()
 		{
