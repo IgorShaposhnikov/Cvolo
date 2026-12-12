@@ -219,11 +219,13 @@ internal sealed class MirLowerer
 	/// Computes only independently releasable private owners from the
 	/// provisional source. The graph and its scratch return origins are
 	/// not published; full lowering still requires all transfer proofs.
+	/// Array and slice iteration use checked induction and lexical exits.
+	/// Structural iteration still requires a separate call-effect contract.
 	/// </summary>
 	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects)
 	{
 		if (effects is null || !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| source.Operations.Any(operation => operation is HirForeach
+			|| source.Operations.Any(operation => operation is HirForeach { Selection.Enumerator: not null }
 				|| operation is HirDefer defer && defer.Captures.Any(capture => !ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)))
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 			return null;

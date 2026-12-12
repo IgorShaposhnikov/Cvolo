@@ -70,8 +70,10 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
-		if (instructions.Any(instruction => instruction is MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirDelegateInvoke
-			or MirGlobalAddress))
+		// Local delegates still require the common formation, capture
+		// and closed call proofs. An opaque callback is not an admitted
+		// private boundary merely because its arguments are scalar.
+		if (instructions.Any(instruction => instruction is MirGlobalAddress))
 			return false;
 
 		var addressed = instructions.OfType<MirLocalAddress>().Select(address => address.Local).ToHashSet();
@@ -94,7 +96,8 @@ internal static class MirStructuralVerifier
 		{
 			return parameter.PassingMode switch
 			{
-				HirPassingMode.Value => ScalarPrimitiveFacts.IsScalar(parameter.Type),
+				HirPassingMode.Value => ScalarPrimitiveFacts.IsScalar(parameter.Type)
+					|| body.StorageShapes.GetValueOrDefault(parameter.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
 				HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference =>
 					body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
 					&& (ScalarPrimitiveFacts.IsScalar(reference.Referent)

@@ -1,0 +1,86 @@
+/// <summary>
+/// Feature: Closed local callbacks can coexist with an opaque loan of
+/// another heap owner. Unknown callbacks cannot authorize release.
+/// </summary>
+using System;
+
+delegate int Transform(int value);
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+int Increment(int value)
+{
+	return value + 1;
+}
+
+int OpaqueTransform(int value)
+{
+	Console.WriteLine(value);
+	return value + 1;
+}
+
+unbound ref Point Closed()
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	Transform operation = Increment;
+	selected.X = operation(19);
+	return ref selected;
+}
+
+unbound ref Point Snapshot()
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 80 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	var offset = 5;
+	Transform operation = (value) => value + offset;
+	offset = 100;
+	selected.X = operation(25);
+	return ref selected;
+}
+
+unbound ref Point Opaque()
+{
+	var Point selected = heap Point { X: 30 };
+	var Resource unrelated = heap Resource { Id: 70 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	Transform operation = OpaqueTransform;
+	selected.X = operation(39);
+	return ref selected;
+}
+
+int main()
+{
+	ref closed = Closed();
+	Console.WriteLine(closed.X);
+	ref snapshot = Snapshot();
+	Console.WriteLine(snapshot.X);
+	return 0;
+}

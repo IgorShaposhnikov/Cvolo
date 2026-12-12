@@ -511,6 +511,65 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The lowered index loop preserves the exact private backing
+	/// obligations of the original foreach, including direct jumps.
+	/// </summary>
+	[Theory]
+	[InlineData("Array", 2)]
+	[InlineData("Slice", 1)]
+	public void PrivateHeapReleasesCoverIndexedForeach(string name, int expectedJumps)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueForeachHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		Assert.Same(plans[original], plan);
+		Assert.Empty(plan.Returns);
+
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("iteration,root;root", string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+		var completion = Assert.Single(plan.NormalScopeReleases);
+		Assert.Equal("iteration", completion.Key.Name);
+		Assert.Same(completion.Key, Assert.Single(completion.Value.ReleasedBackings));
+		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
+		Assert.All(plan.DirectJumpReleases.Values, owners => Assert.Equal("iteration", Assert.Single(owners).Name));
+	}
+
+	/// <summary>
+	/// A verified callback is not an opaque backing boundary. Unknown
+	/// targets retain the existing conservative behavior.
+	/// </summary>
+	[Theory]
+	[InlineData("Closed")]
+	[InlineData("Snapshot")]
+	public void PrivateHeapReleasesRequireClosedCallbackEffects(string name)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueCallbackHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.False(plans.ContainsKey(opaque));
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1599,6 +1658,10 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredTargetedDeferHeapReturnCleanup", "-O3", "90\n10\n60\n60\n90\n10\n90\n20\n71\n80\n70\n90\n20")]
 	[InlineData("PartialOpaqueTargetedDeferHeapCleanup", "-O0", "10\n90\n11\n10\n60\n60\n90\n11\n20\n90\n21\n20\n71\n80\n70\n90\n21")]
 	[InlineData("PartialOpaqueTargetedDeferHeapCleanup", "-O3", "10\n90\n11\n10\n60\n60\n90\n11\n20\n90\n21\n20\n71\n80\n70\n90\n21")]
+	[InlineData("PartialOpaqueForeachHeapCleanup", "-O0", "10\n61\n62\n63\n90\n11\n10\n61\n62\n90\n11\n20\n71\n72\n73\n91\n21\n20\n71\n72\n91\n21")]
+	[InlineData("PartialOpaqueForeachHeapCleanup", "-O3", "10\n61\n62\n63\n90\n11\n10\n61\n62\n90\n11\n20\n71\n72\n73\n91\n21\n20\n71\n72\n91\n21")]
+	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O0", "10\n90\n20\n20\n80\n30")]
+	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O3", "10\n90\n20\n20\n80\n30")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]
