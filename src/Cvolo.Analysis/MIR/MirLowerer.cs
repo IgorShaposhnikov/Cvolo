@@ -132,7 +132,8 @@ internal sealed class MirLowerer
 	/// ordinary checked HIR claims only after a second, strict lowering.
 	/// While and for loops use the ordinary fixed point. Scalar defer captures
 	/// use the existing cleanup continuations, including counted and stacked
-	/// drains. Checked try, owner captures and opaque calls remain excluded.
+	/// drains and checked scalar Result exits through finally. Owner captures
+	/// and opaque calls remain excluded.
 	/// </summary>
 	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, MirCallEffects? effects = null)
 	{
@@ -149,7 +150,7 @@ internal sealed class MirLowerer
 		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
 			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| source.Operations.Any(operation => operation is HirForeach or HirTry
+			|| source.Operations.Any(operation => operation is HirForeach
 				|| operation is HirDefer defer && (!defer.OwnerCaptures.IsEmpty
 					|| defer.Captures.Any(capture => !ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type))))
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))

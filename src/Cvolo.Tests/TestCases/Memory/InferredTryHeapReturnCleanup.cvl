@@ -1,0 +1,73 @@
+/// <summary>
+/// Feature: Checked Result success and error return distinct heap references.
+/// The success-region and finally allocations are released exactly once.
+/// </summary>
+using System;
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+Result<int, Failure> Check(bool accept)
+{
+	if (accept)
+	{
+		return Result<int, Failure> { Ok: 1 };
+	}
+
+	return Result<int, Failure> { Err: Failure.Failed };
+}
+
+unbound ref Point Build(bool accept, long marker)
+{
+	var Point success = heap Point { X: 10 };
+	var Point failed = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref successAlias = ref success;
+	ref failedAlias = ref failed;
+	try
+	{
+		var Resource temporary = heap Resource { Id: 70 };
+		val value = Check(accept);
+	}
+	catch (Failure)
+	{
+		return failedAlias;
+	}
+	finally
+	{
+		var Resource cleanup = heap Resource { Id: 80 };
+	}
+
+	return successAlias;
+}
+
+int main()
+{
+	long marker = 0;
+	ref success = Build(true, marker);
+	Console.WriteLine(success.X);
+	ref failed = Build(false, marker);
+	Console.WriteLine(failed.X);
+	return 0;
+}
