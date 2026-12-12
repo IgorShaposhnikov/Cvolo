@@ -1609,12 +1609,15 @@ internal sealed class MirLowerer
 			|| jump.IsContinue && target.ContinueScope is null)
 			throw Unsupported(jump);
 
-		var actions = _exitFrames.Skip(target.FrameDepth).Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse());
+		var actions = _exitFrames.Skip(target.FrameDepth).Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse()).ToArray();
 		RouteThroughCleanups(actions, jump.Origin, null, null);
 		if (_builder.Current is not null)
 		{
 			var destination = jump.IsContinue ? ContinueDestination(target) : BreakDestination(target);
-			Goto(jump.Origin, destination);
+			_builder.Terminate(new MirGoto(jump.Origin, _builder.Edge(destination))
+			{
+				SourceJump = actions.Length == 0 ? jump.Id : null
+			});
 		}
 	}
 

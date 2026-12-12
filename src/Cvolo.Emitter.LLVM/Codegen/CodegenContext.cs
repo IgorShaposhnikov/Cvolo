@@ -140,8 +140,8 @@ internal sealed class CodegenContext
 	/// Verified MIR dispositions projected onto the existing syntax
 	/// emitter's exact return and allocation identities for this module.
 	/// </summary>
-	public IReadOnlyDictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> VerifiedHeapReturnPlans { get; set; }
-		= new Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
+	public IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> VerifiedHeapCleanupPlans { get; set; }
+		= new Dictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 	/// <summary>
 	/// Diagnostic/compilation context associated with the current emission session.
 	/// </summary>

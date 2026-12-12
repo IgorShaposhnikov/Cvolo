@@ -64,7 +64,9 @@ internal sealed class FunctionEmitter(
 		Builder.PositionAtEnd(entry);
 
 		setFunction(CreateFunctionContext(mangledName, selectedSymbol));
-		Function.DirectHeapReturnPlan = codegen.VerifiedHeapReturnPlans.GetValueOrDefault(function);
+		var verifiedHeapCleanup = codegen.VerifiedHeapCleanupPlans.GetValueOrDefault(function);
+		Function.DirectHeapReturnPlan = verifiedHeapCleanup?.Returns;
+		Function.DirectHeapJumpReleases = verifiedHeapCleanup?.DirectJumpReleases;
 		if (Function.DirectHeapReturnPlan is null && BindingContext.GetDirectHeapReturnPlan(function) is not null)
 			throw new InvalidOperationException("Heap return selection is missing its verified MIR projection.");
 

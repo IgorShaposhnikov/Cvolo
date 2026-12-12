@@ -833,6 +833,44 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Direct loop jumps carry their own checked backing releases. A
+	/// continue preserves the selected loop initializer, while a break
+	/// also releases it, including when crossing an inner loop.
+	/// </summary>
+	[Theory]
+	[InlineData("LoopInvariantHeapReturnCleanup", "Run", "iteration", "iteration")]
+	[InlineData("ForInvariantHeapReturnCleanup", "Run", "iteration", "iteration,initializer")]
+	[InlineData("ForInvariantHeapReturnCleanup", "Nested", "innerIteration,innerInitializer,outerIteration", "innerIteration,innerInitializer,outerIteration,outerInitializer")]
+	public void VerifiedDirectJumpReleasesSurviveCallableLowering(string fixture, string functionName, string continued, string broken)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[original];
+		Assert.Same(plan, plans[lowered]);
+		Assert.Equal(2, plan.DirectJumpReleases.Count);
+		Assert.Equal(continued, string.Join(",", Assert.Single(plan.DirectJumpReleases, pair => pair.Key is ContinueStatementSyntax).Value.Select(owner => owner.Name)));
+		Assert.Equal(broken, string.Join(",", Assert.Single(plan.DirectJumpReleases, pair => pair.Key is BreakStatementSyntax).Value.Select(owner => owner.Name)));
+		Assert.All(plan.DirectJumpReleases.Keys, jump => Assert.Contains(jump, Descendants(lowered.Body!)));
+
+		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
+		{
+			yield return node;
+			foreach (var child in node.GetChildren())
+			{
+				foreach (var descendant in Descendants(child))
+				{
+					yield return descendant;
+				}
+			}
+		}
+	}
+
+	/// <summary>
 	/// A changed terminal owner selection cannot be projected for LLVM even
 	/// when the original body has a valid independent MIR publication.
 	/// </summary>

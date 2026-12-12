@@ -1559,11 +1559,37 @@ internal sealed class StatementEmitter(
 	/// Runtime flags preserve sibling paths and prevent a later return
 	/// from destroying the same storage again.
 	/// </summary>
-	private void EmitExitedOwnerCleanup(int retainedDepth)
+	private void EmitExitedOwnerCleanup(int retainedDepth, SyntaxNode? jump = null)
 	{
 		var exited = Function.LexicalBlocks.Take(Function.LexicalBlocks.Count - retainedDepth).Reverse();
 		var owners = exited.SelectMany(locals => locals).Where(Function.LiveFlags.ContainsKey).ToArray();
+		if (jump is not null && Function.DirectHeapJumpReleases?.GetValueOrDefault(jump) is { } releases)
+		{
+			EmitVerifiedJumpCleanup(owners, releases);
+			return;
+		}
+
 		cleanup.EmitScopeCleanup(Function, owners, skipHeapFree: Function.OwnershipTransferFunction);
+	}
+
+	/// <summary>
+	/// Selects heap destruction from the checked edge, keeping ordinary
+	/// value cleanup in lexical order. A for-break can also release the
+	/// initializer here; its guarded common exit then has nothing to drop.
+	/// </summary>
+	private void EmitVerifiedJumpCleanup(IReadOnlyList<string> owners, IReadOnlyList<VariableDeclarationSyntax> releases)
+	{
+		var names = releases.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+		if (names.Count != releases.Count || names.Any(name => !Function.HeapAllocatedVars.Contains(name)
+			|| !Function.Locals.ContainsKey(name) || !Function.LiveFlags.ContainsKey(name)))
+			throw new InvalidOperationException("Verified jump release has no acquired owner storage.");
+
+		var selected = owners.Where(name => !Function.HeapAllocatedVars.Contains(name)).Concat(names).ToHashSet(StringComparer.Ordinal);
+		var locals = Function.LexicalBlocks.Reverse().SelectMany(block => block).Where(selected.Contains).ToArray();
+		if (locals.Length != selected.Count || !locals.Reverse().Where(names.Contains).SequenceEqual(releases.Select(owner => owner.Name)))
+			throw new InvalidOperationException("Verified jump release does not match lexical storage order.");
+
+		cleanup.EmitScopeCleanup(Function, locals);
 	}
 
 	/// <summary>
@@ -1580,7 +1606,7 @@ internal sealed class StatementEmitter(
 				if (target.Label == brk.TargetLabel)
 				{
 					if (target.EnclosingBlockDepth is { } depth)
-						EmitExitedOwnerCleanup(depth);
+						EmitExitedOwnerCleanup(depth, brk);
 
 					Builder.BuildBr(target.BreakBlock);
 					return;
@@ -1594,7 +1620,7 @@ internal sealed class StatementEmitter(
 		if (Function.SwitchBreaks.Count > 0)
 		{
 			var target = Function.SwitchBreaks.Peek();
-			EmitExitedOwnerCleanup(target.EnclosingBlockDepth);
+			EmitExitedOwnerCleanup(target.EnclosingBlockDepth, brk);
 			Builder.BuildBr(target.Target);
 			return;
 		}
@@ -1602,7 +1628,7 @@ internal sealed class StatementEmitter(
 		if (Function.LoopContexts.Count > 0)
 		{
 			var target = Function.LoopContexts.Peek();
-			EmitExitedOwnerCleanup(target.EnclosingBlockDepth);
+			EmitExitedOwnerCleanup(target.EnclosingBlockDepth, brk);
 			Builder.BuildBr(target.BreakBlock);
 		}
 	}
@@ -1621,7 +1647,7 @@ internal sealed class StatementEmitter(
 			{
 				if (ctx.Label == cont.Label)
 				{
-					EmitExitedOwnerCleanup(ctx.EnclosingBlockDepth);
+					EmitExitedOwnerCleanup(ctx.EnclosingBlockDepth, cont);
 					Builder.BuildBr(ctx.ContinueBlock);
 					return;
 				}
@@ -1629,7 +1655,7 @@ internal sealed class StatementEmitter(
 		}
 
 		var target = Function.LoopContexts.Peek();
-		EmitExitedOwnerCleanup(target.EnclosingBlockDepth);
+		EmitExitedOwnerCleanup(target.EnclosingBlockDepth, cont);
 		Builder.BuildBr(target.ContinueBlock);
 	}
 

@@ -1,6 +1,7 @@
 using Cvolo.Analysis.Ownership;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
 using Cvolo.Emitter.LLVM.Codegen.ControlFlow;
@@ -104,6 +105,12 @@ internal sealed class FunctionCodegenContext
 	/// the bounded direct heap return compatibility path.
 	/// </summary>
 	public IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? DirectHeapReturnPlan { get; set; }
+
+	/// <summary>
+	/// Ordered backing releases of direct verified source jumps. Missing
+	/// sites still use the explicitly bounded compatibility route.
+	/// </summary>
+	public IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? DirectHeapJumpReleases { get; set; }
 	/// <summary>Hidden native ABI sret destination for the current function, when present.</summary>
 	public LLVMValueRef? NativeSRetPointer { get; set; }
 	/// <summary>Resolved native ABI signature plan for the current function, when it crosses a native boundary.</summary>

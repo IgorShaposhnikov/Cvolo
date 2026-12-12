@@ -441,7 +441,14 @@ internal sealed record MirEdge(MirBlockId Target, ImmutableArray<HirRegionId> Ex
 }
 
 internal abstract record MirTerminator(HirOrigin Origin);
-internal sealed record MirGoto(HirOrigin Origin, MirEdge Edge) : MirTerminator(Origin);
+internal sealed record MirGoto(HirOrigin Origin, MirEdge Edge) : MirTerminator(Origin)
+{
+	/// <summary>
+	/// Source jump identity for the direct, unrouted compatibility edge.
+	/// Routed cleanup may discharge owners on several different edges.
+	/// </summary>
+	internal HirOperationId? SourceJump { get; init; }
+}
 internal sealed record MirBranch(HirOrigin Origin, MirValueId Condition, MirEdge WhenTrue, MirEdge WhenFalse) : MirTerminator(Origin);
 /// <summary>
 /// Inspects the logical Result tag once. Both successors retain the

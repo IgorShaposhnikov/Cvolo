@@ -47,6 +47,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private bool _replayingHeapReturnSuffix;
 	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _heapOwners = [];
 	private readonly Dictionary<HirOperationId, HeapReturnSite> _heapReturnSites = [];
+	private readonly Dictionary<HirOperationId, SyntaxNode> _heapJumpSites = [];
 
 	/// <summary>
 	/// Distinguishes the original return from terminal alternatives
@@ -70,6 +71,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		/// </summary>
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> HeapOwners { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirOperationId, HeapReturnSite> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, HeapReturnSite>.Empty;
+		internal ImmutableDictionary<HirOperationId, SyntaxNode> HeapJumpSites { get; init; } = ImmutableDictionary<HirOperationId, SyntaxNode>.Empty;
 
 		/// <summary>
 		/// Set only after independent MIR inference and strict verification
@@ -96,7 +98,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_nestedBodies.ToImmutableDictionary(ReferenceEqualityComparer.Instance))
 		{
 			HeapOwners = _heapOwners.ToImmutableDictionary(),
-			HeapReturnSites = _heapReturnSites.ToImmutableDictionary()
+			HeapReturnSites = _heapReturnSites.ToImmutableDictionary(),
+			HeapJumpSites = _heapJumpSites.ToImmutableDictionary()
 		};
 	}
 
@@ -1387,7 +1390,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	{
 		// Existing unlabeled break semantics prioritize the active switch.
 		if (!isContinue && label is null && _switchTargets.TryPeek(out var exit))
-			return Add(new HirJump(NextId(), Origin(syntax), exit, false)).Id;
+			return CaptureJump(exit);
 
 		foreach (var target in _targets)
 		{
@@ -1397,10 +1400,19 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			if (label is not null && target.Label != label)
 				continue;
 
-			return Add(new HirJump(NextId(), Origin(syntax), target.Region, isContinue)).Id;
+			return CaptureJump(target.Region);
 		}
 
 		return null;
+
+		HirOperationId CaptureJump(HirRegionId target)
+		{
+			var jump = Add(new HirJump(NextId(), Origin(syntax), target, isContinue));
+			if (_directHeapReturns is not null || inferBackingTransfers)
+				_heapJumpSites.Add(jump.Id, syntax);
+
+			return jump.Id;
+		}
 	}
 
 	private HirSignature Signature(FunctionSymbol callable)

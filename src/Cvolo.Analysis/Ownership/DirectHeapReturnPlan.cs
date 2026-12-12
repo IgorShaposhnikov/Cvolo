@@ -83,6 +83,14 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 }
 
 /// <summary>
+/// Readonly compatibility projection for one verified callable. Direct
+/// jumps use their own edge obligations rather than a return disposition.
+/// Routed cleanup and ordinary fallthrough are not represented here.
+/// </summary>
+public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> Returns,
+	IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> DirectJumpReleases);
+
+/// <summary>
 /// Historical AST proof retained as an independent migration oracle for
 /// direct unbound heap returns, not as a production selection authority.
 /// Fresh objects in lexical

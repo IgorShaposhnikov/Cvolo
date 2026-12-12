@@ -804,20 +804,36 @@ public sealed partial class BindingContext
 	public IReadOnlyDictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>> PrepareVerifiedHeapReturnPlans()
 	{
 		var result = new Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
+		foreach (var (declaration, plan) in PrepareVerifiedHeapCleanupPlans())
+		{
+			result.Add(declaration, plan.Returns);
+		}
+
+		return result;
+	}
+
+	/// <summary>
+	/// Projects terminal and direct jump obligations from the same strictly
+	/// verified graph, retaining exact source identities for the adapter.
+	/// </summary>
+	public IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> PrepareVerifiedHeapCleanupPlans()
+	{
+		var result = new Dictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
 			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
 		if (Diagnostics.HasErrors || candidates.Length == 0)
 			return result;
 
 		var effects = MirCallEffects.Analyze(this);
-		var verified = new Dictionary<IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
+		var verified = new Dictionary<IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		foreach (var declaration in candidates)
 		{
 			var plan = GetDirectHeapReturnPlan(declaration)!;
 			var publication = _hirBodies[declaration];
 			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects) is MirLoweredBody lowered
-				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection)
-				verified.Add(plan, projection);
+				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection
+				&& ProjectVerifiedDirectJumps(publication, lowered.Body) is { } jumps)
+				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps));
 		}
 
 		// Post-binding lowering preserves the original plan and syntax
@@ -829,6 +845,57 @@ public sealed partial class BindingContext
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// Direct jumps have one checked edge. Source identities only locate
+	/// that edge; the elaborated program supplies its ordered releases.
+	/// A routed exit is deliberately not projected as a single edge.
+	/// </summary>
+	private static IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? ProjectVerifiedDirectJumps(ScalarHirBuilder.Publication publication, MirBody graph)
+	{
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
+			return null;
+
+		var result = ImmutableDictionary.CreateBuilder<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
+		foreach (var jump in graph.Blocks.Select(block => block.Terminator).OfType<MirGoto>())
+		{
+			if (jump.SourceJump is not { } site)
+				continue;
+
+			if (!publication.HeapJumpSites.TryGetValue(site, out var syntax)
+				|| publication.Body.GetOperation(site) is not HirJump source || source.Origin != jump.Origin
+				|| source.IsContinue != (syntax is ContinueStatementSyntax)
+				|| syntax is not (BreakStatementSyntax or ContinueStatementSyntax))
+				return null;
+
+			var released = ProjectBackingReleases(publication, graph, jump.Edge.CleanupOperations);
+			if (released is null || !result.TryAdd(syntax, released))
+				return null;
+		}
+
+		return result.ToImmutable();
+	}
+
+	/// <summary>
+	/// Recovers exact declarations from the verified reservation operands.
+	/// Both terminal and direct nonterminal edges use this same projection.
+	/// </summary>
+	private static IReadOnlyList<VariableDeclarationSyntax>? ProjectBackingReleases(ScalarHirBuilder.Publication publication, MirBody graph, ImmutableArray<MirBoundCleanupStep> operations)
+	{
+		var released = new List<VariableDeclarationSyntax>();
+		foreach (var step in operations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking))
+		{
+			if (step.Reservation is not { } reservation
+				|| graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve owner
+				|| step.Local != owner.Local || !publication.HeapOwners.TryGetValue(owner.Local, out var declaration)
+				|| released.Contains(declaration, ReferenceEqualityComparer.Instance))
+				return null;
+
+			released.Add(declaration);
+		}
+
+		return released.AsReadOnly();
 	}
 
 	/// <summary>
@@ -871,18 +938,9 @@ public sealed partial class BindingContext
 				owners.Add(declaration);
 			}
 
-			var released = new List<VariableDeclarationSyntax>();
-			foreach (var step in returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking))
-			{
-				if (step.Reservation is not { } reservation
-					|| graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve owner
-					|| step.Local != owner.Local || !publication.HeapOwners.TryGetValue(owner.Local, out var declaration)
-					|| owners.Contains(declaration, ReferenceEqualityComparer.Instance)
-					|| released.Contains(declaration, ReferenceEqualityComparer.Instance))
-					return null;
-
-				released.Add(declaration);
-			}
+			var released = ProjectBackingReleases(publication, graph, returned.CleanupOperations);
+			if (released is null || released.Any(owner => owners.Contains(owner, ReferenceEqualityComparer.Instance)))
+				return null;
 
 			if (source is not null)
 			{
@@ -910,7 +968,7 @@ public sealed partial class BindingContext
 				arms.Add(identity.Syntax, alternatives);
 			}
 
-			if (!alternatives.TryAdd(identity.Arm, (owners.AsReadOnly(), released.AsReadOnly())))
+			if (!alternatives.TryAdd(identity.Arm, (owners.AsReadOnly(), released)))
 				return null;
 		}
 
