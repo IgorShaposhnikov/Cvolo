@@ -431,6 +431,15 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 				break;
 
+			case MirBeginConstructorReplacement begin when Instruction(begin.Destination) is MirDereferenceAddress:
+				if (validate && (ExactBorrowedOwner(begin.Destination, origins) is not { } constructorTarget
+					|| !IsLiveBorrowedOwner(constructorTarget, locals)
+					|| begin.PreviousState != DestinationOwnershipState.WholeLive
+					|| begin.Cleanup != DestinationCleanupPlan.WholeLive))
+					return false;
+
+				break;
+
 			case MirInstallReplacement install when Instruction(install.Destination) is MirDereferenceAddress:
 			{
 				var target = ExactBorrowedOwner(install.Destination, origins);
@@ -450,6 +459,31 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 					? InstallFieldState(previous, field, Mask.Live)
 					: Mask.Live;
 				locals = locals.SetItem(target.Local, updated);
+				break;
+			}
+
+			// The constructor remains an opaque effect barrier. Only the
+			// normally completed transaction republishes its exact leaf;
+			// unrelated exposed owner facts must not be restored.
+			case MirPublishReplacement publish when Instruction(publish.Destination) is MirDereferenceAddress
+				&& ordinal > 0 && block.Instructions[ordinal - 1] is MirConstructInto construct
+				&& construct.Destination == publish.Destination:
+			{
+				var target = ExactBorrowedOwner(publish.Destination, origins);
+				if (target is null)
+				{
+					if (validate)
+						return false;
+
+					break;
+				}
+
+				var previous = locals.GetValueOrDefault(target.Local, Mask.Unknown);
+				if (validate && previous.RootMayBeMoved)
+					return false;
+
+				locals = locals.SetItem(target.Local, StructPath(target) is { } field
+					? InstallFieldState(previous, field, Mask.Live) : Mask.Live);
 				break;
 			}
 

@@ -1646,7 +1646,14 @@ internal static class MirStructuralVerifier
 			bool VerifyConstructorReplacement(MirBeginConstructorReplacement begin, int use)
 			{
 				if (Place(begin.Destination, use) is not { IsWritable: true } destination || !IsOwned(destination.Type)
-					|| !OwnedSource(destination, use, false) || !SupportsConstruction(destination.Type)
+					|| !(OwnedSource(destination, use, false)
+						|| destination is MirDereferenceAddress
+							&& begin.PreviousState == DestinationOwnershipState.WholeLive && begin.Cleanup == DestinationCleanupPlan.WholeLive
+							&& body.StorageShapes.GetValueOrDefault(destination.Type) is HirStructShape { Destructor: not null } leaf
+							&& leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
+							&& begin.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value
+								&& ScalarPrimitiveFacts.IsScalar(parameter.Type)))
+					|| !SupportsConstruction(destination.Type)
 					|| !VerifyConstructorSelection(begin.Selection, destination.Type)
 					|| !VerifyArguments(begin.Selection, begin.Arguments, use, begin.Destination)
 					|| !VerifyCleanupPlan(begin.Destination, destination, begin.PreviousState, begin.Cleanup, begin.Destructor)

@@ -1033,10 +1033,13 @@ internal static class HirVerifier
 
 					if (ownerPlace is HirDereferencePlace)
 					{
-						// Only a fresh scalar-field resource replacement is
-						// structurally admitted. MIR independently proves its
-						// exact live backing before allowing old destruction.
+						// Only a fresh scalar-field resource replacement or a
+						// constructor with scalar value arguments is admitted.
+						// MIR independently proves the exact live backing.
 						if (ownedReplacement.RuntimeSelected || ownedSource is not HirStructValue
+							&& !(ownedSource is HirCall { Selection.Receiver.Source.Kind: HirReceiverKind.ConstructorDestination } constructor
+								&& constructor.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value
+									&& IsScalar(parameter.Type)))
 							|| ownedReplacement.PreviousState != DestinationOwnershipState.WholeLive
 							|| ownedReplacement.Cleanup != DestinationCleanupPlan.WholeLive
 							|| body.StorageShapes.GetValueOrDefault(ownerPlace.Type) is not HirStructShape { Destructor: not null } leaf

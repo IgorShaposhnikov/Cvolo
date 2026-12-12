@@ -212,6 +212,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The argument reads the old referent, not the reference slot.
+	/// Construction must not corrupt the loan or duplicate the owner's drop.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void BorrowedConstructorReplacementUsesReferentStorage(string optimization)
+	{
+		const string name = "BorrowedConstructorReplacement";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("2001\n1011\n2011\n2002\n1012\n2012\n2003", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The same compiled destructor has a normal child epilogue and a
 	/// fatal path. Read the divisor at runtime so neither path is a
 	/// compile-time constant. MIR tests independently check trap edges.

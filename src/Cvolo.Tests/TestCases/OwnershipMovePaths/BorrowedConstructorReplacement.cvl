@@ -1,0 +1,52 @@
+/// <summary>
+/// Feature: Constructor replacement through a mutable local loan captures
+/// the referent before evaluating arguments, destroys the old resource,
+/// constructs in its storage and preserves the final owner cleanup.
+/// </summary>
+using System;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	Resource(int id)
+	{
+		Id = id;
+		Console.WriteLine(1000 + Id);
+	}
+
+	~Resource()
+	{
+		Console.WriteLine(2000 + Id);
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+void ReplaceLocal()
+{
+	var Resource item = Resource { Id: 1 };
+	refvar Resource loan = refvar item;
+	loan = Resource(loan.Id + 10);
+}
+
+void ReplaceField()
+{
+	var Pair pair = Pair { First: Resource { Id: 2 }, Second: Resource { Id: 3 } };
+	refvar Resource loan = refvar pair.First;
+	loan = Resource(loan.Id + 10);
+}
+
+int main()
+{
+	ReplaceLocal();
+	ReplaceField();
+	return 0;
+}

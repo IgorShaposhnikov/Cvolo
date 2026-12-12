@@ -2930,8 +2930,8 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 
 	/// <summary>
 	/// A fresh replacement of a live resource through a mutable loan
-	/// retains the evaluated destination before staging its fields.
-	/// No move-out, conditional referent or indirect owner-state ABI
+	/// retains the evaluated destination before staging its fields or
+	/// constructor arguments. No move-out, conditional referent or indirect owner-state ABI
 	/// is admitted by this contract; MIR must prove the actual backing.
 	/// </summary>
 	private HirOwnedReplace? BindBorrowedOwnerReplacement(BinaryExpressionSyntax syntax, ResolvedBinaryExpression selected, PointerTypeSymbol reference)
@@ -2943,7 +2943,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| selected.RightType?.Identity.Equals(type) != true
 			|| _shapes.GetValueOrDefault(type) is not HirStructShape { Destructor: not null } shape
 			|| !shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
-			|| syntax.Right is not StructInitializationExpressionSyntax
+			|| syntax.Right is not (StructInitializationExpressionSyntax or CallExpressionSyntax)
 			|| !context.ResolvedAssignments.TryGetValue(syntax, out var plan)
 			|| !plan.DestinationType.Identity.Equals(type) || plan.DestinationMovePath is not { } path
 			|| path.Steps.Any(step => step.Kind != ProjectionStepKind.Field)
@@ -2954,7 +2954,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| plan.DestinationCleanupPlan != DestinationCleanupPlan.WholeLive
 			|| !MatchesOwnedReplacementSource(syntax.Right, plan, path)
 			|| BindValue(syntax.Left) is not { } alias || Dereference(alias) is not { IsWritable: true } destination
-			|| !destination.Type.Equals(type) || BindOwnedValue(syntax.Right, type) is not HirStructValue value)
+			|| !destination.Type.Equals(type) || BindOwnedValue(syntax.Right, type) is not { } value
+			|| value is not HirStructValue && !(value is HirCall { Selection.Receiver.Source.Kind: HirReceiverKind.ConstructorDestination } constructor
+				&& constructor.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value
+					&& ScalarPrimitiveFacts.IsScalar(parameter.Type))))
 			return null;
 
 		return Add(new HirOwnedReplace(NextId(), Origin(syntax), destination.Id, value.Id,

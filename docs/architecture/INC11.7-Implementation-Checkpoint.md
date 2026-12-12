@@ -63,6 +63,12 @@ At `26737e88ac6f4b80472e9cd3a121be9853569d78`, [CI #983](https://github.com/Igor
 
 The ordinary extension registrar computed the effective method tier for parameter validation but failed to assign it to the registered symbol. The exact same symbol now carries that tier into ownership analysis and LLVM emission. The HIR operand gate also excluded value foreach over a heap slice despite existing typed slice iteration lowering. Admit only the selected non-reference scalar slice collection; ordinary MIR verification, backing exposure and release selection remain mandatory. No expected traces are changed. Rechecking both corrections in CI is required; the separately prepared generated extension successor is not included here.
 
+## P02 constructor replacement through an exact mutable loan
+
+At `88b69b21af68a8e5dda7d9bafb2f6654fbdd1ca2`, a constructor assignment to a local reference passed the descriptor slot to the constructor and old destruction. The existing direct-store path instead loaded the evaluated referent. The HIR and MIR fresh borrowed replacement contracts also admitted only staged structure values.
+
+Reuse the existing constructor transaction and exact borrowed-owner proof for a live local stack resource or a tracked scalar-field destructor leaf. Only scalar value constructor arguments are admitted in this extension. The captured referent is used before argument evaluation, old cleanup is checked at begin, and ordinary constructor effects remain a barrier. Successful publication restores only the selected leaf (and its enclosing path), not sibling availability. `BorrowedConstructorReplacement` exercises local and projected destinations, unavailable/unknown/expired origins, omitted cleanup, publication and native O0/O3 order. CI verification is pending. This does not establish borrowed parameters, dynamically selected referents, reference-bearing constructor arguments or non-returning constructor authority.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
