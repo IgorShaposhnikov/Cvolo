@@ -36,6 +36,7 @@ All six belong to the successful #956 baseline. The probe rejects invalid and du
 | Mechanism | Current disposition |
 |---|---|
 | `CleanupEmitter.skipHeapFree` | Removed; physical destruction consumes selected owner storage. |
+| Historical `DirectHeapReturnPlan.TryBind` AST proof | Moved to the test assembly as `HistoricalHeapReturnOracle`; existing differential assertions are unchanged. Production retains only the source-identity projection records. |
 | `FunctionCodegenContext.OwnershipTransferFunction` and `SelectCompatibilityCleanupOwners` | **Open.** The current compatibility path excludes all heap names when the function-level flag is set. |
 | `FunctionEmitter.CreateFunctionContext` | Still derives the flag from Unbound tier and `TypeEscapesHeap`; exact verified return projection disables it. |
 | `StatementEmitter.EmitReturnCleanup`, `EmitNormalScopeCleanup`, `EmitExitedOwnerCleanup` | Consume exact or partial MIR projections when available; otherwise invoke compatibility selection. Void fallthrough in `FunctionEmitter.EmitBody` also invokes compatibility selection. |
