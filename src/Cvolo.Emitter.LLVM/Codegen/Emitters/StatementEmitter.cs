@@ -511,13 +511,13 @@ internal sealed class StatementEmitter(
 			Builder.BuildCondBr(condition, thenBlock, elseBlock);
 
 			Builder.PositionAtEnd(thenBlock);
-			EmitReturnValue(ret, conditional.ThenExpression, selection.Backings);
+			EmitReturnValue(ret, conditional.ThenExpression, selection.Backings, selection.ReleasedBackings);
 			Builder.PositionAtEnd(elseBlock);
-			EmitReturnValue(ret, conditional.ElseExpression, otherwise);
+			EmitReturnValue(ret, conditional.ElseExpression, otherwise, selection.ElseReleasedBackings);
 			return;
 		}
 
-		EmitReturnValue(ret, ret.Expression, selection?.Backings);
+		EmitReturnValue(ret, ret.Expression, selection?.Backings, selection?.ReleasedBackings);
 	}
 
 	/// <summary>
@@ -538,22 +538,22 @@ internal sealed class StatementEmitter(
 
 		Builder.PositionAtEnd(thenBlock);
 		EmitStatement(branch.ThenStatement);
-		EmitSuffixAndReturn(selection.Backings);
+		EmitSuffixAndReturn(selection.Backings, selection.ReleasedBackings);
 
 		Builder.PositionAtEnd(elseBlock);
 		if (branch.ElseClause is { } alternative)
 			EmitStatement(alternative.Body);
 
-		EmitSuffixAndReturn(otherwise);
+		EmitSuffixAndReturn(otherwise, selection.ElseReleasedBackings);
 
-		void EmitSuffixAndReturn(IReadOnlyList<VariableDeclarationSyntax> backings)
+		void EmitSuffixAndReturn(IReadOnlyList<VariableDeclarationSyntax> backings, IReadOnlyList<VariableDeclarationSyntax>? releases)
 		{
 			foreach (var statement in suffix)
 			{
 				EmitStatement(statement);
 			}
 
-			EmitReturnValue(returned, expression, backings);
+			EmitReturnValue(returned, expression, backings, releases);
 		}
 	}
 
@@ -562,8 +562,11 @@ internal sealed class StatementEmitter(
 	/// discharges the remaining lexical owners on this executed exit.
 	/// </summary>
 	private void EmitReturnValue(ReturnStatementSyntax ret, ExpressionSyntax? expression,
-		IReadOnlyList<VariableDeclarationSyntax>? selectedBackings)
+		IReadOnlyList<VariableDeclarationSyntax>? selectedBackings, IReadOnlyList<VariableDeclarationSyntax>? releasedBackings)
 	{
+		if ((selectedBackings is null) != (releasedBackings is null))
+			throw new InvalidOperationException("Checked backing return is missing its release obligations.");
+
 		if (expression is not null)
 		{
 			// 1. Handle Null Returns on Options (Lowers null to Option.None)
@@ -572,7 +575,7 @@ internal sealed class StatementEmitter(
 			if (Function.NativeAbiPlan is null && expectedType is ArrayTypeSymbol ownerArray && BindingContext.AbiPlans.GetOwnershipArrayState(ownerArray) is not null)
 			{
 				var staged = cleanup.StageArrayTransport(Function, ownerArray, expression, emitExpression);
-				cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
+				EmitReturnCleanup(releasedBackings);
 				Builder.BuildRet(staged);
 				return;
 			}
@@ -597,7 +600,7 @@ internal sealed class StatementEmitter(
 
 				var loadedNone = Builder.BuildLoad2(unionLayout, tempAlloc, "loaded_none");
 
-				cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
+				EmitReturnCleanup(releasedBackings);
 				Builder.BuildRet(loadedNone);
 				return;
 			}
@@ -644,14 +647,14 @@ internal sealed class StatementEmitter(
 				if (nativePlan.Return.Kind == NativeAbiValuePassKind.DirectIntegerAggregate)
 				{
 					var packed = _nativeAggregates.PackDirectAggregate(Builder, nativePlan.Return, value, "native_ret");
-					cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
+					EmitReturnCleanup(releasedBackings);
 					Builder.BuildRet(packed);
 					return;
 				}
 
 				var returnStorage = _nativeAggregates.GetAggregateAddress(Builder, nativePlan.Return, value, "native_sret");
 				var loadedAggregate = Builder.BuildLoad2(codegen.Types.Lower(expectedType), returnStorage, "native_sret_value");
-				cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
+				EmitReturnCleanup(releasedBackings);
 				if (Function.NativeSRetPointer is null)
 					throw new InvalidOperationException("Native ABI sret return is missing its hidden result pointer.");
 				Builder.BuildStore(loadedAggregate, Function.NativeSRetPointer.Value);
@@ -683,7 +686,7 @@ internal sealed class StatementEmitter(
 				}
 			}
 
-			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
+			EmitReturnCleanup(releasedBackings);
 
 			if (materialized is not null)
 			{
@@ -699,12 +702,35 @@ internal sealed class StatementEmitter(
 		}
 		else
 		{
-			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
+			EmitReturnCleanup(releasedBackings);
 			if (Function.DestructorEpilogue is { } epilogue)
 				Builder.BuildBr(epilogue);
 			else
 				Builder.BuildRetVoid();
 		}
+	}
+
+	/// <summary>
+	/// The verified terminal edge determines which heap owners are
+	/// eligible for release. Previously exited scopes are not replayed,
+	/// and transferred allocations are not cleanup candidates. Ordinary
+	/// value-owner cleanup retains its existing guarded emission order.
+	/// </summary>
+	private void EmitReturnCleanup(IReadOnlyList<VariableDeclarationSyntax>? releasedBackings)
+	{
+		if (releasedBackings is null)
+		{
+			cleanup.EmitScopeCleanup(Function, [.. Function.Locals.Keys], skipHeapFree: Function.OwnershipTransferFunction);
+			return;
+		}
+
+		var names = releasedBackings.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+		if (names.Count != releasedBackings.Count || names.Any(name => !Function.HeapAllocatedVars.Contains(name)
+			|| !Function.Locals.ContainsKey(name) || !Function.LiveFlags.ContainsKey(name)))
+			throw new InvalidOperationException("Verified backing release has no acquired owner storage.");
+
+		var locals = Function.Locals.Keys.Where(name => !Function.HeapAllocatedVars.Contains(name) || names.Contains(name)).ToArray();
+		cleanup.EmitScopeCleanup(Function, locals);
 	}
 
 	/// <summary>

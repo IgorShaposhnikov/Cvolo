@@ -20,6 +20,17 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 	IReadOnlyList<VariableDeclarationSyntax>? ElseBackings = null)
 {
 	/// <summary>
+	/// Backing releases on the verified terminal edge in cleanup order.
+	/// Null denotes a historical selection without elaborated MIR evidence.
+	/// </summary>
+	public IReadOnlyList<VariableDeclarationSyntax>? ReleasedBackings { get; init; }
+
+	/// <summary>
+	/// The independent release obligations of the false terminal alternative.
+	/// </summary>
+	public IReadOnlyList<VariableDeclarationSyntax>? ElseReleasedBackings { get; init; }
+
+	/// <summary>
 	/// The return follows a branch containing only checked reference-slot
 	/// rebindings or whole descriptor stores, optionally followed by pure
 	/// reference copies or selected projected stores. Lower it on the original predecessors.

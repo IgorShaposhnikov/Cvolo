@@ -842,7 +842,7 @@ public sealed partial class BindingContext
 		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
 			return null;
 
-		var arms = new Dictionary<ReturnStatementSyntax, Dictionary<ScalarHirBuilder.HeapReturnArm, IReadOnlyList<VariableDeclarationSyntax>>>(ReferenceEqualityComparer.Instance);
+		var arms = new Dictionary<ReturnStatementSyntax, Dictionary<ScalarHirBuilder.HeapReturnArm, (IReadOnlyList<VariableDeclarationSyntax> Transferred, IReadOnlyList<VariableDeclarationSyntax> Released)>>(ReferenceEqualityComparer.Instance);
 		var replays = new Dictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>?>(ReferenceEqualityComparer.Instance);
 		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
 		{
@@ -871,6 +871,19 @@ public sealed partial class BindingContext
 				owners.Add(declaration);
 			}
 
+			var released = new List<VariableDeclarationSyntax>();
+			foreach (var step in returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking))
+			{
+				if (step.Reservation is not { } reservation
+					|| graph.Blocks[reservation.Block.Ordinal].Instructions[reservation.Ordinal] is not MirHeapReserve owner
+					|| step.Local != owner.Local || !publication.HeapOwners.TryGetValue(owner.Local, out var declaration)
+					|| owners.Contains(declaration, ReferenceEqualityComparer.Instance)
+					|| released.Contains(declaration, ReferenceEqualityComparer.Instance))
+					return null;
+
+				released.Add(declaration);
+			}
+
 			if (source is not null)
 			{
 				if (!source.TryGetValue(identity.Syntax, out var claim))
@@ -883,7 +896,9 @@ public sealed partial class BindingContext
 					ScalarHirBuilder.HeapReturnArm.Else => claim.ElseBackings,
 					_ => null
 				};
+				var expectedReleased = identity.Arm == ScalarHirBuilder.HeapReturnArm.Else ? claim.ElseReleasedBackings : claim.ReleasedBackings;
 				if (expected is null || !owners.SequenceEqual(expected, ReferenceEqualityComparer.Instance)
+					|| expectedReleased is null || !released.SequenceEqual(expectedReleased, ReferenceEqualityComparer.Instance)
 					|| claim.SplitPredecessor != (identity.PredecessorStatements is not null)
 					|| claim.SplitPredecessor && !claim.PredecessorStatements.SequenceEqual(identity.PredecessorStatements!, ReferenceEqualityComparer.Instance))
 					return null;
@@ -895,7 +910,7 @@ public sealed partial class BindingContext
 				arms.Add(identity.Syntax, alternatives);
 			}
 
-			if (!alternatives.TryAdd(identity.Arm, owners.AsReadOnly()))
+			if (!alternatives.TryAdd(identity.Arm, (owners.AsReadOnly(), released.AsReadOnly())))
 				return null;
 		}
 
@@ -913,7 +928,7 @@ public sealed partial class BindingContext
 				if (claim?.ElseBackings is not null || replay is not null)
 					return null;
 
-				result.Add(syntax, new HeapReturnSelection(single));
+				result.Add(syntax, new HeapReturnSelection(single.Transferred) { ReleasedBackings = single.Released });
 				continue;
 			}
 
@@ -925,8 +940,10 @@ public sealed partial class BindingContext
 
 			// The replay shape is carried by the HIR source identities.
 			// Only the verified reservations determine either owner set.
-			result.Add(syntax, new HeapReturnSelection(then, otherwise)
+			result.Add(syntax, new HeapReturnSelection(then.Transferred, otherwise.Transferred)
 			{
+				ReleasedBackings = then.Released,
+				ElseReleasedBackings = otherwise.Released,
 				SplitPredecessor = replay is not null,
 				PredecessorStatements = replay ?? []
 			});

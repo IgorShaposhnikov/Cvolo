@@ -807,17 +807,27 @@ public sealed class MemoryTests : CompilerTestBase
 			Assert.NotSame(selection, actual);
 			Assert.Equal(selection.Backings.ToArray(), actual.Backings.ToArray());
 			Assert.NotSame(selection.Backings, actual.Backings);
+			Assert.NotNull(selection.ReleasedBackings);
+			Assert.NotNull(actual.ReleasedBackings);
+			Assert.Equal(selection.ReleasedBackings.ToArray(), actual.ReleasedBackings.ToArray());
+			Assert.NotSame(selection.ReleasedBackings, actual.ReleasedBackings);
+			Assert.DoesNotContain(actual.ReleasedBackings, owner => actual.Backings.Contains(owner));
 			Assert.Equal(selection.SplitPredecessor, actual.SplitPredecessor);
 			Assert.Equal(selection.PredecessorStatements.ToArray(), actual.PredecessorStatements.ToArray());
 			if (selection.ElseBackings is null)
 			{
 				Assert.Null(actual.ElseBackings);
+				Assert.Null(actual.ElseReleasedBackings);
 			}
 			else
 			{
 				Assert.NotNull(actual.ElseBackings);
 				Assert.NotSame(selection.ElseBackings, actual.ElseBackings);
 				Assert.Equal(selection.ElseBackings.ToArray(), actual.ElseBackings!.ToArray());
+				Assert.NotNull(selection.ElseReleasedBackings);
+				Assert.NotNull(actual.ElseReleasedBackings);
+				Assert.Equal(selection.ElseReleasedBackings.ToArray(), actual.ElseReleasedBackings.ToArray());
+				Assert.DoesNotContain(actual.ElseReleasedBackings, owner => actual.ElseBackings.Contains(owner));
 			}
 		}
 	}
@@ -826,8 +836,10 @@ public sealed class MemoryTests : CompilerTestBase
 	/// A changed terminal owner selection cannot be projected for LLVM even
 	/// when the original body has a valid independent MIR publication.
 	/// </summary>
-	[Fact]
-	public void VerifiedHeapReturnProjectionRejectsChangedTerminalSelection()
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void VerifiedHeapReturnProjectionRejectsChangedTerminalSelection(bool changeRelease)
 	{
 		var (_, context) = AnalyzeProject("Memory/InferredHeapReturnCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
@@ -839,7 +851,9 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.NotNull(selection.ElseBackings);
 		context.DirectHeapReturnPlans[function] = new Dictionary<ReturnStatementSyntax, Cvolo.Analysis.Ownership.HeapReturnSelection>(ReferenceEqualityComparer.Instance)
 		{
-			[returned] = selection with { Backings = selection.ElseBackings!, ElseBackings = selection.Backings }
+			[returned] = changeRelease
+				? selection with { ReleasedBackings = [], ElseReleasedBackings = [] }
+				: selection with { Backings = selection.ElseBackings!, ElseBackings = selection.Backings }
 		};
 
 		Assert.False(context.PrepareVerifiedHeapReturnPlans().ContainsKey(function));
