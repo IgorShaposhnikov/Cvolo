@@ -397,6 +397,32 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Explicit scalar locals materialize a referent read before any
+	/// selected numeric adjustment, without retaining the descriptor.
+	/// </summary>
+	[Theory]
+	[InlineData("ReadLocal", false)]
+	[InlineData("ReadWide", true)]
+	public void ScalarReferenceLocalPublishesReferentRead(string name, bool widened)
+	{
+		var (_, context) = AnalyzeProject("Memory/ScalarReferenceLocalCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var local = Assert.Single(declaration.Body!.Statements.OfType<Cvolo.Core.AST.Declarations.VariableDeclarationSyntax>());
+		Assert.True(context.TryGetResolvedValueConversion(local, out var selected));
+		Assert.True(selected.Dereference);
+		Assert.Equal(Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, selected.ValueType);
+		Assert.Equal(widened ? Cvolo.Analysis.Semantics.BinaryNumericConversionKind.IntegerWidth : Cvolo.Analysis.Semantics.BinaryNumericConversionKind.None, selected.NumericKind);
+
+		var graph = Lower(context, name);
+		var read = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirRead>()),
+			candidate => graph.Blocks[candidate.Place.Block.Ordinal].Instructions[candidate.Place.Ordinal] is MirDereferenceAddress);
+		Assert.Equal(Cvolo.Analysis.Symbols.Base.TypeSymbol.Int.Identity, read.Type);
+		Assert.False(Assert.IsType<MirDereferenceAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]).IsWritable);
+		Assert.True(MirStructuralVerifier.IsValid(graph, MirCallEffects.Analyze(context)));
+	}
+
+	/// <summary>
 	/// Receiver writes use the callee's synthetic parameter slot zero,
 	/// not the first declared argument. Forwarding an implicit receiver
 	/// through another selected extension retains the receiver ordinal.

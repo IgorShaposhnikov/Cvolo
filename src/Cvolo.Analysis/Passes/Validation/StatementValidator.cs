@@ -1042,6 +1042,18 @@ internal sealed class StatementValidator(
 				initializerType = ptr.ReferencedType;
 			}
 
+			// Publish the selected scalar reference read at the typed local
+			// boundary, including when no numeric conversion is required.
+			var readsReference = !isTryCall && originalInitializerType is PointerTypeSymbol
+				&& resolvedType is not null && resolvedType is not PointerTypeSymbol
+				&& initializerType is not null && ScalarPrimitiveFacts.IsScalar(initializerType.Identity)
+				&& ScalarPrimitiveFacts.IsScalar(resolvedType.Identity);
+			if (readsReference && resolvedType!.Equals(initializerType))
+			{
+				context.ResolvedValueConversions[varDecl] = new BinaryOperandConversion(originalInitializerType!, initializerType!, resolvedType,
+					Dereference: true, BinaryNumericConversionKind.None);
+			}
+
 			if (resolvedType != null && initializerType != null && !resolvedType.Equals(initializerType))
 			{
 				var currentFileContext = context.FileContexts[context.CurrentUnit!];
@@ -1056,9 +1068,18 @@ internal sealed class StatementValidator(
 					varDecl.Initializer,
 					context);
 
-				if (!isTryCall && isImplicitConversion && ReferenceEquals(originalInitializerType, initializerType)
-					&& NumericConversionSemantics.DescribeAcceptedConversion(initializerType, resolvedType) is { } conversion)
-					context.ResolvedValueConversions[varDecl] = conversion;
+				if (!isTryCall && isImplicitConversion && NumericConversionSemantics.DescribeAcceptedConversion(initializerType, resolvedType) is { } conversion)
+				{
+					if (readsReference)
+					{
+						context.ResolvedValueConversions[varDecl] = new BinaryOperandConversion(originalInitializerType!, initializerType, resolvedType,
+							Dereference: true, conversion.NumericKind);
+					}
+					else if (ReferenceEquals(originalInitializerType, initializerType))
+					{
+						context.ResolvedValueConversions[varDecl] = conversion;
+					}
+				}
 
 				if (initializerType.Equals(TypeSymbol.Null) && _validation.UnsafeDepth > 0)
 				{
