@@ -338,6 +338,7 @@ public sealed class TryCatchRewriter(
 			DeferredAction = block.DeferredAction,
 			IsDeferRegistration = block.IsDeferRegistration,
 			IsFinallyExitCopy = block.IsFinallyExitCopy,
+			CleanupExit = block.CleanupExit,
 			StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 		};
 	}

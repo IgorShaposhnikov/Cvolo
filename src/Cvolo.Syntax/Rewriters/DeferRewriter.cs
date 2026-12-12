@@ -404,6 +404,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			DeferredAction = block.DeferredAction,
 			IsDeferRegistration = block.IsDeferRegistration,
 				IsFinallyExitCopy = block.IsFinallyExitCopy,
+				CleanupExit = block.CleanupExit,
 				StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 		};
 	}
@@ -761,7 +762,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 
 		var spliced = new List<SyntaxNode>();
 		var preDecls = new List<SyntaxNode>();
-		ReturnStatementSyntax exit = ret;
+		var exit = new ReturnStatementSyntax(ret.Span, ret.Expression) { CleanupOrigin = ret.CleanupOrigin ?? ret };
 
 		var hasSelectedFinally = _registryStack.Any(registry => registry.IsSelectedFinally);
 		if (ret.Expression is not null
@@ -782,7 +783,7 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 			// its handler-local registrations without treating the arrow tail
 			// as a callable exit, then splice the enclosing exit actions.
 			preDecls.Add(selectedCatch ? Rewrite(declaration) : declaration);
-			exit = new ReturnStatementSyntax(ret.Span, new IdentifierExpressionSyntax(exprSpan, tempName));
+			exit = new ReturnStatementSyntax(ret.Span, new IdentifierExpressionSyntax(exprSpan, tempName)) { CleanupOrigin = ret.CleanupOrigin ?? ret };
 		}
 
 		// LIFO: innermost scope first, down to the function-body root (index 0).
@@ -794,7 +795,10 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 
 			var reversed = defers.ToList();
 			reversed.Reverse();
-			spliced.AddRange(reversed.Select(action => CloneExitAction(action, _registryStack[i].IsSelectedFinally)));
+			foreach (var action in reversed)
+			{
+				spliced.Add(CloneExitAction(action, _registryStack[i].IsSelectedFinally, new CleanupExitSite(exit.CleanupOrigin!, spliced.Count)));
+			}
 		}
 
 		spliced.Add(exit);
@@ -861,7 +865,10 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 
 			var reversed = defers.ToList();
 			reversed.Reverse();
-			spliced.AddRange(reversed.Select(action => CloneExitAction(action, _registryStack[i].IsSelectedFinally)));
+			foreach (var action in reversed)
+			{
+				spliced.Add(CloneExitAction(action, _registryStack[i].IsSelectedFinally, new CleanupExitSite(exitStmt, spliced.Count)));
+			}
 		}
 
 		spliced.Add(exitStmt);
@@ -884,13 +891,20 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 	/// Preserves the distinction between an ordinary defer exit copy and
 	/// the lexical finally already represented by its selected try.
 	/// </summary>
-	private SyntaxNode CloneExitAction(SyntaxNode action, bool isFinally)
+	private SyntaxNode CloneExitAction(SyntaxNode action, bool isFinally, CleanupExitSite exit)
 	{
 		var clone = CloneNode(action);
-		if (isFinally && clone is BlockStatementSyntax block)
-			return new BlockStatementSyntax(block.Span, block.Statements) { IsFinallyExitCopy = true };
+		if (clone is not BlockStatementSyntax block)
+			return clone;
 
-		return clone;
+		return new BlockStatementSyntax(block.Span, block.Statements)
+		{
+			DeferredAction = isFinally ? null : block.DeferredAction,
+			IsDeferRegistration = block.IsDeferRegistration,
+			IsFinallyExitCopy = isFinally || block.IsFinallyExitCopy,
+			CleanupExit = exit,
+			StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
+		};
 	}
 
 	private SyntaxNode CloneNode(SyntaxNode node)
@@ -898,12 +912,13 @@ public sealed class DeferRewriter(DiagnosticBag diagnostics, CompilationContext 
 		return node switch
 		{
 			ExpressionStatementSyntax exprStmt => new ExpressionStatementSyntax(exprStmt.Span, CloneExpression(exprStmt.Expression)),
-			ReturnStatementSyntax ret => new ReturnStatementSyntax(ret.Span, ret.Expression != null ? CloneExpression(ret.Expression) : null),
+			ReturnStatementSyntax ret => new ReturnStatementSyntax(ret.Span, ret.Expression != null ? CloneExpression(ret.Expression) : null) { CleanupOrigin = ret.CleanupOrigin },
 			BlockStatementSyntax block => new BlockStatementSyntax(block.Span, block.Statements.Select(CloneNode).ToList())
 			{
 				DeferredAction = block.DeferredAction,
 				IsDeferRegistration = block.IsDeferRegistration,
 				IsFinallyExitCopy = block.IsFinallyExitCopy,
+				CleanupExit = block.CleanupExit,
 				StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 			},
 			IfStatementSyntax ifStmt => CloneIf(ifStmt),

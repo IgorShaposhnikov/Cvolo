@@ -843,6 +843,11 @@ internal static class MirStructuralVerifier
 						|| block.Terminator is MirResumeCleanup resume && resume.Action == completed)))
 					return false;
 
+				if (edge.CleanupBoundary is { } boundary && (!ReferenceEquals(boundary.Transfer.Revision, body.SourceRevision)
+					|| boundary.Transfer.Ordinal < 0 || boundary.Ordinal < 0 || edge.CompletedScope is not null
+					|| block.Terminator is not (MirGoto { SourceJump: null } or MirEnterCleanup)))
+					return false;
+
 				var parameters = body.Blocks[edge.Target.Ordinal].Instructions.TakeWhile(instruction => instruction is MirBlockParameter)
 					.Cast<MirBlockParameter>().ToArray();
 				if (edge.Arguments.Length != parameters.Length)

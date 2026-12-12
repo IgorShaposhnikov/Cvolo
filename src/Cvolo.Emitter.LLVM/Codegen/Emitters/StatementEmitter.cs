@@ -163,6 +163,10 @@ internal sealed class StatementEmitter(
 	/// </summary>
 	private void EmitStatementCore(SyntaxNode stmt)
 	{
+		if (stmt is BlockStatementSyntax { CleanupExit: { } boundary }
+			&& Function.RoutedHeapReleases?.GetValueOrDefault(boundary) is { } releases)
+			EmitRoutedHeapCleanup(releases);
+
 		switch (stmt)
 		{
 			case ReturnStatementSyntax ret:
@@ -1582,6 +1586,23 @@ internal sealed class StatementEmitter(
 			throw new InvalidOperationException("Verified normal cleanup does not match lexical storage order.");
 
 		cleanup.EmitScopeCleanup(Function, selected);
+	}
+
+	/// <summary>
+	/// Runs one checked intermediate edge before its next action, not
+	/// inside the action or after its drain. The runtime flags also guard
+	/// later compatibility cleanup on the same executed path.
+	/// </summary>
+	private void EmitRoutedHeapCleanup(VerifiedHeapCleanupBoundary boundary)
+	{
+		var names = boundary.Owners.Select(owner => owner.Name).ToArray();
+		var active = Function.LexicalBlocks.SelectMany(block => block).ToHashSet(StringComparer.Ordinal);
+		if (names.Distinct(StringComparer.Ordinal).Count() != names.Length
+			|| names.Any(name => !active.Contains(name) || !Function.Locals.ContainsKey(name) || !Function.LiveFlags.ContainsKey(name))
+			|| !names.Where(Function.HeapAllocatedVars.Contains).SequenceEqual(boundary.ReleasedBackings.Select(owner => owner.Name)))
+			throw new InvalidOperationException("Verified routed cleanup does not match acquired lexical owners.");
+
+		cleanup.EmitScopeCleanup(Function, names.Reverse());
 	}
 
 	/// <summary>

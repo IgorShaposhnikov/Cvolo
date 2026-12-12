@@ -833,8 +833,9 @@ public sealed partial class BindingContext
 			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects) is MirLoweredBody lowered
 				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection
 				&& ProjectVerifiedDirectJumps(publication, lowered.Body) is { } jumps
-				&& ProjectVerifiedScopeCompletions(publication, lowered.Body) is { } completions)
-				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps, completions));
+				&& ProjectVerifiedScopeCompletions(publication, lowered.Body) is { } completions
+				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration) is { } boundaries)
+				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps, completions, boundaries));
 		}
 
 		// Post-binding lowering preserves the original plan and syntax
@@ -849,9 +850,8 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Direct jumps have one checked edge. Source identities only locate
-	/// that edge; the elaborated program supplies its ordered releases.
-	/// A routed exit is deliberately not projected as a single edge.
+	/// The final jump edge supplies its own releases, independently of
+	/// any intermediate cleanup boundaries on the same source transfer.
 	/// </summary>
 	private static IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? ProjectVerifiedDirectJumps(ScalarHirBuilder.Publication publication, MirBody graph)
 	{
@@ -873,6 +873,99 @@ public sealed partial class BindingContext
 			var released = ProjectBackingReleases(publication, graph, jump.Edge.CleanupOperations);
 			if (released is null || !result.TryAdd(syntax, released))
 				return null;
+		}
+
+		return result.ToImmutable();
+	}
+
+	/// <summary>
+	/// Projects the ordered, verified obligations at explicit transfer
+	/// boundaries before the next cleanup group. The source splice must
+	/// retain the exact transfer and group identity. No terminal release
+	/// is moved across an action, even when the action body is shared.
+	/// </summary>
+	private static IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary>? ProjectVerifiedCleanupBoundaries(
+		ScalarHirBuilder.Publication publication, MirBody graph, FunctionDeclarationSyntax declaration)
+	{
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision) || declaration.Body is null)
+			return null;
+
+		var copies = new HashSet<CleanupExitSite>();
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(declaration.Body);
+		while (pending.TryPop(out var node))
+		{
+			if (node is LambdaExpressionSyntax)
+				continue;
+
+			if (node is BlockStatementSyntax { CleanupExit: { } site })
+				copies.Add(site);
+
+			foreach (var child in node.GetChildren())
+			{
+				pending.Push(child);
+			}
+		}
+
+		var result = ImmutableDictionary.CreateBuilder<CleanupExitSite, VerifiedHeapCleanupBoundary>();
+		var empty = new HashSet<CleanupExitSite>();
+		foreach (var block in graph.Blocks)
+		{
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				if (edge.CleanupBoundary is not { } boundary)
+					continue;
+
+				var releases = ProjectBackingReleases(publication, graph, edge.CleanupOperations);
+				if (releases is null)
+					return null;
+
+				var returned = publication.HeapReturnSites.GetValueOrDefault(boundary.Transfer)?.Syntax;
+				SyntaxNode? transfer = returned?.CleanupOrigin ?? returned;
+				transfer ??= publication.HeapJumpSites.GetValueOrDefault(boundary.Transfer);
+				if (transfer is null || publication.Body.GetOperation(boundary.Transfer).Origin != block.Terminator.Origin)
+					return null;
+
+				var site = new CleanupExitSite(transfer, boundary.Ordinal);
+				if (releases.Count == 0)
+				{
+					if (result.ContainsKey(site))
+						return null;
+
+					empty.Add(site);
+					continue;
+				}
+
+				if (empty.Contains(site) || !copies.Contains(site))
+					return null;
+
+				var owners = new List<VariableDeclarationSyntax>();
+				var heapOwners = new List<VariableDeclarationSyntax>();
+				foreach (var obligation in graph.ExitCleanup.GetValueOrDefault(new MirExitSite(block.Id, edge.Target), []))
+				{
+					if (!obligation.DestroysValue || !publication.CleanupDeclarations.TryGetValue(obligation.Local, out var owner))
+						return null;
+
+					owners.Add(owner);
+					if (obligation.ReleasesBacking)
+						heapOwners.Add(owner);
+				}
+
+				if (!heapOwners.SequenceEqual(releases, ReferenceEqualityComparer.Instance))
+					return null;
+
+				var projection = new VerifiedHeapCleanupBoundary(owners.AsReadOnly(), releases);
+				if (result.TryGetValue(site, out var previous))
+				{
+					if (!previous.Owners.SequenceEqual(projection.Owners, ReferenceEqualityComparer.Instance)
+						|| !previous.ReleasedBackings.SequenceEqual(projection.ReleasedBackings, ReferenceEqualityComparer.Instance))
+						return null;
+				}
+				else
+				{
+					result.Add(site, projection);
+				}
+			}
 		}
 
 		return result.ToImmutable();

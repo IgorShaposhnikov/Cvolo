@@ -117,6 +117,11 @@ internal sealed class FunctionCodegenContext
 	/// </summary>
 	public IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>? NormalHeapScopeReleases { get; set; }
 
+	/// <summary>
+	/// Verified intermediate release programs indexed by source splice.
+	/// </summary>
+	public IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary>? RoutedHeapReleases { get; set; }
+
 	/// <summary>Hidden native ABI sret destination for the current function, when present.</summary>
 	public LLVMValueRef? NativeSRetPointer { get; set; }
 	/// <summary>Resolved native ABI signature plan for the current function, when it crosses a native boundary.</summary>

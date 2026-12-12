@@ -152,6 +152,7 @@ public abstract class AstRewriterBase
 				DeferredAction = block.DeferredAction,
 				IsDeferRegistration = block.IsDeferRegistration,
 				IsFinallyExitCopy = block.IsFinallyExitCopy,
+				CleanupExit = block.CleanupExit,
 				StreamInterpolationSegmentCount = block.StreamInterpolationSegmentCount
 			};
 		}
@@ -190,7 +191,7 @@ public abstract class AstRewriterBase
 		if (node is ReturnStatementSyntax ret)
 		{
 			var rewrittenExpr = ret.Expression != null ? (ExpressionSyntax)Rewrite(ret.Expression) : null;
-			return new ReturnStatementSyntax(ret.Span, rewrittenExpr);
+			return new ReturnStatementSyntax(ret.Span, rewrittenExpr) { CleanupOrigin = ret.CleanupOrigin };
 		}
 
 		if (node is BreakStatementSyntax brk)

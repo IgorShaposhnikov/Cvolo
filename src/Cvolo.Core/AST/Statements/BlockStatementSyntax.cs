@@ -24,6 +24,12 @@ public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode
 	public bool IsFinallyExitCopy { get; init; }
 
 	/// <summary>
+	/// Identifies the original explicit transfer and the action boundary
+	/// within its splice. This does not authorize any ownership operation.
+	/// </summary>
+	public CleanupExitSite? CleanupExit { get; init; }
+
+	/// <summary>
 	/// Number of source segments in a syntactically expanded streaming interpolation.
 	/// Null denotes an ordinary block; no overload or formatting decision is encoded here.
 	/// </summary>
@@ -31,6 +37,12 @@ public sealed class BlockStatementSyntax(TextSpan span, IReadOnlyList<SyntaxNode
 
 	public override IEnumerable<SyntaxNode> GetChildren() => Statements;
 }
+
+/// <summary>
+/// Exact source transfer and zero-based cleanup group position.
+/// A counted or stacked drain occupies one boundary, not one per pop.
+/// </summary>
+public sealed record CleanupExitSite(SyntaxNode Transfer, int Ordinal);
 
 /// <summary>
 /// Identity shared by one source defer and its legacy splices. Capture

@@ -46,6 +46,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private readonly Dictionary<string, SyntaxNode> _inferenceLocalNames = new(StringComparer.Ordinal);
 	private bool _replayingHeapReturnSuffix;
 	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _heapOwners = [];
+	private readonly Dictionary<HirLocalId, VariableDeclarationSyntax> _cleanupDeclarations = [];
 	private readonly Dictionary<HirOperationId, HeapReturnSite> _heapReturnSites = [];
 	private readonly Dictionary<HirOperationId, SyntaxNode> _heapJumpSites = [];
 
@@ -70,6 +71,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		/// are not semantic operands of HIR and never authorize retention.
 		/// </summary>
 		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> HeapOwners { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
+		internal ImmutableDictionary<HirLocalId, VariableDeclarationSyntax> CleanupDeclarations { get; init; } = ImmutableDictionary<HirLocalId, VariableDeclarationSyntax>.Empty;
 		internal ImmutableDictionary<HirOperationId, HeapReturnSite> HeapReturnSites { get; init; } = ImmutableDictionary<HirOperationId, HeapReturnSite>.Empty;
 		internal ImmutableDictionary<HirOperationId, SyntaxNode> HeapJumpSites { get; init; } = ImmutableDictionary<HirOperationId, SyntaxNode>.Empty;
 
@@ -98,6 +100,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_nestedBodies.ToImmutableDictionary(ReferenceEqualityComparer.Instance))
 		{
 			HeapOwners = _heapOwners.ToImmutableDictionary(),
+			CleanupDeclarations = _cleanupDeclarations.ToImmutableDictionary(),
 			HeapReturnSites = _heapReturnSites.ToImmutableDictionary(),
 			HeapJumpSites = _heapJumpSites.ToImmutableDictionary()
 		};
@@ -1077,6 +1080,10 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			return false;
 
 		_locals.Add(local);
+		if ((_directHeapReturns is not null || inferBackingTransfers) && syntax is VariableDeclarationSyntax declaration
+			&& (isHeapAllocated || IsOwnedStorage(type)))
+			_cleanupDeclarations.Add(local.Id, declaration);
+
 		return true;
 	}
 

@@ -455,7 +455,7 @@ internal sealed class MirLowerer
 
 		MirValueId? value = returned.Value is { } operand ? LowerValue(operand) : null;
 		var actions = _exitFrames.AsEnumerable().Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse());
-		value = RouteThroughCleanups(actions, returned.Origin, value, value.HasValue ? _source.Signature.ReturnType : null);
+		value = RouteThroughCleanups(actions, returned.Origin, value, value.HasValue ? _source.Signature.ReturnType : null, returned.Id);
 		if (_builder.Current is not null)
 		{
 			var transferredBackings = ImmutableArray.CreateBuilder<MirPlaceId>(returned.TransferredBackings.Length);
@@ -547,7 +547,7 @@ internal sealed class MirLowerer
 	/// the action, if any. The shared body is lowered on first invocation
 	/// so a nonreturning action never manufactures a normal continuation.
 	/// </summary>
-	private MirValueId? RouteThroughCleanups(IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	private MirValueId? RouteThroughCleanups(IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type, HirOperationId? transfer = null)
 	{
 		if (staged.HasValue != (type is not null))
 			throw new InvalidOperationException("Cleanup continuation requires an exact staged type.");
@@ -555,25 +555,27 @@ internal sealed class MirLowerer
 		var ordered = actions.ToArray();
 		var stacks = ordered.Where(action => action.Plan.IsStacked).ToLookup(action => action.Owner);
 		var drained = new HashSet<HirRegionId>();
+		var ordinal = 0;
 		foreach (var action in ordered)
 		{
 			if (action.Plan.IsStacked)
 			{
 				if (drained.Add(action.Owner))
-					staged = DrainStackedActions(action.Owner, stacks[action.Owner], origin, staged, type);
+					staged = DrainStackedActions(action.Owner, stacks[action.Owner], origin, staged, type, NextBoundary());
 
 				continue;
 			}
 
 			if (action.Plan.IsCounted)
 			{
-				staged = DrainCountedAction(action, origin, staged, type);
+				staged = DrainCountedAction(action, origin, staged, type, NextBoundary());
 				continue;
 			}
 
 			PrepareCleanup(action);
 			var invocation = _builder.Current ?? throw new InvalidOperationException("Cleanup invocation requires an open block.");
-			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, _builder.Edge(action.Plan.Entry), staged));
+			var entry = _builder.Edge(action.Plan.Entry) with { CleanupBoundary = NextBoundary() };
+			_builder.Terminate(new MirEnterCleanup(origin, action.Plan.Scope, entry, staged));
 			if (action.Resume is null)
 				return null;
 
@@ -585,6 +587,11 @@ internal sealed class MirLowerer
 		}
 
 		return staged;
+
+		MirCleanupBoundary? NextBoundary()
+		{
+			return transfer is { } site ? new MirCleanupBoundary(site, ordinal++) : null;
+		}
 	}
 
 	/// <summary>
@@ -592,13 +599,13 @@ internal sealed class MirLowerer
 	/// every invocation. No return expression or action registration is
 	/// evaluated again. The empty edge alone completes the drain.
 	/// </summary>
-	private MirValueId? DrainCountedAction(CleanupAction action, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	private MirValueId? DrainCountedAction(CleanupAction action, HirOrigin origin, MirValueId? staged, TypeIdentity? type, MirCleanupBoundary? boundary)
 	{
 		PrepareCleanup(action);
 		var check = _builder.CreateBlock(action.Owner);
 		var invoke = _builder.CreateBlock(action.Owner);
 		var done = _builder.CreateBlock(action.Owner);
-		Goto(origin, check, staged);
+		Goto(origin, check, staged, boundary: boundary);
 
 		_builder.SelectBlock(check);
 		MirValueId? parameter = type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
@@ -627,7 +634,7 @@ internal sealed class MirLowerer
 	/// invocation returns to the same dispatch with the staged value;
 	/// only the empty stack permits the owner exit to continue.
 	/// </summary>
-	private MirValueId? DrainStackedActions(HirRegionId owner, IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type)
+	private MirValueId? DrainStackedActions(HirRegionId owner, IEnumerable<CleanupAction> actions, HirOrigin origin, MirValueId? staged, TypeIdentity? type, MirCleanupBoundary? boundary)
 	{
 		var check = _builder.CreateBlock(owner);
 		var done = _builder.CreateBlock(owner);
@@ -636,7 +643,7 @@ internal sealed class MirLowerer
 		{
 			PrepareCleanup(action);
 		}
-		Goto(origin, check, staged);
+		Goto(origin, check, staged, boundary: boundary);
 
 		_builder.SelectBlock(check);
 		MirValueId? parameter = type is null ? null : _builder.AppendValue(new MirBlockParameter(origin, type));
@@ -1613,13 +1620,13 @@ internal sealed class MirLowerer
 			throw Unsupported(jump);
 
 		var actions = _exitFrames.Skip(target.FrameDepth).Reverse().SelectMany(frame => frame.Actions.AsEnumerable().Reverse()).ToArray();
-		RouteThroughCleanups(actions, jump.Origin, null, null);
+		RouteThroughCleanups(actions, jump.Origin, null, null, jump.Id);
 		if (_builder.Current is not null)
 		{
 			var destination = jump.IsContinue ? ContinueDestination(target) : BreakDestination(target);
 			_builder.Terminate(new MirGoto(jump.Origin, _builder.Edge(destination))
 			{
-				SourceJump = actions.Length == 0 ? jump.Id : null
+				SourceJump = jump.Id
 			});
 		}
 	}
@@ -1944,7 +1951,7 @@ internal sealed class MirLowerer
 		}
 	}
 
-	private void Goto(HirOrigin origin, MirBlockId target, MirValueId? value = null, HirRegion? completedScope = null)
+	private void Goto(HirOrigin origin, MirBlockId target, MirValueId? value = null, HirRegion? completedScope = null, MirCleanupBoundary? boundary = null)
 	{
 		var edge = _builder.Edge(target);
 		if (value is { } argument)
@@ -1953,7 +1960,7 @@ internal sealed class MirLowerer
 		if (completedScope is not null)
 			edge = MarkNormalCompletion(edge, completedScope);
 
-		_builder.Terminate(new MirGoto(origin, edge));
+		_builder.Terminate(new MirGoto(origin, edge with { CleanupBoundary = boundary }));
 	}
 
 	/// <summary>

@@ -84,12 +84,20 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 
 /// <summary>
 /// Readonly compatibility projection for one verified callable. Direct
-/// jumps and normal scope completion use their own edge obligations.
-/// Multi-edge routed exits are not represented as a single source jump.
+/// jumps, normal scope completion and intermediate cleanup boundaries
+/// each use their own edge obligations.
 /// </summary>
 public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> Returns,
 	IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> DirectJumpReleases,
-	IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> NormalScopeReleases);
+	IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> NormalScopeReleases,
+	IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary> RoutedReleases);
+
+/// <summary>
+/// Exact ordered local cleanup of one intermediate edge, including
+/// stack owners accompanying a verified heap release.
+/// </summary>
+public sealed record VerifiedHeapCleanupBoundary(IReadOnlyList<VariableDeclarationSyntax> Owners,
+	IReadOnlyList<VariableDeclarationSyntax> ReleasedBackings);
 
 /// <summary>
 /// One normal lexical completion, keyed by its exact heap declaration

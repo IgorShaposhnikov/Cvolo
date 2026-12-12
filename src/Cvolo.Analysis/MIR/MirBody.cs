@@ -444,14 +444,25 @@ internal sealed record MirEdge(MirBlockId Target, ImmutableArray<HirRegionId> Ex
 	/// for the source backend adapter. Cleanup still belongs to this edge.
 	/// </summary>
 	internal HirRegionId? CompletedScope { get; init; }
+
+	/// <summary>
+	/// Explicit transfer boundary before entering the next cleanup group.
+	/// The edge program remains the sole source of release obligations.
+	/// </summary>
+	internal MirCleanupBoundary? CleanupBoundary { get; init; }
 }
+
+/// <summary>
+/// Revision-local identity of the entry into one explicit exit action.
+/// </summary>
+internal sealed record MirCleanupBoundary(HirOperationId Transfer, int Ordinal);
 
 internal abstract record MirTerminator(HirOrigin Origin);
 internal sealed record MirGoto(HirOrigin Origin, MirEdge Edge) : MirTerminator(Origin)
 {
 	/// <summary>
-	/// Source jump identity for the direct, unrouted compatibility edge.
-	/// Routed cleanup may discharge owners on several different edges.
+	/// Source jump identity of the final transfer edge. Earlier cleanup
+	/// boundaries are recorded on their own edges.
 	/// </summary>
 	internal HirOperationId? SourceJump { get; init; }
 }

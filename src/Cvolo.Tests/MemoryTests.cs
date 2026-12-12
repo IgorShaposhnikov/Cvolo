@@ -964,6 +964,49 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The inner owner's backing is discharged before the outer action,
+	/// independently of the final return or loop jump edge.
+	/// </summary>
+	[Theory]
+	[InlineData("Build", 1)]
+	[InlineData("Run", 2)]
+	public void VerifiedRoutedCleanupReleasesBeforeNextAction(string functionName, int count)
+	{
+		var (_, context) = AnalyzeProject("Memory/RoutedOuterOwnerCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == functionName);
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[lowered];
+		Assert.Equal(count, plan.RoutedReleases.Count);
+		foreach (var (site, boundary) in plan.RoutedReleases)
+		{
+			Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
+			Assert.Equal(functionName == "Build" ? 1 : 0, site.Ordinal);
+			Assert.Contains(Descendants(lowered.Body!), node => node is BlockStatementSyntax block && block.CleanupExit == site);
+		}
+
+		if (functionName == "Run")
+		{
+			Assert.Equal(2, plan.DirectJumpReleases.Count);
+			Assert.All(plan.DirectJumpReleases.Values, releases => Assert.Equal("iteration", Assert.Single(releases).Name));
+		}
+
+		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
+		{
+			yield return node;
+			foreach (var child in node.GetChildren())
+			{
+				foreach (var descendant in Descendants(child))
+				{
+					yield return descendant;
+				}
+			}
+		}
+	}
+
+	/// <summary>
 	/// A changed terminal owner selection cannot be projected for LLVM even
 	/// when the original body has a valid independent MIR publication.
 	/// </summary>
@@ -1163,6 +1206,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("ConsoleHeapReturnCleanup", "-O3", "100\n90\n10\n30\n80\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O0", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
 	[InlineData("InferredAggregateDeferHeapReturnCleanup", "-O3", "90\n10\n2\n13\n12\n11\n3\n1\n90\n10\n21\n31\n32\n33\n22\n23\n90\n20\n53\n52\n51\n43\n42\n41\n90\n30")]
+	[InlineData("RoutedOuterOwnerCleanup", "-O0", "80\n70\n60\n90\n10\n80\n70\n60\n90\n10\n40\n50\n60\n40\n50\n60\n90\n20")]
+	[InlineData("RoutedOuterOwnerCleanup", "-O3", "80\n70\n60\n90\n10\n80\n70\n60\n90\n10\n40\n50\n60\n40\n50\n60\n90\n20")]
 	[InlineData("RoutedActionHeapCleanup", "-O0", "80\n70\n90\n10\n80\n70\n90\n10")]
 	[InlineData("RoutedActionHeapCleanup", "-O3", "80\n70\n90\n10\n80\n70\n90\n10")]
 	[InlineData("InferredDeferHeapReturnCleanup", "-O0", "80\n70\n90\n10")]
