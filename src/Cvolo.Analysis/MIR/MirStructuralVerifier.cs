@@ -86,7 +86,10 @@ internal static class MirStructuralVerifier
 			var place = instruction switch
 			{
 				MirBorrow borrow => borrow.Place,
-				MirInvoke call => call.Receiver,
+				// The selected closed method cannot retain its receiver.
+				// Its direct place access is not a backing exposure. The
+				// activation verifier independently checks actual origins.
+				MirInvoke call when !effects.ProvesBackingPreservingCall(body, call) => call.Receiver,
 				MirIteratorInvoke iterator => iterator.Receiver,
 				MirSliceView view => view.Array,
 				_ => (MirPlaceId?)null
@@ -95,9 +98,10 @@ internal static class MirStructuralVerifier
 				exposed.Add(direct.Local);
 		}
 
-		// The admitted operation set below cannot convert a direct scalar
-		// field access into a reference. Indirect exposure is also checked
-		// against the converged origins during activation verification.
+		// Direct scalar field access and selected non-retaining receiver
+		// calls do not publish a backing. Explicit loans and opaque
+		// receivers remain excluded; indirect exposure is also checked
+		// against converged origins during activation verification.
 		var candidates = instructions.OfType<MirHeapReserve>().Where(reserve => !exposed.Contains(reserve.Local) && (reserve.Kind switch
 		{
 			HirHeapKind.Object => body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape

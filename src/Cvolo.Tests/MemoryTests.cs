@@ -90,6 +90,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueLambdaHeapCleanup", "alloc 1\nalloc 2\n9\n90\nfree 2\n10\nalloc 3\nalloc 4\n19\n80\nfree 4\n20\nalloc 5\nalloc 6\n29\n70\nfree 6\n30\nalloc 7\nalloc 8\n39\n60\nfree 8\n40")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "10\nalloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\n80\nfree 3\n20\nalloc 4\nalloc 5\n70\nfree 5\n21\nalloc 6\nalloc 7\n30\n60\nfree 7\n31\nalloc 8\nalloc 9\n40\n41\n50\nfree 9\n42")]
 	[InlineData("ExternalOpaqueHeapCleanup", "alloc 1\nalloc 2\n20\n90\nfree 2\n10\nalloc 3\n20\n80\nfree 3\n21\nalloc 4\nalloc 5\n21\n70\nfree 5\n30\nalloc 6\nalloc 7\n40\n21\n60\nfree 7\n41")]
+	[InlineData("PrivateBackingAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\nfree 3\n90\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n20\n60\n71\nfree 6\n21\nalloc 7\nalloc 8\nalloc 9\n30\n90\nfree 9\nfree 8\n31\nalloc 10\nalloc 11\nalloc 12\n40\n50\n60\nfree 12\n41")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -838,14 +839,15 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Direct scalar access preserves confinement, while a field loan
-	/// or a receiver is excluded from the independent release selection.
-	/// Unused slices carry a separate backing release obligation.
+	/// Direct scalar access and selected non-retaining methods preserve
+	/// confinement. An explicit field loan or opaque receiver does not
+	/// qualify. Unused slices carry their own backing release obligation.
 	/// </summary>
 	[Theory]
 	[InlineData("Accessed", "unused,independent")]
 	[InlineData("Borrowed", "independent")]
-	[InlineData("Receiver", "independent")]
+	[InlineData("Receiver", "independent,exposed")]
+	[InlineData("OpaqueReceiver", "independent")]
 	public void PrivateHeapReleasesDistinguishAccessFromExposure(string name, string expected)
 	{
 		var (_, context) = AnalyzeProject("Memory/PrivateBackingAccessCleanup.cvl");
@@ -2020,8 +2022,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueLambdaHeapCleanup", "-O3", "9\n90\n10\n19\n80\n20\n29\n70\n30\n39\n60\n40")]
 	[InlineData("ExternalOpaqueHeapCleanup", "-O0", "20\n90\n10\n20\n80\n21\n21\n70\n30\n40\n21\n60\n41")]
 	[InlineData("ExternalOpaqueHeapCleanup", "-O3", "20\n90\n10\n20\n80\n21\n21\n70\n30\n40\n21\n60\n41")]
-	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
-	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
+	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31\n40\n50\n60\n41")]
+	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31\n40\n50\n60\n41")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

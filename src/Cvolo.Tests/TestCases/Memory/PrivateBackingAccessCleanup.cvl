@@ -1,7 +1,8 @@
 /// <summary>
-/// Feature: Direct scalar field access does not expose backing storage.
-/// Independent objects and unused heap slices retain their own release
-/// obligations even when another owner is passed to an opaque call.
+/// Feature: Direct scalar field access and checked non-retaining
+/// receiver calls do not publish backing storage. Independent owners
+/// retain their release obligations across opaque calls; explicitly
+/// borrowed or opaque receiver backing remains unresolved.
 /// </summary>
 using System;
 
@@ -20,6 +21,16 @@ extension Point
 	int Read(ref this)
 	{
 		return X;
+	}
+
+	void SetX(refvar this, int value)
+	{
+		X = value;
+	}
+
+	void ObserveOpaque(ref this)
+	{
+		Console.WriteLine(X);
 	}
 }
 
@@ -71,10 +82,22 @@ unbound refvar Point Receiver()
 	var Point selected = heap Point { X: 30 };
 	var Point exposed = heap Point { X: 40 };
 	var Resource independent = heap Resource { Id: 50 };
+	exposed.SetX(40);
 	refvar retained = refvar selected;
 	Observe(refvar retained);
 	val value = exposed.Read();
 	independent.Id = independent.Id + value;
+	return retained;
+}
+
+unbound refvar Point OpaqueReceiver()
+{
+	var Point selected = heap Point { X: 40 };
+	var Point exposed = heap Point { X: 50 };
+	var Resource independent = heap Resource { Id: 60 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	exposed.ObserveOpaque();
 	return retained;
 }
 
@@ -86,5 +109,7 @@ int main()
 	Console.WriteLine(borrowed.X);
 	refvar receiver = Receiver();
 	Console.WriteLine(receiver.X);
+	refvar opaque = OpaqueReceiver();
+	Console.WriteLine(opaque.X);
 	return 0;
 }
