@@ -87,6 +87,73 @@ internal static class MirOperandUses
 	}
 
 	/// <summary>
+	/// Direct place operands, without recursively expanding their evaluated
+	/// value dependencies. A descriptor slot can be read without publishing
+	/// its address; consumers needing that distinction use both operand sets.
+	/// </summary>
+	internal static IEnumerable<MirPlaceId> Places(MirInstruction instruction)
+	{
+		return instruction switch
+		{
+			MirStringView view => [view.Storage],
+			MirRawAddress address => [address.Place],
+			MirRawUnionAddress address => [address.Receiver],
+			MirIteratorInvoke invoke => [invoke.Receiver],
+			MirInvoke { Receiver: { } receiver } => [receiver],
+			MirConstruct construct => [construct.Destination],
+			MirBeginConstructorReplacement begin => [begin.Destination],
+			MirConstructInto construct => [construct.Destination],
+			MirBorrow borrow => [borrow.Place],
+			MirRebindReference rebind => [rebind.Slot],
+			MirFieldAddress field => [field.Receiver],
+			MirPayloadAddress payload => [payload.Receiver],
+			MirIndexAddress index => [index.Receiver],
+			MirStageMove move => [move.Source],
+			MirIsLive query => [query.Array],
+			MirBeginReplacement begin => [begin.Destination],
+			MirDestroyOld destroy => [destroy.Destination],
+			MirInstallReplacement install => [install.Destination],
+			MirPublishReplacement publish => [publish.Destination],
+			MirSliceView view => [view.Array],
+			MirHeapInitializeField field => [field.Allocation],
+			MirHeapPublish publish => [publish.Allocation],
+			MirRead read => [read.Place],
+			MirStore store => [store.Place],
+			MirDeferRegister or MirFinallyActivate or MirTakeDeferOwner or MirIntegerConstant or MirBooleanConstant
+				or MirFloatingConstant or MirBlockParameter or MirCleanupValue or MirEnumConstant or MirEnumUnary
+				or MirEnumBinary or MirEnumTest or MirResultValue or MirResultPayload or MirTypeDescriptor or MirStringConstant
+				or MirStringComparison or MirRawNull or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
+				or MirRawUnionValue or MirNativeInvoke or MirBoundMethodDelegate or MirLambda or MirDelegateInvoke
+				or MirIntrinsic or MirFormatPart or MirFormatSink or MirFormatText or MirInlineAsm or MirIntegerConvert
+				or MirFloatingConvert or MirScalarUnary or MirScalarBinary or MirOptionPayload or MirVariantTest
+				or MirPatternPayload or MirValueField or MirOptionalInvoke or MirInvoke or MirQualifyReference
+				or MirDereferenceAddress or MirStructValue or MirArrayValue or MirTaggedValue or MirDiscardOwner
+				or MirSliceLength or MirSliceAddress or MirHeapReserve or MirInitialize or MirStorageBegin
+				or MirCharacterConstant or MirDefaultConstant or MirFormDefault or MirConstructionAddress
+				or MirLocalAddress or MirDeferCaptureAddress or MirGlobalAddress or MirFunctionDelegate or MirNativeFunctionAddress => [],
+			_ => throw new InvalidOperationException("Unclassified MIR place uses.")
+		};
+	}
+
+	/// <summary>
+	/// Direct place operands at control-flow boundaries.
+	/// </summary>
+	internal static IEnumerable<MirPlaceId> Places(MirTerminator terminator)
+	{
+		return terminator switch
+		{
+			MirLiveBranch live => [live.Place],
+			MirIndexConflictBranch conflict => [conflict.Place],
+			MirArrayIterationBranch iteration => [iteration.Array],
+			MirReturn returned => returned.TransferredBackings,
+			MirBranch or MirResultBranch or MirEnterCleanup or MirBoundsBranch or MirIntegerBranch or MirFloatCastBranch
+				or MirSliceBoundsBranch or MirSliceIterationBranch or MirSwitch or MirOptionBranch or MirGoto
+				or MirDeferPending or MirDeferDispatch or MirResumeCleanup or MirTrap => [],
+			_ => throw new InvalidOperationException("Unclassified MIR terminator place uses.")
+		};
+	}
+
+	/// <summary>
 	/// Values evaluated by the terminator itself. Edge arguments belong to
 	/// individual feasible edges; a cleanup resume does not reuse the
 	/// suspended ordinary value from its invocation.

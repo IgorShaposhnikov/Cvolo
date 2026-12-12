@@ -9,6 +9,8 @@ Authority: INC 11.7 v0.5.0, §6, §§8, 16, 27 and 41; Work Package 11.7; D01a p
 - Prepared successor `32eb916a2d71ce2574feb443eb69ba76290f441e` extends selected opaque callback and iterator boundaries and physical traces; it had not been built or tested at inspection.
 - The source references below were inspected at the verified baseline unless otherwise stated. The successful workflow is corpus evidence; no exhaustive bound-form inventory, individual TRX audit, local build, sanitizer run or benchmark was performed here.
 
+- Verified successor: `6644db89f849b97b8bdcde19aac42ee933e36755` passed all twelve jobs in [CI #981](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49012515851), including the compiler group containing the receiver replacement and constructor argument order regressions. CI #980 was cancelled only for compiler shard 1/8; #981 supplies the full successor evidence.
+
 ## D01a evidence ledger
 
 | Gate | Existing source and test evidence | Remaining obligation |
@@ -41,7 +43,13 @@ The explicit and contextual struct initializer paths wrote the pointer returned 
 
 The existing `BoundMirConstructorReplacement` source and 11.7 §35 require the old owner to remain live while explicit constructor arguments are evaluated; the selected constructor itself runs after the old destruction. At `a5aa68a53fc1d7fcde831d8a442a5bdb2f6caa28`, the LLVM in-place assignment adapter instead called old cleanup before entering `CallEmitter.Emit`, which evaluates arguments internally. For a live local with old ID 1, two observable arguments and replacement ID 6, the source inspection predicts old drop before both argument events rather than after them. The new exact trace oracle requires argument events 101 and 103, old drop 2001, construction 1006, and final drop 2006 in that order (after the initial construction).
 
-The existing call argument lowering now accepts an explicit constructor replacement continuation, executed immediately before the selected constructor invocation. Local, field, fixed/dynamic array and other already supported destination paths reuse their existing cleanup plans. Array indices remain evaluated once, and the live flag is read for old cleanup after argument staging; the installed array slot is published after the constructor. The new `ConstructorReplacementEvaluationOrder` O0/O3 cases cover local, field and both array selection forms. No existing expectations are changed. Native verification is pending; this does not establish every borrowed destination, nonreturning constructor or unsupported receiver authority.
+The existing call argument lowering now accepts an explicit constructor replacement continuation, executed immediately before the selected constructor invocation. Local, field, fixed/dynamic array and other already supported destination paths reuse their existing cleanup plans. Array indices remain evaluated once, and the live flag is read for old cleanup after argument staging; the installed array slot is published after the constructor. The new `ConstructorReplacementEvaluationOrder` O0/O3 cases cover local, field and both array selection forms. No existing expectations are changed. Native O0/O3 verification is covered by successful CI #981; this does not establish every borrowed destination, nonreturning constructor or unsupported receiver authority.
+
+## S6 independent scalar array backing
+
+At `6644db89f849b97b8bdcde19aac42ee933e36755`, release-only candidate discovery excluded every heap array with a local address, even when the descriptor was used exclusively for checked scalar indexing, length or value iteration. It also could not publish a partial release for a call-free joined return when no call-effect evidence had been initialized.
+
+The verified MIR use sets now distinguish direct descriptor slot reads and confined scalar operations from address publication, descriptor transport, element loans and edge forwarding. Candidate selection still feeds the existing fixed-point activation and exact source projection; it does not authorize a transfer or a new cleanup route. The call-free fallback initializes the same revision-local evidence before attempting the independent release query. `PrivateScalarArrayCleanup` checks exact selected owners and lowered callable identity, O0/O3 semantic traces and physical allocation/free identities. The opaque element loan and ambiguous returned owners intentionally remain outside this release proof. Verification of the new cases is pending. No blanket compatibility suppression is removed by this bounded extension.
 
 ## Physical evidence (S6 / A12)
 

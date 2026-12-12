@@ -620,8 +620,14 @@ public sealed partial class BindingContext
 
 		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
 		{
-			if (privateReleaseInput is { } input && MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
-				_privateReleaseInputs[declaration] = input;
+			if (privateReleaseInput is { } input)
+			{
+				// A body without explicit calls can still have a joined
+				// return origin and independent backing obligations.
+				effects ??= MirCallEffects.Analyze(this);
+				if (MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
+					_privateReleaseInputs[declaration] = input;
+			}
 
 			return false;
 		}

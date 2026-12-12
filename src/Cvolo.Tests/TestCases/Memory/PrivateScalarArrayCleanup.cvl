@@ -1,0 +1,88 @@
+/// <summary>
+/// Feature: Independent heap array backing is released after confined
+/// scalar indexing, length reads and value iteration. An element loan
+/// is not a confined scalar access. Joined return origins without calls
+/// must still permit independently verified releases.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveElement(ref int item)
+{
+	Console.WriteLine(item);
+}
+
+unbound refvar Point Opaque()
+{
+	var Point selected = heap Point { X: 10 };
+	var int[] accessed = heap int[2];
+	var int[] exposed = heap int[1];
+	var int[] unused = heap int[1];
+	var Resource unrelated = heap Resource { Id: 90 };
+	accessed[0] = 30;
+	accessed[1] = accessed[0] + 1;
+	exposed[0] = 40;
+	ref element = ref exposed[0];
+	ObserveElement(ref element);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	var sum = 0;
+	foreach (val item in accessed)
+	{
+		sum = sum + item;
+	}
+	Console.WriteLine(sum + accessed.Length);
+	return retained;
+}
+
+unbound refvar Point Joined(int limit)
+{
+	var Point first = heap Point { X: 20 };
+	var Point second = heap Point { X: 30 };
+	var Resource unrelated = heap Resource { Id: 91 };
+	var int[] values = heap int[1];
+	values[0] = limit;
+	refvar cursor = refvar first;
+	var i = 0;
+	while (i < values[0])
+	{
+		cursor = refvar second;
+		i = i + 1;
+	}
+
+	return cursor;
+}
+
+int main()
+{
+	refvar opaque = Opaque();
+	Console.WriteLine(opaque.X);
+	refvar first = Joined(0);
+	Console.WriteLine(first.X);
+	refvar second = Joined(1);
+	Console.WriteLine(second.X);
+	return 0;
+}

@@ -53,7 +53,8 @@ internal static class MirStructuralVerifier
 	/// Scalar-field allocations may be accessed directly without exposing
 	/// a reference to their backing. An evaluated scalar field loan used
 	/// exclusively by checked non-retaining calls can also remain private.
-	/// Unused scalar heap arrays are also independent allocations.
+	/// Scalar heap arrays with confined descriptor and element uses are
+	/// also independent allocations.
 	/// Counted and stacked actions use the same activation equations;
 	/// registrations may carry scalar snapshots or independent owners
 	/// with the same checked transport as exact backing inference.
@@ -107,7 +108,7 @@ internal static class MirStructuralVerifier
 	private static ImmutableHashSet<HirLocalId> PrivateReleaseCandidates(MirBody body, MirCallEffects effects, ImmutableHashSet<MirValueId> confinedLoans)
 	{
 		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
-		var addressed = instructions.OfType<MirLocalAddress>().Select(address => address.Local).ToHashSet();
+		var privateArrays = PrivateScalarArrayBackings(body);
 		var exposed = new HashSet<HirLocalId>();
 		foreach (var block in body.Blocks)
 		{
@@ -131,10 +132,142 @@ internal static class MirStructuralVerifier
 		{
 			HirHeapKind.Object => body.StorageShapes.GetValueOrDefault(reserve.Type) is HirStructShape shape
 				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)),
-			HirHeapKind.Array => !addressed.Contains(reserve.Local)
-				&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
+			HirHeapKind.Array => privateArrays.Contains(reserve.Local),
 			_ => false
 		})).Select(reserve => reserve.Local).ToImmutableHashSet();
+	}
+
+	/// <summary>
+	/// A scalar heap slice remains private when its descriptor slot is
+	/// only read and every evaluated descriptor is confined to length,
+	/// checked indexing and scalar iteration. Passing, storing or borrowing
+	/// the descriptor or an element is not a scalar observation. The complete
+	/// use set is checked over the verified graph, including edge arguments.
+	/// This proves neither a returned backing nor permission to free a view.
+	/// </summary>
+	private static ImmutableHashSet<HirLocalId> PrivateScalarArrayBackings(MirBody body)
+	{
+		var candidates = body.Blocks.SelectMany(block => block.Instructions).OfType<MirHeapReserve>()
+			.Where(reserve => reserve.Kind == HirHeapKind.Array
+				&& body.StorageShapes.GetValueOrDefault(reserve.Type) is HirSliceShape slice
+				&& ScalarPrimitiveFacts.IsScalar(slice.Element)).Select(reserve => reserve.Local).ToImmutableHashSet();
+		if (candidates.IsEmpty)
+			return candidates;
+
+		var addresses = new Dictionary<MirPlaceId, HirLocalId>();
+		var descriptors = new Dictionary<MirValueId, HirLocalId>();
+		var excluded = new HashSet<HirLocalId>();
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				if (block.Instructions[ordinal] is MirLocalAddress address && candidates.Contains(address.Local))
+					addresses.Add(new MirPlaceId(block.Id, ordinal), address.Local);
+			}
+		}
+
+		foreach (var block in body.Blocks)
+		{
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				var instruction = block.Instructions[ordinal];
+				if (instruction is MirRead read && addresses.TryGetValue(read.Place, out var owner))
+					descriptors.Add(new MirValueId(block.Id, ordinal), owner);
+				else
+					ExcludeSlots(MirOperandUses.Places(instruction));
+
+				// These operations name local slots directly, rather than
+				// through a place operand. Only reserve/publish may form
+				// the backing descriptor in this release-only subset.
+				switch (instruction)
+				{
+					case MirInitialize initialize:
+						excluded.Add(initialize.Local);
+						break;
+
+					case MirDeferCaptureAddress capture:
+						excluded.Add(capture.Local);
+						break;
+
+					case MirDeferRegister registration:
+						excluded.UnionWith(registration.Captures);
+						foreach (var snapshot in registration.Snapshots)
+						{
+							excluded.Add(snapshot.Local);
+							if (snapshot.Destination is { } destination)
+								excluded.Add(destination);
+						}
+						break;
+				}
+			}
+
+			ExcludeSlots(MirOperandUses.Places(block.Terminator));
+		}
+
+		foreach (var block in body.Blocks)
+		{
+			foreach (var instruction in block.Instructions)
+			{
+				foreach (var operand in MirOperandUses.Values(body, instruction))
+				{
+					if (descriptors.TryGetValue(operand, out var owner) && !IsScalarAccess(instruction, operand))
+						excluded.Add(owner);
+				}
+			}
+
+			foreach (var operand in MirOperandUses.Values(body, block.Terminator))
+			{
+				if (!descriptors.TryGetValue(operand, out var owner))
+					continue;
+
+				var allowed = block.Terminator switch
+				{
+					MirSliceBoundsBranch bounds => bounds.Slice == operand,
+					MirSliceIterationBranch iteration => iteration.Slice == operand,
+					_ => false
+				};
+				if (!allowed)
+					excluded.Add(owner);
+			}
+
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				foreach (var argument in edge.Arguments)
+				{
+					if (descriptors.TryGetValue(argument, out var owner))
+						excluded.Add(owner);
+				}
+			}
+		}
+
+		return candidates.Except(excluded);
+
+		void ExcludeSlots(IEnumerable<MirPlaceId> places)
+		{
+			foreach (var place in places)
+			{
+				if (addresses.TryGetValue(place, out var owner))
+					excluded.Add(owner);
+			}
+		}
+
+		bool IsScalarAccess(MirInstruction instruction, MirValueId descriptor)
+		{
+			return instruction switch
+			{
+				MirSliceLength length => length.Slice == descriptor,
+				MirSliceAddress address => address.Slice == descriptor && ScalarPrimitiveFacts.IsScalar(address.Type),
+				MirRead read => IsScalarElement(read.Place, descriptor),
+				MirStore store => store.Value != descriptor && IsScalarElement(store.Place, descriptor),
+				_ => false
+			};
+		}
+
+		bool IsScalarElement(MirPlaceId place, MirValueId descriptor)
+		{
+			return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal] is MirSliceAddress address
+				&& address.Slice == descriptor && ScalarPrimitiveFacts.IsScalar(address.Type);
+		}
 	}
 
 	/// <summary>
