@@ -368,6 +368,29 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Returning a scalar from a reference parameter reads its referent,
+	/// not the reference descriptor. This definition must be available
+	/// to the non-retaining call proof for a confined field loan.
+	/// </summary>
+	[Fact]
+	public void ScalarReferenceReturnPublishesReferentRead()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateBackingAccessCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var graph = Lower(context, "ReadField");
+		var returned = Assert.Single(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>());
+		var result = Assert.IsType<MirValueId>(returned.Value);
+		var read = Assert.IsType<MirRead>(graph.Blocks[result.Block.Ordinal].Instructions[result.Ordinal]);
+		var referent = Assert.IsType<MirDereferenceAddress>(graph.Blocks[read.Place.Block.Ordinal].Instructions[read.Place.Ordinal]);
+		Assert.False(referent.IsWritable);
+		Assert.Equal(Cvolo.Analysis.Symbols.Base.TypeSymbol.Int.Identity, read.Type);
+		var descriptor = Assert.IsType<MirRead>(graph.Blocks[referent.Reference.Block.Ordinal].Instructions[referent.Reference.Ordinal]);
+		var slot = Assert.IsType<MirLocalAddress>(graph.Blocks[descriptor.Place.Block.Ordinal].Instructions[descriptor.Place.Ordinal]);
+		Assert.Equal(0, slot.Local.Ordinal);
+		Assert.True(MirStructuralVerifier.IsValid(graph, MirCallEffects.Analyze(context)));
+	}
+
+	/// <summary>
 	/// Receiver writes use the callee's synthetic parameter slot zero,
 	/// not the first declared argument. Forwarding an implicit receiver
 	/// through another selected extension retains the receiver ordinal.

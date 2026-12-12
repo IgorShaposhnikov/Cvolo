@@ -4149,18 +4149,33 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	}
 
 	/// <summary>
-	/// Applies the numeric adjustment published at the checked destination.
-	/// The expression itself retains its original semantic type and origin.
+	/// Applies the conversion published at the checked destination.
+	/// A selected scalar reference read precedes any numeric adjustment.
+	/// The original expression retains its semantic type and origin;
+	/// owning or reference-bearing payloads need separate transport.
 	/// </summary>
 	private HirValue? ApplyBoundaryConversion(SyntaxNode boundary, HirValue value)
 	{
 		if (!context.ResolvedValueConversions.TryGetValue(boundary, out var selected))
 			return value;
 
-		if (selected.Dereference || !selected.SourceType.Equals(selected.ValueType))
+		if (!value.Type.Equals(selected.SourceType.Identity))
 			return null;
 
-		return ConvertValue(value, selected.SourceType.Identity, selected.TargetType.Identity, selected.NumericKind);
+		if (selected.Dereference)
+		{
+			if (!IsScalar(selected.ValueType) || Dereference(value) is not { } place
+				|| !place.Type.Equals(selected.ValueType.Identity))
+				return null;
+
+			value = Add(new HirLoad(NextId(), place.Origin, place.Type, place.Id));
+		}
+		else if (!selected.SourceType.Equals(selected.ValueType))
+		{
+			return null;
+		}
+
+		return ConvertValue(value, selected.ValueType.Identity, selected.TargetType.Identity, selected.NumericKind);
 	}
 
 	private HirValue? ConvertCallValue(HirValue value, TypeIdentity source, TypeIdentity target, CallArgumentConversionKind kind)
