@@ -51,6 +51,12 @@ At `6644db89f849b97b8bdcde19aac42ee933e36755`, release-only candidate discovery 
 
 The verified MIR use sets now distinguish direct descriptor slot reads and confined scalar operations from address publication, descriptor transport, element loans and edge forwarding. Candidate selection still feeds the existing fixed-point activation and exact source projection; it does not authorize a transfer or a new cleanup route. The call-free fallback initializes the same revision-local evidence before attempting the independent release query. `PrivateScalarArrayCleanup` checks exact selected owners and lowered callable identity, O0/O3 semantic traces and physical allocation/free identities. The opaque element loan and ambiguous returned owners intentionally remain outside this release proof. Verification of the new cases is pending. No blanket compatibility suppression is removed by this bounded extension.
 
+## S6 ordinary extension return cleanup
+
+At `3febbfa64642e1c0129d3be9684e61a8ecddbf79`, ordinary ownership analysis queued only free-function declarations for backing inference, and both exact and independent release entry points rejected any instance receiver. The existing verified cleanup projection is consumed by ordinary function emission, including extension definitions.
+
+Select ordinary instance and associated functions through their registered declaration symbols. A MIR receiver is admitted only when it is the immutable incoming reference descriptor of a scalar-field struct without a destructor; this is borrowed external storage, not a local allocation. The shared graph verification checks the boundary on both provisional and final exact graphs. Existing origin, retention and activation checks remain required. Lifecycle methods, owning or reference-bearing receiver payloads, and generated extension inference remain outside this extension. `ExtensionHeapReturnCleanup` adds exact/partial plan checks for both receiver modes and an associated callable, native O0/O3 traces and physical allocation/release evidence. New tests are not yet verified.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

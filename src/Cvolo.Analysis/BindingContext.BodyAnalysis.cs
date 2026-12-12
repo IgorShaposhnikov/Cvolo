@@ -531,7 +531,8 @@ public sealed partial class BindingContext
 		{
 			foreach (var declaration in candidates)
 			{
-				if (!DeclaredFunctionSymbols.TryGetValue(declaration, out var callable)
+				var callable = DeclaredFunctionSymbols.GetValueOrDefault(declaration) ?? FindDeclaredExtensionSymbol(declaration);
+				if (callable is null || !CanInferHeapReturn(callable)
 					|| callable.DeclaringUnit is not { } unit || !FileContexts.ContainsKey(unit))
 					continue;
 
@@ -562,7 +563,7 @@ public sealed partial class BindingContext
 		// the end of ownership analysis. Generated concrete bodies use
 		// the same proof with their exact registered specialization key.
 		if (ownershipReady && !isDestructor && !DeclaredFunctionSymbols.ContainsKey(declaration)
-			&& CanInferGeneratedHeapReturn(callable)
+			&& FindDeclaredExtensionSymbol(declaration) is null && CanInferGeneratedHeapReturn(callable)
 			&& TryPublishInferredHeapReturn(declaration, callable, aggregateInputs, specialization))
 			return;
 
@@ -592,7 +593,19 @@ public sealed partial class BindingContext
 	/// </summary>
 	private static bool CanInferGeneratedHeapReturn(FunctionSymbol callable)
 	{
-		return callable.SafetyTier == SafetyTier.Unbound && callable.CallableKind == CallableKind.Free
+		return callable.CallableKind == CallableKind.Free && CanInferHeapReturn(callable);
+	}
+
+	/// <summary>
+	/// Ordinary extension definitions use the same inference entry as
+	/// free functions. A selected instance receiver must independently
+	/// satisfy the incoming scalar-storage contract in MIR; its presence
+	/// is not ownership of the caller's backing.
+	/// </summary>
+	internal static bool CanInferHeapReturn(FunctionSymbol callable)
+	{
+		return callable.SafetyTier == SafetyTier.Unbound
+			&& callable.CallableKind is (CallableKind.Free or CallableKind.Associated or CallableKind.InstanceExtension)
 			&& callable.ReturnType is (PointerTypeSymbol or StructTypeSymbol or UnionTypeSymbol);
 	}
 

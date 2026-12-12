@@ -63,7 +63,7 @@ internal static class MirStructuralVerifier
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases)
 	{
 		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
-		if (body.AllowsUnsafe || body.Receiver is not null || body.NativeExport is not null
+		if (body.AllowsUnsafe || body.ConstructorOwner is not null || body.DestructorOwner is not null || body.NativeExport is not null
 			|| !body.CaptureSlots.IsEmpty
 			|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is not (HirReferenceShape or HirStructShape or HirOptionShape or HirResultShape or HirUnionShape)
 			|| MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes)
@@ -362,6 +362,21 @@ internal static class MirStructuralVerifier
 
 		if (body.Receiver is { } receiver && (body.Signature.Parameters.IsEmpty
 			|| receiver != body.Locals[0].Id || body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape))
+			return false;
+
+		// An incoming instance receiver predates every local reservation.
+		// Admit only an immutable descriptor of a scalar-field, non-owning
+		// struct. The ordinary reference-origin entry fact then accounts for
+		// its external backing; call/store retention checks remain mandatory.
+		// Check the same boundary on the final exact graph, not only inference.
+		if (body.Receiver is not null
+			&& (privateRelease || inferredTransfers is not null
+				|| body.Blocks.Any(block => block.Terminator is MirReturn { HasExactBackingSelection: true }))
+			&& (body.ConstructorOwner is not null || body.DestructorOwner is not null
+				|| body.Locals[0] is not { IsParameter: true, IsMutable: false, IsHeapAllocated: false }
+				|| body.StorageShapes.GetValueOrDefault(body.Locals[0].Type) is not HirReferenceShape incoming
+				|| body.StorageShapes.GetValueOrDefault(incoming.Referent) is not HirStructShape { Destructor: null } receiverShape
+				|| !receiverShape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))))
 			return false;
 
 		if (body.ConstructorOwner is { } constructor && (body.Receiver is null || body.DestructorOwner is not null
