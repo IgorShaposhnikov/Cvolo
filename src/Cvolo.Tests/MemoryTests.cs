@@ -89,6 +89,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueReceiverHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n10\nalloc 3\nalloc 4\n20\n80\nfree 4\n21\nalloc 5\nalloc 6\n30\n31\n70\nfree 6\n30")]
 	[InlineData("PartialOpaqueLambdaHeapCleanup", "alloc 1\nalloc 2\n9\n90\nfree 2\n10\nalloc 3\nalloc 4\n19\n80\nfree 4\n20\nalloc 5\nalloc 6\n29\n70\nfree 6\n30\nalloc 7\nalloc 8\n39\n60\nfree 8\n40")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "10\nalloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\n80\nfree 3\n20\nalloc 4\nalloc 5\n70\nfree 5\n21\nalloc 6\nalloc 7\n30\n60\nfree 7\n31\nalloc 8\nalloc 9\n40\n41\n50\nfree 9\n42")]
+	[InlineData("ExternalOpaqueHeapCleanup", "alloc 1\nalloc 2\n20\n90\nfree 2\n10\nalloc 3\n20\n80\nfree 3\n21\nalloc 4\nalloc 5\n21\n70\nfree 5\n30\nalloc 6\nalloc 7\n40\n21\n60\nfree 7\n41")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -702,6 +703,40 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Empty(plan.Returns);
 		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
 		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+	}
+
+	/// <summary>
+	/// Incoming references do not identify their precise alias target,
+	/// but complete external backing evidence must reach the production
+	/// cleanup projection. A transported local loan still blocks a full plan.
+	/// </summary>
+	[Theory]
+	[InlineData("Local", "selected", true)]
+	[InlineData("Incoming", "", true)]
+	[InlineData("Receiver", "selected", true)]
+	[InlineData("Mixed", "", false)]
+	public void ExternalOpaqueLoansPreserveLocalBackingDispositions(string name, string selected, bool exact)
+	{
+		var (_, context) = AnalyzeProject("Memory/ExternalOpaqueHeapCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Equal(exact, context.HasInferredHeapReturnPlan(function));
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		if (exact)
+		{
+			Assert.Null(plan.PartialTerminalReleases);
+			var selection = Assert.Single(plan.Returns).Value;
+			Assert.Equal(selected, string.Join(",", selection.Backings.Select(owner => owner.Name)));
+			Assert.Equal("unrelated", Assert.Single(selection.ReleasedBackings!).Name);
+		}
+		else
+		{
+			Assert.Null(context.GetDirectHeapReturnPlan(function));
+			Assert.Empty(plan.Returns);
+			var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+			Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+		}
 	}
 
 	/// <summary>
@@ -1963,6 +1998,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueReceiverHeapCleanup", "-O3", "10\n90\n10\n20\n80\n21\n30\n31\n70\n30")]
 	[InlineData("PartialOpaqueLambdaHeapCleanup", "-O0", "9\n90\n10\n19\n80\n20\n29\n70\n30\n39\n60\n40")]
 	[InlineData("PartialOpaqueLambdaHeapCleanup", "-O3", "9\n90\n10\n19\n80\n20\n29\n70\n30\n39\n60\n40")]
+	[InlineData("ExternalOpaqueHeapCleanup", "-O0", "20\n90\n10\n20\n80\n21\n21\n70\n30\n40\n21\n60\n41")]
+	[InlineData("ExternalOpaqueHeapCleanup", "-O3", "20\n90\n10\n20\n80\n21\n21\n70\n30\n40\n21\n60\n41")]
 	[InlineData("PrivateBackingAccessCleanup", "-O0", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
 	[InlineData("PrivateBackingAccessCleanup", "-O3", "10\n90\n11\n20\n60\n71\n21\n30\n90\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]

@@ -760,9 +760,11 @@ internal static class MirCleanupActivationVerifier
 			return noActiveBacking && effects.IsIsolatedScalarInvocation(body, call, origins)
 				|| effects.IsDisjointScalarInvocation(body, call, origins);
 
-		// A receiver is a place, not the first declared argument. Its
-		// evaluated local root must be known independently of the callee.
-		if (call.Receiver is { } receiver && origins.Resolve(body, receiver) is not { Count: 1 })
+		// A receiver is a place, not the first declared argument. The
+		// closed callee proof still requires a known local root or complete
+		// evidence that the receiver does not carry a local backing.
+		if (call.Receiver is { } receiver && origins.Resolve(body, receiver) is not { Count: 1 }
+			&& !origins.HasExternalBacking(body, receiver))
 			return false;
 
 		for (var index = 0; index < call.Arguments.Length; index++)

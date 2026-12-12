@@ -23,6 +23,14 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 	internal bool HasCompleteBackingOrigins { get; init; } = IsComplete;
 
 	/// <summary>
+	/// A reference can originate outside the callable without identifying
+	/// its exact alias target. Unknown, expired and mixed local/external
+	/// alternatives cannot establish the absence of local dependencies.
+	/// </summary>
+	internal bool IsExternalBacking => HasCompleteBackingOrigins && !IsComplete && !MayBeExpired
+		&& Roots.IsEmpty && RequiredRoots.IsEmpty;
+
+	/// <summary>
 	/// Dependencies retained on every represented alternative, rather
 	/// than the union of possible dependencies. Exact backing transfer
 	/// requires both sets to agree with the selected allocation set.
@@ -589,6 +597,15 @@ internal sealed record MirReferenceOrigins(
 	{
 		var fact = Origin(body, place);
 		return fact.IsComplete && !fact.MayBeExpired ? fact.Roots : null;
+	}
+
+	/// <summary>
+	/// Checks only callable-local backing isolation, not alias completeness
+	/// or the lifetime of the external storage.
+	/// </summary>
+	internal bool HasExternalBacking(MirBody body, MirPlaceId place)
+	{
+		return Origin(body, place).IsExternalBacking;
 	}
 
 	/// <summary>

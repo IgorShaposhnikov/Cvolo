@@ -149,6 +149,11 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 		var external = MirOriginFact.External;
 		Assert.False(external.IsComplete);
 		Assert.True(external.HasCompleteBackingOrigins);
+		Assert.True(external.IsExternalBacking);
+		Assert.False(MirOriginFact.Unknown.IsExternalBacking);
+		Assert.False(local.IsExternalBacking);
+		Assert.False((external with { MayBeExpired = true }).IsExternalBacking);
+		Assert.False(external.Join(MirOriginFact.Unknown).IsExternalBacking);
 		Assert.False(external.Equivalent(MirOriginFact.Unknown));
 		Assert.True(external.Join(external).Equivalent(external));
 		Assert.False(external.Join(MirOriginFact.Unknown).HasCompleteBackingOrigins);
@@ -158,6 +163,7 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 		Assert.False(alternatives.IsComplete);
 		Assert.Equal(root, Assert.Single(alternatives.Roots));
 		Assert.Empty(alternatives.RequiredRoots);
+		Assert.False(alternatives.IsExternalBacking);
 
 		var composite = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, external).Add(1, local));
 		Assert.True(composite.HasCompleteBackingOrigins);
