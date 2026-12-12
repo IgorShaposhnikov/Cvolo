@@ -362,7 +362,19 @@ internal static class MirCleanupActivationVerifier
 		bool RecordReturnExit(MirBlock block, MirReturn returned, MirReferenceOrigins origins, bool requiresExact,
 			bool checksLifetime, ref ImmutableHashSet<HirLocalId> storage, ref ImmutableDictionary<HirLocalId, Backing> backings)
 		{
-			if (returned.Value is { } value && requiresExact)
+			if (privateReleaseCandidates is not null)
+			{
+				// Candidates have no address formation in the checked graph.
+				// The return need not resolve to one exact noncandidate owner.
+				// Never turn its uncertainty into a transfer or release claim.
+				if (returned.Value is not { } result || !requiresExact
+					|| origins.Values.TryGetValue(result, out var known)
+						&& (known.MayBeExpired || known.Roots.Overlaps(privateReleaseCandidates)))
+					return false;
+
+				backings = backings.RemoveRange(backings.Keys.Where(local => !privateReleaseCandidates.Contains(local)));
+			}
+			else if (returned.Value is { } value && requiresExact)
 			{
 				var roots = ImmutableHashSet<HirLocalId>.Empty;
 				if (MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType))
@@ -710,6 +722,9 @@ internal static class MirCleanupActivationVerifier
 
 		if (instruction is MirDelegateInvoke callback)
 			return effects.ProvesBackingPreservingCall(body, callback, origins);
+
+		if (instruction is MirIteratorInvoke iteration)
+			return effects.ProvesBackingPreservingIterator(body, iteration, origins);
 
 		if (instruction is not MirInvoke call)
 			return false;

@@ -85,9 +85,9 @@ internal static class MirStructuralVerifier
 		if (candidates.IsEmpty)
 			return false;
 
-		// Inferred origins are scratch data for the existing activation
-		// equations. They must never become a published transfer claim.
-		return TryVerifySymbolicCore(body, out releases, false, effects, [], candidates);
+		// The release-only query uses the same activation equations but
+		// must not infer a complete transfer of any noncandidate backing.
+		return TryVerifySymbolicCore(body, out releases, false, effects, null, candidates);
 
 		// Incoming references cannot designate allocations that have not
 		// yet been acquired by this invocation. Raw and owning parameters
@@ -285,7 +285,7 @@ internal static class MirStructuralVerifier
 				return false;
 		}
 
-		if (inferredTransfers is not null && (elaborated || body.AllowsUnsafe
+		if ((inferredTransfers is not null || privateReleaseCandidates is not null) && (elaborated || body.AllowsUnsafe
 			|| body.Scopes.Any(scope => scope.IsUnsafe)
 			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
 				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
@@ -295,7 +295,7 @@ internal static class MirStructuralVerifier
 					or MirStageMove or MirTakeDeferOwner
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
 					or MirIntegerConstant or MirBooleanConstant or MirEnumConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
-					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirEnumTest
+					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirIteratorInvoke or MirEnumTest
 					// Formation and invocation are still checked by VerifyBlock
 					// and the activation verifier's retention/effect contracts.
 					or MirFunctionDelegate or MirLambda or MirBoundMethodDelegate or MirDelegateInvoke)

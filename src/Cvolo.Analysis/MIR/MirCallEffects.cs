@@ -869,6 +869,31 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Structural iteration uses the actual selected receiver-only
+	/// definitions, including the scalar-field iterator value returned
+	/// by GetEnumerator. No name-based or opaque iterator proof is used.
+	/// </summary>
+	internal bool ProvesBackingPreservingIterator(MirBody caller, MirIteratorInvoke iteration, MirReferenceOrigins origins)
+	{
+		var signature = iteration.Phase switch
+		{
+			MirIteratorPhase.GetEnumerator => iteration.Selection.GetEnumerator,
+			MirIteratorPhase.MoveNext => iteration.Selection.MoveNext,
+			MirIteratorPhase.Current => iteration.Selection.Current,
+			_ => null
+		};
+		return signature is not null && _sources.ContainsKey(caller.SourceRevision)
+			&& signature.Parameters.Length == 1 && signature.ReturnType.Equals(iteration.Type)
+			&& _nonRetaining.Contains(signature.Callable)
+			&& _candidates.TryGetValue(signature.Callable, out var target) && target.Receiver is not null
+			&& target.Signature.Parameters.SequenceEqual(signature.Parameters)
+			&& target.Signature.ReturnType.Equals(signature.ReturnType)
+			&& Equals(target.Signature.ReturnArrayState, signature.ReturnArrayState)
+			&& SupportsReturn(target, signature.ReturnType)
+			&& origins.Resolve(caller, iteration.Receiver) is { Count: 1 };
+	}
+
+	/// <summary>
 	/// Checks the actual transport and caller revision of an opaque
 	/// invocation that receives no local storage. Its caller must also
 	/// prove that no backing is active at this position. This is not a
@@ -1171,11 +1196,13 @@ internal sealed class MirCallEffects
 
 	/// <summary>
 	/// Result outcome proofs currently cover only non-owning scalar or
-	/// enum payloads. No by-value owner entry transfer is inferred here.
+	/// enum payloads. Scalar-field values can be formed without carrying
+	/// a loan or an independent cleanup obligation, including iterator
+	/// formation. No by-value owner entry transfer is inferred here.
 	/// </summary>
 	private static bool SupportsReturn(MirBody body, TypeIdentity type)
 	{
-		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.Void.Identity))
+		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || IsScalarFieldValue(body, type))
 			return true;
 
 		return body.StorageShapes.GetValueOrDefault(type) is HirResultShape result
@@ -1186,6 +1213,17 @@ internal sealed class MirCallEffects
 			return ScalarPrimitiveFacts.IsScalar(payload) || payload.Equals(TypeSymbol.Void.Identity)
 				|| body.StorageShapes.GetValueOrDefault(payload) is HirEnumShape;
 		}
+	}
+
+	/// <summary>
+	/// A direct scalar-field value carries neither a reference origin
+	/// nor resource ownership. Whole aggregate reads and stores still
+	/// require their own operation rules.
+	/// </summary>
+	private static bool IsScalarFieldValue(MirBody body, TypeIdentity type)
+	{
+		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure
+			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
 	}
 
 	private static bool IsSupportedParameter(MirBody body, HirParameter parameter)
@@ -1215,6 +1253,7 @@ internal sealed class MirCallEffects
 				or MirScalarUnary or MirScalarBinary => instruction is MirValueInstruction value && ScalarPrimitiveFacts.IsScalar(value.Type),
 			MirEnumConstant constant => body.StorageShapes.GetValueOrDefault(constant.Type) is HirEnumShape,
 			MirResultValue result => SupportsReturn(body, result.Type),
+			MirStructValue structure => IsScalarFieldValue(body, structure.Type),
 			MirStorageBegin begin => ScalarPrimitiveFacts.IsScalar(body.Locals[begin.Local.Ordinal].Type)
 				|| IsPrivateDelegate(body, body.Locals[begin.Local.Ordinal]),
 			MirInitialize initialize => ScalarPrimitiveFacts.IsScalar(body.Locals[initialize.Local.Ordinal].Type)

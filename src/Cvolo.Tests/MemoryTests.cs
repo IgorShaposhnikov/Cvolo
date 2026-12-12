@@ -570,6 +570,70 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A may-origin join must not suppress independent terminal releases
+	/// or manufacture a complete backing selection.
+	/// </summary>
+	[Fact]
+	public void PrivateHeapReleasesDoNotRequireSingletonReturnOrigin()
+	{
+		var (_, context) = AnalyzeProject("Memory/IndependentHeapReleaseCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Joined");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(returns).Value).Name);
+	}
+
+	/// <summary>
+	/// Structural iteration can use an actual closed receiver definition
+	/// without selecting releases for an opaque iterator implementation.
+	/// </summary>
+	[Theory]
+	[InlineData("Exact", true, "root", 2)]
+	[InlineData("Partial", false, "iteration,root;root", 1)]
+	public void HeapReleasesUseClosedStructuralIteratorEffects(string name, bool exact, string expectedReturns, int expectedJumps)
+	{
+		var (_, context) = AnalyzeProject("Memory/IndependentHeapReleaseCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Equal(exact, context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		Assert.Same(plans[original], plan);
+		if (exact)
+		{
+			Assert.Null(plan.PartialTerminalReleases);
+			var returned = Assert.Single(plan.Returns).Value;
+			Assert.Equal("selected", Assert.Single(returned.Backings).Name);
+			Assert.Equal(expectedReturns, Assert.Single(returned.ReleasedBackings!).Name);
+		}
+		else
+		{
+			Assert.Empty(plan.Returns);
+			var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+			Assert.Equal(expectedReturns, string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+				.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+		}
+
+		var completion = Assert.Single(plan.NormalScopeReleases);
+		Assert.Equal("iteration", completion.Key.Name);
+		Assert.Same(completion.Key, Assert.Single(completion.Value.ReleasedBackings));
+		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
+		Assert.All(plan.DirectJumpReleases.Values, owners => Assert.Equal("iteration", Assert.Single(owners).Name));
+
+		var opaque = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Opaque");
+		Assert.Null(context.GetDirectHeapReturnPlan(opaque));
+		Assert.False(plans.ContainsKey(opaque));
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1662,6 +1726,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueForeachHeapCleanup", "-O3", "10\n61\n62\n63\n90\n11\n10\n61\n62\n90\n11\n20\n71\n72\n73\n91\n21\n20\n71\n72\n91\n21")]
 	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O0", "10\n90\n20\n20\n80\n30")]
 	[InlineData("PartialOpaqueCallbackHeapCleanup", "-O3", "10\n90\n20\n20\n80\n30")]
+	[InlineData("IndependentHeapReleaseCleanup", "-O0", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41")]
+	[InlineData("IndependentHeapReleaseCleanup", "-O3", "10\n90\n11\n10\n90\n20\n61\n62\n63\n91\n30\n40\n71\n72\n73\n92\n41\n40\n71\n72\n92\n41")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

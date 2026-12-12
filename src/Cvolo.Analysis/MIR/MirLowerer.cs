@@ -130,7 +130,8 @@ internal sealed class MirLowerer
 	/// Infers finite reference and descriptor transfers from an unpublished typed body.
 	/// No source selection is supplied. The converged reservations become
 	/// ordinary checked HIR claims only after a second, strict lowering.
-	/// While and for loops use the ordinary fixed point. Scalar defer captures
+	/// While, for and nonowning foreach use the ordinary fixed point.
+	/// Structural iteration requires closed receiver effects. Scalar defer captures
 	/// use the existing cleanup continuations, including counted and stacked
 	/// drains and checked scalar Result exits through finally. Independent
 	/// resource snapshots, including logical array and field state and
@@ -152,7 +153,7 @@ internal sealed class MirLowerer
 		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
 			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| source.Operations.Any(operation => operation is HirForeach
+			|| source.Operations.Any(operation => operation is HirForeach { RequiresIteratorCleanup: true }
 				|| operation is HirDefer defer && defer.Captures.Any(capture =>
 					!ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)
 					&& (source.Locals[capture.Ordinal].IsHeapAllocated
@@ -220,12 +221,12 @@ internal sealed class MirLowerer
 	/// provisional source. The graph and its scratch return origins are
 	/// not published; full lowering still requires all transfer proofs.
 	/// Array and slice iteration use checked induction and lexical exits.
-	/// Structural iteration still requires a separate call-effect contract.
+	/// Structural iteration uses the closed receiver call-effect contract.
 	/// </summary>
 	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects)
 	{
 		if (effects is null || !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| source.Operations.Any(operation => operation is HirForeach { Selection.Enumerator: not null }
+			|| source.Operations.Any(operation => operation is HirForeach { RequiresIteratorCleanup: true }
 				|| operation is HirDefer defer && defer.Captures.Any(capture => !ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)))
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 			return null;
