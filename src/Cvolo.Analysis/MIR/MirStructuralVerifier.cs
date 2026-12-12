@@ -218,12 +218,12 @@ internal static class MirStructuralVerifier
 			|| body.Scopes.Any(scope => scope.IsUnsafe)
 			|| body.Blocks.SelectMany(block => block.Instructions).Any(instruction => instruction is not
 				(MirStorageBegin or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
-					or MirLocalAddress or MirFieldAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
+					or MirLocalAddress or MirFieldAddress or MirIndexAddress or MirDereferenceAddress or MirBorrow or MirQualifyReference
 					or MirDeferRegister or MirDeferCaptureAddress or MirCleanupValue or MirFinallyActivate
 					or MirStageMove or MirTakeDeferOwner
 					or MirRead or MirInitialize or MirRebindReference or MirStore or MirBlockParameter
 					or MirIntegerConstant or MirBooleanConstant or MirEnumConstant or MirScalarUnary or MirScalarBinary or MirIntegerConvert
-					or MirStructValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirEnumTest)
+					or MirStructValue or MirArrayValue or MirTaggedValue or MirResultValue or MirFormDefault or MirInvoke or MirEnumTest)
 				&& !(instruction is MirResultPayload payload && (ScalarPrimitiveFacts.IsScalar(payload.Type)
 					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape)))
 			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>

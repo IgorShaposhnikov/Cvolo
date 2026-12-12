@@ -133,7 +133,8 @@ internal sealed class MirLowerer
 	/// While and for loops use the ordinary fixed point. Scalar defer captures
 	/// use the existing cleanup continuations, including counted and stacked
 	/// drains and checked scalar Result exits through finally. Independent
-	/// whole-resource snapshots may move through the existing defer stack.
+	/// resource snapshots, including logical array and field state and
+	/// active tagged payloads, may move through the existing defer stack.
 	/// Reference-bearing captures and opaque calls remain excluded.
 	/// </summary>
 	internal static (HirBody Source, MirBody Graph)? InferBackingTransfers(HirBody source, MirCallEffects? effects = null)
@@ -156,7 +157,7 @@ internal sealed class MirLowerer
 					!ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)
 					&& (source.Locals[capture.Ordinal].IsHeapAllocated
 						|| !defer.OwnerCaptures.Any(transfer => transfer.Source == capture)
-						|| !HirDeferOwnerCapture.SupportsBackingIndependentCapture(source.Locals[capture.Ordinal].Type, source.StorageShapes))))
+						|| !HirDeferOwnerCapture.SupportsTransport(source.Locals[capture.Ordinal].Type, source.StorageShapes))))
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 		{
 			failure = "Provisional HIR failed the backing inference contract.";

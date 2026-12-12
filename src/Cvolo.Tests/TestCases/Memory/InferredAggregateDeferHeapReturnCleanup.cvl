@@ -1,0 +1,154 @@
+/// <summary>
+/// Feature: Targeted defer transports independent partial array and field
+/// owners and active tagged payloads alongside a separate heap return.
+/// Each moved or inactive resource is excluded from the action's cleanup.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+struct Pair
+{
+	Resource First;
+	Resource Second;
+}
+
+struct Envelope
+{
+	Pair Inner;
+	Resource Extra;
+}
+
+union Choice
+{
+	Resource Item;
+	int Code;
+}
+
+[Error]
+enum Failure : int
+{
+	Failed = 1
+}
+
+unbound ref Point Array(int count, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref alias = ref selected;
+	outer:
+	{
+		for (var int i = 0; i < count; i = i + 1)
+		{
+			var Resource[3] items =
+			{
+				Resource { Id: i * 10 + 1 },
+				Resource { Id: i * 10 + 2 },
+				Resource { Id: i * 10 + 3 }
+			};
+
+			if (i == 0)
+			{
+				var Resource removed = items[1];
+			}
+
+			defer outer
+			{
+				Resource[3] restored = items;
+			}
+		}
+
+		return alias;
+	}
+}
+
+unbound ref Point Nested(int count, long marker)
+{
+	var Point selected = heap Point { X: 20 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref alias = ref selected;
+	outer:
+	{
+		for (var int i = 0; i < count; i = i + 1)
+		{
+			var Envelope owner = Envelope
+			{
+				Inner = Pair { First: Resource { Id: i * 10 + 21 }, Second: Resource { Id: i * 10 + 22 } },
+				Extra = Resource { Id: i * 10 + 23 }
+			};
+
+			if (i == 0)
+			{
+				var Resource removed = owner.Inner.First;
+			}
+
+			defer outer
+			{
+				Envelope restored = owner;
+			}
+		}
+
+		return alias;
+	}
+}
+
+unbound ref Point Tagged(int count, long marker)
+{
+	var Point selected = heap Point { X: 30 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	ref alias = ref selected;
+	outer:
+	{
+		for (var int i = 0; i < count; i = i + 1)
+		{
+			Choice choice = Choice { Item: Resource { Id: i * 10 + 41 } };
+			Option<Resource> option = Option<Resource> { Some: Resource { Id: i * 10 + 42 } };
+			Result<Resource, Failure> result = Result<Resource, Failure> { Ok: Resource { Id: i * 10 + 43 } };
+			Choice code = Choice { Code: 7 };
+			Option<Resource> none = Option<Resource> { None: void };
+			Result<Resource, Failure> error = Result<Resource, Failure> { Err: Failure.Failed };
+
+			defer outer
+			{
+				Choice restoredChoice = choice;
+				Option<Resource> restoredOption = option;
+				Result<Resource, Failure> restoredResult = result;
+				Choice restoredCode = code;
+				Option<Resource> restoredNone = none;
+				Result<Resource, Failure> restoredError = error;
+			}
+		}
+
+		return alias;
+	}
+}
+
+int main()
+{
+	long marker = 0;
+	ref empty = Array(0, marker);
+	Console.WriteLine(empty.X);
+	ref array = Array(2, marker);
+	Console.WriteLine(array.X);
+	ref nested = Nested(2, marker);
+	Console.WriteLine(nested.X);
+	ref tagged = Tagged(2, marker);
+	Console.WriteLine(tagged.X);
+	return 0;
+}

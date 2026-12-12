@@ -625,8 +625,12 @@ internal static class MirCleanupActivationVerifier
 						: ScalarPrimitiveFacts.IsScalar(body.Locals[snapshot.Local.Ordinal].Type));
 
 			case MirStageMove move:
-				return !move.RuntimeSelected && body.Blocks[move.Source.Block.Ordinal].Instructions[move.Source.Ordinal] is MirLocalAddress source
-					&& IsIndependentOwner(source.Local);
+				// Partial moves may leave holes in a captured resource tree.
+				// The ordinary slot/field solver proves availability and
+				// transports the remaining state; this check only excludes
+				// moves that could consume an escaping heap reservation.
+				return !move.RuntimeSelected && MirDirectPlace.Resolve(body, move.Source) is { HasDynamicIndex: false } source
+					&& IsIndependentOwner(source.Local) && HirDeferOwnerCapture.SupportsTransport(move.Type, body.StorageShapes);
 
 			case MirTakeDeferOwner take:
 				return IsIndependentOwner(take.Source);
@@ -647,7 +651,7 @@ internal static class MirCleanupActivationVerifier
 		bool IsIndependentOwner(HirLocalId local)
 		{
 			var storage = body.Locals[local.Ordinal];
-			return !storage.IsHeapAllocated && HirDeferOwnerCapture.SupportsBackingIndependentCapture(storage.Type, body.StorageShapes);
+			return !storage.IsHeapAllocated && HirDeferOwnerCapture.SupportsTransport(storage.Type, body.StorageShapes);
 		}
 
 		bool CarriesOrigin(MirValueId value)

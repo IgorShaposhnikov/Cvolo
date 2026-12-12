@@ -561,6 +561,55 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Owner transport retains the existing array/field/variant state
+	/// contract even when the callable returns a separate heap allocation.
+	/// A malformed snapshot must not acquire transfer authority.
+	/// </summary>
+	[Theory]
+	[InlineData("Array", 1, 3, 0)]
+	[InlineData("Nested", 1, 0, 4)]
+	[InlineData("Tagged", 6, 0, 0)]
+	public void AggregateDeferCapturesPreserveIndependentHeapReturn(string function, int captureCount, int extent, int fields)
+	{
+		var (hir, graph) = Lower("Memory/InferredAggregateDeferHeapReturnCleanup.cvl", function, prepareExecution: true);
+		var defer = Assert.Single(hir.Operations.OfType<HirDefer>());
+		Assert.Equal(captureCount, defer.OwnerCaptures.Length);
+		var register = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>()));
+		Assert.Equal(captureCount, register.Snapshots.Length);
+		var action = Assert.Single(graph.CleanupActions);
+		Assert.True(action.IsStacked);
+		var entry = graph.Blocks[action.Entry.Ordinal];
+		foreach (var capture in defer.OwnerCaptures)
+		{
+			var snapshot = Assert.Single(register.Snapshots, candidate => candidate.Local == capture.Source);
+			Assert.Equal(capture.Destination, snapshot.Destination);
+			var move = Assert.IsType<MirStageMove>(Instruction(graph, snapshot.Value));
+			Assert.Equal(extent, move.ArrayState?.Extent ?? 0);
+			Assert.Equal(fields, snapshot.FieldStateCount);
+			var take = Assert.Single(entry.Instructions.OfType<MirTakeDeferOwner>(), candidate => candidate.Source == capture.Source);
+			Assert.Equal(move.Type, take.Type);
+			Assert.Equal(fields, take.FieldStateCount);
+			if (function == "Tagged")
+				Assert.Contains(graph.DropRecipes[move.Type], step => step.Kind == MirDropStepKind.SelectActiveVariant);
+		}
+
+		var allocations = hir.Root.Statements.Select(hir.GetOperation).OfType<HirHeapDeclaration>().ToArray();
+		Assert.Equal(2, allocations.Length);
+		var returned = Assert.IsType<MirReturn>(Assert.Single(graph.Blocks, block => block.Terminator is MirReturn).Terminator);
+		Assert.True(returned.HasExactBackingSelection);
+		var selected = Assert.Single(returned.TransferredBackings);
+		Assert.Equal(allocations[0].Local, Assert.IsType<MirHeapReserve>(graph.Blocks[selected.Block.Ordinal].Instructions[selected.Ordinal]).Local);
+		Assert.Equal(allocations[1].Local, Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)).Local);
+		var registrationBlock = Assert.Single(graph.Blocks, candidate => candidate.Instructions.Contains(register));
+		var first = register.Snapshots[0];
+		var forged = register with { Snapshots = register.Snapshots.SetItem(0, first with { FieldStateCount = fields + 1 }) };
+		Assert.False(MirStructuralVerifier.IsValid(graph with { Blocks = graph.Blocks.SetItem(registrationBlock.Id.Ordinal, registrationBlock with
+		{
+			Instructions = registrationBlock.Instructions.SetItem(registrationBlock.Instructions.IndexOf(register), forged)
+		}) }));
+	}
+
+	/// <summary>
 	/// Pure descriptor copies after a conflicting rebind execute on
 	/// the original predecessor, with separate lexical identities.
 	/// Neither alternative may transfer the other reservation.

@@ -656,7 +656,9 @@ internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destin
 	/// Admits ownership transport that is already represented by whole
 	/// value moves or the direct-array element-state plan. Tagged values
 	/// retain their selected discriminator; their resource payloads have
-	/// no independently movable fields.
+	/// no independently movable fields. Every admitted shape consists of
+	/// scalar/enum data and finite resource leaves, so its transported
+	/// value cannot retain an independently allocated reference backing.
 	/// </summary>
 	internal static bool SupportsTransport(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
 	{
@@ -685,17 +687,6 @@ internal sealed record HirDeferOwnerCapture(HirLocalId Source, HirLocalId Destin
 			return candidate.Equals(TypeSymbol.Void.Identity) || ScalarPrimitiveFacts.IsScalar(candidate)
 				|| shapes.GetValueOrDefault(candidate) is HirEnumShape || IsWholeResource(candidate);
 		}
-	}
-
-	/// <summary>
-	/// A whole resource with scalar fields carries its own destruction
-	/// obligation but cannot retain an independently allocated backing.
-	/// The bounded heap-return proof admits only this owner capture shape.
-	/// </summary>
-	internal static bool SupportsBackingIndependentCapture(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
-	{
-		return shapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } structure
-			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
 	}
 
 	/// <summary>
