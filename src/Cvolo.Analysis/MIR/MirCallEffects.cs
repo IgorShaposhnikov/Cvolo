@@ -840,15 +840,27 @@ internal sealed class MirCallEffects
 
 		bool MatchesShape(TypeIdentity type)
 		{
-			if (ScalarPrimitiveFacts.IsScalar(type) || !matched.Add(type))
+			if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || type.Equals(TypeSymbol.String.Identity) || !matched.Add(type))
 				return true;
 
-			return caller.StorageShapes.GetValueOrDefault(type) is HirStructShape actual
-				&& target.StorageShapes.GetValueOrDefault(type) is HirStructShape expected
-				&& Equals(actual.Destructor, expected.Destructor)
-				&& actual.IsSequentialLayout == expected.IsSequentialLayout
-				&& actual.Fields.SequenceEqual(expected.Fields)
-				&& actual.Fields.All(field => MatchesShape(field.Type));
+			var actual = caller.StorageShapes.GetValueOrDefault(type);
+			var expected = target.StorageShapes.GetValueOrDefault(type);
+			return (actual, expected) switch
+			{
+				(HirStructShape left, HirStructShape right) => Equals(left.Destructor, right.Destructor)
+					&& left.IsSequentialLayout == right.IsSequentialLayout && left.Fields.SequenceEqual(right.Fields)
+					&& left.Fields.All(field => MatchesShape(field.Type)),
+				(HirArrayShape left, HirArrayShape right) => left == right && MatchesShape(left.Element),
+				(HirUnionShape left, HirUnionShape right) => left.Variants.SequenceEqual(right.Variants)
+					&& left.Variants.All(variant => MatchesShape(variant.Type)),
+				(HirOptionShape { IsNpo: false } left, HirOptionShape right) => left == right && MatchesShape(left.Payload),
+				(HirResultShape left, HirResultShape right) => left == right
+					&& MatchesShape(left.Ok.Payload) && MatchesShape(left.Err.Payload),
+				(HirEnumShape left, HirEnumShape right) => left.Storage.Equals(right.Storage)
+					&& left.IsFlags == right.IsFlags && left.HasExplicitStorageType == right.HasExplicitStorageType
+					&& left.Values.SequenceEqual(right.Values),
+				_ => false
+			};
 		}
 	}
 

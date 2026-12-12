@@ -100,6 +100,25 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A whole-live receiver's array and tagged children are destroyed
+	/// after the user body, in logical field order and reverse array order.
+	/// The inactive tagged payload is never destroyed.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DestructorContainerChildrenAreDestroyedOnce(string optimization)
+	{
+		const string name = "ContainerDestructorChildCleanup";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n99\n2\n1\n3\n20\n5\n4", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// The same compiled destructor has a normal child epilogue and a
 	/// fatal path. Read the divisor at runtime so neither path is a
 	/// compile-time constant. MIR tests independently check trap edges.

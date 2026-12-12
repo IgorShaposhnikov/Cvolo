@@ -2578,6 +2578,56 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Whole-live child containers are discharged in the destructor,
+	/// not again in the caller. Nested shapes must match the actual
+	/// definition, including array extent and tagged variant order.
+	/// </summary>
+	[Fact]
+	public void DestructorContainerChildrenUseExactNestedRecipes()
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/ContainerDestructorChildCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes.Values.Single(type => type.Name == "Parent");
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate => ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var definition = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(definition, effects));
+		Assert.True(effects.HasDestructorChildAuthority(input.Body));
+		var published = context.GetDestructorChildPlan(symbol);
+		Assert.NotNull(published);
+		Assert.Equal(new[] { 1, 2 }, published!.Select(field => field.Ordinal));
+		var returns = definition.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		Assert.Equal(2, returns.Length);
+		foreach (var returned in returns)
+		{
+			var steps = returned.CleanupOperations.Select(operation => operation.Step).ToArray();
+			Assert.Equal(new int?[] { 1, 2 }, steps.Where(step => step.Kind == MirDropStepKind.SelectDestructorChild).Select(step => step.Slot));
+			Assert.Equal(2, Assert.Single(steps, step => step.Kind == MirDropStepKind.ReverseArraySlots).Slot);
+			Assert.Equal(0, Assert.Single(steps, step => step.Kind == MirDropStepKind.SelectActiveVariant).Slot);
+			Assert.Equal(2, steps.Count(step => step.Kind == MirDropStepKind.InvokeDestructor));
+		}
+
+		var caller = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Consume");
+		var callerInput = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(caller));
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(callerInput, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		var recipe = graph.DropRecipes[owner.Identity];
+		Assert.Equal(2, recipe.Count(step => step.Kind == MirDropStepKind.ChildDischargedByDestructor));
+		Assert.Single(recipe, step => step.Kind == MirDropStepKind.InvokeDestructor);
+		Assert.DoesNotContain(recipe, step => step.Kind == MirDropStepKind.RequiresChildAuthority);
+		Assert.True(effects.DestructorDischargesChildren(graph, owner.Identity, input.Body.Signature.Callable));
+
+		var array = Assert.Single(graph.StorageShapes.Values.OfType<HirArrayShape>());
+		var wrongArray = graph with { StorageShapes = graph.StorageShapes.SetItem(array.Type, array with { Extent = 3 }) };
+		Assert.False(effects.DestructorDischargesChildren(wrongArray, owner.Identity, input.Body.Signature.Callable));
+		var union = Assert.Single(graph.StorageShapes.Values.OfType<HirUnionShape>());
+		var wrongUnion = graph with { StorageShapes = graph.StorageShapes.SetItem(union.Type, union with { Variants = union.Variants.Reverse().ToImmutableArray() }) };
+		Assert.False(effects.DestructorDischargesChildren(wrongUnion, owner.Identity, input.Body.Signature.Callable));
+	}
+
+	/// <summary>
 	/// Fatal arithmetic edges in an admitted user destructor do not
 	/// enter its normal child epilogue. Verify the actual guarded graph,
 	/// not just the absence of buffered output from a trapped process.
