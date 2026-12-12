@@ -64,8 +64,8 @@ unbound ref Point WithActiveBacking()
 unbound ref Point WithBorrowedArgument()
 {
 	Point local = Point { X: 40 };
-	ref alias = ref local;
-	ObserveLoan(ref alias);
+	ref localRef = ref local;
+	ObserveLoan(ref localRef);
 	var Point selected = heap Point { X: 40 };
 	return ref selected;
 }
@@ -73,8 +73,8 @@ unbound ref Point WithBorrowedArgument()
 unbound ref Point WithExposedStorage()
 {
 	Point local = Point { X: 50 };
-	ref alias = ref local;
-	val observed = Observe(alias.X);
+	ref localRef = ref local;
+	val observed = Observe(localRef.X);
 	var Point selected = heap Point { X: observed };
 	return ref selected;
 }

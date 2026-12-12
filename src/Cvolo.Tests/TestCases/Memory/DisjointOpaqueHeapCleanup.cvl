@@ -34,8 +34,8 @@ unbound ref Point Build()
 	var Point selected = heap Point { X: 0 };
 	var Resource unrelated = heap Resource { Id: 90 };
 	var local = 10;
-	refvar alias = refvar local;
-	ObserveScalar(refvar alias);
+	refvar localRef = refvar local;
+	ObserveScalar(refvar localRef);
 	selected.X = local;
 	return ref selected;
 }
@@ -43,8 +43,8 @@ unbound ref Point Build()
 unbound ref Point HeapLoan()
 {
 	var Point selected = heap Point { X: 10 };
-	refvar alias = refvar selected.X;
-	ObserveScalar(refvar alias);
+	refvar localRef = refvar selected.X;
+	ObserveScalar(refvar localRef);
 	return ref selected;
 }
 
@@ -53,8 +53,8 @@ unbound ref Point PreviouslyExposedHeap()
 	var Point selected = heap Point { X: 10 };
 	ref selectedAlias = ref selected;
 	var local = 10;
-	refvar alias = refvar local;
-	ObserveScalar(refvar alias);
+	refvar localRef = refvar local;
+	ObserveScalar(refvar localRef);
 	return selectedAlias;
 }
 
