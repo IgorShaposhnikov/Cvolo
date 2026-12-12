@@ -343,12 +343,23 @@ internal static class MirCleanupActivationVerifier
 		if (dynamicActions.IsEmpty && body.Blocks.Any(block => flow.IsReachable(block.Id) && !visited.Contains(block.Id)))
 			return false;
 
-		// A release-only query never exposes the provisional dispositions
-		// of other owners, even if their evaluated return origins agree.
+		// A release-only query never selects a noncandidate heap backing.
+		// Preserve independent value destruction at intermediate action
+		// boundaries, including those without a heap release. Ordinary
+		// lexical and terminal edges keep their existing value cleanup.
 		if (privateReleaseCandidates is not null)
 		{
-			exitCleanup = exits.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.Where(owner =>
-					owner.ReleasesBacking && owner.DestroysValue && privateReleaseCandidates.Contains(owner.Local)).ToImmutableArray());
+			var routedExits = body.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)
+				.Where(edge => edge.CleanupBoundary is not null)
+				.Select(edge => new MirExitSite(block.Id, edge.Target))).ToHashSet();
+			exitCleanup = exits.ToImmutableDictionary(pair => pair.Key, pair =>
+				pair.Value.Where(owner => IsPrivateRelease(owner)
+					|| routedExits.Contains(pair.Key) && !owner.ReleasesBacking && owner.DestroysValue).ToImmutableArray());
+
+			bool IsPrivateRelease(MirLocalCleanup owner)
+			{
+				return owner.ReleasesBacking && owner.DestroysValue && privateReleaseCandidates.Contains(owner.Local);
+			}
 		}
 		else
 		{

@@ -969,7 +969,15 @@ public sealed partial class BindingContext
 		var result = new List<VariableDeclarationSyntax>();
 		foreach (var owner in owners)
 		{
-			if (!owner.ReleasesBacking || !owner.DestroysValue || !publication.HeapOwners.TryGetValue(owner.Local, out var declaration)
+			if (!owner.DestroysValue)
+				return null;
+
+			// Ordinary value destruction accompanies the backing release
+			// on routed boundaries but is not itself a heap selection.
+			if (!owner.ReleasesBacking)
+				continue;
+
+			if (!publication.HeapOwners.TryGetValue(owner.Local, out var declaration)
 				|| result.Contains(declaration, ReferenceEqualityComparer.Instance))
 				return null;
 
@@ -1094,7 +1102,8 @@ public sealed partial class BindingContext
 					return null;
 
 				var site = new CleanupExitSite(transfer, boundary.Ordinal);
-				if (releases.Count == 0)
+				var obligations = (privateReleases ?? graph.ExitCleanup).GetValueOrDefault(exit, []);
+				if (releases.Count == 0 && (privateReleases is null || obligations.IsEmpty))
 				{
 					if (result.ContainsKey(site))
 						return null;
@@ -1108,7 +1117,7 @@ public sealed partial class BindingContext
 
 				var owners = new List<VariableDeclarationSyntax>();
 				var heapOwners = new List<VariableDeclarationSyntax>();
-				foreach (var obligation in (privateReleases ?? graph.ExitCleanup).GetValueOrDefault(exit, []))
+				foreach (var obligation in obligations)
 				{
 					if (!obligation.DestroysValue || !publication.CleanupDeclarations.TryGetValue(obligation.Local, out var owner))
 						return null;

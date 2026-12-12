@@ -55,7 +55,8 @@ internal static class MirStructuralVerifier
 	/// transport exclude an owner independently of its field accesses.
 	/// Unused scalar heap arrays are also independent allocations.
 	/// Counted and stacked actions use the same activation equations;
-	/// their registrations may only carry the supported scalar snapshots.
+	/// registrations may carry scalar snapshots or independent owners
+	/// with the same checked transport as exact backing inference.
 	/// </summary>
 	internal static bool TryVerifyPrivateBackingReleases(MirBody body, MirCallEffects effects,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases)
@@ -67,7 +68,8 @@ internal static class MirStructuralVerifier
 			|| MirTypeContracts.IsOwned(body.Signature.ReturnType, body.StorageShapes)
 			|| !MirReferenceOrigins.CarriesOrigin(body, body.Signature.ReturnType)
 			|| body.Signature.Parameters.Any(parameter => !IsPrivateReleaseParameter(parameter))
-			|| body.Locals.Any(local => !local.IsHeapAllocated && MirTypeContracts.IsOwned(local.Type, body.StorageShapes)))
+			|| body.Locals.Any(local => !local.IsHeapAllocated && MirTypeContracts.IsOwned(local.Type, body.StorageShapes)
+				&& !HirDeferOwnerCapture.SupportsTransport(local.Type, body.StorageShapes)))
 			return false;
 
 		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();

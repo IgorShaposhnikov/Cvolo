@@ -153,12 +153,7 @@ internal sealed class MirLowerer
 		if (source.AllowsUnsafe || source.Receiver is not null || source.NativeExport is not null
 			|| !source.Locals.Any(local => local.IsHeapAllocated)
 			|| !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| source.Operations.Any(operation => operation is HirForeach { RequiresIteratorCleanup: true }
-				|| operation is HirDefer defer && defer.Captures.Any(capture =>
-					!ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)
-					&& (source.Locals[capture.Ordinal].IsHeapAllocated
-						|| !defer.OwnerCaptures.Any(transfer => transfer.Source == capture)
-						|| !HirDeferOwnerCapture.SupportsTransport(source.Locals[capture.Ordinal].Type, source.StorageShapes))))
+			|| !SupportsBackingInferenceCleanup(source)
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 		{
 			failure = "Provisional HIR failed the backing inference contract.";
@@ -226,8 +221,7 @@ internal sealed class MirLowerer
 	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects)
 	{
 		if (effects is null || !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| source.Operations.Any(operation => operation is HirForeach { RequiresIteratorCleanup: true }
-				|| operation is HirDefer defer && defer.Captures.Any(capture => !ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)))
+			|| !SupportsBackingInferenceCleanup(source)
 			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
 			return null;
 
@@ -237,12 +231,27 @@ internal sealed class MirLowerer
 			if (!MirStructuralVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source), out var releases))
 				return null;
 
-			return releases.Values.Any(owners => !owners.IsEmpty) ? (graph, releases) : null;
+			return releases.Values.Any(owners => owners.Any(owner => owner.ReleasesBacking)) ? (graph, releases) : null;
 		}
 		catch (UnsupportedOperation)
 		{
 			return null;
 		}
+	}
+
+	/// <summary>
+	/// Both exact transfer and independent release queries admit the same
+	/// detached owner transport. Reference-bearing snapshots and owning
+	/// iterators still need a separately verified contract.
+	/// </summary>
+	private static bool SupportsBackingInferenceCleanup(HirBody source)
+	{
+		return !source.Operations.Any(operation => operation is HirForeach { RequiresIteratorCleanup: true }
+			|| operation is HirDefer defer && defer.Captures.Any(capture =>
+				!ScalarPrimitiveFacts.IsScalar(source.Locals[capture.Ordinal].Type)
+				&& (source.Locals[capture.Ordinal].IsHeapAllocated
+					|| !defer.OwnerCaptures.Any(transfer => transfer.Source == capture)
+					|| !HirDeferOwnerCapture.SupportsTransport(source.Locals[capture.Ordinal].Type, source.StorageShapes))));
 	}
 
 	/// <summary>

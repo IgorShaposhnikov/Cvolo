@@ -738,6 +738,64 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Independent value owners do not block a private heap release.
+	/// A routed exit retains their order relative to the heap owner,
+	/// rather than delaying their destruction until the terminal return.
+	/// </summary>
+	[Theory]
+	[InlineData("Captured", "unrelated")]
+	[InlineData("Routed", "unrelated;unrelated")]
+	[InlineData("StackOnly", "unrelated;unrelated")]
+	[InlineData("ArrayCapture", "unrelated")]
+	[InlineData("NestedCapture", "unrelated")]
+	[InlineData("TaggedCapture", "unrelated")]
+	public void PrivateHeapReleasesPreserveIndependentValueCleanup(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PartialOpaqueOwnerDeferHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(original));
+		Assert.False(context.HasInferredHeapReturnPlan(original));
+
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[lowered];
+		if (name is not ("Routed" or "StackOnly"))
+			Assert.Same(plans[original], plan);
+
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(";", returns.OrderBy(pair => pair.Key.Span.Start)
+			.Select(pair => string.Join(",", pair.Value.Select(owner => owner.Name)))));
+
+		if (name == "Routed")
+		{
+			var boundary = Assert.Single(plan.RoutedReleases).Value;
+			Assert.Equal(new[] { "last", "nested", "first" }, boundary.Owners.Select(owner => owner.Name));
+			Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
+		}
+		else if (name == "StackOnly")
+		{
+			var boundary = Assert.Single(plan.RoutedReleases).Value;
+			Assert.Equal(new[] { "last", "first" }, boundary.Owners.Select(owner => owner.Name));
+			Assert.Empty(boundary.ReleasedBackings);
+		}
+		else if (name == "Captured")
+		{
+			var completion = Assert.Single(plan.NormalScopeReleases);
+			Assert.Equal("temporary", completion.Key.Name);
+			Assert.Same(completion.Key, Assert.Single(completion.Value.ReleasedBackings));
+		}
+		else
+		{
+			Assert.Empty(plan.NormalScopeReleases);
+			Assert.Empty(plan.RoutedReleases);
+		}
+	}
+
+	/// <summary>
 	/// Returning an absent descriptor does not prove that preceding
 	/// opaque calls failed to retain its local allocations.
 	/// </summary>
@@ -1784,6 +1842,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("InferredTryHeapReturnCleanup", "-O3", "70\n80\n90\n10\n70\n80\n90\n20")]
 	[InlineData("InferredOwnerDeferHeapReturnCleanup", "-O0", "90\n10\n12\n2\n11\n1\n90\n10")]
 	[InlineData("InferredOwnerDeferHeapReturnCleanup", "-O3", "90\n10\n12\n2\n11\n1\n90\n10")]
+	[InlineData("PartialOpaqueOwnerDeferHeapCleanup", "-O0", "10\n90\n11\n10\n12\n2\n11\n1\n90\n11\n20\n80\n72\n71\n70\n60\n91\n21\n20\n80\n72\n71\n70\n60\n91\n21\n40\n80\n72\n70\n60\n92\n41\n40\n80\n72\n70\n60\n92\n41\n10\n2\n13\n12\n11\n3\n1\n90\n11\n20\n21\n31\n32\n33\n22\n23\n90\n21\n30\n53\n52\n51\n43\n42\n41\n90\n31")]
+	[InlineData("PartialOpaqueOwnerDeferHeapCleanup", "-O3", "10\n90\n11\n10\n12\n2\n11\n1\n90\n11\n20\n80\n72\n71\n70\n60\n91\n21\n20\n80\n72\n71\n70\n60\n91\n21\n40\n80\n72\n70\n60\n92\n41\n40\n80\n72\n70\n60\n92\n41\n10\n2\n13\n12\n11\n3\n1\n90\n11\n20\n21\n31\n32\n33\n22\n23\n90\n21\n30\n53\n52\n51\n43\n42\n41\n90\n31")]
 	[InlineData("ExternalHeapReturnCleanup", "-O0", "90\n10\n90\n20\n80\n30")]
 	[InlineData("ExternalHeapReturnCleanup", "-O3", "90\n10\n90\n20\n80\n30")]
 	[InlineData("ExternalDescriptorHeapReturnCleanup", "-O0", "90\n20\n80\n30\n70\n30")]
