@@ -73,9 +73,9 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var instructions = body.Blocks.SelectMany(block => block.Instructions).ToArray();
-		// Local delegates still require the common formation, capture
-		// and closed call proofs. An opaque callback is not an admitted
-		// private boundary merely because its arguments are scalar.
+		// Local delegates still require checked formation, capture and
+		// selected target evidence. Scalar arguments alone do not admit
+		// an opaque callback as a private boundary.
 		if (instructions.Any(instruction => instruction is MirGlobalAddress))
 			return false;
 
