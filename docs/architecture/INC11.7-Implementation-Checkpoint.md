@@ -57,6 +57,12 @@ At `3febbfa64642e1c0129d3be9684e61a8ecddbf79`, ordinary ownership analysis queue
 
 Select ordinary instance and associated functions through their registered declaration symbols. A MIR receiver is admitted only when it is the immutable incoming reference descriptor of a scalar-field struct without a destructor; this is borrowed external storage, not a local allocation. The shared graph verification checks the boundary on both provisional and final exact graphs. Existing origin, retention and activation checks remain required. Lifecycle methods, owning or reference-bearing receiver payloads, and generated extension inference remain outside this extension. `ExtensionHeapReturnCleanup` adds exact/partial plan checks for both receiver modes and an associated callable, native O0/O3 traces and physical allocation/release evidence. New tests are not yet verified.
 
+## S6 CI #983 regression corrections
+
+At `26737e88ac6f4b80472e9cd3a121be9853569d78`, [CI #983](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49014889535) passed eleven jobs but compiler shard 1/8 reported 918 passed, ten failed, zero skipped. All ten failures concern the new extension or scalar array cases. `ExtensionHeapReturnCleanup` physically freed allocation 1 before the caller read it; the three plan checks found no selection. `PrivateScalarArrayCleanup.Opaque` had no private projection and omitted destructor event 90 and frees 5, 4 and 2. The joined-return plan check passed.
+
+The ordinary extension registrar computed the effective method tier for parameter validation but failed to assign it to the registered symbol. The exact same symbol now carries that tier into ownership analysis and LLVM emission. The HIR operand gate also excluded value foreach over a heap slice despite existing typed slice iteration lowering. Admit only the selected non-reference scalar slice collection; ordinary MIR verification, backing exposure and release selection remain mandatory. No expected traces are changed. Rechecking both corrections in CI is required; the separately prepared generated extension successor is not included here.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

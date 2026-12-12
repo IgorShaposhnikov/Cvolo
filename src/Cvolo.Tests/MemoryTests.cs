@@ -877,8 +877,13 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("Associated", true)]
 	public void ExtensionHeapReturnUsesVerifiedLocalBackingPlans(string name, bool exact)
 	{
-		var (_, context) = AnalyzeProject("Memory/ExtensionHeapReturnCleanup.cvl", prepareExecution: true);
+		var (units, context) = AnalyzeProject("Memory/ExtensionHeapReturnCleanup.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(units.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<ExtensionDeclarationSyntax>().SelectMany(extension => extension.Methods), method => method.Name.TrimStart('.') == name);
+		var symbol = context.FindDeclaredExtensionSymbol(declaration);
+		Assert.NotNull(symbol);
+		Assert.Equal(SafetyTier.Unbound, symbol.SafetyTier);
 		var plans = context.PrepareVerifiedHeapCleanupPlans();
 		var selected = plans.Where(pair => pair.Key.Name.TrimStart('.') == name
 			&& context.FindDeclaredExtensionSymbol(pair.Key) is not null).ToArray();

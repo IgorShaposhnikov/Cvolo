@@ -167,9 +167,13 @@ internal static class HirVerifier
 				// Heap backing remains a unique allocation obligation. A
 				// field projection, checked borrow or selected reference
 				// receiver uses the existing object, not a second owner.
+				// Value iteration over a scalar heap slice reads its descriptor
+				// without transferring or publishing the allocation.
 				// Call capability and lifetime are checked independently.
 				if (used is HirLocalPlace heapPlace && Local(heapPlace.Local) is { IsHeapAllocated: true }
 					&& operation is not HirFieldPlace
+					&& !(operation is HirForeach loop && loop.Collection == id && !loop.Selection.IsReferenceBinding
+						&& body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirSliceShape slice && IsScalar(slice.Element))
 					&& !(body.StorageShapes.GetValueOrDefault(heapPlace.Type) is HirStructShape { Destructor: null }
 						&& (operation is HirBorrow || operation is HirCall
 						{

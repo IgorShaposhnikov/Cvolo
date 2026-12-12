@@ -243,6 +243,7 @@ internal sealed class ExtensionRegistrar(
 
 			var newSymbol = new FunctionSymbol(overloadedName, returnType, parameters)
 			{
+				SafetyTier = methodTier,
 				Visibility = memberVisibility,
 				DeclaringUnit = context.CurrentUnit,
 				CallableKind = isAssociated ? CallableKind.Associated : CallableKind.InstanceExtension

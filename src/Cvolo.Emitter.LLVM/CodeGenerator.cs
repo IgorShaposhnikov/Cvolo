@@ -266,7 +266,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 						var symbol = bindingContext.FindDeclaredExtensionSymbol(method);
 						if (symbol is not null && emittedFunctionNames.Add(symbol.Name))
 						{
-							_functions.EmitBody(method, symbol.Name);
+							_functions.EmitBody(method, symbol.Name, symbol);
 						}
 					}
 
