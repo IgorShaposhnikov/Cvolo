@@ -1876,18 +1876,24 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// Shared exits preserve the possible acquisition and publication
-	/// phases of one non-addressed reservation, including worklist
-	/// revisits. The same guards apply on terminal and lexical exits.
+	/// Shared exits preserve the possible storage, acquisition and
+	/// publication phases of one non-addressed reservation. Lexical
+	/// cleanup must also discharge the activation before loop reentry.
 	/// </summary>
 	[Theory]
-	[InlineData(true, false, false)]
-	[InlineData(false, true, false)]
-	[InlineData(true, true, false)]
-	[InlineData(true, false, true)]
-	[InlineData(false, true, true)]
-	[InlineData(true, true, true)]
-	public void ConditionalBackingCleanupUsesConvergedPhases(bool mayBeAbsent, bool mayBeUnpublished, bool lexicalExit)
+	[InlineData(true, false, false, false, false)]
+	[InlineData(false, true, false, false, false)]
+	[InlineData(true, true, false, false, false)]
+	[InlineData(true, false, true, false, false)]
+	[InlineData(false, true, true, false, false)]
+	[InlineData(true, true, true, false, false)]
+	[InlineData(true, false, false, true, false)]
+	[InlineData(true, true, false, true, false)]
+	[InlineData(true, false, true, true, false)]
+	[InlineData(true, true, true, true, false)]
+	[InlineData(true, false, true, true, true)]
+	[InlineData(true, true, true, true, true)]
+	public void ConditionalBackingCleanupUsesConvergedPhases(bool mayBeAbsent, bool mayBeUnpublished, bool lexicalExit, bool conditionalStorage, bool reenter)
 	{
 		var (_, graph) = Lower("Memory/BoundHeapDestructor.cvl", "Calculate");
 		var owner = Assert.Single(graph.Blocks.SelectMany(block => block.Instructions).OfType<MirHeapReserve>());
@@ -1901,16 +1907,21 @@ public sealed class MirBackingTests : CompilerTestBase
 		var skip = new MirBlockId(graph.Revision, 4);
 		var join = new MirBlockId(graph.Revision, 5);
 		var end = new MirBlockId(graph.Revision, 6);
-		var reservation = new MirPlaceId(acquire, 0);
-		var startCondition = new MirValueId(start, 1);
-		var acquireCondition = new MirValueId(acquire, 1);
+		var finished = new MirBlockId(graph.Revision, 7);
+		var reservation = new MirPlaceId(acquire, conditionalStorage ? 1 : 0);
+		var startCondition = new MirValueId(start, conditionalStorage ? 0 : 1);
+		var acquireCondition = new MirValueId(acquire, conditionalStorage ? 2 : 1);
+		ImmutableArray<MirInstruction> startInstructions = conditionalStorage
+			? [new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)]
+			: [new MirStorageBegin(origin, owner.Local), new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)];
+		ImmutableArray<MirInstruction> acquireInstructions = conditionalStorage
+			? [new MirStorageBegin(origin, owner.Local), owner, new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)]
+			: [owner, new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)];
 		var blocks = ImmutableArray.CreateBuilder<MirBlock>();
 		blocks.Add(new MirBlock(entry, root.Id, [], new MirGoto(origin, new MirEdge(start, [], lexicalExit ? [scopeId] : []))));
-		blocks.Add(new MirBlock(start, scopeId,
-			[new MirStorageBegin(origin, owner.Local), new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)],
+		blocks.Add(new MirBlock(start, scopeId, startInstructions,
 			mayBeAbsent ? new MirBranch(origin, startCondition, Edge(skip), Edge(acquire)) : new MirGoto(origin, Edge(acquire))));
-		blocks.Add(new MirBlock(acquire, scopeId,
-			[owner, new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)],
+		blocks.Add(new MirBlock(acquire, scopeId, acquireInstructions,
 			mayBeUnpublished ? new MirBranch(origin, acquireCondition, Edge(skip), Edge(publish)) : new MirGoto(origin, Edge(publish))));
 		blocks.Add(new MirBlock(publish, scopeId,
 		[
@@ -1922,8 +1933,16 @@ public sealed class MirBackingTests : CompilerTestBase
 		blocks.Add(lexicalExit
 			? new MirBlock(join, scopeId, [], new MirGoto(origin, new MirEdge(end, [scopeId], [])))
 			: Return(join, root.Id));
-		if (lexicalExit)
+		if (reenter)
+		{
+			blocks.Add(new MirBlock(end, root.Id, [new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)],
+				new MirBranch(origin, new MirValueId(end, 0), new MirEdge(start, [], [scopeId]), Edge(finished))));
+			blocks.Add(Return(finished, root.Id));
+		}
+		else if (lexicalExit)
+		{
 			blocks.Add(Return(end, root.Id));
+		}
 
 		graph = graph with
 		{
@@ -1947,6 +1966,12 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.Equal(MirBackingDispositionKind.Release, disposition.Kind);
 		Assert.Equal(mayBeAbsent, disposition.ConditionalBacking);
 		Assert.True(disposition.ConditionalValue);
+		if (lexicalExit)
+		{
+			var terminal = new MirExitSite(reenter ? finished : end, null);
+			Assert.False(cleanup.ContainsKey(terminal));
+			Assert.Empty(receipts[terminal]);
+		}
 
 		var symbolic = graph with { ExitCleanup = cleanup, DropRecipes = MirDropRecipes.Create(graph) };
 		var elaborated = new MirCleanupElaboration(symbolic).Elaborate();
@@ -1964,8 +1989,15 @@ public sealed class MirBackingTests : CompilerTestBase
 		var forged = cleanup.SetItem(site, [obligation with { ConditionalValue = false }]);
 		Assert.False(MirStructuralVerifier.IsValid(new MirCleanupElaboration(symbolic with { ExitCleanup = forged }).Elaborate()));
 
-		// A conditional reservation cannot be used or acquired again at the join.
-		foreach (var invalid in new MirInstruction[] { new MirLocalAddress(origin, owner.Type, graph.Locals[owner.Local.Ordinal].IsMutable, owner.Local), owner })
+		// Neither possibly active storage nor a possibly acquired backing
+		// permits another begin, acquisition, formation or address use.
+		foreach (var invalid in new MirInstruction[]
+		{
+			new MirStorageBegin(origin, owner.Local),
+			owner,
+			new MirHeapPublish(origin, reservation),
+			new MirLocalAddress(origin, owner.Type, graph.Locals[owner.Local.Ordinal].IsMutable, owner.Local)
+		})
 		{
 			var block = graph.Blocks[join.Ordinal];
 			var invalidGraph = graph with { Blocks = graph.Blocks.SetItem(join.Ordinal, block with { Instructions = block.Instructions.Add(invalid) }) };
@@ -1974,6 +2006,32 @@ public sealed class MirBackingTests : CompilerTestBase
 				backingDispositions: rejected));
 			Assert.Empty(rejected);
 			Assert.Empty(rejectedCleanup);
+		}
+
+		if (conditionalStorage)
+		{
+			// Remove all acquisition and publication before the join.
+			// A fresh reservation is still illegal there: storage is May,
+			// but not Must. An empty reservation map is not sufficient.
+			var acquireBlock = graph.Blocks[acquire.Ordinal];
+			var publishBlock = graph.Blocks[publish.Ordinal];
+			var joinBlock = graph.Blocks[join.Ordinal];
+			var storageOnly = graph.Blocks
+				.SetItem(acquire.Ordinal, acquireBlock with
+				{
+					Instructions = [new MirStorageBegin(origin, owner.Local)],
+					Terminator = new MirGoto(origin, Edge(publish))
+				})
+				.SetItem(publish.Ordinal, publishBlock with { Instructions = [] });
+			var unacquired = graph with { Blocks = storageOnly };
+			Assert.True(MirCleanupActivationVerifier.TryAnalyze(unacquired, graph.Scopes.ToDictionary(scope => scope.Id), out var emptyCleanup));
+			Assert.Empty(emptyCleanup);
+
+			var invalidGraph = unacquired with
+			{
+				Blocks = storageOnly.SetItem(join.Ordinal, joinBlock with { Instructions = joinBlock.Instructions.Add(owner) })
+			};
+			Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalidGraph, graph.Scopes.ToDictionary(scope => scope.Id), out _));
 		}
 
 		MirBlock Return(MirBlockId id, HirRegionId scope)
