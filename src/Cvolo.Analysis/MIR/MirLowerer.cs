@@ -237,7 +237,8 @@ internal sealed class MirLowerer
 	/// <summary>
 	/// Returns reservation-level dispositions from the same successful
 	/// activation proof. Unresolved owners carry no release authority.
-	/// Failed or empty release queries publish no evidence.
+	/// Failed queries and graphs without active exiting reservations
+	/// publish no evidence. An empty release set may still have unresolved owners.
 	/// </summary>
 	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(
 		HirBody source, MirCallEffects? effects, out string? failure,
@@ -273,9 +274,9 @@ internal sealed class MirLowerer
 				return null;
 			}
 
-			if (!releases.Values.Any(owners => owners.Any(owner => owner.ReleasesBacking)))
+			if (!checkedDispositions.Values.Any(owners => !owners.IsEmpty))
 			{
-				failure = "Verified private backing graph has no independently releasable backing.";
+				failure = "Verified private backing graph has no active exiting backing.";
 				return null;
 			}
 

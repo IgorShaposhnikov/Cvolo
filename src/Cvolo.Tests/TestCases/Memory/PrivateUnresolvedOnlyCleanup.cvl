@@ -1,0 +1,31 @@
+/// <summary>
+/// Feature: An active heap backing remains unresolved after an opaque
+/// local loan call even when no independent backing can be released.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+unbound refvar Point Build()
+{
+	var Point selected = heap Point { X: 10 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar result = Build();
+	Console.WriteLine(result.X);
+	return 0;
+}

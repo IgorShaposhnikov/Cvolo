@@ -113,6 +113,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateMultiDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n142\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n40\n30\n164\nfree 8\nfree 6\n31")]
 	[InlineData("PrivateDescriptorReplacementCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n142\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n40\n30\n164\nfree 8\nfree 6\n31")]
 	[InlineData("PrivateProjectedDescriptorStoreCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n162\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n40\n30\n199\nfree 8\nfree 6\n31")]
+	[InlineData("PrivateUnresolvedOnlyCleanup", "alloc 1\n10\n11")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -122,7 +123,10 @@ public sealed class MemoryTests : CompilerTestBase
 		var irPath = GetCompilationArtifactPath(file, "obj", "Debug", name + ".ll");
 		var ir = File.ReadAllText(irPath);
 		Assert.Matches(@"\bcall\b[^\r\n]*@malloc\(", ir);
-		Assert.Matches(@"\bcall\b[^\r\n]*@free\(", ir);
+		// A release-free trace still instruments every free call. Its
+		// exact runtime oracle rejects any premature physical release.
+		if (expected.Split('\n').Any(line => line.StartsWith("free ", StringComparison.Ordinal)))
+			Assert.Matches(@"\bcall\b[^\r\n]*@free\(", ir);
 
 		// Rename the native declarations and their references together.
 		// The uninstrumented compiler IR remains available for inspection.
@@ -1103,6 +1107,30 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.False(context.MatchesHeapOwner(original));
 		Assert.False(context.MatchesHeapOwner(copy));
 		Assert.True(context.MatchesHeapOwner(unrelated));
+	}
+
+	/// <summary>
+	/// A partial plan with no release is evidence about an active
+	/// unresolved owner, not a complete transfer plan.
+	/// </summary>
+	[Fact]
+	public void PrivateUnresolvedOnlyExitPublishesEmptyReleaseSet()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateUnresolvedOnlyCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var terminal = Assert.Single(plan.PartialTerminalReleases!);
+		Assert.Empty(terminal.Value);
+		var unresolved = Assert.Single(plan.PartialTerminalUnresolved!);
+		Assert.Same(terminal.Key, unresolved.Key);
+		Assert.Equal("selected", Assert.Single(unresolved.Value).Name);
+		Assert.Empty(plan.DirectJumpReleases);
+		Assert.Empty(plan.NormalScopeReleases);
+		Assert.Empty(plan.RoutedReleases);
 	}
 
 	/// <summary>
@@ -2470,6 +2498,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateJumpDispositionCleanup", "-O3", "40\n70\n41\n71\n10\n90\n11")]
 	[InlineData("PrivateRoutedDispositionCleanup", "-O0", "10\n40\n80\n70\n60\n90\n11\n10\n40\n80\n70\n60\n90\n11")]
 	[InlineData("PrivateRoutedDispositionCleanup", "-O3", "10\n40\n80\n70\n60\n90\n11\n10\n40\n80\n70\n60\n90\n11")]
+	[InlineData("PrivateUnresolvedOnlyCleanup", "-O0", "10\n11")]
+	[InlineData("PrivateUnresolvedOnlyCleanup", "-O3", "10\n11")]
 	[InlineData("PrivateResultLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "-O3", "10\n117\n11\n40\n30\n129\n31")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "-O3", "10\n120\n11\n40\n30\n132\n31")]

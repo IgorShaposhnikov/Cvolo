@@ -1244,7 +1244,10 @@ internal static class MirStructuralVerifier
 		}
 
 		// Unproved confinement must not discard previously checked releases.
-		return !strict.IsEmpty && MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, strict, backingDispositions: backingDispositions);
+		// A disposition query can also verify an empty candidate set:
+		// every active exiting reservation then remains unresolved.
+		return (!strict.IsEmpty || backingDispositions is not null)
+			&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, strict, backingDispositions: backingDispositions);
 
 		/// <summary>
 		/// By-value tagged observations may participate in the partial

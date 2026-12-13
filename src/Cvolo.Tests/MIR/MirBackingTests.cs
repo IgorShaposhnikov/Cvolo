@@ -71,6 +71,40 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A verified graph with no releasable backing still identifies the
+	/// active reservation. It cannot manufacture a transfer receipt.
+	/// </summary>
+	[Fact]
+	public void UnresolvedOnlyExitRetainsActiveReservation()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateUnresolvedOnlyCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Build");
+		Assert.Null(context.GetDirectHeapReturnPlan(declaration));
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var source = builder.Build(declaration, callable);
+		Assert.True(source is not null, builder.CaptureFailure);
+		var effects = MirCallEffects.Analyze(context);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		Assert.True(verified.HasValue, failure);
+		var graph = verified.Value.Graph;
+		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var site = new MirExitSite(terminal.Id, null);
+		Assert.Empty(verified.Value.Releases[site]);
+		Assert.All(verified.Value.Releases.Values, owners => Assert.DoesNotContain(owners, owner => owner.ReleasesBacking));
+		var unresolved = Assert.Single(dispositions[site]);
+		Assert.Equal(MirBackingDispositionKind.Unresolved, unresolved.Kind);
+		Assert.Equal("selected", source.HeapOwners[unresolved.Local].Name);
+		var reservation = Assert.IsType<MirHeapReserve>(graph.Blocks[unresolved.Reservation.Block.Ordinal].Instructions[unresolved.Reservation.Ordinal]);
+		Assert.Equal(unresolved.Local, reservation.Local);
+		Assert.Empty(Assert.IsType<MirReturn>(terminal.Terminator).TransferredBackings);
+	}
+
+	/// <summary>
 	/// A safe slice subscript checks the captured original-width index and
 	/// the same descriptor used by its projection. Iteration captures the
 	/// descriptor and its extent once instead of checking a new source.
