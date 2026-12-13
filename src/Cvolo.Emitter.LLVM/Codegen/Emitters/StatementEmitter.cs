@@ -1630,6 +1630,13 @@ internal sealed class StatementEmitter(
 			|| !names.Where(Function.HeapAllocatedVars.Contains).SequenceEqual(boundary.ReleasedBackings.Select(owner => owner.Name)))
 			throw new InvalidOperationException("Verified routed cleanup does not match acquired lexical owners.");
 
+		var unresolved = boundary.UnresolvedBackings.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+		if (unresolved.Count != boundary.UnresolvedBackings.Count || names.Any(unresolved.Contains)
+			|| boundary.UnresolvedBackings.Any(owner => !active.Contains(owner.Name) || !Function.MatchesHeapOwner(owner)
+				|| !Function.HeapAllocatedVars.Contains(owner.Name) || !Function.Locals.ContainsKey(owner.Name)
+				|| !Function.LiveFlags.ContainsKey(owner.Name)))
+			throw new InvalidOperationException("Unresolved routed backing does not match acquired lexical owner storage.");
+
 		cleanup.EmitScopeCleanup(Function, names.Reverse());
 	}
 

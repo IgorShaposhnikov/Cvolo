@@ -318,6 +318,14 @@ The existing direct jump projection now returns both the ordered releases and th
 
 PrivateJumpDispositionCleanup exercises break and continue with the same independent released iteration owner and unresolved exposed owner. The source projection checks both sets and exact shared declaration identities; native O0/O3 and allocation-ID expectations cover the actual loop exits. Existing lexical regression rows additionally check the empty unresolved sets. This successor is prepared on the unverified normal-scope successor. No existing expected results changed; error-site unresolved coverage and routed projection remain open.
 
+## S6 routed unresolved reservation projection
+
+At preparation CI #1015 for `44bd9680373d2afcc8f349317182bc18388bebe6` has passed the build; the full compiler test matrix is still running. This successor follows the prepared direct jump projection `35a8448dd33977484b7f146c6d43118a9dc284c3`.
+
+The existing source-splice projection preserves the unresolved active heap identities on each intermediate cleanup boundary from the same activation evidence. A boundary with unresolved owners but no release is not silently discarded: it still requires the exact executable source splice. Shared routes must agree on the existing destruction program and unresolved identities. The emitter checks unresolved storage and disjointness from the destruction program, without clearing flags or claiming a transfer. Complete projections and existing release ordering remain unchanged.
+
+PrivateRoutedDispositionCleanup exercises an exposed nested owner and an independent sibling on an early routed return and ordinary completion through two defer groups. The source projection checks both the routed and normal identities; native O0/O3 and allocation-ID expectations check destruction order. The existing routed regression requires an empty unresolved set for its independent nested owner. This successor is prepared but unverified. A finally-specific unresolved fixture, unresolved-only routed native evidence, full conditional activation and compatibility retirement are still open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

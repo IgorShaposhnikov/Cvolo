@@ -106,6 +106,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateAggregateOptionLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateEmptyScopeReleaseCleanup", "alloc 1\nalloc 2\nalloc 3\n40\n10\n90\nfree 2\n11")]
 	[InlineData("PrivateJumpDispositionCleanup", "alloc 1\nalloc 2\nalloc 3\n40\nalloc 4\n70\nfree 4\nalloc 5\n41\nalloc 6\n71\nfree 6\n10\n90\nfree 2\n11")]
+	[InlineData("PrivateRoutedDispositionCleanup", "alloc 1\nalloc 2\n10\nalloc 3\n40\nalloc 4\nalloc 5\n80\nfree 5\n70\nfree 4\nalloc 6\n60\nfree 6\n90\nfree 2\n11\nalloc 7\nalloc 8\n10\nalloc 9\n40\nalloc 10\nalloc 11\n80\nfree 11\n70\nfree 10\nalloc 12\n60\nfree 12\n90\nfree 8\n11")]
 	[InlineData("PrivateResultLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n117\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n129\nfree 6\n31")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n120\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n132\nfree 6\n31")]
@@ -613,6 +614,7 @@ public sealed class MemoryTests : CompilerTestBase
 			var boundary = Assert.Single(plan.RoutedReleases).Value;
 			Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
 			Assert.Equal(boundary.Owners.ToArray(), boundary.ReleasedBackings.ToArray());
+			Assert.Empty(boundary.UnresolvedBackings);
 		}
 	}
 
@@ -1101,6 +1103,31 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.False(context.MatchesHeapOwner(original));
 		Assert.False(context.MatchesHeapOwner(copy));
 		Assert.True(context.MatchesHeapOwner(unrelated));
+	}
+
+	/// <summary>
+	/// The intermediate return boundary releases the nested independent
+	/// owner without claiming a disposition for its exposed sibling.
+	/// </summary>
+	[Fact]
+	public void PrivateRoutedDispositionsRetainUnresolvedOwner()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateRoutedDispositionCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[lowered];
+		Assert.Empty(plan.Returns);
+		var boundary = Assert.Single(plan.RoutedReleases).Value;
+		Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
+		Assert.Same(Assert.Single(boundary.Owners), Assert.Single(boundary.ReleasedBackings));
+		var unresolved = Assert.Single(boundary.UnresolvedBackings);
+		Assert.Equal("exposed", unresolved.Name);
+		var scope = plan.NormalScopeReleases[unresolved];
+		Assert.Same(unresolved, Assert.Single(scope.UnresolvedBackings));
+		Assert.All(plan.PartialTerminalUnresolved!.Values, owners => Assert.Equal("selected", Assert.Single(owners).Name));
 	}
 
 	/// <summary>
@@ -2441,6 +2468,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateEmptyScopeReleaseCleanup", "-O3", "40\n10\n90\n11")]
 	[InlineData("PrivateJumpDispositionCleanup", "-O0", "40\n70\n41\n71\n10\n90\n11")]
 	[InlineData("PrivateJumpDispositionCleanup", "-O3", "40\n70\n41\n71\n10\n90\n11")]
+	[InlineData("PrivateRoutedDispositionCleanup", "-O0", "10\n40\n80\n70\n60\n90\n11\n10\n40\n80\n70\n60\n90\n11")]
+	[InlineData("PrivateRoutedDispositionCleanup", "-O3", "10\n40\n80\n70\n60\n90\n11\n10\n40\n80\n70\n60\n90\n11")]
 	[InlineData("PrivateResultLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "-O3", "10\n117\n11\n40\n30\n129\n31")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "-O3", "10\n120\n11\n40\n30\n132\n31")]

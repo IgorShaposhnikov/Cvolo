@@ -118,7 +118,14 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 /// stack owners accompanying a verified heap release.
 /// </summary>
 public sealed record VerifiedHeapCleanupBoundary(IReadOnlyList<VariableDeclarationSyntax> Owners,
-	IReadOnlyList<VariableDeclarationSyntax> ReleasedBackings);
+	IReadOnlyList<VariableDeclarationSyntax> ReleasedBackings)
+{
+	/// <summary>
+	/// Active unresolved heap reservations leaving this intermediate
+	/// boundary. They do not participate in its destruction program.
+	/// </summary>
+	public IReadOnlyList<VariableDeclarationSyntax> UnresolvedBackings { get; init; } = [];
+}
 
 /// <summary>
 /// One normal lexical completion, keyed by its exact heap declaration

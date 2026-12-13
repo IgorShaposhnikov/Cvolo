@@ -1,0 +1,76 @@
+/// <summary>
+/// Feature: A routed return and a normal completion preserve the
+/// independent release of a nested heap owner before the outer defer,
+/// without selecting the exposed sibling for release.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound ref Point Build(bool early, long marker)
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource root = heap Resource { Id: 90 };
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	ref selectedAlias = ref selected;
+	defer
+	{
+		var Resource outerAction = heap Resource { Id: 60 };
+	}
+
+	{
+		var Point exposed = heap Point { X: 40 };
+		ref exposedLoan = ref exposed;
+		ObserveReadOnly(ref exposedLoan);
+		var Resource nested = heap Resource { Id: 70 };
+		defer
+		{
+			var Resource innerAction = heap Resource { Id: 80 };
+		}
+
+		if (early)
+		{
+			return selectedAlias;
+		}
+	}
+
+	return selectedAlias;
+}
+
+int main()
+{
+	long marker = 0;
+	ref early = Build(true, marker);
+	Console.WriteLine(early.X);
+	ref normal = Build(false, marker);
+	Console.WriteLine(normal.X);
+	return 0;
+}

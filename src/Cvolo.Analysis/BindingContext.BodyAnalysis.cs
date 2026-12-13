@@ -1081,7 +1081,7 @@ public sealed partial class BindingContext
 		if (returns.Count != input.HeapReturnSites.Count || returns.Count != input.Body.Operations.OfType<HirReturn>().Count()
 			|| ProjectVerifiedDirectJumps(input, graph, releases, dispositions) is not { } jumps
 			|| ProjectVerifiedScopeCompletions(input, graph, releases, dispositions) is not { } completions
-			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases) is not { } boundaries)
+			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases, dispositions) is not { } boundaries)
 			return null;
 
 		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
@@ -1208,9 +1208,11 @@ public sealed partial class BindingContext
 	/// </summary>
 	private static IReadOnlyDictionary<CleanupExitSite, VerifiedHeapCleanupBoundary>? ProjectVerifiedCleanupBoundaries(
 		ScalarHirBuilder.Publication publication, MirBody graph, FunctionDeclarationSyntax declaration,
-		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null)
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? privateDispositions = null)
 	{
-		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision) || declaration.Body is null)
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision) || declaration.Body is null
+			|| (privateReleases is null) != (privateDispositions is null))
 			return null;
 
 		var copies = new HashSet<CleanupExitSite>();
@@ -1254,7 +1256,17 @@ public sealed partial class BindingContext
 
 				var site = new CleanupExitSite(transfer, boundary.Ordinal);
 				var obligations = (privateReleases ?? graph.ExitCleanup).GetValueOrDefault(exit, []);
-				if (releases.Count == 0 && (privateReleases is null || obligations.IsEmpty))
+				IReadOnlyList<VariableDeclarationSyntax> unresolved = [];
+				if (privateDispositions is not null)
+				{
+					if (!privateDispositions.TryGetValue(exit, out var active))
+						return null;
+
+					unresolved = active.Where(owner => owner.Kind == MirBackingDispositionKind.Unresolved)
+						.Select(owner => publication.HeapOwners[owner.Local]).ToImmutableArray();
+				}
+
+				if (releases.Count == 0 && (privateReleases is null || obligations.IsEmpty) && unresolved.Count == 0)
 				{
 					if (result.ContainsKey(site))
 						return null;
@@ -1281,11 +1293,15 @@ public sealed partial class BindingContext
 				if (!heapOwners.SequenceEqual(releases, ReferenceEqualityComparer.Instance))
 					return null;
 
-				var projection = new VerifiedHeapCleanupBoundary(owners.AsReadOnly(), releases);
+				var projection = new VerifiedHeapCleanupBoundary(owners.AsReadOnly(), releases)
+				{
+					UnresolvedBackings = unresolved
+				};
 				if (result.TryGetValue(site, out var previous))
 				{
 					if (!previous.Owners.SequenceEqual(projection.Owners, ReferenceEqualityComparer.Instance)
-						|| !previous.ReleasedBackings.SequenceEqual(projection.ReleasedBackings, ReferenceEqualityComparer.Instance))
+						|| !previous.ReleasedBackings.SequenceEqual(projection.ReleasedBackings, ReferenceEqualityComparer.Instance)
+						|| !previous.UnresolvedBackings.SequenceEqual(projection.UnresolvedBackings, ReferenceEqualityComparer.Instance))
 						return null;
 				}
 				else
