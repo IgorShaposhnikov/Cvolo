@@ -263,6 +263,60 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Ordinary scalar functions consume the same independently verified
+	/// release program as exact heap returns, but claim no transfer.
+	/// The original source declarations identify all selected owners.
+	/// </summary>
+	[Theory]
+	[InlineData("BoundHeapBody", "Calculate", "values,point")]
+	[InlineData("BoundHeapDestructor", "Calculate", "resource")]
+	[InlineData("BoundHeapLoops", "RunHeapObjectLoop", "point")]
+	[InlineData("BoundHeapLoops", "RunHeapArrayLoop", "values")]
+	public void OrdinaryHeapCleanupUsesVerifiedSourceProjection(string fixture, string function, string expectedOwners)
+	{
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors);
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		Assert.Null(context.GetDirectHeapReturnPlan(declaration));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects, dispositions)).Body;
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+		{
+			Assert.False(returned.HasExactBackingSelection);
+			Assert.Empty(returned.TransferredBackings);
+		});
+		Assert.All(dispositions.Values.SelectMany(receipts => receipts), receipt => Assert.Equal(MirBackingDispositionKind.Release, receipt.Kind));
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
+		Assert.Null(plan.PartialTerminalReleases);
+		Assert.NotEmpty(plan.Returns);
+		Assert.All(plan.Returns.Values, selection =>
+		{
+			Assert.Empty(selection.Backings);
+			Assert.NotNull(selection.ReleasedBackings);
+		});
+		var released = plan.Returns.Values.SelectMany(selection => selection.ReleasedBackings!)
+			.Select(owner => owner.Name).Distinct().ToArray();
+		Assert.Equal(expectedOwners.Split(','), released);
+		Assert.False(context.PrepareVerifiedHeapReturnPlans().ContainsKey(declaration));
+
+		var covered = graph.ExitCleanup.Where(pair => pair.Value.Any(owner => owner.ReleasesBacking)).Select(pair => pair.Key).ToHashSet();
+		Assert.NotEmpty(covered);
+		Assert.True(Cvolo.Analysis.BindingContext.CoversOrdinaryBackingExits(graph.ExitCleanup, covered));
+		covered.Remove(covered.First());
+		Assert.False(Cvolo.Analysis.BindingContext.CoversOrdinaryBackingExits(graph.ExitCleanup, covered));
+
+		if (fixture == "BoundHeapLoops")
+		{
+			Assert.Single(plan.NormalScopeReleases);
+			Assert.Contains(plan.DirectJumpReleases.Values, owners => owners.Count == 0);
+			Assert.Contains(plan.DirectJumpReleases.Values, owners => owners.Any(owner => owner.Name == expectedOwners));
+		}
+	}
+
+	/// <summary>
 	/// Heap objects reserve backing storage before initializing fields.
 	/// Heap arrays use the evaluated count, publish uninitialized elements,
 	/// and both backing owners belong to reverse lexical exit cleanup.

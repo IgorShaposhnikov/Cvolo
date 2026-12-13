@@ -4,6 +4,7 @@ using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -572,6 +573,7 @@ public sealed partial class BindingContext
 			|| ownershipReady && !publication.Body.StorageShapes.Values.Any(shape => shape is HirStructShape { Destructor: not null })
 				&& !publication.Body.Operations.OfType<HirAssignment>().Any(assignment => assignment.RebindsReference)
 				&& !publication.Body.Operations.OfType<HirBorrow>().Any(borrow => borrow.CapturesIndex)
+				&& publication.HeapOwners.IsEmpty
 				&& GetDirectHeapReturnPlan(declaration) is null)
 			return;
 
@@ -959,7 +961,7 @@ public sealed partial class BindingContext
 		var result = new Dictionary<FunctionDeclarationSyntax, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>>(ReferenceEqualityComparer.Instance);
 		foreach (var (declaration, plan) in PrepareVerifiedHeapCleanupPlans())
 		{
-			if (plan.PartialTerminalReleases is null)
+			if (plan.PartialTerminalReleases is null && GetDirectHeapReturnPlan(declaration) is not null)
 				result.Add(declaration, plan.Returns);
 		}
 
@@ -975,7 +977,10 @@ public sealed partial class BindingContext
 		var result = new Dictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
 			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
-		if (Diagnostics.HasErrors || candidates.Length == 0 && _privateReleaseInputs.Count == 0)
+		var ordinaryCandidates = GetPublishedFunctionDeclarations().Where(declaration =>
+			GetDirectHeapReturnPlan(declaration) is null && !_privateReleaseInputs.ContainsKey(declaration)
+			&& CanProjectOrdinaryHeapCleanup(_hirBodies[declaration])).ToArray();
+		if (Diagnostics.HasErrors || candidates.Length == 0 && ordinaryCandidates.Length == 0 && _privateReleaseInputs.Count == 0)
 			return result;
 
 		var effects = MirCallEffects.Analyze(this);
@@ -1004,6 +1009,26 @@ public sealed partial class BindingContext
 				result.Add(declaration, projection);
 		}
 
+		// Ordinary scalar returns cannot carry a backing to the caller.
+		// The same verified projection supplies their release complement,
+		// without inventing an exact backing-transfer claim in HIR.
+		foreach (var declaration in ordinaryCandidates)
+		{
+			var publication = _hirBodies[declaration];
+			var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			var projectedExits = new HashSet<MirExitSite>();
+			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
+				&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions)
+				&& ProjectVerifiedHeapReturns(publication, lowered.Body, projectedExits: projectedExits, requireExactSelection: false) is { } returns
+				&& ProjectVerifiedDirectJumps(publication, lowered.Body, projectedExits: projectedExits) is { } jumps
+				&& ProjectVerifiedScopeCompletions(publication, lowered.Body, projectedExits: projectedExits) is { } completions
+				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration, projectedExits: projectedExits) is { } boundaries
+				&& CoversOrdinaryBackingExits(lowered.Body.ExitCleanup, projectedExits))
+			{
+				result.Add(declaration, new VerifiedHeapCleanupPlan(returns, jumps.Releases, completions, boundaries));
+			}
+		}
+
 		// Recheck the exact provisional input at the emitter boundary.
 		// No complete HIR/MIR publication is inferred from this subset.
 		var privatePlans = new Dictionary<ScalarHirBuilder.Publication, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
@@ -1028,6 +1053,35 @@ public sealed partial class BindingContext
 		}
 
 		return result;
+	}
+
+	/// <summary>
+	/// The ordinary source adapter is limited to explicit scalar returns
+	/// and lexical heap owners with unique storage names. Generated
+	/// action/error routes and implicit terminals retain the old path
+	/// until their executable identity mapping is complete.
+	/// </summary>
+	private static bool CanProjectOrdinaryHeapCleanup(ScalarHirBuilder.Publication publication)
+	{
+		var body = publication.Body;
+		return publication.HasUniqueCleanupNames && !publication.HeapOwners.IsEmpty
+			&& ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType)
+			&& !body.AllowsUnsafe && body.ConstructorOwner is null && body.DestructorOwner is null
+			&& body.NativeExport is null && body.LambdaOrigin is null && body.ForwardingThunk is null
+			&& !body.Operations.Any(operation => operation is HirDefer or HirTryStep or HirForeach)
+			&& body.Operations.OfType<HirReturn>().All(returned => !returned.HasExactBackingSelection
+				&& returned.TransferredBackings.IsEmpty && publication.HeapReturnSites.ContainsKey(returned.Id));
+	}
+
+	/// <summary>
+	/// Every actual heap release of an ordinary complete plan needs an
+	/// exact source edge. Ordinary value destruction is still guarded by
+	/// the source emitter and is not a backing release selection.
+	/// </summary>
+	internal static bool CoversOrdinaryBackingExits(
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> obligations, IReadOnlySet<MirExitSite> projectedExits)
+	{
+		return obligations.All(pair => pair.Value.All(owner => !owner.ReleasesBacking) || projectedExits.Contains(pair.Key));
 	}
 
 	/// <summary>
@@ -1664,7 +1718,7 @@ public sealed partial class BindingContext
 	/// </summary>
 	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectVerifiedHeapReturns(
 		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? source = null,
-		HashSet<MirExitSite>? projectedExits = null)
+		HashSet<MirExitSite>? projectedExits = null, bool requireExactSelection = true)
 	{
 		// The existing source flag can express absent versus published.
 		// Acquired but unpublished values still need a different physical
@@ -1680,7 +1734,9 @@ public sealed partial class BindingContext
 			if (block.Terminator is not MirReturn returned)
 				continue;
 
-			if (!returned.HasExactBackingSelection || returned.SourceReturn is not { } site
+			if (returned.HasExactBackingSelection != requireExactSelection
+				|| !requireExactSelection && !returned.TransferredBackings.IsEmpty
+				|| returned.SourceReturn is not { } site
 				|| !publication.HeapReturnSites.TryGetValue(site, out var identity))
 				return null;
 
