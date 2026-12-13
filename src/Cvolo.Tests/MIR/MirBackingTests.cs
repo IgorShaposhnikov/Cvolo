@@ -321,6 +321,29 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.Equal(graph.ExitCleanup.Count, actual.Count);
 		Assert.All(graph.ExitCleanup, pair => Assert.Equal(pair.Value.ToArray(), actual[pair.Key].ToArray()));
 
+		foreach (var block in graph.Blocks)
+		{
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				var expected = edge.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking)
+					.Select(step => step.Reservation).ToArray();
+				if (!dispositions.TryGetValue(new MirExitSite(block.Id, edge.Target), out var owners))
+				{
+					Assert.Empty(expected);
+					continue;
+				}
+
+				Assert.All(owners, owner => Assert.Equal(MirBackingDispositionKind.Release, owner.Kind));
+				Assert.Equal(expected, owners.Select(owner => (MirPlaceId?)owner.Reservation));
+				Assert.Equal(owners.Length, owners.Select(owner => owner.Local).Distinct().Count());
+				Assert.All(owners, owner =>
+				{
+					var reservation = Assert.IsType<MirHeapReserve>(graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal]);
+					Assert.Equal(owner.Local, reservation.Local);
+				});
+			}
+		}
+
 		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirReturn))
 		{
 			var returned = Assert.IsType<MirReturn>(block.Terminator);

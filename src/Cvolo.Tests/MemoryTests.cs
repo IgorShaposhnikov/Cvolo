@@ -114,6 +114,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateDescriptorReplacementCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n142\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n40\n30\n164\nfree 8\nfree 6\n31")]
 	[InlineData("PrivateProjectedDescriptorStoreCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n162\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n40\n30\n199\nfree 8\nfree 6\n31")]
 	[InlineData("PrivateUnresolvedOnlyCleanup", "alloc 1\n10\n11")]
+	[InlineData("PrivateErrorDispositionCleanup", "alloc 1\n10\nalloc 2\n40\nalloc 3\n72\nfree 3\n11\nalloc 4\n10\nalloc 5\n40\nalloc 6\nalloc 7\n73\nfree 7\n72\nfree 6\n11\nalloc 8\n10\nalloc 9\n40\nalloc 10\nalloc 11\n73\nfree 11\n72\nfree 10\n11")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -646,6 +647,39 @@ public sealed class MemoryTests : CompilerTestBase
 		var groups = plan.DirectJumpReleases.Values.Select(owners => string.Join(",", owners.Select(owner => owner.Name)))
 			.OrderBy(group => group, StringComparer.Ordinal);
 		Assert.Equal(new[] { "later,temporary", "temporary" }, groups);
+		Assert.Equal(plan.DirectJumpReleases.Count, plan.PartialDirectJumpUnresolved!.Count);
+		Assert.All(plan.DirectJumpReleases.Keys, syntax => Assert.Empty(plan.PartialDirectJumpUnresolved[syntax]));
+	}
+
+	/// <summary>
+	/// Each selected error exits with the active acquisition prefix.
+	/// An exposed nested reservation is unresolved on both error edges,
+	/// while independent resources retain their exact release order.
+	/// </summary>
+	[Fact]
+	public void PrivateErrorDispositionsRetainUnresolvedOwner()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateErrorDispositionCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
+			getExecutableTry: context.GetExecutableTry, getExecutableCatchStatements: context.GetExecutableCatchStatements);
+		var lowered = Assert.IsType<FunctionDeclarationSyntax>(rewriter.Rewrite(original));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[lowered];
+		Assert.Empty(plan.Returns);
+		Assert.Equal(2, plan.DirectJumpReleases.Count);
+		Assert.Equal(2, plan.PartialDirectJumpUnresolved!.Count);
+		var exposed = Assert.Single(plan.PartialDirectJumpUnresolved.First().Value);
+		Assert.Equal("exposed", exposed.Name);
+		Assert.All(plan.DirectJumpReleases.Keys, syntax =>
+		{
+			Assert.True(context.IsSelectedResultErrorExit(Assert.IsType<BreakStatementSyntax>(syntax)));
+			Assert.Same(exposed, Assert.Single(plan.PartialDirectJumpUnresolved[syntax]));
+		});
+		var groups = plan.DirectJumpReleases.Values.Select(owners => string.Join(",", owners.Select(owner => owner.Name)))
+			.OrderBy(group => group, StringComparer.Ordinal);
+		Assert.Equal(new[] { "later,temporary", "temporary" }, groups);
+		Assert.All(plan.PartialTerminalUnresolved!.Values, owners => Assert.Equal("selected", Assert.Single(owners).Name));
 	}
 
 	/// <summary>
@@ -2500,6 +2534,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateRoutedDispositionCleanup", "-O3", "10\n40\n80\n70\n60\n90\n11\n10\n40\n80\n70\n60\n90\n11")]
 	[InlineData("PrivateUnresolvedOnlyCleanup", "-O0", "10\n11")]
 	[InlineData("PrivateUnresolvedOnlyCleanup", "-O3", "10\n11")]
+	[InlineData("PrivateErrorDispositionCleanup", "-O0", "10\n40\n72\n11\n10\n40\n73\n72\n11\n10\n40\n73\n72\n11")]
+	[InlineData("PrivateErrorDispositionCleanup", "-O3", "10\n40\n72\n11\n10\n40\n73\n72\n11\n10\n40\n73\n72\n11")]
 	[InlineData("PrivateResultLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "-O3", "10\n117\n11\n40\n30\n129\n31")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "-O3", "10\n120\n11\n40\n30\n132\n31")]

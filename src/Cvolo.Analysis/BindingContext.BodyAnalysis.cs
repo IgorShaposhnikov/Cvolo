@@ -952,7 +952,7 @@ public sealed partial class BindingContext
 			var publication = _hirBodies[declaration];
 			var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
-				&& MatchesVerifiedTerminalDispositions(lowered.Body, dispositions)
+				&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions)
 				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection
 				&& ProjectVerifiedDirectJumps(publication, lowered.Body) is { } jumps
 				&& ProjectVerifiedScopeCompletions(publication, lowered.Body) is { } completions
@@ -995,28 +995,60 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// A complete terminal projection must agree with the active
-	/// reservations verified by the solver and the elaborated cleanup.
-	/// Unresolved dispositions are never admitted to this projection.
+	/// Complete source projections must agree with the exact active
+	/// reservations verified by the solver on every executable edge.
+	/// A nonterminal edge cannot transfer backing; unreachable edges
+	/// cannot authorize an elaborated release without activation evidence.
 	/// </summary>
-	private static bool MatchesVerifiedTerminalDispositions(MirBody graph,
+	private static bool MatchesVerifiedBackingDispositions(ScalarHirBuilder.Publication publication, MirBody graph,
 		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
 	{
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
+			return false;
+
+		var visited = new HashSet<MirExitSite>();
 		foreach (var block in graph.Blocks)
 		{
-			if (block.Terminator is not MirReturn returned)
-				continue;
+			if (block.Terminator is MirReturn returned)
+			{
+				var site = new MirExitSite(block.Id, null);
+				if (!dispositions.TryGetValue(site, out var owners)
+					|| !Matches(site, owners, returned.CleanupOperations, returned.TransferredBackings))
+					return false;
+			}
 
-			if (!dispositions.TryGetValue(new MirExitSite(block.Id, null), out var owners)
-				|| owners.Any(owner => owner.Kind == MirBackingDispositionKind.Unresolved)
-				|| !owners.Where(owner => owner.Kind == MirBackingDispositionKind.Transfer).Select(owner => owner.Reservation)
-					.ToHashSet().SetEquals(returned.TransferredBackings)
-				|| !owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => (MirPlaceId?)owner.Reservation)
-					.SequenceEqual(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Reservation)))
-				return false;
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				var site = new MirExitSite(block.Id, edge.Target);
+				if (!dispositions.TryGetValue(site, out var owners))
+				{
+					if (edge.CleanupOperations.Any(step => step.Step.Kind == MirDropStepKind.ReleaseBacking))
+						return false;
+
+					continue;
+				}
+
+				if (!Matches(site, owners, edge.CleanupOperations, []))
+					return false;
+			}
 		}
 
-		return true;
+		return visited.Count == dispositions.Count;
+
+		bool Matches(MirExitSite site, ImmutableArray<MirBackingDisposition> owners,
+			ImmutableArray<MirBoundCleanupStep> operations, ImmutableArray<MirPlaceId> transfers)
+		{
+			visited.Add(site);
+			return owners.All(owner => owner.Kind is MirBackingDispositionKind.Release or MirBackingDispositionKind.Transfer
+					&& publication.HeapOwners.ContainsKey(owner.Local)
+					&& graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal] is MirHeapReserve reservation
+					&& reservation.Local == owner.Local)
+				&& owners.Select(owner => owner.Local).Distinct().Count() == owners.Length
+				&& owners.Where(owner => owner.Kind == MirBackingDispositionKind.Transfer).Select(owner => owner.Reservation)
+					.ToHashSet().SetEquals(transfers)
+				&& owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => (MirPlaceId?)owner.Reservation)
+					.SequenceEqual(operations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Reservation));
+		}
 	}
 
 	/// <summary>

@@ -334,6 +334,14 @@ Under INC 11.7 §41.9, an empty private release candidate set is not a failed ac
 
 PrivateUnresolvedOnlyCleanup covers a known local opaque call on the sole returned backing. The MIR regression requires its exact active reservation, no release and no transfer; the source regression requires the empty release list and unresolved declaration on the same source return; native O0/O3 rows check the returned value. The existing unknown callback negative remains unchanged. The physical allocation-ID oracle independently expects exactly one acquisition, the observed value and the caller read, with no release. The existing helper still requires a free call for every previous release-bearing row; the new release-free row instruments every actual malloc/free call and compares the complete trace. No static absence-of-free assumption is made for other unreachable functions in the module. This successor is prepared, not built or tested. Unadmitted operation/return families, full conditional activation and compatibility retirement remain open.
 
+## S6 complete nonterminal disposition cross-check
+
+The prepared direct jump, routed, and unresolved-only successors are now published together by a fast-forward to `a0dd026dc67345c6aff0aab0d367d0c5f58a1ce9`, without waiting for intermediate CI, at the author's request. The last independently confirmed full successful run remains #1016 at `4cfcfd9004adf0d01e26ba24736e72e6c92a4843` at inspection.
+
+Extend the complete source adapter's existing terminal receipt consistency check to every verified physical MIR edge. Each release must match the elaborated reservation in order, each local must match its exact source heap declaration, and nonterminal edges must not claim transfer. An edge with no activation evidence cannot supply an elaborated backing release. This consumes the existing solver receipts, not a new ownership proof. The converged-activation theory now also checks nonterminal reservation identities and the absence of nonterminal transfer claims.
+
+PrivateErrorDispositionCleanup extends the existing selected Err regression with a separate exposed nested owner, preserving both exact acquisition prefixes and the unresolved reservation on each generated error exit. Native O0/O3 and physical allocation-ID traces distinguish the first failure, second failure and success. The original error fixture now also checks its empty unresolved sets. These changes are not yet built or tested. The general coverage gap for unrepresented source exits and retirement remain open; no change to unsupported language permissions is claimed.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
