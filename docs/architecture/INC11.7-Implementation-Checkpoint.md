@@ -212,6 +212,12 @@ Under 11.7 §§25.3, 29.1 and 41.4, refine the existing reaching-write index fro
 
 PrivateProjectedDescriptorStoreCleanup uses the same backing in two descriptor fields, then replaces only one with a distinct backing. A saved copy and the untouched sibling must continue to observe the first backing, and an opaque use of the replacement must not block the confined sibling's release. Independent terminal release sets remain unrelated,second,independent and unrelated,independent. New exact native traces are 10,162,11 and 40,30,199,31; physical release identities remain those of the whole replacement fixture. All prior oracles are unchanged. This successor is unverified; arbitrary projected reference rebinds, tagged transport, captures and complete per-owner dispositions remain open.
 
+## S6 nullable-reference option transport
+
+Under 11.7 §§25.4, 29.1–29.3 and 41.4, extend the existing complete-use relation to the established NPO Option<ref T> shape. Its logical Some payload is the sole possible reference component. Verified Some formation prefixes the actual variant ordinal; checked option payload and by-value pattern extraction remove it. Verified tag tests are observations rather than publication. Whole value transport uses the same slot/reaching-write and component relation; None does not introduce a loan. Reference-based pattern extraction, other tagged shapes, opaque effects, unsupported address consumers and cleanup transitions remain conservative. Ordinary origin, variant, activation and backing checks remain mandatory; no new source or ABI contract.
+
+PrivateNullableLoanCleanup adds positive confined and opaque extraction cases. Independent expected release sets are unrelated,independent and unrelated respectively, with O0/O3 and exact physical allocation identities. Existing cases are unchanged. This successor is prepared on top of the projected descriptor replacement commit, which has not yet been published or verified. CI #1005 remains in progress at preparation. General union/Result, reference-based pattern transport, and complete per-owner dispositions remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

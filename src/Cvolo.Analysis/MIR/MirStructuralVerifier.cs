@@ -284,7 +284,9 @@ internal static class MirStructuralVerifier
 	/// admits initialization, direct whole and projected descriptor replacement,
 	/// copies, field reads and scalar sibling stores. Indirect reference writes,
 	/// address escape, captures, general aggregates and cleanup
-	/// continuation arguments remain barriers. Ordinary origin and
+	/// continuation arguments remain barriers. Nullable-reference option
+	/// formation, tag observation and checked by-value extraction use
+	/// the existing logical Some component. Ordinary origin and
 	/// activation checks still apply.
 	/// </summary>
 	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects, MirControlFlow flow)
@@ -456,6 +458,27 @@ internal static class MirStructuralVerifier
 						Connect(qualify.Operand, id, [], []);
 						break;
 
+					case MirTaggedValue { Payload: { } payload } tagged
+						when IsReferenceOption(tagged.Type) && body.StorageShapes[tagged.Type] is HirOptionShape option
+							&& tagged.VariantOrdinal == option.SomeOrdinal:
+						Connect(payload, id, [], [option.SomeOrdinal]);
+						break;
+
+					case MirOptionPayload extracted when IsReferenceOption(ValueType(extracted.Option))
+						&& body.StorageShapes[ValueType(extracted.Option)] is HirOptionShape optionShape:
+						Connect(extracted.Option, id, [optionShape.SomeOrdinal], []);
+						break;
+
+					case MirPatternPayload pattern when ValueType(pattern.Subject).Equals(pattern.Owner)
+						&& IsReferenceOption(pattern.Owner):
+						Connect(pattern.Subject, id, [pattern.VariantOrdinal], []);
+						break;
+
+					case MirVariantTest test when IsReferenceOption(ValueType(test.Operand)):
+						// A verified discriminant observation does not publish the loan.
+						confinedUses.UnionWith(Components(test.Operand));
+						break;
+
 					case MirStructValue structure when IsLoanDescriptor(structure.Type):
 						foreach (var field in structure.Fields)
 						{
@@ -496,7 +519,11 @@ internal static class MirStructuralVerifier
 				}
 			}
 
-			blocked.UnionWith(MirOperandUses.Values(body, block.Terminator).SelectMany(Components));
+			if (block.Terminator is MirOptionBranch optionBranch && IsReferenceOption(ValueType(optionBranch.Option)))
+				confinedUses.UnionWith(Components(optionBranch.Option));
+			else
+				blocked.UnionWith(MirOperandUses.Values(body, block.Terminator).SelectMany(Components));
+
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
 				for (var index = 0; index < edge.Arguments.Length; index++)
@@ -685,6 +712,9 @@ internal static class MirStructuralVerifier
 			if (body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape)
 				return paths[type] = [ImmutableArray<int>.Empty];
 
+			if (IsReferenceOption(type) && body.StorageShapes[type] is HirOptionShape option)
+				return paths[type] = [ImmutableArray.Create(option.SomeOrdinal)];
+
 			if (body.StorageShapes.GetValueOrDefault(type) is not HirStructShape { Destructor: null } structure || !visiting.Add(type))
 				return null;
 
@@ -712,15 +742,31 @@ internal static class MirStructuralVerifier
 			return paths[type] = leaves.Count == 0 ? null : leaves;
 		}
 
+		/// <summary>
+		/// Only the existing nullable-reference option has a closed tagged
+		/// transport here. Its sole possible loan is the Some payload;
+		/// no physical representation or tag inference is added.
+		/// </summary>
+		bool IsReferenceOption(TypeIdentity type)
+		{
+			return body.StorageShapes.GetValueOrDefault(type) is HirOptionShape { IsNpo: true } option
+				&& body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape;
+		}
+
 		bool IsLoanDescriptor(TypeIdentity type)
 		{
-			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape && LoanPaths(type) is not null;
+			return (body.StorageShapes.GetValueOrDefault(type) is HirStructShape || IsReferenceOption(type))
+				&& LoanPaths(type) is not null;
+		}
+
+		TypeIdentity ValueType(MirValueId value)
+		{
+			return ((MirValueInstruction)body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal]).Type;
 		}
 
 		List<ImmutableArray<int>>? ValuePaths(MirValueId value)
 		{
-			var instruction = (MirValueInstruction)body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
-			return LoanPaths(instruction.Type);
+			return LoanPaths(ValueType(value));
 		}
 
 		/// <summary>
