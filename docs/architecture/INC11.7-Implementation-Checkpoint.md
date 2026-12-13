@@ -146,6 +146,14 @@ After ordinary operand/CFG verification, link each direct reference edge argumen
 
 [CI run 49105228892](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49105228892) at `65aa15f1c31d5ae491696f02d614692ddf38b24e` failed before test execution. Build/tooling passed; the shared test-project build failed in all eleven test jobs. The inspected compiler shards and packaging logs report CS0121 in `MirBackingTests.cs`: the collection expression passed to `ImmutableArray<MirBlock>.AddRange` is ambiguous between the immutable-array and span overloads on the current .NET 11 toolchain. Give the continuation collection its explicit immutable-array type before appending. The graph, expected release sets and production verifier remain unchanged. The preceding field-reborrow CI finished with eleven successes and compiler shard 1/8 cancelled, so neither the new join tests nor the field-reborrow regression corpus is established by these runs. Recheck both on the corrected successor.
 
+## S6 closed single-reference descriptor transport
+
+[CI run 49106492639](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49106492639) at `493401cb1ede7c9d376cfe07f8673cc475debb53` passed all twelve jobs (compiler shard 1/8: 962 passed, zero failed or skipped). This verifies the field reborrow and ordinary reference join successors together.
+
+Extend the existing complete-use relation to flat, non-owning structs containing exactly one reference field and otherwise scalar fields. Formation transports only the reference operand. A nonparameter nonheap local with a single initializer and no unsupported address consumer may transport the whole descriptor, its copy, or its reference field. Scalar field observations do not transport references. Any write/borrow/unsupported projected use excludes the descriptor slot; scope transitions and cleanup continuations still block joins. Ordinary origin and activation checks remain mandatory. A single reference component permits the existing value-node relation without conflating independent fields. No component-sensitive multi-reference proof, nested aggregate proof, or new retention permission is claimed.
+
+`PrivateDescriptorLoanCleanup` exercises descriptor formation, local copy and scalar observation of its referent and separate scalar field; the opaque call through an extracted reference must exclude that backing. Added independent expected partial release sets, O0/O3 output and physical allocation/release identity traces. New verification is pending. General aggregate mutation, tagged transport, captured references and full per-owner dispositions remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
