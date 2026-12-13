@@ -7,6 +7,7 @@ using System.Xml.Linq;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Passes.Validation;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.AST;
 using Cvolo.Core.AST.Base;

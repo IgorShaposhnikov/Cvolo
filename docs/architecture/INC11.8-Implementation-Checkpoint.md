@@ -23,6 +23,10 @@ Move the duplicated post-binding foreach/try source expansion into `Binder.Lower
 
 `src/Cvolo.slnx` already includes `Cvolo.Tests.Base` and `Cvolo.Tests.Observability`, but the existing CI matrix compiled those projects without a test execution job. Add both as independent matrix entries using the same Windows runner, Release build, .NET SDK, timeout and artifact conventions. The test result file must exist and report nonzero executed tests; retain the discovery/execution/pass/fail/not-executed counts in the job summary and the TRX artifact. All existing compiler shards, tooling, std and package jobs remain unchanged. This makes the ordinary matrix fourteen jobs; the first execution is pending, not a measured baseline or full M6 target-matrix claim.
 
+## Combined CI build correction
+
+[CI run 49111001450](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49111001450) at `7b2993eaa0773cb5dc16077e0c92fa918b1a9f9d` passed the tooling boundary job but failed all thirteen solution-building jobs before test execution. Compiler shard 1, Base and Observability logs report CS0246 at CompilerDriver.cs:193 for PackageModuleKey. The postbinding consolidation removed the Symbols.Base import after moving TypeSymbol use, but the package module registration still requires that namespace. Restore the import without changing semantic code or tests. The reference-field initializer correction and the new CI suites still require actual execution.
+
 ## Initial consumer and authority ledger (actual source, not completion)
 
 | Current producer/consumer (baseline paths relative to src/) | Current fact | Required replacement / remaining gate |
