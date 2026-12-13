@@ -120,6 +120,12 @@ Extend the complete-use-set query to scalar read/store consumers of a direct der
 
 `PrivateScalarLoanAccessCleanup` requires independent release after scalar field reads and writes through a stored whole-object loan, and scalar assignment through a stored field loan. A second whole-object loan used both for scalar access and an opaque invocation must remain excluded. The MIR cleanup projection and O0/O3 native and physical traces are independent evidence; existing expectations are unchanged. Verification is pending. Aggregate and general edge-argument transport, captured and external origins remain outside this extension.
 
+## S6 confined receiver loan uses
+
+The scalar access successor `a6b12568c4ad0c162ef28a203cd12b0f5431e09a` extends the complete-use-set query to direct scalar read/write operations. Extend its existing checked call case to use the complete evaluated operand set of an instance invocation as well. The revision-local `ProvesBackingPreservingCall(body, call)` already validates the selected receiver convention, callee identity, signature and closed non-retention summary. No new callee family or opaque effect is admitted. The existing activation verifier still validates actual receiver and declared argument origins independently.
+
+`PrivateReceiverLoanCleanup` requires independent release of the stored receiver backing and a distinct explicit reference argument of a checked instance call, and rejects a stored receiver also used by an opaque instance invocation. MIR plan checks, native O0/O3 and physical allocation/release traces retain exact owner order. No existing expected trace is changed. Both the scalar-access predecessor and this extension await CI; general reference-bearing aggregate, CFG argument and captured transport remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

@@ -391,8 +391,10 @@ internal static class MirStructuralVerifier
 				var id = new MirValueId(block.Id, ordinal);
 				switch (instruction)
 				{
-					case MirInvoke { Receiver: null } call when effects.ProvesBackingPreservingCall(body, call):
-						confinedUses.UnionWith(call.Arguments);
+					case MirInvoke call when effects.ProvesBackingPreservingCall(body, call):
+						// The selected closed summary covers both declared
+						// arguments and the evaluated receiver place.
+						confinedUses.UnionWith(MirOperandUses.Values(body, call));
 						break;
 
 					case MirInitialize initialize when slots.Contains(initialize.Local):
