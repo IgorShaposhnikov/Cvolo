@@ -1,8 +1,9 @@
 /// <summary>
 /// Feature: A private rebound reference slot confines every possible
 /// written loan only when all reads feed verified non-retaining calls.
-/// A preceding same-block write selects the evaluated version. A read
-/// from another block conservatively includes all possible writers.
+/// A preceding write selects the evaluated version, including across
+/// ordinary CFG predecessors. Distinct branch paths preserve their own
+/// reaching writes without admitting opaque retention.
 /// </summary>
 using System;
 
@@ -94,6 +95,31 @@ unbound refvar Point CrossBlockOpaque(bool choose)
 	return retained;
 }
 
+unbound refvar Point BranchOpaque(bool choose)
+{
+	var Point selected = heap Point { X: 160 };
+	var Point first = heap Point { X: 170 };
+	var Point second = heap Point { X: 180 };
+	var Point independent = heap Point { X: 190 };
+	var Resource unrelated = heap Resource { Id: 200 };
+	refvar cursor = refvar first;
+	UpdatePoint(refvar cursor, 171);
+	if (choose)
+	{
+		cursor = refvar second;
+		Observe(refvar cursor);
+	}
+	else
+	{
+		Observe(refvar cursor);
+	}
+
+	UpdatePoint(refvar independent, 191);
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
 int main()
 {
 	refvar zero = Confined(0);
@@ -104,5 +130,7 @@ int main()
 	Console.WriteLine(opaque.X);
 	refvar crossBlock = CrossBlockOpaque(true);
 	Console.WriteLine(crossBlock.X);
+	refvar branch = BranchOpaque(false);
+	Console.WriteLine(branch.X);
 	return 0;
 }

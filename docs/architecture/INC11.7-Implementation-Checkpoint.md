@@ -106,6 +106,12 @@ A read of a closed reference slot after a direct initializer or rebind in the sa
 
 The intentional 11.7 per-owner cleanup delta relative to the conservative rebind successor is an additional release of `first` in `PrivateReboundLoanCleanup.Opaque` (physical free 10 after free 12), because its confined calls precede the rebind and the later opaque call receives only `second`. Source behavior and previous observable scalar/destructor output are unchanged. `CrossBlockOpaque` verifies that a read in a different block does not assume the preceding lexical writer and still excludes both potential sources. This is a restricted reaching-version proof, not general CFG reaching definitions. Verification is pending.
 
+## S6 ordinary CFG reaching writes
+
+The block-local successor `aa33d3530e0d6026d2fb5f59002be1993b3fc831` is the input for this extension. A read with no preceding block-local write can now enumerate the last direct writes along the existing verified CFG predecessor paths. Scope exits, storage begins with no subsequent definition, missing evidence, and invocation-sensitive cleanup bodies retain the all-writer fallback. The backward traversal is a finite static use relation; the existing evaluated-origin, activation and effect solvers remain authoritative. No new strong ownership update or cleanup route is inferred.
+
+The intentional 11.7 per-owner delta relative to the block-local successor is an additional release of `first` in `PrivateReboundLoanCleanup.CrossBlockOpaque` (physical free 15 after free 17). The opaque call in the successor block receives the second backing, so it does not disqualify the earlier first backing with confined use. The new `BranchOpaque` case requires both potential owners to remain excluded because the two branches can actually pass different owners to opaque calls; independent releases remain checked. Prior source behavior and scalar/destructor traces are unchanged. All new cases are pending CI. Reference block arguments, aggregate and captured transport and precise cleanup invocation contexts remain outside this extension.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

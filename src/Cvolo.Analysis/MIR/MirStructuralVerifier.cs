@@ -275,12 +275,13 @@ internal static class MirStructuralVerifier
 	/// A loan is confined when every evaluated use is a checked non-retaining
 	/// call or a closed transport to another such use. A private reference
 	/// slot may have one static initializer, direct rebinds and direct reads.
-	/// A direct preceding write in the same block selects the local slot
-	/// version; other reads conservatively include every static writer.
+	/// A preceding direct write selects the local slot version. Ordinary
+	/// CFG predecessors supply all possible incoming writes; invocation-
+	/// sensitive cleanup paths retain the conservative all-writer relation.
 	/// Captures, aggregate transport and CFG arguments remain barriers.
 	/// Ordinary origin and activation checks still apply.
 	/// </summary>
-	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects)
+	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects, MirControlFlow flow)
 	{
 		var slots = body.Locals.Where(local => !local.IsParameter && !local.IsHeapAllocated
 			&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
@@ -290,6 +291,10 @@ internal static class MirStructuralVerifier
 
 		var reads = new Dictionary<HirLocalId, List<MirValueId>>();
 		var localSources = new Dictionary<MirValueId, MirValueId>();
+		var lastWrites = new Dictionary<(MirBlockId Block, HirLocalId Slot), MirValueId>();
+		var storageBegins = new HashSet<(MirBlockId Block, HirLocalId Slot)>();
+		var storageScopes = body.Blocks.SelectMany(block => block.Instructions.OfType<MirStorageBegin>()
+			.Select(begin => (begin.Local, block.Scope))).ToLookup(begin => begin.Local, begin => begin.Scope);
 		foreach (var slot in slots)
 		{
 			reads.Add(slot, []);
@@ -298,7 +303,7 @@ internal static class MirStructuralVerifier
 		foreach (var block in body.Blocks)
 		{
 			// A block-local write dominates its following reads of the
-			// same private slot. Never carry this selection across an edge.
+			// same private slot. Record exit writes for predecessor queries.
 			var writes = new Dictionary<HirLocalId, MirValueId>();
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
@@ -318,6 +323,8 @@ internal static class MirStructuralVerifier
 				{
 					case MirStorageBegin begin:
 						writes.Remove(begin.Local);
+						if (slots.Contains(begin.Local))
+							storageBegins.Add((block.Id, begin.Local));
 						break;
 
 					case MirInitialize initialize when slots.Contains(initialize.Local):
@@ -345,6 +352,30 @@ internal static class MirStructuralVerifier
 			}
 
 			ExcludeSlots(MirOperandUses.Places(block.Terminator));
+			foreach (var (slot, written) in writes)
+			{
+				lastWrites.Add((block.Id, slot), written);
+			}
+		}
+
+		// Missing evidence retains every static writer. A read before a
+		// local write may still have an exact incoming set on the CFG.
+		var incomingSources = new Dictionary<MirValueId, HashSet<MirValueId>>();
+		if (body.CleanupActions.IsEmpty)
+		{
+			foreach (var slot in slots)
+			{
+				if (storageScopes[slot].Count() != 1)
+					continue;
+
+				var scope = storageScopes[slot].Single();
+				foreach (var loaded in reads[slot])
+				{
+					if (!localSources.ContainsKey(loaded) && !BeginsBeforeRead(loaded, slot)
+						&& FindIncomingWrites(loaded.Block, slot, scope) is { Count: > 0 } sources)
+						incomingSources.Add(loaded, sources);
+				}
+			}
 		}
 
 		var transports = new List<(MirValueId Source, MirValueId Target)>();
@@ -420,8 +451,72 @@ internal static class MirStructuralVerifier
 		{
 			foreach (var loaded in reads[slot])
 			{
-				if (!localSources.TryGetValue(loaded, out var source) || source == written)
+				if (localSources.TryGetValue(loaded, out var source))
+				{
+					if (source == written)
+						transports.Add((written, loaded));
+				}
+				else if (!incomingSources.TryGetValue(loaded, out var incoming) || incoming.Contains(written))
+				{
 					transports.Add((written, loaded));
+				}
+			}
+		}
+
+		// An initialization in a previous activation is not a definition
+		// of a read following the current storage begin.
+		bool BeginsBeforeRead(MirValueId read, HirLocalId slot)
+		{
+			return body.Blocks[read.Block.Ordinal].Instructions.Take(read.Ordinal)
+				.OfType<MirStorageBegin>().Any(begin => begin.Local == slot);
+		}
+
+		// Search backwards through the existing verified CFG, stopping at
+		// the last direct writer on each path. Repeated nodes need not be
+		// expanded twice: this is a finite may-set of static value sites,
+		// not a claim about a particular dynamic loop iteration.
+		HashSet<MirValueId>? FindIncomingWrites(MirBlockId target, HirLocalId slot, HirRegionId scope)
+		{
+			var result = new HashSet<MirValueId>();
+			var visited = new HashSet<MirBlockId>();
+			var pending = new Queue<MirBlockId>();
+			if (!AddPredecessors(target))
+				return null;
+
+			while (pending.TryDequeue(out var current))
+			{
+				if (!visited.Add(current))
+					continue;
+
+				if (lastWrites.TryGetValue((current, slot), out var written))
+				{
+					result.Add(written);
+					continue;
+				}
+
+				if (storageBegins.Contains((current, slot)) || !AddPredecessors(current))
+					return null;
+			}
+
+			return result;
+
+			bool AddPredecessors(MirBlockId block)
+			{
+				var predecessors = flow.Predecessors(block);
+				if (!flow.IsReachable(block) || predecessors.Count == 0)
+					return false;
+
+				foreach (var predecessor in predecessors)
+				{
+					var edges = MirControlFlow.Successors(body.Blocks[predecessor.Ordinal].Terminator)
+						.Where(edge => edge.Target == block);
+					if (edges.Any(edge => edge.ExitedScopes.Contains(scope)))
+						return false;
+
+					pending.Enqueue(predecessor);
+				}
+
+				return true;
 			}
 		}
 
@@ -711,7 +806,7 @@ internal static class MirStructuralVerifier
 			return false;
 
 		var strict = PrivateReleaseCandidates(body, effects, ImmutableHashSet<MirValueId>.Empty);
-		var confinedLoans = FindConfinedCallLoans(body, effects);
+		var confinedLoans = FindConfinedCallLoans(body, effects, flow);
 		if (!confinedLoans.IsEmpty)
 		{
 			var expanded = PrivateReleaseCandidates(body, effects, confinedLoans);
