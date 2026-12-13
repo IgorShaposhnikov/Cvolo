@@ -238,6 +238,18 @@ PrivateUnionLoanCleanup contrasts a confined extracted reference field with an o
 
 The union transport changes are replayed on `e44caa583e290079fb4929cba2ec3b29d91023a8`, preserving its private-release instruction gate correction. CI #1008 has thirteen successful jobs including compiler shard 8/8 (previous independent MIR failures); shard 1/8 is still running at preparation. The same gate now permits verified by-value non-owning union subjects, not reference-based subjects. The complete-use analysis still rejects unsupported component shapes, and structural/activation checks remain unchanged. No existing test expectations are changed. This replay is unverified.
 
+## S6 canonical Result value transport
+
+Under 11.7 §§25.4, 29.1–29.3 and 41.4, include closed non-owning canonical Result shapes in the existing component path relation. Use the declared Ok and Err ordinals, not their physical discriminator or assumed ordering. Formation connects only the supplied variant payload; verified Result branches and variant tests are observations; by-value extraction selects the checked component. Origin-free scalar or enum alternatives do not introduce reference paths. Unsupported shapes, indirect payload access, owning Result transport and cleanup continuation edges remain conservative barriers. Ordinary structural, origin and activation verification remain mandatory.
+
+PrivateResultLoanCleanup checks copied Ok payload extraction followed by either a confined scalar observation or an opaque call. The independent graph/publication release expectations are unrelated,independent and unrelated, with O0/O3 and exact physical release identities. This tests Ok transport with an enum Err alternative; reference-bearing Err, alternative joins and actual Result branch extraction need additional evidence. This successor is prepared atop the unpublished union and option commits. CI #1006 was still in progress at preparation. No existing expectations were changed.
+
+### Replay after nullable verification correction
+
+[CI #1008](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49131106894) at `e44caa583e290079fb4929cba2ec3b29d91023a8` completed successfully in all fourteen jobs, including all seven nullable-reference transport oracles. Union replay `7c12a3f2822f3d87719efa6336094f0015a44845` is now published.
+
+The Result successor is replayed on that union revision. Extend the private-release gate to verified by-value non-owning canonical Result observations, including MirResultPayload. The existing scalar/enum ResultPayload exception for exact-transfer inference is unchanged. The full structural verifier and activation/retention checks remain authoritative. No test expectations were changed. The replay is unverified; its new ResultPayload gate admission needs dedicated evidence beyond the existing Ok pattern tests.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

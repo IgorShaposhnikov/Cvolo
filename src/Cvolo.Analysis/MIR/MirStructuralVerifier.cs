@@ -463,14 +463,31 @@ internal static class MirStructuralVerifier
 							Connect(payload, id, [], [tagged.VariantOrdinal]);
 						break;
 
+					case MirResultValue { Payload: { } payload } result when IsTaggedLoanDescriptor(result.Type):
+						if (MirReferenceOrigins.CarriesOrigin(body, ValueType(payload)))
+							Connect(payload, id, [], [result.VariantOrdinal]);
+
+						break;
+
+					case MirResultPayload extracted when IsTaggedLoanDescriptor(ValueType(extracted.Result)):
+						if (LoanPaths(extracted.Type) is not null)
+							Connect(extracted.Result, id, [extracted.VariantOrdinal], []);
+						else if (MirReferenceOrigins.CarriesOrigin(body, extracted.Type))
+							blocked.UnionWith(Components(extracted.Result));
+
+						break;
+
 					case MirOptionPayload extracted when IsReferenceOption(ValueType(extracted.Option))
 						&& body.StorageShapes[ValueType(extracted.Option)] is HirOptionShape optionShape:
 						Connect(extracted.Option, id, [optionShape.SomeOrdinal], []);
 						break;
 
 					case MirPatternPayload pattern when ValueType(pattern.Subject).Equals(pattern.Owner)
-						&& IsTaggedLoanDescriptor(pattern.Owner) && LoanPaths(pattern.Type) is not null:
-						Connect(pattern.Subject, id, [pattern.VariantOrdinal], []);
+						&& IsTaggedLoanDescriptor(pattern.Owner):
+						if (LoanPaths(pattern.Type) is not null)
+							Connect(pattern.Subject, id, [pattern.VariantOrdinal], []);
+						else if (MirReferenceOrigins.CarriesOrigin(body, pattern.Type))
+							blocked.UnionWith(Components(pattern.Subject));
 						break;
 
 					case MirVariantTest test when IsTaggedLoanDescriptor(ValueType(test.Operand)):
@@ -520,6 +537,8 @@ internal static class MirStructuralVerifier
 
 			if (block.Terminator is MirOptionBranch optionBranch && IsReferenceOption(ValueType(optionBranch.Option)))
 				confinedUses.UnionWith(Components(optionBranch.Option));
+			else if (block.Terminator is MirResultBranch resultBranch && IsTaggedLoanDescriptor(ValueType(resultBranch.Result)))
+				confinedUses.UnionWith(Components(resultBranch.Result));
 			else if (block.Terminator is MirSwitch dispatch && ValueType(dispatch.Subject).Equals(dispatch.Owner)
 				&& IsTaggedLoanDescriptor(dispatch.Owner))
 				confinedUses.UnionWith(Components(dispatch.Subject));
@@ -718,26 +737,27 @@ internal static class MirStructuralVerifier
 				return paths[type] = [ImmutableArray.Create(option.SomeOrdinal)];
 
 			var shape = body.StorageShapes.GetValueOrDefault(type);
-			var fields = shape switch
+			IEnumerable<(int Ordinal, TypeIdentity Type)>? components = shape switch
 			{
-				HirStructShape { Destructor: null } structure => structure.Fields,
-				HirUnionShape union => union.Variants,
-				_ => default
+				HirStructShape { Destructor: null } structure => structure.Fields.Select((field, ordinal) => (ordinal, field.Type)),
+				HirUnionShape union => union.Variants.Select((variant, ordinal) => (ordinal, variant.Type)),
+				HirResultShape result => [(result.Ok.Ordinal, result.Ok.Payload), (result.Err.Ordinal, result.Err.Payload)],
+				_ => null
 			};
-			if (fields.IsDefault || !visiting.Add(type))
+			if (components is null || !visiting.Add(type))
 				return null;
 
 			var leaves = new List<ImmutableArray<int>>();
-			for (var ordinal = 0; ordinal < fields.Length; ordinal++)
+			foreach (var (ordinal, component) in components)
 			{
-				var field = fields[ordinal];
-				if (shape is HirUnionShape && field.Type.Equals(TypeSymbol.Void.Identity))
+				if (shape is HirUnionShape or HirResultShape && component.Equals(TypeSymbol.Void.Identity))
 					continue;
 
-				if (body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && ScalarPrimitiveFacts.IsScalar(field.Type))
+				var componentShape = body.StorageShapes.GetValueOrDefault(component);
+				if (componentShape is HirEnumShape || componentShape is not HirReferenceShape && ScalarPrimitiveFacts.IsScalar(component))
 					continue;
 
-				var nested = LoanPaths(field.Type);
+				var nested = LoanPaths(component);
 				if (nested is null || leaves.Count + nested.Count > 64)
 				{
 					visiting.Remove(type);
@@ -773,7 +793,7 @@ internal static class MirStructuralVerifier
 		bool IsTaggedLoanDescriptor(TypeIdentity type)
 		{
 			return IsReferenceOption(type)
-				|| body.StorageShapes.GetValueOrDefault(type) is HirUnionShape && LoanPaths(type) is not null;
+				|| body.StorageShapes.GetValueOrDefault(type) is (HirUnionShape or HirResultShape) && LoanPaths(type) is not null;
 		}
 
 		bool IsLoanDescriptor(TypeIdentity type)
@@ -1229,6 +1249,7 @@ internal static class MirStructuralVerifier
 				MirVariantTest test => (MirValueId?)test.Operand,
 				MirPatternPayload pattern => pattern.Subject,
 				MirOptionPayload payload => payload.Option,
+				MirResultPayload payload => payload.Result,
 				_ => null
 			};
 			if (subject is not { } value || value.Block.Ordinal < 0 || value.Block.Ordinal >= body.Blocks.Length
@@ -1236,7 +1257,7 @@ internal static class MirStructuralVerifier
 				|| body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is not MirValueInstruction operand)
 				return false;
 
-			if (body.StorageShapes.GetValueOrDefault(operand.Type) is HirUnionShape)
+			if (body.StorageShapes.GetValueOrDefault(operand.Type) is HirUnionShape or HirResultShape)
 				return MirTypeContracts.SupportsValue(operand.Type, body.StorageShapes) && !IsOwned(operand.Type);
 
 			return body.StorageShapes.GetValueOrDefault(operand.Type) is HirOptionShape { IsNpo: true } option
