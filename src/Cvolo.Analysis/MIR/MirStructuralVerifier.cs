@@ -275,8 +275,8 @@ internal static class MirStructuralVerifier
 	/// A loan is confined when every evaluated use is a checked non-retaining
 	/// call or a closed transport to another such use. A private reference
 	/// slot may have one static initializer, direct rebinds and direct reads.
-	/// Every write is conservatively related to every read, including loop
-	/// and cleanup blocks; this does not infer which version reaches a use.
+	/// A direct preceding write in the same block selects the local slot
+	/// version; other reads conservatively include every static writer.
 	/// Captures, aggregate transport and CFG arguments remain barriers.
 	/// Ordinary origin and activation checks still apply.
 	/// </summary>
@@ -289,6 +289,7 @@ internal static class MirStructuralVerifier
 		slots.RemoveWhere(slot => initializers[slot].Count() != 1);
 
 		var reads = new Dictionary<HirLocalId, List<MirValueId>>();
+		var localSources = new Dictionary<MirValueId, MirValueId>();
 		foreach (var slot in slots)
 		{
 			reads.Add(slot, []);
@@ -296,17 +297,37 @@ internal static class MirStructuralVerifier
 
 		foreach (var block in body.Blocks)
 		{
+			// A block-local write dominates its following reads of the
+			// same private slot. Never carry this selection across an edge.
+			var writes = new Dictionary<HirLocalId, MirValueId>();
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
 				if (instruction is MirRead read && Slot(read.Place) is { } slot && reads.TryGetValue(slot, out var uses))
-					uses.Add(new MirValueId(block.Id, ordinal));
+				{
+					var loaded = new MirValueId(block.Id, ordinal);
+					uses.Add(loaded);
+					if (writes.TryGetValue(slot, out var written))
+						localSources.Add(loaded, written);
+				}
 				else if (instruction is not MirRebindReference rebind || Slot(rebind.Slot) is not { } destinationSlot
 					|| !slots.Contains(destinationSlot))
 					ExcludeSlots(MirOperandUses.Places(instruction));
 
 				switch (instruction)
 				{
+					case MirStorageBegin begin:
+						writes.Remove(begin.Local);
+						break;
+
+					case MirInitialize initialize when slots.Contains(initialize.Local):
+						writes[initialize.Local] = initialize.Value;
+						break;
+
+					case MirRebindReference binding when Slot(binding.Slot) is { } rebound && slots.Contains(rebound):
+						writes[rebound] = binding.Value;
+						break;
+
 					case MirDeferCaptureAddress capture:
 						slots.Remove(capture.Local);
 						break;
@@ -399,7 +420,8 @@ internal static class MirStructuralVerifier
 		{
 			foreach (var loaded in reads[slot])
 			{
-				transports.Add((written, loaded));
+				if (!localSources.TryGetValue(loaded, out var source) || source == written)
+					transports.Add((written, loaded));
 			}
 		}
 
