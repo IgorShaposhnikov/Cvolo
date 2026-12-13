@@ -198,6 +198,12 @@ Under 11.7 §§25.3, 29.1 and 41.4, a direct scalar store into a closed descript
 
 PrivateScalarDescriptorStoreCleanup adds a nested scalar write and a top-level scalar write before descriptor extraction in both the confined and opaque cases. Independent terminal release identities remain unrelated,independent and unrelated respectively. New native oracles are 10,120,11 and 40,30,132,31; physical free identities remain identical to the nested-descriptor fixture. Existing test expectations are unchanged. Verification is pending. General reference-bearing field replacement, tagged transport and complete per-owner dispositions remain open.
 
+## S6 whole private descriptor replacement
+
+Under 11.7 §§25.3, 29.1 and 41.4, extend the existing direct slot reaching-write relation to whole non-owning descriptor stores. The destination must be a direct private local and its exact closed descriptor type must match the stored value. Reuse the same block-local and CFG writer selection, component transport, mixed-input rejection and ordinary origin/activation verification. Earlier copies continue to refer to their evaluated value. Projected reference replacement and indirect stores remain barriers.
+
+PrivateDescriptorReplacementCleanup checks a copied earlier version after replacement and a confined earlier version followed by an opaque use of the replacement. Independent expected terminal releases are unrelated,second,independent and unrelated,independent respectively, with separate graph, publication, O0/O3 and physical identity oracles. No existing expectations or source permissions are changed. CI #1003 was cancelled with thirteen successful jobs; at preparation CI #1004 remained in progress. This successor is unverified.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

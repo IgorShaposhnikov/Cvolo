@@ -281,8 +281,9 @@ internal static class MirStructuralVerifier
 	/// sensitive cleanup paths retain the conservative all-writer relation.
 	/// Ordinary same-scope reference block arguments and closed reference
 	/// descriptors share a component-sensitive complete-use relation. A descriptor slot
-	/// admits initialization, copies, direct field reads and direct scalar
-	/// sibling stores, not reference writes or address escape. Captures, general aggregates and cleanup
+	/// admits initialization, whole-slot replacement, copies, direct field
+	/// reads and scalar sibling stores. Projected reference writes, address
+	/// escape, captures, general aggregates and cleanup
 	/// continuation arguments remain barriers. Ordinary origin and
 	/// activation checks still apply.
 	/// </summary>
@@ -330,7 +331,7 @@ internal static class MirStructuralVerifier
 					// Formation alone does not expose the descriptor slot.
 					// All actual consumers are checked below.
 				}
-				else if (instruction is not MirStore store || !IsDescriptorScalarStore(store))
+				else if (instruction is not MirStore store || !IsDescriptorScalarStore(store) && WholeDescriptorStoreSlot(store) is null)
 				{
 					if (instruction is not MirRebindReference rebind || Slot(rebind.Slot) is not { } destinationSlot
 						|| !slots.Contains(destinationSlot))
@@ -351,6 +352,10 @@ internal static class MirStructuralVerifier
 
 					case MirRebindReference binding when Slot(binding.Slot) is { } rebound && slots.Contains(rebound):
 						writes[rebound] = binding.Value;
+						break;
+
+					case MirStore replacement when WholeDescriptorStoreSlot(replacement) is { } replaced:
+						writes[replaced] = replacement.Value;
 						break;
 
 					case MirDeferCaptureAddress capture:
@@ -426,6 +431,10 @@ internal static class MirStructuralVerifier
 
 					case MirRebindReference rebind when Slot(rebind.Slot) is { } slot && slots.Contains(slot):
 						AddSlotTransport(slot, rebind.Value);
+						break;
+
+					case MirStore replacement when WholeDescriptorStoreSlot(replacement) is { } replaced:
+						AddSlotTransport(replaced, replacement.Value);
 						break;
 
 					case MirQualifyReference qualify:
@@ -719,6 +728,22 @@ internal static class MirStructuralVerifier
 		HirLocalId? ReadSlot(MirPlaceId place)
 		{
 			return Instruction(place) is MirFieldAddress field ? DescriptorSlot(field) : Slot(place);
+		}
+
+		/// <summary>
+		/// A whole-value write to a private descriptor slot defines its
+		/// next evaluated version. Projected writes and address escape
+		/// remain barriers; copies retain the version read previously.
+		/// </summary>
+		HirLocalId? WholeDescriptorStoreSlot(MirStore store)
+		{
+			if (Instruction(store.Place) is not MirLocalAddress address || !slots.Contains(address.Local)
+				|| !IsLoanDescriptor(address.Type)
+				|| body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is not MirValueInstruction value
+				|| !value.Type.Equals(address.Type))
+				return null;
+
+			return address.Local;
 		}
 
 		/// <summary>
