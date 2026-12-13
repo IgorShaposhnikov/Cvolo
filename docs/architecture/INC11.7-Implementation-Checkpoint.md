@@ -134,6 +134,14 @@ The complete-use-set relation previously followed a reborrow of a direct derefer
 
 `PrivateFieldReborrowCleanup` requires release of the original independent heap object (physical free 2 after free 3) after a checked scalar field reborrow; the same chain followed by an opaque field call must exclude the original backing while releasing the unrelated resource. Exact partial MIR projections, native O0/O3 and physical identity traces are additive. No prior expectations or language permissions are changed. The new fixture and proof await CI. General projections, aggregate and CFG argument transport, and captures remain open.
 
+## S6 ordinary reference block argument confinement
+
+The field-reborrow successor `9b2b93a95656bddd941eee84d828589d47a745eb` is the input for this extension. At inspection [CI run 49104497878](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49104497878) had eleven successful jobs with compiler shard 1/8 still running.
+
+After ordinary operand/CFG verification, link each direct reference edge argument to its corresponding typed block parameter in the existing complete-use relation. All incoming edges of the target must preserve scope and have no cleanup boundary. Bodies with cleanup actions retain the earlier conservative treatment, and aggregate arguments remain excluded. Backward exclusion follows every possible input; the existing origin, availability and activation checks still decide the actual release. This is not a new reaching-definition or ownership solver, nor a relaxation of call origin requirements.
+
+`MirBackingTests.PrivateBackingReleaseFollowsOrdinaryReferenceJoin` extends the existing provisional scalar-loan fixture's graph with two ordinary paths and a reference join. A scalar read must preserve the independent release; returning that same joined reference must exclude its original backing. This is synthetic typed-graph evidence, not proof of a new source reference expression or native transport. Existing source fixtures and native expectations remain unchanged. CI verification is pending; source-level joins, backedges and cleanup invocation transport still need separate evidence.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

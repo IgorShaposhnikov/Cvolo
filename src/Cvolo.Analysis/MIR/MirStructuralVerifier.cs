@@ -279,8 +279,10 @@ internal static class MirStructuralVerifier
 	/// A preceding direct write selects the local slot version. Ordinary
 	/// CFG predecessors supply all possible incoming writes; invocation-
 	/// sensitive cleanup paths retain the conservative all-writer relation.
-	/// Captures, aggregate transport and CFG arguments remain barriers.
-	/// Ordinary origin and activation checks still apply.
+	/// Ordinary same-scope reference block arguments share the same
+	/// complete-use relation. Captures, aggregate transport and cleanup
+	/// continuation arguments remain barriers. Ordinary origin and
+	/// activation checks still apply.
 	/// </summary>
 	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects, MirControlFlow flow)
 	{
@@ -379,6 +381,12 @@ internal static class MirStructuralVerifier
 			}
 		}
 
+		// Either every incoming edge of a parameter participates in the
+		// relation or none do. A mixed scope/cleanup join must not hide an
+		// unproved input from the downstream reborrow check.
+		var blockedJoins = body.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator))
+			.Where(edge => !edge.ExitedScopes.IsEmpty || !edge.EnteredScopes.IsEmpty || edge.CleanupBoundary is not null)
+			.Select(edge => edge.Target).ToHashSet();
 		var transports = new List<(MirValueId Source, MirValueId Target)>();
 		var blocked = new HashSet<MirValueId>();
 		var confinedUses = new HashSet<MirValueId>();
@@ -443,7 +451,20 @@ internal static class MirStructuralVerifier
 			blocked.UnionWith(MirOperandUses.Values(body, block.Terminator));
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
-				blocked.UnionWith(edge.Arguments);
+				for (var index = 0; index < edge.Arguments.Length; index++)
+				{
+					var argument = edge.Arguments[index];
+					if (body.CleanupActions.IsEmpty && !blockedJoins.Contains(edge.Target)
+						&& body.Blocks[edge.Target.Ordinal].Instructions[index] is MirBlockParameter parameter
+						&& body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape)
+					{
+						transports.Add((argument, new MirValueId(edge.Target, index)));
+					}
+					else
+					{
+						blocked.Add(argument);
+					}
+				}
 			}
 		}
 
