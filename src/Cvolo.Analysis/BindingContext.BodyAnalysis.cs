@@ -1073,6 +1073,7 @@ public sealed partial class BindingContext
 		{
 			visited.Add(site);
 			return owners.All(owner => owner.Kind is MirBackingDispositionKind.Release or MirBackingDispositionKind.Transfer
+					&& !owner.ConditionalBacking && !owner.ConditionalValue
 					&& publication.HeapOwners.ContainsKey(owner.Local)
 					&& graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal] is MirHeapReserve reservation
 					&& reservation.Local == owner.Local)
@@ -1591,7 +1592,12 @@ public sealed partial class BindingContext
 	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectVerifiedHeapReturns(
 		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? source = null)
 	{
-		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
+		// The current source emitter has no representation for an acquired
+		// but unpublished value or a conditional reservation. Do not publish
+		// a complete source plan merely because its logical MIR is valid.
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision)
+			|| graph.ExitCleanup.Values.SelectMany(owners => owners).Any(owner => owner.ReleasesBacking
+				&& (!owner.DestroysValue || owner.ConditionalBacking || owner.ConditionalValue)))
 			return null;
 
 		var arms = new Dictionary<ReturnStatementSyntax, Dictionary<ScalarHirBuilder.HeapReturnArm, (IReadOnlyList<VariableDeclarationSyntax> Transferred, IReadOnlyList<VariableDeclarationSyntax> Released)>>(ReferenceEqualityComparer.Instance);

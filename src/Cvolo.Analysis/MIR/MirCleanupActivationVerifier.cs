@@ -19,11 +19,26 @@ internal static class MirCleanupActivationVerifier
 		ImmutableHashSet<HirLocalId> Storage, ImmutableHashSet<HirRegionId> Pending, MirArrayStateFlow.Snapshot Arrays,
 		ImmutableDictionary<HirLocalId, Backing> Backings);
 
+	[Flags]
+	private enum BackingPhase
+	{
+		Absent = 1,
+		Reserved = 2,
+		Published = 4
+	}
+
 	/// <summary>
-	/// An acquired allocation belongs to this activation of its local.
-	/// Formation and publication do not create another responsibility.
+	/// A single static reservation may be absent, reserved or published
+	/// at a join. Formation and ordinary address use require one definite
+	/// phase; cleanup can consume the possible phases through its guards.
 	/// </summary>
-	private sealed record Backing(MirPlaceId Reservation, ImmutableHashSet<int> Fields, bool Published = false);
+	private sealed record Backing(MirPlaceId Reservation, ImmutableHashSet<int> Fields, BackingPhase Phases = BackingPhase.Reserved)
+	{
+		internal bool Published => Phases == BackingPhase.Published;
+		internal bool MayBePublished => (Phases & BackingPhase.Published) != 0;
+		internal bool ConditionalBacking => (Phases & BackingPhase.Absent) != 0;
+		internal bool ConditionalValue => MayBePublished && !Published;
+	}
 
 	/// <summary>
 	/// Checks activation independently of any published edge plan.
@@ -46,6 +61,37 @@ internal static class MirCleanupActivationVerifier
 		var exits = new Dictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>();
 		var dispositions = backingDispositions is null ? null : new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 		var trackedStorage = scopes.Values.SelectMany(scope => scope.OwnedCleanup).ToImmutableHashSet();
+		// Only reservations whose address never becomes a source operand
+		// can currently diverge at a join. The source cleanup adapter has
+		// no conditional formation contract yet; private queries stay exact.
+		var conditionalOwners = new HashSet<HirLocalId>();
+		if (privateReleaseCandidates is null && !body.AllowsUnsafe && scopes.Values.All(scope => !scope.IsUnsafe))
+		{
+			conditionalOwners.UnionWith(body.Locals.Where(local => local.IsHeapAllocated).Select(local => local.Id));
+			foreach (var instruction in body.Blocks.SelectMany(block => block.Instructions))
+			{
+				switch (instruction)
+				{
+					case MirLocalAddress address:
+						conditionalOwners.Remove(address.Local);
+						break;
+
+					case MirDeferCaptureAddress capture:
+						conditionalOwners.Remove(capture.Local);
+						break;
+
+					case MirDeferRegister registration:
+						conditionalOwners.ExceptWith(registration.Captures);
+						foreach (var snapshot in registration.Snapshots)
+						{
+							conditionalOwners.Remove(snapshot.Local);
+							if (snapshot.Destination is { } destination)
+								conditionalOwners.Remove(destination);
+						}
+						break;
+				}
+			}
+		}
 		var parameters = body.Locals.Where(local => local.IsParameter && trackedStorage.Contains(local.Id))
 			.Select(local => local.Id).ToImmutableHashSet();
 		var counted = body.CleanupActions.Where(action => action.IsCounted).Select(action => action.Scope).ToImmutableHashSet();
@@ -314,17 +360,14 @@ internal static class MirCleanupActivationVerifier
 						return false;
 				}
 
-				if (exactBackingTransfer || block.Terminator is MirReturn)
-				{
-					// Replay activation at every exact-transfer position.
-					// An opaque call may precede acquisition in this block
-					// but not after an earlier reservation on the same path.
-					if (instruction is MirStorageBegin begin && trackedStorage.Contains(begin.Local))
-						storage = storage.Add(begin.Local);
+				// Replay the converged activation on every position, including
+				// ordinary nonterminal exits. Calls observe the state before
+				// this instruction; exit receipts observe its resulting state.
+				if (instruction is MirStorageBegin begin && trackedStorage.Contains(begin.Local))
+					storage = storage.Add(begin.Local);
 
-					if (!ApplyBacking(block, ordinal, storage, ref backings))
-						return false;
-				}
+				if (!ApplyBacking(block, ordinal, storage, ref backings))
+					return false;
 
 				var consumed = MirOperandUses.Consumed(instruction).ToArray();
 				if (!arrayFlow.Apply(block, ordinal, consumed, ref arrays, true))
@@ -344,6 +387,18 @@ internal static class MirCleanupActivationVerifier
 
 			if (checksLifetime && arrays.Origins.HasExpiredUse(body, MirOperandUses.Values(body, block.Terminator)))
 				return false;
+
+			// Worklist transitions use provisional local obligations. Only
+			// converged receipts are compared across physical exit sites.
+			foreach (var transition in transitions[position])
+			{
+				var edge = transition.Edge;
+				var exitStorage = storage;
+				var exitBackings = backings;
+				if (!RecordExit(new MirExitSite(block.Id, edge.Target), edge.ExitedScopes,
+					ref exitStorage, ref exitBackings, out _))
+					return false;
+			}
 		}
 
 		// Backward uses are solved over the same reachable positions, with
@@ -462,7 +517,7 @@ internal static class MirCleanupActivationVerifier
 					return false;
 			}
 
-			return RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage, ref backings, activeBackings, transferred)
+			return RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage, ref backings, out _, activeBackings, transferred)
 				&& storage.IsEmpty && backings.IsEmpty;
 		}
 
@@ -514,7 +569,7 @@ internal static class MirCleanupActivationVerifier
 				case MirHeapInitializeField field:
 				{
 					if (!TryGetBacking(field.Allocation, backings, out var owner, out var backing)
-						|| backing.Published || backing.Fields.Contains(field.FieldOrdinal))
+						|| backing.Phases != BackingPhase.Reserved || backing.Fields.Contains(field.FieldOrdinal))
 						return false;
 
 					backings = backings.SetItem(owner.Local, backing with { Fields = backing.Fields.Add(field.FieldOrdinal) });
@@ -523,14 +578,14 @@ internal static class MirCleanupActivationVerifier
 
 				case MirHeapPublish publish:
 				{
-					if (!TryGetBacking(publish.Allocation, backings, out var owner, out var backing) || backing.Published)
+					if (!TryGetBacking(publish.Allocation, backings, out var owner, out var backing) || backing.Phases != BackingPhase.Reserved)
 						return false;
 
 					if (owner.Kind == HirHeapKind.Object && body.StorageShapes.GetValueOrDefault(owner.Type) is HirStructShape structure
 						&& backing.Fields.Count != structure.Fields.Length)
 						return false;
 
-					backings = backings.SetItem(owner.Local, backing with { Published = true });
+					backings = backings.SetItem(owner.Local, backing with { Phases = BackingPhase.Published });
 					break;
 				}
 
@@ -566,11 +621,12 @@ internal static class MirCleanupActivationVerifier
 		// Exit lists are compared even when empty: the same physical exit
 		// must not silently collapse different activation obligations.
 		bool RecordExit(MirExitSite site, ImmutableArray<HirRegionId> exited, ref ImmutableHashSet<HirLocalId> storage,
-			ref ImmutableDictionary<HirLocalId, Backing> backings, ImmutableDictionary<HirLocalId, Backing>? terminalBackings = null,
-			ImmutableHashSet<HirLocalId>? transferred = null)
+			ref ImmutableDictionary<HirLocalId, Backing> backings, out ImmutableArray<MirLocalCleanup> ordered,
+			ImmutableDictionary<HirLocalId, Backing>? terminalBackings = null, ImmutableHashSet<HirLocalId>? transferred = null, bool record = true)
 		{
+			ordered = [];
 			var obligations = ImmutableArray.CreateBuilder<MirLocalCleanup>();
-			var ownerDispositions = dispositions is null ? null : ImmutableArray.CreateBuilder<MirBackingDisposition>();
+			var ownerDispositions = !record || dispositions is null ? null : ImmutableArray.CreateBuilder<MirBackingDisposition>();
 			foreach (var scope in exited)
 			{
 				foreach (var local in scopes[scope].OwnedCleanup)
@@ -600,7 +656,11 @@ internal static class MirCleanupActivationVerifier
 							kind = MirBackingDispositionKind.Release;
 						}
 
-						ownerDispositions.Add(new MirBackingDisposition(local, active.Reservation, kind));
+						ownerDispositions.Add(new MirBackingDisposition(local, active.Reservation, kind)
+						{
+							ConditionalBacking = active.ConditionalBacking,
+							ConditionalValue = active.ConditionalValue
+						});
 					}
 
 					if (heap && !backings.ContainsKey(local))
@@ -608,11 +668,17 @@ internal static class MirCleanupActivationVerifier
 
 					obligations.Add(new MirLocalCleanup(local, heap)
 					{
-						DestroysValue = !heap || backings[local].Published
+						DestroysValue = !heap || backings[local].MayBePublished,
+						ConditionalBacking = heap && backings[local].ConditionalBacking,
+						ConditionalValue = heap && backings[local].ConditionalValue
 					});
 					backings = backings.Remove(local);
 				}
 			}
+
+			ordered = obligations.ToImmutable();
+			if (!record)
+				return true;
 
 			if (ownerDispositions is not null)
 			{
@@ -628,7 +694,6 @@ internal static class MirCleanupActivationVerifier
 				}
 			}
 
-			var ordered = obligations.ToImmutable();
 			if (exits.TryGetValue(site, out var previous))
 				return previous.SequenceEqual(ordered);
 
@@ -651,7 +716,7 @@ internal static class MirCleanupActivationVerifier
 			}
 
 			var site = new MirExitSite(source.Block, edge.Target);
-			if (!RecordExit(site, edge.ExitedScopes, ref storage, ref backings))
+			if (!RecordExit(site, edge.ExitedScopes, ref storage, ref backings, out var obligations, record: false))
 				return false;
 
 			var target = new MirFlowPosition(edge.Target, invocation);
@@ -659,7 +724,7 @@ internal static class MirCleanupActivationVerifier
 			if (!transitions[source].Contains(transition))
 				transitions[source].Add(transition);
 
-			return Enqueue(target, active, owners, storage, registrations, arrayFlow.Follow(edge, arrays, exits[site]), backings);
+			return Enqueue(target, active, owners, storage, registrations, arrayFlow.Follow(edge, arrays, obligations), backings);
 		}
 
 		bool Enqueue(MirFlowPosition position, ImmutableArray<HirRegionId> active, ImmutableHashSet<MirValueId> owners,
@@ -669,32 +734,62 @@ internal static class MirCleanupActivationVerifier
 			return worklist.TryPropagate(position, new State(active, owners, storage, registrations, arrays, backings));
 		}
 
-		// The activation and temporary-owner components must agree at a
-		// merge. Availability loses must facts; pending registrations grow
-		// as a finite may-set. The generic worklist does not decide these
-		// domain-specific equations.
-		static State? Join(State previous, State incoming)
+		// Storage declarations, action stacks and temporary owners still
+		// agree exactly. Only a single non-addressed reservation can acquire
+		// a finite union of backing phases. No phase union authorizes use.
+		State? Join(State previous, State incoming)
 		{
 			if (!previous.Actions.SequenceEqual(incoming.Actions) || !previous.Owners.SetEquals(incoming.Owners)
-				|| !previous.Storage.SetEquals(incoming.Storage) || !SameBackings(previous.Backings, incoming.Backings))
+				|| !previous.Storage.SetEquals(incoming.Storage)
+				|| MergeBackings(previous.Backings, incoming.Backings) is not { } backings)
 				return null;
 
 			var arrays = previous.Arrays.Join(incoming.Arrays);
 			var pending = previous.Pending.Union(incoming.Pending);
-			if (previous.Arrays.Equivalent(arrays) && previous.Pending.SetEquals(pending))
+			if (previous.Arrays.Equivalent(arrays) && previous.Pending.SetEquals(pending)
+				&& ReferenceEquals(previous.Backings, backings))
 				return previous;
 
-			return previous with { Arrays = arrays, Pending = pending };
+			return previous with { Arrays = arrays, Pending = pending, Backings = backings };
 		}
 
-		// The admitted heap declarations form one backing per activation.
-		// Different acquisition phases at the same continuation require
-		// a conditional plan rather than a silently published owner.
-		static bool SameBackings(ImmutableDictionary<HirLocalId, Backing> first, ImmutableDictionary<HirLocalId, Backing> second)
+		/// <summary>
+		/// Joins phases for one static reservation. Missing entries denote
+		/// absent backing, not another allocation. Two reserved prefixes
+		/// with different initialized fields cannot resume formation.
+		/// </summary>
+		ImmutableDictionary<HirLocalId, Backing>? MergeBackings(ImmutableDictionary<HirLocalId, Backing> first,
+			ImmutableDictionary<HirLocalId, Backing> second)
 		{
-			return first.Count == second.Count && first.All(pair => second.TryGetValue(pair.Key, out var other)
-				&& pair.Value.Reservation == other.Reservation && pair.Value.Published == other.Published
-				&& pair.Value.Fields.SetEquals(other.Fields));
+			var result = first;
+			foreach (var local in first.Keys.Union(second.Keys))
+			{
+				var left = first.GetValueOrDefault(local);
+				var right = second.GetValueOrDefault(local);
+				if (left is not null && right is not null && left.Reservation == right.Reservation
+					&& left.Phases == right.Phases && left.Fields.SetEquals(right.Fields))
+					continue;
+
+				if (!conditionalOwners.Contains(local)
+					|| left is not null && right is not null && left.Reservation != right.Reservation)
+					return null;
+
+				var phases = (left?.Phases ?? BackingPhase.Absent) | (right?.Phases ?? BackingPhase.Absent);
+				var fields = left?.Fields ?? right!.Fields;
+				if (left is not null && right is not null)
+				{
+					if ((phases & BackingPhase.Published) == 0 && !left.Fields.SetEquals(right.Fields))
+						return null;
+
+					fields = fields.Intersect(right.Fields);
+				}
+
+				var backing = left ?? right!;
+				if (left is null || left.Phases != phases || !left.Fields.SetEquals(fields))
+					result = result.SetItem(local, backing with { Phases = phases, Fields = fields });
+			}
+
+			return result;
 		}
 	}
 	/// <summary>

@@ -623,7 +623,18 @@ internal enum MirBackingDispositionKind
 /// Carries the reservation identity from the activation solver, not a
 /// source name or a reconstructed set of possible allocations.
 /// </summary>
-internal readonly record struct MirBackingDisposition(HirLocalId Local, MirPlaceId Reservation, MirBackingDispositionKind Kind);
+internal readonly record struct MirBackingDisposition(HirLocalId Local, MirPlaceId Reservation, MirBackingDispositionKind Kind)
+{
+	/// <summary>
+	/// The reservation may not have been acquired on this exit.
+	/// </summary>
+	internal bool ConditionalBacking { get; init; }
+
+	/// <summary>
+	/// A whole value may have been published, but not on every path.
+	/// </summary>
+	internal bool ConditionalValue { get; init; }
+}
 
 /// <summary>
 /// Symbolic live-only cleanup for an activated storage slot. A value
@@ -639,6 +650,16 @@ internal sealed record MirLocalCleanup(HirLocalId Local, bool ReleasesBacking)
 	/// Stack owners continue to use the ordinary availability guard.
 	/// </summary>
 	internal bool DestroysValue { get; init; } = true;
+
+	/// <summary>
+	/// Release must test whether the single reservation was acquired.
+	/// </summary>
+	internal bool ConditionalBacking { get; init; }
+
+	/// <summary>
+	/// The value recipe is possible but must test actual publication.
+	/// </summary>
+	internal bool ConditionalValue { get; init; }
 }
 
 internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);
