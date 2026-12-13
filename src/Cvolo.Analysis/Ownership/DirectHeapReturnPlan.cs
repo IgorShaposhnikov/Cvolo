@@ -105,6 +105,12 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	/// a transfer. A checked empty set differs from a missing edge.
 	/// </summary>
 	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialTerminalUnresolved { get; init; }
+
+	/// <summary>
+	/// Active unresolved backing owners on the final direct jump edge.
+	/// Intermediate cleanup boundaries have separate obligations.
+	/// </summary>
+	public IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? PartialDirectJumpUnresolved { get; init; }
 }
 
 /// <summary>

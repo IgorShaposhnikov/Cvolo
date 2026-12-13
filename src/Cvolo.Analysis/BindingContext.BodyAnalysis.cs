@@ -957,7 +957,7 @@ public sealed partial class BindingContext
 				&& ProjectVerifiedDirectJumps(publication, lowered.Body) is { } jumps
 				&& ProjectVerifiedScopeCompletions(publication, lowered.Body) is { } completions
 				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration) is { } boundaries)
-				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps, completions, boundaries));
+				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps.Releases, completions, boundaries));
 		}
 
 		// Post-binding lowering preserves the original plan and syntax
@@ -1079,16 +1079,17 @@ public sealed partial class BindingContext
 		}
 
 		if (returns.Count != input.HeapReturnSites.Count || returns.Count != input.Body.Operations.OfType<HirReturn>().Count()
-			|| ProjectVerifiedDirectJumps(input, graph, releases) is not { } jumps
+			|| ProjectVerifiedDirectJumps(input, graph, releases, dispositions) is not { } jumps
 			|| ProjectVerifiedScopeCompletions(input, graph, releases, dispositions) is not { } completions
 			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases) is not { } boundaries)
 			return null;
 
 		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
-			jumps, completions, boundaries)
+			jumps.Releases, completions, boundaries)
 		{
 			PartialTerminalReleases = returns.ToImmutable(),
-			PartialTerminalUnresolved = unresolved.ToImmutable()
+			PartialTerminalUnresolved = unresolved.ToImmutable(),
+			PartialDirectJumpUnresolved = jumps.Unresolved
 		};
 	}
 
@@ -1127,13 +1128,16 @@ public sealed partial class BindingContext
 	/// The final jump edge supplies its own releases, independently of
 	/// any intermediate cleanup boundaries on the same source transfer.
 	/// </summary>
-	private IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? ProjectVerifiedDirectJumps(ScalarHirBuilder.Publication publication, MirBody graph,
-		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null)
+	private (IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> Releases, IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> Unresolved)? ProjectVerifiedDirectJumps(
+		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? privateDispositions = null)
 	{
-		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision))
+		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision)
+			|| (privateReleases is null) != (privateDispositions is null))
 			return null;
 
 		var result = ImmutableDictionary.CreateBuilder<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
+		var unresolved = ImmutableDictionary.CreateBuilder<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
 		foreach (var block in graph.Blocks)
 		{
 			if (block.Terminator is not MirGoto jump || jump.SourceJump is null && jump.SourceError is null)
@@ -1180,9 +1184,20 @@ public sealed partial class BindingContext
 
 			if (!result.TryAdd(syntax, released))
 				return null;
+
+			if (privateDispositions is not null)
+			{
+				if (!privateDispositions.TryGetValue(new MirExitSite(block.Id, jump.Edge.Target), out var active))
+					return null;
+
+				var unknown = active.Where(owner => owner.Kind == MirBackingDispositionKind.Unresolved)
+					.Select(owner => publication.HeapOwners[owner.Local]).ToImmutableArray();
+				if (!unresolved.TryAdd(syntax, unknown))
+					return null;
+			}
 		}
 
-		return result.ToImmutable();
+		return (result.ToImmutable(), unresolved.ToImmutable());
 	}
 
 	/// <summary>

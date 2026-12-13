@@ -1645,6 +1645,20 @@ internal sealed class StatementEmitter(
 		var owners = exited.SelectMany(locals => locals).Where(Function.LiveFlags.ContainsKey).ToArray();
 		if (jump is not null && Function.DirectHeapJumpReleases?.GetValueOrDefault(jump) is { } releases)
 		{
+			if (Function.DirectHeapJumpUnresolved is { } partial)
+			{
+				if (!partial.TryGetValue(jump, out var unresolved))
+					throw new InvalidOperationException("Verified jump is missing its unresolved backing dispositions.");
+
+				var active = Function.LexicalBlocks.SelectMany(block => block).ToHashSet(StringComparer.Ordinal);
+				var names = unresolved.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+				if (names.Count != unresolved.Count || releases.Any(owner => names.Contains(owner.Name))
+					|| unresolved.Any(owner => !active.Contains(owner.Name) || !Function.MatchesHeapOwner(owner)
+						|| !Function.HeapAllocatedVars.Contains(owner.Name) || !Function.Locals.ContainsKey(owner.Name)
+						|| !Function.LiveFlags.ContainsKey(owner.Name)))
+					throw new InvalidOperationException("Unresolved jump backing does not match acquired lexical owner storage.");
+			}
+
 			EmitVerifiedJumpCleanup(owners, releases);
 			return;
 		}

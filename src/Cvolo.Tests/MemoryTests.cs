@@ -105,6 +105,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateUnionLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateAggregateOptionLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateEmptyScopeReleaseCleanup", "alloc 1\nalloc 2\nalloc 3\n40\n10\n90\nfree 2\n11")]
+	[InlineData("PrivateJumpDispositionCleanup", "alloc 1\nalloc 2\nalloc 3\n40\nalloc 4\n70\nfree 4\nalloc 5\n41\nalloc 6\n71\nfree 6\n10\n90\nfree 2\n11")]
 	[InlineData("PrivateResultLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n117\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n129\nfree 6\n31")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n120\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n132\nfree 6\n31")]
@@ -571,6 +572,8 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Equal(expectedScopes, string.Join(";", groups));
 		Assert.All(plan.NormalScopeReleases.Values, completion => Assert.Empty(completion.UnresolvedBackings));
 		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
+		Assert.Equal(expectedJumps, plan.PartialDirectJumpUnresolved!.Count);
+		Assert.All(plan.PartialDirectJumpUnresolved, pair => Assert.Empty(pair.Value));
 		if (expectedJumps != 0)
 		{
 			Assert.Equal("iteration", Assert.Single(Assert.Single(plan.DirectJumpReleases, pair => pair.Key is ContinueStatementSyntax).Value).Name);
@@ -1098,6 +1101,35 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.False(context.MatchesHeapOwner(original));
 		Assert.False(context.MatchesHeapOwner(copy));
 		Assert.True(context.MatchesHeapOwner(unrelated));
+	}
+
+	/// <summary>
+	/// Both direct loop transfers carry the same exact unresolved and
+	/// released declarations, without transferring either loop owner.
+	/// </summary>
+	[Fact]
+	public void PrivateJumpDispositionsRetainUnresolvedOwner()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateJumpDispositionCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		Assert.Equal(2, plan.DirectJumpReleases.Count);
+		Assert.Equal(2, plan.PartialDirectJumpUnresolved!.Count);
+		Assert.Contains(plan.DirectJumpReleases.Keys, jump => jump is ContinueStatementSyntax);
+		Assert.Contains(plan.DirectJumpReleases.Keys, jump => jump is BreakStatementSyntax);
+		var first = Assert.Single(plan.DirectJumpReleases.First().Value);
+		var unknown = Assert.Single(plan.PartialDirectJumpUnresolved.First().Value);
+		Assert.Equal("iteration", first.Name);
+		Assert.Equal("exposed", unknown.Name);
+		Assert.All(plan.DirectJumpReleases, pair =>
+		{
+			Assert.Same(first, Assert.Single(pair.Value));
+			Assert.Same(unknown, Assert.Single(plan.PartialDirectJumpUnresolved[pair.Key]));
+		});
+		Assert.Equal("unrelated", Assert.Single(Assert.Single(plan.PartialTerminalReleases!).Value).Name);
+		Assert.Equal("selected", Assert.Single(Assert.Single(plan.PartialTerminalUnresolved!).Value).Name);
 	}
 
 	/// <summary>
@@ -2407,6 +2439,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateAggregateOptionLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateEmptyScopeReleaseCleanup", "-O0", "40\n10\n90\n11")]
 	[InlineData("PrivateEmptyScopeReleaseCleanup", "-O3", "40\n10\n90\n11")]
+	[InlineData("PrivateJumpDispositionCleanup", "-O0", "40\n70\n41\n71\n10\n90\n11")]
+	[InlineData("PrivateJumpDispositionCleanup", "-O3", "40\n70\n41\n71\n10\n90\n11")]
 	[InlineData("PrivateResultLoanCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "-O3", "10\n117\n11\n40\n30\n129\n31")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "-O3", "10\n120\n11\n40\n30\n132\n31")]

@@ -69,6 +69,7 @@ internal sealed class FunctionEmitter(
 		Function.PartialHeapReturnUnresolved = verifiedHeapCleanup?.PartialTerminalUnresolved;
 		Function.DirectHeapReturnPlan = Function.PartialHeapReturnReleases is null ? verifiedHeapCleanup?.Returns : null;
 		Function.DirectHeapJumpReleases = verifiedHeapCleanup?.DirectJumpReleases;
+		Function.DirectHeapJumpUnresolved = verifiedHeapCleanup?.PartialDirectJumpUnresolved;
 		Function.NormalHeapScopeReleases = verifiedHeapCleanup?.NormalScopeReleases;
 		Function.RoutedHeapReleases = verifiedHeapCleanup?.RoutedReleases;
 		if (Function.DirectHeapReturnPlan is null && BindingContext.GetDirectHeapReturnPlan(function) is not null)

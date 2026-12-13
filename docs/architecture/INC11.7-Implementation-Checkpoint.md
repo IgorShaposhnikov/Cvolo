@@ -310,6 +310,14 @@ Normal lexical completions now retain unresolved active declaration identities f
 
 The explicit empty-scope regression requires the unresolved identity to match the original nested declaration, while the existing private lexical exit theory requires no unresolved owners in the wholly released scopes. No existing native or physical expectations are changed. Direct jump and routed unresolved identities, conditional activation, broader release proofs and legacy retirement remain open.
 
+## S6 direct jump unresolved reservation projection
+
+[CI #1014](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49142666975) completed successfully in all fourteen jobs at `58bcb0c457a6ec7ead111583de924497d77200da`. Exact transfer dispositions `44bd9680373d2afcc8f349317182bc18388bebe6` are published; terminal and scope unresolved projections remain prepared.
+
+The existing direct jump projection now returns both the ordered releases and the unresolved active declarations from the same private activation evidence for that edge. Source jump and executable error identity checks remain shared. A managed query without an executable error site retains its previous conservative behavior: no release may be claimed there. The emitter validates the unresolved identities against active lexical storage and rejects overlap with releases, without changing live flags. Intermediate routed boundaries remain separate.
+
+PrivateJumpDispositionCleanup exercises break and continue with the same independent released iteration owner and unresolved exposed owner. The source projection checks both sets and exact shared declaration identities; native O0/O3 and allocation-ID expectations cover the actual loop exits. Existing lexical regression rows additionally check the empty unresolved sets. This successor is prepared on the unverified normal-scope successor. No existing expected results changed; error-site unresolved coverage and routed projection remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

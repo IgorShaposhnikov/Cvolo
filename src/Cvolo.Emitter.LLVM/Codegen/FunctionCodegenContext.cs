@@ -160,6 +160,12 @@ internal sealed class FunctionCodegenContext
 	public IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? DirectHeapJumpReleases { get; set; }
 
 	/// <summary>
+	/// Unresolved active owners on each independently checked direct
+	/// jump. These declarations do not authorize release or transfer.
+	/// </summary>
+	public IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>>? DirectHeapJumpUnresolved { get; set; }
+
+	/// <summary>
 	/// Checked normal completions indexed by exact owner declarations.
 	/// </summary>
 	public IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion>? NormalHeapScopeReleases { get; set; }
