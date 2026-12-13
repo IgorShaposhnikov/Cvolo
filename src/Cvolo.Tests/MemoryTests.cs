@@ -101,6 +101,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateReceiverLoanCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n120\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n51\n40\n161\nfree 8\nfree 7\n41")]
 	[InlineData("PrivateFieldReborrowCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n117\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n129\nfree 6\n31")]
+	[InlineData("PrivateNestedDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n117\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n129\nfree 6\n31")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -1021,11 +1022,13 @@ public sealed class MemoryTests : CompilerTestBase
 	/// prevents release of the original backing.
 	/// </summary>
 	[Theory]
-	[InlineData("Confined", "unrelated,independent")]
-	[InlineData("Mixed", "unrelated")]
-	public void PrivateDescriptorCopiesRequireConfinedUses(string name, string expected)
+	[InlineData("PrivateDescriptorLoanCleanup", "Confined", "unrelated,independent")]
+	[InlineData("PrivateDescriptorLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateNestedDescriptorLoanCleanup", "Confined", "unrelated,independent")]
+	[InlineData("PrivateNestedDescriptorLoanCleanup", "Mixed", "unrelated")]
+	public void PrivateDescriptorCopiesRequireConfinedUses(string fixture, string name, string expected)
 	{
-		var (_, context) = AnalyzeProject("Memory/PrivateDescriptorLoanCleanup.cvl");
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
@@ -2302,7 +2305,9 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateFieldReborrowCleanup", "-O0", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateFieldReborrowCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateDescriptorLoanCleanup", "-O0", "10\n117\n11\n40\n30\n129\n31")]
+	[InlineData("PrivateNestedDescriptorLoanCleanup", "-O0", "10\n117\n11\n40\n30\n129\n31")]
 	[InlineData("PrivateDescriptorLoanCleanup", "-O3", "10\n117\n11\n40\n30\n129\n31")]
+	[InlineData("PrivateNestedDescriptorLoanCleanup", "-O3", "10\n117\n11\n40\n30\n129\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

@@ -174,6 +174,14 @@ Add stage-specific diagnostic evidence without changing the admission predicate:
 
 [CI run 49117796871, compiler shard 8](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49117796871/job/151091967557) locates the Mixed failure in frozen HIR structural verification (888 passed, one failed, zero skipped). The reference-field initializer check uses `Use(load.Place)` and `Use(field.Receiver)` even though the earlier HirLoad and HirFieldPlace cases already account for those evaluation edges. `Use` increments the corresponding operand counts; the final exactly-once operation-use check therefore rejects this valid body. Inspect the already verified operations through GetOperation instead, without introducing additional use edges. The initializer type and admitted direct local field shape, earlier operand checks, lexical verification and exactly-once invariant remain unchanged. The existing independent HIR/MIR test and all original native and physical release expectations are retained. Successful execution is still required; further MIR rejection remains possible.
 
+## S6 nested single-reference descriptor transport
+
+[CI #1001](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49118589779) at `ca524c40e3fc2d8e6b7713a90ab17509f0825e7b` completed successfully in all fourteen jobs, including all eight compiler shards, Base and Observability. This establishes the preceding reference-field initializer and HIR operand-accounting regressions.
+
+Under 11.7 §§27, 29.1–29.3 and 41.4, the same complete-use relation can transport a nested, non-owning structure when every level has only scalar siblings and the chain terminates in exactly one reference leaf. Resolve direct logical field paths through the existing MirDirectPlace; all non-field projections, writes, captures, unsupported shapes and cycles remain outside the closed-slot proof. Ordinary origin and activation verification remain mandatory. No new HIR permissions, multi-component transport or cleanup authority is introduced.
+
+The separate PrivateNestedDescriptorLoanCleanup fixture adds nested formation, whole-value copy, inner descriptor extraction and nested scalar field observation, contrasting confined use against an opaque call. The independent expected terminal releases are unrelated,independent and unrelated respectively; native O0/O3 and physical traces preserve the independently specified resource IDs and retained allocations. The flat descriptor expectations are unchanged. New evidence awaits CI; this does not establish arbitrary nested aggregates or discharge the remaining per-owner dispositions.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

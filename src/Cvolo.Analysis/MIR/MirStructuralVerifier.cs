@@ -581,26 +581,51 @@ internal static class MirStructuralVerifier
 			return Instruction(place) is MirLocalAddress address ? address.Local : null;
 		}
 
-		// A flat descriptor has exactly one reference component. Its
-		// entire value and that component can share one transport node
-		// without conflating independently retained fields.
+		/// <summary>
+		/// A chain of non-owning structures with scalar siblings and
+		/// exactly one reference leaf can share a single transport node.
+		/// Multiple components, unsupported shapes and cycles cannot.
+		/// </summary>
 		bool IsSingleLoanDescriptor(TypeIdentity type)
 		{
-			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure
-				&& structure.Fields.Count(field => body.StorageShapes.GetValueOrDefault(field.Type) is HirReferenceShape) == 1
-				&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type)
-					|| body.StorageShapes.GetValueOrDefault(field.Type) is HirReferenceShape);
+			var visited = new HashSet<TypeIdentity>();
+			while (visited.Add(type) && body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure)
+			{
+				var components = structure.Fields.Where(field => body.StorageShapes.GetValueOrDefault(field.Type) is HirReferenceShape
+					|| !ScalarPrimitiveFacts.IsScalar(field.Type)).ToArray();
+				if (components.Length != 1)
+					return false;
+
+				type = components[0].Type;
+				if (body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape)
+					return true;
+			}
+
+			return false;
+		}
+
+		/// <summary>
+		/// Resolve only direct field paths rooted in a single-component
+		/// descriptor. Dereferences and indexed paths are not slot reads.
+		/// </summary>
+		HirLocalId? DescriptorSlot(MirFieldAddress field)
+		{
+			if (MirDirectPlace.Resolve(body, field.Receiver) is not { } direct
+				|| !direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
+				|| !IsSingleLoanDescriptor(direct.RootType))
+				return null;
+
+			return direct.Local;
 		}
 
 		bool IsDescriptorField(MirFieldAddress field)
 		{
-			return Instruction(field.Receiver) is MirLocalAddress local && IsSingleLoanDescriptor(local.Type);
+			return DescriptorSlot(field) is not null;
 		}
 
 		HirLocalId? ReadSlot(MirPlaceId place)
 		{
-			return Instruction(place) is MirFieldAddress field && IsDescriptorField(field)
-				? Slot(field.Receiver) : Slot(place);
+			return Instruction(place) is MirFieldAddress field ? DescriptorSlot(field) : Slot(place);
 		}
 
 		void ExcludeSlots(IEnumerable<MirPlaceId> places)

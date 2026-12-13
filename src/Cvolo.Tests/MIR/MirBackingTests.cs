@@ -14,11 +14,13 @@ public sealed class MirBackingTests : CompilerTestBase
 	/// sufficient evidence that the HIR or MIR stage was rejected.
 	/// </summary>
 	[Theory]
-	[InlineData("Confined", "unrelated,independent")]
-	[InlineData("Mixed", "unrelated")]
-	public void DescriptorBackingReleaseHasIndependentVerifiedGraph(string name, string expected)
+	[InlineData("PrivateDescriptorLoanCleanup", "Confined", "unrelated,independent")]
+	[InlineData("PrivateDescriptorLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateNestedDescriptorLoanCleanup", "Confined", "unrelated,independent")]
+	[InlineData("PrivateNestedDescriptorLoanCleanup", "Mixed", "unrelated")]
+	public void DescriptorBackingReleaseHasIndependentVerifiedGraph(string fixture, string name, string expected)
 	{
-		var (_, context) = AnalyzeProject("Memory/PrivateDescriptorLoanCleanup.cvl");
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
 		var callable = context.DeclaredFunctionSymbols[declaration];
