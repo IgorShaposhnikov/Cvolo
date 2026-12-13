@@ -273,7 +273,8 @@ internal static class MirStructuralVerifier
 
 	/// <summary>
 	/// A loan is confined when every evaluated use is a checked non-retaining
-	/// call or a closed transport to another such use. A private reference
+	/// call, a scalar payload access or a closed transport to such a use.
+	/// A private reference
 	/// slot may have one static initializer, direct rebinds and direct reads.
 	/// A preceding direct write selects the local slot version. Ordinary
 	/// CFG predecessors supply all possible incoming writes; invocation-
@@ -380,7 +381,7 @@ internal static class MirStructuralVerifier
 
 		var transports = new List<(MirValueId Source, MirValueId Target)>();
 		var blocked = new HashSet<MirValueId>();
-		var callArguments = new HashSet<MirValueId>();
+		var confinedUses = new HashSet<MirValueId>();
 		var roots = new HashSet<MirValueId>();
 		foreach (var block in body.Blocks)
 		{
@@ -391,7 +392,7 @@ internal static class MirStructuralVerifier
 				switch (instruction)
 				{
 					case MirInvoke { Receiver: null } call when effects.ProvesBackingPreservingCall(body, call):
-						callArguments.UnionWith(call.Arguments);
+						confinedUses.UnionWith(call.Arguments);
 						break;
 
 					case MirInitialize initialize when slots.Contains(initialize.Local):
@@ -412,8 +413,21 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirDereferenceAddress:
+					case MirFieldAddress field when ScalarPrimitiveFacts.IsScalar(field.Type)
+						&& Instruction(field.Receiver) is MirDereferenceAddress:
+						// These address formations do not publish a handle.
 						// Actual place consumers repeat the evaluated address
 						// dependency in MirOperandUses.Values.
+						break;
+
+					case MirRead read when IsScalarLoanAccess(read.Place):
+						confinedUses.UnionWith(MirOperandUses.Values(body, instruction));
+						break;
+
+					case MirStore store when IsScalarLoanAccess(store.Place)
+						&& body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is MirValueInstruction value
+						&& ScalarPrimitiveFacts.IsScalar(value.Type):
+						confinedUses.UnionWith(MirOperandUses.Values(body, instruction));
 						break;
 
 					default:
@@ -435,8 +449,8 @@ internal static class MirStructuralVerifier
 		// input. The finite worklist also handles cycles in the use relation.
 		var predecessors = transports.ToLookup(edge => edge.Target, edge => edge.Source);
 		var unsafeUses = Reach(blocked, predecessors);
-		var reachesCall = Reach(callArguments, predecessors);
-		roots.IntersectWith(reachesCall);
+		var reachesConfinedUse = Reach(confinedUses, predecessors);
+		roots.IntersectWith(reachesConfinedUse);
 		roots.ExceptWith(unsafeUses);
 		var successors = transports.ToLookup(edge => edge.Source, edge => edge.Target);
 		var confined = Reach(roots, successors);
@@ -537,6 +551,16 @@ internal static class MirStructuralVerifier
 		MirInstruction Instruction(MirPlaceId place)
 		{
 			return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
+		}
+
+		// Only a scalar leaf of a direct dereference or its immediate
+		// field may be observed or written without publishing the loan.
+		// Reference-bearing payloads and other projections stay blocked.
+		bool IsScalarLoanAccess(MirPlaceId place)
+		{
+			return Instruction(place) is MirPlaceInstruction payload && ScalarPrimitiveFacts.IsScalar(payload.Type)
+				&& (payload is MirDereferenceAddress
+					|| payload is MirFieldAddress field && Instruction(field.Receiver) is MirDereferenceAddress);
 		}
 
 		bool IsDirectHeapLoan(MirBorrow borrow)

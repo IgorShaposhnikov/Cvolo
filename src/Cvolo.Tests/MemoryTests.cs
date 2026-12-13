@@ -97,6 +97,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateScalarArrayCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\nalloc 5\n40\n10\n63\n90\nfree 5\nfree 4\nfree 2\n11\nalloc 6\nalloc 7\nalloc 8\nalloc 9\nfree 9\n91\nfree 8\n20\nalloc 10\nalloc 11\nalloc 12\nalloc 13\nfree 13\n91\nfree 12\n30")]
 	[InlineData("PrivateWholeObjectLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n111\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n61\n30\n141\nfree 8\nfree 6\nfree 5\n31\nalloc 9\nalloc 10\nalloc 11\nalloc 12\n91\n70\n100\nfree 12\nfree 10\n71")]
 	[InlineData("PrivateReboundLoanCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n90\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n10\n90\nfree 8\nfree 7\nfree 6\n11\nalloc 9\nalloc 10\nalloc 11\nalloc 12\nalloc 13\n60\n40\n100\nfree 13\nfree 12\nfree 10\n41\nalloc 14\nalloc 15\nalloc 16\nalloc 17\nalloc 18\n130\n110\n150\nfree 18\nfree 17\nfree 15\n111\nalloc 19\nalloc 20\nalloc 21\nalloc 22\nalloc 23\n171\n160\n200\nfree 23\nfree 22\n161")]
+	[InlineData("PrivateScalarLoanAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n111\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n41\n30\n81\nfree 6\n31")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
 		var file = $"Memory/{name}.cvl";
@@ -939,6 +940,26 @@ public sealed class MemoryTests : CompilerTestBase
 	public void PrivateReboundLoansRequireAllUsesConfined(string name, string expected)
 	{
 		var (_, context) = AnalyzeProject("Memory/PrivateReboundLoanCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
+		Assert.Null(context.GetDirectHeapReturnPlan(function));
+		Assert.False(context.HasInferredHeapReturnPlan(function));
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
+		Assert.Empty(plan.Returns);
+		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
+		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+	}
+
+	/// <summary>
+	/// Scalar payload access through an exact loan must not publish the
+	/// backing. A later opaque use of the same loan excludes that owner.
+	/// </summary>
+	[Theory]
+	[InlineData("Confined", "unrelated,independent")]
+	[InlineData("Mixed", "independent")]
+	public void PrivateScalarLoanAccessRequiresConfinedUses(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateScalarLoanAccessCleanup.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
@@ -2207,6 +2228,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateWholeObjectLoanCleanup", "-O3", "10\n111\n11\n61\n30\n141\n31\n91\n70\n100\n71")]
 	[InlineData("PrivateReboundLoanCleanup", "-O0", "10\n90\n11\n10\n90\n11\n60\n40\n100\n41\n130\n110\n150\n111\n171\n160\n200\n161")]
 	[InlineData("PrivateReboundLoanCleanup", "-O3", "10\n90\n11\n10\n90\n11\n60\n40\n100\n41\n130\n110\n150\n111\n171\n160\n200\n161")]
+	[InlineData("PrivateScalarLoanAccessCleanup", "-O0", "10\n111\n11\n41\n30\n81\n31")]
+	[InlineData("PrivateScalarLoanAccessCleanup", "-O3", "10\n111\n11\n41\n30\n81\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("ConditionalDistinctHeapReturnCleanup", "-O0", "90\n10\n90\n0")]

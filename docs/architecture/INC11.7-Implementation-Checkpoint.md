@@ -112,6 +112,14 @@ The block-local successor `aa33d3530e0d6026d2fb5f59002be1993b3fc831` is the inpu
 
 The intentional 11.7 per-owner delta relative to the block-local successor is an additional release of `first` in `PrivateReboundLoanCleanup.CrossBlockOpaque` (physical free 15 after free 17). The opaque call in the successor block receives the second backing, so it does not disqualify the earlier first backing with confined use. The new `BranchOpaque` case requires both potential owners to remain excluded because the two branches can actually pass different owners to opaque calls; independent releases remain checked. Prior source behavior and scalar/destructor traces are unchanged. All new cases are pending CI. Reference block arguments, aggregate and captured transport and precise cleanup invocation contexts remain outside this extension.
 
+## S6 confined scalar loan access
+
+[CI #989](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49099019644) at `c87cca6abd05a395731a003808578f76d3b27715` succeeded in all twelve jobs (compiler shard 1/8: 945 passed, zero failed or skipped). This verifies conservative direct rebind confinement. The block-local and ordinary CFG reaching-write successors are published at `65e8391006849609dd6f594fcaef4e75e01b292a` under CI #990.
+
+Extend the complete-use-set query to scalar read/store consumers of a direct dereference or its immediate scalar field. Such operations observe or update the payload without transporting its reference descriptor. Address formation is not itself treated as publication; every actual place consumer still participates through the existing evaluated dependency enumeration. Non-scalar payloads, other projections and opaque uses remain barriers. The ordinary origin, availability, effect and activation checks are unchanged.
+
+`PrivateScalarLoanAccessCleanup` requires independent release after scalar field reads and writes through a stored whole-object loan, and scalar assignment through a stored field loan. A second whole-object loan used both for scalar access and an opaque invocation must remain excluded. The MIR cleanup projection and O0/O3 native and physical traces are independent evidence; existing expectations are unchanged. Verification is pending. Aggregate and general edge-argument transport, captured and external origins remain outside this extension.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
