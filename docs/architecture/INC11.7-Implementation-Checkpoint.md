@@ -182,6 +182,14 @@ Under 11.7 §§27, 29.1–29.3 and 41.4, the same complete-use relation can tran
 
 The separate PrivateNestedDescriptorLoanCleanup fixture adds nested formation, whole-value copy, inner descriptor extraction and nested scalar field observation, contrasting confined use against an opaque call. The independent expected terminal releases are unrelated,independent and unrelated respectively; native O0/O3 and physical traces preserve the independently specified resource IDs and retained allocations. The flat descriptor expectations are unchanged. New evidence awaits CI; this does not establish arbitrary nested aggregates or discharge the remaining per-owner dispositions.
 
+## S6 component-sensitive descriptor transport
+
+[CI #1002](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49120309844) at `b013061595a6f71c981ca66a92a9e0920e715d42` succeeded in all fourteen jobs. This verifies the nested single-reference fixture and preceding regressions.
+
+Under 11.7 §§27, 29.1–29.3 and 41.4, refine the existing complete-use relation from a value node to a value plus logical reference-leaf identity. The leaf ordinal indexes a type-specific ordered list of field paths, not an address or name. Formation prefixes the selected field; a direct projected read removes its path; whole copies and ordinary same-scope joins preserve corresponding paths. Whole-value opaque consumers block every leaf; downstream opaque use of one extracted field blocks that field's incoming relation, not unrelated sibling components. The same reverse exclusion, forward reachability and mixed-input checks apply to the refined relation. Unknown shapes, more than 64 reference leaves, recursive by-value paths, unsupported writes/address exposure, cleanup transport and captures remain conservative barriers. Ordinary origin and activation verification still determine release.
+
+PrivateMultiDescriptorLoanCleanup adds independent terminal cleanup expectations (unrelated,second,independent for Confined; unrelated,independent for Mixed), both source projection and provisional graph checks, O0/O3 native traces and exact physical allocation identities. In Mixed the exposed second component must remain retained while the first is released. Existing flat and nested expectations are unchanged. CI verification is pending. This is not general aggregate mutation, tagged transport, or complete per-owner disposition evidence.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

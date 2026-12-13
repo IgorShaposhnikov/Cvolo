@@ -18,6 +18,8 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("PrivateDescriptorLoanCleanup", "Mixed", "unrelated")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "Confined", "unrelated,independent")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateMultiDescriptorLoanCleanup", "Confined", "unrelated,second,independent")]
+	[InlineData("PrivateMultiDescriptorLoanCleanup", "Mixed", "unrelated,independent")]
 	public void DescriptorBackingReleaseHasIndependentVerifiedGraph(string fixture, string name, string expected)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");

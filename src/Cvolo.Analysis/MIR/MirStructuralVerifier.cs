@@ -279,8 +279,8 @@ internal static class MirStructuralVerifier
 	/// A preceding direct write selects the local slot version. Ordinary
 	/// CFG predecessors supply all possible incoming writes; invocation-
 	/// sensitive cleanup paths retain the conservative all-writer relation.
-	/// Ordinary same-scope reference block arguments and flat single-loan
-	/// descriptors share the complete-use relation. A descriptor slot
+	/// Ordinary same-scope reference block arguments and closed reference
+	/// descriptors share a component-sensitive complete-use relation. A descriptor slot
 	/// admits initialization, copies and direct field reads, not writes
 	/// or address escape. Captures, general aggregates and cleanup
 	/// continuation arguments remain barriers. Ordinary origin and
@@ -288,8 +288,10 @@ internal static class MirStructuralVerifier
 	/// </summary>
 	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects, MirControlFlow flow)
 	{
+		var paths = new Dictionary<TypeIdentity, List<ImmutableArray<int>>?>();
+		var visiting = new HashSet<TypeIdentity>();
 		var slots = body.Locals.Where(local => !local.IsParameter && !local.IsHeapAllocated
-			&& (body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape || IsSingleLoanDescriptor(local.Type)))
+			&& (body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape || IsLoanDescriptor(local.Type)))
 			.Select(local => local.Id).ToHashSet();
 		var initializers = body.Blocks.SelectMany(block => block.Instructions).OfType<MirInitialize>().ToLookup(initialize => initialize.Local);
 		slots.RemoveWhere(slot => initializers[slot].Count() != 1);
@@ -397,10 +399,10 @@ internal static class MirStructuralVerifier
 		var blockedJoins = body.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator))
 			.Where(edge => !edge.ExitedScopes.IsEmpty || !edge.EnteredScopes.IsEmpty || edge.CleanupBoundary is not null)
 			.Select(edge => edge.Target).ToHashSet();
-		var transports = new List<(MirValueId Source, MirValueId Target)>();
-		var blocked = new HashSet<MirValueId>();
-		var confinedUses = new HashSet<MirValueId>();
-		var roots = new HashSet<MirValueId>();
+		var transports = new List<((MirValueId Value, int Leaf) Source, (MirValueId Value, int Leaf) Target)>();
+		var blocked = new HashSet<(MirValueId Value, int Leaf)>();
+		var confinedUses = new HashSet<(MirValueId Value, int Leaf)>();
+		var roots = new HashSet<(MirValueId Value, int Leaf)>();
 		foreach (var block in body.Blocks)
 		{
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
@@ -412,7 +414,7 @@ internal static class MirStructuralVerifier
 					case MirInvoke call when effects.ProvesBackingPreservingCall(body, call):
 						// The selected closed summary covers both declared
 						// arguments and the evaluated receiver place.
-						confinedUses.UnionWith(MirOperandUses.Values(body, call));
+						confinedUses.UnionWith(MirOperandUses.Values(body, call).SelectMany(Components));
 						break;
 
 					case MirInitialize initialize when slots.Contains(initialize.Local):
@@ -424,21 +426,21 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirQualifyReference qualify:
-						transports.Add((qualify.Operand, id));
+						Connect(qualify.Operand, id, [], []);
 						break;
 
-					case MirStructValue structure when IsSingleLoanDescriptor(structure.Type):
+					case MirStructValue structure when IsLoanDescriptor(structure.Type):
 						foreach (var field in structure.Fields)
 						{
 							var operand = (MirValueInstruction)body.Blocks[field.Value.Block.Ordinal].Instructions[field.Value.Ordinal];
 							if (MirReferenceOrigins.CarriesOrigin(body, operand.Type))
-								transports.Add((field.Value, id));
+								Connect(field.Value, id, [], [field.FieldOrdinal]);
 						}
 						break;
 
 					case MirBorrow { CapturesIndex: false, ConflictingLoans.IsEmpty: true } borrow
 						when LoanSource(borrow.Place) is { } source:
-						transports.Add((source, id));
+						Connect(source, id, [], []);
 						break;
 
 					case MirDereferenceAddress:
@@ -450,24 +452,24 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirRead read when IsScalarLoanAccess(read.Place):
-						confinedUses.UnionWith(MirOperandUses.Values(body, instruction));
+						confinedUses.UnionWith(MirOperandUses.Values(body, instruction).SelectMany(Components));
 						break;
 
 					case MirStore store when IsScalarLoanAccess(store.Place)
 						&& body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is MirValueInstruction value
 						&& ScalarPrimitiveFacts.IsScalar(value.Type):
-						confinedUses.UnionWith(MirOperandUses.Values(body, instruction));
+						confinedUses.UnionWith(MirOperandUses.Values(body, instruction).SelectMany(Components));
 						break;
 
 					default:
-						blocked.UnionWith(MirOperandUses.Values(body, instruction));
+						blocked.UnionWith(MirOperandUses.Values(body, instruction).SelectMany(Components));
 						if (instruction is MirBorrow { CapturesIndex: false } root && IsDirectHeapLoan(root))
-							roots.Add(id);
+							roots.Add((id, 0));
 						break;
 				}
 			}
 
-			blocked.UnionWith(MirOperandUses.Values(body, block.Terminator));
+			blocked.UnionWith(MirOperandUses.Values(body, block.Terminator).SelectMany(Components));
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
 			{
 				for (var index = 0; index < edge.Arguments.Length; index++)
@@ -475,13 +477,13 @@ internal static class MirStructuralVerifier
 					var argument = edge.Arguments[index];
 					if (body.CleanupActions.IsEmpty && !blockedJoins.Contains(edge.Target)
 						&& body.Blocks[edge.Target.Ordinal].Instructions[index] is MirBlockParameter parameter
-						&& (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape || IsSingleLoanDescriptor(parameter.Type)))
+						&& (body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape || IsLoanDescriptor(parameter.Type)))
 					{
-						transports.Add((argument, new MirValueId(edge.Target, index)));
+						Connect(argument, new MirValueId(edge.Target, index), [], []);
 					}
 					else
 					{
-						blocked.Add(argument);
+						blocked.UnionWith(Components(argument));
 					}
 				}
 			}
@@ -500,8 +502,9 @@ internal static class MirStructuralVerifier
 		// A read may also receive a value from an unproved writer.
 		// Do not suppress exposure at a shared downstream reborrow.
 		var mixed = Reach(transports.Select(edge => edge.Source).Where(source => !confined.Contains(source)), successors);
-		return confined.Where(value => !mixed.Contains(value)
-			&& body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is MirBorrow).ToImmutableHashSet();
+		return confined.Where(component => !mixed.Contains(component)
+			&& body.Blocks[component.Value.Block.Ordinal].Instructions[component.Value.Ordinal] is MirBorrow)
+			.Select(component => component.Value).ToImmutableHashSet();
 
 		void AddSlotTransport(HirLocalId slot, MirValueId written)
 		{
@@ -509,13 +512,21 @@ internal static class MirStructuralVerifier
 			{
 				if (localSources.TryGetValue(loaded, out var source))
 				{
-					if (source == written)
-						transports.Add((written, loaded));
+					if (source != written)
+						continue;
 				}
-				else if (!incomingSources.TryGetValue(loaded, out var incoming) || incoming.Contains(written))
+				else if (incomingSources.TryGetValue(loaded, out var incoming) && !incoming.Contains(written))
+					continue;
+
+				var read = (MirRead)body.Blocks[loaded.Block.Ordinal].Instructions[loaded.Ordinal];
+				var direct = MirDirectPlace.Resolve(body, read.Place);
+				if (direct is null || direct.Local != slot || direct.Projections.Any(projection => projection.Kind != MirProjectionKind.Field))
 				{
-					transports.Add((written, loaded));
+					blocked.UnionWith(Components(written));
+					continue;
 				}
+
+				Connect(written, loaded, direct.Projections.Select(projection => projection.Ordinal).ToImmutableArray(), []);
 			}
 		}
 
@@ -582,26 +593,105 @@ internal static class MirStructuralVerifier
 		}
 
 		/// <summary>
-		/// A chain of non-owning structures with scalar siblings and
-		/// exactly one reference leaf can share a single transport node.
-		/// Multiple components, unsupported shapes and cycles cannot.
+		/// Enumerate logical reference leaves of a closed non-owning
+		/// descriptor. Unsupported shapes and recursive value paths do not
+		/// establish component transport. Limit expansion of wide shapes;
+		/// losing precision here cannot grant a release.
 		/// </summary>
-		bool IsSingleLoanDescriptor(TypeIdentity type)
+		List<ImmutableArray<int>>? LoanPaths(TypeIdentity type)
 		{
-			var visited = new HashSet<TypeIdentity>();
-			while (visited.Add(type) && body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure)
-			{
-				var components = structure.Fields.Where(field => body.StorageShapes.GetValueOrDefault(field.Type) is HirReferenceShape
-					|| !ScalarPrimitiveFacts.IsScalar(field.Type)).ToArray();
-				if (components.Length != 1)
-					return false;
+			if (paths.TryGetValue(type, out var cached))
+				return cached;
 
-				type = components[0].Type;
-				if (body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape)
-					return true;
+			if (body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape)
+				return paths[type] = [ImmutableArray<int>.Empty];
+
+			if (body.StorageShapes.GetValueOrDefault(type) is not HirStructShape { Destructor: null } structure || !visiting.Add(type))
+				return null;
+
+			var leaves = new List<ImmutableArray<int>>();
+			for (var ordinal = 0; ordinal < structure.Fields.Length; ordinal++)
+			{
+				var field = structure.Fields[ordinal];
+				if (body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && ScalarPrimitiveFacts.IsScalar(field.Type))
+					continue;
+
+				var nested = LoanPaths(field.Type);
+				if (nested is null || leaves.Count + nested.Count > 64)
+				{
+					visiting.Remove(type);
+					return paths[type] = null;
+				}
+
+				foreach (var path in nested)
+				{
+					leaves.Add([ordinal, .. path]);
+				}
 			}
 
-			return false;
+			visiting.Remove(type);
+			return paths[type] = leaves.Count == 0 ? null : leaves;
+		}
+
+		bool IsLoanDescriptor(TypeIdentity type)
+		{
+			return body.StorageShapes.GetValueOrDefault(type) is HirStructShape && LoanPaths(type) is not null;
+		}
+
+		List<ImmutableArray<int>>? ValuePaths(MirValueId value)
+		{
+			var instruction = (MirValueInstruction)body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal];
+			return LoanPaths(instruction.Type);
+		}
+
+		/// <summary>
+		/// Whole-value consumers observe every logical reference leaf.
+		/// Unsupported value types keep a conservative opaque node.
+		/// </summary>
+		IEnumerable<(MirValueId Value, int Leaf)> Components(MirValueId value)
+		{
+			var count = ValuePaths(value)?.Count ?? 1;
+			return Enumerable.Range(0, count).Select(leaf => (value, leaf));
+		}
+
+		/// <summary>
+		/// Link only matching logical subpaths of the selected source
+		/// and target. Formation prefixes a field; extraction removes
+		/// that prefix; a copy preserves it. Missing evidence blocks the
+		/// entire source rather than silently dropping a dependency.
+		/// </summary>
+		void Connect(MirValueId source, MirValueId target, ImmutableArray<int> sourcePrefix, ImmutableArray<int> targetPrefix)
+		{
+			var sourcePaths = ValuePaths(source);
+			var targetPaths = ValuePaths(target);
+			if (sourcePaths is null || targetPaths is null)
+			{
+				blocked.UnionWith(Components(source));
+				return;
+			}
+
+			var matches = 0;
+			for (var leaf = 0; leaf < sourcePaths.Count; leaf++)
+			{
+				var path = sourcePaths[leaf];
+				if (!path.Take(sourcePrefix.Length).SequenceEqual(sourcePrefix))
+					continue;
+
+				var relative = path.Skip(sourcePrefix.Length);
+				var targetLeaf = targetPaths.FindIndex(candidate => candidate.SequenceEqual(targetPrefix.Concat(relative)));
+				if (targetLeaf < 0)
+				{
+					blocked.UnionWith(Components(source));
+					return;
+				}
+
+				transports.Add(((source, leaf), (target, targetLeaf)));
+				matches++;
+			}
+
+			var expected = targetPaths.Count(path => path.Take(targetPrefix.Length).SequenceEqual(targetPrefix));
+			if (matches == 0 || matches != expected)
+				blocked.UnionWith(Components(source));
 		}
 
 		/// <summary>
@@ -612,7 +702,7 @@ internal static class MirStructuralVerifier
 		{
 			if (MirDirectPlace.Resolve(body, field.Receiver) is not { } direct
 				|| !direct.Projections.All(projection => projection.Kind == MirProjectionKind.Field)
-				|| !IsSingleLoanDescriptor(direct.RootType))
+				|| !IsLoanDescriptor(direct.RootType))
 				return null;
 
 			return direct.Local;
@@ -678,10 +768,11 @@ internal static class MirStructuralVerifier
 					: ScalarPrimitiveFacts.IsScalar(place.Type));
 		}
 
-		static HashSet<MirValueId> Reach(IEnumerable<MirValueId> seeds, ILookup<MirValueId, MirValueId> edges)
+		static HashSet<(MirValueId Value, int Leaf)> Reach(IEnumerable<(MirValueId Value, int Leaf)> seeds,
+			ILookup<(MirValueId Value, int Leaf), (MirValueId Value, int Leaf)> edges)
 		{
 			var visited = seeds.ToHashSet();
-			var pending = new Queue<MirValueId>(visited);
+			var pending = new Queue<(MirValueId Value, int Leaf)>(visited);
 			while (pending.TryDequeue(out var current))
 			{
 				foreach (var next in edges[current])
