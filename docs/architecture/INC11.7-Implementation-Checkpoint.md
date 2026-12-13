@@ -278,6 +278,14 @@ Under the 11.7/11.8 source identity and cleanup retirement obligations, the exis
 
 VerifiedHeapOwnerRequiresExactDeclaration distinguishes absent registration, same-name/same-span unrelated declarations, and generated copies of the original declaration. Existing native and generated cleanup fixtures continue to exercise the real consumer paths. The successor is unverified and based on the prepared explicit-empty-scope projection. This does not solve name-indexed ordinary storage or remove the unresolved compatibility path. Complete per-owner dispositions remain open.
 
+## S6 active reservation dispositions
+
+[CI #1011](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49137793282) at `0465dad45f4745ca2df0d4c3100dc7d1845d1d81` succeeded in all fourteen jobs. Explicit empty scope projection `8e8a9f605b3af9f2b224b01653c5eebbf3612d4a` is published; the emitter identity successor remains prepared.
+
+The existing activation solver records every active exiting heap reservation in a private-release query before removal, including noncandidate reservations removed at the terminal. It classifies only published checked candidates as Release; all others remain Unresolved, not transferred or retained. Every repeated physical exit must agree on these identities and dispositions. Evidence is returned only after the same successful activation verification and nonempty release query. Source publication validates the reservation and declaration mapping and exact agreement with the existing release obligations; it does not construct an independent ownership proof. The existing descriptor graph tests additionally require exact active reservation coverage and independently specified released/unresolved sets.
+
+This successor is unverified, prepared after the emitter identity check. Full exact transfer receipts, explicit unresolved source projection, conditional activation and legacy retirement remain open. No existing release expectation or physical behavior was changed.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

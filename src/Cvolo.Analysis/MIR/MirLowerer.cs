@@ -230,6 +230,19 @@ internal sealed class MirLowerer
 	/// </summary>
 	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects, out string? failure)
 	{
+		return InferPrivateBackingReleases(source, effects, out failure, out _);
+	}
+
+	/// <summary>
+	/// Returns reservation-level dispositions from the same successful
+	/// activation proof. Unresolved owners carry no release authority.
+	/// Failed or empty release queries publish no evidence.
+	/// </summary>
+	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(
+		HirBody source, MirCallEffects? effects, out string? failure,
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>> dispositions)
+	{
+		dispositions = ImmutableDictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>.Empty;
 		failure = null;
 		if (effects is null)
 		{
@@ -252,7 +265,8 @@ internal sealed class MirLowerer
 		try
 		{
 			var graph = new MirLowerer(source).Build();
-			if (!MirStructuralVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source), out var releases))
+			var checkedDispositions = new Dictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>();
+			if (!MirStructuralVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source), out var releases, checkedDispositions))
 			{
 				failure = "Provisional MIR failed independent private backing verification.";
 				return null;
@@ -264,6 +278,7 @@ internal sealed class MirLowerer
 				return null;
 			}
 
+			dispositions = checkedDispositions.ToImmutableDictionary();
 			return (graph, releases);
 		}
 		catch (UnsupportedOperation exception)

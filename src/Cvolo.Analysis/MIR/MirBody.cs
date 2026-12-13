@@ -608,6 +608,22 @@ internal sealed record MirReturn(HirOrigin Origin, MirValueId? Value, ImmutableA
 internal readonly record struct MirExitSite(MirBlockId Source, MirBlockId? Target);
 
 /// <summary>
+/// One active reservation leaving its lexical storage in a private
+/// release query. Unresolved does not certify retention or transfer.
+/// </summary>
+internal enum MirPrivateBackingDispositionKind
+{
+	Unresolved,
+	Release
+}
+
+/// <summary>
+/// Carries the reservation identity from the activation solver, not a
+/// source name or a reconstructed set of possible allocations.
+/// </summary>
+internal readonly record struct MirPrivateBackingDisposition(HirLocalId Local, MirPlaceId Reservation, MirPrivateBackingDispositionKind Kind);
+
+/// <summary>
 /// Symbolic live-only cleanup for an activated storage slot. A value
 /// may already have moved or be partially initialized; elaboration
 /// must test its actual state before destroying any payload. Heap

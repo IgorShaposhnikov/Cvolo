@@ -999,11 +999,25 @@ public sealed partial class BindingContext
 	/// </summary>
 	private VerifiedHeapCleanupPlan? ProjectPrivateBackingReleases(ScalarHirBuilder.Publication input, MirCallEffects? effects, FunctionDeclarationSyntax declaration)
 	{
-		if (MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not { } verified)
+		if (MirLowerer.InferPrivateBackingReleases(input.Body, effects, out _, out var dispositions) is not { } verified)
 			return null;
 
 		var graph = verified.Graph;
 		var releases = verified.Releases;
+		foreach (var (site, owners) in dispositions)
+		{
+			if (!releases.TryGetValue(site, out var obligations)
+				|| !owners.Where(owner => owner.Kind == MirPrivateBackingDispositionKind.Release).Select(owner => owner.Local)
+					.SequenceEqual(obligations.Where(owner => owner.ReleasesBacking).Select(owner => owner.Local))
+				|| owners.Any(owner => !input.HeapOwners.ContainsKey(owner.Local)
+					|| graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal] is not MirHeapReserve reservation
+					|| reservation.Local != owner.Local))
+				return null;
+		}
+
+		if (dispositions.Count != releases.Count)
+			return null;
+
 		var returns = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
 		foreach (var block in graph.Blocks)
 		{

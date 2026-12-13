@@ -47,12 +47,26 @@ public sealed class MirBackingTests : CompilerTestBase
 		var source = builder.Build(declaration, callable);
 		Assert.True(source is not null, $"Provisional HIR capture for {name}: {builder.CaptureFailure}");
 		var effects = MirCallEffects.Analyze(context);
-		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
 		Assert.True(verified.HasValue, failure);
 		var graph = verified.Value.Graph;
 		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
-		var releases = verified.Value.Releases[new MirExitSite(terminal.Id, null)];
+		var site = new MirExitSite(terminal.Id, null);
+		var releases = verified.Value.Releases[site];
 		Assert.Equal(expected, string.Join(",", releases.Where(step => step.ReleasesBacking).Select(step => source!.HeapOwners[step.Local].Name)));
+
+		var owners = dispositions[site];
+		Assert.Equal(source.HeapOwners.Count, owners.Length);
+		Assert.Equal(expected, string.Join(",", owners.Where(owner => owner.Kind == MirPrivateBackingDispositionKind.Release)
+			.Select(owner => source.HeapOwners[owner.Local].Name)));
+		var unresolved = source.HeapOwners.Values.Select(owner => owner.Name).Except(expected.Split(',')).OrderBy(name => name, StringComparer.Ordinal);
+		Assert.Equal(unresolved, owners.Where(owner => owner.Kind == MirPrivateBackingDispositionKind.Unresolved)
+			.Select(owner => source.HeapOwners[owner.Local].Name).OrderBy(name => name, StringComparer.Ordinal));
+		Assert.All(owners, owner =>
+		{
+			var reservation = Assert.IsType<MirHeapReserve>(graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal]);
+			Assert.Equal(owner.Local, reservation.Local);
+		});
 		Assert.True(context.PrepareVerifiedHeapCleanupPlans().ContainsKey(declaration), "Independent MIR proof succeeded, but source cleanup projection was not published.");
 	}
 

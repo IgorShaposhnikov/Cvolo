@@ -61,7 +61,8 @@ internal static class MirStructuralVerifier
 	/// with the same checked transport as exact backing inference.
 	/// </summary>
 	internal static bool TryVerifyPrivateBackingReleases(MirBody body, MirCallEffects effects,
-		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases)
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases,
+		Dictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>? dispositions = null)
 	{
 		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.AllowsUnsafe || body.ConstructorOwner is not null || body.DestructorOwner is not null || body.NativeExport is not null
@@ -81,7 +82,7 @@ internal static class MirStructuralVerifier
 		if (instructions.Any(instruction => instruction is MirGlobalAddress))
 			return false;
 
-		return TryVerifySymbolicCore(body, out releases, false, effects, null, privateRelease: true);
+		return TryVerifySymbolicCore(body, out releases, false, effects, null, privateRelease: true, privateDispositions: dispositions);
 
 		// Incoming references cannot designate allocations that have not
 		// yet been acquired by this invocation. Raw and owning parameters
@@ -986,7 +987,7 @@ internal static class MirStructuralVerifier
 	/// </summary>
 	private static bool TryVerifySymbolicCore(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup,
 		bool elaborated, MirCallEffects? effects, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers,
-		bool privateRelease)
+		bool privateRelease, Dictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>? privateDispositions = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
@@ -1224,12 +1225,12 @@ internal static class MirStructuralVerifier
 		{
 			var expanded = PrivateReleaseCandidates(body, effects, confinedLoans);
 			if (!expanded.SetEquals(strict)
-				&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, expanded, confinedLoans))
+				&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, expanded, confinedLoans, privateDispositions))
 				return true;
 		}
 
 		// Unproved confinement must not discard previously checked releases.
-		return !strict.IsEmpty && MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, strict);
+		return !strict.IsEmpty && MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, strict, privateDispositions: privateDispositions);
 
 		/// <summary>
 		/// By-value tagged observations may participate in the partial
