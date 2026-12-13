@@ -342,6 +342,14 @@ Extend the complete source adapter's existing terminal receipt consistency check
 
 PrivateErrorDispositionCleanup extends the existing selected Err regression with a separate exposed nested owner, preserving both exact acquisition prefixes and the unresolved reservation on each generated error exit. Native O0/O3 and physical allocation-ID traces distinguish the first failure, second failure and success. The original error fixture now also checks its empty unresolved sets. These changes are not yet built or tested. The general coverage gap for unrepresented source exits and retirement remain open; no change to unsupported language permissions is claimed.
 
+## S6 private source exit coverage
+
+At `7eb52e94575f977f5047ed282f99ef8088ba9e3d`, the partial source adapter checked whether a nonempty release list had a source edge marker. That check neither covered unresolved-only edges nor established that a marked edge had actually been mapped to an executable source site.
+
+Record physical exit identities only after successful terminal, direct jump, normal completion or routed projection. Before publication, require coverage of every nonempty release obligation and every nonempty backing disposition, including unresolved-only exits. Empty administrative edges require no executable cleanup site. Missing executable error identity with unresolved backing now fails the coverage check rather than being silently treated as empty. This is an adapter coverage gate, not a new release proof; unsupported projections remain conservatively unavailable.
+
+The independent MIR regression uses PrivateEmptyScopeReleaseCleanup and removes its actual unresolved-only scope edge from the coverage set. The missing edge must be rejected even though its release list is empty. The same fixture must still publish its genuine source projection. Existing expectations remain unchanged. This commit is published without waiting for CI at the author's request; no build or test success is claimed. Complete migration and legacy retirement remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

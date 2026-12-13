@@ -105,6 +105,45 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A scope that releases nothing may still contain an active
+	/// unresolved reservation. Omitting its source projection must not
+	/// be mistaken for a checked empty administrative edge.
+	/// </summary>
+	[Fact]
+	public void UnresolvedScopeRequiresSourceExitProjection()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateEmptyScopeReleaseCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Build");
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var source = builder.Build(declaration, callable);
+		Assert.True(source is not null, builder.CaptureFailure);
+		var effects = MirCallEffects.Analyze(context);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		Assert.True(verified.HasValue, failure);
+
+		var graph = verified.Value.Graph;
+		var releases = verified.Value.Releases;
+		var scope = Assert.Single(graph.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)
+			.Where(edge => edge.CompletedScope is not null)
+			.Select(edge => new MirExitSite(block.Id, edge.Target))));
+		Assert.Empty(releases[scope]);
+		var owner = Assert.Single(dispositions[scope]);
+		Assert.Equal(MirBackingDispositionKind.Unresolved, owner.Kind);
+		Assert.Equal("exposed", source.HeapOwners[owner.Local].Name);
+
+		var projected = dispositions.Keys.Where(site => !dispositions[site].IsEmpty || !releases[site].IsEmpty).ToHashSet();
+		Assert.True(Cvolo.Analysis.BindingContext.CoversPrivateBackingExits(releases, dispositions, projected));
+		Assert.True(projected.Remove(scope));
+		Assert.False(Cvolo.Analysis.BindingContext.CoversPrivateBackingExits(releases, dispositions, projected));
+		Assert.True(context.PrepareVerifiedHeapCleanupPlans().ContainsKey(declaration));
+	}
+
+	/// <summary>
 	/// A safe slice subscript checks the captured original-width index and
 	/// the same descriptor used by its projection. Iteration captures the
 	/// descriptor and its extent once instead of checking a new source.
