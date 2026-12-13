@@ -82,6 +82,13 @@ internal sealed class StatementEmitter(
 					break;
 				}
 
+				if (stmt is IfStatementSyntax partialBranch && Function.PartialSplitPredecessorReturns is { } replays
+					&& HeapReturnSelection.FindPredecessorSuffix(block, index, returned => replays.GetValueOrDefault(returned)) is { } partialSplit)
+				{
+					EmitSplitBackingReturn(partialBranch, partialSplit.Returned, null, partialSplit.Suffix);
+					break;
+				}
+
 				if (stmt is VariableDeclarationSyntax v)
 					blockVars.Add(v.Name);
 
@@ -500,7 +507,7 @@ internal sealed class StatementEmitter(
 		if (Function.DirectHeapReturnPlan is { } heapReturns && !heapReturns.TryGetValue(ret, out selection))
 			throw new InvalidOperationException("Return edge is missing its checked backing transfer plan.");
 
-		if (selection is { SplitPredecessor: true })
+		if (selection is { SplitPredecessor: true } || Function.PartialSplitPredecessorReturns?.ContainsKey(ret) == true)
 			throw new InvalidOperationException("A checked backing return must execute on its original predecessors.");
 
 		if (selection?.ElseBackings is { } otherwise)
@@ -509,20 +516,7 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
-		var releases = selection?.ReleasedBackings;
-		if (Function.PartialHeapReturnReleases is { } partial)
-		{
-			if (!partial.TryGetValue(ret, out releases)
-				|| Function.PartialHeapReturnUnresolved?.GetValueOrDefault(ret) is not { } unresolved)
-				throw new InvalidOperationException("Return edge is missing its independent backing dispositions.");
-
-			var names = unresolved.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
-			if (names.Count != unresolved.Count || releases.Any(owner => names.Contains(owner.Name))
-				|| unresolved.Any(owner => !Function.MatchesHeapOwner(owner)
-					|| !Function.HeapAllocatedVars.Contains(owner.Name) || !Function.Locals.ContainsKey(owner.Name)
-					|| !Function.LiveFlags.ContainsKey(owner.Name)))
-				throw new InvalidOperationException("Unresolved backing disposition does not match acquired owner storage.");
-		}
+		var releases = Function.PartialHeapReturnReleases is null ? selection?.ReleasedBackings : GetVerifiedPartialReturnReleases(ret);
 
 		if (Function.PartialSplitConditionalReturns?.Contains(ret) == true)
 		{
@@ -534,6 +528,26 @@ internal sealed class StatementEmitter(
 		}
 
 		EmitReturnValue(ret, ret.Expression, selection?.Backings, releases);
+	}
+
+	/// <summary>
+	/// Validates the partial terminal receipt against the acquired storage
+	/// without granting either transfer or release to unresolved owners.
+	/// </summary>
+	private IReadOnlyList<VariableDeclarationSyntax> GetVerifiedPartialReturnReleases(ReturnStatementSyntax ret)
+	{
+		if (Function.PartialHeapReturnReleases?.GetValueOrDefault(ret) is not { } releases
+			|| Function.PartialHeapReturnUnresolved?.GetValueOrDefault(ret) is not { } unresolved)
+			throw new InvalidOperationException("Return edge is missing its independent backing dispositions.");
+
+		var names = unresolved.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+		if (names.Count != unresolved.Count || releases.Any(owner => names.Contains(owner.Name))
+			|| unresolved.Any(owner => !Function.MatchesHeapOwner(owner)
+				|| !Function.HeapAllocatedVars.Contains(owner.Name) || !Function.Locals.ContainsKey(owner.Name)
+				|| !Function.LiveFlags.ContainsKey(owner.Name)))
+			throw new InvalidOperationException("Unresolved backing disposition does not match acquired owner storage.");
+
+		return releases;
 	}
 
 	/// <summary>
@@ -563,10 +577,12 @@ internal sealed class StatementEmitter(
 	/// Executes the original branch once and returns from the selected
 	/// predecessor. Its checked arms contain no independent cleanup.
 	/// </summary>
-	private void EmitSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection selection,
+	private void EmitSplitBackingReturn(IfStatementSyntax branch, ReturnStatementSyntax returned, HeapReturnSelection? selection,
 		IReadOnlyList<SyntaxNode> suffix)
 	{
-		if (returned.Expression is not IdentifierExpressionSyntax expression || selection.ElseBackings is not { } otherwise)
+		if (returned.Expression is not IdentifierExpressionSyntax expression
+			|| selection is not null && selection.ElseBackings is null
+			|| selection is null && Function.PartialSplitPredecessorReturns?.ContainsKey(returned) != true)
 			throw new InvalidOperationException("Invalid predecessor backing selection.");
 
 		var condition = emitExpression(branch.Condition);
@@ -577,20 +593,23 @@ internal sealed class StatementEmitter(
 
 		Builder.PositionAtEnd(thenBlock);
 		EmitStatement(branch.ThenStatement);
-		EmitSuffixAndReturn(selection.Backings, selection.ReleasedBackings);
+		EmitSuffixAndReturn(selection?.Backings, selection?.ReleasedBackings);
 
 		Builder.PositionAtEnd(elseBlock);
 		if (branch.ElseClause is { } alternative)
 			EmitStatement(alternative.Body);
 
-		EmitSuffixAndReturn(otherwise, selection.ElseReleasedBackings);
+		EmitSuffixAndReturn(selection?.ElseBackings, selection?.ElseReleasedBackings);
 
-		void EmitSuffixAndReturn(IReadOnlyList<VariableDeclarationSyntax> backings, IReadOnlyList<VariableDeclarationSyntax>? releases)
+		void EmitSuffixAndReturn(IReadOnlyList<VariableDeclarationSyntax>? backings, IReadOnlyList<VariableDeclarationSyntax>? releases)
 		{
 			foreach (var statement in suffix)
 			{
 				EmitStatement(statement);
 			}
+
+			if (selection is null)
+				releases = GetVerifiedPartialReturnReleases(returned);
 
 			EmitReturnValue(returned, expression, backings, releases);
 		}

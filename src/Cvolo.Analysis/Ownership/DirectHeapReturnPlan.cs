@@ -56,9 +56,20 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 	public static (ReturnStatementSyntax Returned, HeapReturnSelection Selection, IReadOnlyList<SyntaxNode> Suffix)? FindSplit(
 		BlockStatementSyntax block, int branchIndex, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? plan)
 	{
-		if (plan is null)
+		if (plan is null || FindPredecessorSuffix(block, branchIndex, returned =>
+			plan.GetValueOrDefault(returned) is { SplitPredecessor: true } selection ? selection.PredecessorStatements : null) is not { } split)
 			return null;
 
+		return (split.Returned, plan[split.Returned], split.Suffix);
+	}
+
+	/// <summary>
+	/// Finds the exact replay suffix for either a complete or partial
+	/// checked plan. A changed statement identity cannot reuse the proof.
+	/// </summary>
+	public static (ReturnStatementSyntax Returned, IReadOnlyList<SyntaxNode> Suffix)? FindPredecessorSuffix(
+		BlockStatementSyntax block, int branchIndex, Func<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>?> getReplay)
+	{
 		var suffix = new List<SyntaxNode>();
 		for (var index = branchIndex + 1; index < block.Statements.Count; index++)
 		{
@@ -69,11 +80,9 @@ public sealed record HeapReturnSelection(IReadOnlyList<VariableDeclarationSyntax
 				continue;
 			}
 
-			if (statement is ReturnStatementSyntax returned
-				&& plan.GetValueOrDefault(returned) is { SplitPredecessor: true } selection
-				&& selection.PredecessorStatements.Count == suffix.Count
-				&& selection.PredecessorStatements.Zip(suffix).All(pair => ReferenceEquals(pair.First, pair.Second)))
-				return (returned, selection, suffix);
+			if (statement is ReturnStatementSyntax returned && getReplay(returned) is { } replay
+				&& replay.SequenceEqual(suffix, ReferenceEqualityComparer.Instance))
+				return (returned, suffix);
 
 			break;
 		}
@@ -111,6 +120,12 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	/// sharing the same partial release and unresolved program.
 	/// </summary>
 	public IReadOnlySet<ReturnStatementSyntax>? PartialSplitConditionalReturns { get; init; }
+
+	/// <summary>
+	/// Exact suffixes of partial returns executed on their original
+	/// predecessors. The shared cleanup program selects no transfer.
+	/// </summary>
+	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>>? PartialSplitPredecessorReturns { get; init; }
 
 	/// <summary>
 	/// Active unresolved backing owners on the final direct jump edge.

@@ -610,6 +610,7 @@ public sealed partial class BindingContext
 		MirCallEffects? effects = null;
 		ScalarHirBuilder.Publication? privateReleaseInput = null;
 		ScalarHirBuilder.Publication? privateConditionalInput = null;
+		var privatePredecessorInputs = new List<ScalarHirBuilder.Publication>();
 		_privateReleaseInputs.Remove(declaration);
 		var attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: false);
 		var hasConditional = ContainsConditionalReturn(declaration.Body);
@@ -625,18 +626,32 @@ public sealed partial class BindingContext
 
 		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
 		{
-			if (privateReleaseInput is not null || privateConditionalInput is not null)
+			if (privateReleaseInput is not null || privateConditionalInput is not null || privatePredecessorInputs.Count != 0)
 			{
-				// Prefer an explicitly checked conditional projection when
-				// both arms have identical obligations. Otherwise retain
-				// the original unsplit private proof when available.
+				// Prefer an explicitly checked split projection only when
+				// its actual source shape and both terminal programs agree.
+				// Preserve the original unsplit fallback for other bodies.
 				effects ??= MirCallEffects.Analyze(this);
 				if (privateConditionalInput is { } conditional
 					&& ProjectPrivateBackingReleases(conditional, effects, declaration) is not null)
+				{
 					_privateReleaseInputs[declaration] = conditional;
-				else if (privateReleaseInput is { } input
-					&& MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
-					_privateReleaseInputs[declaration] = input;
+				}
+				else
+				{
+					foreach (var predecessor in privatePredecessorInputs)
+					{
+						if (ProjectPrivateBackingReleases(predecessor, effects, declaration) is not { PartialSplitPredecessorReturns.Count: > 0 })
+							continue;
+
+						_privateReleaseInputs[declaration] = predecessor;
+						break;
+					}
+
+					if (!_privateReleaseInputs.ContainsKey(declaration) && privateReleaseInput is { } input
+						&& MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
+						_privateReleaseInputs[declaration] = input;
+				}
 			}
 
 			return false;
@@ -665,12 +680,19 @@ public sealed partial class BindingContext
 			if (body.Operations.Any(operation => operation is HirCall or HirForeach { Selection.Enumerator: not null }))
 				effects ??= MirCallEffects.Analyze(this);
 
-			if (!splitPredecessorReturns)
+			var privateInput = provisional with { Body = body };
+			if (splitPredecessorReturns)
 			{
-				if (splitConditionalReturns)
-					privateConditionalInput = provisional with { Body = body };
-				else
-					privateReleaseInput = provisional with { Body = body };
+				if (privateInput.HeapReturnSites.Values.Any(site => site.PredecessorStatements is not null))
+					privatePredecessorInputs.Add(privateInput);
+			}
+			else if (splitConditionalReturns)
+			{
+				privateConditionalInput = privateInput;
+			}
+			else
+			{
+				privateReleaseInput = privateInput;
 			}
 
 			if (MirLowerer.InferBackingTransfers(body, effects) is not { } inferred)
@@ -1063,7 +1085,7 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Maps independently verified releases to unsplit source exits.
+	/// Maps independently verified releases to exact source exits.
 	/// No returned owner is selected and the provisional graph is not
 	/// published. Every nonempty edge must have an executable source site.
 	/// </summary>
@@ -1109,18 +1131,20 @@ public sealed partial class BindingContext
 			PartialTerminalReleases = terminals.Releases,
 			PartialTerminalUnresolved = terminals.Unresolved,
 			PartialSplitConditionalReturns = terminals.SplitReturns,
+			PartialSplitPredecessorReturns = terminals.PredecessorReturns,
 			PartialDirectJumpUnresolved = jumps.Unresolved
 		};
 	}
 
 	/// <summary>
-	/// Projects every physical terminal. Two conditional arms may share a
-	/// source cleanup program only when both independently checked ordered
-	/// release and unresolved sets agree. Predecessor replay is not admitted.
+	/// Projects every physical terminal. Conditional or predecessor arms
+	/// share a source program only when their ordered release and unresolved
+	/// sets agree. A replay also requires the same exact suffix identities.
 	/// </summary>
 	internal static (IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>> Releases,
 		IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>> Unresolved,
-		IReadOnlySet<ReturnStatementSyntax> SplitReturns)? ProjectPrivateTerminalDispositions(
+		IReadOnlySet<ReturnStatementSyntax> SplitReturns,
+		IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>> PredecessorReturns)? ProjectPrivateTerminalDispositions(
 		ScalarHirBuilder.Publication input, MirBody graph, IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases,
 		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions, HashSet<MirExitSite> projectedExits)
 	{
@@ -1130,6 +1154,7 @@ public sealed partial class BindingContext
 		var returns = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
 		var unresolved = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
 		var arms = new Dictionary<ReturnStatementSyntax, HashSet<ScalarHirBuilder.HeapReturnArm>>(ReferenceEqualityComparer.Instance);
+		var replays = new Dictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>?>(ReferenceEqualityComparer.Instance);
 		var terminals = new HashSet<HirOperationId>();
 		var sites = new HashSet<MirExitSite>();
 		foreach (var block in graph.Blocks)
@@ -1139,7 +1164,7 @@ public sealed partial class BindingContext
 
 			var exit = new MirExitSite(block.Id, null);
 			if (returned.SourceReturn is not { } site || !input.HeapReturnSites.TryGetValue(site, out var identity)
-				|| !terminals.Add(site) || identity.PredecessorStatements is not null
+				|| !terminals.Add(site)
 				|| ProjectPrivateEdgeReleases(input, releases, exit) is not { } owners
 				|| !dispositions.TryGetValue(exit, out var active)
 				|| active.Any(owner => !input.HeapOwners.ContainsKey(owner.Local)
@@ -1152,11 +1177,14 @@ public sealed partial class BindingContext
 			{
 				alternatives = [];
 				arms.Add(identity.Syntax, alternatives);
+				replays.Add(identity.Syntax, identity.PredecessorStatements);
 				returns.Add(identity.Syntax, owners);
 				unresolved.Add(identity.Syntax, unknown);
 			}
 			else if (!returns[identity.Syntax].SequenceEqual(owners, ReferenceEqualityComparer.Instance)
-				|| !unresolved[identity.Syntax].SequenceEqual(unknown, ReferenceEqualityComparer.Instance))
+				|| !unresolved[identity.Syntax].SequenceEqual(unknown, ReferenceEqualityComparer.Instance)
+				|| (replays[identity.Syntax] is null) != (identity.PredecessorStatements is null)
+				|| replays[identity.Syntax] is { } replay && !replay.SequenceEqual(identity.PredecessorStatements!, ReferenceEqualityComparer.Instance))
 			{
 				return null;
 			}
@@ -1171,20 +1199,27 @@ public sealed partial class BindingContext
 			return null;
 
 		var split = ImmutableHashSet.CreateBuilder<ReturnStatementSyntax>(ReferenceEqualityComparer.Instance);
+		var predecessors = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>>(ReferenceEqualityComparer.Instance);
 		foreach (var (syntax, alternatives) in arms)
 		{
-			if (alternatives.Count == 1 && alternatives.Contains(ScalarHirBuilder.HeapReturnArm.Single))
+			var replay = replays[syntax];
+			if (alternatives.Count == 1 && alternatives.Contains(ScalarHirBuilder.HeapReturnArm.Single) && replay is null)
 				continue;
 
 			if (alternatives.Count != 2 || !alternatives.Contains(ScalarHirBuilder.HeapReturnArm.Then)
-				|| !alternatives.Contains(ScalarHirBuilder.HeapReturnArm.Else) || syntax.Expression is not TernaryExpressionSyntax)
+				|| !alternatives.Contains(ScalarHirBuilder.HeapReturnArm.Else))
 				return null;
 
-			split.Add(syntax);
+			if (replay is not null && syntax.Expression is IdentifierExpressionSyntax)
+				predecessors.Add(syntax, replay);
+			else if (replay is null && syntax.Expression is TernaryExpressionSyntax)
+				split.Add(syntax);
+			else
+				return null;
 		}
 
 		projectedExits.UnionWith(sites);
-		return (returns.ToImmutable(), unresolved.ToImmutable(), split.ToImmutable());
+		return (returns.ToImmutable(), unresolved.ToImmutable(), split.ToImmutable(), predecessors.ToImmutable());
 	}
 
 	/// <summary>

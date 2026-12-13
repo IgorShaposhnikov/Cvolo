@@ -75,10 +75,12 @@ public sealed class MirBackingTests : CompilerTestBase
 	/// partial obligations. Missing or differing evidence cannot publish
 	/// a shared source program or mark either terminal covered.
 	/// </summary>
-	[Fact]
-	public void PrivateConditionalTerminalsRequireMatchingDispositions()
+	[Theory]
+	[InlineData("PrivateConditionalDispositionCleanup", false)]
+	[InlineData("PrivatePredecessorDispositionCleanup", true)]
+	public void PrivateConditionalTerminalsRequireMatchingDispositions(string fixture, bool predecessor)
 	{
-		var (_, context) = AnalyzeProject("Memory/PrivateConditionalDispositionCleanup.cvl");
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Build");
 		var callable = context.DeclaredFunctionSymbols[declaration];
@@ -86,7 +88,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		context.CurrentUnit = unit;
 		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
 		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true,
-			splitConditionalReturns: true);
+			splitConditionalReturns: !predecessor, splitPredecessorReturns: predecessor);
 		var source = builder.Build(declaration, callable);
 		Assert.True(source is not null, builder.CaptureFailure);
 		var effects = MirCallEffects.Analyze(context);
@@ -101,7 +103,21 @@ public sealed class MirBackingTests : CompilerTestBase
 		var projection = Cvolo.Analysis.BindingContext.ProjectPrivateTerminalDispositions(source, graph, releases, dispositions, projected);
 		Assert.True(projection.HasValue);
 		Assert.True(projected.SetEquals(terminals));
-		var returned = Assert.Single(projection.Value.SplitReturns);
+		var returned = predecessor ? Assert.Single(projection.Value.PredecessorReturns).Key : Assert.Single(projection.Value.SplitReturns);
+		if (predecessor)
+		{
+			Assert.Empty(projection.Value.SplitReturns);
+			Assert.Equal(2, projection.Value.PredecessorReturns[returned].Count);
+			var sourceSites = source.HeapReturnSites.Values.Where(site => ReferenceEquals(site.Syntax, returned)).ToArray();
+			Assert.Equal(2, sourceSites.Length);
+			Assert.All(sourceSites, site => Assert.True(site.PredecessorStatements!.SequenceEqual(
+				projection.Value.PredecessorReturns[returned], ReferenceEqualityComparer.Instance)));
+		}
+		else
+		{
+			Assert.Empty(projection.Value.PredecessorReturns);
+		}
+
 		Assert.Equal("unrelated", Assert.Single(projection.Value.Releases[returned]).Name);
 		Assert.Equal(new[] { "second", "first" }, projection.Value.Unresolved[returned].Select(owner => owner.Name));
 
@@ -115,7 +131,24 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.Empty(projected);
 
 		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
-		Assert.Same(returned, Assert.Single(plan.PartialSplitConditionalReturns!));
+		if (predecessor)
+		{
+			Assert.Empty(plan.PartialSplitConditionalReturns!);
+			var replay = Assert.Single(plan.PartialSplitPredecessorReturns!);
+			Assert.Same(returned, replay.Key);
+			Assert.True(replay.Value.SequenceEqual(projection.Value.PredecessorReturns[returned], ReferenceEqualityComparer.Instance));
+			var block = declaration.Body!;
+			var branchIndex = block.Statements.ToList().FindIndex(statement => statement is Cvolo.Core.AST.Statements.IfStatementSyntax);
+			Assert.True(branchIndex >= 0);
+			Assert.NotNull(Cvolo.Analysis.Ownership.HeapReturnSelection.FindPredecessorSuffix(block, branchIndex, _ => replay.Value));
+			Assert.Null(Cvolo.Analysis.Ownership.HeapReturnSelection.FindPredecessorSuffix(block, branchIndex, _ => replay.Value.Reverse().ToArray()));
+		}
+		else
+		{
+			Assert.Empty(plan.PartialSplitPredecessorReturns!);
+			Assert.Same(returned, Assert.Single(plan.PartialSplitConditionalReturns!));
+		}
+
 		Assert.Empty(plan.Returns);
 		Assert.Equal("unrelated", Assert.Single(plan.PartialTerminalReleases![returned]).Name);
 	}

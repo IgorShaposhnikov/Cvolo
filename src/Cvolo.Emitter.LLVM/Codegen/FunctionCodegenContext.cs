@@ -160,6 +160,11 @@ internal sealed class FunctionCodegenContext
 	public IReadOnlySet<ReturnStatementSyntax>? PartialSplitConditionalReturns { get; set; }
 
 	/// <summary>
+	/// Source suffixes replayed on independently checked predecessors.
+	/// </summary>
+	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>>? PartialSplitPredecessorReturns { get; set; }
+
+	/// <summary>
 	/// Ordered backing releases of direct verified source jumps. Missing
 	/// sites still use the explicitly bounded compatibility route.
 	/// </summary>

@@ -360,6 +360,12 @@ At `e911ec281223845b6c375762eba72617f037f698`, speculative private release publi
 
 PrivateConditionalDispositionCleanup exercises two opaque return reservations and one independently released resource. The independent MIR test rejects a missing terminal and conflicting unresolved receipts, and checks the published split projection; native O0/O3 and physical allocation-ID rows cover both outcomes. These changes are not built or tested. This covers conditional return projection, not general conditional reservation activation at a shared continuation, finally-specific coverage or legacy retirement.
 
+## S6 partial predecessor replay
+
+At `8fd6543e047749462eb8975b235656b24edab776`, exact transfer inference could replay the finite checked reference-copy/projected-store suffix on the original predecessors, but partial disposition projection rejected the same source identities. Preserve the provisional predecessor input and admit it only if the independent proof and source projection succeed. Both physical terminals must have the same ordered release and unresolved identities and the exact same replay suffix. The existing exact source suffix matcher is shared with LLVM's partial path; a changed or missing suffix cannot execute as an ordinary return. The partial emitter validates the receipt after executing the selected suffix and never clears a transfer flag. The existing unsplit fallback remains available.
+
+PrivatePredecessorDispositionCleanup exercises an opaque pair of returned reservations, reference rebinding and two copied descriptors, with the unrelated resource independently released. The existing MIR theory now also checks predecessor receipt agreement, exact suffix identities and rejection of a reordered suffix, with native O0/O3 and allocation-ID oracles. No existing expectation is weakened. The change is not built or tested. Differing per-path obligations, general conditional activation and legacy retirement remain open; no new source ownership permission is claimed.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
