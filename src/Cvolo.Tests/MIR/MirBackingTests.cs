@@ -32,6 +32,8 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("PrivateUnionLoanCleanup", "Mixed", "unrelated")]
 	[InlineData("PrivateResultLoanCleanup", "Confined", "unrelated,independent")]
 	[InlineData("PrivateResultLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateAggregateOptionLoanCleanup", "Confined", "unrelated,independent")]
+	[InlineData("PrivateAggregateOptionLoanCleanup", "Mixed", "unrelated")]
 	public void DescriptorBackingReleaseHasIndependentVerifiedGraph(string fixture, string name, string expected)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl");

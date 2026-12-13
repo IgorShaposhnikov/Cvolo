@@ -477,9 +477,17 @@ internal static class MirStructuralVerifier
 
 						break;
 
-					case MirOptionPayload extracted when IsReferenceOption(ValueType(extracted.Option))
+					case MirOptionPayload extracted when IsTaggedLoanDescriptor(ValueType(extracted.Option))
 						&& body.StorageShapes[ValueType(extracted.Option)] is HirOptionShape optionShape:
 						Connect(extracted.Option, id, [optionShape.SomeOrdinal], []);
+						break;
+
+					case MirValueField field when IsLoanDescriptor(ValueType(field.Receiver)):
+						if (LoanPaths(field.Type) is not null)
+							Connect(field.Receiver, id, [field.FieldOrdinal], []);
+						else if (MirReferenceOrigins.CarriesOrigin(body, field.Type))
+							blocked.UnionWith(Components(field.Receiver));
+
 						break;
 
 					case MirPatternPayload pattern when ValueType(pattern.Subject).Equals(pattern.Owner)
@@ -535,7 +543,7 @@ internal static class MirStructuralVerifier
 				}
 			}
 
-			if (block.Terminator is MirOptionBranch optionBranch && IsReferenceOption(ValueType(optionBranch.Option)))
+			if (block.Terminator is MirOptionBranch optionBranch && IsTaggedLoanDescriptor(ValueType(optionBranch.Option)))
 				confinedUses.UnionWith(Components(optionBranch.Option));
 			else if (block.Terminator is MirResultBranch resultBranch && IsTaggedLoanDescriptor(ValueType(resultBranch.Result)))
 				confinedUses.UnionWith(Components(resultBranch.Result));
@@ -733,13 +741,11 @@ internal static class MirStructuralVerifier
 			if (body.StorageShapes.GetValueOrDefault(type) is HirReferenceShape)
 				return paths[type] = [ImmutableArray<int>.Empty];
 
-			if (IsReferenceOption(type) && body.StorageShapes[type] is HirOptionShape option)
-				return paths[type] = [ImmutableArray.Create(option.SomeOrdinal)];
-
 			var shape = body.StorageShapes.GetValueOrDefault(type);
 			IEnumerable<(int Ordinal, TypeIdentity Type)>? components = shape switch
 			{
 				HirStructShape { Destructor: null } structure => structure.Fields.Select((field, ordinal) => (ordinal, field.Type)),
+				HirOptionShape option => [(option.SomeOrdinal, option.Payload)],
 				HirUnionShape union => union.Variants.Select((variant, ordinal) => (ordinal, variant.Type)),
 				HirResultShape result => [(result.Ok.Ordinal, result.Ok.Payload), (result.Err.Ordinal, result.Err.Payload)],
 				_ => null
@@ -775,25 +781,14 @@ internal static class MirStructuralVerifier
 		}
 
 		/// <summary>
-		/// The existing nullable-reference option has a single possible
-		/// reference component in its Some payload;
-		/// no physical representation or tag inference is added.
-		/// </summary>
-		bool IsReferenceOption(TypeIdentity type)
-		{
-			return body.StorageShapes.GetValueOrDefault(type) is HirOptionShape { IsNpo: true } option
-				&& body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape;
-		}
-
-		/// <summary>
 		/// Only closed, copyable tagged values with known reference paths
 		/// participate. A reference to tagged storage is a different
 		/// value and cannot use the by-value payload rule.
 		/// </summary>
 		bool IsTaggedLoanDescriptor(TypeIdentity type)
 		{
-			return IsReferenceOption(type)
-				|| body.StorageShapes.GetValueOrDefault(type) is (HirUnionShape or HirResultShape) && LoanPaths(type) is not null;
+			return body.StorageShapes.GetValueOrDefault(type) is (HirOptionShape or HirUnionShape or HirResultShape)
+				&& LoanPaths(type) is not null;
 		}
 
 		bool IsLoanDescriptor(TypeIdentity type)
@@ -1250,6 +1245,7 @@ internal static class MirStructuralVerifier
 				MirPatternPayload pattern => pattern.Subject,
 				MirOptionPayload payload => payload.Option,
 				MirResultPayload payload => payload.Result,
+				MirValueField field => field.Receiver,
 				_ => null
 			};
 			if (subject is not { } value || value.Block.Ordinal < 0 || value.Block.Ordinal >= body.Blocks.Length
@@ -1257,11 +1253,12 @@ internal static class MirStructuralVerifier
 				|| body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is not MirValueInstruction operand)
 				return false;
 
-			if (body.StorageShapes.GetValueOrDefault(operand.Type) is HirUnionShape or HirResultShape)
-				return MirTypeContracts.SupportsValue(operand.Type, body.StorageShapes) && !IsOwned(operand.Type);
+			if (instruction is MirValueField)
+				return operand is MirOptionPayload && !IsOwned(operand.Type)
+					&& body.StorageShapes.GetValueOrDefault(operand.Type) is HirStructShape;
 
-			return body.StorageShapes.GetValueOrDefault(operand.Type) is HirOptionShape { IsNpo: true } option
-				&& body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape;
+			return body.StorageShapes.GetValueOrDefault(operand.Type) is (HirOptionShape or HirUnionShape or HirResultShape)
+				&& MirTypeContracts.SupportsValue(operand.Type, body.StorageShapes) && !IsOwned(operand.Type);
 		}
 
 		bool VerifyForwardingBody()

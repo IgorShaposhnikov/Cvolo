@@ -250,6 +250,18 @@ PrivateResultLoanCleanup checks copied Ok payload extraction followed by either 
 
 The Result successor is replayed on that union revision. Extend the private-release gate to verified by-value non-owning canonical Result observations, including MirResultPayload. The existing scalar/enum ResultPayload exception for exact-transfer inference is unchanged. The full structural verifier and activation/retention checks remain authoritative. No test expectations were changed. The replay is unverified; its new ResultPayload gate admission needs dedicated evidence beyond the existing Ok pattern tests.
 
+## S6 ordinary aggregate Option transport
+
+[CI #1006](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49127032454) at `5cd8a19277ee30a71571cbbb84209fe75dfecf7e` completed successfully in all fourteen jobs. The nullable-reference successor `5f2be8c53f8c49838b4f3eb4b7d99b0ef36562a8` is now published. The union and Result successors remain prepared.
+
+Under 11.7 §§25.4, 29.1–29.3 and 41.4, use the same logical Some ordinal and recursive reference paths for ordinary Option payloads as for NPO. Closed aggregate payloads participate in the existing slot and value transport; replacing a private Option slot does not change previously evaluated copies. Struct field extraction from a verified detached value selects the actual logical field; origin-free scalar observations are not publication. Indirect access, owning or unsupported shapes and opaque effects remain conservative barriers. No new layout, ABI or tag authority is introduced.
+
+PrivateAggregateOptionLoanCleanup forms Some with a reference-bearing Holder, copies the Option, overwrites the original with None and extracts the saved payload. Independent release expectations are unrelated,independent for Confined and unrelated for Mixed, with graph/publication and native O0/O3 and physical oracles. The new successor is unverified and prepared atop the Result commit. Conditional variant joins, actual detached field extraction, reference-based promotion and remaining per-owner dispositions require further evidence. Existing oracles are unchanged.
+
+### Replay after nullable verification correction
+
+Replay the aggregate Option successor on the corrected Result revision `09c7447c228e542b94212384c75f897d0057bfed`. The partial-release gate accepts checked by-value non-owning Option subjects, and accepts detached MirValueField only when its receiver is an ordinary MirOptionPayload of non-owning struct type, as required by the existing structural verifier. The gate is not a proof of confinement; unsupported component paths, opaque calls and retention are still independently checked. Exact-transfer admission and all test expectations remain unchanged. This prepared replay has not been built or tested.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
