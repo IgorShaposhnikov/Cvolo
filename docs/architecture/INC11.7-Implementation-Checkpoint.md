@@ -81,6 +81,9 @@ The same ready-body inference and receiver restrictions now apply to generated e
 
 The independent release query previously required a nonempty direct field path for every confined call loan. Apply the same checked complete SSA use-set restriction to a whole non-owning struct with scalar fields and no destructor. The caller's exact origins, selected non-retaining free-call evidence and ordinary argument-relative effects remain required. `PrivateWholeObjectLoanCleanup` contrasts direct scalar payload read/write calls with a stored handle and an opaque call to another heap object. The release projection must include only the unrelated resource and confined object, with independent physical allocation identities and native O0/O3 traces. Existing expectations are unchanged. This adds no general loan-retention or caller-side release permission and does not establish dispositions for the stored or opaque noncandidates. New evidence is pending CI.
 
+
+[CI #986](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49090986141) at `f820ae525cac951eb918e8e88cd0b880e1527203` passed eleven jobs; compiler shard 1/8 reported 934 passed, five failed, zero skipped. All five failures originate in `PrivateWholeObjectLoanCleanup`: `alias` is a reserved lexer token (`ALIAS`), causing CVL4004 before any new cleanup behavior can be tested. Rename the local to `storedLoan` without changing operations, expected release identities or native output. This is a fixture correction, not evidence that the whole-object proof has passed.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

@@ -61,8 +61,8 @@ unbound refvar Point Mixed()
 	var Resource unrelated = heap Resource { Id: 90 };
 	UpdatePoint(refvar independent, 41);
 	UpdatePoint(refvar stored, 51);
-	ref alias = ref stored;
-	val value = ReadPoint(ref alias);
+	ref storedLoan = ref stored;
+	val value = ReadPoint(ref storedLoan);
 	unrelated.Id = unrelated.Id + value;
 	UpdatePoint(refvar exposed, 61);
 	Observe(refvar exposed);
