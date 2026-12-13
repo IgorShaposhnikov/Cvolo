@@ -1549,9 +1549,13 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					|| _shapes.GetValueOrDefault(symbol.Type.Identity) is HirDelegateShape))
 					return null;
 
+				// Reading an existing reference field copies its checked
+				// descriptor, not the referent or the field's storage address.
 				if (_shapes.GetValueOrDefault(symbol.Type.Identity) is HirReferenceShape
 					&& value is not (HirBorrow or HirLocalReference or HirReferenceQualification
-						or HirCall { Selection: { IsNative: false, IsDelegate: false } }))
+						or HirCall { Selection: { IsNative: false, IsDelegate: false } })
+					&& !(value is HirLoad load && _operations[load.Place.Ordinal] is HirFieldPlace field
+						&& _operations[field.Receiver.Ordinal] is HirLocalPlace))
 					return null;
 
 				// Ordinary validation permits rebinding a local refvar T

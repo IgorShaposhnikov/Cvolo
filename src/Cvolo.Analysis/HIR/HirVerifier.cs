@@ -1432,7 +1432,9 @@ internal static class HirVerifier
 						if (Operand(initializer) is not { } initialValue || !local.Type.Equals(initialValue.Type)
 							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape
 								&& initialValue is not (HirBorrow or HirLocalReference or HirReferenceQualification
-									or HirCall { Selection: { IsNative: false, IsDelegate: false } }))
+									or HirCall { Selection: { IsNative: false, IsDelegate: false } })
+								&& !(initialValue is HirLoad load && Use(load.Place) is HirFieldPlace field
+									&& Use(field.Receiver) is HirLocalPlace))
 							return false;
 					}
 					else if (!local.IsMutable && !local.AllowsProjectionWrite || local.Type.Equals(TypeSymbol.String.Identity)

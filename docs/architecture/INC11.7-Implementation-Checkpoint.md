@@ -154,6 +154,12 @@ Extend the existing complete-use relation to flat, non-owning structs containing
 
 `PrivateDescriptorLoanCleanup` exercises descriptor formation, local copy and scalar observation of its referent and separate scalar field; the opaque call through an extracted reference must exclude that backing. Added independent expected partial release sets, O0/O3 output and physical allocation/release identity traces. New verification is pending. General aggregate mutation, tagged transport, captured references and full per-owner dispositions remain open.
 
+## S6 reference field initializer capture
+
+[CI run 49109071494](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49109071494) at `cd2e0c8ba17a7c32f4b43c0546ba8c3c319a605d` passed eleven jobs; compiler shard 1/8 had 963 passed, four failed, zero skipped. All failures concern the new `PrivateDescriptorLoanCleanup.Mixed`: no cleanup plan was published, the expected destructor event 129 and physical release 6 were missing. The confined variant passed.
+
+Source inspection identifies a capture barrier before the MIR transport proof: `ref Point view = copied.Value` binds to a typed `HirLoad`, but reference declaration initializers in both ScalarHirBuilder and HirVerifier exclude this operation. Admit the already checked load of a direct local struct field with an exact reference type; do not admit arbitrary indirect, index or global loads through this seam. Existing HIR field/load typing, visibility, MIR origins, retention and activation checks still apply. The lowering already maps HirLoad to MirRead and the independent test oracle is unchanged. This is a targeted capture correction; CI must confirm that it resolves all four failures.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
