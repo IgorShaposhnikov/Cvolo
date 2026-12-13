@@ -1279,7 +1279,10 @@ public sealed partial class BindingContext
 				verifiedReleases ??= released;
 			}
 
-			if (!complete || verifiedReleases is null || privateReleases is not null && verifiedReleases.Count == 0)
+			// An explicitly checked empty partial release set is distinct
+			// from a missing projection. Preserve the scope identity even
+			// when none of its heap owners can be released by this proof.
+			if (!complete || verifiedReleases is null)
 				continue;
 
 			var identities = owners.Select(owner => owner.CleanupOrigin ?? owner).ToImmutableArray();

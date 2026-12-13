@@ -1,0 +1,57 @@
+/// <summary>
+/// Feature: A verified normal completion may have no independently
+/// releasable heap owner. Preserve that explicit empty projection while
+/// releasing the unrelated terminal owner in its checked order.
+/// </summary>
+using System;
+
+struct Point
+{
+	int X;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		Console.WriteLine(Id);
+	}
+}
+
+void Observe(refvar Point item)
+{
+	Console.WriteLine(item.X);
+	item.X = item.X + 1;
+}
+
+void ObserveReadOnly(ref Point item)
+{
+	Console.WriteLine(item.X);
+}
+
+unbound refvar Point Build()
+{
+	var Point selected = heap Point { X: 10 };
+	var Resource unrelated = heap Resource { Id: 90 };
+	{
+		var Point exposed = heap Point { X: 40 };
+		ref exposedLoan = ref exposed;
+		ObserveReadOnly(ref exposedLoan);
+	}
+
+	refvar retained = refvar selected;
+	Observe(refvar retained);
+	return retained;
+}
+
+int main()
+{
+	refvar result = Build();
+	Console.WriteLine(result.X);
+	return 0;
+}

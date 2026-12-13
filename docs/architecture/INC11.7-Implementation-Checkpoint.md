@@ -262,6 +262,14 @@ PrivateAggregateOptionLoanCleanup forms Some with a reference-bearing Holder, co
 
 Replay the aggregate Option successor on the corrected Result revision `09c7447c228e542b94212384c75f897d0057bfed`. The partial-release gate accepts checked by-value non-owning Option subjects, and accepts detached MirValueField only when its receiver is an ordinary MirOptionPayload of non-owning struct type, as required by the existing structural verifier. The gate is not a proof of confinement; unsupported component paths, opaque calls and retention are still independently checked. Exact-transfer admission and all test expectations remain unchanged. This prepared replay has not been built or tested.
 
+## S6 explicit empty normal scope projection
+
+[CI #1009](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49132580314) at `7c12a3f2822f3d87719efa6336094f0015a44845` completed successfully. Result replay `09c7447c228e542b94212384c75f897d0057bfed` is published. Aggregate Option replay remains prepared.
+
+Under 11.7 §§25.3 and 41.4 and the 11.8 retirement obligations, preserve checked empty normal-scope partial release projections rather than discarding their exact declaration identities. The existing emitter already consumes a non-null completion with an empty ReleasedBackings set, keeping ordinary stack cleanup and selecting no heap backing. This removes the missing-projection fallback for that represented scope; it does not infer a retention or transfer receipt for an unresolved owner. Other missing projections remain on the existing compatibility path.
+
+PrivateEmptyScopeReleaseCleanup contrasts a nested opaque reference use with an unrelated independently releasable terminal owner. The projection oracle requires the exact nested declaration and an explicit empty release set. Native O0/O3 and physical allocation-ID oracles check the existing conservative behavior. Existing expectations remain unchanged. This successor is unverified, prepared after the aggregate Option replay. Complete per-owner dispositions and blanket fallback retirement remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
