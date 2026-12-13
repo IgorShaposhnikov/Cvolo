@@ -274,11 +274,11 @@ internal static class MirStructuralVerifier
 	/// <summary>
 	/// A loan is confined when every evaluated use is a checked non-retaining
 	/// call or a closed transport to another such use. A private reference
-	/// slot may have one static initializer and only direct reads. All its
-	/// reads are considered, including loop and cleanup blocks; no lexical
-	/// scope or last-use assumption substitutes for the complete use set.
-	/// Rebinding, captures, aggregate transport and CFG arguments remain
-	/// barriers. Ordinary origin and activation checks still apply.
+	/// slot may have one static initializer, direct rebinds and direct reads.
+	/// Every write is conservatively related to every read, including loop
+	/// and cleanup blocks; this does not infer which version reaches a use.
+	/// Captures, aggregate transport and CFG arguments remain barriers.
+	/// Ordinary origin and activation checks still apply.
 	/// </summary>
 	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects)
 	{
@@ -301,7 +301,8 @@ internal static class MirStructuralVerifier
 				var instruction = block.Instructions[ordinal];
 				if (instruction is MirRead read && Slot(read.Place) is { } slot && reads.TryGetValue(slot, out var uses))
 					uses.Add(new MirValueId(block.Id, ordinal));
-				else
+				else if (instruction is not MirRebindReference rebind || Slot(rebind.Slot) is not { } destinationSlot
+					|| !slots.Contains(destinationSlot))
 					ExcludeSlots(MirOperandUses.Places(instruction));
 
 				switch (instruction)
@@ -342,10 +343,11 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirInitialize initialize when slots.Contains(initialize.Local):
-						foreach (var loaded in reads[initialize.Local])
-						{
-							transports.Add((initialize.Value, loaded));
-						}
+						AddSlotTransport(initialize.Local, initialize.Value);
+						break;
+
+					case MirRebindReference rebind when Slot(rebind.Slot) is { } slot && slots.Contains(slot):
+						AddSlotTransport(slot, rebind.Value);
 						break;
 
 					case MirQualifyReference qualify:
@@ -385,8 +387,21 @@ internal static class MirStructuralVerifier
 		roots.IntersectWith(reachesCall);
 		roots.ExceptWith(unsafeUses);
 		var successors = transports.ToLookup(edge => edge.Source, edge => edge.Target);
-		return Reach(roots, successors).Where(value =>
-			body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is MirBorrow).ToImmutableHashSet();
+		var confined = Reach(roots, successors);
+
+		// A read may also receive a value from an unproved writer.
+		// Do not suppress exposure at a shared downstream reborrow.
+		var mixed = Reach(transports.Select(edge => edge.Source).Where(source => !confined.Contains(source)), successors);
+		return confined.Where(value => !mixed.Contains(value)
+			&& body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is MirBorrow).ToImmutableHashSet();
+
+		void AddSlotTransport(HirLocalId slot, MirValueId written)
+		{
+			foreach (var loaded in reads[slot])
+			{
+				transports.Add((written, loaded));
+			}
+		}
 
 		HirLocalId? Slot(MirPlaceId place)
 		{

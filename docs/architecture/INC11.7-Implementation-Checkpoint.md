@@ -92,6 +92,12 @@ The existing confinement query now follows reference qualification, exact reborr
 
 The intentional cleanup delta in `PrivateWholeObjectLoanCleanup.Mixed` is the additional release of the already existing `stored` allocation (physical free 6, between frees 8 and 5). The prior confined direct-call proof did not discharge that obligation because the handle was stored; 11.7 per-owner cleanup requires release once confinement is proved. Its source and observable scalar/destructor output are unchanged. `StoredOpaque` adds both a stored mutable loan passed only to a checked call and a second stored loan with an opaque invocation; the latter must still be excluded, with exact native and physical traces. New evidence awaits CI. Rebinding, general captures, nonlocal storage and other transport families remain open.
 
+## S6 conservative confined rebind transport
+
+[CI #987](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49094059605) at `f243e5b02c9f555deea38fedd1c14511b25ef0ef` succeeded in all twelve jobs (compiler shard 1/8: 939 passed, zero failed or skipped). This verifies the direct whole-object proof after the fixture correction. The stored-slot successor `54c63c5439b90d5a806be41bb32d45a61da70972` is published under CI #988.
+
+Extend the complete-use-set query to direct `MirRebindReference` writes of the same closed local reference slot. Each static writer is conservatively linked to every reader; no reaching-version claim or independent strong update is introduced. The existing CFG origin and activation solver still checks the actual evaluated reference at each invocation and exit. An unproved input to a shared transport site prevents suppressing exposure at downstream reborrows. `PrivateReboundLoanCleanup` covers zero and repeated loop iterations with only verified non-retaining calls, and a later opaque read that excludes both potential writers while independently releasing an unrelated confined object and resource. Physical and native expected traces are independent; existing test expectations are unchanged. This is not precise version-specific confinement across an opaque rebind, general edge transport, captured slots or unknown reference origins. Verification is pending.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
