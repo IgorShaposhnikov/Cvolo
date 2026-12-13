@@ -624,7 +624,8 @@ public sealed partial class BindingContext
 				attempt = TryInfer(splitConditionalReturns: true, splitPredecessorReturns: true);
 		}
 
-		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
+		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan
+			|| !CanProjectConditionalAtomicExits(verified.Publication, verified.Graph, declaration, plan))
 		{
 			if (privateReleaseInput is not null || privateConditionalInput is not null || privatePredecessorInputs.Count != 0)
 			{
@@ -984,12 +985,14 @@ public sealed partial class BindingContext
 			var plan = GetDirectHeapReturnPlan(declaration)!;
 			var publication = _hirBodies[declaration];
 			var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			var projectedExits = new HashSet<MirExitSite>();
 			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
 				&& MatchesVerifiedBackingDispositions(publication, lowered.Body, dispositions)
-				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection
-				&& ProjectVerifiedDirectJumps(publication, lowered.Body) is { } jumps
-				&& ProjectVerifiedScopeCompletions(publication, lowered.Body) is { } completions
-				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration) is { } boundaries)
+				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan, projectedExits) is { } projection
+				&& ProjectVerifiedDirectJumps(publication, lowered.Body, projectedExits: projectedExits) is { } jumps
+				&& ProjectVerifiedScopeCompletions(publication, lowered.Body, projectedExits: projectedExits) is { } completions
+				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration, projectedExits: projectedExits) is { } boundaries
+				&& CoversConditionalBackingExits(lowered.Body.ExitCleanup, projectedExits))
 				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps.Releases, completions, boundaries));
 		}
 
@@ -1072,8 +1075,12 @@ public sealed partial class BindingContext
 			ImmutableArray<MirBoundCleanupStep> operations, ImmutableArray<MirPlaceId> transfers)
 		{
 			visited.Add(site);
-			return owners.All(owner => owner.Kind is MirBackingDispositionKind.Release or MirBackingDispositionKind.Transfer
-					&& !owner.ConditionalBacking && !owner.ConditionalValue
+			var obligations = graph.ExitCleanup.GetValueOrDefault(site, []).Where(owner => owner.ReleasesBacking).ToArray();
+			var releases = owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).ToArray();
+			return MatchesAtomicBackingReceipts(obligations, releases)
+				&& owners.All(owner => owner.Kind is MirBackingDispositionKind.Release or MirBackingDispositionKind.Transfer
+					&& (owner.Kind != MirBackingDispositionKind.Transfer
+						|| !owner.ConditionalBacking && !owner.ConditionalValue && !owner.MayBeUnpublished)
 					&& publication.HeapOwners.ContainsKey(owner.Local)
 					&& graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal] is MirHeapReserve reservation
 					&& reservation.Local == owner.Local)
@@ -1083,6 +1090,72 @@ public sealed partial class BindingContext
 				&& owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => (MirPlaceId?)owner.Reservation)
 					.SequenceEqual(operations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Reservation));
 		}
+	}
+
+	/// <summary>
+	/// A source heap declaration currently publishes one runtime flag
+	/// only after successful formation. It can represent absence versus
+	/// a complete value, not acquired but unpublished backing.
+	/// </summary>
+	internal static bool CanProjectAtomicBackingRelease(MirLocalCleanup owner)
+	{
+		return owner.ReleasesBacking && owner.DestroysValue && !owner.MayBeUnpublished
+			&& owner.ConditionalBacking == owner.ConditionalValue;
+	}
+
+	/// <summary>
+	/// The symbolic obligations and independently checked disposition
+	/// receipts must identify the same ordered atomic release program.
+	/// In particular, an absent path must not hide a reserved-only path.
+	/// </summary>
+	internal static bool MatchesAtomicBackingReceipts(IReadOnlyList<MirLocalCleanup> obligations, IReadOnlyList<MirBackingDisposition> releases)
+	{
+		if (obligations.Count != releases.Count)
+			return false;
+
+		for (var index = 0; index < obligations.Count; index++)
+		{
+			var obligation = obligations[index];
+			var receipt = releases[index];
+			if (!CanProjectAtomicBackingRelease(obligation) || receipt.Kind != MirBackingDispositionKind.Release
+				|| obligation.Local != receipt.Local || obligation.ConditionalBacking != receipt.ConditionalBacking
+				|| obligation.ConditionalValue != receipt.ConditionalValue || obligation.MayBeUnpublished != receipt.MayBeUnpublished)
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
+	/// A mixed atomic release may only reach the source emitter through
+	/// a mapped executable edge. An omitted conditional scope or action
+	/// must not silently use the historical blanket cleanup path.
+	/// </summary>
+	internal static bool CoversConditionalBackingExits(
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> obligations, IReadOnlySet<MirExitSite> projectedExits)
+	{
+		return obligations.All(pair => pair.Value.All(owner => !owner.ReleasesBacking
+			|| !owner.ConditionalBacking && !owner.ConditionalValue && !owner.MayBeUnpublished)
+			|| projectedExits.Contains(pair.Key));
+	}
+
+	/// <summary>
+	/// Before publishing a newly admitted conditional source selection,
+	/// require its actual source projection. The emission boundary
+	/// repeats the check on the executable source container.
+	/// </summary>
+	private bool CanProjectConditionalAtomicExits(ScalarHirBuilder.Publication publication, MirBody graph,
+		FunctionDeclarationSyntax declaration, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> plan)
+	{
+		if (CoversConditionalBackingExits(graph.ExitCleanup, new HashSet<MirExitSite>()))
+			return true;
+
+		var projectedExits = new HashSet<MirExitSite>();
+		return ProjectVerifiedHeapReturns(publication, graph, plan, projectedExits) is not null
+			&& ProjectVerifiedDirectJumps(publication, graph, projectedExits: projectedExits) is not null
+			&& ProjectVerifiedScopeCompletions(publication, graph, projectedExits: projectedExits) is not null
+			&& ProjectVerifiedCleanupBoundaries(publication, graph, declaration, projectedExits: projectedExits) is not null
+			&& CoversConditionalBackingExits(graph.ExitCleanup, projectedExits);
 	}
 
 	/// <summary>
@@ -1339,9 +1412,9 @@ public sealed partial class BindingContext
 					.Select(owner => publication.HeapOwners[owner.Local]).ToImmutableArray();
 				if (!unresolved.TryAdd(syntax, unknown))
 					return null;
-
-				projectedExits?.Add(new MirExitSite(block.Id, jump.Edge.Target));
 			}
+
+			projectedExits?.Add(new MirExitSite(block.Id, jump.Edge.Target));
 		}
 
 		return (result.ToImmutable(), unresolved.ToImmutable());
@@ -1590,20 +1663,23 @@ public sealed partial class BindingContext
 	/// or return order is used to reconstruct a semantic disposition.
 	/// </summary>
 	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectVerifiedHeapReturns(
-		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? source = null)
+		ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? source = null,
+		HashSet<MirExitSite>? projectedExits = null)
 	{
-		// The current source emitter has no representation for an acquired
-		// but unpublished value or a conditional reservation. Do not publish
-		// a complete source plan merely because its logical MIR is valid.
+		// The existing source flag can express absent versus published.
+		// Acquired but unpublished values still need a different physical
+		// event mapping; accepting their logical graph is not sufficient.
 		if (!ReferenceEquals(graph.SourceRevision, publication.Body.Revision)
-			|| graph.ExitCleanup.Values.SelectMany(owners => owners).Any(owner => owner.ReleasesBacking
-				&& (!owner.DestroysValue || owner.ConditionalBacking || owner.ConditionalValue)))
+			|| graph.ExitCleanup.Values.SelectMany(owners => owners).Any(owner => owner.ReleasesBacking && !CanProjectAtomicBackingRelease(owner)))
 			return null;
 
 		var arms = new Dictionary<ReturnStatementSyntax, Dictionary<ScalarHirBuilder.HeapReturnArm, (IReadOnlyList<VariableDeclarationSyntax> Transferred, IReadOnlyList<VariableDeclarationSyntax> Released)>>(ReferenceEqualityComparer.Instance);
 		var replays = new Dictionary<ReturnStatementSyntax, IReadOnlyList<SyntaxNode>?>(ReferenceEqualityComparer.Instance);
-		foreach (var returned in graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>())
+		foreach (var block in graph.Blocks)
 		{
+			if (block.Terminator is not MirReturn returned)
+				continue;
+
 			if (!returned.HasExactBackingSelection || returned.SourceReturn is not { } site
 				|| !publication.HeapReturnSites.TryGetValue(site, out var identity))
 				return null;
@@ -1696,6 +1772,11 @@ public sealed partial class BindingContext
 				SplitPredecessor = replay is not null,
 				PredecessorStatements = replay ?? []
 			});
+		}
+
+		foreach (var block in graph.Blocks.Where(block => block.Terminator is MirReturn))
+		{
+			projectedExits?.Add(new MirExitSite(block.Id, null));
 		}
 
 		return result.ToImmutable();

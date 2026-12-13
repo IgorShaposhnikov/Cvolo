@@ -634,6 +634,12 @@ internal readonly record struct MirBackingDisposition(HirLocalId Local, MirPlace
 	/// A whole value may have been published, but not on every path.
 	/// </summary>
 	internal bool ConditionalValue { get; init; }
+
+	/// <summary>
+	/// Some path acquired backing without publishing a whole value.
+	/// Absence alone does not establish an unpublished reservation.
+	/// </summary>
+	internal bool MayBeUnpublished { get; init; }
 }
 
 /// <summary>
@@ -660,6 +666,12 @@ internal sealed record MirLocalCleanup(HirLocalId Local, bool ReleasesBacking)
 	/// The value recipe is possible but must test actual publication.
 	/// </summary>
 	internal bool ConditionalValue { get; init; }
+
+	/// <summary>
+	/// An acquired but unpublished reservation can reach this cleanup.
+	/// Its backing must be released independently of whole-value state.
+	/// </summary>
+	internal bool MayBeUnpublished { get; init; }
 }
 
 internal sealed record MirBlock(MirBlockId Id, HirRegionId Scope, ImmutableArray<MirInstruction> Instructions, MirTerminator Terminator);

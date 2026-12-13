@@ -1861,9 +1861,13 @@ public sealed class MirBackingTests : CompilerTestBase
 		var incomplete = Assert.Single(obligations[new MirExitSite(early, null)]);
 		Assert.True(incomplete.ReleasesBacking);
 		Assert.False(incomplete.DestroysValue);
+		Assert.True(incomplete.MayBeUnpublished);
+		Assert.False(Cvolo.Analysis.BindingContext.CanProjectAtomicBackingRelease(incomplete));
 		var initialized = Assert.Single(obligations[new MirExitSite(publish, null)]);
 		Assert.True(initialized.ReleasesBacking);
 		Assert.True(initialized.DestroysValue);
+		Assert.False(initialized.MayBeUnpublished);
+		Assert.True(Cvolo.Analysis.BindingContext.CanProjectAtomicBackingRelease(initialized));
 
 		var elaborated = new MirCleanupElaboration(symbolic with { ExitCleanup = obligations }).Elaborate();
 		Assert.True(MirStructuralVerifier.IsValid(elaborated));
@@ -1961,11 +1965,17 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.True(obligation.DestroysValue);
 		Assert.Equal(mayBeAbsent, obligation.ConditionalBacking);
 		Assert.True(obligation.ConditionalValue);
+		Assert.Equal(mayBeUnpublished, obligation.MayBeUnpublished);
+		Assert.Equal(!mayBeUnpublished, Cvolo.Analysis.BindingContext.CanProjectAtomicBackingRelease(obligation));
 		var disposition = Assert.Single(receipts[site]);
 		Assert.Equal(reservation, disposition.Reservation);
 		Assert.Equal(MirBackingDispositionKind.Release, disposition.Kind);
 		Assert.Equal(mayBeAbsent, disposition.ConditionalBacking);
 		Assert.True(disposition.ConditionalValue);
+		Assert.Equal(mayBeUnpublished, disposition.MayBeUnpublished);
+		Assert.Equal(!mayBeUnpublished, Cvolo.Analysis.BindingContext.MatchesAtomicBackingReceipts([obligation], [disposition]));
+		Assert.False(Cvolo.Analysis.BindingContext.CoversConditionalBackingExits(cleanup, new HashSet<MirExitSite>()));
+		Assert.True(Cvolo.Analysis.BindingContext.CoversConditionalBackingExits(cleanup, new HashSet<MirExitSite> { site }));
 		if (lexicalExit)
 		{
 			var terminal = new MirExitSite(reenter ? finished : end, null);
@@ -1988,6 +1998,10 @@ public sealed class MirBackingTests : CompilerTestBase
 		// The cleanup operations alone cannot certify a forged unconditional receipt.
 		var forged = cleanup.SetItem(site, [obligation with { ConditionalValue = false }]);
 		Assert.False(MirStructuralVerifier.IsValid(new MirCleanupElaboration(symbolic with { ExitCleanup = forged }).Elaborate()));
+		var forgedPhase = cleanup.SetItem(site, [obligation with { MayBeUnpublished = !mayBeUnpublished }]);
+		Assert.False(MirStructuralVerifier.IsValid(new MirCleanupElaboration(symbolic with { ExitCleanup = forgedPhase }).Elaborate()));
+		Assert.False(Cvolo.Analysis.BindingContext.MatchesAtomicBackingReceipts([obligation],
+			[disposition with { MayBeUnpublished = !mayBeUnpublished }]));
 
 		// Neither possibly active storage nor a possibly acquired backing
 		// permits another begin, acquisition, formation or address use.

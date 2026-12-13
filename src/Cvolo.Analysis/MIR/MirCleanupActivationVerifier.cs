@@ -56,6 +56,7 @@ internal static class MirCleanupActivationVerifier
 	{
 		internal bool Published => Phases == BackingPhase.Published;
 		internal bool MayBePublished => (Phases & BackingPhase.Published) != 0;
+		internal bool MayBeUnpublished => (Phases & BackingPhase.Reserved) != 0;
 		internal bool ConditionalBacking => (Phases & BackingPhase.Absent) != 0;
 		internal bool ConditionalValue => MayBePublished && !Published;
 	}
@@ -707,7 +708,8 @@ internal static class MirCleanupActivationVerifier
 						ownerDispositions.Add(new MirBackingDisposition(local, active.Reservation, kind)
 						{
 							ConditionalBacking = active.ConditionalBacking,
-							ConditionalValue = active.ConditionalValue
+							ConditionalValue = active.ConditionalValue,
+							MayBeUnpublished = active.MayBeUnpublished
 						});
 					}
 
@@ -718,7 +720,8 @@ internal static class MirCleanupActivationVerifier
 					{
 						DestroysValue = !heap || backings[local].MayBePublished,
 						ConditionalBacking = heap && backings[local].ConditionalBacking,
-						ConditionalValue = heap && backings[local].ConditionalValue
+						ConditionalValue = heap && backings[local].ConditionalValue,
+						MayBeUnpublished = heap && backings[local].MayBeUnpublished
 					});
 					backings = backings.Remove(local);
 				}
