@@ -1030,8 +1030,9 @@ public sealed class MemoryTests : CompilerTestBase
 		var function = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == name);
 		Assert.Null(context.GetDirectHeapReturnPlan(function));
 		Assert.False(context.HasInferredHeapReturnPlan(function));
-		var plan = context.PrepareVerifiedHeapCleanupPlans()[function];
-		Assert.Empty(plan.Returns);
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		Assert.True(plans.TryGetValue(function, out var plan), $"No verified cleanup plan for {name}; see DescriptorBackingReleaseHasIndependentVerifiedGraph.");
+		Assert.Empty(plan!.Returns);
 		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
 		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
 	}

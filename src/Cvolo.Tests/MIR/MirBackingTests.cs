@@ -9,6 +9,36 @@ namespace Cvolo.Tests.MIR;
 public sealed class MirBackingTests : CompilerTestBase
 {
 	/// <summary>
+	/// Separates capture, independent graph proof and source projection
+	/// for the descriptor regression. A failed publication is not
+	/// sufficient evidence that the HIR or MIR stage was rejected.
+	/// </summary>
+	[Theory]
+	[InlineData("Confined", "unrelated,independent")]
+	[InlineData("Mixed", "unrelated")]
+	public void DescriptorBackingReleaseHasIndependentVerifiedGraph(string name, string expected)
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateDescriptorLoanCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == name);
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var source = builder.Build(declaration, callable);
+		Assert.True(source is not null, $"Provisional HIR capture for {name}: {builder.CaptureFailure}");
+		var effects = MirCallEffects.Analyze(context);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure);
+		Assert.True(verified.HasValue, failure);
+		var graph = verified.Value.Graph;
+		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
+		var releases = verified.Value.Releases[new MirExitSite(terminal.Id, null)];
+		Assert.Equal(expected, string.Join(",", releases.Where(step => step.ReleasesBacking).Select(step => graph.Locals[step.Local.Ordinal].Name)));
+		Assert.True(context.PrepareVerifiedHeapCleanupPlans().ContainsKey(declaration), "Independent MIR proof succeeded, but source cleanup projection was not published.");
+	}
+
+	/// <summary>
 	/// A safe slice subscript checks the captured original-width index and
 	/// the same descriptor used by its projection. Iteration captures the
 	/// descriptor and its extent once instead of checking a new source.

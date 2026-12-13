@@ -220,21 +220,55 @@ internal sealed class MirLowerer
 	/// </summary>
 	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects)
 	{
-		if (effects is null || !HirVerifier.IsValid(source, inferBackingTransfers: true)
-			|| !SupportsBackingInferenceCleanup(source)
-			|| !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
+		return InferPrivateBackingReleases(source, effects, out _);
+	}
+
+	/// <summary>
+	/// Reports the rejected proof stage for independent regression
+	/// diagnostics. The failure text confers no release authority;
+	/// callers still require the same successful verified graph.
+	/// </summary>
+	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(HirBody source, MirCallEffects? effects, out string? failure)
+	{
+		failure = null;
+		if (effects is null)
+		{
+			failure = "Private backing inference requires call-effect evidence.";
 			return null;
+		}
+
+		if (!HirVerifier.IsValid(source, inferBackingTransfers: true))
+		{
+			failure = "Provisional HIR failed private backing structural verification.";
+			return null;
+		}
+
+		if (!SupportsBackingInferenceCleanup(source) || !HirVerifier.IsBackingInferenceStorage(source, source.Signature.ReturnType))
+		{
+			failure = "Provisional HIR is outside the private backing cleanup or return storage contract.";
+			return null;
+		}
 
 		try
 		{
 			var graph = new MirLowerer(source).Build();
 			if (!MirStructuralVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source), out var releases))
+			{
+				failure = "Provisional MIR failed independent private backing verification.";
 				return null;
+			}
 
-			return releases.Values.Any(owners => owners.Any(owner => owner.ReleasesBacking)) ? (graph, releases) : null;
+			if (!releases.Values.Any(owners => owners.Any(owner => owner.ReleasesBacking)))
+			{
+				failure = "Verified private backing graph has no independently releasable backing.";
+				return null;
+			}
+
+			return (graph, releases);
 		}
-		catch (UnsupportedOperation)
+		catch (UnsupportedOperation exception)
 		{
+			failure = exception.Message;
 			return null;
 		}
 	}

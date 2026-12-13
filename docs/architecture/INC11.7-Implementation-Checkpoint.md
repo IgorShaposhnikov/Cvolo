@@ -160,6 +160,12 @@ Extend the existing complete-use relation to flat, non-owning structs containing
 
 Source inspection identifies a capture barrier before the MIR transport proof: `ref Point view = copied.Value` binds to a typed `HirLoad`, but reference declaration initializers in both ScalarHirBuilder and HirVerifier exclude this operation. Admit the already checked load of a direct local struct field with an exact reference type; do not admit arbitrary indirect, index or global loads through this seam. Existing HIR field/load typing, visibility, MIR origins, retention and activation checks still apply. The lowering already maps HirLoad to MirRead and the independent test oracle is unchanged. This is a targeted capture correction; CI must confirm that it resolves all four failures.
 
+## S6 repeat failure and stage isolation
+
+[CI run 49114727526](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49114727526) at `fcfabd8244d37339b0e10403acd0facd5f76aec9` completed with thirteen successful jobs. Compiler shard 1/8 again had 963 passed, four failed and zero skipped; all four original Mixed failures are unchanged after allowing the HIR field initializer. The underlying rejection therefore remains unresolved; do not infer the previous capture correction fixed the release. Base (7 passed) and Observability (85 passed) succeeded without skips.
+
+Add stage-specific diagnostic evidence without changing the admission predicate: capture provisional HIR explicitly, verify independent MIR releases with a failure reason, check the graph terminal release identities, and then require the original source projection. Existing runtime/physical expectations and partial release assertions remain. Publish this isolated diagnostic change on the current branch before the unverified CompilationSession/nested/multi-component work is replayed; the latter must not obscure the existing regression. The next run must identify the failing boundary, not be treated as a fix or acceptance.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
