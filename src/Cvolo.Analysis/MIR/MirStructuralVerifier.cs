@@ -281,8 +281,8 @@ internal static class MirStructuralVerifier
 	/// sensitive cleanup paths retain the conservative all-writer relation.
 	/// Ordinary same-scope reference block arguments and closed reference
 	/// descriptors share a component-sensitive complete-use relation. A descriptor slot
-	/// admits initialization, copies and direct field reads, not writes
-	/// or address escape. Captures, general aggregates and cleanup
+	/// admits initialization, copies, direct field reads and direct scalar
+	/// sibling stores, not reference writes or address escape. Captures, general aggregates and cleanup
 	/// continuation arguments remain barriers. Ordinary origin and
 	/// activation checks still apply.
 	/// </summary>
@@ -330,9 +330,12 @@ internal static class MirStructuralVerifier
 					// Formation alone does not expose the descriptor slot.
 					// All actual consumers are checked below.
 				}
-				else if (instruction is not MirRebindReference rebind || Slot(rebind.Slot) is not { } destinationSlot
-					|| !slots.Contains(destinationSlot))
-					ExcludeSlots(MirOperandUses.Places(instruction));
+				else if (instruction is not MirStore store || !IsDescriptorScalarStore(store))
+				{
+					if (instruction is not MirRebindReference rebind || Slot(rebind.Slot) is not { } destinationSlot
+						|| !slots.Contains(destinationSlot))
+						ExcludeSlots(MirOperandUses.Places(instruction));
+				}
 
 				switch (instruction)
 				{
@@ -695,7 +698,7 @@ internal static class MirStructuralVerifier
 		}
 
 		/// <summary>
-		/// Resolve only direct field paths rooted in a single-component
+		/// Resolve only direct field paths rooted in a closed reference
 		/// descriptor. Dereferences and indexed paths are not slot reads.
 		/// </summary>
 		HirLocalId? DescriptorSlot(MirFieldAddress field)
@@ -718,12 +721,26 @@ internal static class MirStructuralVerifier
 			return Instruction(place) is MirFieldAddress field ? DescriptorSlot(field) : Slot(place);
 		}
 
+		/// <summary>
+		/// A direct scalar sibling store cannot replace a reference
+		/// component or expose its containing descriptor. Reference writes
+		/// and indirect stores still invalidate the closed-slot proof.
+		/// </summary>
+		bool IsDescriptorScalarStore(MirStore store)
+		{
+			return Instruction(store.Place) is MirFieldAddress field
+				&& ScalarPrimitiveFacts.IsScalar(field.Type) && !MirReferenceOrigins.CarriesOrigin(body, field.Type)
+				&& DescriptorSlot(field) is { } slot && slots.Contains(slot)
+				&& body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is MirValueInstruction value
+				&& field.Type.Equals(value.Type);
+		}
+
 		void ExcludeSlots(IEnumerable<MirPlaceId> places)
 		{
 			foreach (var place in places)
 			{
-				// A write, borrow or other unsupported projected consumer
-				// invalidates the entire descriptor's closed-slot proof.
+				// A reference write, borrow or other unsupported projected
+				// consumer invalidates the entire descriptor's closed-slot proof.
 				if (MirDirectPlace.Resolve(body, place) is { } direct)
 					slots.Remove(direct.Local);
 			}

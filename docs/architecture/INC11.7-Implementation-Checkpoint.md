@@ -190,6 +190,14 @@ Under 11.7 §§27, 29.1–29.3 and 41.4, refine the existing complete-use relati
 
 PrivateMultiDescriptorLoanCleanup adds independent terminal cleanup expectations (unrelated,second,independent for Confined; unrelated,independent for Mixed), both source projection and provisional graph checks, O0/O3 native traces and exact physical allocation identities. In Mixed the exposed second component must remain retained while the first is released. Existing flat and nested expectations are unchanged. CI verification is pending. This is not general aggregate mutation, tagged transport, or complete per-owner disposition evidence.
 
+## S6 closed descriptor scalar sibling stores
+
+At `d7642c648a72093339792cfaa1823c371134df65`, [CI #1003](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49123030478) had thirteen successful jobs and compiler shard 1/8 still running at inspection. Component-sensitive descriptor transport is not yet fully verified.
+
+Under 11.7 §§25.3, 29.1 and 41.4, a direct scalar store into a closed descriptor's logical field cannot replace its reference components. The complete-use slot scan now preserves the existing reference writer relation for this exact scalar sibling store. The ordinary MIR type/capability verifier, origin transfer and activation verification remain authoritative. Reference-bearing stores, indirect destinations, index projections and address escape remain barriers. No new source permission, general aggregate mutation or ownership update is introduced.
+
+PrivateScalarDescriptorStoreCleanup adds a nested scalar write and a top-level scalar write before descriptor extraction in both the confined and opaque cases. Independent terminal release identities remain unrelated,independent and unrelated respectively. New native oracles are 10,120,11 and 40,30,132,31; physical free identities remain identical to the nested-descriptor fixture. Existing test expectations are unchanged. Verification is pending. General reference-bearing field replacement, tagged transport and complete per-owner dispositions remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

@@ -102,6 +102,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateFieldReborrowCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n117\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n129\nfree 6\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n117\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n129\nfree 6\n31")]
+	[InlineData("PrivateScalarDescriptorStoreCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n120\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n132\nfree 6\n31")]
 	[InlineData("PrivateMultiDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n10\n142\nfree 4\nfree 3\nfree 2\n11\nalloc 5\nalloc 6\nalloc 7\nalloc 8\n40\n30\n164\nfree 8\nfree 6\n31")]
 	public void HeapReturnReleasesPhysicalBackingExactlyOnce(string name, string expected)
 	{
@@ -1027,6 +1028,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateDescriptorLoanCleanup", "Mixed", "unrelated")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "Confined", "unrelated,independent")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "Mixed", "unrelated")]
+	[InlineData("PrivateScalarDescriptorStoreCleanup", "Confined", "unrelated,independent")]
+	[InlineData("PrivateScalarDescriptorStoreCleanup", "Mixed", "unrelated")]
 	[InlineData("PrivateMultiDescriptorLoanCleanup", "Confined", "unrelated,second,independent")]
 	[InlineData("PrivateMultiDescriptorLoanCleanup", "Mixed", "unrelated,independent")]
 	public void PrivateDescriptorCopiesRequireConfinedUses(string fixture, string name, string expected)
@@ -2309,9 +2312,11 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateFieldReborrowCleanup", "-O3", "10\n110\n11\n40\n30\n120\n31")]
 	[InlineData("PrivateDescriptorLoanCleanup", "-O0", "10\n117\n11\n40\n30\n129\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "-O0", "10\n117\n11\n40\n30\n129\n31")]
+	[InlineData("PrivateScalarDescriptorStoreCleanup", "-O0", "10\n120\n11\n40\n30\n132\n31")]
 	[InlineData("PrivateMultiDescriptorLoanCleanup", "-O0", "10\n142\n11\n40\n30\n164\n31")]
 	[InlineData("PrivateDescriptorLoanCleanup", "-O3", "10\n117\n11\n40\n30\n129\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "-O3", "10\n117\n11\n40\n30\n129\n31")]
+	[InlineData("PrivateScalarDescriptorStoreCleanup", "-O3", "10\n120\n11\n40\n30\n132\n31")]
 	[InlineData("PrivateMultiDescriptorLoanCleanup", "-O3", "10\n142\n11\n40\n30\n164\n31")]
 	[InlineData("NullableHeapReturnCleanup", "-O0", "90\n80\n10\n90\n80\n0\n70\n0")]
 	[InlineData("NullableHeapReturnCleanup", "-O3", "90\n80\n10\n90\n80\n0\n70\n0")]
