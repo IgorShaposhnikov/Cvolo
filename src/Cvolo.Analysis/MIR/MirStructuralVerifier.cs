@@ -1150,7 +1150,8 @@ internal static class MirStructuralVerifier
 					// and the activation verifier's retention/effect contracts.
 					or MirFunctionDelegate or MirLambda or MirBoundMethodDelegate or MirDelegateInvoke)
 				&& !(instruction is MirResultPayload payload && (ScalarPrimitiveFacts.IsScalar(payload.Type)
-					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape)))
+					|| body.StorageShapes.GetValueOrDefault(payload.Type) is HirEnumShape))
+				&& !(privateRelease && IsPrivateTaggedObservation(instruction)))
 			|| body.Blocks.Select(block => block.Terminator).OfType<MirReturn>().Any(returned =>
 				!returned.HasExactBackingSelection || !returned.TransferredBackings.IsEmpty || returned.Value is null)))
 			return false;
@@ -1191,6 +1192,30 @@ internal static class MirStructuralVerifier
 
 		// Unproved confinement must not discard previously checked releases.
 		return !strict.IsEmpty && MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, strict);
+
+		/// <summary>
+		/// By-value tagged observations may participate in the partial
+		/// release proof. The ordinary block verifier still checks the
+		/// exact variant, payload type and matched predecessor. A reference
+		/// to tagged storage does not establish the same transport.
+		/// </summary>
+		bool IsPrivateTaggedObservation(MirInstruction instruction)
+		{
+			var subject = instruction switch
+			{
+				MirVariantTest test => (MirValueId?)test.Operand,
+				MirPatternPayload pattern => pattern.Subject,
+				MirOptionPayload payload => payload.Option,
+				_ => null
+			};
+			if (subject is not { } value || value.Block.Ordinal < 0 || value.Block.Ordinal >= body.Blocks.Length
+				|| value.Ordinal < 0 || value.Ordinal >= body.Blocks[value.Block.Ordinal].Instructions.Length
+				|| body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is not MirValueInstruction operand)
+				return false;
+
+			return body.StorageShapes.GetValueOrDefault(operand.Type) is HirOptionShape { IsNpo: true } option
+				&& body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape;
+		}
 
 		bool VerifyForwardingBody()
 		{

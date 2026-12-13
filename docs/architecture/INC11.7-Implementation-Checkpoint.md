@@ -218,6 +218,14 @@ Under 11.7 §§25.4, 29.1–29.3 and 41.4, extend the existing complete-use rela
 
 PrivateNullableLoanCleanup adds positive confined and opaque extraction cases. Independent expected release sets are unrelated,independent and unrelated respectively, with O0/O3 and exact physical allocation identities. Existing cases are unchanged. This successor is prepared on top of the projected descriptor replacement commit, which has not yet been published or verified. CI #1005 remains in progress at preparation. General union/Result, reference-based pattern transport, and complete per-owner dispositions remain open.
 
+## S6 nullable pattern verification gate correction
+
+[CI #1007](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49129276583) at `5f2be8c53f8c49838b4f3eb4b7d99b0ef36562a8` completed with twelve successful jobs and two failing compiler shards (1/8 and 8/8). All seven failures are the new PrivateNullableLoanCleanup cases: both independent MIR checks reject provisional verification, both publication checks lack a verified plan, O0/O3 omit unrelated destruction, and the physical test finds no free call. Build and other jobs succeeded. The last fully successful baseline is `5cd8a19277ee30a71571cbbb84209fe75dfecf7e` (CI #1006).
+
+The provisional private-release instruction gate rejects MirVariantTest and MirPatternPayload before the ordinary VerifyBlock check and complete-use relation can run. LowerIf/InitializePattern actually emit those operations. Admit only by-value nullable-reference Option observations in private-release mode, with bounded operand lookup. The later structural verifier still checks matched predecessor, tag and exact payload type; the ordinary origin, complete-use and activation checks remain required. Reference-based patterns, other tagged shapes and exact-transfer inference remain outside this change. Existing seven oracles are unchanged, including the opaque negative case. The gate correction requires a new CI run; any additional failure must be investigated rather than assuming the gate is the sole cause.
+
+Prepared union, Result and aggregate Option successors are not published. Replay them onto the corrected, tested baseline only after the regression is resolved. No FROZEN claim.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
