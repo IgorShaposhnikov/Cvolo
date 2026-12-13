@@ -294,6 +294,14 @@ Extend the same optional activation evidence from the partial query to exact sym
 
 This successor is prepared atop the unverified private-disposition commit. It does not claim a complete proof for unsupported or conditional activation families, nor retire the compatibility path. No release expectation was relaxed.
 
+## S6 unresolved terminal owner projection
+
+[CI #1013](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49140506858) at `fedda3901f3587f4e13f0f69aca3b32fe6559574` succeeded in all fourteen jobs. Private disposition commit `58bcb0c457a6ec7ead111583de924497d77200da` is published.
+
+Preserve the active unresolved owner identities on every partial source terminal, including checked empty sets, directly from the activation evidence. The source adapter rejects duplicate local dispositions or a transfer in a private query. The LLVM adapter requires the unresolved set for the same terminal and validates its exact registered declaration and storage, disjoint from the independent release set. No unresolved owner has its live flag cleared or obtains release authority by this validation. Existing release selection and ordinary stack cleanup are unchanged.
+
+The existing descriptor publication tests now independently require the unresolved declaration identities (selected, and exposed in Mixed) and disjoint release sets; the empty scope regression verifies the nested unresolved owner is not in the terminal set. This successor is prepared after the exact transfer disposition commit and remains unverified. Nonterminal unresolved projection, complete consumer migration and blanket compatibility retirement remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

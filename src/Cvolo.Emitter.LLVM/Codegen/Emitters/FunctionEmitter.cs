@@ -66,6 +66,7 @@ internal sealed class FunctionEmitter(
 		setFunction(CreateFunctionContext(mangledName, selectedSymbol));
 		var verifiedHeapCleanup = codegen.VerifiedHeapCleanupPlans.GetValueOrDefault(function);
 		Function.PartialHeapReturnReleases = verifiedHeapCleanup?.PartialTerminalReleases;
+		Function.PartialHeapReturnUnresolved = verifiedHeapCleanup?.PartialTerminalUnresolved;
 		Function.DirectHeapReturnPlan = Function.PartialHeapReturnReleases is null ? verifiedHeapCleanup?.Returns : null;
 		Function.DirectHeapJumpReleases = verifiedHeapCleanup?.DirectJumpReleases;
 		Function.NormalHeapScopeReleases = verifiedHeapCleanup?.NormalScopeReleases;

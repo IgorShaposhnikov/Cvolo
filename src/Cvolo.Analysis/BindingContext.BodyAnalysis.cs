@@ -1031,9 +1031,14 @@ public sealed partial class BindingContext
 
 		var graph = verified.Graph;
 		var releases = verified.Releases;
+		if (!ReferenceEquals(graph.SourceRevision, input.Body.Revision))
+			return null;
+
 		foreach (var (site, owners) in dispositions)
 		{
 			if (!releases.TryGetValue(site, out var obligations)
+				|| owners.Any(owner => owner.Kind is not (MirBackingDispositionKind.Release or MirBackingDispositionKind.Unresolved))
+				|| owners.Select(owner => owner.Local).Distinct().Count() != owners.Length
 				|| !owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => owner.Local)
 					.SequenceEqual(obligations.Where(owner => owner.ReleasesBacking).Select(owner => owner.Local))
 				|| owners.Any(owner => !input.HeapOwners.ContainsKey(owner.Local)
@@ -1046,6 +1051,7 @@ public sealed partial class BindingContext
 			return null;
 
 		var returns = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
+		var unresolved = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
 		foreach (var block in graph.Blocks)
 		{
 			if (block.Terminator is MirReturn returned)
@@ -1053,7 +1059,13 @@ public sealed partial class BindingContext
 				if (returned.SourceReturn is not { } site || !input.HeapReturnSites.TryGetValue(site, out var identity)
 					|| identity.Arm != ScalarHirBuilder.HeapReturnArm.Single || identity.PredecessorStatements is not null
 					|| ProjectPrivateEdgeReleases(input, releases, new MirExitSite(block.Id, null)) is not { } owners
-					|| !returns.TryAdd(identity.Syntax, owners))
+					|| !returns.TryAdd(identity.Syntax, owners)
+					|| !dispositions.TryGetValue(new MirExitSite(block.Id, null), out var terminal))
+					return null;
+
+				var unknown = terminal.Where(owner => owner.Kind == MirBackingDispositionKind.Unresolved)
+					.Select(owner => input.HeapOwners[owner.Local]).ToImmutableArray();
+				if (!unresolved.TryAdd(identity.Syntax, unknown))
 					return null;
 			}
 
@@ -1075,7 +1087,8 @@ public sealed partial class BindingContext
 		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
 			jumps, completions, boundaries)
 		{
-			PartialTerminalReleases = returns.ToImmutable()
+			PartialTerminalReleases = returns.ToImmutable(),
+			PartialTerminalUnresolved = unresolved.ToImmutable()
 		};
 	}
 

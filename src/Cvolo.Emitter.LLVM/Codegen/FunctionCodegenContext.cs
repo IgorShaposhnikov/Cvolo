@@ -148,6 +148,12 @@ internal sealed class FunctionCodegenContext
 	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialHeapReturnReleases { get; set; }
 
 	/// <summary>
+	/// Active unresolved owners from the same verified terminal projection.
+	/// They must match emitted storage but are not transfer selections.
+	/// </summary>
+	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialHeapReturnUnresolved { get; set; }
+
+	/// <summary>
 	/// Ordered backing releases of direct verified source jumps. Missing
 	/// sites still use the explicitly bounded compatibility route.
 	/// </summary>

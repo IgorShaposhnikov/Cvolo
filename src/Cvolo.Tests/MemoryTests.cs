@@ -1062,7 +1062,13 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.True(plans.TryGetValue(function, out var plan), $"No verified cleanup plan for {name}; see DescriptorBackingReleaseHasIndependentVerifiedGraph.");
 		Assert.Empty(plan!.Returns);
 		var returns = Assert.IsAssignableFrom<IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>>(plan.PartialTerminalReleases);
-		Assert.Equal(expected, string.Join(",", Assert.Single(returns).Value.Select(owner => owner.Name)));
+		var terminal = Assert.Single(returns);
+		Assert.Equal(expected, string.Join(",", terminal.Value.Select(owner => owner.Name)));
+		var unresolved = Assert.Single(plan.PartialTerminalUnresolved!);
+		Assert.Same(terminal.Key, unresolved.Key);
+		Assert.Equal(name == "Mixed" ? "exposed,selected" : "selected", string.Join(",", unresolved.Value.Select(owner => owner.Name)));
+		Assert.All(unresolved.Value, owner => Assert.Contains(owner, function.Body!.GetChildren()));
+		Assert.Empty(terminal.Value.Intersect(unresolved.Value, ReferenceEqualityComparer.Instance));
 	}
 
 	/// <summary>
@@ -1109,6 +1115,9 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Empty(plan.Returns);
 		var terminal = Assert.Single(plan.PartialTerminalReleases!);
 		Assert.Equal("unrelated", Assert.Single(terminal.Value).Name);
+		var unresolved = Assert.Single(plan.PartialTerminalUnresolved!);
+		Assert.Same(terminal.Key, unresolved.Key);
+		Assert.Equal("selected", Assert.Single(unresolved.Value).Name);
 
 		var scope = Assert.Single(plan.NormalScopeReleases);
 		Assert.Equal("exposed", scope.Key.Name);

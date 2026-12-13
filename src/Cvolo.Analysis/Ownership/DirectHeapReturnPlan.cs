@@ -98,6 +98,13 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	/// of the remaining heap owners.
 	/// </summary>
 	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialTerminalReleases { get; init; }
+
+	/// <summary>
+	/// Active heap owners without a proved disposition at each partial
+	/// terminal exit. These identities authorize neither a release nor
+	/// a transfer. A checked empty set differs from a missing edge.
+	/// </summary>
+	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialTerminalUnresolved { get; init; }
 }
 
 /// <summary>

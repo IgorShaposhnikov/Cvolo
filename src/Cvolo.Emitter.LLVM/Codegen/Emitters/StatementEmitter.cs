@@ -522,8 +522,19 @@ internal sealed class StatementEmitter(
 		}
 
 		var releases = selection?.ReleasedBackings;
-		if (Function.PartialHeapReturnReleases is { } partial && !partial.TryGetValue(ret, out releases))
-			throw new InvalidOperationException("Return edge is missing its independent backing releases.");
+		if (Function.PartialHeapReturnReleases is { } partial)
+		{
+			if (!partial.TryGetValue(ret, out releases)
+				|| Function.PartialHeapReturnUnresolved?.GetValueOrDefault(ret) is not { } unresolved)
+				throw new InvalidOperationException("Return edge is missing its independent backing dispositions.");
+
+			var names = unresolved.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
+			if (names.Count != unresolved.Count || releases.Any(owner => names.Contains(owner.Name))
+				|| unresolved.Any(owner => !Function.MatchesHeapOwner(owner)
+					|| !Function.HeapAllocatedVars.Contains(owner.Name) || !Function.Locals.ContainsKey(owner.Name)
+					|| !Function.LiveFlags.ContainsKey(owner.Name)))
+				throw new InvalidOperationException("Unresolved backing disposition does not match acquired owner storage.");
+		}
 
 		EmitReturnValue(ret, ret.Expression, selection?.Backings, releases);
 	}
