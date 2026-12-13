@@ -34,7 +34,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		var graph = verified.Value.Graph;
 		var terminal = Assert.Single(graph.Blocks, block => block.Terminator is MirReturn);
 		var releases = verified.Value.Releases[new MirExitSite(terminal.Id, null)];
-		Assert.Equal(expected, string.Join(",", releases.Where(step => step.ReleasesBacking).Select(step => graph.Locals[step.Local.Ordinal].Name)));
+		Assert.Equal(expected, string.Join(",", releases.Where(step => step.ReleasesBacking).Select(step => source!.HeapOwners[step.Local].Name)));
 		Assert.True(context.PrepareVerifiedHeapCleanupPlans().ContainsKey(declaration), "Independent MIR proof succeeded, but source cleanup projection was not published.");
 	}
 

@@ -166,6 +166,10 @@ Source inspection identifies a capture barrier before the MIR transport proof: `
 
 Add stage-specific diagnostic evidence without changing the admission predicate: capture provisional HIR explicitly, verify independent MIR releases with a failure reason, check the graph terminal release identities, and then require the original source projection. Existing runtime/physical expectations and partial release assertions remain. Publish this isolated diagnostic change on the current branch before the unverified CompilationSession/nested/multi-component work is replayed; the latter must not obscure the existing regression. The next run must identify the failing boundary, not be treated as a fix or acceptance.
 
+## S6 stage-isolation test build correction
+
+[CI run 49116806322](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49116806322) failed solution builds before test execution: CS1061 in MirBackingTests.cs, because HirLocal deliberately does not store a source variable name. Use the existing provisional publication HeapOwners map, keyed by the exact HirLocalId from the verified cleanup step, to compare the independently expected source owner identities. This is test-only; no proof condition or oracle changes. The underlying Mixed rejection is still unlocated.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
