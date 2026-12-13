@@ -1066,6 +1066,34 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Checked cleanup identifies the acquired declaration, not just its
+	/// name or span. Generated copies preserve exactly the same identity.
+	/// </summary>
+	[Fact]
+	public void VerifiedHeapOwnerRequiresExactDeclaration()
+	{
+		var context = new Cvolo.Emitter.LLVM.Codegen.FunctionCodegenContext();
+		var original = new VariableDeclarationSyntax(default, true, "Point", "owner", null);
+		var unrelated = new VariableDeclarationSyntax(default, true, "Point", "owner", null);
+		var copy = new VariableDeclarationSyntax(default, true, "Point", "owner", null) { CleanupOrigin = original };
+
+		Assert.False(context.MatchesHeapOwner(original));
+		context.RegisterHeapOwner(original);
+		Assert.True(context.MatchesHeapOwner(original));
+		Assert.True(context.MatchesHeapOwner(copy));
+		Assert.False(context.MatchesHeapOwner(unrelated));
+
+		context.RegisterHeapOwner(copy);
+		Assert.True(context.MatchesHeapOwner(original));
+		Assert.False(context.MatchesHeapOwner(unrelated));
+
+		context.RegisterHeapOwner(unrelated);
+		Assert.False(context.MatchesHeapOwner(original));
+		Assert.False(context.MatchesHeapOwner(copy));
+		Assert.True(context.MatchesHeapOwner(unrelated));
+	}
+
+	/// <summary>
 	/// A checked empty lexical release is not a missing projection.
 	/// The opaque owner remains unresolved, while the independently
 	/// verified terminal obligation keeps its own declaration identity.

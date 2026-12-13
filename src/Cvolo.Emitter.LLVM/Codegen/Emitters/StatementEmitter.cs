@@ -624,7 +624,8 @@ internal sealed class StatementEmitter(
 			{
 				foreach (var backing in selectedBackings)
 				{
-					if (!Function.HeapAllocatedVars.Contains(backing.Name) || !Function.LiveFlags.ContainsKey(backing.Name))
+					if (!Function.MatchesHeapOwner(backing) || !Function.HeapAllocatedVars.Contains(backing.Name)
+						|| !Function.LiveFlags.ContainsKey(backing.Name))
 						throw new InvalidOperationException("Selected heap return has no acquired backing owner.");
 
 					cleanup.SetLiveFlag(Function, backing.Name, false);
@@ -734,7 +735,8 @@ internal sealed class StatementEmitter(
 		}
 
 		var names = releasedBackings.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
-		if (names.Count != releasedBackings.Count || names.Any(name => !Function.HeapAllocatedVars.Contains(name)
+		if (names.Count != releasedBackings.Count || releasedBackings.Any(owner => !Function.MatchesHeapOwner(owner))
+			|| names.Any(name => !Function.HeapAllocatedVars.Contains(name)
 			|| !Function.Locals.ContainsKey(name) || !Function.LiveFlags.ContainsKey(name)))
 			throw new InvalidOperationException("Verified backing release has no acquired owner storage.");
 
@@ -919,7 +921,7 @@ internal sealed class StatementEmitter(
 			var alloca = memory.BuildEntryAlloca(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), varDecl.Name);
 			Function.Locals[varDecl.Name] = alloca;
 			Function.VariableTypes[varDecl.Name] = valTy;
-			Function.HeapAllocatedVars.Add(varDecl.Name);
+			Function.RegisterHeapOwner(varDecl);
 
 			Builder.BuildStore(val, alloca);
 			cleanup.SetLiveFlag(Function, varDecl.Name, true);
@@ -933,7 +935,7 @@ internal sealed class StatementEmitter(
 			var alloca = memory.BuildEntryAlloca(codegen.Types.Lower(valTy), varDecl.Name);
 			Function.Locals[varDecl.Name] = alloca;
 			Function.VariableTypes[varDecl.Name] = valTy;
-			Function.HeapAllocatedVars.Add(varDecl.Name); // Register for RAII cleanup!
+			Function.RegisterHeapOwner(varDecl);
 
 			Builder.BuildStore(val, alloca);
 			cleanup.SetLiveFlag(Function, varDecl.Name, true);
@@ -1584,7 +1586,9 @@ internal sealed class StatementEmitter(
 		}
 
 		if (!identities.SequenceEqual(completion.Owners, ReferenceEqualityComparer.Instance)
-			|| owners.Any(owner => !Function.Locals.ContainsKey(owner.Name) || !Function.LiveFlags.ContainsKey(owner.Name))
+			|| owners.Any(owner => !Function.MatchesHeapOwner(owner)
+				|| !Function.Locals.ContainsKey(owner.Name) || !Function.LiveFlags.ContainsKey(owner.Name))
+			|| completion.ReleasedBackings.Any(owner => !Function.MatchesHeapOwner(owner))
 			|| identities.Any(owner => !ReferenceEquals(plans.GetValueOrDefault(owner), completion)))
 			throw new InvalidOperationException("Verified normal cleanup does not match acquired lexical owners.");
 
@@ -1607,6 +1611,7 @@ internal sealed class StatementEmitter(
 		var active = Function.LexicalBlocks.SelectMany(block => block).ToHashSet(StringComparer.Ordinal);
 		if (names.Distinct(StringComparer.Ordinal).Count() != names.Length
 			|| names.Any(name => !active.Contains(name) || !Function.Locals.ContainsKey(name) || !Function.LiveFlags.ContainsKey(name))
+			|| boundary.ReleasedBackings.Any(owner => !Function.MatchesHeapOwner(owner))
 			|| !names.Where(Function.HeapAllocatedVars.Contains).SequenceEqual(boundary.ReleasedBackings.Select(owner => owner.Name)))
 			throw new InvalidOperationException("Verified routed cleanup does not match acquired lexical owners.");
 
@@ -1640,7 +1645,8 @@ internal sealed class StatementEmitter(
 	private void EmitVerifiedJumpCleanup(IReadOnlyList<string> owners, IReadOnlyList<VariableDeclarationSyntax> releases)
 	{
 		var names = releases.Select(owner => owner.Name).ToHashSet(StringComparer.Ordinal);
-		if (names.Count != releases.Count || names.Any(name => !Function.HeapAllocatedVars.Contains(name)
+		if (names.Count != releases.Count || releases.Any(owner => !Function.MatchesHeapOwner(owner))
+			|| names.Any(name => !Function.HeapAllocatedVars.Contains(name)
 			|| !Function.Locals.ContainsKey(name) || !Function.LiveFlags.ContainsKey(name)))
 			throw new InvalidOperationException("Verified jump release has no acquired owner storage.");
 

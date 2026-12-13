@@ -270,6 +270,14 @@ Under 11.7 §§25.3 and 41.4 and the 11.8 retirement obligations, preserve check
 
 PrivateEmptyScopeReleaseCleanup contrasts a nested opaque reference use with an unrelated independently releasable terminal owner. The projection oracle requires the exact nested declaration and an explicit empty release set. Native O0/O3 and physical allocation-ID oracles check the existing conservative behavior. Existing expectations remain unchanged. This successor is unverified, prepared after the aggregate Option replay. Complete per-owner dispositions and blanket fallback retirement remain open.
 
+## S6 exact heap owner identity at the emitter boundary
+
+[CI #1010](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49133820741) at `09c7447c228e542b94212384c75f897d0057bfed` succeeded in all fourteen jobs. Aggregate Option replay `0465dad45f4745ca2df0d4c3100dc7d1845d1d81` is published.
+
+Under the 11.7/11.8 source identity and cleanup retirement obligations, the existing AST compatibility emitter records the canonical declaration at each heap object/array storage registration. All verified heap transfers and terminal, normal, direct jump and routed releases must match this identity before consuming their name-indexed LLVM storage. Generated cleanup copies use the existing CleanupOrigin. This is a consumer consistency check, not a new proof or ownership authority; existing live flags, lexical order, and compatibility behavior remain unchanged.
+
+VerifiedHeapOwnerRequiresExactDeclaration distinguishes absent registration, same-name/same-span unrelated declarations, and generated copies of the original declaration. Existing native and generated cleanup fixtures continue to exercise the real consumer paths. The successor is unverified and based on the prepared explicit-empty-scope projection. This does not solve name-indexed ordinary storage or remove the unresolved compatibility path. Complete per-owner dispositions remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

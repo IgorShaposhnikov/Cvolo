@@ -34,6 +34,29 @@ internal sealed class FunctionCodegenContext
 	/// Names whose storage represents heap-owned values and therefore participates in heap cleanup.
 	/// </summary>
 	public HashSet<string> HeapAllocatedVars { get; } = [];
+	private readonly Dictionary<string, VariableDeclarationSyntax> _heapOwnerDeclarations = new(StringComparer.Ordinal);
+
+	/// <summary>
+	/// Records the exact source owner represented by the current LLVM
+	/// storage. Generated cleanup copies share their original declaration.
+	/// </summary>
+	internal void RegisterHeapOwner(VariableDeclarationSyntax declaration)
+	{
+		HeapAllocatedVars.Add(declaration.Name);
+		_heapOwnerDeclarations[declaration.Name] = declaration.CleanupOrigin ?? declaration;
+	}
+
+	/// <summary>
+	/// A name identifies a storage lookup, not a verified ownership
+	/// obligation. Require the same source declaration before consuming
+	/// a checked release or transfer selection.
+	/// </summary>
+	internal bool MatchesHeapOwner(VariableDeclarationSyntax declaration)
+	{
+		return _heapOwnerDeclarations.TryGetValue(declaration.Name, out var registered)
+			&& ReferenceEquals(registered, declaration.CleanupOrigin ?? declaration);
+	}
+
 	/// <summary>
 	/// Names whose ownership has already been moved out of the current function scope.
 	/// Moved values must not be destroyed again during cleanup.
