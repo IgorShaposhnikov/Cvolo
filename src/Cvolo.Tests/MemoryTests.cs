@@ -107,6 +107,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateEmptyScopeReleaseCleanup", "alloc 1\nalloc 2\nalloc 3\n40\n10\n90\nfree 2\n11")]
 	[InlineData("PrivateJumpDispositionCleanup", "alloc 1\nalloc 2\nalloc 3\n40\nalloc 4\n70\nfree 4\nalloc 5\n41\nalloc 6\n71\nfree 6\n10\n90\nfree 2\n11")]
 	[InlineData("PrivateRoutedDispositionCleanup", "alloc 1\nalloc 2\n10\nalloc 3\n40\nalloc 4\nalloc 5\n80\nfree 5\n70\nfree 4\nalloc 6\n60\nfree 6\n90\nfree 2\n11\nalloc 7\nalloc 8\n10\nalloc 9\n40\nalloc 10\nalloc 11\n80\nfree 11\n70\nfree 10\nalloc 12\n60\nfree 12\n90\nfree 8\n11")]
+	[InlineData("PrivateUnresolvedRoutedCleanup", "alloc 1\nalloc 2\n10\nalloc 3\n40\nalloc 4\n80\nfree 4\nalloc 5\n60\nfree 5\n90\nfree 2\n11\nalloc 6\nalloc 7\n10\nalloc 8\n40\nalloc 9\n80\nfree 9\nalloc 10\n60\nfree 10\n90\nfree 7\n11")]
 	[InlineData("PrivateResultLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n110\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n120\nfree 6\n31")]
 	[InlineData("PrivateNestedDescriptorLoanCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n117\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n129\nfree 6\n31")]
 	[InlineData("PrivateScalarDescriptorStoreCleanup", "alloc 1\nalloc 2\nalloc 3\n10\n120\nfree 3\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n40\n30\n132\nfree 6\n31")]
@@ -1168,13 +1169,15 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
-	/// The intermediate return boundary releases the nested independent
-	/// owner without claiming a disposition for its exposed sibling.
+	/// The intermediate return boundary retains the exposed reservation
+	/// regardless of whether it has an independent backing release.
 	/// </summary>
-	[Fact]
-	public void PrivateRoutedDispositionsRetainUnresolvedOwner()
+	[Theory]
+	[InlineData("PrivateRoutedDispositionCleanup", true)]
+	[InlineData("PrivateUnresolvedRoutedCleanup", false)]
+	public void PrivateRoutedDispositionsRetainUnresolvedOwner(string name, bool releasesNestedOwner)
 	{
-		var (_, context) = AnalyzeProject("Memory/PrivateRoutedDispositionCleanup.cvl", prepareExecution: true);
+		var (_, context) = AnalyzeProject($"Memory/{name}.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var original = Assert.Single(context.DeclaredFunctionSymbols.Keys, declaration => declaration.Name == "Build");
 		var rewriter = new ForeachLoweringRewriter(transferCallableBinding: context.TransferLoweredCallableBinding,
@@ -1183,12 +1186,26 @@ public sealed class MemoryTests : CompilerTestBase
 		var plan = context.PrepareVerifiedHeapCleanupPlans()[lowered];
 		Assert.Empty(plan.Returns);
 		var boundary = Assert.Single(plan.RoutedReleases).Value;
-		Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
-		Assert.Same(Assert.Single(boundary.Owners), Assert.Single(boundary.ReleasedBackings));
+		if (releasesNestedOwner)
+		{
+			Assert.Equal("nested", Assert.Single(boundary.ReleasedBackings).Name);
+			Assert.Same(Assert.Single(boundary.Owners), Assert.Single(boundary.ReleasedBackings));
+		}
+		else
+		{
+			Assert.Empty(boundary.ReleasedBackings);
+			Assert.Empty(boundary.Owners);
+		}
+
 		var unresolved = Assert.Single(boundary.UnresolvedBackings);
 		Assert.Equal("exposed", unresolved.Name);
 		var scope = plan.NormalScopeReleases[unresolved];
 		Assert.Same(unresolved, Assert.Single(scope.UnresolvedBackings));
+		if (releasesNestedOwner)
+			Assert.Equal("nested", Assert.Single(scope.ReleasedBackings).Name);
+		else
+			Assert.Empty(scope.ReleasedBackings);
+
 		Assert.All(plan.PartialTerminalUnresolved!.Values, owners => Assert.Equal("selected", Assert.Single(owners).Name));
 	}
 
@@ -2532,6 +2549,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PrivateJumpDispositionCleanup", "-O3", "40\n70\n41\n71\n10\n90\n11")]
 	[InlineData("PrivateRoutedDispositionCleanup", "-O0", "10\n40\n80\n70\n60\n90\n11\n10\n40\n80\n70\n60\n90\n11")]
 	[InlineData("PrivateRoutedDispositionCleanup", "-O3", "10\n40\n80\n70\n60\n90\n11\n10\n40\n80\n70\n60\n90\n11")]
+	[InlineData("PrivateUnresolvedRoutedCleanup", "-O0", "10\n40\n80\n60\n90\n11\n10\n40\n80\n60\n90\n11")]
+	[InlineData("PrivateUnresolvedRoutedCleanup", "-O3", "10\n40\n80\n60\n90\n11\n10\n40\n80\n60\n90\n11")]
 	[InlineData("PrivateUnresolvedOnlyCleanup", "-O0", "10\n11")]
 	[InlineData("PrivateUnresolvedOnlyCleanup", "-O3", "10\n11")]
 	[InlineData("PrivateErrorDispositionCleanup", "-O0", "10\n40\n72\n11\n10\n40\n73\n72\n11\n10\n40\n73\n72\n11")]

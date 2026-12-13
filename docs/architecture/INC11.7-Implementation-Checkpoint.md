@@ -350,6 +350,10 @@ Record physical exit identities only after successful terminal, direct jump, nor
 
 The independent MIR regression uses PrivateEmptyScopeReleaseCleanup and removes its actual unresolved-only scope edge from the coverage set. The missing edge must be rejected even though its release list is empty. The same fixture must still publish its genuine source projection. Existing expectations remain unchanged. This commit is published without waiting for CI at the author's request; no build or test success is claimed. Complete migration and legacy retirement remain open.
 
+## S6 unresolved-only routed evidence
+
+At `67423e8da3fdffe7ed29a4c61d0dc019708111c4`, the partial adapter requires executable coverage for unresolved-only edges. PrivateUnresolvedRoutedCleanup removes the independently releasable nested owner from the existing two-defer case. Its intermediate boundary and ordinary scope completion must preserve the same exposed declaration, with no release at either exit. The existing routed test is parameterized without weakening its original assertions. Native O0/O3 and independently enumerated allocation-ID traces cover both the early return and ordinary completion, including action and root destruction but no release of either exposed reservation. This is additional regression evidence, not a new disposition proof. It is not yet built or tested; finally-specific coverage, broader activation support and legacy retirement remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
