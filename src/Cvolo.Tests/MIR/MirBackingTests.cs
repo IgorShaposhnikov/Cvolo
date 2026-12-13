@@ -1755,20 +1755,21 @@ public sealed class MirBackingTests : CompilerTestBase
 			Instructions = terminal.Instructions.Add(new MirBooleanConstant(origin, TypeSymbol.Bool.Identity, true)),
 			Terminator = new MirBranch(origin, condition, new MirEdge(left, [], []), Edge(right, input))
 		};
+		ImmutableArray<MirBlock> continuations =
+		[
+			new MirBlock(left, terminal.Scope, [], new MirGoto(origin, Edge(join, input))),
+			new MirBlock(right, terminal.Scope, [new MirBlockParameter(origin, loan.Type)], new MirGoto(origin, Edge(join, rightInput))),
+			new MirBlock(join, terminal.Scope,
+			[
+				new MirBlockParameter(origin, loan.Type),
+				new MirDereferenceAddress(origin, reference.Referent, true, joined),
+				new MirFieldAddress(origin, TypeSymbol.Int.Identity, true, new MirPlaceId(join, 1), 0),
+				new MirRead(origin, TypeSymbol.Int.Identity, new MirPlaceId(join, 2))
+			], escapes ? returned with { Value = joined } : returned)
+		];
 		graph = graph with
 		{
-			Blocks = graph.Blocks.SetItem(terminal.Id.Ordinal, branch).AddRange(
-			[
-				new MirBlock(left, terminal.Scope, [], new MirGoto(origin, Edge(join, input))),
-				new MirBlock(right, terminal.Scope, [new MirBlockParameter(origin, loan.Type)], new MirGoto(origin, Edge(join, rightInput))),
-				new MirBlock(join, terminal.Scope,
-				[
-					new MirBlockParameter(origin, loan.Type),
-					new MirDereferenceAddress(origin, reference.Referent, true, joined),
-					new MirFieldAddress(origin, TypeSymbol.Int.Identity, true, new MirPlaceId(join, 1), 0),
-					new MirRead(origin, TypeSymbol.Int.Identity, new MirPlaceId(join, 2))
-				], escapes ? returned with { Value = joined } : returned)
-			])
+			Blocks = graph.Blocks.SetItem(terminal.Id.Ordinal, branch).AddRange(continuations)
 		};
 		Assert.True(MirStructuralVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source.Body), out var releases));
 		var expected = escapes ? new[] { unrelated } : new[] { unrelated, independent };

@@ -142,6 +142,10 @@ After ordinary operand/CFG verification, link each direct reference edge argumen
 
 `MirBackingTests.PrivateBackingReleaseFollowsOrdinaryReferenceJoin` extends the existing provisional scalar-loan fixture's graph with two ordinary paths and a reference join. A scalar read must preserve the independent release; returning that same joined reference must exclude its original backing. This is synthetic typed-graph evidence, not proof of a new source reference expression or native transport. Existing source fixtures and native expectations remain unchanged. CI verification is pending; source-level joins, backedges and cleanup invocation transport still need separate evidence.
 
+## S6 reference join test compilation correction
+
+[CI run 49105228892](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49105228892) at `65aa15f1c31d5ae491696f02d614692ddf38b24e` failed before test execution. Build/tooling passed; the shared test-project build failed in all eleven test jobs. The inspected compiler shards and packaging logs report CS0121 in `MirBackingTests.cs`: the collection expression passed to `ImmutableArray<MirBlock>.AddRange` is ambiguous between the immutable-array and span overloads on the current .NET 11 toolchain. Give the continuation collection its explicit immutable-array type before appending. The graph, expected release sets and production verifier remain unchanged. The preceding field-reborrow CI finished with eleven successes and compiler shard 1/8 cancelled, so neither the new join tests nor the field-reborrow regression corpus is established by these runs. Recheck both on the corrected successor.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
