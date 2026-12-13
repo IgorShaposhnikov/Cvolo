@@ -126,6 +126,14 @@ The scalar access successor `a6b12568c4ad0c162ef28a203cd12b0f5431e09a` extends t
 
 `PrivateReceiverLoanCleanup` requires independent release of the stored receiver backing and a distinct explicit reference argument of a checked instance call, and rejects a stored receiver also used by an opaque instance invocation. MIR plan checks, native O0/O3 and physical allocation/release traces retain exact owner order. No existing expected trace is changed. Both the scalar-access predecessor and this extension await CI; general reference-bearing aggregate, CFG argument and captured transport remain open.
 
+## S6 confined scalar field reborrows
+
+[CI #49102538496](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49102538496) at `435a86ec39f48a73004519d2d1611cda775a74ec` succeeded in all twelve jobs, verifying the scalar-access and receiver-loan successors together.
+
+The complete-use-set relation previously followed a reborrow of a direct dereference but treated a reborrow of its immediate scalar field as a disallowed use of the parent loan. Extend the same relation to that evaluated parent reference when the projected field is scalar and the existing borrow has no captured index or conflicting loans. All downstream consumers of the field reference participate in the same backwards exclusion and mixed-input checks. Ordinary verified origins, lifetime, availability, call effects and activation remain mandatory.
+
+`PrivateFieldReborrowCleanup` requires release of the original independent heap object (physical free 2 after free 3) after a checked scalar field reborrow; the same chain followed by an opaque field call must exclude the original backing while releasing the unrelated resource. Exact partial MIR projections, native O0/O3 and physical identity traces are additive. No prior expectations or language permissions are changed. The new fixture and proof await CI. General projections, aggregate and CFG argument transport, and captures remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

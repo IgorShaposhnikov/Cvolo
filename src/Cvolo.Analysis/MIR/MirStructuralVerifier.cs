@@ -410,8 +410,8 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirBorrow { CapturesIndex: false, ConflictingLoans.IsEmpty: true } borrow
-						when Instruction(borrow.Place) is MirDereferenceAddress dereference:
-						transports.Add((dereference.Reference, id));
+						when LoanSource(borrow.Place) is { } source:
+						transports.Add((source, id));
 						break;
 
 					case MirDereferenceAddress:
@@ -553,6 +553,18 @@ internal static class MirStructuralVerifier
 		MirInstruction Instruction(MirPlaceId place)
 		{
 			return body.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
+		}
+
+		// A scalar field reborrow retains the evaluated parent reference.
+		// Its downstream consumers must be checked just like those of a
+		// direct reborrow; other projections remain outside this relation.
+		MirValueId? LoanSource(MirPlaceId place)
+		{
+			var instruction = Instruction(place);
+			if (instruction is MirFieldAddress field && ScalarPrimitiveFacts.IsScalar(field.Type))
+				instruction = Instruction(field.Receiver);
+
+			return instruction is MirDereferenceAddress dereference ? dereference.Reference : null;
 		}
 
 		// Only a scalar leaf of a direct dereference or its immediate
