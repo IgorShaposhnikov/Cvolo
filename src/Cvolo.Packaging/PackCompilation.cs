@@ -303,60 +303,16 @@ internal static class PackCompilation
 			}
 		}
 
-		// 3. Cross-file declaration index + source-level lowering rewrites.
-		binder.Context.EnableBoundTryExecution = true;
-		var declarationIndex = DeclarationIndex.Build(asts);
+		// 3. Shared executable source preparation; preserve export membership.
 		var effectiveStrictOption = manifest.StrictOption;
-		var loweredAsts = new List<CompilationUnitSyntax>();
 		try
 		{
-			foreach (var ast in asts)
-			{
-				if (binder.Context.ExternalPackageUnits.Contains(ast))
-				{
-					loweredAsts.Add(ast);
-					continue;
-				}
-
-				var currentAst = ast;
-				if (binder.Context.FileContexts.TryGetValue(ast, out var rewriteContext))
-				{
-					currentAst = (CompilationUnitSyntax)new TryCatchRewriter(binder.Diagnostics, rewriteContext, declarationIndex, preserveBoundTry: true).Rewrite(currentAst);
-					currentAst = (CompilationUnitSyntax)new DeferRewriter(binder.Diagnostics, rewriteContext).Rewrite(currentAst);
-				}
-
-				currentAst = (CompilationUnitSyntax)new StringInterpolationRewriter(parser).Rewrite(currentAst);
-
-				if (binder.Context.FileContexts.TryGetValue(ast, out var optionalContext))
-				{
-					currentAst = (CompilationUnitSyntax)new OptionalSyntaxRewriter(effectiveStrictOption, binder.Diagnostics, optionalContext).Rewrite(currentAst);
-				}
-
-				if (binder.Context.FileContexts.TryGetValue(ast, out var fileContext))
-				{
-					binder.Context.FileContexts[currentAst] = fileContext;
-					binder.Context.FileContexts.Remove(ast);
-				}
-
-				if (projectUnits.Remove(ast))
-				{
-					projectUnits.Add(currentAst);
-				}
-
-				if (binder.Context.PackageTemplateUnits.Remove(ast))
-				{
-					binder.Context.PackageTemplateUnits.Add(currentAst);
-				}
-
-				loweredAsts.Add(currentAst);
-			}
+			asts = binder.PrepareExecutableSources(asts, parser, effectiveStrictOption, projectUnits);
 		}
 		catch (InvalidOperationException ex)
 		{
 			throw new PackageException("REWRITE", "Source-level lowering failed.", ex.Message);
 		}
-
-		asts = loweredAsts;
 
 		// 4. Semantic analysis.
 		binder.Context.LegacyVisibility = false;

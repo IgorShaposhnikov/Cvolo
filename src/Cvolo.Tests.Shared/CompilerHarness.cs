@@ -4,9 +4,7 @@ using Cvolo.Analysis;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Projects;
-using Cvolo.Syntax;
 using Cvolo.Syntax.Antlr;
-using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Tests.Shared;
 
@@ -55,27 +53,8 @@ public sealed class CompilerHarness
 
 		if (prepareExecution)
 		{
-			binder.Context.EnableBoundTryExecution = true;
 			binder.Context.StrictOption = project.StrictOption;
-			var declarations = DeclarationIndex.Build(asts);
-			for (var index = 0; index < asts.Count; index++)
-			{
-				var source = asts[index];
-				var file = binder.Context.FileContexts[source];
-				var attempt = new TryCatchRewriter(binder.Diagnostics, file, declarations, preserveBoundTry: true);
-				var defer = new DeferRewriter(binder.Diagnostics, file);
-				var interpolation = new StringInterpolationRewriter(parser);
-				var optional = new OptionalSyntaxRewriter(project.StrictOption, binder.Diagnostics, file);
-
-				var rewritten = (CompilationUnitSyntax)attempt.Rewrite(source);
-				rewritten = (CompilationUnitSyntax)defer.Rewrite(rewritten);
-				rewritten = (CompilationUnitSyntax)interpolation.Rewrite(rewritten);
-				rewritten = (CompilationUnitSyntax)optional.Rewrite(rewritten);
-
-				binder.Context.FileContexts.Remove(source);
-				binder.Context.FileContexts[rewritten] = file;
-				asts[index] = rewritten;
-			}
+			asts = binder.PrepareExecutableSources(asts, parser, project.StrictOption);
 		}
 
 		binder.Context.BaseSourcePaths.UnionWith(project.BaseSourceFiles.Select(Path.GetFullPath));

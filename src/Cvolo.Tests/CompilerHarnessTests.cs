@@ -1,4 +1,8 @@
 using System.Diagnostics;
+using Cvolo.Analysis;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Antlr;
 using Cvolo.Tests.Shared;
 
 namespace Cvolo.Tests;
@@ -9,6 +13,49 @@ namespace Cvolo.Tests;
 /// </summary>
 public sealed class CompilerHarnessTests
 {
+	/// <summary>
+	/// Executable preparation retains the source registration and export
+	/// membership of rewritten units while external API units remain
+	/// untouched. The raw source view is not added to executable membership.
+	/// </summary>
+	[Fact]
+	public void ExecutablePreparationPreservesUnitIdentityAndMembership()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var project = Parse("int Calculate() { return 1; }", "project.cvl");
+		var template = Parse("int Template() { return 2; }", "template.cvl");
+		var external = Parse("int External() { return 3; }", "external.cvl");
+		binder.Context.PackageTemplateUnits.Add(template);
+		binder.Context.ExternalPackageUnits.Add(external);
+		var tracked = new HashSet<CompilationUnitSyntax> { project };
+
+		var prepared = binder.PrepareExecutableSources([project, template, external], parser, false, tracked);
+
+		Assert.True(binder.Context.EnableBoundTryExecution);
+		Assert.Equal(3, prepared.Count);
+		Assert.NotSame(project, prepared[0]);
+		Assert.NotSame(template, prepared[1]);
+		Assert.Same(external, prepared[2]);
+		Assert.Same(project.Context, binder.Context.FileContexts[prepared[0]]);
+		Assert.Same(template.Context, binder.Context.FileContexts[prepared[1]]);
+		Assert.Same(external.Context, binder.Context.FileContexts[external]);
+		Assert.False(binder.Context.FileContexts.ContainsKey(project));
+		Assert.False(binder.Context.FileContexts.ContainsKey(template));
+		Assert.Same(prepared[0], Assert.Single(tracked));
+		Assert.Same(prepared[1], Assert.Single(binder.Context.PackageTemplateUnits));
+		Assert.Same(external, Assert.Single(binder.Context.ExternalPackageUnits));
+		Assert.False(binder.Diagnostics.HasErrors);
+
+		CompilationUnitSyntax Parse(string source, string path)
+		{
+			var context = new CompilationContext(source, path);
+			var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(context));
+			binder.Context.FileContexts.Add(unit, context);
+			return unit;
+		}
+	}
+
 	[Fact]
 	public void ProcessResultPreservesExitCodeAndOutput()
 	{

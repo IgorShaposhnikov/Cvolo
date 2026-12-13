@@ -1,0 +1,36 @@
+# INC 11.8 implementation checkpoint — shared entry and retirement
+
+**Inspected implementation baseline:** `493401cb1ede7c9d376cfe07f8673cc475debb53`, branch `develop/0.0.21-architecture`.
+**Authority:** INC 11.8 §§2–4, 19 M1/M5/M6, 25.3–25.4; Work Packages 11.7 and 11.8.
+
+This is an intermediate, non-acceptance checkpoint. It does not replace the complete operation/consumer retirement ledger or the final cross-INC audit. INC 11.7 has open per-owner dispositions and D01a-R1–R4 gates. The predecessor's [CI #49106492639](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49106492639) is still in progress at inspection. The last fully successful recorded 11.7 baseline is `435a86ec39f48a73004519d2d1611cda775a74ec` ([CI](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49102538496)).
+
+## M1 executable preparation consolidation
+
+The CLI driver, package compiler and execution-mode test harness independently assembled the prebinding try/defer/interpolation/optional rewrite sequence. Move that existing sequence into `Binder.PrepareExecutableSources`; this is a shared compatibility step on the existing binder, not a new semantic engine. Preserve the external API skip, declaration-index input, rewrite order, source context mapping, package-template membership, package export membership, caller-specific diagnostics and strict-option selection. The harness still defaults to the raw source view. Do not change source sugar semantics or remove the rewriters prematurely. The new `CompilerHarnessTests.ExecutablePreparationPreservesUnitIdentityAndMembership` tests the context and membership contract. Existing native, package and source tests must be rerun unchanged.
+
+No new VerifiedModule capability is introduced here. Post-binding foreach lowering, managed session publication, semantic parity, and verified production cutover remain open. Local compilation and test execution are unavailable in the editing environment; successor CI is required.
+
+## Initial consumer and authority ledger (actual source, not completion)
+
+| Current producer/consumer (baseline paths relative to src/) | Current fact | Required replacement / remaining gate |
+|---|---|---|
+| Cvolo/Drivers/CompilerDriver.cs, Compile | Creates Binder, prebind rewrites, Bind/ValidateImportedAbiContracts, check-only exit, postbind foreach, CodeGenerator.Emit | M1 prebind consolidation in this successor; common checked executable result must also cover generated operations before check-only succeeds |
+| Cvolo.Packaging/PackCompilation.cs, Compile | Separate binding orchestration, package API/default/layout export capture, postbind foreach, CodeGenerator.Emit | M1 prebind consolidation; maintain export ownership and producer identity, shared checked body products and verified emission |
+| Cvolo.Tests.Shared/CompilerHarness.cs, AnalyzeProject | Separate Binder and optional executable prebind sequence, source-view default | M1 executable prebind consolidation; production acceptance harness must ultimately consume common verified result, preserve internal source/graph tests |
+| Cvolo.Compiler.Tooling/Internal/BinderAdapter.cs | Binder(snapshot.SemanticQueries), Bind and ValidateImportedAbiContracts; retains recovery and snapshot use | Common managed snapshot with source origins and full diagnostic parity; retain recovery and DTO boundary, not an executable AST path |
+| Cvolo.Analysis/Binder.cs, Bind | Declaration, validation, flow, safety, ownership passes; HIR finalization and NoAliasAnalyzer.CompleteMir | Preserve shared semantic facts; move competing control/ownership authorities to normalized graph; exact revision-bound verification |
+| Cvolo.Emitter.LLVM/CodeGenerator.cs, Emit | Public AST + mutable BindingContext entry; PrepareVerifiedHeapCleanupPlans; dispatches source FunctionEmitter.EmitBody; LLVM verification at end | One final verified module boundary including concrete/generated bodies and imports; LLVM verification is additional, not source proof |
+| Cvolo.Emitter.LLVM/Codegen/FunctionCodegenContext.cs, SelectCompatibilityCleanupOwners | Function-level OwnershipTransferFunction excludes all HeapAllocatedVars | 11.7 per-owner dispositions on every applicable exit; remove broad suppression rather than rename or assume absent proof means release |
+| Cvolo.Emitter.LLVM/Codegen/Emitters/FunctionEmitter.cs and StatementEmitter.cs | Function flag derived from Unbound return escape, disabled by exact projection; compatibility fallback at return/normal scope/jump/void fallthrough | Retire after all current supported body/exit dispositions are authoritative |
+| Cvolo.Syntax/Rewriters/ForeachLoweringRewriter.cs | CLI/Pack post-bind AST expansion; package additionally tracks template membership | Transfer semantic iteration/control to verified HIR/MIR; preserve source inspection and actual import membership |
+| .github/workflows/ci.yml | .NET 11.0.x, build/tooling and compiler eight shards, std/packaging/packages | Full required Base/Observability and target matrix, independent ABI oracles, actual discovery/pass/fail/skip and comparable measured performance budgets for M6 |
+
+## Critical path / acceptance boundary
+
+1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.
+2. Continue shared session migration and semantic parity, including target/revision/implementation identity and generated bodies. Inventory every remaining operation and consumer, not only the rows above.
+3. Implement opaque final verified executable product; migrate all consumers to a single verified production route and remove AST semantic emission and competing authority after coverage. No per-body fallback.
+4. Complete M6 integrated retained corpus, invalid injection tests, target/package/LSP parity, independent physical/ABI oracles, deterministic inspection and approved measured performance budgets. Record exact tested SHA and results. Do not mark INC 08 closed before INC 09/10.
+
+A successful current CI alone is not M6 acceptance. No FROZEN claim.

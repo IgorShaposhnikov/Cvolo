@@ -6,6 +6,8 @@ using Cvolo.Analysis.Queries;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
+using Cvolo.Syntax;
+using Cvolo.Syntax.Rewriters;
 
 namespace Cvolo.Analysis;
 
@@ -26,6 +28,54 @@ public sealed class Binder
 	public BindingContext Context => _context;
 
 	public DiagnosticBag Diagnostics => _context.Diagnostics;
+
+	/// <summary>
+	/// Runs the current executable prebinding preparation once for all
+	/// source consumers. External API units retain their original identity;
+	/// rewritten source and package-template units retain their registered
+	/// file context. Optional tracked units let the package adapter keep
+	/// its export membership without moving package policy into binding.
+	/// This is a compatibility preparation stage, not verified lowering.
+	/// </summary>
+	public List<CompilationUnitSyntax> PrepareExecutableSources(IReadOnlyList<CompilationUnitSyntax> units, ISyntaxParser parser, bool strictOption, ISet<CompilationUnitSyntax>? trackedUnits = null)
+	{
+		_context.EnableBoundTryExecution = true;
+		var declarations = DeclarationIndex.Build(units);
+		var prepared = new List<CompilationUnitSyntax>(units.Count);
+		foreach (var unit in units)
+		{
+			if (_context.ExternalPackageUnits.Contains(unit))
+			{
+				prepared.Add(unit);
+				continue;
+			}
+
+			var rewritten = unit;
+			if (_context.FileContexts.TryGetValue(unit, out var file))
+			{
+				rewritten = (CompilationUnitSyntax)new TryCatchRewriter(Diagnostics, file, declarations, preserveBoundTry: true).Rewrite(rewritten);
+				rewritten = (CompilationUnitSyntax)new DeferRewriter(Diagnostics, file).Rewrite(rewritten);
+			}
+
+			rewritten = (CompilationUnitSyntax)new StringInterpolationRewriter(parser).Rewrite(rewritten);
+			if (_context.FileContexts.TryGetValue(unit, out file))
+			{
+				rewritten = (CompilationUnitSyntax)new OptionalSyntaxRewriter(strictOption, Diagnostics, file).Rewrite(rewritten);
+				_context.FileContexts[rewritten] = file;
+				_context.FileContexts.Remove(unit);
+			}
+
+			if (trackedUnits?.Remove(unit) == true)
+				trackedUnits.Add(rewritten);
+
+			if (_context.PackageTemplateUnits.Remove(unit))
+				_context.PackageTemplateUnits.Add(rewritten);
+
+			prepared.Add(rewritten);
+		}
+
+		return prepared;
+	}
 
 	/// <summary>
 	/// Binds without observability (standalone compiler default; §30: disabled telemetry
