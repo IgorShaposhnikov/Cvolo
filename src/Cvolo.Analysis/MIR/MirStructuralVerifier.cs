@@ -284,9 +284,9 @@ internal static class MirStructuralVerifier
 	/// admits initialization, direct whole and projected descriptor replacement,
 	/// copies, field reads and scalar sibling stores. Indirect reference writes,
 	/// address escape, captures, general aggregates and cleanup
-	/// continuation arguments remain barriers. Nullable-reference option
-	/// formation, tag observation and checked by-value extraction use
-	/// the existing logical Some component. Ordinary origin and
+	/// continuation arguments remain barriers. Closed tagged formation,
+	/// tag observation and checked by-value extraction use logical
+	/// variant components. Ordinary origin and
 	/// activation checks still apply.
 	/// </summary>
 	private static ImmutableHashSet<MirValueId> FindConfinedCallLoans(MirBody body, MirCallEffects effects, MirControlFlow flow)
@@ -458,10 +458,9 @@ internal static class MirStructuralVerifier
 						Connect(qualify.Operand, id, [], []);
 						break;
 
-					case MirTaggedValue { Payload: { } payload } tagged
-						when IsReferenceOption(tagged.Type) && body.StorageShapes[tagged.Type] is HirOptionShape option
-							&& tagged.VariantOrdinal == option.SomeOrdinal:
-						Connect(payload, id, [], [option.SomeOrdinal]);
+					case MirTaggedValue { Payload: { } payload } tagged when IsTaggedLoanDescriptor(tagged.Type):
+						if (MirReferenceOrigins.CarriesOrigin(body, ValueType(payload)))
+							Connect(payload, id, [], [tagged.VariantOrdinal]);
 						break;
 
 					case MirOptionPayload extracted when IsReferenceOption(ValueType(extracted.Option))
@@ -470,11 +469,11 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirPatternPayload pattern when ValueType(pattern.Subject).Equals(pattern.Owner)
-						&& IsReferenceOption(pattern.Owner):
+						&& IsTaggedLoanDescriptor(pattern.Owner) && LoanPaths(pattern.Type) is not null:
 						Connect(pattern.Subject, id, [pattern.VariantOrdinal], []);
 						break;
 
-					case MirVariantTest test when IsReferenceOption(ValueType(test.Operand)):
+					case MirVariantTest test when IsTaggedLoanDescriptor(ValueType(test.Operand)):
 						// A verified discriminant observation does not publish the loan.
 						confinedUses.UnionWith(Components(test.Operand));
 						break;
@@ -521,6 +520,9 @@ internal static class MirStructuralVerifier
 
 			if (block.Terminator is MirOptionBranch optionBranch && IsReferenceOption(ValueType(optionBranch.Option)))
 				confinedUses.UnionWith(Components(optionBranch.Option));
+			else if (block.Terminator is MirSwitch dispatch && ValueType(dispatch.Subject).Equals(dispatch.Owner)
+				&& IsTaggedLoanDescriptor(dispatch.Owner))
+				confinedUses.UnionWith(Components(dispatch.Subject));
 			else
 				blocked.UnionWith(MirOperandUses.Values(body, block.Terminator).SelectMany(Components));
 
@@ -715,13 +717,23 @@ internal static class MirStructuralVerifier
 			if (IsReferenceOption(type) && body.StorageShapes[type] is HirOptionShape option)
 				return paths[type] = [ImmutableArray.Create(option.SomeOrdinal)];
 
-			if (body.StorageShapes.GetValueOrDefault(type) is not HirStructShape { Destructor: null } structure || !visiting.Add(type))
+			var shape = body.StorageShapes.GetValueOrDefault(type);
+			var fields = shape switch
+			{
+				HirStructShape { Destructor: null } structure => structure.Fields,
+				HirUnionShape union => union.Variants,
+				_ => default
+			};
+			if (fields.IsDefault || !visiting.Add(type))
 				return null;
 
 			var leaves = new List<ImmutableArray<int>>();
-			for (var ordinal = 0; ordinal < structure.Fields.Length; ordinal++)
+			for (var ordinal = 0; ordinal < fields.Length; ordinal++)
 			{
-				var field = structure.Fields[ordinal];
+				var field = fields[ordinal];
+				if (shape is HirUnionShape && field.Type.Equals(TypeSymbol.Void.Identity))
+					continue;
+
 				if (body.StorageShapes.GetValueOrDefault(field.Type) is not HirReferenceShape && ScalarPrimitiveFacts.IsScalar(field.Type))
 					continue;
 
@@ -743,8 +755,8 @@ internal static class MirStructuralVerifier
 		}
 
 		/// <summary>
-		/// Only the existing nullable-reference option has a closed tagged
-		/// transport here. Its sole possible loan is the Some payload;
+		/// The existing nullable-reference option has a single possible
+		/// reference component in its Some payload;
 		/// no physical representation or tag inference is added.
 		/// </summary>
 		bool IsReferenceOption(TypeIdentity type)
@@ -753,9 +765,20 @@ internal static class MirStructuralVerifier
 				&& body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape;
 		}
 
+		/// <summary>
+		/// Only closed, copyable tagged values with known reference paths
+		/// participate. A reference to tagged storage is a different
+		/// value and cannot use the by-value payload rule.
+		/// </summary>
+		bool IsTaggedLoanDescriptor(TypeIdentity type)
+		{
+			return IsReferenceOption(type)
+				|| body.StorageShapes.GetValueOrDefault(type) is HirUnionShape && LoanPaths(type) is not null;
+		}
+
 		bool IsLoanDescriptor(TypeIdentity type)
 		{
-			return (body.StorageShapes.GetValueOrDefault(type) is HirStructShape || IsReferenceOption(type))
+			return (body.StorageShapes.GetValueOrDefault(type) is HirStructShape || IsTaggedLoanDescriptor(type))
 				&& LoanPaths(type) is not null;
 		}
 
@@ -1212,6 +1235,9 @@ internal static class MirStructuralVerifier
 				|| value.Ordinal < 0 || value.Ordinal >= body.Blocks[value.Block.Ordinal].Instructions.Length
 				|| body.Blocks[value.Block.Ordinal].Instructions[value.Ordinal] is not MirValueInstruction operand)
 				return false;
+
+			if (body.StorageShapes.GetValueOrDefault(operand.Type) is HirUnionShape)
+				return MirTypeContracts.SupportsValue(operand.Type, body.StorageShapes) && !IsOwned(operand.Type);
 
 			return body.StorageShapes.GetValueOrDefault(operand.Type) is HirOptionShape { IsNpo: true } option
 				&& body.StorageShapes.GetValueOrDefault(option.Payload) is HirReferenceShape;
