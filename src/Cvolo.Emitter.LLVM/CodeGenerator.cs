@@ -106,6 +106,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 			_coercion,
 			() => _function,
 			EmitExpression,
+			EmitHeapDeclaration,
 			_expressionTypes,
 			EmitEnumSwitchTrapDefault);
 		_functions = new FunctionEmitter(
@@ -393,6 +394,15 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// Routes expression lowering through the extracted expression emitter.
 	/// </summary>
 	private LLVMValueRef EmitExpression(ExpressionSyntax expr) => _expressions.Emit(expr);
+
+	/// <summary>
+	/// Routes the declaration's exact acquisition event without changing
+	/// ordinary nested expression emission or its allocation contract.
+	/// </summary>
+	private void EmitHeapDeclaration(ExpressionSyntax expr, LLVMValueRef destination, Action reserved)
+	{
+		_expressions.EmitHeapDeclaration(expr, destination, reserved);
+	}
 
 	/// <summary>
 	/// Emits calls requested by aggregate address materialization after the call emitter has been wired.

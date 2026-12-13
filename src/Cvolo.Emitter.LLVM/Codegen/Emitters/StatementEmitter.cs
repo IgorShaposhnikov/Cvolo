@@ -42,6 +42,7 @@ internal sealed class StatementEmitter(
 	ValueCoercion coercion,
 	Func<FunctionCodegenContext> getFunction,
 	Func<ExpressionSyntax, LLVMValueRef> emitExpression,
+	Action<ExpressionSyntax, LLVMValueRef, Action> emitHeapDeclaration,
 	ExpressionTypeResolver expressionTypes,
 	Action emitTrapDefault)
 {
@@ -678,7 +679,7 @@ internal sealed class StatementEmitter(
 						|| !Function.LiveFlags.ContainsKey(backing.Name))
 						throw new InvalidOperationException("Selected heap return has no acquired backing owner.");
 
-					cleanup.SetLiveFlag(Function, backing.Name, false);
+					cleanup.TransferHeapBacking(Function, backing.Name);
 				}
 			}
 
@@ -962,33 +963,9 @@ internal sealed class StatementEmitter(
 			return;
 		}
 
-		// Handle Heap Allocations
-		if (varDecl.Initializer is HeapAllocationExpressionSyntax heapInit)
+		if (varDecl.Initializer is HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax)
 		{
-			var val = emitExpression(heapInit);
-			var valTy = expressionTypes.Resolve(heapInit);
-
-			var alloca = memory.BuildEntryAlloca(LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0), varDecl.Name);
-			Function.Locals[varDecl.Name] = alloca;
-			Function.VariableTypes[varDecl.Name] = valTy;
-			Function.RegisterHeapOwner(varDecl);
-
-			Builder.BuildStore(val, alloca);
-			cleanup.SetLiveFlag(Function, varDecl.Name, true);
-			return;
-		}
-		else if (varDecl.Initializer is HeapArrayAllocationExpressionSyntax heapArrInit)
-		{
-			var val = emitExpression(heapArrInit);
-			var valTy = expressionTypes.Resolve(heapArrInit);
-
-			var alloca = memory.BuildEntryAlloca(codegen.Types.Lower(valTy), varDecl.Name);
-			Function.Locals[varDecl.Name] = alloca;
-			Function.VariableTypes[varDecl.Name] = valTy;
-			Function.RegisterHeapOwner(varDecl);
-
-			Builder.BuildStore(val, alloca);
-			cleanup.SetLiveFlag(Function, varDecl.Name, true);
+			EmitHeapVariableDeclaration(varDecl, varDecl.Initializer);
 			return;
 		}
 
@@ -1211,6 +1188,29 @@ internal sealed class StatementEmitter(
 				cleanup.InitializeFieldOwnership(Function, varDecl.Name, valTy);
 			}
 		}
+	}
+
+	/// <summary>
+	/// Prepares the destination before acquisition without exposing the
+	/// new source binding during its own initializer. Current source
+	/// projections admit only atomic publication; the backing and value
+	/// flags therefore share storage. Physical reserve and publish remain
+	/// distinct emission events.
+	/// </summary>
+	private void EmitHeapVariableDeclaration(VariableDeclarationSyntax declaration, ExpressionSyntax initializer)
+	{
+		var type = expressionTypes.Resolve(initializer);
+		var layout = initializer is HeapAllocationExpressionSyntax
+			? LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0) : codegen.Types.Lower(type);
+		var storage = memory.BuildEntryAlloca(layout, declaration.Name);
+		var activation = cleanup.GetOrCreateHeapActivation(Function, declaration.Name, independentPublication: false);
+
+		emitHeapDeclaration(initializer, storage, () => cleanup.RecordHeapReservation(activation));
+
+		Function.Locals[declaration.Name] = storage;
+		Function.VariableTypes[declaration.Name] = type;
+		Function.RegisterHeapOwner(declaration);
+		cleanup.PublishHeapValue(activation);
 	}
 
 	/// <summary>

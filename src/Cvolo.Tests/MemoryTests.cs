@@ -19,6 +19,7 @@ public sealed class MemoryTests : CompilerTestBase
 {
 	[Theory]
 	[InlineData("HeapRaii", "100")]
+	[InlineData("HeapFormationEventOrder", "42\n2\n2\n42")]
 	[InlineData("BorrowMutable", "100")]
 	[InlineData("MoveReassign", "20")]
 	[InlineData("DynamicHeapArray", "Buffer 0: 10, Buffer 4: 50, Length: 5")]
@@ -144,6 +145,63 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Reserve, publish and transfer are separate physical events.
+	/// Atomic owners reuse one flag, while split formation keeps the
+	/// acquired backing available before publication.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void HeapActivationEventsUseRequiredPhysicalFlags(bool independent)
+	{
+		var llvm = LLVMContextRef.Global;
+		var module = llvm.CreateModuleWithName("heap_activation_events");
+		var builder = llvm.CreateBuilder();
+		try
+		{
+			module.DataLayout = "e-p:64:64";
+			var codegen = new CodegenContext(llvm, module, builder, new TargetLayout());
+			var cleanup = new CleanupEmitter(codegen, new MemoryEmitter(codegen));
+			var frame = new FunctionCodegenContext();
+			var signature = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, Array.Empty<LLVMTypeRef>(), false);
+			var function = module.AddFunction("run", signature);
+			builder.PositionAtEnd(function.AppendBasicBlock("entry"));
+
+			var activation = cleanup.GetOrCreateHeapActivation(frame, "owner", independent);
+			Assert.Equal(!independent, activation.IsAtomic);
+			Assert.Equal(activation, cleanup.GetOrCreateHeapActivation(frame, "owner", independent));
+			Assert.Equal(independent ? 1 : 0, frame.IndependentBackingFlags.Count);
+
+			var reserve = function.AppendBasicBlock("reserve");
+			var publish = function.AppendBasicBlock("publish");
+			var transfer = function.AppendBasicBlock("transfer");
+			builder.BuildBr(reserve);
+			builder.PositionAtEnd(reserve);
+			cleanup.RecordHeapReservation(activation);
+			builder.BuildBr(publish);
+			builder.PositionAtEnd(publish);
+			cleanup.PublishHeapValue(activation);
+			builder.BuildBr(transfer);
+			builder.PositionAtEnd(transfer);
+			cleanup.TransferHeapBacking(frame, "owner");
+			builder.BuildRetVoid();
+
+			module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+			var ir = module.PrintToString();
+			Assert.Equal(independent ? 2 : 1, Regex.Matches(ir, @"\balloca i1\b").Count);
+			Assert.Equal(independent ? 1 : 0, Regex.Matches(ir, @"store i1 true, ptr %backing_owner\b").Count);
+			Assert.Single(Regex.Matches(ir, @"store i1 true, ptr %live_owner\b").Cast<Match>());
+			Assert.Equal(2, Regex.Matches(ir, @"store i1 false, ptr %live_owner\b").Count);
+			Assert.Equal(independent ? 2 : 0, Regex.Matches(ir, @"store i1 false, ptr %backing_owner\b").Count);
+		}
+		finally
+		{
+			builder.Dispose();
+			module.Dispose();
+		}
+	}
+
+	/// <summary>
 	/// Observe the physical allocation and release identities in the
 	/// generated O0 program, independently of destructor output and MIR
 	/// projection assertions. Only the test runtime symbols are renamed;
@@ -151,6 +209,7 @@ public sealed class MemoryTests : CompilerTestBase
 	/// </summary>
 	[Theory]
 	[InlineData("BoundHeapLoops", "alloc 1\nfree 1\nalloc 2\nfree 2\nalloc 3\nfree 3\nalloc 4\nfree 4\nalloc 5\nfree 5\nalloc 6\nfree 6\nalloc 7\nfree 7\nalloc 8\nfree 8\nalloc 9\nfree 9\nalloc 10\nfree 10")]
+	[InlineData("HeapFormationEventOrder", "alloc 1\n42\n2\nalloc 2\n2\nfree 2\n42\nfree 1")]
 	[InlineData("DirectHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\nfree 4\n20")]
 	[InlineData("InferredTryHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n70\nfree 4\nalloc 5\n80\nfree 5\n90\nfree 3\nfree 2\n10\nalloc 6\nalloc 7\nalloc 8\nalloc 9\n70\nfree 9\nalloc 10\n80\nfree 10\n90\nfree 8\nfree 6\n20")]
 	[InlineData("PartialOpaqueHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n91\nfree 4\n21\nalloc 5\nalloc 6\n20\nalloc 7\n81\nfree 7\n91\nfree 6\n21")]

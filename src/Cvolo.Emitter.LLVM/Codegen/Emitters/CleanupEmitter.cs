@@ -69,6 +69,69 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 	}
 
 	/// <summary>
+	/// Physical flags for one activation. They alias only when the
+	/// checked emission contract excludes acquired-but-unpublished exits.
+	/// </summary>
+	internal readonly record struct HeapActivation(LLVMValueRef Backing, LLVMValueRef Value)
+	{
+		internal bool IsAtomic => Backing.Handle == Value.Handle;
+	}
+
+	/// <summary>
+	/// Creates one entry-initialized flag for atomic owners or an
+	/// independent acquisition flag for a split formation contract.
+	/// Repeated source emission must use the same physical representation.
+	/// </summary>
+	internal HeapActivation GetOrCreateHeapActivation(FunctionCodegenContext function, string name, bool independentPublication)
+	{
+		var value = GetOrCreateLiveFlag(function, name);
+		if (function.IndependentBackingFlags.TryGetValue(name, out var existing))
+		{
+			if (!independentPublication)
+				throw new InvalidOperationException("Heap activation representation changed.");
+
+			return new HeapActivation(existing, value);
+		}
+
+		if (!independentPublication)
+			return new HeapActivation(value, value);
+
+		var backing = memory.BuildEntryAlloca(LLVMTypeRef.Int1, $"backing_{SanitizeFlagName(name)}");
+		memory.BuildEntryStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 0), backing);
+		function.IndependentBackingFlags.Add(name, backing);
+		return new HeapActivation(backing, value);
+	}
+
+	/// <summary>
+	/// Records acquired storage before formation. An atomic activation
+	/// becomes observable only at publication; it needs no extra store.
+	/// </summary>
+	internal void RecordHeapReservation(HeapActivation activation)
+	{
+		if (!activation.IsAtomic)
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 1), activation.Backing);
+	}
+
+	/// <summary>
+	/// Publishes the fully formed value after its initializing stores.
+	/// </summary>
+	internal void PublishHeapValue(HeapActivation activation)
+	{
+		Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 1), activation.Value);
+	}
+
+	/// <summary>
+	/// Discharges both responsibilities on a verified transfer, without
+	/// destroying the value or releasing the transferred allocation.
+	/// </summary>
+	internal void TransferHeapBacking(FunctionCodegenContext function, string name)
+	{
+		SetLiveFlag(function, name, false);
+		if (function.IndependentBackingFlags.TryGetValue(name, out var backing))
+			Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, 0), backing);
+	}
+
+	/// <summary>
 	/// Runs <paramref name="body"/> only when the runtime liveness flag for <paramref name="path"/>
 	/// is true. When no flag exists the body runs unconditionally, preserving prior behavior for
 	/// projections that never participate in conditional ownership flow.
@@ -332,11 +395,9 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 			var isHeap = function.HeapAllocatedVars.Contains(name);
 			if (isHeap && hasFlag)
 			{
-				// The current source adapter publishes an entire heap
-				// declaration atomically. Its existing flag therefore
-				// represents both guards; no additional bit is necessary.
-				var flag = function.LiveFlags[name];
-				EmitGuardedHeapCleanup(flag, flag,
+				var value = function.LiveFlags[name];
+				var backing = function.IndependentBackingFlags.GetValueOrDefault(name, value);
+				EmitGuardedHeapCleanup(backing, value,
 					() => EmitScopeValueDestruction(function, name, ptrAlloc, type, true),
 					() => EmitHeapBackingRelease(ptrAlloc, type));
 				continue;

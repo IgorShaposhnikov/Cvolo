@@ -82,6 +82,13 @@ internal sealed class FunctionCodegenContext
 	public Dictionary<string, LLVMValueRef> LiveFlags { get; } = [];
 
 	/// <summary>
+	/// Extra acquisition flags are required only when backing can exist
+	/// independently of whole-value publication. Atomic declarations
+	/// reuse their ordinary whole-live flag.
+	/// </summary>
+	internal Dictionary<string, LLVMValueRef> IndependentBackingFlags { get; } = [];
+
+	/// <summary>
 	/// Per-element liveness flag arrays for owned fixed arrays, keyed by the array root name.
 	/// Each value is an alloca of <c>[N x i1]</c> where N is the element count; element i is true
 	/// when element i currently holds a live owned value. Lets the array destructor loop and
