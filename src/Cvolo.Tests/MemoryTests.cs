@@ -1,5 +1,9 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
+using Cvolo.Emitter.LLVM;
+using Cvolo.Emitter.LLVM.Codegen;
+using Cvolo.Emitter.LLVM.Codegen.Emitters;
+using LLVMSharp.Interop;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
@@ -70,12 +74,83 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The physical cleanup primitive must distinguish acquisition from
+	/// publication, while atomic source owners retain a single guard.
+	/// Repeated cleanup observes the same discharged runtime state.
+	/// </summary>
+	[Theory]
+	[InlineData("atomic", 2, 2)]
+	[InlineData("conditional", 4, 2)]
+	[InlineData("reserved", 2, 0)]
+	public void HeapCleanupGuardsPreserveIndependentState(string mode, int branches, int destructions)
+	{
+		var llvm = LLVMContextRef.Global;
+		var module = llvm.CreateModuleWithName("heap_cleanup_guards");
+		var builder = llvm.CreateBuilder();
+		try
+		{
+			module.DataLayout = "e-p:64:64";
+			var codegen = new CodegenContext(llvm, module, builder, new TargetLayout());
+			var memory = new MemoryEmitter(codegen);
+			var cleanup = new CleanupEmitter(codegen, memory);
+			var markerType = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, Array.Empty<LLVMTypeRef>(), false);
+			var destroy = module.AddFunction("destroy_value", markerType);
+			var release = module.AddFunction("release_backing", markerType);
+			var signature = LLVMTypeRef.CreateFunction(LLVMTypeRef.Void, new[] { LLVMTypeRef.Int1, LLVMTypeRef.Int1 }, false);
+			var function = module.AddFunction("run", signature);
+			builder.PositionAtEnd(function.AppendBasicBlock("entry"));
+			var backing = memory.BuildEntryAlloca(LLVMTypeRef.Int1, "backing");
+			builder.BuildStore(function.GetParam(0), backing);
+			LLVMValueRef? value = null;
+			if (mode == "atomic")
+			{
+				value = backing;
+			}
+			else if (mode == "conditional")
+			{
+				value = memory.BuildEntryAlloca(LLVMTypeRef.Int1, "published");
+				builder.BuildStore(function.GetParam(1), value.Value);
+			}
+
+			for (var iteration = 0; iteration < 2; iteration++)
+			{
+				cleanup.EmitGuardedHeapCleanup(backing, value,
+					() => builder.BuildCall2(markerType, destroy, Array.Empty<LLVMValueRef>(), ""),
+					() => builder.BuildCall2(markerType, release, Array.Empty<LLVMValueRef>(), ""));
+			}
+
+			builder.BuildRetVoid();
+			module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+			var ir = module.PrintToString();
+			Assert.Equal(branches, Regex.Matches(ir, @"\bbr i1\b").Count);
+			Assert.Equal(destructions, Regex.Matches(ir, @"\bcall void @destroy_value\(").Count);
+			Assert.Equal(2, Regex.Matches(ir, @"\bcall void @release_backing\(").Count);
+			Assert.Equal(2, Regex.Matches(ir, @"store i1 false, ptr %backing\b").Count);
+			Assert.Equal(mode == "conditional" ? 2 : 0, Regex.Matches(ir, @"store i1 false, ptr %published\b").Count);
+
+			if (mode == "conditional")
+			{
+				// Every acquired path reaches release; only the nested
+				// publication branch can reach the destructor.
+				Assert.Matches(@"heap_backing_live_do[^:]*:\s*(?:;[^\r\n]*)?\s*%[^\r\n]+ = load i1, ptr %published", ir);
+				Assert.Matches(@"heap_value_live_after[^:]*:\s*(?:;[^\r\n]*)?\s*call void @release_backing\(", ir);
+			}
+		}
+		finally
+		{
+			builder.Dispose();
+			module.Dispose();
+		}
+	}
+
+	/// <summary>
 	/// Observe the physical allocation and release identities in the
 	/// generated O0 program, independently of destructor output and MIR
 	/// projection assertions. Only the test runtime symbols are renamed;
 	/// the real CRT allocator still performs every allocation and release.
 	/// </summary>
 	[Theory]
+	[InlineData("BoundHeapLoops", "alloc 1\nfree 1\nalloc 2\nfree 2\nalloc 3\nfree 3\nalloc 4\nfree 4\nalloc 5\nfree 5\nalloc 6\nfree 6\nalloc 7\nfree 7\nalloc 8\nfree 8\nalloc 9\nfree 9\nalloc 10\nfree 10")]
 	[InlineData("DirectHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\n90\nfree 3\nfree 2\n10\nalloc 4\nalloc 5\nalloc 6\n90\nfree 6\nfree 4\n20")]
 	[InlineData("InferredTryHeapReturnCleanup", "alloc 1\nalloc 2\nalloc 3\nalloc 4\n70\nfree 4\nalloc 5\n80\nfree 5\n90\nfree 3\nfree 2\n10\nalloc 6\nalloc 7\nalloc 8\nalloc 9\n70\nfree 9\nalloc 10\n80\nfree 10\n90\nfree 8\nfree 6\n20")]
 	[InlineData("PartialOpaqueHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n91\nfree 4\n21\nalloc 5\nalloc 6\n20\nalloc 7\n81\nfree 7\n91\nfree 6\n21")]
