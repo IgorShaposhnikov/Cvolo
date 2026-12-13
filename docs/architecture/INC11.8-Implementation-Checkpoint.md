@@ -11,6 +11,14 @@ The CLI driver, package compiler and execution-mode test harness independently a
 
 No new VerifiedModule capability is introduced here. Post-binding foreach lowering, managed session publication, semantic parity, and verified production cutover remain open. Local compilation and test execution are unavailable in the editing environment; successor CI is required.
 
+## M1 shared post-binding expansion and import checks
+
+[CI run 49107617213](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49107617213) at `0dd7b894382799630f5c2d900cd224643c41b855` succeeded in all twelve jobs, verifying the prebinding consolidation. The single-reference descriptor successor `cd2e0c8ba17a7c32f4b43c0546ba8c3c319a605d` is published under CI #49109071494.
+
+Move the duplicated post-binding foreach/try source expansion into `Binder.LowerExecutableSources`. Keep the existing rewriter, selected bindings, generated binary registration, external-unit skip and file-context transfer. Both clients now preserve package-template membership for the rewritten unit, as Pack already did; CLI previously left that membership on the pre-expansion unit. This is an identity bookkeeping correction, not new source syntax or a semantic lowering algorithm. Pack still captures API, global ownership and ABI facts before expansion. The CLI check-only gate remains where it was: final check/compile parity requires verified generated operations, not simply moving an AST rewriter.
+
+`Binder.BindAndValidateImports` also gives CLI, Pack and tooling the same existing bind/import-ABI validation sequence with unchanged observer and recovery contracts. Raw binding is retained for isolated semantic tests. `ForEachTests.SharedExecutableExpansionPreservesBindingAndMembership` checks actual selected array lowering, synthesized expression bindings and source/export/template identity. Successor tests are pending; neither this consolidation nor the previous one publishes a VerifiedModule.
+
 ## Initial consumer and authority ledger (actual source, not completion)
 
 | Current producer/consumer (baseline paths relative to src/) | Current fact | Required replacement / remaining gate |

@@ -1,10 +1,70 @@
 using System.ComponentModel;
+using Cvolo.Analysis;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
+using Cvolo.Core.AST.Statements;
+using Cvolo.Core.Diagnostics;
+using Cvolo.Syntax.Antlr;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests;
 
 public sealed class ForEachTests : CompilerTestBase
 {
+	/// <summary>
+	/// The shared executable expansion uses the already selected array
+	/// iteration and registers new index-loop operations. Source and
+	/// export membership follow the new unit, while external units keep
+	/// their identity and original registrations.
+	/// </summary>
+	[Fact]
+	public void SharedExecutableExpansionPreservesBindingAndMembership()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var context = new CompilationContext("int Calculate() { int[3] values = { 1, 2, 3 }; var int sum = 0; foreach (val item in values) { sum = sum + item; } return sum; }", "iteration.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(context));
+		binder.Context.FileContexts.Add(unit, context);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+
+		var original = Assert.Single(prepared);
+		Assert.Single(Descendants(original).OfType<ForEachStatementSyntax>());
+		var externalContext = new CompilationContext("int External() { return 1; }", "external.cvl");
+		var external = Assert.IsType<CompilationUnitSyntax>(parser.Parse(externalContext));
+		binder.Context.ExternalPackageUnits.Add(external);
+		binder.Context.FileContexts.Add(external, externalContext);
+		var tracked = new HashSet<CompilationUnitSyntax> { original };
+		binder.Context.PackageTemplateUnits.Add(original);
+
+		var lowered = binder.LowerExecutableSources([original, external], tracked);
+		var expanded = lowered[0];
+		Assert.NotSame(original, expanded);
+		Assert.Empty(Descendants(expanded).OfType<ForEachStatementSyntax>());
+		var loop = Assert.Single(Descendants(expanded).OfType<ForStatementSyntax>());
+		Assert.True(binder.Context.ResolvedBinaryExpressions.ContainsKey(Assert.IsType<BinaryExpressionSyntax>(loop.Condition)));
+		Assert.True(binder.Context.ResolvedBinaryExpressions.ContainsKey(Assert.IsType<BinaryExpressionSyntax>(loop.Increment)));
+		Assert.Same(context, binder.Context.FileContexts[expanded]);
+		Assert.False(binder.Context.FileContexts.ContainsKey(original));
+		Assert.Same(expanded, Assert.Single(tracked));
+		Assert.Same(expanded, Assert.Single(binder.Context.PackageTemplateUnits));
+		Assert.Same(external, lowered[1]);
+		Assert.Same(externalContext, binder.Context.FileContexts[external]);
+
+		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
+		{
+			yield return node;
+			foreach (var child in node.GetChildren())
+			{
+				foreach (var descendant in Descendants(child))
+				{
+					yield return descendant;
+				}
+			}
+		}
+	}
+
 	[Theory]
 	[InlineData("ArrayBasic", "10,20,30,40,50,")]
 	[InlineData("SliceBasic", "7,8,9,10,")]

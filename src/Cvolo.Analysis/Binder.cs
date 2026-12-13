@@ -3,6 +3,7 @@ using Cvolo.Analysis.Passes;
 using Cvolo.Analysis.Passes.Declaration;
 using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Queries;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Observability.Abstractions;
@@ -75,6 +76,59 @@ public sealed class Binder
 		}
 
 		return prepared;
+	}
+
+	/// <summary>
+	/// Performs the existing post-binding executable source expansion.
+	/// All clients use the same selected call, constructor and try bindings
+	/// and register every synthesized binary operation. External API units
+	/// stay untouched; rewritten units retain their source registration
+	/// and optional export membership. This remains an AST compatibility
+	/// stage until verified MIR replaces executable source expansion.
+	/// </summary>
+	public List<CompilationUnitSyntax> LowerExecutableSources(IReadOnlyList<CompilationUnitSyntax> units, ISet<CompilationUnitSyntax>? trackedUnits = null)
+	{
+		var rewriter = new ForeachLoweringRewriter(binary =>
+			_context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
+			_context.TransferLoweredCallableBinding, _context.TransferLoweredConstructorBinding, _context.GetExecutableTry, _context.GetExecutableCatchStatements);
+		var lowered = new List<CompilationUnitSyntax>(units.Count);
+		foreach (var unit in units)
+		{
+			if (_context.ExternalPackageUnits.Contains(unit))
+			{
+				lowered.Add(unit);
+				continue;
+			}
+
+			var expanded = (CompilationUnitSyntax)rewriter.Rewrite(unit);
+			if (_context.FileContexts.TryGetValue(unit, out var file))
+			{
+				_context.FileContexts[expanded] = file;
+				_context.FileContexts.Remove(unit);
+			}
+
+			if (trackedUnits?.Remove(unit) == true)
+				trackedUnits.Add(expanded);
+
+			if (_context.PackageTemplateUnits.Remove(unit))
+				_context.PackageTemplateUnits.Add(expanded);
+
+			lowered.Add(expanded);
+		}
+
+		return lowered;
+	}
+
+	/// <summary>
+	/// Binds the selected source environment and checks reconstructed
+	/// callable ABI contracts against the imported producer evidence.
+	/// Recovery and executable clients share this sequence; raw binding
+	/// remains available for isolated semantic tests.
+	/// </summary>
+	public void BindAndValidateImports(IReadOnlyList<CompilationUnitSyntax> units, ICompilerObserver? observer = null, string? parentOperationId = null)
+	{
+		Bind(units, observer ?? NoopCompilerObserver.Instance, parentOperationId);
+		_context.ValidateImportedAbiContracts();
 	}
 
 	/// <summary>
