@@ -154,6 +154,12 @@ internal sealed class FunctionCodegenContext
 	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialHeapReturnUnresolved { get; set; }
 
 	/// <summary>
+	/// Partial returns that must execute on their original conditional
+	/// alternatives, even though both share the same cleanup obligations.
+	/// </summary>
+	public IReadOnlySet<ReturnStatementSyntax>? PartialSplitConditionalReturns { get; set; }
+
+	/// <summary>
 	/// Ordered backing releases of direct verified source jumps. Missing
 	/// sites still use the explicitly bounded compatibility route.
 	/// </summary>

@@ -107,6 +107,12 @@ public sealed record VerifiedHeapCleanupPlan(IReadOnlyDictionary<ReturnStatement
 	public IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>? PartialTerminalUnresolved { get; init; }
 
 	/// <summary>
+	/// Conditional source returns with two verified terminal alternatives
+	/// sharing the same partial release and unresolved program.
+	/// </summary>
+	public IReadOnlySet<ReturnStatementSyntax>? PartialSplitConditionalReturns { get; init; }
+
+	/// <summary>
 	/// Active unresolved backing owners on the final direct jump edge.
 	/// Intermediate cleanup boundaries have separate obligations.
 	/// </summary>

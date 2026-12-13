@@ -505,19 +505,7 @@ internal sealed class StatementEmitter(
 
 		if (selection?.ElseBackings is { } otherwise)
 		{
-			if (ret.Expression is not TernaryExpressionSyntax conditional)
-				throw new InvalidOperationException("Conditional backing plan has no selected return condition.");
-
-			var condition = emitExpression(conditional.Condition);
-			var function = Builder.InsertBlock.Parent;
-			var thenBlock = function.AppendBasicBlock("backing_return_then");
-			var elseBlock = function.AppendBasicBlock("backing_return_else");
-			Builder.BuildCondBr(condition, thenBlock, elseBlock);
-
-			Builder.PositionAtEnd(thenBlock);
-			EmitReturnValue(ret, conditional.ThenExpression, selection.Backings, selection.ReleasedBackings);
-			Builder.PositionAtEnd(elseBlock);
-			EmitReturnValue(ret, conditional.ElseExpression, otherwise, selection.ElseReleasedBackings);
+			EmitConditionalBackingReturn(ret, selection.Backings, selection.ReleasedBackings, otherwise, selection.ElseReleasedBackings);
 			return;
 		}
 
@@ -536,7 +524,39 @@ internal sealed class StatementEmitter(
 				throw new InvalidOperationException("Unresolved backing disposition does not match acquired owner storage.");
 		}
 
+		if (Function.PartialSplitConditionalReturns?.Contains(ret) == true)
+		{
+			if (releases is null || Function.PartialHeapReturnReleases is null)
+				throw new InvalidOperationException("Conditional partial return has no checked release program.");
+
+			EmitConditionalBackingReturn(ret, null, releases, null, releases);
+			return;
+		}
+
 		EmitReturnValue(ret, ret.Expression, selection?.Backings, releases);
+	}
+
+	/// <summary>
+	/// Evaluates the condition once and keeps the original terminal arms.
+	/// Partial plans supply no selected transfer on either arm.
+	/// </summary>
+	private void EmitConditionalBackingReturn(ReturnStatementSyntax ret,
+		IReadOnlyList<VariableDeclarationSyntax>? thenBackings, IReadOnlyList<VariableDeclarationSyntax>? thenReleases,
+		IReadOnlyList<VariableDeclarationSyntax>? elseBackings, IReadOnlyList<VariableDeclarationSyntax>? elseReleases)
+	{
+		if (ret.Expression is not TernaryExpressionSyntax conditional)
+			throw new InvalidOperationException("Conditional backing plan has no selected return condition.");
+
+		var condition = emitExpression(conditional.Condition);
+		var function = Builder.InsertBlock.Parent;
+		var thenBlock = function.AppendBasicBlock("backing_return_then");
+		var elseBlock = function.AppendBasicBlock("backing_return_else");
+		Builder.BuildCondBr(condition, thenBlock, elseBlock);
+
+		Builder.PositionAtEnd(thenBlock);
+		EmitReturnValue(ret, conditional.ThenExpression, thenBackings, thenReleases);
+		Builder.PositionAtEnd(elseBlock);
+		EmitReturnValue(ret, conditional.ElseExpression, elseBackings, elseReleases);
 	}
 
 	/// <summary>

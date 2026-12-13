@@ -71,6 +71,56 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Both physical conditional terminals must retain identical ordered
+	/// partial obligations. Missing or differing evidence cannot publish
+	/// a shared source program or mark either terminal covered.
+	/// </summary>
+	[Fact]
+	public void PrivateConditionalTerminalsRequireMatchingDispositions()
+	{
+		var (_, context) = AnalyzeProject("Memory/PrivateConditionalDispositionCleanup.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Build");
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true,
+			splitConditionalReturns: true);
+		var source = builder.Build(declaration, callable);
+		Assert.True(source is not null, builder.CaptureFailure);
+		var effects = MirCallEffects.Analyze(context);
+		var verified = MirLowerer.InferPrivateBackingReleases(source!.Body, effects, out var failure, out var dispositions);
+		Assert.True(verified.HasValue, failure);
+		var graph = verified.Value.Graph;
+		var releases = verified.Value.Releases;
+		var terminals = graph.Blocks.Where(block => block.Terminator is MirReturn)
+			.Select(block => new MirExitSite(block.Id, null)).ToArray();
+		Assert.Equal(2, terminals.Length);
+		var projected = new HashSet<MirExitSite>();
+		var projection = Cvolo.Analysis.BindingContext.ProjectPrivateTerminalDispositions(source, graph, releases, dispositions, projected);
+		Assert.True(projection.HasValue);
+		Assert.True(projected.SetEquals(terminals));
+		var returned = Assert.Single(projection.Value.SplitReturns);
+		Assert.Equal("unrelated", Assert.Single(projection.Value.Releases[returned]).Name);
+		Assert.Equal(new[] { "second", "first" }, projection.Value.Unresolved[returned].Select(owner => owner.Name));
+
+		projected.Clear();
+		Assert.Null(Cvolo.Analysis.BindingContext.ProjectPrivateTerminalDispositions(source, graph,
+			releases.Remove(terminals[0]), dispositions, projected));
+		Assert.Empty(projected);
+		var changed = dispositions.SetItem(terminals[0], dispositions[terminals[0]]
+			.Where(owner => owner.Kind != MirBackingDispositionKind.Unresolved).ToImmutableArray());
+		Assert.Null(Cvolo.Analysis.BindingContext.ProjectPrivateTerminalDispositions(source, graph, releases, changed, projected));
+		Assert.Empty(projected);
+
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
+		Assert.Same(returned, Assert.Single(plan.PartialSplitConditionalReturns!));
+		Assert.Empty(plan.Returns);
+		Assert.Equal("unrelated", Assert.Single(plan.PartialTerminalReleases![returned]).Name);
+	}
+
+	/// <summary>
 	/// A verified graph with no releasable backing still identifies the
 	/// active reservation. It cannot manufacture a transfer receipt.
 	/// </summary>

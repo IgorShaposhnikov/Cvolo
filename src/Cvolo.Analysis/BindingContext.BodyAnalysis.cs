@@ -609,6 +609,7 @@ public sealed partial class BindingContext
 	{
 		MirCallEffects? effects = null;
 		ScalarHirBuilder.Publication? privateReleaseInput = null;
+		ScalarHirBuilder.Publication? privateConditionalInput = null;
 		_privateReleaseInputs.Remove(declaration);
 		var attempt = TryInfer(splitConditionalReturns: false, splitPredecessorReturns: false);
 		var hasConditional = ContainsConditionalReturn(declaration.Body);
@@ -624,12 +625,17 @@ public sealed partial class BindingContext
 
 		if (attempt is not { } verified || ProjectVerifiedHeapReturns(verified.Publication, verified.Graph) is not { } plan)
 		{
-			if (privateReleaseInput is { } input)
+			if (privateReleaseInput is not null || privateConditionalInput is not null)
 			{
-				// A body without explicit calls can still have a joined
-				// return origin and independent backing obligations.
+				// Prefer an explicitly checked conditional projection when
+				// both arms have identical obligations. Otherwise retain
+				// the original unsplit private proof when available.
 				effects ??= MirCallEffects.Analyze(this);
-				if (MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
+				if (privateConditionalInput is { } conditional
+					&& ProjectPrivateBackingReleases(conditional, effects, declaration) is not null)
+					_privateReleaseInputs[declaration] = conditional;
+				else if (privateReleaseInput is { } input
+					&& MirLowerer.InferPrivateBackingReleases(input.Body, effects) is not null)
 					_privateReleaseInputs[declaration] = input;
 			}
 
@@ -659,8 +665,13 @@ public sealed partial class BindingContext
 			if (body.Operations.Any(operation => operation is HirCall or HirForeach { Selection.Enumerator: not null }))
 				effects ??= MirCallEffects.Analyze(this);
 
-			if (!splitConditionalReturns && !splitPredecessorReturns)
-				privateReleaseInput = provisional with { Body = body };
+			if (!splitPredecessorReturns)
+			{
+				if (splitConditionalReturns)
+					privateConditionalInput = provisional with { Body = body };
+				else
+					privateReleaseInput = provisional with { Body = body };
+			}
 
 			if (MirLowerer.InferBackingTransfers(body, effects) is not { } inferred)
 				return null;
@@ -1082,31 +1093,11 @@ public sealed partial class BindingContext
 		if (dispositions.Count != releases.Count)
 			return null;
 
-		var returns = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
-		var unresolved = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
 		var projectedExits = new HashSet<MirExitSite>();
-		foreach (var block in graph.Blocks)
-		{
-			if (block.Terminator is MirReturn returned)
-			{
-				if (returned.SourceReturn is not { } site || !input.HeapReturnSites.TryGetValue(site, out var identity)
-					|| identity.Arm != ScalarHirBuilder.HeapReturnArm.Single || identity.PredecessorStatements is not null
-					|| ProjectPrivateEdgeReleases(input, releases, new MirExitSite(block.Id, null)) is not { } owners
-					|| !returns.TryAdd(identity.Syntax, owners)
-					|| !dispositions.TryGetValue(new MirExitSite(block.Id, null), out var terminal))
-					return null;
+		if (ProjectPrivateTerminalDispositions(input, graph, releases, dispositions, projectedExits) is not { } terminals)
+			return null;
 
-				var unknown = terminal.Where(owner => owner.Kind == MirBackingDispositionKind.Unresolved)
-					.Select(owner => input.HeapOwners[owner.Local]).ToImmutableArray();
-				if (!unresolved.TryAdd(identity.Syntax, unknown))
-					return null;
-
-				projectedExits.Add(new MirExitSite(block.Id, null));
-			}
-		}
-
-		if (returns.Count != input.HeapReturnSites.Count || returns.Count != input.Body.Operations.OfType<HirReturn>().Count()
-			|| ProjectVerifiedDirectJumps(input, graph, releases, dispositions, projectedExits) is not { } jumps
+		if (ProjectVerifiedDirectJumps(input, graph, releases, dispositions, projectedExits) is not { } jumps
 			|| ProjectVerifiedScopeCompletions(input, graph, releases, dispositions, projectedExits) is not { } completions
 			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases, dispositions, projectedExits) is not { } boundaries
 			|| !CoversPrivateBackingExits(releases, dispositions, projectedExits))
@@ -1115,10 +1106,85 @@ public sealed partial class BindingContext
 		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
 			jumps.Releases, completions, boundaries)
 		{
-			PartialTerminalReleases = returns.ToImmutable(),
-			PartialTerminalUnresolved = unresolved.ToImmutable(),
+			PartialTerminalReleases = terminals.Releases,
+			PartialTerminalUnresolved = terminals.Unresolved,
+			PartialSplitConditionalReturns = terminals.SplitReturns,
 			PartialDirectJumpUnresolved = jumps.Unresolved
 		};
+	}
+
+	/// <summary>
+	/// Projects every physical terminal. Two conditional arms may share a
+	/// source cleanup program only when both independently checked ordered
+	/// release and unresolved sets agree. Predecessor replay is not admitted.
+	/// </summary>
+	internal static (IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>> Releases,
+		IReadOnlyDictionary<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>> Unresolved,
+		IReadOnlySet<ReturnStatementSyntax> SplitReturns)? ProjectPrivateTerminalDispositions(
+		ScalarHirBuilder.Publication input, MirBody graph, IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions, HashSet<MirExitSite> projectedExits)
+	{
+		if (!ReferenceEquals(graph.SourceRevision, input.Body.Revision))
+			return null;
+
+		var returns = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
+		var unresolved = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, IReadOnlyList<VariableDeclarationSyntax>>(ReferenceEqualityComparer.Instance);
+		var arms = new Dictionary<ReturnStatementSyntax, HashSet<ScalarHirBuilder.HeapReturnArm>>(ReferenceEqualityComparer.Instance);
+		var terminals = new HashSet<HirOperationId>();
+		var sites = new HashSet<MirExitSite>();
+		foreach (var block in graph.Blocks)
+		{
+			if (block.Terminator is not MirReturn returned)
+				continue;
+
+			var exit = new MirExitSite(block.Id, null);
+			if (returned.SourceReturn is not { } site || !input.HeapReturnSites.TryGetValue(site, out var identity)
+				|| !terminals.Add(site) || identity.PredecessorStatements is not null
+				|| ProjectPrivateEdgeReleases(input, releases, exit) is not { } owners
+				|| !dispositions.TryGetValue(exit, out var active)
+				|| active.Any(owner => !input.HeapOwners.ContainsKey(owner.Local)
+					|| owner.Kind is not (MirBackingDispositionKind.Release or MirBackingDispositionKind.Unresolved)))
+				return null;
+
+			var unknown = active.Where(owner => owner.Kind == MirBackingDispositionKind.Unresolved)
+				.Select(owner => input.HeapOwners[owner.Local]).ToImmutableArray();
+			if (!arms.TryGetValue(identity.Syntax, out var alternatives))
+			{
+				alternatives = [];
+				arms.Add(identity.Syntax, alternatives);
+				returns.Add(identity.Syntax, owners);
+				unresolved.Add(identity.Syntax, unknown);
+			}
+			else if (!returns[identity.Syntax].SequenceEqual(owners, ReferenceEqualityComparer.Instance)
+				|| !unresolved[identity.Syntax].SequenceEqual(unknown, ReferenceEqualityComparer.Instance))
+			{
+				return null;
+			}
+
+			if (!alternatives.Add(identity.Arm))
+				return null;
+
+			sites.Add(exit);
+		}
+
+		if (terminals.Count != input.HeapReturnSites.Count || terminals.Count != input.Body.Operations.OfType<HirReturn>().Count())
+			return null;
+
+		var split = ImmutableHashSet.CreateBuilder<ReturnStatementSyntax>(ReferenceEqualityComparer.Instance);
+		foreach (var (syntax, alternatives) in arms)
+		{
+			if (alternatives.Count == 1 && alternatives.Contains(ScalarHirBuilder.HeapReturnArm.Single))
+				continue;
+
+			if (alternatives.Count != 2 || !alternatives.Contains(ScalarHirBuilder.HeapReturnArm.Then)
+				|| !alternatives.Contains(ScalarHirBuilder.HeapReturnArm.Else) || syntax.Expression is not TernaryExpressionSyntax)
+				return null;
+
+			split.Add(syntax);
+		}
+
+		projectedExits.UnionWith(sites);
+		return (returns.ToImmutable(), unresolved.ToImmutable(), split.ToImmutable());
 	}
 
 	/// <summary>
