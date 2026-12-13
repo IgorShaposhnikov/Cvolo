@@ -37,14 +37,14 @@ internal static class MirCleanupActivationVerifier
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false, MirControlFlow? flow = null,
 		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null,
 		ImmutableHashSet<HirLocalId>? privateReleaseCandidates = null, ImmutableHashSet<MirValueId>? confinedCallLoans = null,
-		Dictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>? privateDispositions = null)
+		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		flow ??= MirControlFlow.Create(body);
 		if (flow is null)
 			return false;
 		var exits = new Dictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>();
-		var dispositions = privateDispositions is null ? null : new Dictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>();
+		var dispositions = backingDispositions is null ? null : new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 		var trackedStorage = scopes.Values.SelectMany(scope => scope.OwnedCleanup).ToImmutableHashSet();
 		var parameters = body.Locals.Where(local => local.IsParameter && trackedStorage.Contains(local.Id))
 			.Select(local => local.Id).ToImmutableHashSet();
@@ -378,11 +378,11 @@ internal static class MirCleanupActivationVerifier
 			exitCleanup = exits.Where(pair => !pair.Value.IsEmpty).ToImmutableDictionary();
 		}
 
-		if (privateDispositions is not null && dispositions is not null)
+		if (backingDispositions is not null && dispositions is not null)
 		{
 			foreach (var (site, owners) in dispositions)
 			{
-				privateDispositions.Add(site, owners);
+				backingDispositions.Add(site, owners);
 			}
 		}
 
@@ -397,6 +397,7 @@ internal static class MirCleanupActivationVerifier
 			bool checksLifetime, ref ImmutableHashSet<HirLocalId> storage, ref ImmutableDictionary<HirLocalId, Backing> backings)
 		{
 			var activeBackings = dispositions is null ? null : backings;
+			ImmutableHashSet<HirLocalId>? transferred = null;
 			if (privateReleaseCandidates is not null)
 			{
 				// Candidates have no exposed backing in the checked graph.
@@ -451,6 +452,7 @@ internal static class MirCleanupActivationVerifier
 					return false;
 				}
 
+				transferred = roots;
 				backings = backings.RemoveRange(roots);
 			}
 			else
@@ -460,7 +462,7 @@ internal static class MirCleanupActivationVerifier
 					return false;
 			}
 
-			return RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage, ref backings, activeBackings)
+			return RecordExit(new MirExitSite(block.Id, null), returned.ExitedScopes, ref storage, ref backings, activeBackings, transferred)
 				&& storage.IsEmpty && backings.IsEmpty;
 		}
 
@@ -564,10 +566,11 @@ internal static class MirCleanupActivationVerifier
 		// Exit lists are compared even when empty: the same physical exit
 		// must not silently collapse different activation obligations.
 		bool RecordExit(MirExitSite site, ImmutableArray<HirRegionId> exited, ref ImmutableHashSet<HirLocalId> storage,
-			ref ImmutableDictionary<HirLocalId, Backing> backings, ImmutableDictionary<HirLocalId, Backing>? terminalBackings = null)
+			ref ImmutableDictionary<HirLocalId, Backing> backings, ImmutableDictionary<HirLocalId, Backing>? terminalBackings = null,
+			ImmutableHashSet<HirLocalId>? transferred = null)
 		{
 			var obligations = ImmutableArray.CreateBuilder<MirLocalCleanup>();
-			var ownerDispositions = dispositions is null ? null : ImmutableArray.CreateBuilder<MirPrivateBackingDisposition>();
+			var ownerDispositions = dispositions is null ? null : ImmutableArray.CreateBuilder<MirBackingDisposition>();
 			foreach (var scope in exited)
 			{
 				foreach (var local in scopes[scope].OwnedCleanup)
@@ -579,9 +582,25 @@ internal static class MirCleanupActivationVerifier
 					var heap = body.Locals[local.Ordinal].IsHeapAllocated;
 					if (ownerDispositions is not null && heap && (terminalBackings ?? backings).TryGetValue(local, out var active))
 					{
-						var kind = privateReleaseCandidates!.Contains(local) && active.Published
-							? MirPrivateBackingDispositionKind.Release : MirPrivateBackingDispositionKind.Unresolved;
-						ownerDispositions.Add(new MirPrivateBackingDisposition(local, active.Reservation, kind));
+						MirBackingDispositionKind kind;
+						if (privateReleaseCandidates is not null)
+						{
+							kind = privateReleaseCandidates.Contains(local) && active.Published
+								? MirBackingDispositionKind.Release : MirBackingDispositionKind.Unresolved;
+						}
+						else if (transferred?.Contains(local) == true)
+						{
+							kind = MirBackingDispositionKind.Transfer;
+						}
+						else
+						{
+							if (!backings.ContainsKey(local))
+								return false;
+
+							kind = MirBackingDispositionKind.Release;
+						}
+
+						ownerDispositions.Add(new MirBackingDisposition(local, active.Reservation, kind));
 					}
 
 					if (heap && !backings.ContainsKey(local))

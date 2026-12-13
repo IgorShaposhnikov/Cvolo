@@ -286,6 +286,14 @@ The existing activation solver records every active exiting heap reservation in 
 
 This successor is unverified, prepared after the emitter identity check. Full exact transfer receipts, explicit unresolved source projection, conditional activation and legacy retirement remain open. No existing release expectation or physical behavior was changed.
 
+## S6 exact transfer dispositions
+
+[CI #1012](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49139172031) at `8e8a9f605b3af9f2b224b01653c5eebbf3612d4a` succeeded in all fourteen jobs. Emitter identity successor `fedda3901f3587f4e13f0f69aca3b32fe6559574` is published. The private disposition successor is still prepared.
+
+Extend the same optional activation evidence from the partial query to exact symbolic and final elaborated verification. A Transfer is recorded only for the verified return roots after the existing exact reservation comparison; other active reservations leaving scope retain their ordinary Release disposition. Unresolved remains exclusive to the private query. The shared evidence type is named MirBackingDisposition accordingly. Final verification publishes evidence only if the exact exit plan and cleanup elaboration also pass. The source adapter consumes that same final verification result and cross-checks every terminal reservation against the elaborated release operations and verified return transfer selection; it does not re-run a separate solver. Existing converged-return tests now compare reservation identities for both dispositions and reject forged claims without publishing any evidence.
+
+This successor is prepared atop the unverified private-disposition commit. It does not claim a complete proof for unsupported or conditional activation families, nor retire the compatibility path. No release expectation was relaxed.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

@@ -57,10 +57,10 @@ public sealed class MirBackingTests : CompilerTestBase
 
 		var owners = dispositions[site];
 		Assert.Equal(source.HeapOwners.Count, owners.Length);
-		Assert.Equal(expected, string.Join(",", owners.Where(owner => owner.Kind == MirPrivateBackingDispositionKind.Release)
+		Assert.Equal(expected, string.Join(",", owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release)
 			.Select(owner => source.HeapOwners[owner.Local].Name)));
 		var unresolved = source.HeapOwners.Values.Select(owner => owner.Name).Except(expected.Split(',')).OrderBy(name => name, StringComparer.Ordinal);
-		Assert.Equal(unresolved, owners.Where(owner => owner.Kind == MirPrivateBackingDispositionKind.Unresolved)
+		Assert.Equal(unresolved, owners.Where(owner => owner.Kind == MirBackingDispositionKind.Unresolved)
 			.Select(owner => source.HeapOwners[owner.Local].Name).OrderBy(name => name, StringComparer.Ordinal));
 		Assert.All(owners, owner =>
 		{
@@ -282,19 +282,31 @@ public sealed class MirBackingTests : CompilerTestBase
 	{
 		var (_, graph) = Lower($"Memory/{fixture}.cvl", function);
 		var scopes = graph.Scopes.ToDictionary(scope => scope.Id);
-		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out var actual));
+		var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		Assert.True(MirCleanupActivationVerifier.TryAnalyze(graph, scopes, out var actual, backingDispositions: dispositions));
 		Assert.Equal(graph.ExitCleanup.Count, actual.Count);
 		Assert.All(graph.ExitCleanup, pair => Assert.Equal(pair.Value.ToArray(), actual[pair.Key].ToArray()));
 
 		foreach (var block in graph.Blocks.Where(candidate => candidate.Terminator is MirReturn))
 		{
 			var returned = Assert.IsType<MirReturn>(block.Terminator);
+			var owners = dispositions[new MirExitSite(block.Id, null)];
+			Assert.DoesNotContain(owners, owner => owner.Kind == MirBackingDispositionKind.Unresolved);
+			Assert.Equal(owners.Length, owners.Select(owner => owner.Local).Distinct().Count());
+			Assert.Equal(returned.TransferredBackings.OrderBy(place => place.Block.Ordinal).ThenBy(place => place.Ordinal),
+				owners.Where(owner => owner.Kind == MirBackingDispositionKind.Transfer).Select(owner => owner.Reservation)
+					.OrderBy(place => place.Block.Ordinal).ThenBy(place => place.Ordinal));
+			Assert.Equal(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Reservation),
+				owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => (MirPlaceId?)owner.Reservation));
+
 			var released = Assert.Single(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Take(1));
 			var reservation = released.Reservation!.Value;
 			var forged = returned with { TransferredBackings = returned.TransferredBackings.Add(reservation) };
 			var invalid = graph with { Blocks = graph.Blocks.SetItem(block.Id.Ordinal, block with { Terminator = forged }) };
-			Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalid, scopes, out var rejected));
+			var rejectedDispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			Assert.False(MirCleanupActivationVerifier.TryAnalyze(invalid, scopes, out var rejected, backingDispositions: rejectedDispositions));
 			Assert.Empty(rejected);
+			Assert.Empty(rejectedDispositions);
 		}
 	}
 

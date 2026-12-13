@@ -86,7 +86,8 @@ internal sealed class MirLowerer
 	/// cleanup selection and final elaborated verification then use the
 	/// same evidence. Stale or unrelated input retains opaque barriers.
 	/// </summary>
-	internal static MirLoweringResult Lower(HirBodyResult input, MirCallEffects? effects = null)
+	internal static MirLoweringResult Lower(HirBodyResult input, MirCallEffects? effects = null,
+		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
 		if (input is HirUnavailableBody unavailable)
 			return new MirUnavailableBody(MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable);
@@ -115,7 +116,7 @@ internal sealed class MirLowerer
 
 			graph = graph with { ExitCleanup = exitCleanup, DropRecipes = MirDropRecipes.Create(graph, effects) };
 			graph = new MirCleanupElaboration(graph, effects).Elaborate();
-			if (!MirStructuralVerifier.IsValid(graph, effects))
+			if (!MirStructuralVerifier.IsValid(graph, effects, backingDispositions))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Elaborated graph failed structural verification.");
 
 			return new MirLoweredBody(graph);
@@ -240,9 +241,9 @@ internal sealed class MirLowerer
 	/// </summary>
 	internal static (MirBody Graph, ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> Releases)? InferPrivateBackingReleases(
 		HirBody source, MirCallEffects? effects, out string? failure,
-		out ImmutableDictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>> dispositions)
+		out ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
 	{
-		dispositions = ImmutableDictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>.Empty;
+		dispositions = ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>.Empty;
 		failure = null;
 		if (effects is null)
 		{
@@ -265,7 +266,7 @@ internal sealed class MirLowerer
 		try
 		{
 			var graph = new MirLowerer(source).Build();
-			var checkedDispositions = new Dictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>();
+			var checkedDispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 			if (!MirStructuralVerifier.TryVerifyPrivateBackingReleases(graph, effects.ForBackingInferenceCaller(source), out var releases, checkedDispositions))
 			{
 				failure = "Provisional MIR failed independent private backing verification.";

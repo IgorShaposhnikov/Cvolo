@@ -27,13 +27,26 @@ internal static class MirStructuralVerifier
 	/// Rechecks a graph against optional verified source effect evidence.
 	/// Ordinary standalone verification retains opaque-call barriers.
 	/// </summary>
-	internal static bool IsValid(MirBody body, MirCallEffects? effects)
+	internal static bool IsValid(MirBody body, MirCallEffects? effects,
+		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
-		return TryVerifySymbolic(body, out var expected, elaborated: true, effects: effects) && body.ExitCleanup is not null
-			&& expected.Count == body.ExitCleanup.Count
-			&& expected.All(pair => body.ExitCleanup.TryGetValue(pair.Key, out var actual)
+		var checkedDispositions = backingDispositions is null ? null : new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+		if (!TryVerifySymbolic(body, out var expected, elaborated: true, effects: effects, backingDispositions: checkedDispositions)
+			|| body.ExitCleanup is null || expected.Count != body.ExitCleanup.Count
+			|| !expected.All(pair => body.ExitCleanup.TryGetValue(pair.Key, out var actual)
 				&& !actual.IsDefault && pair.Value.SequenceEqual(actual))
-			&& new MirCleanupElaboration(body, effects).IsValid();
+			|| !new MirCleanupElaboration(body, effects).IsValid())
+			return false;
+
+		if (checkedDispositions is not null)
+		{
+			foreach (var (site, owners) in checkedDispositions)
+			{
+				backingDispositions!.Add(site, owners);
+			}
+		}
+
+		return true;
 	}
 
 	/// <summary>
@@ -42,9 +55,10 @@ internal static class MirStructuralVerifier
 	/// immutable exit plan, so deleting or changing a plan cannot pass.
 	/// </summary>
 	internal static bool TryVerifySymbolic(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup, bool elaborated = false,
-		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null)
+		MirCallEffects? effects = null, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers = null,
+		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
-		return TryVerifySymbolicCore(body, out exitCleanup, elaborated, effects, inferredTransfers, privateRelease: false);
+		return TryVerifySymbolicCore(body, out exitCleanup, elaborated, effects, inferredTransfers, privateRelease: false, backingDispositions: backingDispositions);
 	}
 
 	/// <summary>
@@ -62,7 +76,7 @@ internal static class MirStructuralVerifier
 	/// </summary>
 	internal static bool TryVerifyPrivateBackingReleases(MirBody body, MirCallEffects effects,
 		out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> releases,
-		Dictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>? dispositions = null)
+		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? dispositions = null)
 	{
 		releases = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.AllowsUnsafe || body.ConstructorOwner is not null || body.DestructorOwner is not null || body.NativeExport is not null
@@ -82,7 +96,7 @@ internal static class MirStructuralVerifier
 		if (instructions.Any(instruction => instruction is MirGlobalAddress))
 			return false;
 
-		return TryVerifySymbolicCore(body, out releases, false, effects, null, privateRelease: true, privateDispositions: dispositions);
+		return TryVerifySymbolicCore(body, out releases, false, effects, null, privateRelease: true, backingDispositions: dispositions);
 
 		// Incoming references cannot designate allocations that have not
 		// yet been acquired by this invocation. Raw and owning parameters
@@ -987,7 +1001,7 @@ internal static class MirStructuralVerifier
 	/// </summary>
 	private static bool TryVerifySymbolicCore(MirBody body, out ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>> exitCleanup,
 		bool elaborated, MirCallEffects? effects, Dictionary<MirBlockId, ImmutableArray<MirPlaceId>>? inferredTransfers,
-		bool privateRelease, Dictionary<MirExitSite, ImmutableArray<MirPrivateBackingDisposition>>? privateDispositions = null)
+		bool privateRelease, Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
 	{
 		exitCleanup = ImmutableDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>.Empty;
 		if (body.NativeIntegerBits is not (32 or 64) || body.Signature.Callable.IsDependent
@@ -1214,7 +1228,7 @@ internal static class MirStructuralVerifier
 			return false;
 
 		if (!privateRelease)
-			return MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers);
+			return MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, backingDispositions: backingDispositions);
 
 		if (effects is null)
 			return false;
@@ -1225,12 +1239,12 @@ internal static class MirStructuralVerifier
 		{
 			var expanded = PrivateReleaseCandidates(body, effects, confinedLoans);
 			if (!expanded.SetEquals(strict)
-				&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, expanded, confinedLoans, privateDispositions))
+				&& MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, expanded, confinedLoans, backingDispositions))
 				return true;
 		}
 
 		// Unproved confinement must not discard previously checked releases.
-		return !strict.IsEmpty && MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, strict, privateDispositions: privateDispositions);
+		return !strict.IsEmpty && MirCleanupActivationVerifier.TryAnalyze(body, scopes, out exitCleanup, elaborated, flow, effects, inferredTransfers, strict, backingDispositions: backingDispositions);
 
 		/// <summary>
 		/// By-value tagged observations may participate in the partial

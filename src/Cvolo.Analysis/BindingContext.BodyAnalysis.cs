@@ -950,7 +950,9 @@ public sealed partial class BindingContext
 		{
 			var plan = GetDirectHeapReturnPlan(declaration)!;
 			var publication = _hirBodies[declaration];
-			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects) is MirLoweredBody lowered
+			var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
+			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
+				&& MatchesVerifiedTerminalDispositions(lowered.Body, dispositions)
 				&& ProjectVerifiedHeapReturns(publication, lowered.Body, plan) is { } projection
 				&& ProjectVerifiedDirectJumps(publication, lowered.Body) is { } jumps
 				&& ProjectVerifiedScopeCompletions(publication, lowered.Body) is { } completions
@@ -993,6 +995,31 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
+	/// A complete terminal projection must agree with the active
+	/// reservations verified by the solver and the elaborated cleanup.
+	/// Unresolved dispositions are never admitted to this projection.
+	/// </summary>
+	private static bool MatchesVerifiedTerminalDispositions(MirBody graph,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> dispositions)
+	{
+		foreach (var block in graph.Blocks)
+		{
+			if (block.Terminator is not MirReturn returned)
+				continue;
+
+			if (!dispositions.TryGetValue(new MirExitSite(block.Id, null), out var owners)
+				|| owners.Any(owner => owner.Kind == MirBackingDispositionKind.Unresolved)
+				|| !owners.Where(owner => owner.Kind == MirBackingDispositionKind.Transfer).Select(owner => owner.Reservation)
+					.ToHashSet().SetEquals(returned.TransferredBackings)
+				|| !owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => (MirPlaceId?)owner.Reservation)
+					.SequenceEqual(returned.CleanupOperations.Where(step => step.Step.Kind == MirDropStepKind.ReleaseBacking).Select(step => step.Reservation)))
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
 	/// Maps independently verified releases to unsplit source exits.
 	/// No returned owner is selected and the provisional graph is not
 	/// published. Every nonempty edge must have an executable source site.
@@ -1007,7 +1034,7 @@ public sealed partial class BindingContext
 		foreach (var (site, owners) in dispositions)
 		{
 			if (!releases.TryGetValue(site, out var obligations)
-				|| !owners.Where(owner => owner.Kind == MirPrivateBackingDispositionKind.Release).Select(owner => owner.Local)
+				|| !owners.Where(owner => owner.Kind == MirBackingDispositionKind.Release).Select(owner => owner.Local)
 					.SequenceEqual(obligations.Where(owner => owner.ReleasesBacking).Select(owner => owner.Local))
 				|| owners.Any(owner => !input.HeapOwners.ContainsKey(owner.Local)
 					|| graph.Blocks[owner.Reservation.Block.Ordinal].Instructions[owner.Reservation.Ordinal] is not MirHeapReserve reservation
