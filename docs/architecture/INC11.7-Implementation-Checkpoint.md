@@ -204,6 +204,14 @@ Under 11.7 §§25.3, 29.1 and 41.4, extend the existing direct slot reaching-wri
 
 PrivateDescriptorReplacementCleanup checks a copied earlier version after replacement and a confined earlier version followed by an opaque use of the replacement. Independent expected terminal releases are unrelated,second,independent and unrelated,independent respectively, with separate graph, publication, O0/O3 and physical identity oracles. No existing expectations or source permissions are changed. CI #1003 was cancelled with thirteen successful jobs; at preparation CI #1004 remained in progress. This successor is unverified.
 
+## S6 projected descriptor replacement
+
+[CI #1004](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49123714445) at `ac0f633780d3f6d07f5663dc74bf26674fd40b71` succeeded in all fourteen jobs. This establishes the preceding multi-reference and scalar sibling store tests. Whole descriptor replacement `198f4bb736efeea0d0516e674870eeef84cead2d` was published under CI #1005.
+
+Under 11.7 §§25.3, 29.1 and 41.4, refine the existing reaching-write index from slot to slot plus logical reference leaf. Direct whole or projected non-owning descriptor stores define only the mapped leaves; each projected read uses its matching preceding writer or CFG may-set, preserving the earlier value and unrelated sibling. The same conservative all-writer fallback applies per leaf, and unsupported address consumers invalidate the entire private slot. No new ownership flow domain, indirect update or reference-field rebind permission is introduced. Origin and activation verification remain mandatory.
+
+PrivateProjectedDescriptorStoreCleanup uses the same backing in two descriptor fields, then replaces only one with a distinct backing. A saved copy and the untouched sibling must continue to observe the first backing, and an opaque use of the replacement must not block the confined sibling's release. Independent terminal release sets remain unrelated,second,independent and unrelated,independent. New exact native traces are 10,162,11 and 40,30,199,31; physical release identities remain those of the whole replacement fixture. All prior oracles are unchanged. This successor is unverified; arbitrary projected reference rebinds, tagged transport, captures and complete per-owner dispositions remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

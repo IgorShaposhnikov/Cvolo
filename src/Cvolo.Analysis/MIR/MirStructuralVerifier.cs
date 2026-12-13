@@ -281,9 +281,9 @@ internal static class MirStructuralVerifier
 	/// sensitive cleanup paths retain the conservative all-writer relation.
 	/// Ordinary same-scope reference block arguments and closed reference
 	/// descriptors share a component-sensitive complete-use relation. A descriptor slot
-	/// admits initialization, whole-slot replacement, copies, direct field
-	/// reads and scalar sibling stores. Projected reference writes, address
-	/// escape, captures, general aggregates and cleanup
+	/// admits initialization, direct whole and projected descriptor replacement,
+	/// copies, field reads and scalar sibling stores. Indirect reference writes,
+	/// address escape, captures, general aggregates and cleanup
 	/// continuation arguments remain barriers. Ordinary origin and
 	/// activation checks still apply.
 	/// </summary>
@@ -297,9 +297,9 @@ internal static class MirStructuralVerifier
 		var initializers = body.Blocks.SelectMany(block => block.Instructions).OfType<MirInitialize>().ToLookup(initialize => initialize.Local);
 		slots.RemoveWhere(slot => initializers[slot].Count() != 1);
 
-		var reads = new Dictionary<HirLocalId, List<MirValueId>>();
-		var localSources = new Dictionary<MirValueId, MirValueId>();
-		var lastWrites = new Dictionary<(MirBlockId Block, HirLocalId Slot), MirValueId>();
+		var reads = new Dictionary<HirLocalId, List<(MirValueId Value, int ValueLeaf, int SlotLeaf)>>();
+		var localSources = new Dictionary<(MirValueId Value, int Leaf), (MirValueId Value, int Leaf)>();
+		var lastWrites = new Dictionary<(MirBlockId Block, HirLocalId Slot, int Leaf), (MirValueId Value, int Leaf)>();
 		var storageBegins = new HashSet<(MirBlockId Block, HirLocalId Slot)>();
 		var storageScopes = body.Blocks.SelectMany(block => block.Instructions.OfType<MirStorageBegin>()
 			.Select(begin => (begin.Local, block.Scope))).ToLookup(begin => begin.Local, begin => begin.Scope);
@@ -310,9 +310,9 @@ internal static class MirStructuralVerifier
 
 		foreach (var block in body.Blocks)
 		{
-			// A block-local write dominates its following reads of the
-			// same private slot. Record exit writes for predecessor queries.
-			var writes = new Dictionary<HirLocalId, MirValueId>();
+			// A block-local write defines only the selected logical leaves.
+			// Record exit writes per leaf for predecessor queries.
+			var writes = new Dictionary<(HirLocalId Slot, int Leaf), (MirValueId Value, int Leaf)>();
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
@@ -321,9 +321,20 @@ internal static class MirStructuralVerifier
 					if (MirReferenceOrigins.CarriesOrigin(body, read.Type))
 					{
 						var loaded = new MirValueId(block.Id, ordinal);
-						uses.Add(loaded);
-						if (writes.TryGetValue(slot, out var written))
-							localSources.Add(loaded, written);
+						if (MirDirectPlace.Resolve(body, read.Place) is not { } direct
+							|| MapSlotComponents(slot, loaded, FieldPrefix(direct)) is not { } mapping)
+						{
+							slots.Remove(slot);
+						}
+						else
+						{
+							foreach (var (slotLeaf, valueLeaf) in mapping)
+							{
+								uses.Add((loaded, valueLeaf, slotLeaf));
+								if (writes.TryGetValue((slot, slotLeaf), out var written))
+									localSources.Add((loaded, valueLeaf), written);
+							}
+						}
 					}
 				}
 				else if (instruction is MirFieldAddress field && IsDescriptorField(field))
@@ -331,7 +342,7 @@ internal static class MirStructuralVerifier
 					// Formation alone does not expose the descriptor slot.
 					// All actual consumers are checked below.
 				}
-				else if (instruction is not MirStore store || !IsDescriptorScalarStore(store) && WholeDescriptorStoreSlot(store) is null)
+				else if (instruction is not MirStore store || !IsDescriptorScalarStore(store) && DescriptorStorePlace(store) is null)
 				{
 					if (instruction is not MirRebindReference rebind || Slot(rebind.Slot) is not { } destinationSlot
 						|| !slots.Contains(destinationSlot))
@@ -341,21 +352,24 @@ internal static class MirStructuralVerifier
 				switch (instruction)
 				{
 					case MirStorageBegin begin:
-						writes.Remove(begin.Local);
+						foreach (var key in writes.Keys.Where(key => key.Slot == begin.Local).ToArray())
+						{
+							writes.Remove(key);
+						}
 						if (slots.Contains(begin.Local))
 							storageBegins.Add((block.Id, begin.Local));
 						break;
 
 					case MirInitialize initialize when slots.Contains(initialize.Local):
-						writes[initialize.Local] = initialize.Value;
+						RecordWrite(writes, initialize.Local, initialize.Value, []);
 						break;
 
 					case MirRebindReference binding when Slot(binding.Slot) is { } rebound && slots.Contains(rebound):
-						writes[rebound] = binding.Value;
+						RecordWrite(writes, rebound, binding.Value, []);
 						break;
 
-					case MirStore replacement when WholeDescriptorStoreSlot(replacement) is { } replaced:
-						writes[replaced] = replacement.Value;
+					case MirStore replacement when DescriptorStorePlace(replacement) is { } replaced:
+						RecordWrite(writes, replaced.Local, replacement.Value, FieldPrefix(replaced));
 						break;
 
 					case MirDeferCaptureAddress capture:
@@ -375,15 +389,15 @@ internal static class MirStructuralVerifier
 			}
 
 			ExcludeSlots(MirOperandUses.Places(block.Terminator));
-			foreach (var (slot, written) in writes)
+			foreach (var (key, written) in writes)
 			{
-				lastWrites.Add((block.Id, slot), written);
+				lastWrites.Add((block.Id, key.Slot, key.Leaf), written);
 			}
 		}
 
 		// Missing evidence retains every static writer. A read before a
 		// local write may still have an exact incoming set on the CFG.
-		var incomingSources = new Dictionary<MirValueId, HashSet<MirValueId>>();
+		var incomingSources = new Dictionary<(MirValueId Value, int Leaf), HashSet<(MirValueId Value, int Leaf)>>();
 		if (body.CleanupActions.IsEmpty)
 		{
 			foreach (var slot in slots)
@@ -392,11 +406,12 @@ internal static class MirStructuralVerifier
 					continue;
 
 				var scope = storageScopes[slot].Single();
-				foreach (var loaded in reads[slot])
+				foreach (var (loaded, valueLeaf, slotLeaf) in reads[slot])
 				{
-					if (!localSources.ContainsKey(loaded) && !BeginsBeforeRead(loaded, slot)
-						&& FindIncomingWrites(loaded.Block, slot, scope) is { Count: > 0 } sources)
-						incomingSources.Add(loaded, sources);
+					var component = (loaded, valueLeaf);
+					if (!localSources.ContainsKey(component) && !BeginsBeforeRead(loaded, slot)
+						&& FindIncomingWrites(loaded.Block, slot, slotLeaf, scope) is { Count: > 0 } sources)
+						incomingSources.Add(component, sources);
 				}
 			}
 		}
@@ -426,15 +441,15 @@ internal static class MirStructuralVerifier
 						break;
 
 					case MirInitialize initialize when slots.Contains(initialize.Local):
-						AddSlotTransport(initialize.Local, initialize.Value);
+						AddSlotTransport(initialize.Local, initialize.Value, []);
 						break;
 
 					case MirRebindReference rebind when Slot(rebind.Slot) is { } slot && slots.Contains(slot):
-						AddSlotTransport(slot, rebind.Value);
+						AddSlotTransport(slot, rebind.Value, []);
 						break;
 
-					case MirStore replacement when WholeDescriptorStoreSlot(replacement) is { } replaced:
-						AddSlotTransport(replaced, replacement.Value);
+					case MirStore replacement when DescriptorStorePlace(replacement) is { } replaced:
+						AddSlotTransport(replaced.Local, replacement.Value, FieldPrefix(replaced));
 						break;
 
 					case MirQualifyReference qualify:
@@ -518,27 +533,79 @@ internal static class MirStructuralVerifier
 			&& body.Blocks[component.Value.Block.Ordinal].Instructions[component.Value.Ordinal] is MirBorrow)
 			.Select(component => component.Value).ToImmutableHashSet();
 
-		void AddSlotTransport(HirLocalId slot, MirValueId written)
+		/// <summary>
+		/// Map each selected slot leaf to the matching evaluated value
+		/// leaf using logical field ordinals. A partial write cannot
+		/// define an unselected sibling.
+		/// </summary>
+		List<(int SlotLeaf, int ValueLeaf)>? MapSlotComponents(HirLocalId slot, MirValueId value, ImmutableArray<int> prefix)
 		{
-			foreach (var loaded in reads[slot])
+			var slotPaths = LoanPaths(body.Locals[slot.Ordinal].Type);
+			var valuePaths = ValuePaths(value);
+			if (slotPaths is null || valuePaths is null)
+				return null;
+
+			var mapping = new List<(int SlotLeaf, int ValueLeaf)>();
+			for (var leaf = 0; leaf < valuePaths.Count; leaf++)
 			{
-				if (localSources.TryGetValue(loaded, out var source))
+				var selected = slotPaths.FindIndex(path => path.SequenceEqual(prefix.Concat(valuePaths[leaf])));
+				if (selected < 0)
+					return null;
+
+				mapping.Add((selected, leaf));
+			}
+
+			var expected = slotPaths.Count(path => path.Take(prefix.Length).SequenceEqual(prefix));
+			return mapping.Count == expected && expected > 0 ? mapping : null;
+		}
+
+		ImmutableArray<int> FieldPrefix(MirDirectPlace direct)
+		{
+			return direct.Projections.Select(projection => projection.Ordinal).ToImmutableArray();
+		}
+
+		void RecordWrite(Dictionary<(HirLocalId Slot, int Leaf), (MirValueId Value, int Leaf)> writes,
+			HirLocalId slot, MirValueId written, ImmutableArray<int> prefix)
+		{
+			if (MapSlotComponents(slot, written, prefix) is not { } mapping)
+			{
+				slots.Remove(slot);
+				return;
+			}
+
+			foreach (var (slotLeaf, valueLeaf) in mapping)
+			{
+				writes[(slot, slotLeaf)] = (written, valueLeaf);
+			}
+		}
+
+		void AddSlotTransport(HirLocalId slot, MirValueId written, ImmutableArray<int> prefix)
+		{
+			if (MapSlotComponents(slot, written, prefix) is not { } mapping)
+			{
+				blocked.UnionWith(Components(written));
+				return;
+			}
+
+			foreach (var (slotLeaf, valueLeaf) in mapping)
+			{
+				var source = (written, valueLeaf);
+				foreach (var (loaded, loadedLeaf, readSlotLeaf) in reads[slot])
 				{
-					if (source != written)
+					if (readSlotLeaf != slotLeaf)
 						continue;
-				}
-				else if (incomingSources.TryGetValue(loaded, out var incoming) && !incoming.Contains(written))
-					continue;
 
-				var read = (MirRead)body.Blocks[loaded.Block.Ordinal].Instructions[loaded.Ordinal];
-				var direct = MirDirectPlace.Resolve(body, read.Place);
-				if (direct is null || direct.Local != slot || direct.Projections.Any(projection => projection.Kind != MirProjectionKind.Field))
-				{
-					blocked.UnionWith(Components(written));
-					continue;
-				}
+					var target = (loaded, loadedLeaf);
+					if (localSources.TryGetValue(target, out var preceding))
+					{
+						if (preceding != source)
+							continue;
+					}
+					else if (incomingSources.TryGetValue(target, out var incoming) && !incoming.Contains(source))
+						continue;
 
-				Connect(written, loaded, direct.Projections.Select(projection => projection.Ordinal).ToImmutableArray(), []);
+					transports.Add((source, target));
+				}
 			}
 		}
 
@@ -554,9 +621,9 @@ internal static class MirStructuralVerifier
 		// the last direct writer on each path. Repeated nodes need not be
 		// expanded twice: this is a finite may-set of static value sites,
 		// not a claim about a particular dynamic loop iteration.
-		HashSet<MirValueId>? FindIncomingWrites(MirBlockId target, HirLocalId slot, HirRegionId scope)
+		HashSet<(MirValueId Value, int Leaf)>? FindIncomingWrites(MirBlockId target, HirLocalId slot, int leaf, HirRegionId scope)
 		{
-			var result = new HashSet<MirValueId>();
+			var result = new HashSet<(MirValueId Value, int Leaf)>();
 			var visited = new HashSet<MirBlockId>();
 			var pending = new Queue<MirBlockId>();
 			if (!AddPredecessors(target))
@@ -567,7 +634,7 @@ internal static class MirStructuralVerifier
 				if (!visited.Add(current))
 					continue;
 
-				if (lastWrites.TryGetValue((current, slot), out var written))
+				if (lastWrites.TryGetValue((current, slot, leaf), out var written))
 				{
 					result.Add(written);
 					continue;
@@ -731,19 +798,20 @@ internal static class MirStructuralVerifier
 		}
 
 		/// <summary>
-		/// A whole-value write to a private descriptor slot defines its
-		/// next evaluated version. Projected writes and address escape
-		/// remain barriers; copies retain the version read previously.
+		/// Whole and projected writes of a closed descriptor define only
+		/// the reference leaves of the exact direct destination. Indirect,
+		/// indexed and reference-slot writes remain outside this seam.
 		/// </summary>
-		HirLocalId? WholeDescriptorStoreSlot(MirStore store)
+		MirDirectPlace? DescriptorStorePlace(MirStore store)
 		{
-			if (Instruction(store.Place) is not MirLocalAddress address || !slots.Contains(address.Local)
-				|| !IsLoanDescriptor(address.Type)
+			if (MirDirectPlace.Resolve(body, store.Place) is not { } direct || !slots.Contains(direct.Local)
+				|| !IsLoanDescriptor(direct.RootType) || direct.Projections.Any(projection => projection.Kind != MirProjectionKind.Field)
+				|| Instruction(store.Place) is not MirPlaceInstruction destination || !IsLoanDescriptor(destination.Type)
 				|| body.Blocks[store.Value.Block.Ordinal].Instructions[store.Value.Ordinal] is not MirValueInstruction value
-				|| !value.Type.Equals(address.Type))
+				|| !value.Type.Equals(destination.Type))
 				return null;
 
-			return address.Local;
+			return direct;
 		}
 
 		/// <summary>
