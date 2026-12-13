@@ -1600,6 +1600,10 @@ internal sealed class StatementEmitter(
 			|| owners.Any(owner => !Function.MatchesHeapOwner(owner)
 				|| !Function.Locals.ContainsKey(owner.Name) || !Function.LiveFlags.ContainsKey(owner.Name))
 			|| completion.ReleasedBackings.Any(owner => !Function.MatchesHeapOwner(owner))
+			|| completion.UnresolvedBackings.Any(owner => !Function.MatchesHeapOwner(owner)
+				|| !identities.Contains(owner, ReferenceEqualityComparer.Instance))
+			|| completion.UnresolvedBackings.Distinct(ReferenceEqualityComparer.Instance).Count() != completion.UnresolvedBackings.Count
+			|| completion.UnresolvedBackings.Intersect(completion.ReleasedBackings, ReferenceEqualityComparer.Instance).Any()
 			|| identities.Any(owner => !ReferenceEquals(plans.GetValueOrDefault(owner), completion)))
 			throw new InvalidOperationException("Verified normal cleanup does not match acquired lexical owners.");
 

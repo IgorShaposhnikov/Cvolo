@@ -569,6 +569,7 @@ public sealed class MemoryTests : CompilerTestBase
 		var groups = plan.NormalScopeReleases.Values.Select(completion => string.Join(",", completion.ReleasedBackings.Select(owner => owner.Name)))
 			.Distinct(StringComparer.Ordinal).OrderBy(group => group, StringComparer.Ordinal);
 		Assert.Equal(expectedScopes, string.Join(";", groups));
+		Assert.All(plan.NormalScopeReleases.Values, completion => Assert.Empty(completion.UnresolvedBackings));
 		Assert.Equal(expectedJumps, plan.DirectJumpReleases.Count);
 		if (expectedJumps != 0)
 		{
@@ -1123,6 +1124,7 @@ public sealed class MemoryTests : CompilerTestBase
 		Assert.Equal("exposed", scope.Key.Name);
 		Assert.Same(scope.Key, Assert.Single(scope.Value.Owners));
 		Assert.Empty(scope.Value.ReleasedBackings);
+		Assert.Same(scope.Key, Assert.Single(scope.Value.UnresolvedBackings));
 	}
 
 	/// <summary>

@@ -121,4 +121,12 @@ public sealed record VerifiedHeapCleanupBoundary(IReadOnlyList<VariableDeclarati
 /// Only ReleasedBackings authorizes destruction of backing storage.
 /// </summary>
 public sealed record VerifiedHeapScopeCompletion(IReadOnlyList<VariableDeclarationSyntax> Owners,
-	IReadOnlyList<VariableDeclarationSyntax> ReleasedBackings);
+	IReadOnlyList<VariableDeclarationSyntax> ReleasedBackings)
+{
+	/// <summary>
+	/// Active unresolved reservations on this normal completion, not the
+	/// complement of releases among all declarations in the lexical scope.
+	/// Complete verified scopes have no unresolved reservations.
+	/// </summary>
+	public IReadOnlyList<VariableDeclarationSyntax> UnresolvedBackings { get; init; } = [];
+}

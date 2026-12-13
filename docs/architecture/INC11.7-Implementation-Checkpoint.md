@@ -302,6 +302,14 @@ Preserve the active unresolved owner identities on every partial source terminal
 
 The existing descriptor publication tests now independently require the unresolved declaration identities (selected, and exposed in Mixed) and disjoint release sets; the empty scope regression verifies the nested unresolved owner is not in the terminal set. This successor is prepared after the exact transfer disposition commit and remains unverified. Nonterminal unresolved projection, complete consumer migration and blanket compatibility retirement remain open.
 
+## S6 normal scope unresolved reservation projection
+
+At preparation CI #1014 at `58bcb0c457a6ec7ead111583de924497d77200da` has passed the build, with compiler shards still running. This successor is based on the prepared terminal unresolved projection `4cfcfd9004adf0d01e26ba24736e72e6c92a4843`; neither successor is claimed verified.
+
+Normal lexical completions now retain unresolved active declaration identities from the same checked activation dispositions, not the complement of release selections among all lexical declarations. All shared completion edges must agree on the unresolved identities as well as the existing release identities; mismatches conservatively reject the partial projection. Full projections remain unchanged. The emitter checks the canonical source identities, disjointness and uniqueness before consuming the existing release list. No new release or transfer permission is derived from unresolved state.
+
+The explicit empty-scope regression requires the unresolved identity to match the original nested declaration, while the existing private lexical exit theory requires no unresolved owners in the wholly released scopes. No existing native or physical expectations are changed. Direct jump and routed unresolved identities, conditional activation, broader release proofs and legacy retirement remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
