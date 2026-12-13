@@ -75,6 +75,10 @@ jobs:
             name: Compiler tests (7/8)
           - shard: 8
             name: Compiler tests (8/8)
+          - suite: Base
+            name: Base tests
+          - suite: Observability
+            name: Observability tests
           - suite: Std
             name: Std tests
           - suite: Packaging
@@ -162,6 +166,22 @@ jobs:
             '' >> $env:GITHUB_STEP_SUMMARY
             $lines | Sort-Object | ForEach-Object { "- $_" >> $env:GITHUB_STEP_SUMMARY }
           }
+
+      - name: Run Base and Observability test suites
+        if: matrix.suite == 'Base' || matrix.suite == 'Observability'
+        shell: pwsh
+        env:
+          TEST_SUITE: ${{ matrix.suite }}
+        run: |
+          $suite = $env:TEST_SUITE
+          $project = "src/Cvolo.Tests.$suite/Cvolo.Tests.$suite.csproj"
+          $resultsDirectory = Join-Path $env:GITHUB_WORKSPACE "TestResults/$suite"
+          dotnet test $project -c Release --no-build --nologo --logger "console;verbosity=minimal" --logger "trx;LogFileName=suite.trx" --results-directory $resultsDirectory -- RunConfiguration.TestSessionTimeout=1800000
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [xml]$results = Get-Content (Join-Path $resultsDirectory 'suite.trx') -Raw
+          $counters = $results.SelectSingleNode("//*[local-name()='Counters']")
+          if ($null -eq $counters -or [int]$counters.executed -eq 0) { throw "No tests executed in $suite suite." }
+          "$suite : $($counters.total) discovered, $($counters.executed) executed, $($counters.passed) passed, $($counters.failed) failed, $($counters.notExecuted) not executed" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Run Cvolo.Tests.Std
         if: matrix.suite == 'Std'

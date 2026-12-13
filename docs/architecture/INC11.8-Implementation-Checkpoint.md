@@ -19,6 +19,10 @@ Move the duplicated post-binding foreach/try source expansion into `Binder.Lower
 
 `Binder.BindAndValidateImports` also gives CLI, Pack and tooling the same existing bind/import-ABI validation sequence with unchanged observer and recovery contracts. Raw binding is retained for isolated semantic tests. `ForEachTests.SharedExecutableExpansionPreservesBindingAndMembership` checks actual selected array lowering, synthesized expression bindings and source/export/template identity. Successor tests are pending; neither this consolidation nor the previous one publishes a VerifiedModule.
 
+## M0 retained suite execution coverage
+
+`src/Cvolo.slnx` already includes `Cvolo.Tests.Base` and `Cvolo.Tests.Observability`, but the existing CI matrix compiled those projects without a test execution job. Add both as independent matrix entries using the same Windows runner, Release build, .NET SDK, timeout and artifact conventions. The test result file must exist and report nonzero executed tests; retain the discovery/execution/pass/fail/not-executed counts in the job summary and the TRX artifact. All existing compiler shards, tooling, std and package jobs remain unchanged. This makes the ordinary matrix fourteen jobs; the first execution is pending, not a measured baseline or full M6 target-matrix claim.
+
 ## Initial consumer and authority ledger (actual source, not completion)
 
 | Current producer/consumer (baseline paths relative to src/) | Current fact | Required replacement / remaining gate |
