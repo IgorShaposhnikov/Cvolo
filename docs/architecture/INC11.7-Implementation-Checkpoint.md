@@ -84,6 +84,14 @@ The independent release query previously required a nonempty direct field path f
 
 [CI #986](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49090986141) at `f820ae525cac951eb918e8e88cd0b880e1527203` passed eleven jobs; compiler shard 1/8 reported 934 passed, five failed, zero skipped. All five failures originate in `PrivateWholeObjectLoanCleanup`: `alias` is a reserved lexer token (`ALIAS`), causing CVL4004 before any new cleanup behavior can be tested. Rename the local to `storedLoan` without changing operations, expected release identities or native output. This is a fixture correction, not evidence that the whole-object proof has passed.
 
+## S6 confined reference slot transport
+
+[CI #985](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49017513677) at `45896970c35472fc1620368c857b9fcc98b9dff3` succeeded in all twelve jobs (compiler shard 1/8: 934 passed, zero failed or skipped). `f820ae525cac951eb918e8e88cd0b880e1527203` was published; its fixture correction is recorded above. Whole-object proof verification remains pending.
+
+The existing confinement query now follows reference qualification, exact reborrow and direct reads of a nonparameter reference slot with one static initializer and no other address use or deferred capture. Backward propagation of any disallowed use rejects the whole incoming transport chain, including uses in loops and cleanup blocks. Forward reachability from admitted heap loans selects the specific borrow sites; the existing fixed-point origin, lifetime and backing activation verification remains authoritative. No rebind, aggregate or edge-argument transport is admitted. This is a complete-use-set restriction, not a new liveness analysis or a claim of general retention safety.
+
+The intentional cleanup delta in `PrivateWholeObjectLoanCleanup.Mixed` is the additional release of the already existing `stored` allocation (physical free 6, between frees 8 and 5). The prior confined direct-call proof did not discharge that obligation because the handle was stored; 11.7 per-owner cleanup requires release once confinement is proved. Its source and observable scalar/destructor output are unchanged. `StoredOpaque` adds both a stored mutable loan passed only to a checked call and a second stored loan with an opaque invocation; the latter must still be excluded, with exact native and physical traces. New evidence awaits CI. Rebinding, general captures, nonlocal storage and other transport families remain open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
