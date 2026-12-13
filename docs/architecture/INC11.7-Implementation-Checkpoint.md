@@ -170,6 +170,10 @@ Add stage-specific diagnostic evidence without changing the admission predicate:
 
 [CI run 49116806322](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49116806322) failed solution builds before test execution: CS1061 in MirBackingTests.cs, because HirLocal deliberately does not store a source variable name. Use the existing provisional publication HeapOwners map, keyed by the exact HirLocalId from the verified cleanup step, to compare the independently expected source owner identities. This is test-only; no proof condition or oracle changes. The underlying Mixed rejection is still unlocated.
 
+## S6 HIR operand accounting correction
+
+[CI run 49117796871, compiler shard 8](https://github.com/IgorShaposhnikov/Cvolo/actions/runs/49117796871/job/151091967557) locates the Mixed failure in frozen HIR structural verification (888 passed, one failed, zero skipped). The reference-field initializer check uses `Use(load.Place)` and `Use(field.Receiver)` even though the earlier HirLoad and HirFieldPlace cases already account for those evaluation edges. `Use` increments the corresponding operand counts; the final exactly-once operation-use check therefore rejects this valid body. Inspect the already verified operations through GetOperation instead, without introducing additional use edges. The initializer type and admitted direct local field shape, earlier operand checks, lexical verification and exactly-once invariant remain unchanged. The existing independent HIR/MIR test and all original native and physical release expectations are retained. Successful execution is still required; further MIR rejection remains possible.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

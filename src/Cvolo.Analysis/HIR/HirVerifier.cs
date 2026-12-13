@@ -1433,8 +1433,7 @@ internal static class HirVerifier
 							|| body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape
 								&& initialValue is not (HirBorrow or HirLocalReference or HirReferenceQualification
 									or HirCall { Selection: { IsNative: false, IsDelegate: false } })
-								&& !(initialValue is HirLoad load && Use(load.Place) is HirFieldPlace field
-									&& Use(field.Receiver) is HirLocalPlace))
+								&& !IsLocalReferenceFieldRead(initialValue))
 							return false;
 					}
 					else if (!local.IsMutable && !local.AllowsProjectionWrite || local.Type.Equals(TypeSymbol.String.Identity)
@@ -1542,6 +1541,17 @@ internal static class HirVerifier
 				return null;
 
 			return body.Locals[id.Ordinal];
+		}
+
+		/// <summary>
+		/// Inspect the already verified load and field operands without
+		/// counting their evaluation edges again. Their own operation
+		/// cases have checked the identities, types and capabilities.
+		/// </summary>
+		bool IsLocalReferenceFieldRead(HirValue value)
+		{
+			return value is HirLoad load && body.GetOperation(load.Place) is HirFieldPlace field
+				&& body.GetOperation(field.Receiver) is HirLocalPlace;
 		}
 
 		bool IsStreamSegment(HirOperationId id)
