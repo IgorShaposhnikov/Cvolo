@@ -46,13 +46,23 @@ public sealed record ResolvedPackageArtifacts(
 		if (GetImplementationInput() is not { } input)
 			return;
 
+		ValidateArchiveInterface(input);
+		GetVerifiedBitcodePath();
+		context.RegisterAuthorizedPackage(Authorization!);
+	}
+
+	/// <summary>
+	/// The final link adapter must reject metadata substituted after
+	/// the archive was selected, including its native-library requirements.
+	/// </summary>
+	internal void ValidateArchiveInterface(PackageImplementationInput input)
+	{
 		if (Authorization is not { } authorization || authorization.Input != input
-			|| authorization.ApiFingerprint != Convert.ToHexStringLower(SHA256.HashData(ApiMetadata.Serialize())))
+			|| authorization.ApiFingerprint != Convert.ToHexStringLower(SHA256.HashData(ApiMetadata.Serialize()))
+			|| !Enumerable.SequenceEqual<NativeLibraryInfo>(NativeLibraries, ApiMetadata.NativeLibraries))
 			throw new PackageException(PackageDiagnosticIds.ExtractedArtifactMismatch,
 				$"Package '{PackageId}@{Version}' has no matching archive interface receipt.");
 
-		GetVerifiedBitcodePath();
-		context.RegisterAuthorizedPackage(authorization);
 	}
 
 	internal static PackageArtifactAuthorization CaptureAuthorization(string packageId, string version, string archiveFingerprint,

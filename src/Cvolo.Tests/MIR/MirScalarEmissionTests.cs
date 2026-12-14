@@ -7,6 +7,7 @@ using Cvolo.Emitter.LLVM;
 using Cvolo.Syntax.Antlr;
 using Cvolo.Projects;
 using Cvolo.Packaging;
+using Cvolo.Strategies;
 using Cvolo.Core.Packages;
 using Cvolo.Tests.Shared;
 using LLVMSharp.Interop;
@@ -639,6 +640,60 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Native callers enter the exact verified body through its exported
+	/// symbol and ABI, including the target boolean representation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesNativeExports(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-exports", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/VerifiedNativeExports.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Equal(2, module.Boundaries.Exports.Count);
+		Assert.All(module.Boundaries.Exports.Values, body => Assert.NotNull(body.Graph.NativeExport));
+		var link = VerifiedLinkPlan.Create(module, [], []);
+		Assert.Empty(link.GetVerifiedBitcodePaths());
+		var ir = generator.Emit(module, file);
+		Assert.Contains("@verified_add", ir);
+		Assert.Contains("@verified_check", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-exports-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified-exports", optimization,
+				TestCases.PathOf("MirEmission/Fixtures/verified_exports.c")).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Final native mappings are a separate requirement from semantic
+	/// verification. Missing or extra bindings cannot form a link plan.
+	/// </summary>
+	[Fact]
+	public void VerifiedLinkPlanRequiresExactNativeBindings()
+	{
+		using var generator = new CodeGenerator("verified-link", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var native = new NativeLinkInput("native", null, "native", NativeLinkInput.ApplicationOrigin);
+		Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], []));
+		Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], [native, native]));
+		Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], [native with { FullPath = "extra" }]));
+		var plan = VerifiedLinkPlan.Create(module, [], [native]);
+		Assert.Equal(native, Assert.Single(plan.NativeBindings));
+		Assert.Empty(plan.GetVerifiedBitcodePaths());
+		executable.Context.NativeLibraries.Clear();
+		Assert.Throws<InvalidOperationException>(() => plan.GetVerifiedBitcodePaths());
+	}
+
+	/// <summary>
 	/// The verified native storage interface reads and writes the actual
 	/// C implementation at both optimization levels.
 	/// </summary>
@@ -770,6 +825,10 @@ public sealed class MirScalarEmissionTests
 			var input = Assert.IsType<PackageImplementationInput>(artifact.GetImplementationInput());
 			Assert.All(module.Boundaries.ImportedCallables.Values, receipt => Assert.Equal(input, receipt.Authorization.Input));
 			module.ValidatePackageImplementations([input]);
+			var link = VerifiedLinkPlan.Create(module, [artifact], []);
+			Assert.Equal(artifact.BitcodePath, Assert.Single(link.GetVerifiedBitcodePaths()));
+			Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], []));
+			Assert.Throws<PackageException>(() => VerifiedLinkPlan.Create(module, [artifact with { ApiMetadata = new PackageApiMetadata() }], []));
 			Assert.Throws<InvalidOperationException>(() => module.ValidatePackageImplementations([input with { BitcodeFingerprint = "replacement" }]));
 			Assert.Throws<PackageException>(() => (artifact with { ApiMetadata = new PackageApiMetadata() }).RegisterImplementation(executable.Context));
 
@@ -782,7 +841,7 @@ public sealed class MirScalarEmissionTests
 			var ir = generator.Emit(module, file);
 			Assert.Contains("mir_imported_call", ir);
 			generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
-			Assert.Equal(0, Execute(ir, directory.FullName, "verified-package", optimization, artifact.GetVerifiedBitcodePath()).ExitCode);
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified-package", optimization, Assert.Single(link.GetVerifiedBitcodePaths())).ExitCode);
 
 			var emitted = generator.Module.PrintToString();
 			var structure = Assert.Single(executable.Context.StructTypes.Values, type => type.Name == "ScalarApi.Pair");

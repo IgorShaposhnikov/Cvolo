@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
@@ -43,6 +44,7 @@ public sealed class PreparedExecutableCompilation
 		Dependencies = dependencies;
 		Coverage = coverage;
 		Target = context.Target;
+		NativeLibraries = context.NativeLibraries.Values.ToImmutableArray();
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
 		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals, _callableRevisions.EnumerateAbiPlans());
 		_abiPlans = _callableRevisions.EnumerateAbiPlans()
@@ -72,6 +74,12 @@ public sealed class PreparedExecutableCompilation
 	/// Exact immutable target of the binding universe.
 	/// </summary>
 	public TargetContext Target { get; }
+
+	/// <summary>
+	/// The native-library requirements selected during binding. Final
+	/// configuration resolves these names without reinterpreting source.
+	/// </summary>
+	internal ImmutableArray<NativeLibraryInfo> NativeLibraries { get; }
 
 	/// <summary>
 	/// Ordered static storage definitions and external declarations.
@@ -297,6 +305,7 @@ public sealed class PreparedExecutableCompilation
 	public void ValidateForEmission()
 	{
 		if (Context.Diagnostics.HasErrors || !ReferenceEquals(Target, Context.Target)
+			|| !Enumerable.SequenceEqual<NativeLibraryInfo>(NativeLibraries, Context.NativeLibraries.Values)
 			|| Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any()
 			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits) || !_imports.MatchesCurrent(Context)
 			|| Globals.Length != Context.GlobalVariables.Count

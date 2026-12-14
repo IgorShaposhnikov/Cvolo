@@ -279,11 +279,21 @@ internal sealed class DeclarationEmitter(
 			if (signature.Initializer is { } initializer)
 				_constructorInitializers[signature.EmissionName] = initializer;
 
-			if (signature.ExportAlias is { } alias && _exportedSymbols.Add(alias)
-				&& codegen.Globals.TryGetValue(signature.EmissionName, out var target)
-				&& codegen.FunctionTypes.TryGetValue(signature.EmissionName, out var functionType))
+			if (signature.ExportAlias is { } alias)
 			{
-				CreateExportAlias(alias, target, functionType);
+				if (boundaries is not null && (!boundaries.Exports.TryGetValue(alias, out var export)
+					|| export.Name != signature.EmissionName || !Equals(export.Graph.Signature.Callable, signature.CallableIdentity)))
+					throw new InvalidOperationException("Native export has no exact verified linkage receipt.");
+
+				if (_exportedSymbols.Add(alias) && codegen.Globals.TryGetValue(signature.EmissionName, out var target)
+					&& codegen.FunctionTypes.TryGetValue(signature.EmissionName, out var functionType))
+				{
+					CreateExportAlias(alias, target, functionType);
+				}
+				else if (boundaries is not null)
+				{
+					throw new InvalidOperationException("Verified export target was not declared exactly once.");
+				}
 			}
 		}
 
@@ -584,7 +594,7 @@ internal sealed class DeclarationEmitter(
 	private void CreateExportAlias(string exportName, LLVMValueRef target, LLVMTypeRef functionType)
 	{
 		var alias = codegen.Module.AddAlias2(functionType, 0, target, exportName);
-		if (OperatingSystem.IsWindows())
+		if (BindingContext.Target.IsWindows)
 		{
 			alias.DLLStorageClass = LLVMDLLStorageClass.LLVMDLLExportStorageClass;
 		}

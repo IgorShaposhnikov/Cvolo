@@ -8,7 +8,7 @@ namespace Cvolo.Analysis;
 /// Opaque executable capability for an exact managed preparation.
 /// During migration only modules whose complete represented demand and
 /// physical operation inventory are admitted can obtain this product.
-/// Imported artifacts and unresolved dispatch boundaries are not treated
+/// Imported artifacts and external dispatch boundaries are not treated
 /// as verified local bodies. The mutable legacy preparation remains
 /// guarded on consumption until its physical adapters are retired.
 /// </summary>
@@ -99,6 +99,19 @@ public sealed class VerifiedModule
 	}
 
 	/// <summary>
+	/// Final-link configuration consumes the same verified preparation,
+	/// without creating a second semantic snapshot or requiring LLVM.
+	/// </summary>
+	internal PreparedExecutableCompilation ValidateForLink()
+	{
+		_preparation.ValidateForEmission();
+		if (_preparation.HasUnauthorizedExternalUnits)
+			throw new InvalidOperationException("Verified module has a changed imported interface.");
+
+		return _preparation;
+	}
+
+	/// <summary>
 	/// Rejects stale inputs, different definition demand or a different
 	/// physical target before the native consumer changes its module.
 	/// Exact native target data is required at this transitional entry.
@@ -113,9 +126,7 @@ public sealed class VerifiedModule
 			throw new InvalidOperationException("Verified module target differs from the native consumer target.");
 
 		_preparation.ValidateDefinitionFilter(definedGlobalNames);
-		_preparation.ValidateForEmission();
-		if (_preparation.HasUnauthorizedExternalUnits)
-			throw new InvalidOperationException("Verified module has a changed imported interface.");
+		ValidateForLink();
 
 		cancellationToken.ThrowIfCancellationRequested();
 		return _preparation;

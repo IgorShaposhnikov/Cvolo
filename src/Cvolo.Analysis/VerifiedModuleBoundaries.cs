@@ -18,7 +18,8 @@ internal sealed class VerifiedModuleBoundaries
 {
 	private VerifiedModuleBoundaries(ImmutableDictionary<TypeIdentity, External> externalDeclarations,
 		ImmutableArray<Dispatch> dispatches, ImmutableDictionary<string, AbiSignaturePlan> runtime, External? console,
-		ImmutableDictionary<TypeIdentity, ForeignStorage> foreignGlobals, ImmutableDictionary<TypeIdentity, MirScalarModulePlan.ImportedTarget> importedCallables)
+		ImmutableDictionary<TypeIdentity, ForeignStorage> foreignGlobals, ImmutableDictionary<TypeIdentity, MirScalarModulePlan.ImportedTarget> importedCallables,
+		ImmutableDictionary<string, MirScalarModulePlan.Body> exports)
 	{
 		ExternalDeclarations = externalDeclarations;
 		Dispatches = dispatches;
@@ -26,6 +27,7 @@ internal sealed class VerifiedModuleBoundaries
 		Console = console;
 		ForeignGlobals = foreignGlobals;
 		ImportedCallables = importedCallables;
+		Exports = exports;
 	}
 
 	internal sealed record External(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi);
@@ -38,6 +40,7 @@ internal sealed class VerifiedModuleBoundaries
 	internal External? Console { get; }
 	internal ImmutableDictionary<TypeIdentity, ForeignStorage> ForeignGlobals { get; }
 	internal ImmutableDictionary<TypeIdentity, MirScalarModulePlan.ImportedTarget> ImportedCallables { get; }
+	internal ImmutableDictionary<string, MirScalarModulePlan.Body> Exports { get; }
 
 	/// <summary>
 	/// Resolve every represented boundary against its exact issued operation
@@ -87,8 +90,31 @@ internal sealed class VerifiedModuleBoundaries
 		}
 
 		var foreignGlobals = ImmutableDictionary.CreateBuilder<TypeIdentity, ForeignStorage>();
+		var localNames = plan.Bodies.Select(body => body.Name).Concat(plan.ImportedTargets.Values.Select(target => target.Declaration.EmissionName))
+			.ToHashSet(StringComparer.Ordinal);
+		if (external.Values.Any(receipt => localNames.Contains(receipt.Declaration.SelectedSymbol?.ImportName ?? receipt.Declaration.EmissionName)
+			|| localNames.Contains(receipt.Declaration.EmissionName)))
+			throw new InvalidOperationException("External declaration conflicts with a local or imported callable linkage.");
+
 		var linkageNames = preparation.Signatures.Select(signature => signature.SelectedSymbol?.ImportName ?? signature.EmissionName)
-			.Concat(plan.Bodies.Select(body => body.Name)).Concat(runtime.Keys).ToHashSet(StringComparer.Ordinal);
+			.Concat(preparation.Signatures.Select(signature => signature.EmissionName))
+			.Concat(localNames).Concat(runtime.Keys).ToHashSet(StringComparer.Ordinal);
+		var exports = ImmutableDictionary.CreateBuilder<string, MirScalarModulePlan.Body>(StringComparer.Ordinal);
+		foreach (var signature in preparation.Signatures.Where(signature => signature.ExportAlias is not null))
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			var alias = signature.ExportAlias!;
+			if (signature.CallableIdentity is not { } identity || signature.IsExternalDeclaration
+				|| !plan.ByCallable.TryGetValue(identity, out var body) || body.Name != signature.EmissionName
+				|| body.Graph.NativeExport is not { } export || export.LinkageName != alias
+				|| body.Abi.Kind != AbiSignatureKind.Native || !export.Abi.Equals(body.Abi.Identity)
+				|| !linkageNames.Add(alias) || !exports.TryAdd(alias, body))
+				throw new InvalidOperationException("Native export conflicts with another linkage or has no exact verified body.");
+		}
+
+		if (plan.Bodies.Count(body => body.Graph.NativeExport is not null) != exports.Count)
+			throw new InvalidOperationException("Native export inventory differs from the verified bodies.");
+
 		foreach (var global in preparation.Globals)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
@@ -206,7 +232,7 @@ internal sealed class VerifiedModuleBoundaries
 				throw new InvalidOperationException($"Executable verification has unresolved module obligation: {gap.Kind}.");
 		}
 
-		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable(), plan.ImportedTargets);
+		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable(), plan.ImportedTargets, exports.ToImmutable());
 	}
 
 	/// <summary>

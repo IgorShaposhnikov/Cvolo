@@ -57,10 +57,9 @@ internal sealed class MirScalarModulePlan
 			|| compilation.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport)
 			|| compilation.PhysicalContracts.HasUnavailableContracts
 			|| compilation.Coverage.Proofs.Length != compilation.Dependencies.Nodes.Length
-			|| compilation.Signatures.Any(signature => signature.ExportAlias is not null || signature.ForceExternalDefinition
-				|| (signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax)
-					&& !signature.IsExternalDeclaration && (!compilation.Functions.Any(definition => definition.CallableIdentity is not null
-						&& definition.CallableIdentity.Equals(signature.CallableIdentity) && definition.EmissionName == signature.EmissionName)))))
+			|| compilation.Signatures.Any(signature => signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax)
+				&& !signature.IsExternalDeclaration && !compilation.Functions.Any(definition => definition.CallableIdentity is not null
+					&& definition.CallableIdentity.Equals(signature.CallableIdentity) && definition.EmissionName == signature.EmissionName)))
 			throw new InvalidOperationException("Scalar MIR module has unresolved or unsupported module demand.");
 
 		var types = ImmutableDictionary.CreateBuilder<TypeIdentity, TypeSymbol>();
@@ -114,7 +113,7 @@ internal sealed class MirScalarModulePlan
 
 			var captured = new HashSet<TypeIdentity>();
 			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner)
-				|| graph.NativeExport is not null || !SupportsForeignBooleanUses(graph)
+				|| !SupportsForeignBooleanUses(graph)
 				|| graph.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type))
 				|| graph.GlobalStorage.Values.Any(global => global.IsForeign && !compilation.Globals.Any(declaration => declaration.SupportsForeignTransport && declaration.Storage == global)
 					|| !SupportsStaticType(graph, global.Type) && !(global.IsForeign && nativeObjectTypes.Contains(global.Type))
@@ -178,6 +177,11 @@ internal sealed class MirScalarModulePlan
 				|| !Equals(abi.Return.OwnershipState, signature.ReturnArrayState)
 				|| !Enumerable.SequenceEqual(abi.Parameters.Select(parameter => parameter.OwnershipState), signature.Parameters.Select(parameter => parameter.ArrayState)))
 				throw new InvalidOperationException("Scalar MIR body has no prepared direct ABI.");
+
+			if (graph.NativeExport is { } export && (abi.Kind != AbiSignatureKind.Native || !export.Abi.Equals(abi.Identity)
+				|| root is null || !compilation.Signatures.Any(declaration => declaration.CallableIdentity?.Equals(signature.Callable) == true
+					&& declaration.EmissionName == name && declaration.ExportAlias == export.LinkageName)))
+				throw new InvalidOperationException("Native export has no exact verified declaration and ABI.");
 
 			bodies.Add(new Body(name, graph, abi));
 		}
@@ -263,7 +267,8 @@ internal sealed class MirScalarModulePlan
 
 				if (edge.Kind is not (PreparedDependencyKind.Call or PreparedDependencyKind.Destructor or PreparedDependencyKind.Constructor or PreparedDependencyKind.NativeCall
 					or PreparedDependencyKind.FunctionAddress or PreparedDependencyKind.DelegateTarget or PreparedDependencyKind.GeneratedBody or PreparedDependencyKind.Iterator) || edge.Resolution != PreparedDependencyResolution.LocalMir
-					|| !result.ByCallable.TryGetValue(edge.Target, out var target) || !ReferenceEquals(target.Graph, edge.Body))
+					|| !result.ByCallable.TryGetValue(edge.Target, out var target) || !ReferenceEquals(target.Graph, edge.Body)
+					|| edge.Kind == PreparedDependencyKind.Call && target.Abi.Kind == AbiSignatureKind.Native)
 					throw new InvalidOperationException("Scalar MIR dependency does not select an admitted local body.");
 			}
 		}

@@ -2,6 +2,7 @@
 
 	<ItemGroup>
 		<InternalsVisibleTo Include="Cvolo.Tests" />
+		<InternalsVisibleTo Include="Cvolo" />
 		<InternalsVisibleTo Include="Cvolo.Packaging" />
 		<InternalsVisibleTo Include="Cvolo.Compiler.Tooling" />
 		<InternalsVisibleTo Include="Cvolo.Emitter.LLVM" />
