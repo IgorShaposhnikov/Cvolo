@@ -46,7 +46,7 @@ internal sealed class CodegenContext
 		// assumptions when a 32-bit target data layout is selected.
 		NativePointerBits = TargetLayout.ResolvePointerBits(module.DataLayout);
 		Types = new LlvmTypeLowering(LlvmStructTypes, NativePointerBits);
-		AggregateLayout = new AggregateLayout(() => BindingContext?.LayoutService);
+		AggregateLayout = new AggregateLayout(() => BindingContext?.LayoutService, () => PreparedCompilation);
 	}
 
 	/// <summary>Native pointer width for the active LLVM data layout.</summary>
@@ -135,6 +135,12 @@ internal sealed class CodegenContext
 	/// It is assigned when emission is supplied with semantic analysis state.
 	/// </summary>
 	public BindingContext? BindingContext { get; set; }
+
+	/// <summary>
+	/// Exact prepared physical receipts, when emission entered through
+	/// the common managed preparation rather than the isolated test adapter.
+	/// </summary>
+	public PreparedExecutableCompilation? PreparedCompilation { get; set; }
 
 	/// <summary>
 	/// Managed selections for closure environments and forwarding calls.

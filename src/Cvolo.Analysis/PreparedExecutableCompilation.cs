@@ -1,4 +1,7 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Core.Diagnostics;
@@ -101,6 +104,76 @@ public sealed class PreparedExecutableCompilation
 	/// Availability is tracked separately from strict graph inspection.
 	/// </summary>
 	internal PreparedPhysicalContracts PhysicalContracts { get; }
+
+	/// <summary>
+	/// Reads a captured concrete layout for the exact semantic symbol.
+	/// Intended for physical consumers after ValidateForEmission.
+	/// An absent receipt remains unavailable; it is not a verified fact.
+	/// </summary>
+	public bool TryGetPreparedLayout(TypeSymbol type, out TypeLayout layout)
+	{
+		layout = default;
+		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } concrete)
+			return false;
+
+		layout = concrete;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads the original authoritative struct plan without recomputing
+	/// physical field order at the backend boundary.
+	/// </summary>
+	public bool TryGetPreparedStructPlan(StructTypeSymbol type, out StructLayoutPlan plan)
+	{
+		plan = null!;
+		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Structure is not { } concrete)
+			return false;
+
+		plan = concrete;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads the original union representation, including the selected
+	/// alignment carrier and tag placement.
+	/// </summary>
+	public bool TryGetPreparedUnionPlan(UnionTypeSymbol type, out UnionLayoutPlan plan)
+	{
+		plan = null!;
+		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Union is not { } concrete)
+			return false;
+
+		plan = concrete;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads the generated ABI only for the exact defined global whose
+	/// frozen forwarding graph has a strict proof in this module.
+	/// Other global initializers cannot borrow that graph's transport.
+	/// </summary>
+	public bool TryGetStaticForwarderAbi(PreparedGlobalStorage global, out AbiSignaturePlan plan)
+	{
+		plan = null!;
+		if (!global.DefinesStorage || !Globals.Any(candidate => ReferenceEquals(candidate, global))
+			|| global.BoundInitializer is not { ForwardingBody: { } source } initializer)
+			return false;
+
+		var edges = Dependencies.StaticRelocations.Where(edge => edge.Kind == PreparedDependencyKind.StaticForwarder
+			&& ReferenceEquals(edge.StaticInitializer, initializer)).Take(2).ToArray();
+		if (edges.Length != 1 || edges[0].Resolution != PreparedDependencyResolution.LocalMir || edges[0].Body is not { } graph
+			|| !Coverage.Proofs.Any(proof => ReferenceEquals(proof.Graph, graph) && ReferenceEquals(proof.Source, source))
+			|| !PhysicalContracts.GeneratedAbi.TryGetValue(graph, out var selected) || selected is null
+			|| selected.Kind != AbiSignatureKind.SafeDelegateThunk)
+			return false;
+
+		plan = selected;
+		return true;
+	}
 
 	/// <summary>
 	/// The package definition filter is part of the prepared demand.

@@ -156,6 +156,10 @@ At `7400e4386275c174697a68669981496a62fe8328`, the strict producer retained sour
 
 Add managed injections removing receipts, changing them to unresolved and substituting invalid reservation IDs, for ordinary and exact-transfer cases. Coverage retains receipts alongside physical contracts, not just graph identities. The effect environment is conservative and does not yet enumerate individual guarantee uses or imported-artifact trust. This is not the final VerifiedModule capability or the removal of the compatibility source emitter. Build/tests not run.
 
+## M5 prepared physical consumer migration
+
+At `27a84ae5e18fb39c761b258913c39709279c0c75`, prepared physical contracts were only checked for staleness; LLVM still requested the same facts again. Expose narrow read-only layout and static forwarding ABI accessors tied to exact prepared semantic symbols, global membership and issued proof. Pass the preparation into the existing physical emission session. Aggregate field placement, union declaration/initialization, and independent LLVM layout verification now consume the same frozen plans for represented demand. Static delegate encoding uses the captured safe-thunk ABI when available, and the common internal ABI materializer independently checks target and physical storage. Existing isolated and unrepresented source paths still use the authoritative service; no new semantic fallback is introduced, and this is not final verified-only emission. Extend the managed receipt test to check reference identity and reject a separately prepared global receipt. Existing static delegate O0/O3 and aggregate physical layout tests remain unchanged and must be executed. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

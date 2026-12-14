@@ -735,6 +735,10 @@ public sealed class CompilerHarnessTests
 			Assert.Equal(binder.Context.LayoutService.GetLayout(type), receipt.Layout);
 			Assert.NotNull(receipt.Structure);
 			Assert.Equal(binder.Context.LayoutService.CaptureStorageQuery(type), receipt.Query);
+			Assert.True(executable.TryGetPreparedLayout(type, out var layout));
+			Assert.Equal(receipt.Layout, layout);
+			Assert.True(executable.TryGetPreparedStructPlan(type, out var structure));
+			Assert.Same(receipt.Structure, structure);
 		}
 
 		var thunk = Assert.Single(contracts.GeneratedAbi);
@@ -743,6 +747,13 @@ public sealed class CompilerHarnessTests
 		Assert.True(abi.HasHiddenContext);
 		Assert.Equal(2, abi.PhysicalParameterCount);
 		Assert.Same(executable.Target, abi.Target);
+		var callback = Assert.Single(executable.Globals, global => global.QualifiedName == "Callback");
+		var data = Assert.Single(executable.Globals, global => global.QualifiedName == "Data");
+		Assert.True(executable.TryGetStaticForwarderAbi(callback, out var forwarding));
+		Assert.Same(abi, forwarding);
+		Assert.False(executable.TryGetStaticForwarderAbi(data, out _));
+		var unrelated = Assert.Single(binder.Context.PrepareGlobalStorage(), global => global.QualifiedName == "Callback");
+		Assert.False(executable.TryGetStaticForwarderAbi(unrelated, out _));
 		executable.ValidateForEmission();
 
 		var changed = binder.Context.StructTypes[changedType];

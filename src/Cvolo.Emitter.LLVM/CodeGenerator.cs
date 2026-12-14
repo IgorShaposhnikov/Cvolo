@@ -174,7 +174,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	{
 		compilation.ValidateForEmission();
 		compilation.ValidateDefinitionFilter(_definedGlobalNames);
-		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions, compilation.Signatures, compilation.Delegates, compilation.Globals);
+		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions, compilation.Signatures, compilation.Delegates, compilation.Globals, compilation);
 	}
 
 	/// <summary>
@@ -183,7 +183,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// </summary>
 	private string EmitCore(CompilationContext context, BindingContext bindingContext,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
-		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null)
+		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null,
+		PreparedExecutableCompilation? preparation = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -203,6 +204,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		}
 
 		_codegen.BindingContext = bindingContext;
+		_codegen.PreparedCompilation = preparation;
 		_codegen.CompilationContext = context;
 		_codegen.VerifiedHeapCleanupPlans = heapCleanupPlans;
 		_codegen.DelegateDemand = delegates;

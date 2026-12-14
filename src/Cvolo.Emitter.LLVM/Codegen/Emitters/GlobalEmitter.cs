@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
@@ -66,7 +67,11 @@ internal sealed class GlobalEmitter
 				if (selected.Initializer is not { } plan)
 					throw new InvalidOperationException($"Global '{qualifiedName}' reached emission without a static initializer plan.");
 
-				global.Initializer = EncodeInitializer(selected.Type, plan, llvmType);
+				AbiSignaturePlan? forwardingAbi = null;
+				if (_codegen.PreparedCompilation is { } preparation && preparation.TryGetStaticForwarderAbi(selected, out var abi))
+					forwardingAbi = abi;
+
+				global.Initializer = EncodeInitializer(selected.Type, plan, llvmType, forwardingAbi);
 			}
 
 			_codegen.GlobalVariables[qualifiedName] = global;
@@ -82,7 +87,7 @@ internal sealed class GlobalEmitter
 	/// Encodes an immutable semantic formation plan into the chosen storage.
 	/// Missing or mismatched plans are compiler invariants, never zero values.
 	/// </summary>
-	private LLVMValueRef EncodeInitializer(TypeSymbol type, StaticInitializerPlan plan, LLVMTypeRef llvmType)
+	private LLVMValueRef EncodeInitializer(TypeSymbol type, StaticInitializerPlan plan, LLVMTypeRef llvmType, AbiSignaturePlan? forwardingAbi = null)
 	{
 		return plan switch
 		{
@@ -92,7 +97,7 @@ internal sealed class GlobalEmitter
 			StaticAggregateInitializer aggregate when type is StructTypeSymbol structure && structure.Identity.Equals(aggregate.Type)
 				=> EncodeAggregate(structure, aggregate),
 			StaticFunctionInitializer relocation when type is DelegateTypeSymbol delegateType && delegateType.Identity.Equals(relocation.DelegateType)
-				=> EncodeFunctionRelocation(delegateType, relocation),
+				=> EncodeFunctionRelocation(delegateType, relocation, forwardingAbi),
 			StaticArrayInitializer repeated when type is ArrayTypeSymbol array && array.Identity.Equals(repeated.Type)
 				=> EncodeArrayDefault(array, repeated),
 			StaticTaggedInitializer tagged when type is UnionTypeSymbol union && union.Identity.Equals(tagged.Type)
@@ -135,7 +140,7 @@ internal sealed class GlobalEmitter
 	/// </summary>
 	private LLVMValueRef EncodeTaggedDefault(UnionTypeSymbol union, StaticTaggedInitializer tagged, LLVMTypeRef llvmType)
 	{
-		var layout = BindingContext.LayoutService.GetUnionPlan(union);
+		var layout = _codegen.AggregateLayout.RequireUnionPlan(union);
 		var payload = LLVMTypeRef.CreateArray(LLVMTypeRef.Int8, checked((uint)layout.PayloadExtent));
 		var discriminator = _codegen.AggregateLayout.GetFieldIndex(union, tagged.Variant);
 		var fields = new List<LLVMValueRef>
@@ -155,7 +160,7 @@ internal sealed class GlobalEmitter
 	/// callable and encodes its address in the two-word delegate constant.
 	/// A separate builder avoids changing the enclosing emission state.
 	/// </summary>
-	private LLVMValueRef EncodeFunctionRelocation(DelegateTypeSymbol type, StaticFunctionInitializer relocation)
+	private LLVMValueRef EncodeFunctionRelocation(DelegateTypeSymbol type, StaticFunctionInitializer relocation, AbiSignaturePlan? forwardingAbi)
 	{
 		if (type.IsNative || !_codegen.Globals.TryGetValue(relocation.FunctionName, out var target)
 			|| !_codegen.FunctionTypes.TryGetValue(relocation.FunctionName, out var targetType))
@@ -163,7 +168,15 @@ internal sealed class GlobalEmitter
 			throw new InvalidOperationException($"Static delegate target '{relocation.FunctionName}' has no compatible declaration.");
 		}
 
-		var thunkType = InternalAbiLowering.Build(_codegen, type.ReturnType, type.Parameters.Select(parameter => parameter.Type).ToArray(), isThunk: true);
+		if (forwardingAbi is not null && (!forwardingAbi.HasHiddenContext || !forwardingAbi.Return.SemanticType.Identity.Equals(type.ReturnType.Identity)
+			|| !forwardingAbi.Parameters.Select(parameter => parameter.SemanticType.Identity).SequenceEqual(type.Parameters.Select(parameter => parameter.Type.Identity))))
+			throw new InvalidOperationException("Prepared static forwarding ABI disagrees with its delegate storage.");
+
+		var thunkType = forwardingAbi is null
+			? InternalAbiLowering.Build(_codegen, type.ReturnType, type.Parameters.Select(parameter => parameter.Type).ToArray(), isThunk: true)
+			: InternalAbiLowering.Build(_codegen, forwardingAbi);
+		var parameterCount = forwardingAbi?.Parameters.Count ?? type.Parameters.Count;
+		var returnType = forwardingAbi?.Return.SemanticType ?? type.ReturnType;
 		var thunkName = $"$static.group.{relocation.FunctionName}";
 		var thunk = _codegen.Module.GetNamedFunction(thunkName);
 		if (thunk.Handle == IntPtr.Zero)
@@ -174,8 +187,8 @@ internal sealed class GlobalEmitter
 			try
 			{
 				builder.PositionAtEnd(thunk.AppendBasicBlock("entry"));
-				var arguments = Enumerable.Range(1, type.Parameters.Count).Select(index => thunk.GetParam((uint)index)).ToArray();
-				var isVoid = type.ReturnType.Equals(TypeSymbol.Void);
+				var arguments = Enumerable.Range(1, parameterCount).Select(index => thunk.GetParam((uint)index)).ToArray();
+				var isVoid = returnType.Equals(TypeSymbol.Void);
 				var result = builder.BuildCall2(targetType, target, arguments, isVoid ? "" : "static_group_call");
 				if (isVoid)
 					builder.BuildRetVoid();
