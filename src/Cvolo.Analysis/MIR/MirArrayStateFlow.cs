@@ -687,6 +687,19 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 		}
 
+		var returnedOrigin = instruction is MirInvoke returningCall ? effects?.ReturnOrigin(body, returningCall, origins) : null;
+		if (returnedOrigin is not null)
+		{
+			// A selected receiver may become reachable through the
+			// returned handle without an explicit caller borrow. Formation
+			// exposes storage but does not itself change owner availability.
+			foreach (var root in returnedOrigin.Roots)
+			{
+				if (TracksState(body.Locals[root.Ordinal].Type))
+					Expose(root, forget: false);
+			}
+		}
+
 		var writes = instruction is MirInvoke selectedCall ? effects?.WrittenParameters(body, selectedCall) : null;
 		// An opaque mutable receiver may retain its address. A verified
 		// closed call instead invalidates only its summarized targets.
@@ -742,7 +755,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			PendingCaptures = pending,
 			Exposed = exposed,
 			Suspended = suspended,
-			Origins = origins.Apply(body, block, ordinal, exposeBorrow: !confinedBorrow)
+			Origins = origins.Apply(body, block, ordinal, exposeBorrow: !confinedBorrow, returnedOrigin: returnedOrigin)
 		};
 		return true;
 

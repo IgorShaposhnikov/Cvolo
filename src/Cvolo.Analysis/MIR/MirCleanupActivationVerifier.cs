@@ -991,7 +991,12 @@ internal static class MirCleanupActivationVerifier
 		if (effects.ProvesScalarConsoleCall(body, call))
 			return true;
 
-		if (!effects.ProvesBackingPreservingCall(body, call))
+		// A verified local reference-returning definition may retain
+		// dependencies only in its actual result. Keep this proof distinct
+		// from the scalar non-retention contract and still validate every
+		// evaluated input and the exact return-edge backing selection.
+		if (!effects.ProvesBackingPreservingCall(body, call)
+			&& effects.ReturnOrigin(body, call, origins) is not { HasCompleteBackingOrigins: true, MayBeExpired: false })
 			return noActiveBacking && effects.IsIsolatedScalarInvocation(body, call, origins)
 				|| effects.IsDisjointScalarInvocation(body, call, origins);
 

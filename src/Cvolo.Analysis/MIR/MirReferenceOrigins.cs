@@ -302,6 +302,40 @@ internal sealed record MirOriginFact(ImmutableHashSet<HirLocalId> Roots, bool Is
 		};
 	}
 
+	/// <summary>
+	/// Substitutes a checked return summary's formal reference roots
+	/// with actual evaluated caller facts. A formal dependency is not
+	/// a caller-local identity or an exact evaluated loan site. Preserve
+	/// the separate may/must and backing-completeness domains and the
+	/// selected result components without granting any new alias proof.
+	/// </summary>
+	internal MirOriginFact SubstituteParameters(Func<HirLocalId, MirOriginFact> actual)
+	{
+		var origins = Roots.ToDictionary(root => root, actual);
+		var roots = origins.Values.SelectMany(fact => fact.Roots).ToImmutableHashSet();
+		var required = RequiredRoots.SelectMany(root => origins[root].RequiredRoots).ToImmutableHashSet();
+		var complete = IsComplete && origins.Values.All(fact => fact.IsComplete);
+		var backingComplete = HasCompleteBackingOrigins && origins.Values.All(fact => fact.HasCompleteBackingOrigins);
+		var expired = MayBeExpired || origins.Values.Any(fact => fact.MayBeExpired);
+
+		if (Components is { } components)
+		{
+			return Composite(components.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.SubstituteParameters(actual)),
+				complete, Unprojected?.SubstituteParameters(actual), backingComplete) with
+			{
+				Roots = roots,
+				RequiredRoots = required,
+				MayBeExpired = expired
+			};
+		}
+
+		return new MirOriginFact(roots, complete, expired)
+		{
+			HasCompleteBackingOrigins = backingComplete,
+			RequiredRoots = required
+		};
+	}
+
 	internal bool Equivalent(MirOriginFact other)
 	{
 		if (IsComplete != other.IsComplete || HasCompleteBackingOrigins != other.HasCompleteBackingOrigins
@@ -422,7 +456,7 @@ internal sealed record MirReferenceOrigins(
 	/// publication at a specific borrow whose entire use set is proved
 	/// confined to non-retaining calls. Its value provenance is unchanged.
 	/// </summary>
-	internal MirReferenceOrigins Apply(MirBody body, MirBlock block, int ordinal, bool exposeBorrow = true)
+	internal MirReferenceOrigins Apply(MirBody body, MirBlock block, int ordinal, bool exposeBorrow = true, MirOriginFact? returnedOrigin = null)
 	{
 		var instruction = block.Instructions[ordinal];
 		var id = new MirValueId(block.Id, ordinal);
@@ -520,6 +554,7 @@ internal sealed record MirReferenceOrigins(
 					MirBoundMethodDelegate method => Get(Values, method.Receiver),
 					MirLambda lambda => Captures(lambda.Captures),
 					MirFunctionDelegate => MirOriginFact.Independent,
+					MirInvoke => returnedOrigin ?? MirOriginFact.Unknown,
 					_ => MirOriginFact.Unknown
 				};
 
@@ -528,6 +563,7 @@ internal sealed record MirReferenceOrigins(
 				{
 					MirBorrow borrow when exposeBorrow => state.Expose(body, borrow.Place),
 					MirSliceView view => state.Expose(body, view.Array),
+					MirInvoke when returnedOrigin is not null => state with { ExposedStorage = state.ExposedStorage.Union(fact.Roots) },
 					_ => state
 				};
 			}
@@ -878,6 +914,15 @@ internal sealed record MirReferenceOrigins(
 	{
 		var fact = Origin(body, place);
 		return fact.IsComplete && !fact.MayBeExpired ? fact.Roots : fact.Roots.Union(exposed);
+	}
+
+	/// <summary>
+	/// Returns the evaluated address dependency for receiver substitution.
+	/// This does not read the descriptor stored at that place.
+	/// </summary>
+	internal MirOriginFact AddressOrigin(MirBody body, MirPlaceId place)
+	{
+		return Origin(body, place);
 	}
 
 	private MirOriginFact Origin(MirBody body, MirPlaceId place)

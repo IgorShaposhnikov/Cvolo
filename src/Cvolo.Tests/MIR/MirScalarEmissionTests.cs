@@ -20,6 +20,32 @@ namespace Cvolo.Tests.MIR;
 public sealed class MirScalarEmissionTests
 {
 	/// <summary>
+	/// Parameter-relative return facts and copied callback target proofs
+	/// remain analysis-only. The actual reference and callable ABIs
+	/// execute the same independent expected results on both emitters.
+	/// </summary>
+	[Theory]
+	[InlineData("Provenance/BoundReturnedOrigins.cvl", "-O0")]
+	[InlineData("Provenance/BoundReturnedOrigins.cvl", "-O3")]
+	[InlineData("Delegates/BoundCopiedCallbackEffects.cvl", "-O0")]
+	[InlineData("Delegates/BoundCopiedCallbackEffects.cvl", "-O3")]
+	public void VerifiedModuleRealizesReturnedOriginsAndCopiedCallbacks(string fixture, string optimization)
+	{
+		var mir = Emit(fixture, true);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-return-origins-");
+		try
+		{
+			Assert.Equal(0, Execute(mir, directory.FullName, "verified", optimization).ExitCode);
+			Assert.Equal(0, Execute(legacy, directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Both complete routes execute the independently specified integer
 	/// result at each optimization level. The MIR route additionally
 	/// retains its actual SSA merge, call and trapping successors before

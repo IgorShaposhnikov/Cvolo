@@ -238,6 +238,10 @@ The INC 11.7 successor uses matching symbol/HIR field inventories for mixed fini
 
 The INC 11.7 successor admits complete owning array fields in the finite independent struct plan, rejects mask erasure on incomplete formation/installation, and shares the live-only array copy loop during recursive struct transport. Reference flow retains alternative direct loan recipes separately from singleton authority, possible old dependencies after may writes, and registration-time snapshot retention. These are logical verifier and physical local transport changes only; existing direct array ABI and public/native layout remain unchanged. General return/effect summaries, independent nested partial state and conditional external transports still require evidence. Build/tests not run.
 
+### Parameter-relative results and immutable callback copies
+
+The INC 11.7 successor derives internal returned provenance from verified read-only local definitions, composes closed forwarding chains and binds summary subjects to the implementation closure. Actual receiver/argument substitution retains covered result components and the may/must distinction without inventing a singleton loan or public return-borrow contract. Read-only returned retention and non-retaining scalar effects remain separate. Free-function delegate copies across dominating immutable slots can supply the actual effect target only with complete exposure checks. Unknown/recursive return summary components, captured-context cross-block copies, mutable/opaque callbacks and imported/native contracts are not promoted. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.
