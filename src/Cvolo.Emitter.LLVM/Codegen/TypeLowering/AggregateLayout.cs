@@ -9,7 +9,7 @@ namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 /// LLVM-facing view of the authoritative semantic layout service. No physical fact
 /// can be recovered from a missing service or an unresolved representation.
 /// </summary>
-internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProvider, Func<PreparedExecutableCompilation?>? preparationProvider = null, Func<bool>? verifiedProvider = null)
+internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProvider, Func<PreparedPhysicalContracts?>? physicalProvider = null, Func<bool>? verifiedProvider = null)
 {
 	private TypeLayoutService Service => layoutServiceProvider() ?? throw new InvalidOperationException("Aggregate emission requires a bound layout service.");
 
@@ -18,7 +18,7 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	/// </summary>
 	public StructLayoutPlan RequireStructPlan(StructTypeSymbol type)
 	{
-		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedStructPlan(type, out var plan))
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetStructPlan(type, out var plan))
 			return plan;
 
 		if (verifiedProvider?.Invoke() == true)
@@ -35,7 +35,7 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	/// </summary>
 	public UnionLayoutPlan RequireUnionPlan(UnionTypeSymbol type)
 	{
-		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedUnionPlan(type, out var plan))
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetUnionPlan(type, out var plan))
 			return plan;
 
 		if (verifiedProvider?.Invoke() == true)
@@ -75,7 +75,7 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	/// </summary>
 	private IReadOnlyList<StructFieldSymbol> RequireStructFields(StructTypeSymbol type)
 	{
-		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedStructFields(type, out var fields))
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetStructFields(type, out var fields))
 			return fields;
 
 		if (verifiedProvider?.Invoke() == true)
@@ -97,7 +97,7 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	/// </summary>
 	public int GetFieldIndex(UnionTypeSymbol type, string name)
 	{
-		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedUnionVariantOrdinal(type, name, out var ordinal))
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetUnionVariantOrdinal(type, name, out var ordinal))
 			return ordinal;
 
 		if (verifiedProvider?.Invoke() == true)
@@ -136,7 +136,7 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 
 	private TypeLayout RequireLayout(TypeSymbol type)
 	{
-		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedLayout(type, out var prepared))
+		if (physicalProvider?.Invoke() is { } physical && physical.TryGetLayout(type, out var prepared))
 			return prepared;
 
 		if (verifiedProvider?.Invoke() == true)

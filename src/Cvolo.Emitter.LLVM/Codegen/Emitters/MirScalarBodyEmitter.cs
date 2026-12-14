@@ -150,7 +150,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		{
 			var type = Lower(local.Type);
 			var symbol = plan.Types[local.Type];
-			if (codegen.PreparedCompilation is not { } preparation || !preparation.TryGetPreparedLayout(symbol, out var layout))
+			if (codegen.PhysicalContracts is not { } physical || !physical.TryGetLayout(symbol, out var layout))
 				throw new InvalidOperationException("MIR local lacks prepared physical storage.");
 
 			AbiStorageVerifier.Verify(codegen, symbol.Name, type, layout.Size, layout.Alignment);
@@ -891,7 +891,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		LLVMValueRef ReserveHeap(MirHeapReserve reserve)
 		{
 			var symbol = plan.Types[reserve.AllocatedType];
-			if (codegen.PreparedCompilation is not { } preparation || !preparation.TryGetPreparedLayout(symbol, out var layout))
+			if (codegen.PhysicalContracts is not { } physical || !physical.TryGetLayout(symbol, out var layout))
 				throw new InvalidOperationException("MIR reservation lacks a prepared allocation layout.");
 
 			var size = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)(reserve.Count is null ? Math.Max(1, layout.Size) : layout.Size));

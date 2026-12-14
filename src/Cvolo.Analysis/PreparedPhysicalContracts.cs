@@ -19,10 +19,13 @@ namespace Cvolo.Analysis;
 /// </summary>
 internal sealed class PreparedPhysicalContracts
 {
+	private readonly ILookup<(TypeIdentity Return, AbiSignatureKind Kind), AbiSignaturePlan> _abiPlans;
+
 	internal PreparedPhysicalContracts(BindingContext context, ImmutableArray<MirBody> graphs, ImmutableArray<PreparedGlobalStorage> globals,
 		IEnumerable<AbiSignaturePlan>? callableAbi = null)
 	{
 		Target = context.Target;
+		var callablePlans = (callableAbi ?? []).ToArray();
 		var types = context.CapturePreparedPhysicalTypes();
 		Structures = CaptureStructures(context);
 		Unions = CaptureUnions(context);
@@ -32,7 +35,7 @@ internal sealed class PreparedPhysicalContracts
 			AddStorageClosure(type, declarationDemand);
 		}
 
-		foreach (var abi in callableAbi ?? [])
+		foreach (var abi in callablePlans)
 		{
 			AddStorageClosure(abi.Return.SemanticType, declarationDemand);
 			foreach (var parameter in abi.Parameters)
@@ -151,6 +154,12 @@ internal sealed class PreparedPhysicalContracts
 		GeneratedAbi = graphs.Where(graph => graph.LambdaOrigin is not null || graph.ForwardingThunk is not null)
 			.ToImmutableDictionary(graph => graph, graph => CaptureThunkAbi(context, graph, types),
 				(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
+		_abiPlans = callablePlans
+			.Concat(NativeAbi.Values.OfType<AbiSignaturePlan>())
+			.Concat(GeneratedAbi.Values.OfType<AbiSignaturePlan>())
+			.Concat(SafeDelegateAbi.Values.OfType<AbiSignaturePlan>())
+			.Concat(ConstructorAbi.Values.OfType<AbiSignaturePlan>())
+			.ToLookup(plan => (plan.Return.SemanticType.Identity, plan.Kind));
 	}
 
 	internal TargetContext Target { get; }
@@ -171,6 +180,105 @@ internal sealed class PreparedPhysicalContracts
 	internal bool TryGetStorage(TypeIdentity identity, out PreparedStorageReceipt receipt)
 	{
 		return Storage.TryGetValue(identity, out receipt!) || DeclarationStorage.TryGetValue(identity, out receipt!);
+	}
+
+	/// <summary>
+	/// Reads a captured concrete layout for the exact semantic symbol.
+	/// Intended for physical consumers after ValidateForEmission.
+	/// An absent receipt remains unavailable; it is not a verified fact.
+	/// </summary>
+	internal bool TryGetLayout(TypeSymbol type, out TypeLayout layout)
+	{
+		layout = default;
+		if (!TryGetStorage(type.Identity, out var receipt)
+			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } concrete)
+			return false;
+
+		layout = concrete;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads the original authoritative struct plan without recomputing
+	/// physical field order at the backend boundary.
+	/// </summary>
+	internal bool TryGetStructPlan(StructTypeSymbol type, out StructLayoutPlan plan)
+	{
+		plan = null!;
+		if (!TryGetStorage(type.Identity, out var receipt)
+			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Structure is not { } concrete)
+			return false;
+
+		plan = concrete;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads the captured logical field schedule, not the live symbol list.
+	/// Field names and type references are immutable on each selected slot.
+	/// </summary>
+	internal bool TryGetStructFields(StructTypeSymbol type, out ImmutableArray<StructFieldSymbol> fields)
+	{
+		fields = default;
+		if (!TryGetStorage(type.Identity, out var receipt) || !ReferenceEquals(receipt.Symbol, type)
+			|| receipt.Structure is null || !TypeRevisions.TryGetValue(type.Identity, out var revision))
+			return false;
+
+		fields = revision.StructFields;
+		return true;
+	}
+
+	/// <summary>
+	/// Reads the original union representation, including the selected
+	/// alignment carrier and tag placement.
+	/// </summary>
+	internal bool TryGetUnionPlan(UnionTypeSymbol type, out UnionLayoutPlan plan)
+	{
+		plan = null!;
+		if (!TryGetStorage(type.Identity, out var receipt)
+			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Union is not { } concrete)
+			return false;
+
+		plan = concrete;
+		return true;
+	}
+
+	/// <summary>
+	/// Resolves a union variant against the prepared declaration order.
+	/// </summary>
+	internal bool TryGetUnionVariantOrdinal(UnionTypeSymbol type, string name, out int ordinal)
+	{
+		ordinal = -1;
+		return TryGetStorage(type.Identity, out var receipt) && ReferenceEquals(receipt.Symbol, type)
+			&& receipt.Union is not null && TypeRevisions.TryGetValue(type.Identity, out var revision)
+			&& revision.TryGetUnionVariantOrdinal(name, out ordinal);
+	}
+
+	/// <summary>
+	/// Reads a previously captured physical transport for exact semantic
+	/// types, target, ABI family, convention and variadic policy. Sharing
+	/// a transport never establishes callable or generated-body identity.
+	/// Use only after the enclosing preparation or module has been validated.
+	/// </summary>
+	internal bool TryGetAbi(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind,
+		string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
+	{
+		plan = null!;
+		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
+		foreach (var candidate in _abiPlans[(returnType.Identity, kind)])
+		{
+			if (!ReferenceEquals(candidate.Target, Target) || !ReferenceEquals(candidate.Return.SemanticType, returnType)
+				|| !string.Equals(candidate.CallingConvention, convention, StringComparison.Ordinal) || candidate.IsVariadic != isVariadic
+				|| !Enumerable.SequenceEqual<TypeSymbol>(candidate.Parameters.Select(parameter => parameter.SemanticType), parameters, ReferenceEqualityComparer.Instance))
+				continue;
+
+			if (plan is not null && !plan.IsCompatibleWith(candidate))
+				throw new InvalidOperationException("Conflicting prepared ABI transport plans.");
+
+			plan ??= candidate;
+		}
+
+		return plan is not null;
 	}
 
 	/// <summary>

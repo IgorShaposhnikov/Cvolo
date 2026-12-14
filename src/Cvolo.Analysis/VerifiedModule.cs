@@ -24,12 +24,21 @@ public sealed class VerifiedModule
 		_preparation = preparation;
 		_plan = plan;
 		Boundaries = boundaries;
+		PhysicalContracts = preparation.PhysicalContracts;
+		Demand = preparation.VerifiedDemand;
 		_sdkProviders = sdkProviders;
 	}
 
 	internal VerifiedModuleBoundaries Boundaries { get; }
 
-	public TargetContext Target => _preparation.Target;
+	/// <summary>
+	/// Published physical receipts and declaration schedule. Native consumers
+	/// do not receive the transitional preparation or its semantic services.
+	/// </summary>
+	internal PreparedPhysicalContracts PhysicalContracts { get; }
+	internal PreparedEmissionDemand Demand { get; }
+
+	public TargetContext Target => PhysicalContracts.Target;
 
 	/// <summary>
 	/// Retains the exact package implementation selection for final link validation.
@@ -180,7 +189,7 @@ public sealed class VerifiedModule
 	/// physical target before the native consumer changes its module.
 	/// Exact native target data is required at this transitional entry.
 	/// </summary>
-	internal PreparedExecutableCompilation ValidateForEmission(string triple, int pointerBytes, string dataLayout,
+	internal void ValidateForEmission(string triple, int pointerBytes, string dataLayout,
 		IReadOnlySet<string>? definedGlobalNames, CancellationToken cancellationToken = default)
 	{
 		cancellationToken.ThrowIfCancellationRequested();
@@ -193,7 +202,6 @@ public sealed class VerifiedModule
 		ValidateForLink();
 
 		cancellationToken.ThrowIfCancellationRequested();
-		return _preparation;
 	}
 
 	/// <summary>

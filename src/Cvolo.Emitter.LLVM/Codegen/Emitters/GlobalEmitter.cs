@@ -63,7 +63,7 @@ internal sealed class GlobalEmitter
 				: _codegen.Types.Lower(selected.Type);
 			if (_codegen.IsVerifiedEmission)
 			{
-				if (_codegen.PreparedCompilation is not { } preparation || !preparation.TryGetPreparedLayout(selected.Type, out var layout))
+				if (_codegen.PhysicalContracts is not { } physical || !physical.TryGetLayout(selected.Type, out var layout))
 					throw new InvalidOperationException($"Verified global '{qualifiedName}' has no physical storage receipt.");
 
 				AbiStorageVerifier.Verify(_codegen, qualifiedName, llvmType, layout.Size, layout.Alignment);

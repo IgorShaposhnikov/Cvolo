@@ -1276,6 +1276,30 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The verified physical consumer uses the original selected storage
+	/// receipts and declaration schedule, without rebuilding either product.
+	/// </summary>
+	[Fact]
+	public void VerifiedModulePublishesExactPhysicalReceipts()
+	{
+		using var generator = new CodeGenerator("verified-physical-product", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedStructTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var structure = executable.Context.StructTypes.Values.Single(type => type.Name == "Packet");
+
+		Assert.Same(executable.PhysicalContracts, module.PhysicalContracts);
+		Assert.Same(executable.VerifiedDemand, module.Demand);
+		Assert.True(executable.TryGetPreparedStructPlan(structure, out var expected));
+		Assert.True(module.PhysicalContracts.TryGetStructPlan(structure, out var actual));
+		Assert.Same(expected, actual);
+		Assert.True(module.PhysicalContracts.TryGetStructFields(structure, out var fields));
+		Assert.Equal(structure.StorageFields.Count, fields.Length);
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
+	}
+
+	/// <summary>
 	/// The exact package storage definition demand belongs to the
 	/// issued capability, not to a later emitter configuration.
 	/// </summary>

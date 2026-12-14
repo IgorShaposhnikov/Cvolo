@@ -29,7 +29,6 @@ public sealed class PreparedExecutableCompilation
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 	private readonly PreparedCallableRevisions _callableRevisions;
 	private readonly BindingContext.PreparedImportContracts _imports;
-	private readonly ILookup<(TypeIdentity Return, AbiSignatureKind Kind), AbiSignaturePlan> _abiPlans;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
@@ -49,12 +48,6 @@ public sealed class PreparedExecutableCompilation
 		NativeLibraries = context.NativeLibraries.Values.ToImmutableArray();
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
 		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals, _callableRevisions.EnumerateAbiPlans());
-		_abiPlans = _callableRevisions.EnumerateAbiPlans()
-			.Concat(PhysicalContracts.NativeAbi.Values.OfType<AbiSignaturePlan>())
-			.Concat(PhysicalContracts.GeneratedAbi.Values.OfType<AbiSignaturePlan>())
-			.Concat(PhysicalContracts.SafeDelegateAbi.Values.OfType<AbiSignaturePlan>())
-			.Concat(PhysicalContracts.ConstructorAbi.Values.OfType<AbiSignaturePlan>())
-			.ToLookup(plan => (plan.Return.SemanticType.Identity, plan.Kind));
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
@@ -147,13 +140,7 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public bool TryGetPreparedLayout(TypeSymbol type, out TypeLayout layout)
 	{
-		layout = default;
-		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
-			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } concrete)
-			return false;
-
-		layout = concrete;
-		return true;
+		return PhysicalContracts.TryGetLayout(type, out layout);
 	}
 
 	/// <summary>
@@ -162,13 +149,7 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public bool TryGetPreparedStructPlan(StructTypeSymbol type, out StructLayoutPlan plan)
 	{
-		plan = null!;
-		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
-			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Structure is not { } concrete)
-			return false;
-
-		plan = concrete;
-		return true;
+		return PhysicalContracts.TryGetStructPlan(type, out plan);
 	}
 
 	/// <summary>
@@ -177,13 +158,7 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	internal bool TryGetPreparedStructFields(StructTypeSymbol type, out ImmutableArray<StructFieldSymbol> fields)
 	{
-		fields = default;
-		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt) || !ReferenceEquals(receipt.Symbol, type)
-			|| receipt.Structure is null || !PhysicalContracts.TypeRevisions.TryGetValue(type.Identity, out var revision))
-			return false;
-
-		fields = revision.StructFields;
-		return true;
+		return PhysicalContracts.TryGetStructFields(type, out fields);
 	}
 
 	/// <summary>
@@ -192,13 +167,7 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public bool TryGetPreparedUnionPlan(UnionTypeSymbol type, out UnionLayoutPlan plan)
 	{
-		plan = null!;
-		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
-			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Union is not { } concrete)
-			return false;
-
-		plan = concrete;
-		return true;
+		return PhysicalContracts.TryGetUnionPlan(type, out plan);
 	}
 
 	/// <summary>
@@ -206,10 +175,7 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	internal bool TryGetPreparedUnionVariantOrdinal(UnionTypeSymbol type, string name, out int ordinal)
 	{
-		ordinal = -1;
-		return PhysicalContracts.TryGetStorage(type.Identity, out var receipt) && ReferenceEquals(receipt.Symbol, type)
-			&& receipt.Union is not null && PhysicalContracts.TypeRevisions.TryGetValue(type.Identity, out var revision)
-			&& revision.TryGetUnionVariantOrdinal(name, out ordinal);
+		return PhysicalContracts.TryGetUnionVariantOrdinal(type, name, out ordinal);
 	}
 
 	/// <summary>
@@ -221,22 +187,7 @@ public sealed class PreparedExecutableCompilation
 	public bool TryGetPreparedAbi(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind,
 		string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
 	{
-		plan = null!;
-		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
-		foreach (var candidate in _abiPlans[(returnType.Identity, kind)])
-		{
-			if (!ReferenceEquals(candidate.Target, Target) || !ReferenceEquals(candidate.Return.SemanticType, returnType)
-				|| !string.Equals(candidate.CallingConvention, convention, StringComparison.Ordinal) || candidate.IsVariadic != isVariadic
-				|| !Enumerable.SequenceEqual<TypeSymbol>(candidate.Parameters.Select(parameter => parameter.SemanticType), parameters, ReferenceEqualityComparer.Instance))
-				continue;
-
-			if (plan is not null && !plan.IsCompatibleWith(candidate))
-				throw new InvalidOperationException("Conflicting prepared ABI transport plans.");
-
-			plan ??= candidate;
-		}
-
-		return plan is not null;
+		return PhysicalContracts.TryGetAbi(returnType, parameters, kind, callingConvention, isVariadic, out plan);
 	}
 
 	/// <summary>

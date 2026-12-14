@@ -191,31 +191,32 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		if (_checkedFfiBounds)
 			throw new InvalidOperationException("Verified emission has no admitted checked FFI bounds policy.");
 
-		var compilation = module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
+		module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
 			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
-		return EmitVerifiedCore(context, compilation, module);
+		return EmitVerifiedCore(context, module);
 	}
 
 	/// <summary>
 	/// Realizes the admitted module without installing a source binding
 	/// context, legacy cleanup plans or a source body schedule. Physical
-	/// receipts remain available through the validated preparation.
+	/// receipts are supplied directly by the verified module.
 	/// </summary>
-	private string EmitVerifiedCore(CompilationContext context, PreparedExecutableCompilation compilation, VerifiedModule module)
+	private string EmitVerifiedCore(CompilationContext context, VerifiedModule module)
 	{
 		_codegen.BindingContext = null;
 		_codegen.CurrentUnit = null;
-		_codegen.PreparedCompilation = compilation;
+		_codegen.PreparedCompilation = null;
+		_codegen.VerifiedPhysicalContracts = module.PhysicalContracts;
 		_codegen.IsVerifiedEmission = true;
 		_codegen.CompilationContext = context;
 
 		_declarations.DeclareRuntimeSupport(module.Boundaries.Runtime);
-		_declarations.DeclareAggregateTypes(compilation.PhysicalContracts);
-		_declarations.DeclarePreparedSignatures(compilation.VerifiedDemand.Signatures, module.Boundaries);
+		_declarations.DeclareAggregateTypes(module.PhysicalContracts);
+		_declarations.DeclarePreparedSignatures(module.Demand.Signatures, module.Boundaries);
 
 		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls);
 		mirEmitter.DeclareGenerated();
-		_globalEmitter.EmitGlobals(compilation.VerifiedDemand.Globals, mirEmitter.StaticDelegate);
+		_globalEmitter.EmitGlobals(module.Demand.Globals, mirEmitter.StaticDelegate);
 		mirEmitter.Emit();
 
 		return CompleteModule();
@@ -267,6 +268,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		_codegen.BindingContext = bindingContext;
 		_codegen.PreparedCompilation = preparation;
+		_codegen.VerifiedPhysicalContracts = null;
 		_codegen.IsVerifiedEmission = false;
 		_codegen.CompilationContext = context;
 		_codegen.VerifiedHeapCleanupPlans = heapCleanupPlans;
