@@ -90,6 +90,12 @@ At `28f072e44b117765dac741c54f1203449a6de784`, the dependency resolver indexed l
 
 Extend managed regressions for ordinary, specialized and lifecycle schedule identity, missing MIR, absent HIR, absent inventory entry and cross-callable HIR/MIR injection. This is not complete signature/type/layout/ABI/effect revision tracking or final production cutover; build, tests and performance have not been run.
 
+## M5 prepared callable contract and effect-input revisions
+
+At `a670255927d0aaeface99ae05c67bad2ed7b21e5`, selected callable identities were frozen but live callable contracts, call target registries and effect publication membership could still change after preparation. Capture exact symbol/parameter bindings and callable safety, native/linkage and alias policy inputs. Retain the actual schedule's global/generated lookup slots and declaration bindings, bound direct calls and native function-address selections, and exact HIR publication membership for the effect analysis families. Scheduled transport receipts use the existing managed ABI service and concrete storage query keys; matching width alone cannot substitute a layout key. Before production emission, reject a changed receipt rather than recomputing a different executable selection. Unavailable ABI receipts remain unavailable and do not certify a body.
+
+Add eight mutation cases covering parameter type, safety tier, definition noalias evidence, declaration identity, linkage registry, direct call target, convention and explicit noalias; a separate regression mutates the storage layout policy without replacing the type. No source permission, imported artifact trust or physical ABI behavior is expanded. This remains a bounded mutable-context guard, not a complete type universe, effect-policy or package implementation fingerprint. Storage and ABI rechecks add work at the transition boundary; measured performance is outstanding. Build and tests have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

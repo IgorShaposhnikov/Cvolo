@@ -1,0 +1,206 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Expressions;
+
+namespace Cvolo.Analysis;
+
+/// <summary>
+/// Preparation-local receipts for the mutable callable inputs still read
+/// by the source adapter. This is a stale-product guard, not a verified
+/// effect summary or a durable package implementation fingerprint.
+/// </summary>
+internal sealed class PreparedCallableRevisions
+{
+	private readonly ImmutableArray<CallableRevision> _callables;
+	private readonly ImmutableDictionary<string, Symbol?> _globalBindings;
+	private readonly ImmutableDictionary<string, FunctionSymbol?> _generatedBindings;
+	private readonly ImmutableDictionary<SyntaxNode, FunctionSymbol?> _declarationBindings;
+	private readonly ImmutableDictionary<CallExpressionSyntax, FunctionSymbol> _calls;
+	private readonly ImmutableDictionary<UnaryExpressionSyntax, (FunctionSymbol Function, DelegateTypeSymbol Delegate)> _nativeAddresses;
+	private readonly ImmutableDictionary<SyntaxNode, HirBody> _effectPublications;
+
+	internal PreparedCallableRevisions(BindingContext context, IEnumerable<FunctionSymbol> scheduled, IEnumerable<string> names,
+		ImmutableDictionary<SyntaxNode, FunctionSymbol?> declarationBindings)
+	{
+		_declarationBindings = declarationBindings;
+		_calls = context.ResolvedCalls.ToImmutableDictionary();
+		_nativeAddresses = context.ResolvedNativeFunctionAddresses.ToImmutableDictionary();
+		_effectPublications = CaptureEffectPublications(context);
+
+		var selected = scheduled.ToHashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+		_globalBindings = names.Distinct(StringComparer.Ordinal).ToImmutableDictionary(name => name, context.Globals.Lookup, StringComparer.Ordinal);
+		_generatedBindings = _globalBindings.Keys.ToImmutableDictionary(name => name,
+			name => context.MonomorphizedFunctions.GetValueOrDefault(name), StringComparer.Ordinal);
+
+		// Include the live linkage selections read by the transitional
+		// emitter as well as the original semantic schedule selections.
+		selected.UnionWith(_globalBindings.Values.OfType<FunctionSymbol>());
+		selected.UnionWith(_generatedBindings.Values.OfType<FunctionSymbol>());
+		var all = selected.Concat(_calls.Values).Concat(_nativeAddresses.Values.Select(address => address.Function))
+			.Concat(context.ResolvedFunctionConversions.Values).Concat(_declarationBindings.Values.OfType<FunctionSymbol>())
+			.Distinct<FunctionSymbol>(ReferenceEqualityComparer.Instance);
+		_callables = all.Select(symbol => new CallableRevision(context, symbol, selected.Contains(symbol))).ToImmutableArray();
+	}
+
+	/// <summary>
+	/// Checks registry selection and exact checked effect inputs before
+	/// comparing the captured callable contracts. Equal names or ABI
+	/// shape alone cannot authorize replacement of a selected symbol.
+	/// </summary>
+	internal bool MatchesCurrent(BindingContext context)
+	{
+		if (_globalBindings.Any(pair => !ReferenceEquals(pair.Value, context.Globals.Lookup(pair.Key)))
+			|| _generatedBindings.Any(pair => !ReferenceEquals(pair.Value, context.MonomorphizedFunctions.GetValueOrDefault(pair.Key)))
+			|| _declarationBindings.Any(pair => !ReferenceEquals(pair.Value, context.FindPreparedDeclarationCallable(pair.Key)))
+			|| _calls.Count != context.ResolvedCalls.Count
+			|| _calls.Any(pair => !ReferenceEquals(pair.Value, context.ResolvedCalls.GetValueOrDefault(pair.Key)))
+			|| _nativeAddresses.Count != context.ResolvedNativeFunctionAddresses.Count
+			|| _nativeAddresses.Any(pair => !context.ResolvedNativeFunctionAddresses.TryGetValue(pair.Key, out var address)
+				|| !ReferenceEquals(pair.Value.Function, address.Function) || !ReferenceEquals(pair.Value.Delegate, address.Delegate)))
+			return false;
+
+		var publications = CaptureEffectPublications(context);
+		if (publications.Count != _effectPublications.Count
+			|| _effectPublications.Any(pair => !ReferenceEquals(pair.Value, publications.GetValueOrDefault(pair.Key))))
+			return false;
+
+		return _callables.All(callable => callable.MatchesCurrent(context));
+	}
+
+	/// <summary>
+	/// Uses the same publication families as MirCallEffects.Analyze.
+	/// Adding a publication can change closure and ambiguity even when
+	/// none of the previously published bodies has been replaced.
+	/// </summary>
+	private static ImmutableDictionary<SyntaxNode, HirBody> CaptureEffectPublications(BindingContext context)
+	{
+		return context.GetPublishedFunctionDeclarations().Cast<SyntaxNode>().Concat(context.GetPublishedDestructorDeclarations())
+			.ToImmutableDictionary(declaration => declaration, declaration => context.GetHirBody(declaration)!,
+				(IEqualityComparer<SyntaxNode>)ReferenceEqualityComparer.Instance);
+	}
+
+	/// <summary>
+	/// Exact symbol and parameter identities plus the callable policy
+	/// read by binding, ownership and physical emission. ABI availability
+	/// remains explicit; an unavailable plan does not become a proof.
+	/// </summary>
+	private sealed class CallableRevision
+	{
+		private readonly FunctionSymbol _symbol;
+		private readonly TypeSymbol _returnType;
+		private readonly CallablePolicy _policy;
+		private readonly ImmutableArray<ParameterRevision> _parameters;
+		private readonly bool _captureAbi;
+		private readonly AbiSignaturePlan? _abi;
+		private readonly ImmutableArray<TypeLayoutService.StorageQueryKey> _storage;
+
+		internal CallableRevision(BindingContext context, FunctionSymbol symbol, bool captureAbi)
+		{
+			_symbol = symbol;
+			_returnType = symbol.ReturnType;
+			_policy = CallablePolicy.Capture(symbol);
+			_parameters = symbol.Parameters.Select(ParameterRevision.Capture).ToImmutableArray();
+			_captureAbi = captureAbi;
+			_abi = captureAbi ? CaptureAbi(context, symbol) : null;
+			_storage = captureAbi ? CaptureStorage(context, symbol) : [];
+		}
+
+		internal bool MatchesCurrent(BindingContext context)
+		{
+			if (!ReferenceEquals(_returnType, _symbol.ReturnType) || _policy != CallablePolicy.Capture(_symbol)
+				|| _parameters.Length != _symbol.Parameters.Count
+				|| _parameters.Where((parameter, index) => !parameter.Matches(_symbol.Parameters[index])).Any())
+				return false;
+
+			if (!_captureAbi)
+				return true;
+
+			if (!_storage.SequenceEqual(CaptureStorage(context, _symbol)))
+				return false;
+
+			var current = CaptureAbi(context, _symbol);
+			return _abi is null ? current is null : current is not null && _abi.IsCompatibleWith(current);
+		}
+
+		private static AbiSignaturePlan? CaptureAbi(BindingContext context, FunctionSymbol symbol)
+		{
+			var kind = symbol.IsExtern || symbol.IsNativeAbi || symbol.IsExported ? AbiSignatureKind.Native : AbiSignatureKind.Internal;
+			return context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(),
+				kind, symbol.CallingConvention, symbol.IsVariadic, out var plan) ? plan : null;
+		}
+
+		/// <summary>
+		/// A field rearrangement can preserve ABI width and alignment.
+		/// Reuse the actual storage query keys, not a new layout algorithm.
+		/// </summary>
+		private static ImmutableArray<TypeLayoutService.StorageQueryKey> CaptureStorage(BindingContext context, FunctionSymbol symbol)
+		{
+			return symbol.Parameters.Select(parameter => parameter.Type).Prepend(symbol.ReturnType)
+				.Select(context.LayoutService.CaptureStorageQuery).ToImmutableArray();
+		}
+	}
+
+	private sealed record ParameterRevision(ParameterSymbol Symbol, TypeSymbol Type, bool IsNoAlias, bool HasProvenNoAlias)
+	{
+		internal static ParameterRevision Capture(ParameterSymbol parameter)
+		{
+			return new ParameterRevision(parameter, parameter.Type, parameter.IsNoAlias, parameter.HasProvenNoAlias);
+		}
+
+		internal bool Matches(ParameterSymbol parameter)
+		{
+			return ReferenceEquals(Symbol, parameter) && ReferenceEquals(Type, parameter.Type)
+				&& IsNoAlias == parameter.IsNoAlias && HasProvenNoAlias == parameter.HasProvenNoAlias;
+		}
+	}
+
+	private sealed record CallablePolicy(CompilationUnitSyntax? Unit, Visibility Visibility, CallableKind Kind, SafetyTier Tier,
+		bool UnsafeBody, bool NoAlias, bool NativeAbi, bool Exported, bool Inline, bool NeverInline, bool MustUse,
+		string? Intrinsic, string? Convention, string? ImportName, string? ExposeName, string? Library, string? WinPath, string? LinuxPath, string? MacPath)
+	{
+		internal static CallablePolicy Capture(FunctionSymbol symbol)
+		{
+			return new CallablePolicy(symbol.DeclaringUnit, symbol.Visibility, symbol.CallableKind, symbol.SafetyTier,
+				symbol.IsUnsafeBody, symbol.IsNoAlias, symbol.IsNativeAbi, symbol.IsExported, symbol.IsInline, symbol.IsNeverInline, symbol.IsMustUse,
+				symbol.IntrinsicName, symbol.CallingConvention, symbol.ImportName, symbol.ExposeName, symbol.LibraryName, symbol.WinPath, symbol.LinuxPath, symbol.MacPath);
+		}
+	}
+}
+
+public sealed partial class BindingContext
+{
+	/// <summary>
+	/// Captures the selected callable inputs without allocating new
+	/// identities or repeating overload resolution. Schedule identities
+	/// remain distinct from the source adapter's live linkage registry.
+	/// </summary>
+	internal PreparedCallableRevisions CapturePreparedCallableRevisions(ImmutableArray<PreparedFunctionBody> functions,
+		ImmutableArray<PreparedFunctionSignature> signatures)
+	{
+		var identities = functions.Select(function => function.CallableIdentity).Concat(signatures.Select(signature => signature.CallableIdentity))
+			.OfType<TypeIdentity>().ToHashSet();
+		var symbols = _selectedCallableIdentities.Where(pair => identities.Contains(pair.Value)).Select(pair => pair.Key);
+		var declarations = functions.Select(function => function.Source).Concat(signatures.Select(signature => signature.Declaration))
+			.Concat(GetPublishedFunctionDeclarations()).Concat(GetPublishedDestructorDeclarations())
+			.Distinct<SyntaxNode>(ReferenceEqualityComparer.Instance)
+			.ToImmutableDictionary(declaration => declaration, FindPreparedDeclarationCallable,
+				(IEqualityComparer<SyntaxNode>)ReferenceEqualityComparer.Instance);
+		var names = functions.Select(function => function.EmissionName).Concat(signatures.Select(signature => signature.EmissionName));
+		return new PreparedCallableRevisions(this, symbols, names, declarations);
+	}
+
+	/// <summary>
+	/// Reads the original declaration binding, including a reconstructed
+	/// execution container. Missing bindings stay absent.
+	/// </summary>
+	internal FunctionSymbol? FindPreparedDeclarationCallable(SyntaxNode declaration)
+	{
+		return FindPreparedCallable(_executionDeclarationOrigins.GetValueOrDefault(declaration, declaration));
+	}
+}

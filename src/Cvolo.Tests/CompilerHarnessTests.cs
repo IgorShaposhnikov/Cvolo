@@ -419,6 +419,110 @@ public sealed class CompilerHarnessTests
 		Assert.Null(edge.Body);
 	}
 
+	/// <summary>
+	/// Equal linkage or a previously verified body cannot authorize a
+	/// changed callable contract at the prepared emission boundary.
+	/// </summary>
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	[InlineData(3)]
+	[InlineData(4)]
+	[InlineData(5)]
+	[InlineData(6)]
+	[InlineData(7)]
+	public void ExecutablePreparationRejectsChangedCallableInputs(int mutation)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int Calculate(int value) { return value + 1; } int main() { return Calculate(1); }", "callable-revision.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		executable.ValidateForEmission();
+
+		var binding = Assert.Single(binder.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Calculate");
+		var symbol = binding.Value;
+		var replacement = new Cvolo.Analysis.Symbols.FunctionSymbol(symbol.Name, symbol.ReturnType, symbol.Parameters)
+		{
+			DeclaringUnit = symbol.DeclaringUnit
+		};
+		switch (mutation)
+		{
+			case 0:
+				symbol.Parameters[0].Type = Cvolo.Analysis.Symbols.Base.TypeSymbol.Long;
+				break;
+			case 1:
+				symbol.SafetyTier = SafetyTier.Unsafe;
+				break;
+			case 2:
+				symbol.Parameters[0].HasProvenNoAlias = true;
+				break;
+			case 3:
+				binder.Context.DeclaredFunctionSymbols[binding.Key] = replacement;
+				break;
+			case 4:
+				binder.Context.Globals.Declare(replacement);
+				break;
+			case 5:
+				var call = Assert.Single(binder.Context.ResolvedCalls, pair => ReferenceEquals(pair.Value, symbol));
+				binder.Context.ResolvedCalls[call.Key] = replacement;
+				break;
+			case 6:
+				symbol.CallingConvention = "system";
+				break;
+			case 7:
+				symbol.IsNoAlias = true;
+				break;
+		}
+
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// A changed storage dependency invalidates preparation even when
+	/// the logical type identity and scalar ABI width are unchanged.
+	/// </summary>
+	[Fact]
+	public void ExecutablePreparationRejectsChangedSignatureLayout()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			struct Payload
+			{
+				int Value;
+			}
+
+			int Read(Payload value)
+			{
+				return 0;
+			}
+
+			int main()
+			{
+				return 0;
+			}
+			""", "callable-layout-revision.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		executable.ValidateForEmission();
+
+		var function = Assert.Single(binder.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Read").Value;
+		var structure = Assert.IsType<Cvolo.Analysis.Symbols.Structs.StructTypeSymbol>(function.Parameters[0].Type);
+		structure.IsSequentialLayout = !structure.IsSequentialLayout;
+
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
 	[Fact]
 	public void ProcessResultPreservesExitCodeAndOutput()
 	{

@@ -20,6 +20,7 @@ public sealed class PreparedExecutableCompilation
 	private readonly ImmutableArray<SyntaxNode> _generatedDeclarations;
 	private readonly ImmutableArray<CompilationContext> _unitContexts;
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
+	private readonly PreparedCallableRevisions _callableRevisions;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
@@ -35,6 +36,7 @@ public sealed class PreparedExecutableCompilation
 		Delegates = delegates;
 		Dependencies = dependencies;
 		Target = context.Target;
+		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
@@ -123,7 +125,8 @@ public sealed class PreparedExecutableCompilation
 			|| Globals.Length != Context.GlobalVariables.Count
 			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
 			|| !_generatedDeclarations.SequenceEqual(Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
-			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)) || !Delegates.MatchesCurrent(Context))
+			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)) || !Delegates.MatchesCurrent(Context)
+			|| !_callableRevisions.MatchesCurrent(Context))
 			throw new InvalidOperationException("Prepared executable compilation no longer matches its binding context.");
 	}
 }
