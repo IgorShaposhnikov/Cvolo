@@ -89,6 +89,20 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 	{
 		var graph = selected.Graph;
 		var function = codegen.Globals[selected.Name];
+		var debug = codegen.Debug;
+		var subprogram = IntPtr.Zero;
+		var declarationFile = IntPtr.Zero;
+		if (debug is not null)
+		{
+			debug.ClearLocation(Builder);
+			declarationFile = debug.GetOrCreateFile(selected.Debug.Declaration.FilePath);
+			var signature = debug.GetOrCreateSubroutineType(declarationFile, selected.Abi.Return.SemanticType,
+				selected.Abi.Parameters.Select(parameter => parameter.SemanticType).ToArray());
+			subprogram = debug.CreateFunction(selected.Debug.DisplayName, selected.Name, declarationFile,
+				selected.Debug.Declaration.Line, signature, function.Linkage == LLVMLinkage.LLVMInternalLinkage);
+			debug.AttachSubprogram(function, subprogram);
+		}
+
 		var prologue = function.AppendBasicBlock("mir_prologue");
 		var blocks = graph.Blocks.ToDictionary(block => block.Id, block => function.AppendBasicBlock($"mir_{block.Id.Ordinal}"));
 		var values = new Dictionary<MirValueId, LLVMValueRef>();
@@ -128,6 +142,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
 
 		Builder.PositionAtEnd(prologue);
+		SetDebugLocation(null);
 		var nativeBody = selected.Abi.Kind == AbiSignatureKind.Native ? codegen.NativeAbiFunctionPlans[selected.Name] : null;
 		LLVMValueRef? nativeReturnSlot = nativeBody?.Return.Kind == NativeAbiValuePassKind.DirectIntegerAggregate
 			? Builder.BuildAlloca(Lower(graph.Signature.ReturnType), "mir_native_body_return") : null;
@@ -344,6 +359,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.PositionAtEnd(blocks[block.Id]);
 			for (var ordinal = 0; ordinal < block.Instructions.Length && block.Instructions[ordinal] is MirBlockParameter parameter; ordinal++)
 			{
+				SetDebugLocation(parameter.Origin);
 				var id = new MirValueId(block.Id, ordinal);
 				values.Add(id, Builder.BuildPhi(Lower(parameter.Type), $"mir_phi_{ordinal}"));
 				if (ArrayState(parameter.Type) is not null)
@@ -360,6 +376,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
 				var instruction = block.Instructions[ordinal];
+				SetDebugLocation(instruction.Origin);
 				var id = new MirValueId(block.Id, ordinal);
 				switch (instruction)
 				{
@@ -621,6 +638,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 
 			physicalExits.Add(block.Id, Builder.InsertBlock);
+			SetDebugLocation(block.Terminator.Origin);
 			switch (block.Terminator)
 			{
 				case MirLiveBranch live:
@@ -819,6 +837,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					continue;
 
 				Builder.PositionAtEnd(entry);
+				SetDebugLocation(null);
 				EmitCleanup(edge.CleanupOperations);
 				edgeExits.Add((block.Id, edge.Target), Builder.InsertBlock);
 				Builder.BuildBr(blocks[edge.Target]);
@@ -838,6 +857,26 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						statePhi.AddIncoming(new[] { valueStates[edge.Arguments[ordinal]] }, new[] { predecessor }, 1);
 				}
 			}
+		}
+
+		debug?.ClearLocation(Builder);
+
+		// A line-zero location keeps generated instructions in the correct
+		// subprogram without attributing them to an unrelated source line.
+		void SetDebugLocation(HirOrigin? origin)
+		{
+			if (debug is null)
+				return;
+
+			if (origin is null || !selected.Debug.Locations.TryGetValue(origin, out var location))
+			{
+				debug.SetLocation(Builder, 0, 0, subprogram);
+				return;
+			}
+
+			var file = debug.GetOrCreateFile(location.FilePath);
+			var scope = file == declarationFile ? subprogram : debug.GetOrCreateFileScope(subprogram, file);
+			debug.SetLocation(Builder, location.Line, location.Column, scope);
 		}
 
 		LLVMBasicBlockRef EdgeTarget(MirBlockId source, MirEdge edge)

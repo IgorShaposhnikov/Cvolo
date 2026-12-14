@@ -56,6 +56,7 @@ internal sealed unsafe class DebugMetadata : IDisposable
 	private readonly Dictionary<string, IntPtr> _basicTypes = [];
 	private readonly Dictionary<string, IntPtr> _unspecifiedTypes = [];
 	private readonly Dictionary<string, IntPtr> _subroutineTypes = [];
+	private readonly Dictionary<(IntPtr Scope, IntPtr File), IntPtr> _fileScopes = [];
 	private LLVMOpaqueDIBuilder* _builder;
 	private IntPtr _compileUnit;
 	private bool _completed;
@@ -283,6 +284,23 @@ internal sealed unsafe class DebugMetadata : IDisposable
 	/// <summary>Binds <paramref name="subprogram"/> to <paramref name="function"/> as its <c>!dbg</c> scope.</summary>
 	public void AttachSubprogram(LLVMValueRef function, IntPtr subprogram) =>
 		LLVMSharp.Interop.LLVM.SetSubprogram(function, (LLVMOpaqueMetadata*)subprogram);
+
+	/// <summary>
+	/// Associates a location from another source file with the same
+	/// subprogram. This preserves source attribution without inventing
+	/// an inlined call or assigning the line to the declaration's file.
+	/// </summary>
+	public IntPtr GetOrCreateFileScope(IntPtr scope, IntPtr file)
+	{
+		var key = (scope, file);
+		if (_fileScopes.TryGetValue(key, out var existing))
+			return existing;
+
+		var result = (IntPtr)LLVMSharp.Interop.LLVM.DIBuilderCreateLexicalBlockFile(_builder,
+			(LLVMOpaqueMetadata*)scope, (LLVMOpaqueMetadata*)file, 0);
+		_fileScopes.Add(key, result);
+		return result;
+	}
 
 	/// <summary>
 	/// Assigns the builder's current debug location, so every instruction emitted next carries a

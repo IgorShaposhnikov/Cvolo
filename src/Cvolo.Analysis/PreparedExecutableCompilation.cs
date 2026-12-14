@@ -75,6 +75,8 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public TargetContext Target { get; }
 
+	internal bool HasDefinitionFilter => _definedGlobalNames is not null;
+
 	/// <summary>
 	/// The native-library requirements selected during binding. Final
 	/// configuration resolves these names without reinterpreting source.
@@ -202,6 +204,15 @@ public sealed class PreparedExecutableCompilation
 	internal bool TryGetPreparedCallableAbi(TypeIdentity identity, out AbiSignaturePlan plan)
 	{
 		return _callableRevisions.TryGetCallableAbi(identity, out plan);
+	}
+
+	/// <summary>
+	/// Reads the exact definition policy without consulting the current
+	/// callable registry or re-inferring alias evidence in LLVM.
+	/// </summary>
+	internal bool TryGetPreparedDefinitionPolicy(TypeIdentity identity, AbiSignaturePlan abi, out PreparedDefinitionPolicy policy)
+	{
+		return _callableRevisions.TryGetDefinitionPolicy(identity, abi, out policy);
 	}
 
 	/// <summary>

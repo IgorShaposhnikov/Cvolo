@@ -5,6 +5,7 @@ using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Analysis;
 
@@ -19,7 +20,7 @@ internal sealed class VerifiedModuleBoundaries
 	private VerifiedModuleBoundaries(ImmutableDictionary<TypeIdentity, External> externalDeclarations,
 		ImmutableArray<Dispatch> dispatches, ImmutableDictionary<string, AbiSignaturePlan> runtime, External? console,
 		ImmutableDictionary<TypeIdentity, ForeignStorage> foreignGlobals, ImmutableDictionary<TypeIdentity, MirScalarModulePlan.ImportedTarget> importedCallables,
-		ImmutableDictionary<string, MirScalarModulePlan.Body> exports)
+		ImmutableDictionary<string, MirScalarModulePlan.Body> exports, ImmutableDictionary<TypeIdentity, LocalDefinition> localDefinitions)
 	{
 		ExternalDeclarations = externalDeclarations;
 		Dispatches = dispatches;
@@ -28,9 +29,12 @@ internal sealed class VerifiedModuleBoundaries
 		ForeignGlobals = foreignGlobals;
 		ImportedCallables = importedCallables;
 		Exports = exports;
+		LocalDefinitions = localDefinitions;
 	}
 
-	internal sealed record External(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi);
+	internal sealed record External(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi, string NativeName);
+	internal sealed record LocalDefinition(PreparedFunctionSignature Declaration, MirScalarModulePlan.Body Body,
+		PreparedDefinitionPolicy Policy, bool ExternalLinkage);
 	internal sealed record ForeignStorage(PreparedGlobalStorage Declaration, PreparedStorageReceipt Physical);
 	internal sealed record Dispatch(MirBody Graph, MirValueId Instruction, MirDelegateInvoke Operation, AbiSignaturePlan Abi);
 
@@ -41,6 +45,7 @@ internal sealed class VerifiedModuleBoundaries
 	internal ImmutableDictionary<TypeIdentity, ForeignStorage> ForeignGlobals { get; }
 	internal ImmutableDictionary<TypeIdentity, MirScalarModulePlan.ImportedTarget> ImportedCallables { get; }
 	internal ImmutableDictionary<string, MirScalarModulePlan.Body> Exports { get; }
+	internal ImmutableDictionary<TypeIdentity, LocalDefinition> LocalDefinitions { get; }
 
 	/// <summary>
 	/// Resolve every represented boundary against its exact issued operation
@@ -51,6 +56,7 @@ internal sealed class VerifiedModuleBoundaries
 	{
 		var external = ImmutableDictionary.CreateBuilder<TypeIdentity, External>();
 		var dispatches = ImmutableArray.CreateBuilder<Dispatch>();
+		var localDefinitions = ImmutableDictionary.CreateBuilder<TypeIdentity, LocalDefinition>();
 		var runtime = CaptureRuntime(preparation);
 		foreach (var signature in preparation.Signatures)
 		{
@@ -62,20 +68,29 @@ internal sealed class VerifiedModuleBoundaries
 					|| plan.Bodies.Any(body => body.Name == signature.EmissionName)))
 					throw new InvalidOperationException("Imported callable requires validated artifact authorization.");
 
-				if (!signature.IsExternalDeclaration && (signature.CallableIdentity is not { } localIdentity
-					|| !plan.ByCallable.TryGetValue(localIdentity, out var local) || local.Name != signature.EmissionName
-					|| runtime.ContainsKey(local.Name)))
-					throw new InvalidOperationException("Local declaration has no exact verified body transport.");
+				if (!signature.IsExternalDeclaration)
+				{
+					if (signature.CallableIdentity is not { } localIdentity || signature.Declaration is not FunctionDeclarationSyntax function
+						|| !plan.ByCallable.TryGetValue(localIdentity, out var local) || local.Name != signature.EmissionName
+						|| runtime.ContainsKey(local.Name) || !preparation.TryGetPreparedDefinitionPolicy(localIdentity, local.Abi, out var policy))
+						throw new InvalidOperationException("Local declaration has no exact verified body transport and attribute policy.");
+
+					var externalLinkage = signature.EmissionName == "main" || signature.ForceExternalDefinition
+						|| preparation.HasDefinitionFilter && function.Visibility == Visibility.Public || policy.NeverInline;
+					if (!localDefinitions.TryAdd(localIdentity, new LocalDefinition(signature, local, policy, externalLinkage)))
+						throw new InvalidOperationException("Local definition appears more than once in the verified declaration schedule.");
+				}
 
 				continue;
 			}
 
+			var nativeName = signature.Declaration is ExternBlockFunctionSyntax native
+				? signature.SelectedSymbol?.ImportName ?? native.Name : signature.EmissionName;
 			if (signature.CallableIdentity is not { } identity || !preparation.TryGetPreparedCallableAbi(identity, out var abi)
 				|| abi.Kind != AbiSignatureKind.Native || !ReferenceEquals(abi.Target, preparation.Target)
-				|| !external.TryAdd(identity, new External(signature, abi)))
+				|| !external.TryAdd(identity, new External(signature, abi, nativeName)))
 				throw new InvalidOperationException("Native declaration has no unique exact prepared ABI.");
 
-			var nativeName = signature.SelectedSymbol?.ImportName ?? signature.EmissionName;
 			if (runtime.TryGetValue(nativeName, out var reserved)
 				&& (signature.EmissionName != nativeName || !reserved.IsCompatibleWith(abi)))
 				throw new InvalidOperationException("Native declaration conflicts with a compiler runtime signature.");
@@ -83,7 +98,7 @@ internal sealed class VerifiedModuleBoundaries
 
 		// The same native linkage cannot acquire two incompatible types
 		// merely because the source declarations have distinct identities.
-		foreach (var group in external.Values.GroupBy(entry => entry.Declaration.SelectedSymbol?.ImportName ?? entry.Declaration.EmissionName, StringComparer.Ordinal))
+		foreach (var group in external.Values.GroupBy(entry => entry.NativeName, StringComparer.Ordinal))
 		{
 			if (group.Skip(1).Any())
 				throw new InvalidOperationException("Multiple native declarations share a linkage name without a single declaration receipt.");
@@ -92,11 +107,11 @@ internal sealed class VerifiedModuleBoundaries
 		var foreignGlobals = ImmutableDictionary.CreateBuilder<TypeIdentity, ForeignStorage>();
 		var localNames = plan.Bodies.Select(body => body.Name).Concat(plan.ImportedTargets.Values.Select(target => target.Declaration.EmissionName))
 			.ToHashSet(StringComparer.Ordinal);
-		if (external.Values.Any(receipt => localNames.Contains(receipt.Declaration.SelectedSymbol?.ImportName ?? receipt.Declaration.EmissionName)
+		if (external.Values.Any(receipt => localNames.Contains(receipt.NativeName)
 			|| localNames.Contains(receipt.Declaration.EmissionName)))
 			throw new InvalidOperationException("External declaration conflicts with a local or imported callable linkage.");
 
-		var linkageNames = preparation.Signatures.Select(signature => signature.SelectedSymbol?.ImportName ?? signature.EmissionName)
+		var linkageNames = external.Values.Select(receipt => receipt.NativeName)
 			.Concat(preparation.Signatures.Select(signature => signature.EmissionName))
 			.Concat(localNames).Concat(runtime.Keys).ToHashSet(StringComparer.Ordinal);
 		var exports = ImmutableDictionary.CreateBuilder<string, MirScalarModulePlan.Body>(StringComparer.Ordinal);
@@ -232,7 +247,7 @@ internal sealed class VerifiedModuleBoundaries
 				throw new InvalidOperationException($"Executable verification has unresolved module obligation: {gap.Kind}.");
 		}
 
-		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable(), plan.ImportedTargets, exports.ToImmutable());
+		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable(), plan.ImportedTargets, exports.ToImmutable(), localDefinitions.ToImmutable());
 	}
 
 	/// <summary>

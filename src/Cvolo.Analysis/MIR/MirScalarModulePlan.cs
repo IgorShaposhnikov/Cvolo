@@ -36,7 +36,7 @@ internal sealed class MirScalarModulePlan
 		ByCallable = bodies.ToImmutableDictionary(body => body.Graph.Signature.Callable);
 	}
 
-	internal sealed record Body(string Name, MirBody Graph, AbiSignaturePlan Abi);
+	internal sealed record Body(string Name, MirBody Graph, AbiSignaturePlan Abi, MirDebugBody Debug);
 	internal sealed record NativeTarget(string Name, AbiSignaturePlan Abi);
 	internal sealed record ImportedTarget(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi, PackageArtifactAuthorization Authorization);
 
@@ -65,6 +65,7 @@ internal sealed class MirScalarModulePlan
 		var types = ImmutableDictionary.CreateBuilder<TypeIdentity, TypeSymbol>();
 		types.Add(TypeSymbol.Void.Identity, TypeSymbol.Void);
 		var bodies = ImmutableArray.CreateBuilder<Body>();
+		var debugSources = new MirDebugSources(compilation.Units.Select(unit => compilation.Context.FileContexts[unit]));
 		var structures = ImmutableDictionary.CreateBuilder<TypeIdentity, StructLayoutPlan>();
 		var nativeTargets = ImmutableDictionary.CreateBuilder<TypeIdentity, NativeTarget>();
 		var importedTargets = CaptureImportedTargets(compilation);
@@ -183,7 +184,8 @@ internal sealed class MirScalarModulePlan
 					&& declaration.EmissionName == name && declaration.ExportAlias == export.LinkageName)))
 				throw new InvalidOperationException("Native export has no exact verified declaration and ABI.");
 
-			bodies.Add(new Body(name, graph, abi));
+			var debug = debugSources.Capture(graph, root?.Definition);
+			bodies.Add(new Body(name, graph, abi, debug));
 		}
 
 		foreach (var global in compilation.Globals)

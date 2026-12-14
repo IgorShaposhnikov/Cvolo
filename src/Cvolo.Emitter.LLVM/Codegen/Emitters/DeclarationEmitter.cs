@@ -1,6 +1,5 @@
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.ABI;
-using Cvolo.Analysis.MIR;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -238,9 +237,14 @@ internal sealed class DeclarationEmitter(
 	/// declarations, aliases and constructor initialization receipts.
 	/// The backend no longer selects top-level signature demand.
 	/// </summary>
-	public void DeclarePreparedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures, VerifiedModuleBoundaries? boundaries = null,
-		MirScalarModulePlan? verifiedPlan = null)
+	public void DeclarePreparedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures, VerifiedModuleBoundaries? boundaries = null)
 	{
+		if (boundaries is not null)
+		{
+			DeclareVerifiedSignatures(signatures, boundaries);
+			return;
+		}
+
 		foreach (var signature in signatures)
 		{
 			BindingContext.CurrentUnit = signature.Unit;
@@ -248,28 +252,16 @@ internal sealed class DeclarationEmitter(
 			switch (signature.Declaration)
 			{
 				case ExternDeclarationSyntax external:
-					DeclareExternFunction(external, GetExternalAbi(signature));
+					DeclareExternFunction(external);
 					break;
 
 				case ExternBlockFunctionSyntax external:
 					DeclareExternBlockFunction(external, signature.SelectedSymbol
-						?? throw new InvalidOperationException("Native signature has no selected symbol."), GetExternalAbi(signature));
+						?? throw new InvalidOperationException("Native signature has no selected symbol."));
 					break;
 
 				case FunctionDeclarationSyntax function:
-					if (boundaries is not null && signature.IsExternalDeclaration)
-					{
-						if (signature.CallableIdentity is not { } identity || !boundaries.ImportedCallables.TryGetValue(identity, out var imported)
-							|| !ReferenceEquals(imported.Declaration, signature))
-							throw new InvalidOperationException("Verified imported callable has no exact interface receipt.");
-
-						DeclareImported(signature.EmissionName, imported.Abi);
-					}
-					else
-					{
-						DeclareFunction(function, signature.EmissionName, signature.IsExternalDeclaration, signature.ForceExternalDefinition,
-							signature.SelectedSymbol, GetLocalAbi(signature));
-					}
+					DeclareFunction(function, signature.EmissionName, signature.IsExternalDeclaration, signature.ForceExternalDefinition, signature.SelectedSymbol);
 					break;
 
 				default:
@@ -279,49 +271,81 @@ internal sealed class DeclarationEmitter(
 			if (signature.Initializer is { } initializer)
 				_constructorInitializers[signature.EmissionName] = initializer;
 
-			if (signature.ExportAlias is { } alias)
-			{
-				if (boundaries is not null && (!boundaries.Exports.TryGetValue(alias, out var export)
-					|| export.Name != signature.EmissionName || !Equals(export.Graph.Signature.Callable, signature.CallableIdentity)))
-					throw new InvalidOperationException("Native export has no exact verified linkage receipt.");
-
-				if (_exportedSymbols.Add(alias) && codegen.Globals.TryGetValue(signature.EmissionName, out var target)
-					&& codegen.FunctionTypes.TryGetValue(signature.EmissionName, out var functionType))
-				{
-					CreateExportAlias(alias, target, functionType);
-				}
-				else if (boundaries is not null)
-				{
-					throw new InvalidOperationException("Verified export target was not declared exactly once.");
-				}
-			}
+			if (signature.ExportAlias is { } alias && _exportedSymbols.Add(alias)
+				&& codegen.Globals.TryGetValue(signature.EmissionName, out var target)
+				&& codegen.FunctionTypes.TryGetValue(signature.EmissionName, out var functionType))
+				CreateExportAlias(alias, target, functionType);
 		}
+	}
 
-		// Local definitions consume the transport of their verified graph.
-		AbiSignaturePlan? GetLocalAbi(PreparedFunctionSignature signature)
+	/// <summary>
+	/// Realizes only admitted declaration receipts. The strict path
+	/// does not enter source lexical scopes, resolve types or query
+	/// callable policy and alias analysis during LLVM emission.
+	/// </summary>
+	private void DeclareVerifiedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures, VerifiedModuleBoundaries boundaries)
+	{
+		foreach (var signature in signatures)
 		{
-			if (boundaries is null)
-				return null;
+			if (signature.CallableIdentity is not { } identity)
+				throw new InvalidOperationException("Verified declaration has no callable identity.");
 
-			if (signature.CallableIdentity is not { } identity || verifiedPlan is null
-				|| !verifiedPlan.ByCallable.TryGetValue(identity, out var body) || body.Name != signature.EmissionName)
-				throw new InvalidOperationException("Verified local declaration has no exact body transport.");
-
-			return body.Abi;
+			if (boundaries.ExternalDeclarations.TryGetValue(identity, out var external) && ReferenceEquals(external.Declaration, signature))
+				DeclareVerifiedExternal(signature.EmissionName, external.NativeName, external.Abi);
+			else if (boundaries.ImportedCallables.TryGetValue(identity, out var imported) && ReferenceEquals(imported.Declaration, signature))
+				DeclareImported(signature.EmissionName, imported.Abi);
+			else if (boundaries.LocalDefinitions.TryGetValue(identity, out var local) && ReferenceEquals(local.Declaration, signature))
+				DeclareVerifiedDefinition(local);
+			else
+				throw new InvalidOperationException("Verified declaration has no exact physical receipt.");
 		}
 
-		// Consume the exact declaration receipt instead of resolving source types again.
-		AbiSignaturePlan? GetExternalAbi(PreparedFunctionSignature signature)
+		foreach (var (alias, body) in boundaries.Exports)
 		{
-			if (boundaries is null)
-				return null;
+			if (!_exportedSymbols.Add(alias) || !codegen.Globals.TryGetValue(body.Name, out var target)
+				|| !codegen.FunctionTypes.TryGetValue(body.Name, out var functionType))
+				throw new InvalidOperationException("Verified export target was not declared exactly once.");
 
-			if (signature.CallableIdentity is not { } identity || !boundaries.ExternalDeclarations.TryGetValue(identity, out var receipt)
-				|| !ReferenceEquals(receipt.Declaration, signature))
-				throw new InvalidOperationException("Verified native declaration has no exact transport receipt.");
-
-			return receipt.Abi;
+			CreateExportAlias(alias, target, functionType);
 		}
+	}
+
+	/// <summary>
+	/// Declares a verified body from its ABI and frozen definition-only
+	/// attribute evidence, including the package visibility policy.
+	/// </summary>
+	private void DeclareVerifiedDefinition(VerifiedModuleBoundaries.LocalDefinition receipt)
+	{
+		var name = receipt.Body.Name;
+		var abi = receipt.Body.Abi;
+		var native = abi.Kind == AbiSignatureKind.Native ? _nativeAggregates.Build(abi) : null;
+		var type = native is null ? InternalAbiLowering.Build(codegen, abi) : native.CreateFunctionType();
+		var function = codegen.Module.AddFunction(name, type);
+		function.Linkage = receipt.ExternalLinkage ? LLVMLinkage.LLVMExternalLinkage : LLVMLinkage.LLVMInternalLinkage;
+		if (native is not null)
+		{
+			function.FunctionCallConv = CallingConventionResolver.Resolve(abi.CallingConvention, codegen.Module.Target);
+			_nativeAggregates.ApplyFunctionAggregateAttributes(function, native);
+			codegen.NativeAbiFunctionPlans.Add(name, native);
+		}
+
+		foreach (var attribute in receipt.Policy.NoAlias)
+		{
+			NativeAbiAttributeEmitter.AddEnumFunctionAttribute(codegen.LLVMContext, function, (LLVMAttributeIndex)attribute.Index, "noalias");
+		}
+
+		if (receipt.Policy.Inline)
+			AddStringAttribute(function, (LLVMAttributeIndex)(-1), "alwaysinline");
+		else if (receipt.Policy.NeverInline)
+			AddStringAttribute(function, (LLVMAttributeIndex)(-1), "noinline");
+
+		if (receipt.Policy.Exported)
+			AddStringAttribute(function, (LLVMAttributeIndex)(-1), "sspstrong");
+
+		codegen.Globals.Add(name, function);
+		codegen.FunctionTypes.Add(name, type);
+		codegen.FunctionReturnTypes.Add(name, abi.Return.SemanticType);
+		codegen.FunctionParameterTypes.Add(name, abi.Parameters.Select(parameter => parameter.SemanticType).ToList());
 	}
 
 	/// <summary>

@@ -640,6 +640,66 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Debug emission consumes the same graph and prepared source positions
+	/// as normal verified emission, including generated delegate bodies.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl")]
+	[InlineData("Delegates/BoundDelegateCalls.cvl")]
+	public void VerifiedModuleEmitsDebugLocations(string fixture)
+	{
+		using var generator = new CodeGenerator("verified-debug", new TargetLayout(),
+			debugInfo: new DebugInfoOptions { Enabled = true, PrimarySourcePath = TestCases.PathOf(fixture) });
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+		Assert.All(module.Plan.Bodies, body =>
+		{
+			Assert.NotEmpty(body.Debug.Locations);
+			Assert.All(body.Debug.Locations.Values, location => Assert.True(location.Line > 0 && location.Column > 0));
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("DICompileUnit(", ir);
+		Assert.Contains("DISubprogram(", ir);
+		Assert.Contains("DILocation(", ir);
+		Assert.Contains(Path.GetFileName(fixture), ir);
+		Assert.Contains("!dbg", ir);
+		Assert.Contains("mir_prologue", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-debug-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified-debug", "-O0").ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Source paths with conflicting contents cannot acquire fabricated
+	/// line numbers, and later source registrations cannot change a map.
+	/// </summary>
+	[Fact]
+	public void VerifiedDebugSourceMapRetainsExactCoordinates()
+	{
+		const string path = "debug-origin.cvl";
+		var source = new CompilationContext("first\nsecond\n", path);
+		var map = new Cvolo.Analysis.MIR.MirDebugSources([source]);
+		var origin = new Cvolo.Analysis.HIR.HirOrigin(path, new TextSpan(7, 2));
+		Assert.True(map.TryResolve(origin, out var location));
+		Assert.Equal(2u, location.Line);
+		Assert.Equal(2u, location.Column);
+		Assert.False(map.TryResolve(origin with { Span = new TextSpan(100, 0) }, out _));
+		var ambiguous = new Cvolo.Analysis.MIR.MirDebugSources([source, new CompilationContext("other", path)]);
+		Assert.False(ambiguous.TryResolve(origin, out _));
+		Assert.True(map.TryResolve(origin, out var repeated));
+		Assert.Equal(location, repeated);
+	}
+
+	/// <summary>
 	/// Native callers enter the exact verified body through its exported
 	/// symbol and ABI, including the target boolean representation.
 	/// </summary>
