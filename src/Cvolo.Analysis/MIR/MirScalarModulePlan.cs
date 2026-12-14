@@ -311,7 +311,9 @@ internal sealed class MirScalarModulePlan
 				var optionalDelegate = shapeContract is HirOptionShape { IsNpo: false } optional
 					&& graph.StorageShapes.GetValueOrDefault(optional.Payload) is HirDelegateShape { NativeAbi: null };
 				if (!optionalDelegate && !typeDescriptor && !nativeObjectTypes.Contains(identity) && shapeContract is not (HirFormatterShape or HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirDelegateShape or HirOptionShape { IsNpo: true })
-					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes) && !IsSupportedOwner(graph, identity))
+					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes)
+					&& !HirCopyableCallValue.SupportsReadonlyDescriptor(identity, graph.StorageShapes)
+					&& !IsSupportedOwner(graph, identity))
 					return false;
 
 				switch (shapeContract)

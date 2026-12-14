@@ -125,6 +125,68 @@ internal static class HirCopyableCallValue
 		return SupportsCore(type, shapes, includeEnums: true, includeTaggedStorage: true);
 	}
 
+	/// <summary>
+	/// Describes finite readonly reference-bearing value storage. This
+	/// predicate is only a representation contract: origin, liveness,
+	/// escape and backing transfer still require the exact checked body.
+	/// It must not be used as detached argument or capture authorization.
+	/// </summary>
+	internal static bool SupportsReadonlyDescriptor(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		var active = new HashSet<TypeIdentity>();
+		var fact = Visit(type);
+		return fact.Valid && fact.CarriesReference;
+
+		(bool Valid, bool CarriesReference) Visit(TypeIdentity candidate)
+		{
+			if (candidate.IsDependent)
+				return (false, false);
+
+			if (SupportsDetachedStorage(candidate, shapes))
+				return (true, false);
+
+			if (!active.Add(candidate))
+				return (false, false);
+
+			var result = shapes.GetValueOrDefault(candidate) switch
+			{
+				HirReferenceShape { IsMutable: false } reference when reference.Type.Equals(candidate)
+					&& SupportsDetachedStorage(reference.Referent, shapes) => (true, true),
+				HirStructShape { Destructor: null } structure when structure.Type.Equals(candidate) && !structure.Fields.IsDefault
+					=> VisitChildren(structure.Fields.Select(field => field.Type)),
+				HirArrayShape array when array.Type.Equals(candidate) && array.Extent > 0
+					&& shapes.GetValueOrDefault(array.Element) is not HirReferenceShape => Visit(array.Element),
+				HirOptionShape option when option.Type.Equals(candidate) => Visit(option.Payload),
+				HirResultShape resultShape when resultShape.Type.Equals(candidate)
+					=> VisitChildren([resultShape.Ok.Payload, resultShape.Err.Payload]),
+				HirUnionShape union when union.Type.Equals(candidate) && !union.Variants.IsDefaultOrEmpty
+					=> VisitChildren(union.Variants.Select(variant => variant.Type)),
+				_ => (false, false)
+			};
+
+			active.Remove(candidate);
+			return result;
+		}
+
+		(bool Valid, bool CarriesReference) VisitChildren(IEnumerable<TypeIdentity> children)
+		{
+			var carriesReference = false;
+			foreach (var child in children)
+			{
+				if (child.Equals(TypeSymbol.Void.Identity))
+					continue;
+
+				var fact = Visit(child);
+				if (!fact.Valid)
+					return (false, false);
+
+				carriesReference |= fact.CarriesReference;
+			}
+
+			return (true, carriesReference);
+		}
+	}
+
 	private static bool SupportsCore(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums, bool includeTaggedStorage)
 	{
 		var active = new HashSet<TypeIdentity>();

@@ -206,6 +206,10 @@ Inspected baseline `9f6645640f82ab6dcfe001ebaf55a0e5db4144ff`. The following row
 
 The closure change preserves capture order, snapshot evaluation, existing readonly borrow and nonescaping checks; it does not infer new reference provenance or grant a mutable capture. The fixture `MirEmission/DetachedAggregateLambdaCaptures.cvl` has independent expected values for snapshot, move-Copy and readonly capture. Both verification and physical emission use the retained shapes. No language policy change intended.
 
+### Readonly descriptor physical transport
+
+At `3935eb03973a6aec548639aa53553790dd145b88`, backing inference and exact return validation already represented composite reference origins, but the physical module plan excluded reference-bearing aggregate shapes through its detached-value gate. Admit finite readonly descriptors separately, requiring the existing checked graph, concrete physical layout and exact backing transfer evidence. The final ownership-aware HIR builder can retain the same readonly field shape in a consumer body. No new imported, delegate or closure-capture authorization follows from the representation predicate. The regression `MirEmission/ReadonlyAggregateBackingTransport.cvl` checks two distinct backing transfers despite a repeated alias and observable cleanup of an unrelated resource at O0/O3. Build and tests not run; reference-bearing captures and general origin-dependent call effects remain open.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

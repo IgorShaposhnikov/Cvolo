@@ -929,7 +929,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			{
 				if (field.IsCycleCut || !(nativeFields ? CaptureNativeObjectStorage(field.Type)
 					: CaptureRawPointer(field.Type) || CaptureOptionPayload(field.Type)
-						|| (_directHeapReturns is not null || inferBackingTransfers)
+						|| (ownershipReady || _directHeapReturns is not null || inferBackingTransfers)
 							&& field.Type is PointerTypeSymbol { IsMutable: false } && CaptureReference(field.Type)))
 					return false;
 

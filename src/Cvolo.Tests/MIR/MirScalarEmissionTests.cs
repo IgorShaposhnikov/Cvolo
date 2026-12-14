@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.MIR;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
@@ -547,6 +548,42 @@ public sealed class MirScalarEmissionTests
 		{
 			Assert.Equal(0, Execute(mir, directory.FullName, "mir", optimization).ExitCode);
 			Assert.Equal(0, Execute(legacy, directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A returned readonly descriptor carries two distinct backing
+	/// reservations even when one reference is repeated in its payload.
+	/// Unrelated heap ownership is still discharged by the callee.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleTransportsReadonlyAggregateBacking(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-reference-descriptor", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ReadonlyAggregateBackingTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+
+		var returned = Assert.Single(module.Plan.Bodies.SelectMany(body => body.Graph.Blocks)
+			.Select(block => block.Terminator).OfType<MirReturn>()
+			.Where(ret => !ret.TransferredBackings.IsEmpty));
+		Assert.True(returned.HasExactBackingSelection);
+		Assert.Equal(2, returned.TransferredBackings.Length);
+		Assert.Equal(2, returned.TransferredBackings.Distinct().Count());
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_release_backing", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-readonly-descriptor-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
 		}
 		finally
 		{
