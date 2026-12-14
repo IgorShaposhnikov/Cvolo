@@ -163,7 +163,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	{
 		// Retained for isolated emitter tests until the final verified
 		// module cutover. Production CLI and Pack use the prepared result.
-		return EmitCore(units, context, bindingContext, bindingContext.PrepareVerifiedHeapCleanupPlans(), bindingContext.PrepareFunctionBodies(units));
+		return EmitCore(context, bindingContext, bindingContext.PrepareVerifiedHeapCleanupPlans(), bindingContext.PrepareFunctionBodies(units), bindingContext.PrepareFunctionSignatures(units));
 	}
 
 	/// <summary>
@@ -174,16 +174,16 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	{
 		compilation.ValidateForEmission();
 		compilation.ValidateDefinitionFilter(_definedGlobalNames);
-		return EmitCore(compilation.Units, context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions, compilation.Globals);
+		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions, compilation.Signatures, compilation.Globals);
 	}
 
 	/// <summary>
 	/// The existing source adapter realizes the prepared plans. LLVM
 	/// target and module verification remain independent physical checks.
 	/// </summary>
-	private string EmitCore(IReadOnlyList<CompilationUnitSyntax> units, CompilationContext context, BindingContext bindingContext,
+	private string EmitCore(CompilationContext context, BindingContext bindingContext,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
-		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedGlobalStorage>? globals = null)
+		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, IReadOnlyList<PreparedGlobalStorage>? globals = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -210,8 +210,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		// dedicated emitters. Function definitions are still orchestrated below.
 		_declarations.DeclareRuntimeSupport();
 		_declarations.DeclareAggregateTypes();
-		_declarations.DeclareSourceSignatures(units);
-		_declarations.DeclareGenericSpecializations(units);
+		_declarations.DeclarePreparedSignatures(signatures);
 		_globalEmitter.EmitGlobals(globals);
 
 		// The managed definition schedule owns body selection. LLVM

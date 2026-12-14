@@ -57,6 +57,9 @@ public sealed class ForEachTests : CompilerTestBase
 		Assert.Same(binder.Context, executable.Context);
 		Assert.Equal(lowered, executable.Units.ToArray());
 		Assert.Empty(executable.HeapCleanupPlans);
+		var importedSignature = Assert.Single(executable.Signatures, signature => signature.Unit == external);
+		Assert.True(importedSignature.IsExternalDeclaration);
+		Assert.DoesNotContain(executable.Functions, body => body.Unit == external);
 		executable.ValidateForEmission();
 		Assert.Throws<InvalidOperationException>(() => binder.PrepareEmission([original, external]));
 		Assert.Throws<InvalidOperationException>(() => binder.PrepareEmission([external, expanded]));

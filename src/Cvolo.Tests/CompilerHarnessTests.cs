@@ -89,6 +89,11 @@ public sealed class CompilerHarnessTests
 		Assert.Equal("Calculate", definition.Body.Name);
 		Assert.NotSame(declaration, definition.Body);
 		Assert.Equal(2, executable.Functions.Length);
+		Assert.Equal(executable.Functions.Select(body => body.EmissionName), executable.Signatures.Select(signature => signature.EmissionName));
+		var signature = Assert.Single(executable.Signatures, item => item.EmissionName == definition.EmissionName);
+		Assert.Same(definition.Body, signature.Declaration);
+		Assert.Same(definition.Unit, signature.Unit);
+		Assert.False(signature.IsExternalDeclaration);
 
 		var inspection = new PreparedMirInspection(binder.Context);
 		Assert.Same(inspection.Lower(hir), inspection.Lower(hir));
@@ -136,6 +141,10 @@ public sealed class CompilerHarnessTests
 		var definition = Assert.Single(executable.Functions, body => ReferenceEquals(body.Source, declaration));
 		Assert.Same(declaration, definition.Body);
 		Assert.Same(binder.Context.GetGeneratedFunctionSymbol(declaration), definition.SelectedSymbol);
+		var signature = Assert.Single(executable.Signatures, item => ReferenceEquals(item.Declaration, declaration));
+		Assert.Same(definition.SelectedSymbol, signature.SelectedSymbol);
+		Assert.Equal(definition.EmissionName, signature.EmissionName);
+		Assert.DoesNotContain(executable.Signatures, item => item.Declaration is Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax { Name: "Identity" });
 
 		// A generated declaration cannot disappear from an already
 		// prepared emission product without invalidating that product.
@@ -249,6 +258,9 @@ public sealed class CompilerHarnessTests
 		Assert.Same(lowered[0], definition.Unit);
 		Assert.Contains(executable.Bodies, entry => ReferenceEquals(entry.Declaration, definition.Source));
 		Assert.Equal(executable.Functions.Length, executable.Functions.Select(body => body.EmissionName).Distinct().Count());
+		var signature = Assert.Single(executable.Signatures, item => item.EmissionName == definition.EmissionName);
+		Assert.Same(definition.Unit, signature.Unit);
+		Assert.IsType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(signature.Declaration);
 	}
 
 	[Fact]

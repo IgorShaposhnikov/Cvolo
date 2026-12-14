@@ -23,7 +23,7 @@ public sealed class PreparedExecutableCompilation
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
-		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions)
+		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions, ImmutableArray<PreparedFunctionSignature> signatures)
 	{
 		Units = units.ToImmutableArray();
 		Context = context;
@@ -31,6 +31,7 @@ public sealed class PreparedExecutableCompilation
 		Bodies = bodies;
 		Globals = globals;
 		Functions = functions;
+		Signatures = signatures;
 		Target = context.Target;
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
@@ -64,6 +65,12 @@ public sealed class PreparedExecutableCompilation
 	/// This does not yet enumerate backend-generated helper functions.
 	/// </summary>
 	public ImmutableArray<PreparedFunctionBody> Functions { get; }
+
+	/// <summary>
+	/// Ordered top-level native and managed signature requests, including
+	/// declarations that do not require a local definition.
+	/// </summary>
+	public ImmutableArray<PreparedFunctionSignature> Signatures { get; }
 
 	/// <summary>
 	/// The package definition filter is part of the prepared demand.

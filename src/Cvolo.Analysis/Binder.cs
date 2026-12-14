@@ -151,7 +151,8 @@ public sealed class Binder
 		var inventory = _context.InspectExecutableBodies(_sourceUnits, _loweredUnits, inspection);
 		var globals = _context.PrepareGlobalStorage(definedGlobalNames, _sourceUnits, _loweredUnits);
 		var functions = _context.PrepareFunctionBodies(units);
-		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames, functions);
+		var signatures = _context.PrepareFunctionSignatures(units);
+		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames, functions, signatures);
 	}
 
 	/// <summary>

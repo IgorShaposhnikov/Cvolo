@@ -66,6 +66,12 @@ At `507261898a03f9824d3a10248311409942b2fdcc`, LLVM still selected source and ma
 
 The new tests cover ordinary source, generated specialization and destructor wrapper origins. The schedule is not the complete transitive MIR demand closure: native prototype selection, legacy lifecycle overload matching, lambda and delegate helper emission and other backend-generated functions remain separate. The body inventory still reports MIR availability independently; unsupported bodies continue through the existing source adapter. Build, tests and performance have not been run.
 
+## M5 managed top-level signature demand
+
+At `4f3f5ad98b703aa88af3ff6f420707d61fda00e8`, body definitions were prepared on the managed side but LLVM still independently selected all source and specialization signatures. Move the existing ordered signature requests, including legacy externs, selected extern-block functions, export aliases, lifecycle wrappers, constructor initializer receipts, template exclusions and external-package declarations, into the common executable product. Preserve the previous declaration order and duplicate requests (the physical declaration registry still deduplicates actual LLVM symbols). LLVM now consumes the same schedule for CLI and Pack; the isolated raw entry shares the selector. Target-specific ABI lowering, noalias attributes, physical alias creation and remaining source type resolution are deliberately unchanged.
+
+Extend managed regressions for ordinary, materialized and lifecycle definition/signature correspondence and external declarations without local bodies. This is still a top-level source adapter schedule, not an exact transitive verified MIR dependency closure. Backend-generated lambda/delegate helpers, complete semantic signature freezing and proof revision tracking remain outstanding. Build, tests and performance have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.
