@@ -6,6 +6,7 @@ using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -29,6 +30,7 @@ public sealed class PreparedExecutableCompilation
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 	private readonly PreparedCallableRevisions _callableRevisions;
 	private readonly BindingContext.PreparedImportContracts _imports;
+	private readonly ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)> _publicationDefaults;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
@@ -50,6 +52,14 @@ public sealed class PreparedExecutableCompilation
 		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals, _callableRevisions.EnumerateAbiPlans());
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
+		// Package preparation has an explicit definition scope. Ordinary
+		// compilation need not demand unrelated type-level certificates.
+		_publicationDefaults = _definedGlobalNames is null
+			? ImmutableDictionary<TypeSymbol, (DefaultabilityState State, string? Reason)>.Empty.WithComparers(ReferenceEqualityComparer.Instance)
+			: PhysicalContracts.Structures.Cast<TypeSymbol>().Concat(PhysicalContracts.Unions)
+				.Distinct<TypeSymbol>(ReferenceEqualityComparer.Instance)
+				.ToImmutableDictionary(type => type, type => CapturePublicationDefault(context, type),
+					(IEqualityComparer<TypeSymbol>)ReferenceEqualityComparer.Instance);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
 		_imports = context.CapturePreparedImports();
 		_sourceOrigins = context.FileContexts.Values.Distinct<CompilationContext>(ReferenceEqualityComparer.Instance)
@@ -205,6 +215,27 @@ public sealed class PreparedExecutableCompilation
 	internal bool TryGetScheduledCallableIdentity(FunctionSymbol symbol, out TypeIdentity identity)
 	{
 		return _callableRevisions.TryGetScheduledCallableIdentity(symbol, out identity);
+	}
+
+	/// <summary>
+	/// Package certificates are semantic query results in the same target
+	/// preparation. Retain the existing producer structural default rule,
+	/// not a new imported implementation proof or a physical zero rule.
+	/// </summary>
+	internal bool TryGetPublicationDefaultability(TypeSymbol type, out (DefaultabilityState State, string? Reason) fact)
+	{
+		return _publicationDefaults.TryGetValue(type, out fact);
+	}
+
+	internal bool TryGetPublicationDefaultArgument(FunctionSymbol symbol, int index, out BoundDefaultArgument? argument)
+	{
+		return _callableRevisions.TryGetDeclaredDefault(symbol, index, out argument);
+	}
+
+	private static (DefaultabilityState State, string? Reason) CapturePublicationDefault(BindingContext context, TypeSymbol type)
+	{
+		var plan = context.Defaultability.GetDefaultPlan(type, GeneralFormationContext.Instance, SafetyTier.Safe, isImportedType: null);
+		return (plan.State, plan.Reason);
 	}
 
 	/// <summary>
@@ -381,7 +412,8 @@ public sealed class PreparedExecutableCompilation
 			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
 			|| !Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
 			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)) || !Delegates.MatchesCurrent(Context)
-			|| !_callableRevisions.MatchesCurrent(Context) || !PhysicalContracts.MatchesCurrent(Context))
+			|| !_callableRevisions.MatchesCurrent(Context) || !PhysicalContracts.MatchesCurrent(Context)
+			|| _publicationDefaults.Any(pair => pair.Value != CapturePublicationDefault(Context, pair.Key)))
 			throw new InvalidOperationException("Prepared executable compilation no longer matches its binding context.");
 	}
 }

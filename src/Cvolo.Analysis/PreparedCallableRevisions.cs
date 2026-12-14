@@ -96,6 +96,17 @@ internal sealed class PreparedCallableRevisions
 	}
 
 	/// <summary>
+	/// Reads an ordinary parameter default captured from the exact
+	/// declaration, including source-backed generic declarations.
+	/// A captured absence is distinct from an unknown parameter.
+	/// </summary>
+	internal bool TryGetDeclaredDefault(FunctionSymbol symbol, int index, out BoundDefaultArgument? argument)
+	{
+		argument = null;
+		return _callables.TryGetValue(symbol, out var revision) && revision.TryGetDeclaredDefault(index, out argument);
+	}
+
+	/// <summary>
 	/// Captures the definition's physical attribute policy from its
 	/// exact callable identity, rather than a linkage-name lookup.
 	/// </summary>
@@ -219,6 +230,7 @@ internal sealed class PreparedCallableRevisions
 		private readonly TypeSymbol _returnType;
 		private readonly CallablePolicy _policy;
 		private readonly ImmutableArray<ParameterRevision> _parameters;
+		private readonly int _declaredParameterStart;
 		private readonly bool _captureAbi;
 		private readonly AbiSignaturePlan? _abi;
 		private readonly bool _localDefinition;
@@ -232,6 +244,7 @@ internal sealed class PreparedCallableRevisions
 			_returnType = symbol.ReturnType;
 			_policy = CallablePolicy.Capture(symbol);
 			_parameters = symbol.Parameters.Select(ParameterRevision.Capture).ToImmutableArray();
+			_declaredParameterStart = symbol.DeclaredParameterStart;
 			_captureAbi = captureAbi;
 			_abi = captureAbi ? CaptureAbi(context, symbol) : null;
 			_localDefinition = localDefinition;
@@ -242,6 +255,16 @@ internal sealed class PreparedCallableRevisions
 		}
 
 		internal AbiSignaturePlan? Abi => _abi;
+
+		internal bool TryGetDeclaredDefault(int index, out BoundDefaultArgument? argument)
+		{
+			argument = null;
+			if (index < 0 || index >= _parameters.Length - _declaredParameterStart)
+				return false;
+
+			argument = _parameters[_declaredParameterStart + index].DefaultArgument;
+			return true;
+		}
 
 		internal bool TryGetNoAlias(AbiSignaturePlan? nativeAbi, bool isDefinition, out IReadOnlyList<AbiNoAliasPlan> attributes)
 		{
@@ -270,6 +293,7 @@ internal sealed class PreparedCallableRevisions
 		internal bool MatchesCurrent(BindingContext context)
 		{
 			if (!ReferenceEquals(_returnType, _symbol.ReturnType) || _policy != CallablePolicy.Capture(_symbol)
+				|| _declaredParameterStart != _symbol.DeclaredParameterStart
 				|| _parameters.Length != _symbol.Parameters.Count
 				|| _parameters.Where((parameter, index) => !parameter.Matches(_symbol.Parameters[index])).Any())
 				return false;
@@ -302,17 +326,18 @@ internal sealed class PreparedCallableRevisions
 		}
 	}
 
-	private sealed record ParameterRevision(ParameterSymbol Symbol, TypeSymbol Type, bool IsNoAlias, bool HasProvenNoAlias)
+	private sealed record ParameterRevision(ParameterSymbol Symbol, TypeSymbol Type, bool IsNoAlias, bool HasProvenNoAlias, BoundDefaultArgument? DefaultArgument)
 	{
 		internal static ParameterRevision Capture(ParameterSymbol parameter)
 		{
-			return new ParameterRevision(parameter, parameter.Type, parameter.IsNoAlias, parameter.HasProvenNoAlias);
+			return new ParameterRevision(parameter, parameter.Type, parameter.IsNoAlias, parameter.HasProvenNoAlias, parameter.DefaultArgument);
 		}
 
 		internal bool Matches(ParameterSymbol parameter)
 		{
 			return ReferenceEquals(Symbol, parameter) && ReferenceEquals(Type, parameter.Type)
-				&& IsNoAlias == parameter.IsNoAlias && HasProvenNoAlias == parameter.HasProvenNoAlias;
+				&& IsNoAlias == parameter.IsNoAlias && HasProvenNoAlias == parameter.HasProvenNoAlias
+				&& Equals(DefaultArgument, parameter.DefaultArgument);
 		}
 	}
 
@@ -352,6 +377,7 @@ public sealed partial class BindingContext
 		var definitions = _selectedCallableIdentities.Where(pair => definitionIdentities.Contains(pair.Value)).Select(pair => pair.Key);
 		var declarations = functions.Select(function => function.Source).Concat(signatures.Select(signature => signature.Declaration))
 			.Concat(GetPublishedFunctionDeclarations()).Concat(GetPublishedDestructorDeclarations())
+			.Concat(DeclaredFunctionSymbols.Keys)
 			.Distinct<SyntaxNode>(ReferenceEqualityComparer.Instance)
 			.ToImmutableDictionary(declaration => declaration, FindPreparedDeclarationCallable,
 				(IEqualityComparer<SyntaxNode>)ReferenceEqualityComparer.Instance);

@@ -3,6 +3,8 @@ using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Analysis.Passes.Validation;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.MIR;
 
@@ -100,6 +102,21 @@ public sealed class VerifiedModule
 
 		abi = local.Body.Abi;
 		return true;
+	}
+
+	/// <summary>
+	/// Exposes declaration-bound metadata from the same preparation as
+	/// the verified executable. Generic declarations need not have an
+	/// executable body to publish their canonical ordinary defaults.
+	/// </summary>
+	internal bool TryGetPublicationDefaultArgument(FunctionSymbol declaration, int index, out BoundDefaultArgument? argument)
+	{
+		return _preparation.TryGetPublicationDefaultArgument(declaration, index, out argument);
+	}
+
+	internal bool TryGetPublicationDefaultability(TypeSymbol type, out (DefaultabilityState State, string? Reason) fact)
+	{
+		return _preparation.TryGetPublicationDefaultability(type, out fact);
 	}
 
 	/// <summary>

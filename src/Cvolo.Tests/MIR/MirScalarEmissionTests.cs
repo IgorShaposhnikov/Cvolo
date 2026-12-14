@@ -1385,6 +1385,39 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Package preparation captures canonical ordinary defaults and
+	/// structural defaultability from the same semantic query snapshot.
+	/// Missing parameters and unscheduled type identities cannot publish
+	/// a certificate. Replacing a bound parameter invalidates the product.
+	/// </summary>
+	[Fact]
+	public void VerifiedPackagePublicationRetainsSemanticDefaults()
+	{
+		using var generator = new CodeGenerator("verified-publication-defaults", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/VerifiedPublicationDefaults.cvl", generator, packagePublication: true);
+		var module = executable.GetVerifiedModule();
+		var declaration = Assert.Single(executable.Context.DeclaredFunctionSymbols.Values
+			.Distinct<Cvolo.Analysis.Symbols.FunctionSymbol>(ReferenceEqualityComparer.Instance));
+
+		Assert.True(module.TryGetPublicationDefaultArgument(declaration, 0, out var absent));
+		Assert.Null(absent);
+		Assert.True(module.TryGetPublicationDefaultArgument(declaration, 1, out var argument));
+		Assert.Equal("42", Assert.IsType<Cvolo.Analysis.Symbols.BoundDefaultArgument>(argument).Value);
+		Assert.True(module.TryGetPublicationDefaultArgument(declaration, 2, out var second));
+		Assert.Equal("1", Assert.IsType<Cvolo.Analysis.Symbols.BoundDefaultArgument>(second).Value);
+		Assert.False(module.TryGetPublicationDefaultArgument(declaration, 3, out _));
+
+		var structure = Assert.Single(executable.Context.StructTypes.Values.Where(type => type.Name.EndsWith("Pair", StringComparison.Ordinal)));
+		Assert.True(module.TryGetPublicationDefaultability(structure, out var fact));
+		Assert.Equal(Cvolo.Analysis.Passes.Validation.DefaultabilityState.Eligible, fact.State);
+		Assert.Null(fact.Reason);
+		Assert.False(module.TryGetPublicationDefaultability(Cvolo.Analysis.Symbols.Base.TypeSymbol.Int, out _));
+
+		declaration.Parameters[0].Type = Cvolo.Analysis.Symbols.Base.TypeSymbol.Long;
+		Assert.Throws<InvalidOperationException>(() => module.ValidateForLink());
+	}
+
+	/// <summary>
 	/// A selected compiled dependency is not replaceable by an equal API
 	/// or a different implementation with the same package version.
 	/// </summary>
@@ -1760,7 +1793,7 @@ public sealed class MirScalarEmissionTests
 	}
 
 	private static (PreparedExecutableCompilation Executable, CompilationContext File) Prepare(string fixture, CodeGenerator generator, bool includeTaggedBase = false,
-		ResolvedPackageArtifacts? imported = null, bool authorizeImport = true)
+		ResolvedPackageArtifacts? imported = null, bool authorizeImport = true, bool packagePublication = false)
 	{
 		var parser = new AntlrSyntaxParser();
 		var binder = new Binder();
@@ -1851,7 +1884,7 @@ public sealed class MirScalarEmissionTests
 		var prepared = binder.PrepareExecutableSources(units, parser, false);
 		binder.BindAndValidateImports(prepared);
 		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
-		return (binder.PrepareEmission(binder.LowerExecutableSources(prepared)), file);
+		return (binder.PrepareEmission(binder.LowerExecutableSources(prepared), packagePublication ? new HashSet<string>(StringComparer.Ordinal) : null), file);
 	}
 
 	/// <summary>
