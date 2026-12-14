@@ -386,8 +386,7 @@ internal static class MirCleanupActivationVerifier
 
 				if (exactBackingTransfer)
 				{
-					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty, isolatedBackings,
-						allowOwnedIterator: privateReleaseCandidates is null);
+					var preservesBacking = VerifyBackingTransferCall(body, instruction, arrays.Origins, effects, backings.IsEmpty, isolatedBackings);
 					var privateBoundary = privateReleaseCandidates is not null && effects is not null && instruction is MirInvoke call
 						&& effects.IsPrivateBackingBoundary(body, call, arrays.Origins, privateReleaseCandidates);
 					if ((!preservesBacking && !privateBoundary) || !VerifyBackingRetention(body, instruction, arrays.Origins, isolatedBackings))
@@ -446,16 +445,21 @@ internal static class MirCleanupActivationVerifier
 
 		// A release-only query never selects a noncandidate heap backing.
 		// Preserve independent value destruction at intermediate action
-		// boundaries, including those without a heap release. Ordinary
-		// lexical and terminal edges keep their existing value cleanup.
+		// boundaries and for hidden structural iterator owners. The latter
+		// have their own checked source projection; this does not admit
+		// additional heap releases or arbitrary value cleanup authority.
 		if (privateReleaseCandidates is not null)
 		{
 			var routedExits = body.Blocks.SelectMany(block => MirControlFlow.Successors(block.Terminator)
 				.Where(edge => edge.CleanupBoundary is not null)
 				.Select(edge => new MirExitSite(block.Id, edge.Target))).ToHashSet();
+			var iterators = body.Blocks.SelectMany(block => block.Instructions.OfType<MirIteratorInvoke>())
+				.Where(invoke => invoke.Phase == MirIteratorPhase.GetEnumerator)
+				.Select(invoke => invoke.Iterator).ToHashSet();
 			exitCleanup = exits.ToImmutableDictionary(pair => pair.Key, pair =>
 				pair.Value.Where(owner => IsPrivateRelease(owner)
-					|| routedExits.Contains(pair.Key) && !owner.ReleasesBacking && owner.DestroysValue).ToImmutableArray());
+					|| (routedExits.Contains(pair.Key) || iterators.Contains(owner.Local))
+						&& !owner.ReleasesBacking && owner.DestroysValue).ToImmutableArray());
 
 			bool IsPrivateRelease(MirLocalCleanup owner)
 			{
@@ -957,7 +961,7 @@ internal static class MirCleanupActivationVerifier
 	/// The actual allocation selection remains a return-edge obligation.
 	/// </summary>
 	private static bool VerifyBackingTransferCall(MirBody body, MirInstruction instruction, MirReferenceOrigins origins, MirCallEffects? effects, bool noActiveBacking,
-		ImmutableHashSet<HirLocalId>? isolatedBackings, bool allowOwnedIterator)
+		ImmutableHashSet<HirLocalId>? isolatedBackings)
 	{
 		if (instruction is not (MirInvoke or MirNativeInvoke or MirDelegateInvoke or MirOptionalInvoke
 			or MirIteratorInvoke or MirIntrinsic or MirConstruct or MirConstructInto or MirBeginConstructorReplacement))
@@ -972,7 +976,7 @@ internal static class MirCleanupActivationVerifier
 
 		if (instruction is MirIteratorInvoke iteration)
 			return effects.ProvesBackingPreservingIterator(body, iteration, origins)
-				|| isolatedBackings is not null && effects.IsPrivateBackingBoundary(body, iteration, origins, isolatedBackings, allowOwnedIterator);
+				|| isolatedBackings is not null && effects.IsPrivateBackingBoundary(body, iteration, origins, isolatedBackings);
 
 		if (instruction is not MirInvoke call)
 			return false;

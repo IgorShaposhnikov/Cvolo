@@ -1255,7 +1255,7 @@ internal sealed class MirCallEffects
 	/// and the full transfer verifier retain their existing contracts.
 	/// </summary>
 	internal bool IsPrivateBackingBoundary(MirBody caller, MirIteratorInvoke iteration, MirReferenceOrigins origins,
-		ImmutableHashSet<HirLocalId> candidates, bool allowOwnedIterator = false)
+		ImmutableHashSet<HirLocalId> candidates)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || origins.ExposedStorage.Overlaps(candidates)
 			|| origins.Resolve(caller, iteration.Receiver) is not { Count: 1 } roots || roots.Overlaps(candidates))
@@ -1285,8 +1285,7 @@ internal sealed class MirCallEffects
 		// closed safe definition, not just an owned return type.
 		bool HasVerifiedIteratorDestructor(TypeIdentity type)
 		{
-			return allowOwnedIterator
-				&& caller.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: { } destructor } shape
+			return caller.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: { } destructor } shape
 				&& shape.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
 				&& _nonRetaining.Contains(destructor)
 				&& DestructorPreservesExternalFacts(caller, new MirDropStep(MirDropStepKind.InvokeDestructor, type, -1, Callable: destructor));

@@ -553,6 +553,62 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// The release-only query retains the hidden iterator drop on every
+	/// mapped exit without certifying the opaque returned reservation.
+	/// </summary>
+	[Fact]
+	public void PartialStructuralForeachRetainsIndependentIteratorCleanup()
+	{
+		var (ast, context) = AnalyzeProject("Memory/PartialStructuralForeachCleanup.cvl", prepareExecution: true, lowerExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Run");
+		Assert.False(context.HasInferredHeapReturnPlan(declaration));
+		var callable = context.DeclaredFunctionSymbols[declaration];
+		var unit = callable.DeclaringUnit!;
+		context.CurrentUnit = unit;
+		context.CurrentNamespace = unit.NamespaceDeclaration?.Name;
+		var builder = new ScalarHirBuilder(context, context.FileContexts[unit].FilePath, ownershipReady: true, inferBackingTransfers: true);
+		var input = builder.Build(declaration, callable);
+		Assert.True(input is not null, builder.CaptureFailure);
+		var effects = MirCallEffects.Analyze(context);
+		Assert.Null(MirLowerer.InferBackingTransfers(input!.Body, effects));
+		var result = MirLowerer.InferPrivateBackingReleases(input.Body, effects, out var failure, out var dispositions);
+		Assert.True(result.HasValue, failure);
+		var (graph, releases) = result!.Value;
+		var loop = Assert.Single(input.Body.Operations.OfType<HirForeach>());
+		var iterator = loop.Iterator!.Value;
+		var terminal = Assert.Single(releases, pair => pair.Key.Target is null && pair.Value.Any(owner => owner.Local == iterator));
+		var projected = releases.Keys.ToHashSet();
+		var exhaustion = new HashSet<MirExitSite>();
+		Assert.True(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, projected, releases, exhaustion));
+		var completed = Assert.Single(exhaustion);
+		Assert.Empty(dispositions[completed]);
+		Assert.False(Assert.Single(releases[completed]).ReleasesBacking);
+		projected.Remove(terminal.Key);
+		Assert.False(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, projected, releases));
+		Assert.False(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, releases.Keys.ToHashSet(), releases.Remove(completed)));
+		var missingDrop = releases.SetItem(terminal.Key, terminal.Value.Where(owner => owner.Local != iterator).ToImmutableArray());
+		Assert.False(Cvolo.Analysis.BindingContext.MatchesOrdinaryIteratorExits(graph, loop, iterator, releases.Keys.ToHashSet(), missingDrop));
+		Assert.DoesNotContain(dispositions.Values.SelectMany(owners => owners), owner => owner.Kind == MirBackingDispositionKind.Transfer);
+		var missing = MirCallEffects.Analyze(context, context.GetPublishedFunctionDeclarations());
+		Assert.Null(MirLowerer.InferPrivateBackingReleases(input.Body, missing));
+
+		var executable = Assert.Single(ast!.SelectMany(item => item.NamespaceDeclaration?.Members ?? item.Members)
+			.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(), candidate => candidate.Name == "Run");
+		var plans = context.PrepareVerifiedHeapCleanupPlans();
+		var plan = plans[executable];
+		Assert.Empty(plan.Returns);
+		Assert.False(plan.IsCompleteExactCleanup);
+		Assert.False(plan.IsCompleteOrdinaryCleanup);
+		var contract = Assert.Single(plan.StructuralIterators);
+		Assert.NotNull(contract.Key.ExecutionOrigin);
+		Assert.True(contract.Value.RequiresDestruction);
+		Assert.Contains(plan.PartialTerminalReleases!.Values, owners => owners.Select(owner => owner.Name).SequenceEqual(new[] { "iteration", "root" }));
+		Assert.Contains(plan.PartialTerminalReleases.Values, owners => owners.Select(owner => owner.Name).SequenceEqual(new[] { "root" }));
+		Assert.All(plan.PartialTerminalUnresolved!.Values, owners => Assert.Equal("selected", Assert.Single(owners).Name));
+	}
+
+	/// <summary>
 	/// Heap objects reserve backing storage before initializing fields.
 	/// Heap arrays use the evaluated count, publish uninitialized elements,
 	/// and both backing owners belong to reverse lexical exit cleanup.

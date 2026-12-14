@@ -1103,7 +1103,10 @@ public sealed partial class BindingContext
 			if (result.ContainsKey(declaration) || GetDirectHeapReturnPlan(declaration) is not null)
 				continue;
 
-			if (!privatePlans.TryGetValue(input, out var partial))
+			// Iterator contracts are keyed by the actual loop syntax in
+			// each executable container, not by the shared HIR publication.
+			var hasIterators = input.Body.Operations.OfType<HirForeach>().Any(loop => loop.RequiresIteratorCleanup);
+			if (hasIterators || !privatePlans.TryGetValue(input, out var partial))
 			{
 				// A changed evidence set cannot authorize a release. Unlike
 				// a full published transfer plan, this speculative subset
@@ -1112,7 +1115,8 @@ public sealed partial class BindingContext
 					continue;
 
 				partial = projection;
-				privatePlans.Add(input, partial);
+				if (!hasIterators)
+					privatePlans.Add(input, partial);
 			}
 
 			result.Add(declaration, partial);
@@ -1148,14 +1152,15 @@ public sealed partial class BindingContext
 	/// outside the ordinary source adapter.
 	/// </summary>
 	private static IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? ProjectOrdinaryIterators(
-		FunctionDeclarationSyntax declaration, ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlySet<MirExitSite> projectedExits)
+		FunctionDeclarationSyntax declaration, ScalarHirBuilder.Publication publication, MirBody graph, IReadOnlySet<MirExitSite> projectedExits,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null, HashSet<MirExitSite>? iteratorExhaustions = null)
 	{
 		var expected = new Dictionary<ForEachStatementSyntax, VerifiedStructuralIterator>(ReferenceEqualityComparer.Instance);
 		foreach (var loop in publication.Body.Operations.OfType<HirForeach>().Where(loop => loop.Selection.Enumerator is not null))
 		{
 			if (!publication.StructuralIteratorSites.TryGetValue(loop.Id, out var source)
 				|| loop.Iterator is not { } local || loop.Selection.Enumerator is not { } selection
-				|| !MatchesOrdinaryIteratorExits(graph, loop, local, projectedExits))
+				|| !MatchesOrdinaryIteratorExits(graph, loop, local, projectedExits, privateReleases, iteratorExhaustions))
 				return null;
 
 			var contract = new VerifiedStructuralIterator(selection.GetEnumerator.ReturnType, loop.RequiresIteratorCleanup,
@@ -1196,14 +1201,44 @@ public sealed partial class BindingContext
 	/// direct jumps or terminal exits. A nonowning iterator has no
 	/// destruction obligation. The graph has already passed verification.
 	/// </summary>
-	internal static bool MatchesOrdinaryIteratorExits(MirBody graph, HirForeach loop, HirLocalId local, IReadOnlySet<MirExitSite> projectedExits)
+	internal static bool MatchesOrdinaryIteratorExits(MirBody graph, HirForeach loop, HirLocalId local, IReadOnlySet<MirExitSite> projectedExits,
+		IReadOnlyDictionary<MirExitSite, ImmutableArray<MirLocalCleanup>>? privateReleases = null, HashSet<MirExitSite>? iteratorExhaustions = null)
 	{
 		var scope = graph.Scopes.Single(item => item.Id == loop.LoopScope);
 		if (loop.RequiresIteratorCleanup ? !scope.OwnedCleanup.SequenceEqual(new[] { local }) : !scope.OwnedCleanup.IsEmpty)
 			return false;
 
+		// A partial result contains empty as well as nonempty checked exits.
+		// Check the expected graph edges independently so a missing drop
+		// cannot be mistaken for an edge that never exits the iterator.
+		if (privateReleases is not null && loop.RequiresIteratorCleanup)
+		{
+			if (MirControlFlow.Create(graph) is not { } flow)
+				return false;
+
+			foreach (var block in graph.Blocks.Where(block => flow.IsReachable(block.Id)))
+			{
+				if (block.Terminator is MirReturn returned && returned.ExitedScopes.Contains(loop.LoopScope)
+					&& !HasIteratorDrop(new MirExitSite(block.Id, null)))
+					return false;
+
+				foreach (var edge in MirControlFlow.Successors(block.Terminator))
+				{
+					if (edge.ExitedScopes.Contains(loop.LoopScope) && !HasIteratorDrop(new MirExitSite(block.Id, edge.Target)))
+						return false;
+				}
+			}
+
+			bool HasIteratorDrop(MirExitSite site)
+			{
+				return privateReleases.TryGetValue(site, out var obligations)
+					&& obligations.Count(owner => owner.Local == local && owner.DestroysValue && !owner.ReleasesBacking) == 1;
+			}
+		}
+
 		var exhaustion = 0;
-		foreach (var (site, obligations) in graph.ExitCleanup)
+		MirExitSite? exhaustionSite = null;
+		foreach (var (site, obligations) in privateReleases ?? graph.ExitCleanup)
 		{
 			var owners = obligations.Where(owner => owner.Local == local).ToArray();
 			if (owners.Length == 0)
@@ -1218,7 +1253,14 @@ public sealed partial class BindingContext
 				&& graph.Blocks[branch.Condition.Block.Ordinal].Instructions[branch.Condition.Ordinal] is MirIteratorInvoke
 					{ Phase: MirIteratorPhase.MoveNext } invoke && invoke.Iterator == local)
 			{
+				// The implicit loop exit can discharge only this hidden
+				// owner in a partial program. Heap dispositions still need
+				// their independently mapped source edge.
+				if (privateReleases is not null && obligations.Length != 1)
+					return false;
+
 				exhaustion++;
+				exhaustionSite = site;
 				continue;
 			}
 
@@ -1234,7 +1276,13 @@ public sealed partial class BindingContext
 			return false;
 		}
 
-		return exhaustion == (loop.RequiresIteratorCleanup ? 1 : 0);
+		if (exhaustion != (loop.RequiresIteratorCleanup ? 1 : 0))
+			return false;
+
+		if (exhaustionSite is { } completed)
+			iteratorExhaustions?.Add(completed);
+
+		return true;
 	}
 
 	/// <summary>
@@ -1243,13 +1291,13 @@ public sealed partial class BindingContext
 	/// or position. Every source return, direct jump and backing owner
 	/// must have a corresponding executable occurrence before publication.
 	/// </summary>
-	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectOrdinaryExecutionReturns(
+	private static IReadOnlyDictionary<ReturnStatementSyntax, T>? ProjectOrdinaryExecutionReturns<T>(
 		FunctionDeclarationSyntax declaration, ScalarHirBuilder.Publication publication,
-		IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> returns,
+		IReadOnlyDictionary<ReturnStatementSyntax, T> returns,
 		IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> jumps,
 		IReadOnlyDictionary<VariableDeclarationSyntax, VerifiedHeapScopeCompletion> completions)
 	{
-		var sourceReturns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		var sourceReturns = new Dictionary<ReturnStatementSyntax, T>(ReferenceEqualityComparer.Instance);
 		foreach (var (returned, selection) in returns)
 		{
 			if (!sourceReturns.TryAdd(returned.CleanupOrigin ?? returned, selection))
@@ -1260,7 +1308,7 @@ public sealed partial class BindingContext
 			.ToHashSet(ReferenceEqualityComparer.Instance);
 		var pending = new Stack<SyntaxNode>();
 		pending.Push(declaration.Body);
-		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, T>(ReferenceEqualityComparer.Instance);
 		var coveredReturns = new HashSet<ReturnStatementSyntax>(ReferenceEqualityComparer.Instance);
 		var coveredOwners = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
 		var coveredJumps = new HashSet<SyntaxNode>(ReferenceEqualityComparer.Instance);
@@ -1584,13 +1632,30 @@ public sealed partial class BindingContext
 
 		if (ProjectVerifiedDirectJumps(input, graph, releases, dispositions, projectedExits) is not { } jumps
 			|| ProjectVerifiedScopeCompletions(input, graph, releases, dispositions, projectedExits) is not { } completions
-			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases, dispositions, projectedExits) is not { } boundaries
-			|| !CoversPrivateBackingExits(releases, dispositions, projectedExits))
+			|| ProjectVerifiedCleanupBoundaries(input, graph, declaration, releases, dispositions, projectedExits) is not { } boundaries)
+			return null;
+
+		IReadOnlyDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>? iterators = null;
+		if (input.Body.Operations.OfType<HirForeach>().Any(loop => loop.RequiresIteratorCleanup))
+		{
+			var exhaustion = new HashSet<MirExitSite>();
+			if (ProjectOrdinaryExecutionReturns(declaration, input, terminals.Releases, jumps.Releases, completions) is not { } executableReturns
+				|| executableReturns.Keys.Any(returned => !terminals.Releases.ContainsKey(returned) || !terminals.Unresolved.ContainsKey(returned))
+				|| ProjectOrdinaryIterators(declaration, input, graph, projectedExits, releases, exhaustion) is not { } contracts
+				|| exhaustion.Any(site => !dispositions.TryGetValue(site, out var active) || !active.IsEmpty))
+				return null;
+
+			projectedExits.UnionWith(exhaustion);
+			iterators = contracts;
+		}
+
+		if (!CoversPrivateBackingExits(releases, dispositions, projectedExits))
 			return null;
 
 		return new VerifiedHeapCleanupPlan(ImmutableDictionary<ReturnStatementSyntax, HeapReturnSelection>.Empty,
 			jumps.Releases, completions, boundaries)
 		{
+			StructuralIterators = iterators ?? ImmutableDictionary<ForEachStatementSyntax, VerifiedStructuralIterator>.Empty,
 			PartialTerminalReleases = terminals.Releases,
 			PartialTerminalUnresolved = terminals.Unresolved,
 			PartialSplitConditionalReturns = terminals.SplitReturns,
