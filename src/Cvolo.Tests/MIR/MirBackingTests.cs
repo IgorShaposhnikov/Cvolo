@@ -379,7 +379,7 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("WithImplicitDefer", 0, false, false, "")]
 	public void OrdinaryProtectedHeapCleanupUsesExecutableIdentities(string function, int returnCount, bool routed, bool error, string terminalOwners)
 	{
-		var (_, context) = AnalyzeProject("Memory/VerifiedProtectedHeapCleanup.cvl", prepareExecution: true);
+		var (ast, context) = AnalyzeProject("Memory/VerifiedProtectedHeapCleanup.cvl", prepareExecution: true, lowerExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var source = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
 		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(source));
@@ -393,10 +393,11 @@ public sealed class MirBackingTests : CompilerTestBase
 			Assert.Empty(returned.TransferredBackings);
 		});
 
-		var projection = Assert.Single(context.PrepareVerifiedHeapCleanupPlans(), pair => pair.Key.Name == function);
-		Assert.NotSame(source, projection.Key);
-		var plan = projection.Value;
-		Assert.Null(context.GetDirectHeapReturnPlan(projection.Key));
+		var executable = Assert.Single(ast!.SelectMany(unit => unit.NamespaceDeclaration?.Members ?? unit.Members)
+			.OfType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(), declaration => declaration.Name == function);
+		Assert.NotSame(source, executable);
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[executable];
+		Assert.Null(context.GetDirectHeapReturnPlan(executable));
 		Assert.Equal(returnCount, plan.Returns.Count);
 		Assert.All(plan.Returns.Values, selection =>
 		{

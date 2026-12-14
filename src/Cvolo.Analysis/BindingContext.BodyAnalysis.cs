@@ -983,13 +983,12 @@ public sealed partial class BindingContext
 			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
 		var ordinaryCandidates = GetPublishedFunctionDeclarations()
 			.Select(declaration => (Execution: declaration, Source: declaration))
-			.Concat(_loweredOrdinaryCleanupSources.Select(pair => (Execution: pair.Key, Source: pair.Value)))
+			.Concat(_loweredOrdinaryCleanupSources.Where(pair => !_hirBodies.ContainsKey(pair.Key))
+				.Select(pair => (Execution: pair.Key, Source: pair.Value)))
 			.Where(candidate => GetDirectHeapReturnPlan(candidate.Execution) is null
 				&& !_privateReleaseInputs.ContainsKey(candidate.Execution)
 				&& _hirBodies.TryGetValue(candidate.Source, out var publication)
-				&& CanProjectOrdinaryHeapCleanup(publication)
-				&& (!ReferenceEquals(candidate.Execution, candidate.Source)
-					|| !publication.Body.Operations.Any(operation => operation is HirDefer or HirTry)))
+				&& CanProjectOrdinaryHeapCleanup(publication))
 			.ToArray();
 		if (Diagnostics.HasErrors || candidates.Length == 0 && ordinaryCandidates.Length == 0 && _privateReleaseInputs.Count == 0)
 			return result;
@@ -1084,8 +1083,7 @@ public sealed partial class BindingContext
 			&& (ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType) || body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
 			&& !body.AllowsUnsafe && body.ConstructorOwner is null && body.DestructorOwner is null
 			&& body.NativeExport is null && body.LambdaOrigin is null && body.ForwardingThunk is null
-			&& !body.ScopesUnsafe()
-			&& !body.Operations.Any(operation => operation is HirForeach)
+			&& !body.Operations.Any(operation => operation is HirForeach or HirBlock { IsUnsafe: true })
 			&& body.Operations.OfType<HirReturn>().All(returned => !returned.HasExactBackingSelection
 				&& returned.TransferredBackings.IsEmpty && publication.HeapReturnSites.ContainsKey(returned.Id));
 	}
@@ -1101,6 +1099,15 @@ public sealed partial class BindingContext
 		IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> returns,
 		IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> jumps)
 	{
+		var sourceReturns = new Dictionary<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		foreach (var (returned, selection) in returns)
+		{
+			if (!sourceReturns.TryAdd(returned.CleanupOrigin ?? returned, selection))
+				return null;
+		}
+
+		var expectedOwners = publication.HeapOwners.Values.Select(owner => owner.CleanupOrigin ?? owner)
+			.ToHashSet(ReferenceEqualityComparer.Instance);
 		var pending = new Stack<SyntaxNode>();
 		pending.Push(declaration.Body);
 		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
@@ -1112,18 +1119,29 @@ public sealed partial class BindingContext
 			if (node is LambdaExpressionSyntax)
 				continue;
 
+			// A prebinding defer splice can already be executable, but
+			// a raw protected statement still requires post-binding lowering.
+			if (node is TryStatementSyntax or DeferStatementSyntax or UnsafeBlockStatementSyntax)
+				return null;
+
 			if (node is ReturnStatementSyntax returned)
 			{
-				var identity = returns.ContainsKey(returned) ? returned : returned.CleanupOrigin;
-				if (identity is null || !returns.TryGetValue(identity, out var selection)
+				var identity = returned.CleanupOrigin ?? returned;
+				if (!sourceReturns.TryGetValue(identity, out var selection)
 					|| !result.TryAdd(returned, selection))
 					return null;
 
 				coveredReturns.Add(identity);
 			}
 
-			if (node is VariableDeclarationSyntax owner)
-				coveredOwners.Add(owner.CleanupOrigin ?? owner);
+			if (node is VariableDeclarationSyntax { Initializer: HeapAllocationExpressionSyntax or HeapArrayAllocationExpressionSyntax } owner)
+			{
+				var identity = owner.CleanupOrigin ?? owner;
+				if (!expectedOwners.Contains(identity))
+					return null;
+
+				coveredOwners.Add(identity);
+			}
 
 			if (jumps.ContainsKey(node))
 				coveredJumps.Add(node);
@@ -1134,8 +1152,8 @@ public sealed partial class BindingContext
 			}
 		}
 
-		if (coveredReturns.Count != returns.Count || coveredJumps.Count != jumps.Count
-			|| publication.HeapOwners.Values.Any(owner => !coveredOwners.Contains(owner.CleanupOrigin ?? owner)))
+		if (coveredReturns.Count != sourceReturns.Count || coveredJumps.Count != jumps.Count
+			|| !expectedOwners.SetEquals(coveredOwners))
 			return null;
 
 		return result.ToImmutable();
