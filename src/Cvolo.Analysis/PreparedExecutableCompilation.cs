@@ -37,6 +37,7 @@ public sealed class PreparedExecutableCompilation
 		Dependencies = dependencies;
 		Coverage = coverage;
 		Target = context.Target;
+		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals);
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
@@ -96,6 +97,12 @@ public sealed class PreparedExecutableCompilation
 	internal PreparedModuleCoverage Coverage { get; }
 
 	/// <summary>
+	/// Target-bound storage and generated callable transport receipts.
+	/// Availability is tracked separately from strict graph inspection.
+	/// </summary>
+	internal PreparedPhysicalContracts PhysicalContracts { get; }
+
+	/// <summary>
 	/// The package definition filter is part of the prepared demand.
 	/// A null filter is distinct from an empty package definition set.
 	/// </summary>
@@ -133,7 +140,7 @@ public sealed class PreparedExecutableCompilation
 			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
 			|| !Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
 			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)) || !Delegates.MatchesCurrent(Context)
-			|| !_callableRevisions.MatchesCurrent(Context))
+			|| !_callableRevisions.MatchesCurrent(Context) || !PhysicalContracts.MatchesCurrent(Context))
 			throw new InvalidOperationException("Prepared executable compilation no longer matches its binding context.");
 	}
 }

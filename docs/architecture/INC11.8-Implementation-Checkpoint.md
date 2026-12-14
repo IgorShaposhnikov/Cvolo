@@ -138,6 +138,12 @@ At `2ebb3e8dd4b7975408336045f58d2ffbd8dd68c4`, issued graph identity and pointer
 
 This still describes the represented closure, not complete module admission, immutable layout/ABI proof, or an executable capability. Build/tests not run.
 
+## M5 physical storage and generated ABI receipts
+
+At `03cf135d34d993c40c8a1c0886e691af654eec15`, prepared callable revisions checked scheduled signatures, but the represented graph and static product did not expose physical demand for local-only storage or generated thunk transport. Capture existing registered type identities without name resolution, and retain the authoritative layout query key, concrete layout and aggregate plans for demanded graph values, places, locals, shapes and globals. Capture safe thunk ABI from the logical signature through the existing ABI service, including hidden context and ownership-state agreement. Missing/ambiguous types, unavailable layout/ABI and producer conflicts remain explicit unavailable contracts, not substituted physical plans. Recheck captured keys and thunk transport at the transitional emission boundary.
+
+Add managed regression for local-only and static aggregate layout changes that preserve size/alignment, with a static forwarding graph's hidden-context ABI. This receipt inventory is separate from structural graph coverage and does not establish complete physical admission. The legacy backend still computes physical representation through the shared services; it does not yet consume these receipts directly. Complete external/native call-site transport, immutable type universe, policy/effect proof and verified-only emission remain open. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

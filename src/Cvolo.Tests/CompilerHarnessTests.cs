@@ -680,6 +680,79 @@ public sealed class CompilerHarnessTests
 		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
 	}
 
+	/// <summary>
+	/// Physical demand includes local-only aggregates, static storage and
+	/// generated thunk signatures independently of declared callable ABI.
+	/// A same-size policy change cannot reuse the original storage receipt.
+	/// </summary>
+	[Theory]
+	[InlineData("Local")]
+	[InlineData("StaticValue")]
+	public void ExecutablePhysicalContractsCoverLocalAndStaticStorage(string changedType)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			struct Local
+			{
+				int Value;
+			}
+
+			struct StaticValue
+			{
+				int Value;
+			}
+
+			delegate int Transform(int value);
+			global Transform Callback = Add;
+			global StaticValue Data = StaticValue { Value: 7 };
+
+			int Add(int value)
+			{
+				return value + 1;
+			}
+
+			int main()
+			{
+				Local local = Local { Value: 3 };
+				return local.Value + Data.Value;
+			}
+			""", "physical-contracts.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		var contracts = executable.PhysicalContracts;
+		Assert.Same(executable.Target, contracts.Target);
+
+		foreach (var name in new[] { "Local", "StaticValue" })
+		{
+			var type = binder.Context.StructTypes[name];
+			var receipt = contracts.Storage[type.Identity];
+			Assert.Same(type, receipt.Symbol);
+			Assert.Equal(binder.Context.LayoutService.GetLayout(type), receipt.Layout);
+			Assert.NotNull(receipt.Structure);
+			Assert.Equal(binder.Context.LayoutService.CaptureStorageQuery(type), receipt.Query);
+		}
+
+		var thunk = Assert.Single(contracts.GeneratedAbi);
+		var abi = Assert.IsType<Cvolo.Analysis.ABI.AbiSignaturePlan>(thunk.Value);
+		Assert.NotNull(thunk.Key.ForwardingThunk);
+		Assert.True(abi.HasHiddenContext);
+		Assert.Equal(2, abi.PhysicalParameterCount);
+		Assert.Same(executable.Target, abi.Target);
+		executable.ValidateForEmission();
+
+		var changed = binder.Context.StructTypes[changedType];
+		var before = binder.Context.LayoutService.GetLayout(changed);
+		changed.IsSequentialLayout = !changed.IsSequentialLayout;
+		Assert.Equal(before, binder.Context.LayoutService.GetLayout(changed));
+		Assert.False(contracts.MatchesCurrent(binder.Context));
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
 	[Fact]
 	public void ProcessResultPreservesExitCodeAndOutput()
 	{
