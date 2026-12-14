@@ -102,6 +102,12 @@ At `e9bd76b719e3ee9b1fd01657f99e2869835c0449`, both package and project-referenc
 
 Add package regressions for equal-length replacement of both sectors, missing or replaced post-selection bitcode and absent receipts, and extend the existing developer project-reference integration test to reject a changed extraction after its normal executable oracle. This binds bytes at extraction and pre-link checks, not an OS-level immutable file handle across the external linker process. It does not establish imported effect trust, a producer dependency fingerprint, or final VerifiedModule acceptance. Build, native execution and performance have not been run.
 
+## M5 canonical generated graphs and represented module obligations
+
+At `ffb2a906c77333decbd59f00e6f80f37703ff138`, embedded generated MIR and the separate preparation inventory could lower the same frozen lambda or forwarding HIR twice, producing different graph objects. Route strict generated lowering through the existing preparation-local inspection cache. Nested callable verification retains its original independent, opaque-effect contract; provisional inference and standalone verifier callers keep their existing behavior. A graph receipt records only the exact result of strict lowering after cleanup elaboration and final checking, not a record copy or a matching revision token.
+
+Inspect the actual represented module closure against these receipts: scheduled root identity/signature/body, graph origin and target width, conflicting graph identities and resolved edge membership. Preserve external callable, external storage and indirect dispatch obligations separately from missing or mismatched graphs. Attach this internal coverage inventory to the prepared product; it is not a VerifiedBody or VerifiedModule capability and does not switch production emission. Extend recursive and generated-body regressions to require shared exact graph objects, and inject absent and copied graphs to verify that the represented closure reports the gaps. Full source/operation coverage, complete policy and artifact proofs, final module admission and legacy retirement remain open. Build, tests and performance have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

@@ -325,6 +325,14 @@ public sealed class CompilerHarnessTests
 		var generated = node.Dependencies.Where(edge => edge.Kind == PreparedDependencyKind.GeneratedBody).ToArray();
 		Assert.Equal(2, generated.Length);
 		Assert.All(generated, edge => Assert.Contains(executable.Dependencies.Nodes, item => ReferenceEquals(item.Graph, edge.Body)));
+		Assert.Contains(generated, edge => ReferenceEquals(edge.Body, mir.Body));
+		var lambdaEntry = Assert.Single(executable.Bodies, body => ReferenceEquals(body.Declaration, lambda.Key));
+		var lambdaGraph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(lambdaEntry.Mir).Body;
+		Assert.Contains(generated, edge => ReferenceEquals(edge.Body, lambdaGraph));
+		Assert.Contains(executable.Coverage.CheckedGraphs, graph => ReferenceEquals(graph, lambdaGraph));
+		Assert.Contains(executable.Coverage.CheckedGraphs, graph => ReferenceEquals(graph, mir.Body));
+		Assert.DoesNotContain(executable.Coverage.Gaps, gap => gap.Kind is PreparedModuleGapKind.UnissuedGraph or PreparedModuleGapKind.ConflictingGraph);
+		Assert.Contains(executable.Coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.IndirectBoundary);
 		Assert.Contains(node.Dependencies, edge => edge.Resolution == PreparedDependencyResolution.Indirect);
 		executable.ValidateForEmission();
 
@@ -379,6 +387,8 @@ public sealed class CompilerHarnessTests
 		var dependencies = executable.Dependencies;
 		Assert.Equal(3, dependencies.Roots.Length);
 		Assert.Equal(3, dependencies.Nodes.Length);
+		Assert.Equal(3, executable.Coverage.CheckedGraphs.Length);
+		Assert.Empty(executable.Coverage.Gaps);
 		var leaf = Assert.Single(dependencies.Roots, root => root.Definition.Body.Name == "Leaf");
 		var recur = Assert.Single(dependencies.Roots, root => root.Definition.Body.Name == "Recur");
 		var main = Assert.Single(dependencies.Roots, root => root.Definition.Body.Name == "main");
@@ -417,6 +427,55 @@ public sealed class CompilerHarnessTests
 		var expected = missingProduct is 3 or 4 ? PreparedDependencyResolution.CallableMismatch : PreparedDependencyResolution.LocalUnavailable;
 		Assert.Equal(expected, edge.Resolution);
 		Assert.Null(edge.Body);
+	}
+
+	/// <summary>
+	/// An equal graph record and the same revision labels do not carry
+	/// the exact producer receipt. Missing roots and dependencies remain
+	/// visible instead of becoming an apparently closed module.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ExecutableCoverageRejectsUnissuedOrMissingGraph(bool missing)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int Leaf() { return 1; } int main() { return Leaf() - 1; }", "module-coverage.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		Assert.Empty(executable.Coverage.Gaps);
+
+		var inspection = new PreparedMirInspection(binder.Context);
+		var leaf = Assert.Single(executable.Functions, function => function.Body.Name == "Leaf");
+		var entries = executable.Bodies.Select(entry =>
+		{
+			if (entry.Hir is not Cvolo.Analysis.HIR.HirConcreteBody concrete)
+				return entry;
+
+			var result = inspection.Lower(concrete.Body).Result;
+			if (!ReferenceEquals(entry.Declaration, leaf.Source))
+				return entry with { Mir = result };
+
+			var graph = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(result).Body;
+			var copy = graph with { };
+			Assert.Same(graph.Revision, copy.Revision);
+			Assert.Same(concrete.Body, inspection.FindCheckedSource(graph));
+			Assert.Null(inspection.FindCheckedSource(copy));
+			return entry with { Mir = missing ? null : new Cvolo.Analysis.MIR.MirLoweredBody(copy) };
+		}).ToImmutableArray();
+
+		var dependencies = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals);
+		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Signatures, inspection, executable.Target);
+		Assert.Single(coverage.CheckedGraphs);
+		var expected = missing ? PreparedModuleGapKind.MissingBody : PreparedModuleGapKind.UnissuedGraph;
+		Assert.Contains(coverage.Gaps, gap => gap.Kind == expected && ReferenceEquals(gap.Definition, leaf));
+		var dependency = missing ? PreparedModuleGapKind.UnresolvedDependency : PreparedModuleGapKind.MissingDependencyGraph;
+		Assert.Contains(coverage.Gaps, gap => gap.Kind == dependency && Equals(gap.Target, leaf.CallableIdentity));
 	}
 
 	/// <summary>

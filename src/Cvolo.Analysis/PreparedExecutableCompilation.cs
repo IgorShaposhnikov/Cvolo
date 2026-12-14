@@ -24,7 +24,7 @@ public sealed class PreparedExecutableCompilation
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
-		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions, ImmutableArray<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, PreparedDependencyGraph dependencies)
+		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions, ImmutableArray<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, PreparedDependencyGraph dependencies, PreparedModuleCoverage coverage)
 	{
 		Units = units.ToImmutableArray();
 		Context = context;
@@ -35,6 +35,7 @@ public sealed class PreparedExecutableCompilation
 		Signatures = signatures;
 		Delegates = delegates;
 		Dependencies = dependencies;
+		Coverage = coverage;
 		Target = context.Target;
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
@@ -87,6 +88,12 @@ public sealed class PreparedExecutableCompilation
 	/// explicit unresolved edges. Not the final executable proof.
 	/// </summary>
 	internal PreparedDependencyGraph Dependencies { get; }
+
+	/// <summary>
+	/// Exact strict-producer coverage and remaining represented closure
+	/// obligations. Does not authorize final production emission.
+	/// </summary>
+	internal PreparedModuleCoverage Coverage { get; }
 
 	/// <summary>
 	/// The package definition filter is part of the prepared demand.

@@ -16,6 +16,7 @@ internal sealed class PreparedMirInspection(BindingContext context)
 {
 	private MirCallEffects? _effects;
 	private readonly Dictionary<HirBody, InspectedMirBody> _bodies = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<MirBody, HirBody> _sources = new(ReferenceEqualityComparer.Instance);
 
 	internal MirCallEffects Effects => _effects ??= MirCallEffects.Analyze(context);
 
@@ -29,10 +30,27 @@ internal sealed class PreparedMirInspection(BindingContext context)
 			return existing;
 
 		var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
-		var result = MirLowerer.Lower(new HirConcreteBody(body), Effects, dispositions);
+		// Embedded generated callables have always been verified without
+		// inferred caller effects. Share their result without broadening
+		// that proof boundary or borrowing the parent's evidence.
+		var effects = body.LambdaOrigin is not null || body.ForwardingThunk is not null ? null : Effects;
+		var result = MirLowerer.Lower(new HirConcreteBody(body), effects, dispositions, generated => Lower(generated).Result);
 		var inspected = new InspectedMirBody(result, dispositions.ToImmutableDictionary());
 		_bodies.Add(body, inspected);
+		if (result is MirLoweredBody lowered)
+			_sources.Add(lowered.Body, body);
+
 		return inspected;
+	}
+
+	/// <summary>
+	/// Only the exact graph returned by the strict producer in this
+	/// preparation has a source receipt. Record copies and equal
+	/// revision labels cannot manufacture one.
+	/// </summary>
+	internal HirBody? FindCheckedSource(MirBody graph)
+	{
+		return _sources.GetValueOrDefault(graph);
 	}
 }
 

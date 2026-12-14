@@ -22,6 +22,7 @@ internal sealed class MirLowerer
 
 	private readonly HirBody _source;
 	private readonly MirBuilder _builder;
+	private readonly Func<HirBody, MirLoweringResult>? _lowerGenerated;
 	private readonly List<ExitFrame> _exitFrames = [];
 	private readonly Dictionary<HirRegionId, JumpTarget> _jumpTargets = [];
 	private readonly Dictionary<HirOperationId, MirValueId> _capturedLoans = [];
@@ -63,9 +64,10 @@ internal sealed class MirLowerer
 
 	private sealed record TryFrame(IReadOnlyDictionary<TypeIdentity, MirBlockId> Dispatch);
 
-	private MirLowerer(HirBody source)
+	private MirLowerer(HirBody source, Func<HirBody, MirLoweringResult>? lowerGenerated = null)
 	{
 		_source = source;
+		_lowerGenerated = lowerGenerated;
 		_builder = new MirBuilder(source);
 		SelectDynamicDefers(source.Root, []);
 		var actionCounts = source.Operations.OfType<HirDefer>().GroupBy(action => action.Scope)
@@ -87,7 +89,8 @@ internal sealed class MirLowerer
 	/// same evidence. Stale or unrelated input retains opaque barriers.
 	/// </summary>
 	internal static MirLoweringResult Lower(HirBodyResult input, MirCallEffects? effects = null,
-		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null)
+		Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>? backingDispositions = null,
+		Func<HirBody, MirLoweringResult>? lowerGenerated = null)
 	{
 		if (input is HirUnavailableBody unavailable)
 			return new MirUnavailableBody(MirUnavailableKind.UnavailableHir, unavailable.Origin, unavailable.Kind.ToString(), unavailable);
@@ -110,7 +113,7 @@ internal sealed class MirLowerer
 
 		try
 		{
-			var graph = new MirLowerer(body).Build();
+			var graph = new MirLowerer(body, lowerGenerated).Build();
 			if (!MirStructuralVerifier.TryVerifySymbolic(graph, out var exitCleanup, effects: effects))
 				return new MirUnavailableBody(MirUnavailableKind.InvalidGraph, body.Root.Origin, "Lowered graph failed structural verification.");
 
@@ -2505,9 +2508,9 @@ internal sealed class MirLowerer
 	/// Every generated callable has its own graph revision. Failure to
 	/// lower a reachable generated body prevents publication of its parent.
 	/// </summary>
-	private static MirBody LowerGenerated(HirBody source, HirOperation owner)
+	private MirBody LowerGenerated(HirBody source, HirOperation owner)
 	{
-		var result = Lower(new HirConcreteBody(source));
+		var result = _lowerGenerated is null ? Lower(new HirConcreteBody(source)) : _lowerGenerated(source);
 		if (result is MirLoweredBody lowered)
 			return lowered.Body;
 
