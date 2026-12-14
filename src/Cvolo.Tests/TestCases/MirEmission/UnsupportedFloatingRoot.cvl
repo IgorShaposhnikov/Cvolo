@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A valid floating body remains outside the integer-only
+/// physical parity route. Whole-module admission must not emit main
+/// or fall back to source for the unsupported function.
+/// </summary>
+int main()
+{
+	return 0;
+}
+
+double Other(double value)
+{
+	return value + 1.0;
+}

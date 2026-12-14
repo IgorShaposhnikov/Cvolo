@@ -174,6 +174,10 @@ At `90b5b9462eff1066f6523d6b2ce0734e7f09426a`, LLVM had no MIR instruction consu
 
 Add managed LLVM verification and structural IR expectations for loop, short circuit, direct calls and integer division trap; reject an unsupported floating root before emitting any module definition. This is an internal differential entry point only: CLI and Pack do not yet use it. No debug/package/global/aggregate/reference/owner/native/generated body admission, no complete native execution parity, no final VerifiedModule claim. Build and tests not run.
 
+## M5 scalar MIR native differential evidence
+
+At `765d0a22a256a967d837d5e4cbf9dd5ff921736c`, the isolated scalar consumer has structural LLVM checks but no actual execution oracle. Move its source inputs into immutable fixtures and bind each emission route independently to the actual module target. Compare independently expected normal exit zero and source-route behavior for loop storage, short-circuit avoidance of division by zero, local calls, signed division and shift at O0/O3. Add separate dynamic divide-by-zero and original-width byte-shift trap fixtures; both native routes must terminate with matching nonzero exit codes. Use the existing native toolchain and bounded process helper with isolated temporary artifacts. Keep the whole-module rejection check for a valid but unsupported floating root. These are added tests, not executed parity results. No production routing change. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.
