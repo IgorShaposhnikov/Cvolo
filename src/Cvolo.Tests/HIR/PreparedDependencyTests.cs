@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Declarations;
 using Cvolo.Tests.Core;
 
 namespace Cvolo.Tests.HIR;
@@ -93,4 +94,57 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 			Assert.Contains(inspected.Gaps, gap => gap.Kind == PreparedModuleGapKind.DependencyInventoryMismatch && ReferenceEquals(gap.Owner, node.Graph));
 		}
 	}
+
+	/// <summary>
+	/// Construction, delegation and replacement all use the selected
+	/// nominal destination contract rather than a regular return value.
+	/// </summary>
+	[Theory]
+	[InlineData("Objects/BoundConstructorCalls.cvl")]
+	[InlineData("Objects/BoundMirConstructorReplacement.cvl")]
+	public void ConstructorDependenciesRetainDestinationContract(string file)
+	{
+		var (units, context) = AnalyzeProject(file);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+
+		var definitions = context.PrepareFunctionBodies(units!);
+		var signatures = context.PrepareFunctionSignatures(units!);
+		var inspection = new PreparedMirInspection(context);
+		var inventory = definitions.Select(definition =>
+		{
+			var hir = context.GetHirBodyResult(definition.Source);
+			var mir = hir is HirConcreteBody concrete ? inspection.Lower(concrete.Body).Result : null;
+			return new PreparedBodyEntry(definition.Source, PreparedBodyKind.Source, definition.Unit, definition.Unit, null, true, hir, mir);
+		}).ToImmutableArray();
+
+		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, context.PrepareGlobalStorage());
+		var constructors = dependencies.Roots.Where(root => root.Definition.Source is ConstructorDeclarationSyntax
+			&& Path.GetFileName(root.Definition.Unit.Context.FilePath) == Path.GetFileName(file)).ToArray();
+		Assert.NotEmpty(constructors);
+		Assert.All(constructors, root => Assert.NotNull(root.Graph));
+
+		var edges = dependencies.Nodes.SelectMany(node => node.Dependencies)
+			.Where(edge => edge.Kind == PreparedDependencyKind.Constructor
+				&& constructors.Any(root => edge.Target.Equals(root.Definition.CallableIdentity))).ToArray();
+		Assert.True(edges.Length >= 3);
+		Assert.Contains(edges, edge => edge.Receiver?.Source.Kind == HirReceiverKind.ConstructorDestination);
+		if (file.EndsWith("BoundConstructorCalls.cvl", StringComparison.Ordinal))
+			Assert.Contains(edges, edge => edge.Receiver?.Source.Kind == HirReceiverKind.DelegatingDestination);
+
+		foreach (var edge in edges)
+		{
+			Assert.Equal(PreparedDependencyResolution.LocalMir, edge.Resolution);
+			var target = Assert.Single(constructors, root => edge.Target.Equals(root.Definition.CallableIdentity));
+			Assert.Same(target.Graph, edge.Body);
+			var graph = edge.Body!;
+			Assert.Equal(TypeSymbol.Void.Identity, graph.Signature.ReturnType);
+			Assert.NotNull(graph.ConstructorOwner);
+			Assert.Equal(graph.ConstructorOwner, edge.Signature!.ReturnType);
+			Assert.True(edge.MatchesLocalSignature(graph.Signature, graph.ConstructorOwner));
+			Assert.False(edge.MatchesLocalSignature(graph.Signature));
+			Assert.False(edge.MatchesLocalSignature(graph.Signature, TypeSymbol.Int.Identity));
+			Assert.False((edge with { Kind = PreparedDependencyKind.Call }).MatchesLocalSignature(graph.Signature, graph.ConstructorOwner));
+		}
+	}
+
 }

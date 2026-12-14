@@ -87,17 +87,32 @@ internal sealed record PreparedDependency(PreparedDependencyKind Kind, TypeIdent
 	/// Identity-only cleanup and relocation edges retain their explicit
 	/// narrower evidence.
 	/// </summary>
-	internal bool MatchesLocalSignature(HirSignature target)
+	internal bool MatchesLocalSignature(HirSignature target, TypeIdentity? constructorOwner = null)
 	{
-		if (!Target.Equals(target.Callable))
+		if (!Target.Equals(target.Callable) || (Kind == PreparedDependencyKind.Constructor) != (constructorOwner is not null))
 			return false;
 
 		if (Signature is not { } selected)
-			return Receiver is null;
+			return Receiver is null && constructorOwner is null;
 
-		if (!selected.Callable.Equals(Target) || !selected.ReturnType.Equals(target.ReturnType)
-			|| !Equals(selected.ReturnArrayState, target.ReturnArrayState))
+		if (!selected.Callable.Equals(Target) || !Equals(selected.ReturnArrayState, target.ReturnArrayState))
 			return false;
+
+		// A constructor invocation produces the nominal value, but its
+		// body initializes a supplied destination and returns void. The
+		// exact owner and selected destination capability bind the two.
+		if (constructorOwner is not null)
+		{
+			if (!selected.ReturnType.Equals(constructorOwner) || !target.ReturnType.Equals(TypeSymbol.Void.Identity)
+				|| Receiver is not { PassingMode: HirPassingMode.MutableReference } destination
+				|| destination.Source.Kind is not (HirReceiverKind.ConstructorDestination or HirReceiverKind.DelegatingDestination)
+				|| !Equals(destination.Source.Type, constructorOwner) || !destination.ParameterType.MatchesReference(constructorOwner, true))
+				return false;
+		}
+		else if (!selected.ReturnType.Equals(target.ReturnType))
+		{
+			return false;
+		}
 
 		var receiverCount = Receiver is null ? 0 : 1;
 		if (target.Parameters.Length != selected.Parameters.Length + receiverCount)
@@ -161,7 +176,9 @@ internal sealed class PreparedDependencyGraph
 			switch (instruction)
 			{
 				case MirInvoke call:
-					AddCallable(PreparedDependencyKind.Call, call.Selection.Signature, call.Selection.Receiver);
+					var kind = call.Selection.Receiver?.Source.Kind == HirReceiverKind.DelegatingDestination
+						? PreparedDependencyKind.Constructor : PreparedDependencyKind.Call;
+					AddCallable(kind, call.Selection.Signature, call.Selection.Receiver);
 					break;
 				case MirNativeInvoke call:
 					AddCallable(PreparedDependencyKind.NativeCall, call.Selection.Signature, call.Selection.Receiver);
@@ -228,7 +245,6 @@ internal sealed class PreparedDependencyGraph
 			if (step.Kind == MirDropStepKind.InvokeDestructor && step.Callable is { } destructor)
 				dependencies.Add(new PreparedDependency(PreparedDependencyKind.Destructor, destructor, PreparedDependencyResolution.Missing));
 		}
-
 
 		return dependencies.ToImmutable();
 
@@ -352,13 +368,13 @@ public sealed partial class BindingContext
 			if (candidates.Length == 1)
 			{
 				if (candidates[0].HasCallableMismatch
-					|| candidates[0].Hir is { } hir && !edge.MatchesLocalSignature(hir.Signature))
+					|| candidates[0].Hir is { } hir && !edge.MatchesLocalSignature(hir.Signature, hir.ConstructorOwner))
 					return edge with { Resolution = PreparedDependencyResolution.CallableMismatch };
 
 				if (candidates[0].Graph is not { } graph)
 					return edge with { Resolution = PreparedDependencyResolution.LocalUnavailable };
 
-				if (!edge.MatchesLocalSignature(graph.Signature))
+				if (!edge.MatchesLocalSignature(graph.Signature, graph.ConstructorOwner))
 					return edge with { Resolution = PreparedDependencyResolution.CallableMismatch };
 
 				Enqueue(graph);

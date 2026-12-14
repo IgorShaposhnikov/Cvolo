@@ -114,6 +114,12 @@ At `badb4d640305a9630069e09e186eb40880ba54b3`, local callable resolution compare
 
 The three managed source rows exercise free calls with defaults and readonly/mutable sibling receivers. Invalid injections cover changed transport, missing and duplicated edges, stripped selections and a callable falsely resolved as global storage. Identity-only static relocations are not yet independently enumerated from a final static product, external/indirect implementations remain unverified, and no new production capability is claimed. Build/tests not run.
 
+## M5 constructor and delegation dependency contracts
+
+At `919f9093e8b8041c4b40ded9420c654f3e160fbf`, the new local signature check compared a constructor's nominal invocation result with its void destination-initializing body. Use the frozen constructor owner and exact mutable destination receiver contract instead, while retaining ordinary return/parameter and array transport checks. Classify a delegating MirInvoke as construction, not an ordinary call. Fresh construction, delegation and replacement now use the same check at HIR selection, strict MIR resolution and closure inspection. Negative tests reject absent or changed constructor identity and a constructor misclassified as an ordinary invocation.
+
+This corrects the transitional inventory only; it does not change construction order, ownership permissions, emitted ABI or final module admission. Build and tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.
