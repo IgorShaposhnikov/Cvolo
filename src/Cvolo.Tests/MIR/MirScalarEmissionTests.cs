@@ -266,6 +266,7 @@ public sealed class MirScalarEmissionTests
 		var mir = Emit(fixture, true);
 		Assert.Contains("owner_state", mir);
 		Assert.Contains("mir_drop_array_check", mir);
+		Assert.Contains("mir_move_live_slot", mir);
 		var legacy = Emit(fixture, false);
 		var directory = Directory.CreateTempSubdirectory("cvolo-mir-owner-");
 		try
@@ -275,6 +276,58 @@ public sealed class MirScalarEmissionTests
 			Assert.Equal(0, result.ExitCode);
 			Assert.Equal(0, baseline.ExitCode);
 			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Nested projections and tagged replacements preserve independent
+	/// destruction obligations and the declared cleanup order.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/CompositeOwnerCleanup.cvl", "-O0", false)]
+	[InlineData("MirEmission/CompositeOwnerCleanup.cvl", "-O3", false)]
+	[InlineData("MirEmission/TaggedOwnerCleanup.cvl", "-O0", true)]
+	[InlineData("MirEmission/TaggedOwnerCleanup.cvl", "-O3", true)]
+	public void ScalarMirModuleRealizesCompositeOwners(string fixture, string optimization, bool includeTaggedBase)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase);
+		if (!includeTaggedBase)
+			Assert.Contains("mir_field_state", mir);
+
+		Assert.Contains("mir_drop_active_variant", mir);
+		var legacy = Emit(fixture, false, includeTaggedBase);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-composite-");
+		try
+		{
+			Assert.Equal(0, Execute(mir, directory.FullName, "mir", optimization).ExitCode);
+			Assert.Equal(0, Execute(legacy, directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// P02 requires the parent destructor followed by the remaining
+	/// verified children in declaration order, exactly once.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarMirModuleDischargesVerifiedDestructorChildren(string optimization)
+	{
+		const string fixture = "MirEmission/DestructorChildCleanup.cvl";
+		var mir = Emit(fixture, true);
+		Assert.Contains("mir_drop_field", mir);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-destructor-");
+		try
+		{
+			Assert.Equal(0, Execute(mir, directory.FullName, "mir", optimization).ExitCode);
 		}
 		finally
 		{

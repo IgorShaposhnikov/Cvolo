@@ -58,6 +58,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var valueStates = new Dictionary<MirValueId, LLVMValueRef>();
 		var stagedStates = new Dictionary<MirBlockId, LLVMValueRef>();
 		var discardedOwners = new Dictionary<TypeIdentity, (LLVMValueRef Payload, LLVMValueRef State)>();
+		var moveScratch = new Dictionary<TypeIdentity, LLVMValueRef>();
 		var physicalExits = new Dictionary<MirBlockId, LLVMBasicBlockRef>();
 		var backing = new Dictionary<HirLocalId, LLVMValueRef>();
 		var cleanupRoutes = new Dictionary<HirRegionId, LLVMValueRef>();
@@ -110,7 +111,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				{
 					Builder.BuildStore(parameter, address);
 					if (ownerStates.TryGetValue(local.Id, out var state))
-						Builder.BuildStore(Live(), state);
+						Builder.BuildStore(FullState(local.Type), state);
 				}
 			}
 		}
@@ -136,6 +137,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				stagedSlots.Add(block.Id, Builder.BuildAlloca(Lower(type), "mir_cleanup_staged"));
 				if (ArrayState(type) is not null)
 					stagedStates.Add(block.Id, Builder.BuildAlloca(StateType(type), "mir_cleanup_owner_state"));
+			}
+
+			foreach (var move in block.Instructions.OfType<MirStageMove>())
+			{
+				if (ArrayState(move.Type) is not null && !moveScratch.ContainsKey(move.Type))
+					moveScratch.Add(move.Type, Builder.BuildAlloca(Lower(move.Type), "mir_move_payload"));
 			}
 
 			foreach (var discard in block.Instructions.OfType<MirDiscardOwner>())
@@ -267,7 +274,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						PublishHeap(publish);
 						var published = (MirHeapReserve)graph.Blocks[publish.Allocation.Block.Ordinal].Instructions[publish.Allocation.Ordinal];
 						if (ownerStates.TryGetValue(published.Local, out var publishedState))
-							Builder.BuildStore(Live(), publishedState);
+							Builder.BuildStore(FullState(published.Type), publishedState);
 
 						break;
 
@@ -287,7 +294,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						var physical = plan.Structures[receiver.Type].Fields[field.FieldOrdinal].PhysicalIndex;
 						var projection = Builder.BuildGEP2(Lower(receiver.Type), places[field.Receiver],
 							[LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physical)], "mir_field");
-						places.Add(new MirPlaceId(block.Id, ordinal), projection);
+						var fieldPlace = new MirPlaceId(block.Id, ordinal);
+						places.Add(fieldPlace, projection);
+						if (IsOwner(field.Type) && graph.StorageShapes[receiver.Type] is HirStructShape { Destructor: null }
+							&& placeStates.TryGetValue(field.Receiver, out var receiverState))
+							placeStates.Add(fieldPlace, FieldState(receiver.Type, receiverState, field.FieldOrdinal));
+
 						break;
 
 					case MirPayloadAddress payload:
@@ -316,10 +328,17 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						break;
 
 					case MirStageMove move:
-						values.Add(id, Builder.BuildLoad2(Lower(move.Type), places[move.Source], "mir_moved_payload"));
 						var sourceState = placeStates[move.Source];
-						if (ArrayState(move.Type) is not null)
+						var sourceAddress = places[move.Source];
+						if (ArrayState(move.Type) is { } movedArray)
+						{
 							valueStates.Add(id, Builder.BuildLoad2(StateType(move.Type), sourceState, "mir_moved_state"));
+							values.Add(id, MoveArrayPayload(movedArray, sourceAddress, sourceState));
+						}
+						else
+						{
+							values.Add(id, Builder.BuildLoad2(Lower(move.Type), sourceAddress, "mir_moved_payload"));
+						}
 
 						Builder.BuildStore(LLVMValueRef.CreateConstNull(StateType(move.Type)), sourceState);
 						break;
@@ -586,9 +605,38 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				? new OwnershipArrayStatePlan(type, array.Element, array.Extent) : null;
 		}
 
+		/// <summary>
+		/// A destructor-free struct has independently available owning
+		/// fields. Their state uses declaration order, not payload layout.
+		/// Whole custom-destructor and tagged owners retain a single bit.
+		/// </summary>
 		LLVMTypeRef StateType(TypeIdentity type)
 		{
-			return ArrayState(type) is { } array ? LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Extent) : LLVMTypeRef.Int1;
+			if (ArrayState(type) is { } array)
+				return LLVMTypeRef.CreateArray(LLVMTypeRef.Int1, (uint)array.Extent);
+
+			if (graph.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure)
+				return LLVMTypeRef.CreateStruct(structure.Fields.Where(field => IsOwner(field.Type)).Select(field => StateType(field.Type)).ToArray(), false);
+
+			return LLVMTypeRef.Int1;
+		}
+
+		int FieldStateIndex(TypeIdentity owner, int ordinal)
+		{
+			var structure = (HirStructShape)graph.StorageShapes[owner];
+			return structure.Fields.Take(ordinal).Count(field => IsOwner(field.Type));
+		}
+
+		LLVMValueRef FieldState(TypeIdentity owner, LLVMValueRef state, int ordinal)
+		{
+			return Builder.BuildGEP2(StateType(owner), state,
+				[zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)FieldStateIndex(owner, ordinal))], "mir_field_state");
+		}
+
+		LLVMValueRef FieldPayload(TypeIdentity owner, LLVMValueRef address, int ordinal)
+		{
+			return Builder.BuildGEP2(Lower(owner), address,
+				[zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)plan.Structures[owner].Fields[ordinal].PhysicalIndex)], "mir_drop_field");
 		}
 
 		LLVMValueRef Live()
@@ -608,9 +656,32 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return state;
 		}
 
+		/// <summary>
+		/// Whole struct and tagged transfers are verified complete by the
+		/// producer; only direct arrays may transfer holes through the ABI.
+		/// </summary>
+		LLVMValueRef FullState(TypeIdentity type)
+		{
+			if (ArrayState(type) is not null)
+				return FullArrayState(type);
+
+			if (graph.StorageShapes.GetValueOrDefault(type) is not HirStructShape { Destructor: null } structure)
+				return Live();
+
+			var state = LLVMValueRef.CreateConstNull(StateType(type));
+			var slot = 0u;
+			foreach (var field in structure.Fields.Where(field => IsOwner(field.Type)))
+			{
+				state = Builder.BuildInsertValue(state, FullState(field.Type), slot++, "mir_full_field_state");
+			}
+
+			return state;
+		}
+
 		LLVMValueRef TransferredState(MirValueId value)
 		{
-			return ArrayState(ValueType(value)) is not null ? valueStates[value] : Live();
+			var type = ValueType(value);
+			return ArrayState(type) is not null ? valueStates[value] : FullState(type);
 		}
 
 		LLVMValueRef SlotState(TypeIdentity array, LLVMValueRef state, LLVMValueRef index)
@@ -653,6 +724,15 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					continue;
 				}
 
+				if (root.Step.Kind == MirDropStepKind.SelectDestructorChild)
+				{
+					var receiver = Builder.BuildLoad2(pointer, locals[root.Receiver!.Value]);
+					var child = FieldPayload(graph.DestructorOwner!, receiver, root.Step.Slot!.Value);
+					DropWhole(root.Step.Type, child);
+					index += 1 + graph.DropRecipes[root.Step.Type].Length;
+					continue;
+				}
+
 				LLVMValueRef address;
 				LLVMValueRef state;
 				if (root.Local is { } local)
@@ -670,14 +750,8 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					(address, state) = discardedOwners[root.Step.Type];
 				}
 
-				var recipe = graph.DropRecipes[root.Step.Type];
-				var destructor = recipe.Single(step => step.Kind == MirDropStepKind.InvokeDestructor).Callable!;
-				if (ArrayState(root.Step.Type) is { } array)
-					DropArray(array, address, state, destructor);
-				else
-					DropLeaf(address, state, destructor);
-
-				index += recipe.Length;
+				DropOwner(root.Step.Type, address, state);
+				index += graph.DropRecipes[root.Step.Type].Length;
 			}
 		}
 
@@ -696,17 +770,133 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.PositionAtEnd(done);
 		}
 
-		void DropLeaf(LLVMValueRef address, LLVMValueRef state, TypeIdentity destructor)
+		/// <summary>
+		/// Partial structs visit independent child states in recipe order.
+		/// A whole owner is guarded before inspecting any active payload.
+		/// </summary>
+		void DropOwner(TypeIdentity type, LLVMValueRef address, LLVMValueRef state)
+		{
+			var recipe = graph.DropRecipes[type];
+			if (ArrayState(type) is { } array)
+			{
+				var destructor = graph.DropRecipes[array.Element].Single(step => step.Kind == MirDropStepKind.InvokeDestructor).Callable!;
+				DropArray(array, address, state, destructor);
+				return;
+			}
+
+			if (graph.StorageShapes[type] is HirStructShape { Destructor: null })
+			{
+				foreach (var child in recipe.Where(step => step.Parent == 0 && step.Kind == MirDropStepKind.SelectField))
+				{
+					var ordinal = child.Slot!.Value;
+					DropOwner(child.Type, FieldPayload(type, address, ordinal), FieldState(type, state, ordinal));
+				}
+
+				return;
+			}
+
+			GuardOwner(state, () => DropWhole(type, address));
+		}
+
+		/// <summary>
+		/// Whole-live authority is established by the guarded caller,
+		/// active variant or the explicit destructor-child entry. A user
+		/// destructor owns its verified child obligations on normal return.
+		/// </summary>
+		void DropWhole(TypeIdentity type, LLVMValueRef address)
+		{
+			var recipe = graph.DropRecipes[type];
+			var tagged = graph.StorageShapes[type] is HirOptionShape or HirResultShape or HirUnionShape;
+			var tag = tagged ? Builder.BuildLoad2(LLVMTypeRef.Int8, codegen.GetUnionTagPointer(Lower(type), address, "mir_drop_tag_address")) : default;
+			foreach (var step in recipe.Where(step => step.Parent == 0))
+			{
+				switch (step.Kind)
+				{
+					case MirDropStepKind.InvokeDestructor:
+						InvokeDestructor(step.Callable!, address);
+						break;
+
+					case MirDropStepKind.SelectField:
+						DropWhole(step.Type, FieldPayload(type, address, step.Slot!.Value));
+						break;
+
+					case MirDropStepKind.SelectActiveVariant:
+						var active = function.AppendBasicBlock("mir_drop_active_variant");
+						var next = function.AppendBasicBlock("mir_drop_variant_done");
+						Builder.BuildCondBr(Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, tag, TagConstant(step.Slot!.Value)), active, next);
+						Builder.PositionAtEnd(active);
+						DropWhole(step.Type, codegen.GetUnionPayloadPointer(Lower(type), address, "mir_drop_payload"));
+						Builder.BuildBr(next);
+						Builder.PositionAtEnd(next);
+						break;
+				}
+			}
+		}
+
+		void GuardOwner(LLVMValueRef state, Action destroyOwner)
 		{
 			var destroy = function.AppendBasicBlock("mir_destroy_owner");
 			var done = function.AppendBasicBlock("mir_owner_discharged");
 			Builder.BuildCondBr(Builder.BuildLoad2(LLVMTypeRef.Int1, state), destroy, done);
 			Builder.PositionAtEnd(destroy);
 			Builder.BuildStore(LLVMValueRef.CreateConstNull(LLVMTypeRef.Int1), state);
-			var target = plan.ByCallable[destructor];
-			Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], [address], "");
+			destroyOwner();
 			Builder.BuildBr(done);
 			Builder.PositionAtEnd(done);
+		}
+
+		void InvokeDestructor(TypeIdentity destructor, LLVMValueRef address)
+		{
+			var target = plan.ByCallable[destructor];
+			Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], [address], "");
+		}
+
+		void DropLeaf(LLVMValueRef address, LLVMValueRef state, TypeIdentity destructor)
+		{
+			GuardOwner(state, () => InvokeDestructor(destructor, address));
+		}
+
+		/// <summary>
+		/// Materialize only live elements of a partially available array.
+		/// Inactive transport bytes are neutral; their availability is
+		/// preserved separately and they are never loaded from the owner.
+		/// </summary>
+		LLVMValueRef MoveArrayPayload(OwnershipArrayStatePlan array, LLVMValueRef source, LLVMValueRef state)
+		{
+			var type = Lower(array.Type);
+			var scratch = moveScratch[array.Type];
+			Builder.BuildStore(LLVMValueRef.CreateConstNull(type), scratch);
+			var entry = Builder.InsertBlock;
+			var check = function.AppendBasicBlock("mir_move_array_check");
+			var inspect = function.AppendBasicBlock("mir_move_array_inspect");
+			var copy = function.AppendBasicBlock("mir_move_live_slot");
+			var next = function.AppendBasicBlock("mir_move_array_next");
+			var done = function.AppendBasicBlock("mir_move_array_done");
+			Builder.BuildBr(check);
+
+			Builder.PositionAtEnd(check);
+			var index = Builder.BuildPhi(LLVMTypeRef.Int32, "mir_move_index");
+			index.AddIncoming([zero], [entry], 1);
+			Builder.BuildCondBr(Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index,
+				LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)array.Extent)), inspect, done);
+
+			Builder.PositionAtEnd(inspect);
+			var available = Builder.BuildLoad2(LLVMTypeRef.Int1, SlotState(array.Type, state, index));
+			Builder.BuildCondBr(available, copy, next);
+
+			Builder.PositionAtEnd(copy);
+			var original = Builder.BuildGEP2(type, source, [zero, index], "mir_move_source_slot");
+			var destination = Builder.BuildGEP2(type, scratch, [zero, index], "mir_move_destination_slot");
+			Builder.BuildStore(Builder.BuildLoad2(Lower(array.Element), original), destination);
+			Builder.BuildBr(next);
+
+			Builder.PositionAtEnd(next);
+			var increment = Builder.BuildAdd(index, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1));
+			Builder.BuildBr(check);
+			index.AddIncoming([increment], [next], 1);
+
+			Builder.PositionAtEnd(done);
+			return Builder.BuildLoad2(type, scratch, "mir_moved_payload");
 		}
 
 		/// <summary>
