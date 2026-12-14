@@ -696,7 +696,7 @@ public sealed class MirScalarEmissionTests
 	/// <summary>
 	/// A package may omit unused SDK declarations without pretending
 	/// they are archive-authorized imports or verified local bodies.
-	/// Demanded scalar and detached struct interfaces retain exact final-link obligations.
+	/// Demanded detached interfaces retain exact final-link obligations.
 	/// </summary>
 	[Theory]
 	[InlineData("return 0;", true)]
@@ -704,6 +704,8 @@ public sealed class MirScalarEmissionTests
 	[InlineData("return DeferredApi.Shared;", false)]
 	[InlineData("Envelope value = Envelope { Inner: Packet { X: 3, Y: 4 }, Tag: 5 }; Envelope result = DeferredApi.ComputePacket(value); return result.Inner.X + result.Tag;", false)]
 	[InlineData("Envelope value = DeferredApi.SharedPacket; return value.Inner.X + value.Tag;", false)]
+	[InlineData("int[2] values = { 3, 4 }; int[2] result = DeferredApi.ComputeArray(values); return result[0] + result[1];", false)]
+	[InlineData("Status result = DeferredApi.ComputeStatus(Status.Ready); return (int)result;", false)]
 	public void VerifiedPackageRetainsOnlyAdmittedSdkDemand(string body, bool unused)
 	{
 		using var generator = new CodeGenerator("verified-package-sdk", new TargetLayout(), definedGlobalNames: new HashSet<string>());
@@ -776,7 +778,8 @@ public sealed class MirScalarEmissionTests
 			finalModule.ValidateSdkContracts(requirements);
 			var requirement = Assert.Single(requirements);
 			Assert.Equal(Assert.Single(module.DeferredSdkContracts), requirement);
-			if (body.Contains("ComputePacket", StringComparison.Ordinal))
+			if (body.Contains("ComputePacket", StringComparison.Ordinal) || body.Contains("ComputeArray", StringComparison.Ordinal)
+				|| body.Contains("ComputeStatus", StringComparison.Ordinal))
 				Assert.StartsWith("sdk-call-aggregate-v1:", requirement.Value);
 			else if (body.Contains("SharedPacket", StringComparison.Ordinal))
 				Assert.StartsWith("sdk-storage-aggregate-v1:", requirement.Value);
@@ -790,13 +793,23 @@ public sealed class MirScalarEmissionTests
 				DeferredSdkContracts = new Dictionary<string, string> { ["sdk-interface-v0:invalid"] = requirement.Value }
 			};
 			Assert.Throws<PackageException>(() => malformed.Resolve([], target.Target, target.PointerBytes));
-			if (body.Contains("Packet", StringComparison.Ordinal))
+			Assert.True(SdkInterfaceReceipt.IsDescriptor(requirement.Key, requirement.Value));
+			if (requirement.Value.StartsWith("sdk-call-aggregate-v1:", StringComparison.Ordinal)
+				|| requirement.Value.StartsWith("sdk-storage-aggregate-v1:", StringComparison.Ordinal))
+			{
+				Assert.False(SdkInterfaceReceipt.IsDescriptor(requirement.Key, requirement.Value + "extra"));
+				Assert.False(SdkInterfaceReceipt.IsDescriptor(requirement.Key, requirement.Value[..^1]));
+			}
+
+			if (body.Contains("Packet", StringComparison.Ordinal) || body.Contains("ComputeStatus", StringComparison.Ordinal))
 			{
 				// Change the nested field order without changing its size,
 				// linkage, nominal type or top-level ABI.
 				var changedBinder = new Binder();
 				changedBinder.Context.ConfigureTarget(TargetContext.Create(native.Target, TargetLayout.ResolvePointerBits(native.DataLayout) / 8, native.DataLayout));
-				var changedSource = sdkFile.Source.Replace("public int X;\n\tpublic int Y;", "public int Y;\n\tpublic int X;", StringComparison.Ordinal);
+				var changedSource = body.Contains("ComputeStatus", StringComparison.Ordinal)
+					? sdkFile.Source.Replace("Ready = 1", "Ready = 3", StringComparison.Ordinal)
+					: sdkFile.Source.Replace("public int X;\n\tpublic int Y;", "public int Y;\n\tpublic int X;", StringComparison.Ordinal);
 				Assert.NotEqual(sdkFile.Source, changedSource);
 				var changedFile = new CompilationContext(changedSource, sdkFile.FilePath) { Origin = SourceOrigin.SystemSdk };
 				var changedMainFile = new CompilationContext("int main() { return 0; }", "main.cvl");
@@ -1083,7 +1096,7 @@ public sealed class MirScalarEmissionTests
 			using var generator = new CodeGenerator("verified-package", new TargetLayout());
 			var (executable, file) = Prepare("MirEmission/VerifiedImportedScalar.cvl", generator, imported: artifact);
 			var module = executable.GetVerifiedModule();
-			Assert.Equal(2, module.Boundaries.ImportedCallables.Count);
+			Assert.Equal(3, module.Boundaries.ImportedCallables.Count);
 			Assert.Contains(module.Boundaries.ImportedCallables.Values, receipt => receipt.Abi.Return.SemanticType is Cvolo.Analysis.Symbols.Structs.StructTypeSymbol);
 			var input = Assert.IsType<PackageImplementationInput>(artifact.GetImplementationInput());
 			Assert.All(module.Boundaries.ImportedCallables.Values, receipt => Assert.Equal(input, receipt.Authorization!.Input));

@@ -82,8 +82,7 @@ public sealed record ResolvedPackageArtifacts(
 			foreach (var structure in unit.Structs)
 			{
 				if (structure.GenericParameters.Count != 0 || structure.EmbeddedType is not null
-					|| structure.Attributes.Any(attribute => attribute != "SequentialLayout")
-					|| structure.Fields.Any(field => TypeSymbol.FromName(field.Type) is not { } type || !ScalarPrimitiveFacts.IsScalar(type.Identity)))
+					|| structure.Attributes.Any(attribute => attribute != "SequentialLayout"))
 					continue;
 
 				var name = string.IsNullOrEmpty(unit.Namespace) ? structure.Name : unit.Namespace + "." + structure.Name;

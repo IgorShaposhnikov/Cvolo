@@ -1,5 +1,5 @@
 /// <summary>
-/// Feature: A stripped package publishes a scalar ABI with an independent implementation.
+/// Feature: A stripped package publishes scalar and nested detached struct interfaces.
 /// </summary>
 namespace ScalarApi;
 
@@ -18,4 +18,15 @@ public Pair AdvancePair(Pair value)
 public int Advance(int value)
 {
 	return value + 7;
+}
+
+public struct Envelope
+{
+	public Pair Inner;
+	public int Tag;
+}
+
+public Envelope AdvanceEnvelope(Envelope value)
+{
+	return Envelope { Inner: value.Inner, Tag: value.Tag + 1 };
 }

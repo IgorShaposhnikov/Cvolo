@@ -37,14 +37,36 @@ internal sealed class PackageArtifactAuthorization(PackageImplementationInput in
 	/// </summary>
 	internal bool MatchesStruct(StructTypeSymbol type, PreparedPhysicalContracts physical)
 	{
-		return type.Identity.DeclarationKey is { Kind: NominalDeclarationKind.Struct } key
-			&& key.Module == new PackageModuleKey(Input.PackageId, Input.Version)
-			&& Structures.TryGetValue(key.QualifiedName, out var contract)
-			&& type.IsLayoutComplete && !type.HasDestructor && type.EmbeddedType is null
-			&& type.StorageFields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type.Identity))
-			&& physical.TryGetStorage(type.Identity, out var receipt) && ReferenceEquals(receipt.Symbol, type)
-			&& receipt.Structure is { } layout && layout.Fingerprint == contract.LayoutFingerprint
-			&& layout.CanonicalIdentity == contract.CanonicalLayoutIdentity;
+		var module = new PackageModuleKey(Input.PackageId, Input.Version);
+		var active = new HashSet<TypeIdentity>();
+		var verified = new HashSet<TypeIdentity>();
+		return Visit(type);
+
+		bool Visit(StructTypeSymbol structure)
+		{
+			if (verified.Contains(structure.Identity))
+				return true;
+
+			if (!active.Add(structure.Identity)
+				|| structure.Identity.DeclarationKey is not { Kind: NominalDeclarationKind.Struct } key
+				|| key.Module != module || !Structures.TryGetValue(key.QualifiedName, out var contract)
+				|| !structure.IsLayoutComplete || structure.HasDestructor || structure.IsCanonicalFormatter || structure.EmbeddedType is not null
+				|| !physical.TryGetStorage(structure.Identity, out var receipt) || !ReferenceEquals(receipt.Symbol, structure)
+				|| receipt.Structure is not { } layout || layout.Fingerprint != contract.LayoutFingerprint
+				|| layout.CanonicalIdentity != contract.CanonicalLayoutIdentity || layout.Fields.Count != structure.StorageFields.Count)
+				return false;
+
+			foreach (var field in structure.StorageFields)
+			{
+				if (!ScalarPrimitiveFacts.IsScalar(field.Type.Identity)
+					&& (field.Type is not StructTypeSymbol nested || !Visit(nested)))
+					return false;
+			}
+
+			active.Remove(structure.Identity);
+			verified.Add(structure.Identity);
+			return true;
+		}
 	}
 }
 
@@ -174,7 +196,7 @@ public sealed partial class BindingContext
 
 		/// <summary>
 		/// Only interface families with an exact archive-backed receipt may
-		/// enter strict admission, including detached scalar-field structs.
+		/// enter strict admission, including recursively detached producer structs.
 		/// </summary>
 		internal bool AuthorizesPlainUnit(CompilationUnitSyntax unit, PreparedPhysicalContracts physical)
 		{
@@ -221,11 +243,28 @@ public sealed partial class BindingContext
 				var field = declaration.Fields[index];
 				var selected = matches[0].StorageFields[index];
 				if (selected.Name != field.Name || selected.Visibility != field.Visibility
-					|| !ReferenceEquals(TypeSymbol.FromName(field.Type), selected.Type))
+					|| !MatchesFieldType(field.Type, selected.Type, ns, module))
 					return false;
 			}
 
 			return true;
+		}
+
+		/// <summary>
+		/// Match source field spelling against its already bound producer
+		/// identity. A same-named type from another package or an alias is
+		/// not sufficient to establish the archived field contract.
+		/// </summary>
+		private static bool MatchesFieldType(string spelling, TypeSymbol selected, string? ns, PackageModuleKey module)
+		{
+			if (TypeSymbol.FromName(spelling) is { } primitive)
+				return ReferenceEquals(primitive, selected);
+
+			if (selected is not StructTypeSymbol || selected.Identity.DeclarationKey is not { Kind: NominalDeclarationKind.Struct } key
+				|| key.Module != module)
+				return false;
+
+			return key.QualifiedName == spelling || !string.IsNullOrEmpty(ns) && key.QualifiedName == ns + "." + spelling;
 		}
 
 		private static bool IsPlainCallable(FunctionDeclarationSyntax declaration)

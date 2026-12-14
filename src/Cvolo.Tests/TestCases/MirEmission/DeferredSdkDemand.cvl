@@ -30,3 +30,19 @@ public Envelope ComputePacket(Envelope value)
 {
 	return Envelope { Inner: value.Inner, Tag: value.Tag + 1 };
 }
+
+public enum Status : byte
+{
+	Ready = 1,
+	Done = 2
+}
+
+public Status ComputeStatus(Status value)
+{
+	return value;
+}
+
+public int[2] ComputeArray(int[2] values)
+{
+	return values;
+}
