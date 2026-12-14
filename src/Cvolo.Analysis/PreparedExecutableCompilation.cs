@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.Layout;
@@ -181,6 +182,17 @@ public sealed class PreparedExecutableCompilation
 		}
 
 		return plan is not null;
+	}
+
+	/// <summary>
+	/// Reads frozen alias attributes for the exact scheduled symbol and
+	/// definition/declaration demand, independently of shared ABI shape.
+	/// This preserves existing explicit and inferred evidence boundaries.
+	/// Call only after ValidateForEmission.
+	/// </summary>
+	public bool TryGetPreparedNoAlias(FunctionSymbol symbol, AbiSignaturePlan? nativeAbi, bool isDefinition, out IReadOnlyList<AbiNoAliasPlan> attributes)
+	{
+		return _callableRevisions.TryGetNoAlias(symbol, nativeAbi, isDefinition, out attributes);
 	}
 
 	/// <summary>

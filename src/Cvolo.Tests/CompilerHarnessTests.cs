@@ -804,6 +804,56 @@ public sealed class CompilerHarnessTests
 		Assert.NotEqual(native.Identity, managed.Identity);
 	}
 
+	/// <summary>
+	/// Two functions with identical ABI can have different inferred alias
+	/// evidence. A declaration or a substituted symbol must not acquire
+	/// another implementation's attribute from the shared transport.
+	/// </summary>
+	[Fact]
+	public void ExecutableNoAliasReceiptsRemainDefinitionSpecific()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			void Write(refvar int value)
+			{
+				value = 42;
+			}
+
+			void Ignore(refvar int value)
+			{
+			}
+
+			int main()
+			{
+				var int value = 0;
+				Write(refvar value);
+				Ignore(refvar value);
+				return value - 42;
+			}
+			""", "alias-receipts.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		executable.ValidateForEmission();
+
+		var writer = Assert.Single(binder.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Write").Value;
+		var ignored = Assert.Single(binder.Context.DeclaredFunctionSymbols, pair => pair.Key.Name == "Ignore").Value;
+		Assert.True(executable.TryGetPreparedNoAlias(writer, null, true, out var definition));
+		Assert.Equal(new AbiNoAliasPlan(1, Cvolo.Analysis.Symbols.NoAliasEvidence.ProvenDefinition), Assert.Single(definition));
+		Assert.True(executable.TryGetPreparedNoAlias(writer, null, false, out var declaration));
+		Assert.Empty(declaration);
+		Assert.True(executable.TryGetPreparedNoAlias(ignored, null, true, out var other));
+		Assert.Empty(other);
+		var replacement = new Cvolo.Analysis.Symbols.FunctionSymbol(writer.Name, writer.ReturnType, writer.Parameters);
+		Assert.False(executable.TryGetPreparedNoAlias(replacement, null, true, out _));
+		writer.Parameters[0].HasProvenNoAlias = false;
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
 	[Fact]
 	public void ProcessResultPreservesExitCodeAndOutput()
 	{
