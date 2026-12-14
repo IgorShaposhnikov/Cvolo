@@ -272,7 +272,16 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public VerifiedModule GetVerifiedModule(CancellationToken cancellationToken = default)
 	{
-		return VerifiedModule.Verify(this, cancellationToken);
+		return GetVerifiedModule(false, cancellationToken);
+	}
+
+	/// <summary>
+	/// Requests strict admission with the existing checked native-entry
+	/// policy. The resulting module cannot be emitted under another policy.
+	/// </summary>
+	public VerifiedModule GetVerifiedModule(bool checkedFfiBounds, CancellationToken cancellationToken = default)
+	{
+		return VerifiedModule.Verify(this, checkedFfiBounds, cancellationToken);
 	}
 
 	/// <summary>

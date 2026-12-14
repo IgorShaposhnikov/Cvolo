@@ -21,7 +21,8 @@ namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 /// is used. All branches, operands and phi incoming values are taken
 /// from the exact strict graph.
 /// </summary>
-internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModulePlan plan, Action emitTrap, CallEmitter calls)
+internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModulePlan plan, Action emitTrap, CallEmitter calls,
+	IReadOnlyDictionary<MirBody, ImmutableArray<int>>? checkedFfiEntries = null)
 {
 	private LLVMBuilderRef Builder => codegen.Builder;
 	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, type => codegen.Types.Lower(type));
@@ -78,6 +79,36 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		{
 			EmitBody(body);
 		}
+	}
+
+	/// <summary>
+	/// Realizes the verified entry checks before any local storage,
+	/// ownership acquisition or user operation. Null fails immediately
+	/// without introducing a normal MIR successor or cleanup obligation.
+	/// </summary>
+	private void EmitCheckedFfiEntry(LLVMValueRef function, ImmutableArray<int> slots)
+	{
+		LLVMValueRef? anyNull = null;
+		foreach (var slot in slots)
+		{
+			var parameter = function.GetParam((uint)slot);
+			if (parameter.TypeOf.Kind != LLVMTypeKind.LLVMPointerTypeKind)
+				throw new InvalidOperationException("Verified FFI entry slot is not a physical pointer.");
+
+			var isNull = Builder.BuildICmp(LLVMIntPredicate.LLVMIntEQ, parameter,
+				LLVMValueRef.CreateConstPointerNull(parameter.TypeOf), "mir_ffi_null");
+			anyNull = anyNull is { } previous ? Builder.BuildOr(previous, isNull, "mir_ffi_any_null") : isNull;
+		}
+
+		if (anyNull is not { } condition)
+			throw new InvalidOperationException("Verified FFI entry has no checked arguments.");
+
+		var trap = function.AppendBasicBlock("mir_ffi_trap");
+		var body = function.AppendBasicBlock("mir_ffi_body");
+		Builder.BuildCondBr(condition, trap, body);
+		Builder.PositionAtEnd(trap);
+		emitTrap();
+		Builder.PositionAtEnd(body);
 	}
 
 	private LLVMTypeRef Lower(TypeIdentity identity)
@@ -143,6 +174,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		Builder.PositionAtEnd(prologue);
 		SetDebugLocation(null);
+		if (checkedFfiEntries is not null && checkedFfiEntries.TryGetValue(graph, out var checkedSlots))
+			EmitCheckedFfiEntry(function, checkedSlots);
+
 		var nativeBody = selected.Abi.Kind == AbiSignatureKind.Native ? codegen.NativeAbiFunctionPlans[selected.Name] : null;
 		LLVMValueRef? nativeReturnSlot = nativeBody?.Return.Kind == NativeAbiValuePassKind.DirectIntegerAggregate
 			? Builder.BuildAlloca(Lower(graph.Signature.ReturnType), "mir_native_body_return") : null;

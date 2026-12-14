@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Analysis.MIR;
 
 namespace Cvolo.Analysis;
@@ -19,7 +21,7 @@ public sealed class VerifiedModule
 	private readonly ImmutableDictionary<string, string> _sdkProviders;
 
 	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries,
-		ImmutableDictionary<string, string> sdkProviders)
+		ImmutableDictionary<string, string> sdkProviders, bool checkedFfiBounds, ImmutableDictionary<MirBody, ImmutableArray<int>> checkedEntries)
 	{
 		_preparation = preparation;
 		_plan = plan;
@@ -27,6 +29,8 @@ public sealed class VerifiedModule
 		PhysicalContracts = preparation.PhysicalContracts;
 		Demand = preparation.VerifiedDemand;
 		_sdkProviders = sdkProviders;
+		CheckedFfiBounds = checkedFfiBounds;
+		CheckedFfiEntries = checkedEntries;
 	}
 
 	internal VerifiedModuleBoundaries Boundaries { get; }
@@ -39,6 +43,14 @@ public sealed class VerifiedModule
 	internal PreparedEmissionDemand Demand { get; }
 
 	public TargetContext Target => PhysicalContracts.Target;
+
+	/// <summary>
+	/// Exact native entry policy and zero-based physical parameter slots.
+	/// These checks preserve the existing fail-stop behavior; they confer
+	/// no additional lifetime, extent or alias guarantees on MIR proofs.
+	/// </summary>
+	internal bool CheckedFfiBounds { get; }
+	internal ImmutableDictionary<MirBody, ImmutableArray<int>> CheckedFfiEntries { get; }
 
 	/// <summary>
 	/// Retains the exact package implementation selection for final link validation.
@@ -54,7 +66,7 @@ public sealed class VerifiedModule
 	/// The existing strict producer receipts, not newly lowered or copied
 	/// graphs, establish the identity of each executable member.
 	/// </summary>
-	internal static VerifiedModule Verify(PreparedExecutableCompilation preparation, CancellationToken cancellationToken)
+	internal static VerifiedModule Verify(PreparedExecutableCompilation preparation, bool checkedFfiBounds, CancellationToken cancellationToken)
 	{
 		ArgumentNullException.ThrowIfNull(preparation);
 		cancellationToken.ThrowIfCancellationRequested();
@@ -118,11 +130,56 @@ public sealed class VerifiedModule
 
 		var boundaries = VerifiedModuleBoundaries.Verify(preparation, plan, cancellationToken);
 		var sdkProviders = CaptureSdkProviders(preparation, boundaries, cancellationToken);
+		var checkedEntries = CaptureCheckedFfiEntries(boundaries, checkedFfiBounds, cancellationToken);
 
 		// Guard the transitional live inputs again before publication.
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
-		return new VerifiedModule(preparation, plan, boundaries, sdkProviders);
+		return new VerifiedModule(preparation, plan, boundaries, sdkProviders, checkedFfiBounds, checkedEntries);
+	}
+
+	/// <summary>
+	/// Select the same exported pointer parameters as the existing policy,
+	/// using the exact verified body and ABI rather than source lookup.
+	/// Hidden sret storage is not a user argument and is never selected.
+	/// </summary>
+	private static ImmutableDictionary<MirBody, ImmutableArray<int>> CaptureCheckedFfiEntries(VerifiedModuleBoundaries boundaries,
+		bool enabled, CancellationToken cancellationToken)
+	{
+		var result = ImmutableDictionary.CreateBuilder<MirBody, ImmutableArray<int>>(ReferenceEqualityComparer.Instance);
+		if (!enabled)
+			return result.ToImmutable();
+
+		foreach (var local in boundaries.LocalDefinitions.Values)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
+			if (!local.Policy.Exported)
+				continue;
+
+			var abi = local.Body.Abi;
+			if (abi.Kind != AbiSignatureKind.Native || abi.HasHiddenContext || local.Body.Graph.NativeExport is null)
+				throw new InvalidOperationException("Checked FFI entry has no verified native export contract.");
+
+			var slots = ImmutableArray.CreateBuilder<int>();
+			for (var index = 0; index < abi.Parameters.Count; index++)
+			{
+				var parameter = abi.Parameters[index];
+				if (parameter.SemanticType is not (PointerTypeSymbol or RawPointerTypeSymbol))
+					continue;
+
+				var slot = abi.GetParameterAttributeIndex(index) - 1;
+				if (parameter.PassingMode != AbiPassingMode.Direct || parameter.OwnershipState is not null
+					|| slot < 0 || slot >= abi.PhysicalParameterCount || abi.HasSRet && slot == 0)
+					throw new InvalidOperationException("Checked FFI pointer has no exact direct parameter transport.");
+
+				slots.Add(slot);
+			}
+
+			if (slots.Count > 0)
+				result.Add(local.Body.Graph, slots.ToImmutable());
+		}
+
+		return result.ToImmutable();
 	}
 
 	/// <summary>

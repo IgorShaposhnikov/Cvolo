@@ -772,8 +772,8 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// Checked FFI bounds changes executable behavior; until the MIR
-	/// contract represents it the strict emitter must fail before emission.
+	/// Checked FFI bounds is part of the admitted executable policy.
+	/// A consumer cannot silently enable it on an unchecked module.
 	/// </summary>
 	[Fact]
 	public void VerifiedEmitterRejectsUnrepresentedFfiBoundsPolicy()
@@ -784,6 +784,72 @@ public sealed class MirScalarEmissionTests
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+
+		var checkedModule = executable.GetVerifiedModule(checkedFfiBounds: true);
+		Assert.Empty(checkedModule.CheckedFfiEntries);
+		using var uncheckedGenerator = new CodeGenerator("verified-unchecked-policy", new TargetLayout());
+		var uncheckedOriginal = uncheckedGenerator.Module.PrintToString();
+		Assert.Throws<InvalidOperationException>(() => uncheckedGenerator.Emit(checkedModule, file));
+		Assert.Equal(uncheckedOriginal, uncheckedGenerator.Module.PrintToString());
+		Assert.Contains("mir_prologue", generator.Emit(checkedModule, file));
+	}
+
+	/// <summary>
+	/// The native caller passes two pointers separated by a scalar. The
+	/// legacy checked policy rejects either null even if the body never
+	/// dereferences it. Unchecked entry preserves the original result.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0", false, false, false)]
+	[InlineData("-O3", false, true, true)]
+	[InlineData("-O0", true, false, false)]
+	[InlineData("-O3", true, false, false)]
+	[InlineData("-O0", true, true, false)]
+	[InlineData("-O3", true, false, true)]
+	[InlineData("-O3", true, true, true)]
+	public void VerifiedModuleExecutesCheckedNativeEntry(string optimization, bool checkedFfiBounds, bool firstNull, bool lastNull)
+	{
+		using var generator = new CodeGenerator("verified-checked-entry", new TargetLayout(), checkedFfiBounds: checkedFfiBounds);
+		var (executable, file) = Prepare("MirEmission/CheckedNativeEntry.cvl", generator);
+		var module = executable.GetVerifiedModule(checkedFfiBounds);
+		if (checkedFfiBounds)
+		{
+			var entry = Assert.Single(module.CheckedFfiEntries);
+			Assert.Equal(new[] { 0, 2 }, entry.Value.ToArray());
+			Assert.Same(Assert.Single(module.Boundaries.Exports).Value.Graph, entry.Key);
+		}
+		else
+		{
+			Assert.Empty(module.CheckedFfiEntries);
+		}
+
+		var ir = generator.Emit(module, file);
+		Assert.Equal(checkedFfiBounds, ir.Contains("mir_ffi_trap", StringComparison.Ordinal));
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-checked-native-entry-");
+		try
+		{
+			var nativeSource = Path.Combine(directory.FullName, "caller.c");
+			var first = firstNull ? "0" : "&value";
+			var last = lastNull ? "0" : "&value";
+			File.WriteAllText(nativeSource, "extern int checked_entry(int*, int, int*);\n"
+				+ "int main(void) { int value = 1; return checked_entry(" + first + ", 42, " + last + ") == 42 ? 0 : 1; }\n");
+			var result = Execute(ir, directory.FullName, "verified", optimization, nativeSource);
+			if (checkedFfiBounds && (firstNull || lastNull))
+			{
+				Assert.NotEqual(0, result.ExitCode);
+				Assert.NotEqual(1, result.ExitCode);
+			}
+			else
+			{
+				Assert.Equal(0, result.ExitCode);
+			}
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
 	}
 
 	/// <summary>

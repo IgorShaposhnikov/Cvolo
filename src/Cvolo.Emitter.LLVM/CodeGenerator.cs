@@ -188,8 +188,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	public string Emit(VerifiedModule module, CompilationContext context, CancellationToken cancellationToken = default)
 	{
 		ArgumentNullException.ThrowIfNull(module);
-		if (_checkedFfiBounds)
-			throw new InvalidOperationException("Verified emission has no admitted checked FFI bounds policy.");
+		if (_checkedFfiBounds != module.CheckedFfiBounds)
+			throw new InvalidOperationException("Verified module checked FFI bounds policy differs from emission policy.");
 
 		module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
 			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
@@ -214,7 +214,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_declarations.DeclareAggregateTypes(module.PhysicalContracts);
 		_declarations.DeclarePreparedSignatures(module.Demand.Signatures, module.Boundaries);
 
-		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls);
+		var mirEmitter = new MirScalarBodyEmitter(_codegen, module.Plan, EmitEnumSwitchTrapDefault, _calls, module.CheckedFfiEntries);
 		mirEmitter.DeclareGenerated();
 		_globalEmitter.EmitGlobals(module.Demand.Globals, mirEmitter.StaticDelegate);
 		mirEmitter.Emit();
