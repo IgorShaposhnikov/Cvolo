@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Ownership;
+using Cvolo.Core.Diagnostics;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
 
@@ -16,14 +18,21 @@ public sealed class PreparedExecutableCompilation
 {
 	private readonly ImmutableHashSet<CompilationUnitSyntax> _externalUnits;
 	private readonly ImmutableArray<SyntaxNode> _generatedDeclarations;
+	private readonly ImmutableArray<CompilationContext> _unitContexts;
+	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
-		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies)
+		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
+		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames)
 	{
 		Units = units.ToImmutableArray();
 		Context = context;
 		HeapCleanupPlans = heapCleanupPlans.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
 		Bodies = bodies;
+		Globals = globals;
+		Target = context.Target;
+		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
+		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
 		_generatedDeclarations = context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(context.MonomorphizedExtensionDecls).ToImmutableArray();
 	}
@@ -37,6 +46,28 @@ public sealed class PreparedExecutableCompilation
 	/// Transitional source binding consumed by existing physical emitters.
 	/// </summary>
 	public BindingContext Context { get; }
+
+	/// <summary>
+	/// Exact immutable target of the binding universe.
+	/// </summary>
+	public TargetContext Target { get; }
+
+	/// <summary>
+	/// Ordered static storage definitions and external declarations.
+	/// The native emitter encodes these already selected plans.
+	/// </summary>
+	public ImmutableArray<PreparedGlobalStorage> Globals { get; }
+
+	/// <summary>
+	/// The package definition filter is part of the prepared demand.
+	/// A null filter is distinct from an empty package definition set.
+	/// </summary>
+	public void ValidateDefinitionFilter(IReadOnlySet<string>? definedGlobalNames)
+	{
+		if (_definedGlobalNames is null ? definedGlobalNames is not null
+			: definedGlobalNames is null || !_definedGlobalNames.SetEquals(definedGlobalNames))
+			throw new InvalidOperationException("Prepared global definition demand differs from emission demand.");
+	}
 
 	/// <summary>
 	/// Checked selections computed once at the managed preparation boundary.
@@ -58,8 +89,11 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	public void ValidateForEmission()
 	{
-		if (Context.Diagnostics.HasErrors || Units.Any(unit => !Context.FileContexts.ContainsKey(unit))
+		if (Context.Diagnostics.HasErrors || !ReferenceEquals(Target, Context.Target)
+			|| Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any()
 			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits)
+			|| Globals.Length != Context.GlobalVariables.Count
+			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
 			|| !_generatedDeclarations.SequenceEqual(Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
 			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)))
 			throw new InvalidOperationException("Prepared executable compilation no longer matches its binding context.");

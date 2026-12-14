@@ -39,63 +39,41 @@ internal sealed class GlobalEmitter
 	/// Emits every bound module global exactly once, preserving package/public linkage rules and the
 	/// short-name candidate registry used by later expression and function emission.
 	/// </summary>
-	public void EmitGlobals()
+	public void EmitGlobals(IReadOnlyList<PreparedGlobalStorage>? storage = null)
 	{
-		foreach (var (_, globalSymbol) in BindingContext.GlobalVariables)
+		storage ??= BindingContext.PrepareGlobalStorage(_definedGlobalNames);
+		foreach (var selected in storage)
 		{
-			var qualifiedName = globalSymbol.QualifiedGlobalName;
+			var qualifiedName = selected.QualifiedName;
 			if (_codegen.GlobalVariables.ContainsKey(qualifiedName))
 				continue;
 
 			// C _Bool has one-byte object storage even though the compiler keeps ordinary
 			// Cvolo bool values in the internal i1 representation. Imported foreign bool
 			// globals therefore use i8 storage and are bridged on loads/stores.
-			var llvmType = globalSymbol.IsForeign && globalSymbol.Type.Equals(TypeSymbol.Bool)
+			var llvmType = selected.IsForeign && selected.Type.Equals(TypeSymbol.Bool)
 				? LLVMTypeRef.Int8
-				: _codegen.Types.Lower(globalSymbol.Type);
-			var nativeName = globalSymbol.IsForeign ? globalSymbol.ImportName ?? globalSymbol.Name : qualifiedName;
-			var global = _codegen.Module.AddGlobal(llvmType, nativeName);
+				: _codegen.Types.Lower(selected.Type);
+			var global = _codegen.Module.AddGlobal(llvmType, selected.NativeName);
 
-			// Imported foreign globals are externally defined mutable C data: never const, never
-			// defined or initialized here.
-			if (globalSymbol.IsForeign)
-			{
-				global.IsGlobalConstant = false;
-				global.Linkage = LLVMLinkage.LLVMExternalLinkage;
+			global.IsGlobalConstant = selected.IsConstant;
+			global.Linkage = selected.ExternalLinkage ? LLVMLinkage.LLVMExternalLinkage : LLVMLinkage.LLVMInternalLinkage;
+			if (selected.IsForeign)
 				_codegen.ForeignGlobalNames.Add(qualifiedName);
-			}
-			else
-			{
-				var importedPackageGlobal = globalSymbol.DeclaringUnit is not null
-					&& BindingContext.ExternalPackageUnits.Contains(globalSymbol.DeclaringUnit);
-				var isSdkGlobal = globalSymbol.DeclaringUnit is not null
-					&& BindingContext.FileContexts.TryGetValue(globalSymbol.DeclaringUnit, out var globalContext)
-					&& globalContext.Origin is Cvolo.Core.Diagnostics.SourceOrigin.BaseSdk or Cvolo.Core.Diagnostics.SourceOrigin.SystemSdk;
-				var defineHere = !importedPackageGlobal
-					&& (_definedGlobalNames is null || _definedGlobalNames.Contains(qualifiedName));
 
-				global.IsGlobalConstant = !globalSymbol.IsMutable;
-				if (defineHere)
-				{
-					global.Linkage = isSdkGlobal || (_definedGlobalNames is not null && globalSymbol.Visibility == Visibility.Public)
-						? LLVMLinkage.LLVMExternalLinkage
-						: LLVMLinkage.LLVMInternalLinkage;
-					if (globalSymbol.StaticInitializer is { } plan)
-						global.Initializer = EncodeInitializer(globalSymbol.Type, plan, llvmType);
-					else
-						throw new InvalidOperationException($"Global '{qualifiedName}' reached emission without a static initializer plan.");
-				}
-				else
-				{
-					global.Linkage = LLVMLinkage.LLVMExternalLinkage;
-				}
+			if (selected.DefinesStorage)
+			{
+				if (selected.Initializer is not { } plan)
+					throw new InvalidOperationException($"Global '{qualifiedName}' reached emission without a static initializer plan.");
+
+				global.Initializer = EncodeInitializer(selected.Type, plan, llvmType);
 			}
 
 			_codegen.GlobalVariables[qualifiedName] = global;
-			_codegen.GlobalVariableTypes[qualifiedName] = globalSymbol.Type;
+			_codegen.GlobalVariableTypes[qualifiedName] = selected.Type;
 
-			if (!_codegen.GlobalShortNames.TryGetValue(globalSymbol.Name, out var candidates))
-				_codegen.GlobalShortNames[globalSymbol.Name] = candidates = [];
+			if (!_codegen.GlobalShortNames.TryGetValue(selected.ShortName, out var candidates))
+				_codegen.GlobalShortNames[selected.ShortName] = candidates = [];
 			candidates.Add(qualifiedName);
 		}
 	}

@@ -18,6 +18,7 @@ public sealed class Binder
 	private bool _importsValidated;
 	private CompilationUnitSyntax[]? _loweredUnits;
 	private CompilationUnitSyntax[]? _sourceUnits;
+	private CompilationUnitSyntax[]? _boundUnits;
 
 	public Binder()
 		: this(new QuerySnapshot(new QueryInputs()))
@@ -131,9 +132,10 @@ public sealed class Binder
 	/// plans. This is an intermediate compatibility boundary, not a
 	/// VerifiedModule or a guarantee of complete MIR coverage.
 	/// </summary>
-	public PreparedExecutableCompilation PrepareEmission(IReadOnlyList<CompilationUnitSyntax> units)
+	public PreparedExecutableCompilation PrepareEmission(IReadOnlyList<CompilationUnitSyntax> units, IReadOnlySet<string>? definedGlobalNames = null)
 	{
-		if (!_importsValidated || _context.Diagnostics.HasErrors || _loweredUnits is null || _sourceUnits is null
+		if (!_importsValidated || _context.Diagnostics.HasErrors || _loweredUnits is null || _sourceUnits is null || _boundUnits is null
+			|| !_sourceUnits.SequenceEqual(_boundUnits, ReferenceEqualityComparer.Instance)
 			|| !units.SequenceEqual(_loweredUnits, ReferenceEqualityComparer.Instance)
 			|| units.Any(unit => !_context.FileContexts.ContainsKey(unit)))
 			throw new InvalidOperationException("Emission requires the successfully bound, lowered units of this compilation.");
@@ -147,7 +149,8 @@ public sealed class Binder
 		}
 
 		var inventory = _context.InspectExecutableBodies(_sourceUnits, _loweredUnits, inspection);
-		return new PreparedExecutableCompilation(units, _context, plans, inventory);
+		var globals = _context.PrepareGlobalStorage(definedGlobalNames, _sourceUnits, _loweredUnits);
+		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames);
 	}
 
 	/// <summary>
@@ -161,6 +164,7 @@ public sealed class Binder
 		Bind(units, observer ?? NoopCompilerObserver.Instance, parentOperationId);
 		_context.ValidateImportedAbiContracts();
 		_importsValidated = !_context.Diagnostics.HasErrors;
+		_boundUnits = _importsValidated ? units.ToArray() : null;
 	}
 
 	/// <summary>
@@ -181,6 +185,7 @@ public sealed class Binder
 		_importsValidated = false;
 		_loweredUnits = null;
 		_sourceUnits = null;
+		_boundUnits = null;
 		// Seal target inputs before any pass can publish a target-sensitive fact.
 		BodyEnvironmentInputs.Prepare(_context, units);
 

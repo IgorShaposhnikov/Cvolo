@@ -25,16 +25,17 @@ public sealed class ForEachTests : CompilerTestBase
 		var context = new CompilationContext("int Calculate() { int[3] values = { 1, 2, 3 }; var int sum = 0; foreach (val item in values) { sum = sum + item; } return sum; }", "iteration.cvl");
 		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(context));
 		binder.Context.FileContexts.Add(unit, context);
-		var prepared = binder.PrepareExecutableSources([unit], parser, false);
-		binder.BindAndValidateImports(prepared);
-		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
-
-		var original = Assert.Single(prepared);
-		Assert.Single(Descendants(original).OfType<ForEachStatementSyntax>());
 		var externalContext = new CompilationContext("int External() { return 1; }", "external.cvl");
 		var external = Assert.IsType<CompilationUnitSyntax>(parser.Parse(externalContext));
 		binder.Context.ExternalPackageUnits.Add(external);
 		binder.Context.FileContexts.Add(external, externalContext);
+		var prepared = binder.PrepareExecutableSources([unit, external], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+
+		var original = prepared[0];
+		Assert.Single(Descendants(original).OfType<ForEachStatementSyntax>());
+		Assert.Same(external, prepared[1]);
 		var tracked = new HashSet<CompilationUnitSyntax> { original };
 		binder.Context.PackageTemplateUnits.Add(original);
 

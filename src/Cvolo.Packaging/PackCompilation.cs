@@ -374,7 +374,7 @@ internal static class PackCompilation
 		PreparedExecutableCompilation executable;
 		try
 		{
-			executable = binder.PrepareEmission(asts);
+			executable = binder.PrepareEmission(asts, packageGlobalDefinitions);
 		}
 		catch (InvalidOperationException ex)
 		{

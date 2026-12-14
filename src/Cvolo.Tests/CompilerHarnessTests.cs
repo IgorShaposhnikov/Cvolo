@@ -134,6 +134,71 @@ public sealed class CompilerHarnessTests
 		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
 	}
 
+	/// <summary>
+	/// A checked global plan is shared with emission, while package
+	/// declaration-only demand does not require an initializer. Changing
+	/// the captured initializer or definition filter invalidates emission.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ExecutableGlobalStoragePreservesDefinitionDemand(bool package)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("public global int Answer = 42; global int Other = 7; int main() { return Answer; }", "global-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var demand = package ? new HashSet<string>(StringComparer.Ordinal) { "Answer" } : null;
+		var executable = binder.PrepareEmission(lowered, demand);
+
+		Assert.Same(binder.Context.Target, executable.Target);
+		var answer = Assert.Single(executable.Globals, global => global.QualifiedName == "Answer");
+		var other = Assert.Single(executable.Globals, global => global.QualifiedName == "Other");
+		Assert.True(answer.DefinesStorage);
+		Assert.True(answer.IsConstant);
+		Assert.Equal(package, answer.ExternalLinkage);
+		Assert.NotNull(answer.Initializer);
+		Assert.Equal(!package, other.DefinesStorage);
+		Assert.Equal(package, other.ExternalLinkage);
+		Assert.Equal(package, other.Initializer is null);
+		executable.ValidateDefinitionFilter(demand);
+		Assert.Throws<InvalidOperationException>(() => executable.ValidateDefinitionFilter(package ? null : new HashSet<string>()));
+		executable.ValidateForEmission();
+
+		var symbol = Assert.Single(binder.Context.GlobalVariables, entry => entry.Symbol.Name == "Answer").Symbol;
+		symbol.BoundStaticInitializer = null;
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// Source expansion is not authority to add a never-bound unit to
+	/// an already checked compilation, even if a file context exists.
+	/// </summary>
+	[Fact]
+	public void ExecutablePreparationRejectsUnboundUnit()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int main() { return 0; }", "bound.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors);
+		var externalFile = new CompilationContext("int Extra() { return 1; }", "unbound.cvl");
+		var external = Assert.IsType<CompilationUnitSyntax>(parser.Parse(externalFile));
+		binder.Context.FileContexts.Add(external, externalFile);
+		binder.Context.ExternalPackageUnits.Add(external);
+
+		var lowered = binder.LowerExecutableSources([prepared[0], external]);
+		Assert.Throws<InvalidOperationException>(() => binder.PrepareEmission(lowered));
+	}
+
 	[Fact]
 	public void ProcessResultPreservesExitCodeAndOutput()
 	{

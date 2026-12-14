@@ -18,6 +18,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private readonly CodegenContext _codegen;
 	private readonly DeclarationEmitter _declarations;
 	private readonly GlobalEmitter _globalEmitter;
+	private readonly IReadOnlySet<string>? _definedGlobalNames;
 	private readonly CleanupEmitter _cleanup;
 	private readonly MemoryEmitter _memory;
 	private readonly AggregateEmitter _aggregates;
@@ -71,6 +72,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_codegen = new CodegenContext(llvmContext, module, builder, targetLayout, _debug);
 		_declarations = new DeclarationEmitter(_codegen, GetFFIType, definedGlobalNames);
 		_globalEmitter = new GlobalEmitter(_codegen, definedGlobalNames);
+		_definedGlobalNames = definedGlobalNames;
 		_memory = new MemoryEmitter(_codegen);
 		_cleanup = new CleanupEmitter(_codegen, _memory);
 		_coercion = new ValueCoercion(_codegen);
@@ -171,7 +173,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	public string Emit(PreparedExecutableCompilation compilation, CompilationContext context)
 	{
 		compilation.ValidateForEmission();
-		return EmitCore(compilation.Units, context, compilation.Context, compilation.HeapCleanupPlans);
+		compilation.ValidateDefinitionFilter(_definedGlobalNames);
+		return EmitCore(compilation.Units, context, compilation.Context, compilation.HeapCleanupPlans, compilation.Globals);
 	}
 
 	/// <summary>
@@ -179,7 +182,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// target and module verification remain independent physical checks.
 	/// </summary>
 	private string EmitCore(IReadOnlyList<CompilationUnitSyntax> units, CompilationContext context, BindingContext bindingContext,
-		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans)
+		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
+		IReadOnlyList<PreparedGlobalStorage>? globals = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -208,7 +212,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_declarations.DeclareAggregateTypes();
 		_declarations.DeclareSourceSignatures(units);
 		_declarations.DeclareGenericSpecializations(units);
-		_globalEmitter.EmitGlobals();
+		_globalEmitter.EmitGlobals(globals);
 
 		// Pass E: Generate bodies of Regular and Monomorphized functions
 		var emittedFunctionNames = new HashSet<string>();

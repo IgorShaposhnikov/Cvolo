@@ -1,0 +1,124 @@
+using System.Collections.Immutable;
+using Cvolo.Analysis.Constants;
+using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
+using Cvolo.Core.Diagnostics;
+
+namespace Cvolo.Analysis;
+
+/// <summary>
+/// Static storage selection for the current managed executable product.
+/// The initializer is the existing bound semantic plan, not an LLVM
+/// constant or a second interpretation of the initializer expression.
+/// </summary>
+public sealed class PreparedGlobalStorage
+{
+	private readonly GlobalVariableDeclarationSyntax _declaration;
+	private readonly VariableSymbol _symbol;
+	private readonly CompilationUnitSyntax? _declaringUnit;
+	private readonly HirGlobalInitializer? _boundInitializer;
+	private readonly Visibility _visibility;
+
+	internal PreparedGlobalStorage(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol, bool definesStorage, bool externalLinkage)
+	{
+		_declaration = declaration;
+		_symbol = symbol;
+		_declaringUnit = symbol.DeclaringUnit;
+		_boundInitializer = symbol.BoundStaticInitializer;
+		_visibility = symbol.Visibility;
+		QualifiedName = symbol.QualifiedGlobalName;
+		ShortName = symbol.Name;
+		NativeName = symbol.IsForeign ? symbol.ImportName ?? symbol.Name : QualifiedName;
+		Type = symbol.Type;
+		IsForeign = symbol.IsForeign;
+		IsConstant = !symbol.IsForeign && !symbol.IsMutable;
+		DefinesStorage = definesStorage;
+		ExternalLinkage = externalLinkage;
+	}
+
+	public string QualifiedName { get; }
+	public string ShortName { get; }
+	public string NativeName { get; }
+	public TypeSymbol Type { get; }
+	public bool IsForeign { get; }
+	public bool IsConstant { get; }
+	public bool DefinesStorage { get; }
+	public bool ExternalLinkage { get; }
+
+	/// <summary>
+	/// External declarations have no initializer demand in this module.
+	/// A defined zero initializer remains distinct from an absent plan.
+	/// </summary>
+	public StaticInitializerPlan? Initializer => DefinesStorage ? _boundInitializer?.Plan : null;
+
+	/// <summary>
+	/// A different declaration, symbol, storage plan or linkage input
+	/// cannot replace this prepared selection by matching its spelling.
+	/// </summary>
+	internal bool MatchesCurrent(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol)
+	{
+		return ReferenceEquals(_declaration, declaration) && ReferenceEquals(_symbol, symbol)
+			&& ReferenceEquals(_declaringUnit, symbol.DeclaringUnit)
+			&& ReferenceEquals(_boundInitializer, symbol.BoundStaticInitializer)
+			&& ReferenceEquals(Type, symbol.Type) && _visibility == symbol.Visibility
+			&& QualifiedName == symbol.QualifiedGlobalName && IsForeign == symbol.IsForeign
+			&& NativeName == (symbol.IsForeign ? symbol.ImportName ?? symbol.Name : symbol.QualifiedGlobalName);
+	}
+}
+
+public sealed partial class BindingContext
+{
+	/// <summary>
+	/// Selects global storage for the retained isolated emitter entry.
+	/// Production clients use the overload with exact unit reconstruction.
+	/// </summary>
+	public ImmutableArray<PreparedGlobalStorage> PrepareGlobalStorage(IReadOnlySet<string>? definedGlobalNames = null)
+	{
+		return PrepareGlobalStorage(definedGlobalNames, [], []);
+	}
+
+	/// <summary>
+	/// Resolves actual module definition demand before native emission.
+	/// Source symbols keep their declaration unit when executable source
+	/// expansion replaces containers; use the exact pairing for membership
+	/// and origin rather than treating the old unit as a new definition.
+	/// </summary>
+	internal ImmutableArray<PreparedGlobalStorage> PrepareGlobalStorage(IReadOnlySet<string>? definedGlobalNames,
+		IReadOnlyList<CompilationUnitSyntax> sourceUnits, IReadOnlyList<CompilationUnitSyntax> executionUnits)
+	{
+		var units = new Dictionary<CompilationUnitSyntax, CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
+		for (var index = 0; index < sourceUnits.Count; index++)
+		{
+			units.Add(sourceUnits[index], executionUnits[index]);
+		}
+
+		var result = ImmutableArray.CreateBuilder<PreparedGlobalStorage>(GlobalVariables.Count);
+		foreach (var (declaration, symbol) in GlobalVariables)
+		{
+			var source = symbol.DeclaringUnit;
+			var execution = source is null ? null : units.GetValueOrDefault(source, source);
+			var imported = source is not null && ExternalPackageUnits.Contains(source)
+				|| execution is not null && ExternalPackageUnits.Contains(execution);
+			var definesStorage = !symbol.IsForeign && !imported
+				&& (definedGlobalNames is null || definedGlobalNames.Contains(symbol.QualifiedGlobalName));
+
+			if (definesStorage)
+			{
+				var initializer = symbol.BoundStaticInitializer;
+				if (initializer is null || !initializer.MatchesStorage(symbol.Type, Target.PointerBytes * 8)
+					|| initializer.Storage != GetHirGlobalStorage(symbol))
+					throw new InvalidOperationException($"Global '{symbol.QualifiedGlobalName}' has no matching bound static initializer.");
+			}
+
+			var sdk = execution is not null && FileContexts.TryGetValue(execution, out var file)
+				&& file.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
+			var externalLinkage = !definesStorage || sdk || definedGlobalNames is not null && symbol.Visibility == Visibility.Public;
+			result.Add(new PreparedGlobalStorage(declaration, symbol, definesStorage, externalLinkage));
+		}
+
+		return result.ToImmutable();
+	}
+}
