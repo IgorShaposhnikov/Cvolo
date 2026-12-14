@@ -15,6 +15,8 @@ namespace Cvolo.Analysis;
 public sealed class Binder
 {
 	private readonly BindingContext _context;
+	private bool _importsValidated;
+	private CompilationUnitSyntax[]? _loweredUnits;
 
 	public Binder()
 		: this(new QuerySnapshot(new QueryInputs()))
@@ -116,7 +118,32 @@ public sealed class Binder
 			lowered.Add(expanded);
 		}
 
+		_loweredUnits = lowered.ToArray();
 		return lowered;
+	}
+
+	/// <summary>
+	/// Prepares the current source adapter's executable product after
+	/// binding, import validation and post-binding expansion. The check
+	/// and emission clients consume the same independently checked heap
+	/// plans. This is an intermediate compatibility boundary, not a
+	/// VerifiedModule or a guarantee of complete MIR coverage.
+	/// </summary>
+	public PreparedExecutableCompilation PrepareEmission(IReadOnlyList<CompilationUnitSyntax> units)
+	{
+		if (!_importsValidated || _context.Diagnostics.HasErrors || _loweredUnits is null
+			|| !units.SequenceEqual(_loweredUnits, ReferenceEqualityComparer.Instance)
+			|| units.Any(unit => !_context.FileContexts.ContainsKey(unit)))
+			throw new InvalidOperationException("Emission requires the successfully bound, lowered units of this compilation.");
+
+		var plans = _context.PrepareVerifiedHeapCleanupPlans();
+		foreach (var declaration in _context.DirectHeapReturnPlans.Keys)
+		{
+			if (!plans.TryGetValue(declaration, out var plan) || plan.PartialTerminalReleases is not null)
+				throw new InvalidOperationException($"Heap return selection for '{declaration.Name}' is missing its verified MIR projection.");
+		}
+
+		return new PreparedExecutableCompilation(units, _context, plans);
 	}
 
 	/// <summary>
@@ -129,6 +156,7 @@ public sealed class Binder
 	{
 		Bind(units, observer ?? NoopCompilerObserver.Instance, parentOperationId);
 		_context.ValidateImportedAbiContracts();
+		_importsValidated = !_context.Diagnostics.HasErrors;
 	}
 
 	/// <summary>
@@ -146,6 +174,8 @@ public sealed class Binder
 	public void Bind(IReadOnlyList<CompilationUnitSyntax> units, ICompilerObserver observer, string? parentOperationId = null)
 	{
 		ArgumentNullException.ThrowIfNull(observer);
+		_importsValidated = false;
+		_loweredUnits = null;
 		// Seal target inputs before any pass can publish a target-sensitive fact.
 		BodyEnvironmentInputs.Prepare(_context, units);
 

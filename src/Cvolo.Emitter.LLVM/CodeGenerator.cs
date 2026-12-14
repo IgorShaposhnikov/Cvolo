@@ -159,6 +159,28 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// </summary>
 	public string Emit(IReadOnlyList<CompilationUnitSyntax> units, CompilationContext context, BindingContext bindingContext)
 	{
+		// Retained for isolated emitter tests until the final verified
+		// module cutover. Production CLI and Pack use the prepared result.
+		return EmitCore(units, context, bindingContext, bindingContext.PrepareVerifiedHeapCleanupPlans());
+	}
+
+	/// <summary>
+	/// Consumes the shared managed executable preparation without
+	/// recomputing its checked heap cleanup selections in LLVM.
+	/// </summary>
+	public string Emit(PreparedExecutableCompilation compilation, CompilationContext context)
+	{
+		compilation.ValidateForEmission();
+		return EmitCore(compilation.Units, context, compilation.Context, compilation.HeapCleanupPlans);
+	}
+
+	/// <summary>
+	/// The existing source adapter realizes the prepared plans. LLVM
+	/// target and module verification remain independent physical checks.
+	/// </summary>
+	private string EmitCore(IReadOnlyList<CompilationUnitSyntax> units, CompilationContext context, BindingContext bindingContext,
+		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans)
+	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
 			throw new InvalidOperationException("The LLVM module pointer width differs from the bound target.");
@@ -178,7 +200,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		_codegen.BindingContext = bindingContext;
 		_codegen.CompilationContext = context;
-		_codegen.VerifiedHeapCleanupPlans = bindingContext.PrepareVerifiedHeapCleanupPlans();
+		_codegen.VerifiedHeapCleanupPlans = heapCleanupPlans;
 
 		// Preserve the existing declaration order while delegating module-level work to
 		// dedicated emitters. Function definitions are still orchestrated below.

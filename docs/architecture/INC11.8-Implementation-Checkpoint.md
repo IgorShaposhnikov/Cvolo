@@ -42,6 +42,12 @@ Move the duplicated post-binding foreach/try source expansion into `Binder.Lower
 | Cvolo.Syntax/Rewriters/ForeachLoweringRewriter.cs | CLI/Pack post-bind AST expansion; package additionally tracks template membership | Transfer semantic iteration/control to verified HIR/MIR; preserve source inspection and actual import membership |
 | .github/workflows/ci.yml | .NET 11.0.x, build/tooling and compiler eight shards, std/packaging/packages | Full required Base/Observability and target matrix, independent ABI oracles, actual discovery/pass/fail/skip and comparable measured performance budgets for M6 |
 
+## M1/M5 shared executable preparation and check parity
+
+At `95bff30f8f487509076162e9102a2a035475ae6e`, CLI check returned before post-binding foreach/try expansion, and LLVM alone requested heap cleanup plans. Introduce the explicitly transitional `PreparedExecutableCompilation` from the same Binder after binding, import validation and executable expansion. Freeze ordered unit membership and the independently checked heap-plan map; require the exact registered lowered containers and reject missing projections for already selected exact heap returns. CLI check now completes this same preparation before reporting success. CLI build and Pack pass the product to LLVM rather than asking the emitter to recompute the plans. Pack preserves its pre-expansion metadata capture and chooses external body membership before preparation. The execution-oriented harness uses the same managed stage; source-only and recovery inspection remain available.
+
+The product is **not VerifiedModule**: mutable legacy context, unsupported source bodies, partial cleanup, generated-body demand verification, and raw isolated emitter entry remain temporary migration liabilities. The new stage does not claim full semantic parity, immutable proof revision checks or retirement of blanket suppression. The existing target and LLVM verifier checks are unchanged. Added unit-membership/foreign/stale-container tests and check/build parity regressions. Build and tests have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

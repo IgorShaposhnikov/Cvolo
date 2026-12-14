@@ -61,9 +61,20 @@ public sealed class CompilerHarness
 		}
 
 		binder.Context.BaseSourcePaths.UnionWith(project.BaseSourceFiles.Select(Path.GetFullPath));
-		binder.Bind(asts);
-		if (lowerExecution && !binder.Diagnostics.HasErrors)
-			asts = binder.LowerExecutableSources(asts);
+		if (lowerExecution)
+		{
+			binder.BindAndValidateImports(asts);
+			if (!binder.Diagnostics.HasErrors)
+			{
+				asts = binder.LowerExecutableSources(asts);
+				var executable = binder.PrepareEmission(asts);
+				return (executable.Units, executable.Context);
+			}
+		}
+		else
+		{
+			binder.Bind(asts);
+		}
 
 		return (asts, binder.Context);
 	}

@@ -52,6 +52,19 @@ public sealed class ForEachTests : CompilerTestBase
 		Assert.Same(external, lowered[1]);
 		Assert.Same(externalContext, binder.Context.FileContexts[external]);
 
+		var executable = binder.PrepareEmission(lowered);
+		Assert.Same(binder.Context, executable.Context);
+		Assert.Equal(lowered, executable.Units.ToArray());
+		Assert.Empty(executable.HeapCleanupPlans);
+		executable.ValidateForEmission();
+		Assert.Throws<InvalidOperationException>(() => binder.PrepareEmission([original, external]));
+		Assert.Throws<InvalidOperationException>(() => binder.PrepareEmission([external, expanded]));
+		Assert.Throws<InvalidOperationException>(() => new Binder().PrepareEmission(lowered));
+		lowered.Clear();
+		Assert.Equal(2, executable.Units.Length);
+		binder.Context.FileContexts.Remove(expanded);
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+
 		static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
 		{
 			yield return node;
@@ -63,6 +76,23 @@ public sealed class ForEachTests : CompilerTestBase
 				}
 			}
 		}
+	}
+
+	/// <summary>
+	/// The check client and the actual executable build both traverse
+	/// generated index-loop preparation and managed cleanup selection.
+	/// The CLI still performs artifact-specific checks only for builds.
+	/// </summary>
+	[Theory]
+	[InlineData("ForEach/ArrayBasic.cvl")]
+	[InlineData("Memory/BoundHeapLoops.cvl")]
+	[InlineData("Memory/VerifiedIndexedForeachCleanup.cvl")]
+	public void CheckAndBuildShareExecutablePreparation(string file)
+	{
+		var (checkCode, checkOutput, checkErrors) = RunCompilerCheck(file);
+		AssertCompilationSucceeded(checkCode, checkOutput, checkErrors, file);
+		var (buildCode, buildOutput, buildErrors) = RunCompiler(file);
+		AssertCompilationSucceeded(buildCode, buildOutput, buildErrors, file);
 	}
 
 	[Theory]
