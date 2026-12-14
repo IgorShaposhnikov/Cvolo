@@ -592,6 +592,45 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// A detached aggregate snapshot can participate in a closed callback
+	/// without retaining the separately selected heap reservation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleRetainsDetachedCallbackBackingEffects(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-detached-callback-backing", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedCallbackBackingTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+
+		var returns = module.Plan.Bodies.SelectMany(body => body.Graph.Blocks)
+			.Select(block => block.Terminator).OfType<MirReturn>()
+			.Where(ret => !ret.TransferredBackings.IsEmpty).ToArray();
+		Assert.Equal(2, returns.Length);
+		Assert.All(returns, ret =>
+		{
+			Assert.True(ret.HasExactBackingSelection);
+			Assert.Single(ret.TransferredBackings);
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_lambda_environment", ir);
+		Assert.Contains("mir_release_backing", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-detached-callback-backing-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain and bounds failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.

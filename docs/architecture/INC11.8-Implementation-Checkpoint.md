@@ -210,6 +210,10 @@ The closure change preserves capture order, snapshot evaluation, existing readon
 
 At `3935eb03973a6aec548639aa53553790dd145b88`, backing inference and exact return validation already represented composite reference origins, but the physical module plan excluded reference-bearing aggregate shapes through its detached-value gate. Admit finite readonly descriptors separately, requiring the existing checked graph, concrete physical layout and exact backing transfer evidence. The final ownership-aware HIR builder can retain the same readonly field shape in a consumer body. No new imported, delegate or closure-capture authorization follows from the representation predicate. The regression `MirEmission/ReadonlyAggregateBackingTransport.cvl` checks two distinct backing transfers despite a repeated alias and observable cleanup of an unrelated resource at O0/O3. Build and tests not run; reference-bearing captures and general origin-dependent call effects remain open.
 
+### Detached capture backing effects
+
+At `3d125c805dabf237d0ce0cffa15d2d179bfc6130`, aggregate closure admission had moved to detached storage but the callback effect verifier and backing activation gate still required scalar snapshots. Share the detached predicate on formation and child storage. Preserve exact local callback identity, closed implementation, readonly capture roots, non-retention checks and the existing operation allowlist. Private release may only use exact disjoint local loans. The regression `MirEmission/DetachedCallbackBackingTransport.cvl` exercises snapshot and move-Copy contexts together with exact heap return and independently observable destructor order. No general reference-bearing or mutable capture effect inference is introduced. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

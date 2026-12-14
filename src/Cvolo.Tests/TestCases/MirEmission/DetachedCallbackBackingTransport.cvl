@@ -1,0 +1,64 @@
+/// <summary>
+/// Feature: Detached aggregate callback snapshots preserve exact
+/// heap backing transfers and discharge independent resource cleanup.
+/// </summary>
+delegate int Transform(int value);
+
+global var int trace = 0;
+
+struct Point
+{
+	int X;
+}
+
+struct Payload
+{
+	Point Inner;
+	int Offset;
+}
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+unbound ref Point Snapshot()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 1 };
+	var Payload payload = Payload { Inner: Point { X: 4 }, Offset: 5 };
+	Transform operation = (value) => value + payload.Inner.X + payload.Offset;
+	payload.Inner.X = 100;
+	selected.X = operation(1);
+	return ref selected;
+}
+
+unbound ref Point MovedCopy()
+{
+	var Point selected = heap Point { X: 0 };
+	var Resource unrelated = heap Resource { Id: 2 };
+	Payload payload = Payload { Inner: Point { X: 7 }, Offset: 8 };
+	Transform operation = move (value) => value + payload.Inner.X + payload.Offset;
+	selected.X = operation(5);
+	return ref selected;
+}
+
+int main()
+{
+	ref first = Snapshot();
+	if (trace != 1 || first.X != 10)
+	{
+		return 1;
+	}
+
+	ref second = MovedCopy();
+	return trace == 12 && second.X == 20 ? 0 : 2;
+}

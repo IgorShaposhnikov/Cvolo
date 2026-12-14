@@ -444,7 +444,7 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// Checks the actual captured scalar snapshots and read-only loans.
+	/// Checks the actual detached snapshots and read-only loans.
 	/// The evaluated callable must retain exactly the expected live local
 	/// roots for reference captures. No mutable capture or opaque alias
 	/// acquires a preserving summary from the nominal delegate signature.
@@ -460,7 +460,8 @@ internal sealed class MirCallEffects
 		{
 			var slot = slots[index];
 			var capture = Instruction(caller, lambda.Captures[index]);
-			if (!ScalarPrimitiveFacts.IsScalar(slot.Type))
+			if (!HirCopyableCallValue.SupportsDetachedStorage(slot.Type, caller.StorageShapes)
+				|| !HirCopyableCallValue.SupportsDetachedStorage(slot.Type, lambda.Implementation.StorageShapes))
 				return false;
 
 			if (slot.Mode == LambdaCaptureMode.Ref)
@@ -1432,7 +1433,7 @@ internal sealed class MirCallEffects
 		if (resolved.Formation is MirLambda lambda)
 		{
 			var implementation = lambda.Implementation;
-			return HasScalarSnapshotCaptures(lambda)
+			return HasDetachedSnapshotCaptures(caller, lambda)
 				&& MatchesCaptureContext(caller, callback, lambda, origins)
 				&& implementation.LambdaOrigin == lambda.Origin && MirStructuralVerifier.IsValid(implementation)
 				&& IsCandidate(implementation, allowLambda: true)
@@ -1463,9 +1464,9 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// Computes the complete local dependency set of a checked scalar
+	/// Computes the complete local dependency set of a checked detached
 	/// closure for release-only verification. Snapshot fields carry no
-	/// origin; readonly captures must be exact loans of scalar stack
+	/// origin; readonly captures must be exact loans of detached stack
 	/// locals, disjoint from the independently selected allocations.
 	/// The child is checked without granting it an effect summary.
 	/// </summary>
@@ -1484,7 +1485,8 @@ internal sealed class MirCallEffects
 		{
 			var slot = slots[index];
 			var capture = lambda.Captures[index];
-			if (!ScalarPrimitiveFacts.IsScalar(slot.Type))
+			if (!HirCopyableCallValue.SupportsDetachedStorage(slot.Type, caller.StorageShapes)
+				|| !HirCopyableCallValue.SupportsDetachedStorage(slot.Type, child.StorageShapes))
 				return null;
 
 			if (slot.Mode is LambdaCaptureMode.Default or LambdaCaptureMode.Move)
@@ -1521,6 +1523,21 @@ internal sealed class MirCallEffects
 		return !lambda.Captures.IsDefault && lambda.Implementation.CaptureSlots.Length == lambda.Captures.Length
 			&& lambda.Implementation.CaptureSlots.All(slot => ScalarPrimitiveFacts.IsScalar(slot.Type)
 				&& slot.Mode is (LambdaCaptureMode.Default or LambdaCaptureMode.Move));
+	}
+
+	/// <summary>
+	/// Both formation and implementation must agree on the detached
+	/// snapshot domain. Unlike a borrowed capture, these values contain
+	/// no reference origins or independent backing obligations.
+	/// Structural verification establishes the matching read operands.
+	/// </summary>
+	internal static bool HasDetachedSnapshotCaptures(MirBody caller, MirLambda lambda)
+	{
+		var implementation = lambda.Implementation;
+		return !lambda.Captures.IsDefault && implementation.CaptureSlots.Length == lambda.Captures.Length
+			&& implementation.CaptureSlots.All(slot => slot.Mode is (LambdaCaptureMode.Default or LambdaCaptureMode.Move)
+				&& HirCopyableCallValue.SupportsDetachedStorage(slot.Type, caller.StorageShapes)
+				&& HirCopyableCallValue.SupportsDetachedStorage(slot.Type, implementation.StorageShapes));
 	}
 
 	/// <summary>
@@ -1621,7 +1638,7 @@ internal sealed class MirCallEffects
 
 		if (body.AllowsUnsafe || body.NativeExport is not null
 			|| body.ConstructorOwner is not null || body.LambdaOrigin is not null && !allowLambda
-			|| body.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type)
+			|| body.CaptureSlots.Any(slot => !HirCopyableCallValue.SupportsDetachedStorage(slot.Type, body.StorageShapes)
 				|| slot.Mode is not (LambdaCaptureMode.Default or LambdaCaptureMode.Move or LambdaCaptureMode.Ref))
 			|| body.DestructorOwner is { } destructor && !allowChildDestructor && !HasScalarDestructorShape(body, destructor)
 			|| body.ForwardingThunk is not null || !body.CleanupActions.IsEmpty
@@ -1631,7 +1648,9 @@ internal sealed class MirCallEffects
 			|| body.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)
 				&& !(local.IsParameter && local.Id.Ordinal < body.Signature.Parameters.Length
 					&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
-				&& !IsPrivateDelegate(body, local) && !independentOwners.Contains(local.Id))
+				&& !IsPrivateDelegate(body, local) && !independentOwners.Contains(local.Id)
+				&& !body.CaptureSlots.Any(slot => slot.Local == local.Id
+					&& HirCopyableCallValue.SupportsDetachedStorage(slot.Type, body.StorageShapes)))
 			|| !SupportsReturn(body, body.Signature.ReturnType)
 			|| body.Signature.Parameters.Any(parameter => !IsSupportedParameter(body, parameter)))
 			return false;
