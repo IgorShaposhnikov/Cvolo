@@ -20,7 +20,10 @@ internal enum PreparedModuleGapKind
 	ExternalBoundary,
 	IndirectBoundary,
 	ExternalStorage,
-	DependencyInventoryMismatch
+	DependencyInventoryMismatch,
+	RootInventoryMismatch,
+	StaticInventoryMismatch,
+	DependencyResolutionMismatch
 }
 
 /// <summary>
@@ -54,7 +57,8 @@ internal sealed class PreparedModuleCoverage
 	/// immutable graph returned after cleanup elaboration and rechecking.
 	/// </summary>
 	internal static PreparedModuleCoverage Inspect(PreparedDependencyGraph dependencies,
-		ImmutableArray<PreparedFunctionSignature> signatures, PreparedMirInspection inspection, TargetContext target)
+		ImmutableArray<PreparedFunctionBody> definitions, ImmutableArray<PreparedFunctionSignature> signatures,
+		ImmutableArray<PreparedGlobalStorage> globals, PreparedMirInspection inspection, TargetContext target)
 	{
 		var checkedGraphs = ImmutableArray.CreateBuilder<MirBody>();
 		var gaps = ImmutableArray.CreateBuilder<PreparedModuleGap>();
@@ -62,6 +66,11 @@ internal sealed class PreparedModuleCoverage
 		var byCallable = new Dictionary<TypeIdentity, MirBody>();
 		var signatureIdentities = signatures.Where(signature => !signature.IsExternalDeclaration && signature.CallableIdentity is not null)
 			.ToLookup(signature => signature.EmissionName, signature => signature.CallableIdentity, StringComparer.Ordinal);
+
+		var resolver = new PreparedDependencyResolver(dependencies.Roots, signatures, globals);
+		if (definitions.Length != dependencies.Roots.Length
+			|| definitions.Where((definition, index) => !ReferenceEquals(definition, dependencies.Roots[index].Definition)).Any())
+			gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.RootInventoryMismatch, null));
 
 		foreach (var root in dependencies.Roots)
 		{
@@ -98,7 +107,7 @@ internal sealed class PreparedModuleCoverage
 				checkedGraphs.Add(graph);
 			}
 
-			if (!byCallable.TryAdd(identity, graph) && !ReferenceEquals(byCallable[identity], graph))
+			if (!byCallable.TryAdd(identity, graph))
 				gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.ConflictingGraph, identity, graph));
 
 			// Only inspect the request sequence for an issued graph. A
@@ -107,9 +116,7 @@ internal sealed class PreparedModuleCoverage
 			if (source is not null)
 			{
 				var requests = PreparedDependencyGraph.CaptureRequests(graph);
-				if (requests.Length != node.Dependencies.Length
-					|| requests.Where((request, index) => !node.Dependencies[index].MatchesRequest(request)).Any())
-					gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.DependencyInventoryMismatch, identity, graph));
+				InspectRequests(requests, node.Dependencies, PreparedModuleGapKind.DependencyInventoryMismatch, graph);
 			}
 
 			foreach (var edge in node.Dependencies)
@@ -118,12 +125,30 @@ internal sealed class PreparedModuleCoverage
 			}
 		}
 
+		InspectRequests(PreparedDependencyGraph.CaptureStaticRequests(globals), dependencies.StaticRelocations, PreparedModuleGapKind.StaticInventoryMismatch, null);
 		foreach (var edge in dependencies.StaticRelocations)
 		{
 			InspectEdge(edge, null);
 		}
 
 		return new PreparedModuleCoverage(checkedGraphs.ToImmutable(), gaps.ToImmutable());
+
+		void InspectRequests(ImmutableArray<PreparedDependency> requests, ImmutableArray<PreparedDependency> edges, PreparedModuleGapKind mismatch, MirBody? owner)
+		{
+			if (requests.Length != edges.Length || requests.Where((request, index) => !edges[index].MatchesRequest(request)).Any())
+			{
+				gaps.Add(new PreparedModuleGap(mismatch, owner?.Signature.Callable, owner));
+				return;
+			}
+
+			for (var index = 0; index < requests.Length; index++)
+			{
+				var expected = resolver.Resolve(requests[index]);
+				var actual = edges[index];
+				if (actual.Resolution != expected.Resolution || !ReferenceEquals(actual.Body, expected.Body))
+					gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.DependencyResolutionMismatch, actual.Target, owner, actual));
+			}
+		}
 
 		void InspectEdge(PreparedDependency edge, MirBody? owner)
 		{

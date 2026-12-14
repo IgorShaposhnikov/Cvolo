@@ -568,7 +568,7 @@ public sealed class CompilerHarnessTests
 		}).ToImmutableArray();
 
 		var dependencies = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, entries, executable.Globals);
-		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Signatures, inspection, executable.Target);
+		var coverage = PreparedModuleCoverage.Inspect(dependencies, executable.Functions, executable.Signatures, executable.Globals, inspection, executable.Target);
 		Assert.Single(coverage.CheckedGraphs);
 		var expected = missing ? PreparedModuleGapKind.MissingBody : PreparedModuleGapKind.UnissuedGraph;
 		Assert.Contains(coverage.Gaps, gap => gap.Kind == expected && ReferenceEquals(gap.Definition, leaf));

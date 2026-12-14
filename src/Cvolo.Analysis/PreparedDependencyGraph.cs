@@ -51,6 +51,7 @@ internal sealed record PreparedDependency(PreparedDependencyKind Kind, TypeIdent
 	internal HirSignature? Signature { get; init; }
 	internal HirReceiver? Receiver { get; init; }
 	internal HirGlobalStorage? Storage { get; init; }
+	internal HirGlobalInitializer? StaticInitializer { get; init; }
 
 	/// <summary>
 	/// A resolved receipt must still describe the exact request retained
@@ -61,7 +62,7 @@ internal sealed record PreparedDependency(PreparedDependencyKind Kind, TypeIdent
 	{
 		if (Kind != request.Kind || !Target.Equals(request.Target)
 			|| !ReferenceEquals(Signature, request.Signature) || !ReferenceEquals(Receiver, request.Receiver)
-			|| !ReferenceEquals(Storage, request.Storage))
+			|| !ReferenceEquals(Storage, request.Storage) || !ReferenceEquals(StaticInitializer, request.StaticInitializer))
 			return false;
 
 		if (Kind == PreparedDependencyKind.GeneratedBody)
@@ -161,6 +162,28 @@ internal sealed class PreparedDependencyGraph
 	internal ImmutableArray<PreparedDependencyRoot> Roots { get; }
 	internal ImmutableArray<PreparedDependencyNode> Nodes { get; }
 	internal ImmutableArray<PreparedDependency> StaticRelocations { get; }
+
+	/// <summary>
+	/// A defined static relocation belongs to its exact initializer, not
+	/// only to its callable. Two storage slots may select the same target.
+	/// Imported declarations contribute no initializer demand.
+	/// </summary>
+	internal static ImmutableArray<PreparedDependency> CaptureStaticRequests(ImmutableArray<PreparedGlobalStorage> globals)
+	{
+		var result = ImmutableArray.CreateBuilder<PreparedDependency>();
+		foreach (var global in globals)
+		{
+			if (global.DefinesStorage && global.BoundInitializer is { Callable: { } callable } initializer)
+			{
+				result.Add(new PreparedDependency(PreparedDependencyKind.StaticRelocation, callable, PreparedDependencyResolution.Missing)
+				{
+					StaticInitializer = initializer
+				});
+			}
+		}
+
+		return result.ToImmutable();
+	}
 
 	/// <summary>
 	/// Enumerates the represented requests directly from a graph, without
@@ -285,19 +308,7 @@ public sealed partial class BindingContext
 				entry is { Selected: true } ? entry.Mir : null);
 		}).ToImmutableArray();
 
-		var local = roots.Where(root => root.Definition.CallableIdentity is not null)
-			.ToLookup(root => root.Definition.CallableIdentity!);
-		var external = new HashSet<TypeIdentity>();
-		foreach (var signature in signatures)
-		{
-			if (!signature.IsExternalDeclaration && signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax))
-				continue;
-
-			if (signature.CallableIdentity is { } identity)
-				external.Add(identity);
-		}
-
-		var storage = globals.ToLookup(global => global.Storage.Identity);
+		var resolver = new PreparedDependencyResolver(roots, signatures, globals);
 		var visited = new HashSet<MirBody>(ReferenceEqualityComparer.Instance);
 		var pending = new Queue<MirBody>();
 		var nodes = ImmutableArray.CreateBuilder<PreparedDependencyNode>();
@@ -307,81 +318,97 @@ public sealed partial class BindingContext
 				Enqueue(graph);
 		}
 
-		var relocations = ImmutableArray.CreateBuilder<PreparedDependency>();
-		foreach (var global in globals)
-		{
-			if (global.DefinesStorage && global.BoundInitializer?.Callable is { } callable)
-				relocations.Add(ResolveCallable(new PreparedDependency(PreparedDependencyKind.StaticRelocation, callable, PreparedDependencyResolution.Missing)));
-		}
-
+		var relocations = PreparedDependencyGraph.CaptureStaticRequests(globals).Select(resolver.Resolve).ToImmutableArray();
 		while (pending.TryDequeue(out var graph))
 		{
 			var dependencies = ImmutableArray.CreateBuilder<PreparedDependency>();
 			foreach (var request in PreparedDependencyGraph.CaptureRequests(graph))
 			{
-				if (request.Kind == PreparedDependencyKind.GeneratedBody)
-				{
-					Enqueue(request.Body!);
-					dependencies.Add(request);
-				}
-				else if (request.Kind == PreparedDependencyKind.IndirectCall)
-				{
-					dependencies.Add(request);
-				}
-				else if (request.Storage is { } global)
-				{
-					var candidates = storage[global.Identity].ToArray();
-					var resolution = candidates.Length switch
-					{
-						0 => PreparedDependencyResolution.Missing,
-						> 1 => PreparedDependencyResolution.Ambiguous,
-						_ when candidates[0].Storage != global => PreparedDependencyResolution.StorageMismatch,
-						_ when candidates[0].DefinesStorage => PreparedDependencyResolution.GlobalDefinition,
-						_ => PreparedDependencyResolution.GlobalDeclaration
-					};
-					dependencies.Add(request with { Resolution = resolution });
-				}
-				else
-				{
-					dependencies.Add(ResolveCallable(request));
-				}
+				var resolved = resolver.Resolve(request);
+				if (resolved.Body is { } target)
+					Enqueue(target);
+
+				dependencies.Add(resolved);
 			}
 
 			nodes.Add(new PreparedDependencyNode(graph, dependencies.ToImmutable()));
 		}
 
-		return new PreparedDependencyGraph(roots, nodes.ToImmutable(), relocations.ToImmutable());
+		return new PreparedDependencyGraph(roots, nodes.ToImmutable(), relocations);
 
 		void Enqueue(MirBody graph)
 		{
 			if (visited.Add(graph))
 				pending.Enqueue(graph);
 		}
+	}
+}
 
-		PreparedDependency ResolveCallable(PreparedDependency edge)
+/// <summary>
+/// Resolves only frozen requests against the same prepared schedules.
+/// Closure construction and coverage inspection share this resolver;
+/// it never consults a live registry, binds syntax or lowers another body.
+/// </summary>
+internal sealed class PreparedDependencyResolver
+{
+	private readonly ILookup<TypeIdentity, PreparedDependencyRoot> _local;
+	private readonly HashSet<TypeIdentity> _external = [];
+	private readonly ILookup<TypeIdentity, PreparedGlobalStorage> _storage;
+
+	internal PreparedDependencyResolver(ImmutableArray<PreparedDependencyRoot> roots,
+		ImmutableArray<PreparedFunctionSignature> signatures, ImmutableArray<PreparedGlobalStorage> globals)
+	{
+		_local = roots.Where(root => root.Definition.CallableIdentity is not null).ToLookup(root => root.Definition.CallableIdentity!);
+		_storage = globals.ToLookup(global => global.Storage.Identity);
+		foreach (var signature in signatures)
 		{
-			var candidates = local[edge.Target].ToArray();
-			var declaredExternally = external.Contains(edge.Target);
-			if (candidates.Length > 1 || candidates.Length != 0 && declaredExternally)
-				return edge with { Resolution = PreparedDependencyResolution.Ambiguous };
+			if (!signature.IsExternalDeclaration && signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax))
+				continue;
 
-			if (candidates.Length == 1)
-			{
-				if (candidates[0].HasCallableMismatch
-					|| candidates[0].Hir is { } hir && !edge.MatchesLocalSignature(hir.Signature, hir.ConstructorOwner))
-					return edge with { Resolution = PreparedDependencyResolution.CallableMismatch };
-
-				if (candidates[0].Graph is not { } graph)
-					return edge with { Resolution = PreparedDependencyResolution.LocalUnavailable };
-
-				if (!edge.MatchesLocalSignature(graph.Signature, graph.ConstructorOwner))
-					return edge with { Resolution = PreparedDependencyResolution.CallableMismatch };
-
-				Enqueue(graph);
-				return edge with { Resolution = PreparedDependencyResolution.LocalMir, Body = graph };
-			}
-
-			return declaredExternally ? edge with { Resolution = PreparedDependencyResolution.ExternalDeclaration } : edge;
+			if (signature.CallableIdentity is { } identity)
+				_external.Add(identity);
 		}
+	}
+
+	internal PreparedDependency Resolve(PreparedDependency request)
+	{
+		if (request.Kind is PreparedDependencyKind.GeneratedBody or PreparedDependencyKind.IndirectCall)
+			return request;
+
+		if (request.Kind == PreparedDependencyKind.GlobalStorage)
+		{
+			var storage = _storage[request.Target].ToArray();
+			var resolution = storage.Length switch
+			{
+				0 => PreparedDependencyResolution.Missing,
+				> 1 => PreparedDependencyResolution.Ambiguous,
+				_ when storage[0].Storage != request.Storage => PreparedDependencyResolution.StorageMismatch,
+				_ when storage[0].DefinesStorage => PreparedDependencyResolution.GlobalDefinition,
+				_ => PreparedDependencyResolution.GlobalDeclaration
+			};
+			return request with { Resolution = resolution };
+		}
+
+		var candidates = _local[request.Target].ToArray();
+		var declaredExternally = _external.Contains(request.Target);
+		if (candidates.Length > 1 || candidates.Length != 0 && declaredExternally)
+			return request with { Resolution = PreparedDependencyResolution.Ambiguous };
+
+		if (candidates.Length == 1)
+		{
+			if (candidates[0].HasCallableMismatch
+				|| candidates[0].Hir is { } hir && !request.MatchesLocalSignature(hir.Signature, hir.ConstructorOwner))
+				return request with { Resolution = PreparedDependencyResolution.CallableMismatch };
+
+			if (candidates[0].Graph is not { } graph)
+				return request with { Resolution = PreparedDependencyResolution.LocalUnavailable };
+
+			if (!request.MatchesLocalSignature(graph.Signature, graph.ConstructorOwner))
+				return request with { Resolution = PreparedDependencyResolution.CallableMismatch };
+
+			return request with { Resolution = PreparedDependencyResolution.LocalMir, Body = graph };
+		}
+
+		return declaredExternally ? request with { Resolution = PreparedDependencyResolution.ExternalDeclaration } : request;
 	}
 }

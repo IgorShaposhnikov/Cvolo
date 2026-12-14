@@ -120,6 +120,12 @@ At `919f9093e8b8041c4b40ded9420c654f3e160fbf`, the new local signature check com
 
 This corrects the transitional inventory only; it does not change construction order, ownership permissions, emitted ABI or final module admission. Build and tests not run.
 
+## M5 complete represented schedule and relocation receipts
+
+At `dd9e56e34e408a1db5e0df410e458800409aec6b`, the coverage checker could validate only supplied roots and graph requests; it did not independently account for defined static relocation demand or check a resolution against the prepared schedule. Share the existing frozen dependency resolver between closure construction and inspection. The actual definition schedule must match every root in order; each static relocation retains its exact initializer, even when two slots select one callable. Defined versus declaration-only storage demand is preserved. A matching request with a forged resolution or a different graph object is a separate gap, and duplicate graph nodes are rejected. The resolver never binds syntax or lowers a new body.
+
+Extend managed regressions with two static slots selecting one overload, filtered definitions, missing/duplicated relocation receipts, a falsely external local target and an absent root. The static thunk's executable body, complete ABI/effect closure and artifact trust remain separate obligations; no final VerifiedModule capability is published. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

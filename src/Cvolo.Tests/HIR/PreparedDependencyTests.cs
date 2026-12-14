@@ -33,7 +33,8 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 			return new PreparedBodyEntry(definition.Source, PreparedBodyKind.Source, definition.Unit, definition.Unit, null, true, hir, mir);
 		}).ToImmutableArray();
 
-		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, context.PrepareGlobalStorage());
+		var globals = context.PrepareGlobalStorage();
+		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, globals);
 		var root = Assert.Single(dependencies.Roots, candidate => candidate.Definition.Body.Name == caller
 			&& Path.GetFileName(candidate.Definition.Unit.Context.FilePath) == Path.GetFileName(file));
 		var target = Assert.Single(dependencies.Roots, candidate => candidate.Definition.Body.Name == callee
@@ -69,7 +70,7 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 		Assert.Contains(coverage.Gaps, gap => gap.Kind == PreparedModuleGapKind.CallableMismatch && ReferenceEquals(gap.Dependency, changed));
 		AssertInventoryMismatch(coverage);
 
-		var original = PreparedModuleCoverage.Inspect(dependencies, signatures, inspection, context.Target);
+		var original = PreparedModuleCoverage.Inspect(dependencies, definitions, signatures, globals, inspection, context.Target);
 		Assert.DoesNotContain(original.Gaps, gap => gap.Kind == PreparedModuleGapKind.DependencyInventoryMismatch);
 
 		// An omitted request, duplicated request or stripped signature
@@ -86,7 +87,7 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 			var alteredNode = node with { Dependencies = edges };
 			var altered = new PreparedDependencyGraph(dependencies.Roots,
 				dependencies.Nodes.Select(candidate => ReferenceEquals(candidate, node) ? alteredNode : candidate).ToImmutableArray(), dependencies.StaticRelocations);
-			return PreparedModuleCoverage.Inspect(altered, signatures, inspection, context.Target);
+			return PreparedModuleCoverage.Inspect(altered, definitions, signatures, globals, inspection, context.Target);
 		}
 
 		void AssertInventoryMismatch(PreparedModuleCoverage inspected)
@@ -117,7 +118,8 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 			return new PreparedBodyEntry(definition.Source, PreparedBodyKind.Source, definition.Unit, definition.Unit, null, true, hir, mir);
 		}).ToImmutableArray();
 
-		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, context.PrepareGlobalStorage());
+		var globals = context.PrepareGlobalStorage();
+		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, globals);
 		var constructors = dependencies.Roots.Where(root => root.Definition.Source is ConstructorDeclarationSyntax
 			&& Path.GetFileName(root.Definition.Unit.Context.FilePath) == Path.GetFileName(file)).ToArray();
 		Assert.NotEmpty(constructors);
@@ -144,6 +146,69 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 			Assert.False(edge.MatchesLocalSignature(graph.Signature));
 			Assert.False(edge.MatchesLocalSignature(graph.Signature, TypeSymbol.Int.Identity));
 			Assert.False((edge with { Kind = PreparedDependencyKind.Call }).MatchesLocalSignature(graph.Signature, graph.ConstructorOwner));
+		}
+	}
+
+	/// <summary>
+	/// Both static slots select the same overload, but each has its own
+	/// initializer obligation. Neither a forged resolution nor a missing
+	/// root or relocation may pass the represented closure inspection.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void StaticRelocationsRetainExactDefinitionDemand(bool filtered)
+	{
+		var (units, context) = AnalyzeProject("Delegates/StaticDelegateRelocation.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var definitions = context.PrepareFunctionBodies(units!);
+		var signatures = context.PrepareFunctionSignatures(units!);
+		var globals = context.PrepareGlobalStorage(filtered ? new HashSet<string>(StringComparer.Ordinal) { "First" } : null);
+		var inspection = new PreparedMirInspection(context);
+		var inventory = definitions.Select(definition =>
+		{
+			var hir = context.GetHirBodyResult(definition.Source);
+			var mir = hir is HirConcreteBody concrete ? inspection.Lower(concrete.Body).Result : null;
+			return new PreparedBodyEntry(definition.Source, PreparedBodyKind.Source, definition.Unit, definition.Unit, null, true, hir, mir);
+		}).ToImmutableArray();
+
+		var dependencies = context.InspectExecutableDependencies(definitions, signatures, inventory, globals);
+		var first = Assert.Single(globals, global => global.QualifiedName == "First");
+		var second = Assert.Single(globals, global => global.QualifiedName == "Second");
+		var relocation = Assert.Single(dependencies.StaticRelocations, edge => ReferenceEquals(edge.StaticInitializer, first.BoundInitializer));
+		Assert.Equal(PreparedDependencyResolution.LocalMir, relocation.Resolution);
+		Assert.NotNull(relocation.Body);
+		if (filtered)
+		{
+			Assert.DoesNotContain(dependencies.StaticRelocations, edge => ReferenceEquals(edge.StaticInitializer, second.BoundInitializer));
+		}
+		else
+		{
+			var other = Assert.Single(dependencies.StaticRelocations, edge => ReferenceEquals(edge.StaticInitializer, second.BoundInitializer));
+			Assert.Same(relocation.Body, other.Body);
+			Assert.NotSame(relocation.StaticInitializer, other.StaticInitializer);
+		}
+
+		var original = Inspect(dependencies.Roots, dependencies.StaticRelocations);
+		Assert.DoesNotContain(original.Gaps, gap => gap.Kind is PreparedModuleGapKind.RootInventoryMismatch
+			or PreparedModuleGapKind.StaticInventoryMismatch or PreparedModuleGapKind.DependencyResolutionMismatch);
+
+		var missing = Inspect(dependencies.Roots, dependencies.StaticRelocations.Remove(relocation));
+		Assert.Contains(missing.Gaps, gap => gap.Kind == PreparedModuleGapKind.StaticInventoryMismatch);
+		var duplicate = Inspect(dependencies.Roots, dependencies.StaticRelocations.Add(relocation));
+		Assert.Contains(duplicate.Gaps, gap => gap.Kind == PreparedModuleGapKind.StaticInventoryMismatch);
+		var forged = relocation with { Resolution = PreparedDependencyResolution.ExternalDeclaration, Body = null };
+		var changed = Inspect(dependencies.Roots, dependencies.StaticRelocations.Select(edge => ReferenceEquals(edge, relocation) ? forged : edge).ToImmutableArray());
+		Assert.Contains(changed.Gaps, gap => gap.Kind == PreparedModuleGapKind.DependencyResolutionMismatch && ReferenceEquals(gap.Dependency, forged));
+
+		var root = Assert.Single(dependencies.Roots, candidate => ReferenceEquals(candidate.Graph, relocation.Body));
+		var missingRoot = Inspect(dependencies.Roots.Remove(root), dependencies.StaticRelocations);
+		Assert.Contains(missingRoot.Gaps, gap => gap.Kind == PreparedModuleGapKind.RootInventoryMismatch);
+
+		PreparedModuleCoverage Inspect(ImmutableArray<PreparedDependencyRoot> roots, ImmutableArray<PreparedDependency> relocations)
+		{
+			var altered = new PreparedDependencyGraph(roots, dependencies.Nodes, relocations);
+			return PreparedModuleCoverage.Inspect(altered, definitions, signatures, globals, inspection, context.Target);
 		}
 	}
 
