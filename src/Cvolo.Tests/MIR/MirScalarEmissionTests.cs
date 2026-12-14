@@ -416,11 +416,43 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The owner stack retains actual registration order and moves each
+	/// captured owner into its invocation exactly once.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "-O0", "mir_defer_pop")]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "-O3", "mir_defer_pop")]
+	[InlineData("ForEach/BoundStructuralForeach.cvl", "-O0", "mir_call")]
+	[InlineData("ForEach/BoundStructuralForeach.cvl", "-O3", "mir_call")]
+	[InlineData("Memory/BoundHeapReturn.cvl", "-O0", "mir_release_backing")]
+	[InlineData("Memory/BoundHeapReturn.cvl", "-O3", "mir_release_backing")]
+	[InlineData("MirEmission/CapturedZeroSizeLoans.cvl", "-O0", "mir_index_disjoint")]
+	[InlineData("MirEmission/CapturedZeroSizeLoans.cvl", "-O3", "mir_index_disjoint")]
+	public void ScalarMirModuleRealizesAdvancedCleanup(string fixture, string optimization, string opcode)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-advanced-cleanup-");
+		try
+		{
+			Assert.Equal(0, Execute(mir, directory.FullName, "mir", optimization).ExitCode);
+			Assert.Equal(0, Execute(legacy, directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain and bounds failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
 	/// </summary>
 	[Theory]
+	[InlineData("MirEmission/CapturedZeroSizeConflict.cvl", "-O0")]
+	[InlineData("MirEmission/CapturedZeroSizeConflict.cvl", "-O3")]
 	[InlineData("MirEmission/SliceWideBoundsTrap.cvl", "-O0")]
 	[InlineData("MirEmission/SliceWideBoundsTrap.cvl", "-O3")]
 	[InlineData("MirEmission/DetachedArrayBoundsTrap.cvl", "-O0")]

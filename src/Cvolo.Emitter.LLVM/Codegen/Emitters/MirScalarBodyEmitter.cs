@@ -108,6 +108,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var cleanupCounts = new Dictionary<HirRegionId, LLVMValueRef>();
 		var stagedSlots = new Dictionary<MirBlockId, LLVMValueRef>();
 		var snapshots = new Dictionary<(HirRegionId, HirLocalId), LLVMValueRef>();
+		var snapshotStates = new Dictionary<(HirRegionId, HirLocalId), LLVMValueRef>();
+		var stackHeads = new Dictionary<HirRegionId, LLVMValueRef>();
+		var registrations = graph.Blocks.SelectMany(block => block.Instructions).OfType<MirDeferRegister>().ToDictionary(register => register.Action);
+		var actionOwners = graph.CleanupActions.Where(action => action.IsStacked).ToDictionary(action => action.Scope,
+			action => graph.Scopes.Single(scope => scope.Id == action.Scope).Parent!.Value);
+		var capturedMoves = registrations.Values.SelectMany(register => register.Snapshots)
+			.Where(snapshot => snapshot.Destination is not null).Select(snapshot => snapshot.Value).ToHashSet();
 		var edgeEntries = new Dictionary<(MirBlockId, MirBlockId), LLVMBasicBlockRef>();
 		var edgeExits = new Dictionary<(MirBlockId, MirBlockId), LLVMBasicBlockRef>();
 		var pointer = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
@@ -202,6 +209,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		// Every invocation has its own staged return slot. The action
 		// itself is shared; a route token selects the verified continuation.
+		foreach (var owner in actionOwners.Values.Distinct())
+		{
+			var head = Builder.BuildAlloca(pointer, "mir_defer_head");
+			Builder.BuildStore(nullPointer, head);
+			stackHeads.Add(owner, head);
+		}
+
 		foreach (var action in graph.CleanupActions)
 		{
 			cleanupRoutes.Add(action.Scope, Builder.BuildAlloca(LLVMTypeRef.Int32, "mir_cleanup_route"));
@@ -252,9 +266,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				}
 			}
 
-			foreach (var move in block.Instructions.OfType<MirStageMove>())
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
 			{
-				if (ArrayState(move.Type) is not null && !moveScratch.ContainsKey(move.Type))
+				if (block.Instructions[ordinal] is not MirStageMove move)
+					continue;
+
+				if ((ArrayState(move.Type) is not null || capturedMoves.Contains(new MirValueId(block.Id, ordinal)))
+					&& !moveScratch.ContainsKey(move.Type))
 					moveScratch.Add(move.Type, Builder.BuildAlloca(Lower(move.Type), "mir_move_payload"));
 			}
 
@@ -269,7 +287,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			{
 				foreach (var snapshot in register.Snapshots)
 				{
-					snapshots.Add((register.Action, snapshot.Local), Builder.BuildAlloca(Lower(ValueType(snapshot.Value)), "mir_defer_snapshot"));
+					var type = ValueType(snapshot.Value);
+					snapshots.Add((register.Action, snapshot.Local), Builder.BuildAlloca(Lower(type), "mir_defer_snapshot"));
+					if (snapshot.Destination is not null)
+						snapshotStates.Add((register.Action, snapshot.Local), Builder.BuildAlloca(StateType(type), "mir_defer_snapshot_state"));
 				}
 			}
 
@@ -340,6 +361,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						break;
 
 					case MirDeferRegister register:
+						if (actionOwners.ContainsKey(register.Action))
+						{
+							PushDefer(register);
+							break;
+						}
+
 						foreach (var snapshot in register.Snapshots)
 						{
 							Builder.BuildStore(Value(snapshot.Value), snapshots[(register.Action, snapshot.Local)]);
@@ -472,12 +499,27 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 							valueStates.Add(id, Builder.BuildLoad2(StateType(move.Type), sourceState, "mir_moved_state"));
 							values.Add(id, MoveArrayPayload(movedArray, sourceAddress, sourceState));
 						}
+						else if (capturedMoves.Contains(id))
+						{
+							valueStates.Add(id, Builder.BuildLoad2(StateType(move.Type), sourceState, "mir_defer_moved_state"));
+							var scratch = moveScratch[move.Type];
+							Builder.BuildStore(LLVMValueRef.CreateConstNull(Lower(move.Type)), scratch);
+							CopyLiveOwner(move.Type, sourceAddress, scratch, sourceState);
+							values.Add(id, Builder.BuildLoad2(Lower(move.Type), scratch, "mir_defer_moved_payload"));
+						}
 						else
 						{
 							values.Add(id, Builder.BuildLoad2(Lower(move.Type), sourceAddress, "mir_moved_payload"));
 						}
 
 						Builder.BuildStore(LLVMValueRef.CreateConstNull(StateType(move.Type)), sourceState);
+						break;
+
+					case MirTakeDeferOwner take:
+						var key = (take.Action, take.Source);
+						values.Add(id, Builder.BuildLoad2(Lower(take.Type), snapshots[key], "mir_defer_taken_payload"));
+						valueStates.Add(id, Builder.BuildLoad2(StateType(take.Type), snapshotStates[key], "mir_defer_taken_state"));
+						Builder.BuildStore(LLVMValueRef.CreateConstNull(StateType(take.Type)), snapshotStates[key]);
 						break;
 
 					case MirDestroyOld destroy:
@@ -557,7 +599,47 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					Builder.BuildCondBr(hasPending, EdgeTarget(block.Id, pending.Pending), EdgeTarget(block.Id, pending.Empty));
 					break;
 
+				case MirDeferDispatch dispatch:
+					var head = Builder.BuildLoad2(pointer, stackHeads[dispatch.Owner], "mir_defer_top");
+					var inspect = function.AppendBasicBlock("mir_defer_inspect");
+					var select = function.AppendBasicBlock("mir_defer_select");
+					var entry = Builder.InsertBlock;
+					Builder.BuildCondBr(Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, head, nullPointer), inspect, select);
+					Builder.PositionAtEnd(inspect);
+					var tag = Builder.BuildLoad2(LLVMTypeRef.Int32, NodeField(DeferHeader(), head, 1), "mir_defer_tag");
+					Builder.BuildBr(select);
+					Builder.PositionAtEnd(select);
+					var selectedTag = Builder.BuildPhi(LLVMTypeRef.Int32, "mir_defer_selected");
+					selectedTag.AddIncoming([zero, tag], [entry, inspect], 2);
+					physicalExits[block.Id] = select;
+					var invalidTag = function.AppendBasicBlock("mir_invalid_defer_tag");
+					var dispatchSwitch = Builder.BuildSwitch(selectedTag, invalidTag, (uint)dispatch.Arms.Length + 1);
+					dispatchSwitch.AddCase(zero, EdgeTarget(block.Id, dispatch.Empty));
+					foreach (var arm in dispatch.Arms)
+					{
+						dispatchSwitch.AddCase(ActionTag(arm.Action), EdgeTarget(block.Id, arm.Edge));
+					}
+
+					Builder.PositionAtEnd(invalidTag);
+					Builder.BuildUnreachable();
+					break;
+
+				case MirIndexConflictBranch conflict:
+					var index = LogicalIndex(conflict.Place);
+					var disjoint = Live();
+					foreach (var loan in conflict.ConflictingLoans)
+					{
+						var previous = (MirBorrow)graph.Blocks[loan.Block.Ordinal].Instructions[loan.Ordinal];
+						disjoint = Builder.BuildAnd(disjoint, Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, index, LogicalIndex(previous.Place)), "mir_index_disjoint");
+					}
+
+					Builder.BuildCondBr(disjoint, EdgeTarget(block.Id, conflict.Disjoint), EdgeTarget(block.Id, conflict.Conflict));
+					break;
+
 				case MirEnterCleanup enter:
+					if (actionOwners.ContainsKey(enter.Action))
+						PopDefer(enter.Action);
+
 					if (cleanupCounts.TryGetValue(enter.Action, out var countAddress))
 					{
 						var count = Builder.BuildLoad2(LLVMTypeRef.Int64, countAddress);
@@ -647,6 +729,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					LLVMValueRef? returnValue = returned.Value is { } result ? Value(result) : null;
 					if (returned.Value is { } ownerResult && selected.Abi.Return.OwnershipState is { } returnState)
 						returnValue = InternalAbiLowering.PackArrayOwner(Builder, returnState, Value(ownerResult), TransferredState(ownerResult));
+
+					foreach (var transferred in returned.TransferredBackings)
+					{
+						var reservation = (MirHeapReserve)graph.Blocks[transferred.Block.Ordinal].Instructions[transferred.Ordinal];
+						Builder.BuildStore(nullPointer, backing[reservation.Local]);
+					}
 
 					EmitCleanup(returned.CleanupOperations);
 					if (returnValue is { } actualReturn)
@@ -840,7 +928,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		LLVMValueRef TransferredState(MirValueId value)
 		{
 			var type = ValueType(value);
-			return ArrayState(type) is not null ? valueStates[value] : FullState(type);
+			return valueStates.TryGetValue(value, out var state) ? state : FullState(type);
 		}
 
 		LLVMValueRef SlotState(TypeIdentity array, LLVMValueRef state, LLVMValueRef index)
@@ -1083,6 +1171,145 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.PositionAtEnd(done);
 		}
 
+		/// <summary>
+		/// A shared owner stack has a common header and an action-specific
+		/// payload. Each registration has independent evaluated snapshots.
+		/// </summary>
+		LLVMTypeRef DeferHeader()
+		{
+			return LLVMTypeRef.CreateStruct([pointer, LLVMTypeRef.Int32], false);
+		}
+
+		LLVMValueRef ActionTag(HirRegionId action)
+		{
+			return LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)action.Ordinal + 1);
+		}
+
+		LLVMTypeRef DeferNode(MirDeferRegister register)
+		{
+			var fields = new List<LLVMTypeRef> { pointer, LLVMTypeRef.Int32 };
+			foreach (var snapshot in register.Snapshots)
+			{
+				var type = ValueType(snapshot.Value);
+				fields.Add(Lower(type));
+				if (snapshot.Destination is not null)
+					fields.Add(StateType(type));
+			}
+
+			return LLVMTypeRef.CreateStruct(fields.ToArray(), false);
+		}
+
+		LLVMValueRef NodeField(LLVMTypeRef type, LLVMValueRef node, uint ordinal)
+		{
+			return Builder.BuildGEP2(type, node, [zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, ordinal)], "mir_defer_field");
+		}
+
+		void PushDefer(MirDeferRegister register)
+		{
+			var type = DeferNode(register);
+			var head = stackHeads[actionOwners[register.Action]];
+			var previous = Builder.BuildLoad2(pointer, head);
+			var size = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, AllocationSize(type));
+			var node = Builder.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"], [size], "mir_defer_push");
+			Builder.BuildStore(previous, NodeField(type, node, 0));
+			Builder.BuildStore(ActionTag(register.Action), NodeField(type, node, 1));
+			var ordinal = 2u;
+			foreach (var snapshot in register.Snapshots)
+			{
+				Builder.BuildStore(Value(snapshot.Value), NodeField(type, node, ordinal++));
+				if (snapshot.Destination is not null)
+					Builder.BuildStore(TransferredState(snapshot.Value), NodeField(type, node, ordinal++));
+			}
+
+			Builder.BuildStore(node, head);
+		}
+
+		/// <summary>
+		/// Unlink and copy exactly the selected activation before entering
+		/// its cleanup body. The invocation owns its snapshots after free.
+		/// </summary>
+		void PopDefer(HirRegionId action)
+		{
+			var register = registrations[action];
+			var type = DeferNode(register);
+			var head = stackHeads[actionOwners[action]];
+			var node = Builder.BuildLoad2(pointer, head, "mir_defer_pop");
+			var previous = Builder.BuildLoad2(pointer, NodeField(type, node, 0));
+			Builder.BuildStore(previous, head);
+			var ordinal = 2u;
+			foreach (var snapshot in register.Snapshots)
+			{
+				var key = (action, snapshot.Local);
+				var storage = ValueType(snapshot.Value);
+				Builder.BuildStore(Builder.BuildLoad2(Lower(storage), NodeField(type, node, ordinal++)), snapshots[key]);
+				if (snapshot.Destination is not null)
+					Builder.BuildStore(Builder.BuildLoad2(StateType(storage), NodeField(type, node, ordinal++)), snapshotStates[key]);
+			}
+
+			Builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], [node], "");
+		}
+
+		/// <summary>
+		/// The defer-specific transport may contain moved nested fields.
+		/// Copy detached children normally; guard owned children using
+		/// their exact state without reading unavailable payload bytes.
+		/// </summary>
+		void CopyLiveOwner(TypeIdentity type, LLVMValueRef source, LLVMValueRef destination, LLVMValueRef state)
+		{
+			if (graph.StorageShapes[type] is HirStructShape { Destructor: null } structure)
+			{
+				for (var ordinal = 0; ordinal < structure.Fields.Length; ordinal++)
+				{
+					var field = structure.Fields[ordinal];
+					var from = FieldPayload(type, source, ordinal);
+					var to = FieldPayload(type, destination, ordinal);
+					if (IsOwner(field.Type))
+						CopyLiveOwner(field.Type, from, to, FieldState(type, state, ordinal));
+					else
+						Builder.BuildStore(Builder.BuildLoad2(Lower(field.Type), from), to);
+				}
+
+				return;
+			}
+
+			var copy = function.AppendBasicBlock("mir_defer_copy_live");
+			var done = function.AppendBasicBlock("mir_defer_copy_done");
+			Builder.BuildCondBr(Builder.BuildLoad2(LLVMTypeRef.Int1, state), copy, done);
+			Builder.PositionAtEnd(copy);
+			Builder.BuildStore(Builder.BuildLoad2(Lower(type), source), destination);
+			Builder.BuildBr(done);
+			Builder.PositionAtEnd(done);
+		}
+
+		/// <summary>
+		/// Compare the captured logical index, even if the element has
+		/// zero physical size or the loan projects a nested field.
+		/// </summary>
+		LLVMValueRef LogicalIndex(MirPlaceId place)
+		{
+			var instruction = graph.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
+			while (instruction is MirFieldAddress field)
+			{
+				place = field.Receiver;
+				instruction = graph.Blocks[place.Block.Ordinal].Instructions[place.Ordinal];
+			}
+
+			return Value(((MirIndexAddress)instruction).Index);
+		}
+
+		LLVMValueRef EmitIterator(MirIteratorInvoke iterator)
+		{
+			var target = iterator.Phase switch
+			{
+				MirIteratorPhase.GetEnumerator => iterator.Selection.GetEnumerator,
+				MirIteratorPhase.MoveNext => iterator.Selection.MoveNext,
+				MirIteratorPhase.Current => iterator.Selection.Current,
+				_ => throw new InvalidOperationException("Unknown verified iterator phase.")
+			};
+
+			return EmitInternalCall(target.Callable, places[iterator.Receiver], []);
+		}
+
 		LLVMValueRef Value(MirValueId id)
 		{
 			return values[id];
@@ -1138,6 +1365,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirLambda formation => FormLambda(formation),
 				MirNativeFunctionAddress address => codegen.Globals[plan.NativeTargets[address.Target.Callable].Name],
 				MirDelegateInvoke call => EmitDelegateCall(call),
+				MirIteratorInvoke iterator => EmitIterator(iterator),
 				MirInvoke call => EmitInternalCall(call.Selection.Signature.Callable, call.Receiver is { } receiver ? places[receiver] : null, call.Arguments),
 				_ => throw new InvalidOperationException("Unsupported scalar MIR value escaped module admission.")
 			};
@@ -1582,6 +1810,23 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 			return transport.Return.SemanticPlan.IsBooleanValue && call.TypeOf.IntWidth > 1
 				? Builder.BuildTrunc(call, LLVMTypeRef.Int1, "mir_native_bool_result") : call;
+		}
+	}
+
+	/// <summary>
+	/// Compiler-generated registration storage has no source type.
+	/// Its allocation size comes from the actual target data layout.
+	/// </summary>
+	private unsafe ulong AllocationSize(LLVMTypeRef type)
+	{
+		var targetData = LLVMTargetDataRef.FromStringRepresentation(codegen.Module.DataLayout);
+		try
+		{
+			return targetData.ABISizeOfType(type);
+		}
+		finally
+		{
+			LLVMSharp.Interop.LLVM.DisposeTargetData(targetData);
 		}
 	}
 

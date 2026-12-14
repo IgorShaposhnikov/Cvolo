@@ -108,7 +108,6 @@ internal sealed class MirScalarModulePlan
 			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner)
 				|| graph.NativeExport is not null
 				|| graph.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type))
-				|| graph.CleanupActions.Any(action => action.IsStacked)
 				|| graph.GlobalStorage.Values.Any(global => global.IsForeign
 					|| !ScalarPrimitiveFacts.IsScalar(global.Type) && graph.StorageShapes.GetValueOrDefault(global.Type) is not (HirRawPointerShape or HirDelegateShape))
 				|| graph.Locals.Any(local => !CaptureType(graph, local.Type, captured))
@@ -226,7 +225,7 @@ internal sealed class MirScalarModulePlan
 					continue;
 
 				if (edge.Kind is not (PreparedDependencyKind.Call or PreparedDependencyKind.Destructor or PreparedDependencyKind.Constructor or PreparedDependencyKind.NativeCall
-					or PreparedDependencyKind.FunctionAddress or PreparedDependencyKind.DelegateTarget or PreparedDependencyKind.GeneratedBody) || edge.Resolution != PreparedDependencyResolution.LocalMir
+					or PreparedDependencyKind.FunctionAddress or PreparedDependencyKind.DelegateTarget or PreparedDependencyKind.GeneratedBody or PreparedDependencyKind.Iterator) || edge.Resolution != PreparedDependencyResolution.LocalMir
 					|| !result.ByCallable.TryGetValue(edge.Target, out var target) || !ReferenceEquals(target.Graph, edge.Body))
 					throw new InvalidOperationException("Scalar MIR dependency does not select an admitted local body.");
 			}
@@ -426,7 +425,7 @@ internal sealed class MirScalarModulePlan
 				or MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirNativeFunctionAddress or MirDelegateInvoke
 				or MirSliceView or MirSliceLength or MirSliceAddress
 				or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
-				or MirFinallyActivate or MirDeferCaptureAddress or MirCleanupValue
+				or MirFinallyActivate or MirDeferCaptureAddress or MirCleanupValue or MirIteratorInvoke or MirTakeDeferOwner
 				or MirTaggedValue or MirResultValue or MirResultPayload or MirOptionPayload
 				or MirVariantTest or MirPatternPayload or MirPayloadAddress or MirValueField
 				or MirEnumConstant or MirEnumBinary or MirEnumTest or MirStorageBegin or MirInitialize or MirIntegerConvert => true,
@@ -441,8 +440,9 @@ internal sealed class MirScalarModulePlan
 			MirInstallReplacement install => SupportsOwnerPlace(graph, install.Destination),
 			MirPublishReplacement publish => SupportsOwnerPlace(graph, publish.Destination),
 			MirDiscardOwner discard => SupportsCleanup(graph, discard.Operations),
-			MirDeferRegister register => register.Snapshots.All(snapshot => snapshot.Destination is null && snapshot.FieldStateCount == 0),
-			MirBorrow borrow => borrow.ConflictingLoans.IsEmpty,
+			MirDeferRegister register => register.Snapshots.All(snapshot => snapshot.Destination is null
+				|| IsSupportedOwner(graph, graph.Locals[snapshot.Local.Ordinal].Type)),
+			MirBorrow => true,
 			MirEnumUnary unary => unary.Kind is EnumUnaryKind.FlagsComplement or EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum or EnumUnaryKind.CheckedIntegerToEnum,
 			MirDefaultConstant constant => ScalarPrimitiveFacts.IsScalar(constant.Type),
 			MirFormDefault formation => !MirTypeContracts.IsOwned(formation.Type, graph.StorageShapes)
@@ -596,15 +596,18 @@ internal sealed class MirScalarModulePlan
 		{
 			MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirBoundsBranch or MirArrayIterationBranch
 				or MirSliceBoundsBranch or MirSliceIterationBranch or MirOptionBranch or MirResultBranch
-				or MirEnterCleanup or MirResumeCleanup or MirDeferPending or MirLiveBranch
-				or MirTrap { Kind: MirTrapKind.UnavailableOwner or MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum } => true,
+				or MirEnterCleanup or MirResumeCleanup or MirDeferPending or MirDeferDispatch or MirLiveBranch or MirIndexConflictBranch
+				or MirTrap { Kind: MirTrapKind.UnavailableOwner or MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum or MirTrapKind.IndexConflict } => true,
 			MirSwitch dispatch => graph.StorageShapes.GetValueOrDefault(dispatch.Owner) switch
 			{
 				HirEnumShape enumeration => dispatch.Cases.Select(arm => enumeration.Values[arm.VariantOrdinal]).Distinct().Count() == dispatch.Cases.Length,
 				HirOptionShape or HirResultShape or HirUnionShape => true,
 				_ => false
 			},
-			MirReturn returned => SupportsCleanup(graph, returned.CleanupOperations) && returned.TransferredBackings.IsEmpty,
+			MirReturn returned => SupportsCleanup(graph, returned.CleanupOperations)
+				&& (returned.TransferredBackings.IsEmpty || returned.HasExactBackingSelection
+					&& returned.TransferredBackings.All(id => graph.Blocks[id.Block.Ordinal].Instructions[id.Ordinal] is MirHeapReserve reserve
+						&& !MirTypeContracts.IsOwned(reserve.Type, graph.StorageShapes))),
 			_ => false
 		};
 	}
