@@ -58,7 +58,7 @@ internal sealed class VerifiedModuleBoundaries
 		var dispatches = ImmutableArray.CreateBuilder<Dispatch>();
 		var localDefinitions = ImmutableDictionary.CreateBuilder<TypeIdentity, LocalDefinition>();
 		var runtime = CaptureRuntime(preparation);
-		foreach (var signature in preparation.Signatures)
+		foreach (var signature in preparation.VerifiedDemand.Signatures)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			if (signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax))
@@ -112,10 +112,10 @@ internal sealed class VerifiedModuleBoundaries
 			throw new InvalidOperationException("External declaration conflicts with a local or imported callable linkage.");
 
 		var linkageNames = external.Values.Select(receipt => receipt.NativeName)
-			.Concat(preparation.Signatures.Select(signature => signature.EmissionName))
+			.Concat(preparation.VerifiedDemand.Signatures.Select(signature => signature.EmissionName))
 			.Concat(localNames).Concat(runtime.Keys).ToHashSet(StringComparer.Ordinal);
 		var exports = ImmutableDictionary.CreateBuilder<string, MirScalarModulePlan.Body>(StringComparer.Ordinal);
-		foreach (var signature in preparation.Signatures.Where(signature => signature.ExportAlias is not null))
+		foreach (var signature in preparation.VerifiedDemand.Signatures.Where(signature => signature.ExportAlias is not null))
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			var alias = signature.ExportAlias!;
@@ -130,7 +130,7 @@ internal sealed class VerifiedModuleBoundaries
 		if (plan.Bodies.Count(body => body.Graph.NativeExport is not null) != exports.Count)
 			throw new InvalidOperationException("Native export inventory differs from the verified bodies.");
 
-		foreach (var global in preparation.Globals)
+		foreach (var global in preparation.VerifiedDemand.Globals)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			if (!linkageNames.Add(global.NativeName))

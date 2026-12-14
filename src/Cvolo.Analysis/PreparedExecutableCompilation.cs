@@ -24,6 +24,8 @@ public sealed class PreparedExecutableCompilation
 	private readonly ImmutableHashSet<CompilationUnitSyntax> _externalUnits;
 	private readonly ImmutableArray<SyntaxNode> _generatedDeclarations;
 	private readonly ImmutableArray<CompilationContext> _unitContexts;
+	private readonly ImmutableDictionary<CompilationUnitSyntax, CompilationContext> _sdkContexts;
+	private readonly ImmutableDictionary<CompilationContext, SourceOrigin> _sourceOrigins;
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 	private readonly PreparedCallableRevisions _callableRevisions;
 	private readonly BindingContext.PreparedImportContracts _imports;
@@ -57,6 +59,13 @@ public sealed class PreparedExecutableCompilation
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
 		_imports = context.CapturePreparedImports();
+		_sourceOrigins = context.FileContexts.Values.Distinct<CompilationContext>(ReferenceEqualityComparer.Instance)
+			.ToImmutableDictionary(file => file, file => file.Origin, (IEqualityComparer<CompilationContext>)ReferenceEqualityComparer.Instance);
+		_sdkContexts = _externalUnits.Where(unit => _definedGlobalNames is not null && context.FileContexts.TryGetValue(unit, out var file)
+			&& file.Origin is (SourceOrigin.BaseSdk or SourceOrigin.SystemSdk) && !_imports.HasProducerOwnership(file)
+			&& !_imports.HasProducerOwnership(unit.Context))
+			.ToImmutableDictionary(unit => unit, unit => context.FileContexts[unit], (IEqualityComparer<CompilationUnitSyntax>)ReferenceEqualityComparer.Instance);
+		VerifiedDemand = PreparedEmissionDemand.Capture(this, _sdkContexts.Keys);
 		_generatedDeclarations = context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(context.MonomorphizedExtensionDecls).ToImmutableArray();
 	}
 
@@ -76,6 +85,12 @@ public sealed class PreparedExecutableCompilation
 	public TargetContext Target { get; }
 
 	internal bool HasDefinitionFilter => _definedGlobalNames is not null;
+
+	/// <summary>
+	/// Strict declaration demand distinguishes unused SDK source declarations
+	/// deferred to the application from archive-backed package interfaces.
+	/// </summary>
+	internal PreparedEmissionDemand VerifiedDemand { get; }
 
 	/// <summary>
 	/// The native-library requirements selected during binding. Final
@@ -289,7 +304,7 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	internal bool HasExternalUnits => !_externalUnits.IsEmpty;
 
-	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_imports.AuthorizesPlainUnit(unit, PhysicalContracts));
+	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_sdkContexts.ContainsKey(unit) && !_imports.AuthorizesPlainUnit(unit, PhysicalContracts));
 
 	internal bool TryGetImportedCallableAuthorization(PreparedFunctionSignature signature, AbiSignaturePlan abi, out PackageArtifactAuthorization authorization)
 	{
@@ -319,6 +334,8 @@ public sealed class PreparedExecutableCompilation
 			|| !Enumerable.SequenceEqual<NativeLibraryInfo>(NativeLibraries, Context.NativeLibraries.Values)
 			|| Units.Where((unit, index) => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(unit), _unitContexts[index])).Any()
 			|| !_externalUnits.SetEquals(Context.ExternalPackageUnits) || !_imports.MatchesCurrent(Context)
+			|| _sourceOrigins.Any(pair => pair.Key.Origin != pair.Value)
+			|| _sdkContexts.Any(pair => !ReferenceEquals(Context.FileContexts.GetValueOrDefault(pair.Key), pair.Value))
 			|| Globals.Length != Context.GlobalVariables.Count
 			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
 			|| !Enumerable.SequenceEqual<SyntaxNode>(_generatedDeclarations, Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)

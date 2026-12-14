@@ -8,6 +8,7 @@ using Cvolo.Syntax.Antlr;
 using Cvolo.Projects;
 using Cvolo.Packaging;
 using Cvolo.Strategies;
+using Cvolo.Drivers;
 using Cvolo.Core.Packages;
 using Cvolo.Tests.Shared;
 using LLVMSharp.Interop;
@@ -640,6 +641,117 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The real CLI orchestration requests the same admission in check
+	/// and compile modes. A strict rejection must never emit a legacy body.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ScalarControlFlow.cvl", true)]
+	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl", false)]
+	public void VerifiedDriverUsesSameAdmissionForCheckAndCompile(string fixture, bool accepted)
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-driver-");
+		try
+		{
+			var path = Path.Combine(directory.FullName, Path.GetFileName(fixture));
+			File.Copy(TestCases.PathOf(fixture), path);
+			var driver = new CompilerDriver(new PackageCache(Path.Combine(directory.FullName, "cache")))
+			{
+				RequireVerifiedModule = true
+			};
+			var check = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0", checkOnly: true);
+			var compile = driver.Compile(path, llvmOnly: true, isShared: false, emitIr: false, optLevel: "O0");
+			Assert.Equal(accepted, check == 0);
+			Assert.Equal(accepted, compile == 0);
+			var files = Directory.GetFiles(directory.FullName, "*.ll", SearchOption.AllDirectories);
+			if (accepted)
+			{
+				Assert.Contains(files, file => File.ReadAllText(file).Contains("mir_prologue", StringComparison.Ordinal));
+			}
+			else
+			{
+				Assert.Empty(files);
+			}
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Checked FFI bounds changes executable behavior; until the MIR
+	/// contract represents it the strict emitter must fail before emission.
+	/// </summary>
+	[Fact]
+	public void VerifiedEmitterRejectsUnrepresentedFfiBoundsPolicy()
+	{
+		using var generator = new CodeGenerator("verified-policy", new TargetLayout(), checkedFfiBounds: true);
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A package may omit unused SDK declarations without pretending
+	/// they are archive-authorized imports or verified local bodies.
+	/// A demanded SDK callable or storage interface remains a blocker.
+	/// </summary>
+	[Theory]
+	[InlineData("return 0;", true)]
+	[InlineData("return DeferredApi.Compute();", false)]
+	[InlineData("return DeferredApi.Shared;", false)]
+	public void VerifiedPackageRetainsOnlyAdmittedSdkDemand(string body, bool unused)
+	{
+		using var generator = new CodeGenerator("verified-package-sdk", new TargetLayout(), definedGlobalNames: new HashSet<string>());
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var native = generator.Module;
+		binder.Context.ConfigureTarget(TargetContext.Create(native.Target, TargetLayout.ResolvePointerBits(native.DataLayout) / 8, native.DataLayout));
+		var sdkFile = new CompilationContext(TestCases.ReadText("MirEmission/DeferredSdkDemand.cvl"), TestCases.PathOf("MirEmission/DeferredSdkDemand.cvl"))
+		{
+			Origin = SourceOrigin.SystemSdk
+		};
+		var projectFile = new CompilationContext("public int Execute() { " + body + " }", "consumer.cvl");
+		var sdk = Assert.IsType<CompilationUnitSyntax>(parser.Parse(sdkFile));
+		var project = Assert.IsType<CompilationUnitSyntax>(parser.Parse(projectFile));
+		binder.Context.FileContexts.Add(sdk, sdkFile);
+		binder.Context.FileContexts.Add(project, projectFile);
+		var projectUnits = new HashSet<CompilationUnitSyntax> { project };
+		var units = binder.PrepareExecutableSources([sdk, project], parser, false, projectUnits);
+		binder.BindAndValidateImports(units);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		units = binder.LowerExecutableSources(units, projectUnits);
+		foreach (var unit in units.Where(unit => !projectUnits.Contains(unit)))
+		{
+			binder.Context.ExternalPackageUnits.Add(unit);
+		}
+
+		var compilation = binder.PrepareEmission(units, new HashSet<string>());
+		Assert.Contains(compilation.Signatures, signature => signature.IsExternalDeclaration && signature.EmissionName.Contains("Compute", StringComparison.Ordinal));
+		Assert.Contains(compilation.Globals, global => !global.DefinesStorage && global.QualifiedName.Contains("Shared", StringComparison.Ordinal));
+		if (!unused)
+		{
+			var original = generator.Module.PrintToString();
+			Assert.Throws<InvalidOperationException>(() => compilation.GetVerifiedModule());
+			Assert.Equal(original, generator.Module.PrintToString());
+			return;
+		}
+
+		var module = compilation.GetVerifiedModule();
+		Assert.DoesNotContain(compilation.VerifiedDemand.Signatures, signature => signature.IsExternalDeclaration);
+		Assert.Empty(compilation.VerifiedDemand.Globals);
+		var ir = generator.Emit(module, projectFile);
+		Assert.DoesNotContain("DeferredApi.Compute", ir);
+		Assert.DoesNotContain("DeferredApi.Shared", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		sdkFile.Origin = SourceOrigin.Package;
+		Assert.Throws<InvalidOperationException>(() => compilation.GetVerifiedModule());
+	}
+
+	/// <summary>
 	/// Debug emission consumes the same graph and prepared source positions
 	/// as normal verified emission, including generated delegate bodies.
 	/// </summary>
@@ -818,9 +930,11 @@ public sealed class MirScalarEmissionTests
 	/// interface, linked to its real producer bitcode, never a local body.
 	/// </summary>
 	[Theory]
-	[InlineData("-O0")]
-	[InlineData("-O3")]
-	public void VerifiedModuleExecutesImportedDetachedValues(string optimization)
+	[InlineData("-O0", false)]
+	[InlineData("-O3", false)]
+	[InlineData("-O0", true)]
+	[InlineData("-O3", true)]
+	public void VerifiedModuleExecutesImportedDetachedValues(string optimization, bool verifyProducer)
 	{
 		var directory = Directory.CreateTempSubdirectory("cvolo-verified-package-");
 		try
@@ -846,7 +960,8 @@ public sealed class MirScalarEmissionTests
 				OutputPath = package,
 				SigningKeyPath = key,
 				Targets = [TargetTriple.HostTriple()],
-				StripSource = true
+				StripSource = true,
+				RequireVerifiedModule = verifyProducer
 			});
 
 			var consumer = Path.Combine(directory.FullName, "consumer");

@@ -159,7 +159,8 @@ internal static class PackCompilation
 		ProjectManifest manifest,
 		bool verbose = false,
 		string configuration = BuildOutputLayout.DefaultConfiguration,
-		string? targetTriple = null)
+		string? targetTriple = null,
+		bool requireVerifiedModule = false)
 	{
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
 
@@ -374,9 +375,12 @@ internal static class PackCompilation
 		// Freeze the compatibility product after package body membership
 		// is selected, using the same managed preparation as CLI/check.
 		PreparedExecutableCompilation executable;
+		VerifiedModule? verified = null;
 		try
 		{
 			executable = binder.PrepareEmission(asts, packageGlobalDefinitions);
+			if (requireVerifiedModule)
+				verified = executable.GetVerifiedModule();
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -399,7 +403,7 @@ internal static class PackCompilation
 		var emitContext = binder.Context.FileContexts.TryGetValue(packagedProjectUnits[0], out var projectContext)
 			? projectContext
 			: firstContext!;
-		var ir = emitter.Emit(executable, emitContext);
+		var ir = verified is null ? emitter.Emit(executable, emitContext) : emitter.Emit(verified, emitContext);
 
 		// 8. Materialize the scratch workspace.
 		var workspace = Directory.CreateTempSubdirectory("cvolopack-").FullName;

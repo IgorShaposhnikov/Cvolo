@@ -31,6 +31,13 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 {
 	private static readonly string[] _linkerCandidates = ["clang", "gcc", "g++"];
 
+	/// <summary>
+	/// Internal migration entry for exercising the actual CLI pipeline.
+	/// No public CLI option or automatic fallback is introduced. Remove
+	/// the transitional selection at the full-domain production cutover.
+	/// </summary>
+	internal bool RequireVerifiedModule { get; init; }
+
 	public int Compile(string path, bool llvmOnly, bool isShared, bool emitIr, string optLevel, bool checkOnly = false, bool runAfterCompile = false, bool verbose = false, bool emitLowered = false, string? noWarn = null, bool suppressWarnings = false, bool legacyVisibility = false, bool strictOption = false, bool noTbaa = false, string? targetOs = null, bool checkedFfiBounds = false, string format = "text", string configuration = BuildOutputLayout.DefaultConfiguration, bool useProjectReferencePackages = false, bool freestanding = false, bool debug = false)
 	{
 		configuration = BuildOutputLayout.NormalizeConfiguration(configuration);
@@ -245,10 +252,18 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// Check and compile share executable source expansion and the
 		// current managed heap-proof boundary before either can succeed.
 		PreparedExecutableCompilation executable;
+		VerifiedModule? verified = null;
 		try
 		{
 			asts = binder.LowerExecutableSources(asts);
 			executable = binder.PrepareEmission(asts);
+			if (RequireVerifiedModule && !emitLowered)
+			{
+				if (checkedFfiBounds || project.IsFreestanding)
+					throw new InvalidOperationException("Verified emission has no admitted contract for the requested FFI bounds or freestanding policy.");
+
+				verified = executable.GetVerifiedModule();
+			}
 		}
 		catch (InvalidOperationException ex)
 		{
@@ -266,6 +281,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		// A semantic check can validate selected inputs without invoking
 		// clang or asserting that a system library is installed.
 		PreparedLinkInputs? linkSelection = null;
+		VerifiedLinkPlan? verifiedLink = null;
 		var linkInputs = new List<NativeLinkInput>();
 		var legacyCopyPaths = new List<string>();
 		var runtimePlan = new List<RuntimeStageEntry>();
@@ -333,7 +349,10 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 
 			try
 			{
-				linkSelection = PreparedLinkInputs.Create(executable, packageArtifacts, linkInputs);
+				if (verified is not null)
+					verifiedLink = VerifiedLinkPlan.Create(verified, packageArtifacts, linkInputs);
+				else
+					linkSelection = PreparedLinkInputs.Create(executable, packageArtifacts, linkInputs);
 			}
 			catch (PackageException ex)
 			{
@@ -423,7 +442,16 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var optimizer = new IrOptimizer(targetLayout, parsedLevel);
 		var irVerifier = new IRVerifier(compilationFailuresDirectory);
 		using var emitter = new CodeGenerator("cvolo_module", targetLayout, optimizer, irVerifier, enableTbaa: !noTbaa, checkedFfiBounds: checkedFfiBounds, debugInfo: debugInfo, targetTriple: binder.Context.NativeTargetDisplay);
-		var ir = emitter.Emit(executable, firstContext!);
+		string ir;
+		try
+		{
+			ir = verified is null ? emitter.Emit(executable, firstContext!) : emitter.Emit(verified, firstContext!);
+		}
+		catch (InvalidOperationException ex) when (verified is not null)
+		{
+			reporter.ReportSynthetic(null, "error", ex.Message, path);
+			return 1;
+		}
 
 		File.WriteAllText(llPath, ir);
 
@@ -472,7 +500,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		string[] packageBitcodeInputs;
 		try
 		{
-			packageBitcodeInputs = linkSelection!.GetVerifiedBitcodePaths();
+			packageBitcodeInputs = verifiedLink is not null ? verifiedLink.GetVerifiedBitcodePaths() : linkSelection!.GetVerifiedBitcodePaths();
 		}
 		catch (PackageException ex)
 		{
@@ -492,7 +520,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			linkerName,
 			optLevel,
 			verbose,
-			linkSelection!.NativeBindings,
+			verifiedLink is not null ? verifiedLink.NativeBindings : linkSelection!.NativeBindings,
 			targetOs,
 			nativeTargetLabel,
 			packageBitcodeInputs,

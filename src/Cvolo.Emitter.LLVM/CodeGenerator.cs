@@ -34,6 +34,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private readonly ILLVMOptimizer? _optimizer;
 	private readonly IRVerifier? _irVerifier;
 	private readonly DebugMetadata? _debug;
+	private readonly bool _checkedFfiBounds;
 
 
 	private FunctionCodegenContext _function = new();
@@ -147,6 +148,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 			_values,
 			EmitEnumSwitchTrapDefault);
 
+		_checkedFfiBounds = checkedFfiBounds;
 		_optimizer = optimizer;
 		_irVerifier = irVerifier;
 	}
@@ -186,10 +188,13 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	public string Emit(VerifiedModule module, CompilationContext context, CancellationToken cancellationToken = default)
 	{
 		ArgumentNullException.ThrowIfNull(module);
+		if (_checkedFfiBounds)
+			throw new InvalidOperationException("Verified emission has no admitted checked FFI bounds policy.");
+
 		var compilation = module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
 			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
 		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions,
-			compilation.Signatures, compilation.Delegates, compilation.Globals, compilation, module.Plan, module.Boundaries);
+			compilation.VerifiedDemand.Signatures, compilation.Delegates, compilation.VerifiedDemand.Globals, compilation, module.Plan, module.Boundaries);
 	}
 
 	/// <summary>

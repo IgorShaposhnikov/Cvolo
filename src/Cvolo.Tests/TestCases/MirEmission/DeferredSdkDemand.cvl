@@ -1,0 +1,12 @@
+/// <summary>
+/// Feature: Package emission defers unused SDK declarations to the final application.
+/// Referenced declarations require their own executable boundary.
+/// </summary>
+namespace DeferredApi;
+
+public global int Shared = 7;
+
+public int Compute()
+{
+	return Shared;
+}

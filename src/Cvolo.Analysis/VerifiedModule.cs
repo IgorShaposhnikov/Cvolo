@@ -58,7 +58,7 @@ public sealed class VerifiedModule
 			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts)
 			throw new InvalidOperationException("Executable verification has unavailable physical contracts.");
 
-		if (preparation.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport))
+		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport))
 			throw new InvalidOperationException("Executable verification cannot yet authorize external storage.");
 
 		var proofs = preparation.Coverage.Proofs.ToImmutableDictionary(proof => proof.Graph,
@@ -74,7 +74,7 @@ public sealed class VerifiedModule
 
 		}
 
-		foreach (var global in preparation.Globals)
+		foreach (var global in preparation.VerifiedDemand.Globals)
 		{
 			cancellationToken.ThrowIfCancellationRequested();
 			if (global.SupportsForeignTransport)

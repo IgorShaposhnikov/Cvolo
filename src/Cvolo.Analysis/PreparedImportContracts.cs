@@ -134,6 +134,14 @@ public sealed partial class BindingContext
 
 		internal ImmutableDictionary<CompilationContext, IReadOnlyDictionary<string, string>> AbiContracts { get; }
 
+	/// <summary>
+	/// Imported ownership cannot be disguised as an omitted SDK source.
+	/// </summary>
+	internal bool HasProducerOwnership(CompilationContext file)
+	{
+		return _producers.ContainsKey(file) || _ownership.ContainsKey(file) || AbiContracts.ContainsKey(file) || _layoutUnits.Contains(file);
+	}
+
 		/// <summary>
 		/// An API unit must belong to the archive-backed producer and use
 		/// its actual persisted ABI contracts, not caller-supplied substitutes.

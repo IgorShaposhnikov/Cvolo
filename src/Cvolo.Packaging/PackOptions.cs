@@ -38,6 +38,12 @@ public sealed class PackOptions
 	/// <summary>Enables progress logging to the console.</summary>
 	public bool Verbose { get; init; }
 
+	/// <summary>
+	/// Internal migration coverage for the real package producer. A
+	/// rejected verification request must not fall back to source emission.
+	/// </summary>
+	internal bool RequireVerifiedModule { get; init; }
+
 	/// <summary>Build configuration used for compiler intermediates during developer builds.</summary>
 	public string Configuration { get; init; } = BuildOutputLayout.DefaultConfiguration;
 }

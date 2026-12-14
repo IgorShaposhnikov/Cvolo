@@ -28,11 +28,12 @@ public sealed class PreparedGlobalStorage
 	private readonly string? _callingConvention;
 	private readonly (string? Windows, string? Linux, string? Mac) _libraryPaths;
 
-	internal PreparedGlobalStorage(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol, HirGlobalStorage storage, bool definesStorage, bool externalLinkage)
+	internal PreparedGlobalStorage(GlobalVariableDeclarationSyntax declaration, VariableSymbol symbol, HirGlobalStorage storage, bool definesStorage, bool externalLinkage, CompilationUnitSyntax? emissionUnit = null)
 	{
 		_declaration = declaration;
 		_symbol = symbol;
 		_declaringUnit = symbol.DeclaringUnit;
+		EmissionUnit = emissionUnit;
 		_boundInitializer = symbol.BoundStaticInitializer;
 		Storage = storage;
 		_visibility = symbol.Visibility;
@@ -62,6 +63,7 @@ public sealed class PreparedGlobalStorage
 	/// Exact semantic storage identity, including imported object linkage.
 	/// </summary>
 	internal HirGlobalStorage Storage { get; }
+	internal CompilationUnitSyntax? EmissionUnit { get; }
 	internal HirGlobalInitializer? BoundInitializer => _boundInitializer;
 
 	/// <summary>
@@ -226,7 +228,7 @@ public sealed partial class BindingContext
 			var sdk = execution is not null && FileContexts.TryGetValue(execution, out var file)
 				&& file.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
 			var externalLinkage = !definesStorage || sdk || definedGlobalNames is not null && symbol.Visibility == Visibility.Public;
-			result.Add(new PreparedGlobalStorage(declaration, symbol, storage, definesStorage, externalLinkage));
+			result.Add(new PreparedGlobalStorage(declaration, symbol, storage, definesStorage, externalLinkage, execution));
 		}
 
 		return result.ToImmutable();
