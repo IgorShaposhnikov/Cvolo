@@ -24,7 +24,8 @@ internal enum PreparedModuleGapKind
 	RootInventoryMismatch,
 	StaticInventoryMismatch,
 	DependencyResolutionMismatch,
-	UnreachableGraph
+	UnreachableGraph,
+	BackingReceiptMismatch
 }
 
 /// <summary>
@@ -43,12 +44,14 @@ internal sealed record PreparedModuleGap(PreparedModuleGapKind Kind, TypeIdentit
 /// </summary>
 internal sealed class PreparedModuleCoverage
 {
-	private PreparedModuleCoverage(ImmutableArray<MirBody> checkedGraphs, ImmutableArray<PreparedModuleGap> gaps)
+	private PreparedModuleCoverage(ImmutableArray<PreparedMirProof> proofs, ImmutableArray<PreparedModuleGap> gaps)
 	{
-		CheckedGraphs = checkedGraphs;
+		Proofs = proofs;
+		CheckedGraphs = proofs.Select(proof => proof.Graph).ToImmutableArray();
 		Gaps = gaps;
 	}
 
+	internal ImmutableArray<PreparedMirProof> Proofs { get; }
 	internal ImmutableArray<MirBody> CheckedGraphs { get; }
 	internal ImmutableArray<PreparedModuleGap> Gaps { get; }
 
@@ -61,7 +64,7 @@ internal sealed class PreparedModuleCoverage
 		ImmutableArray<PreparedFunctionBody> definitions, ImmutableArray<PreparedFunctionSignature> signatures,
 		ImmutableArray<PreparedGlobalStorage> globals, PreparedMirInspection inspection, TargetContext target)
 	{
-		var checkedGraphs = ImmutableArray.CreateBuilder<MirBody>();
+		var proofs = ImmutableArray.CreateBuilder<PreparedMirProof>();
 		var gaps = ImmutableArray.CreateBuilder<PreparedModuleGap>();
 		var nodes = dependencies.Nodes.Select(node => node.Graph).ToHashSet<MirBody>(ReferenceEqualityComparer.Instance);
 		var byCallable = new Dictionary<TypeIdentity, MirBody>();
@@ -127,7 +130,8 @@ internal sealed class PreparedModuleCoverage
 		{
 			var graph = node.Graph;
 			var identity = graph.Signature.Callable;
-			var source = inspection.FindCheckedSource(graph);
+			var proof = inspection.FindCheckedProof(graph);
+			var source = proof?.Source;
 			if (!reachable.Contains(graph))
 				gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.UnreachableGraph, identity, graph));
 
@@ -136,13 +140,17 @@ internal sealed class PreparedModuleCoverage
 			{
 				gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.UnissuedGraph, identity, graph));
 			}
-			else if (!matchesTarget || graph.NativeIntegerBits != target.PointerBytes * 8)
+			else if (!matchesTarget || !ReferenceEquals(proof!.Target, target) || graph.NativeIntegerBits != target.PointerBytes * 8)
 			{
 				gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.WrongTarget, identity, graph));
 			}
+			else if (!proof!.MatchesGraph())
+			{
+				gaps.Add(new PreparedModuleGap(PreparedModuleGapKind.BackingReceiptMismatch, identity, graph));
+			}
 			else if (reachable.Contains(graph))
 			{
-				checkedGraphs.Add(graph);
+				proofs.Add(proof);
 			}
 
 			if (!byCallable.TryAdd(identity, graph))
@@ -169,7 +177,7 @@ internal sealed class PreparedModuleCoverage
 			InspectEdge(edge, null);
 		}
 
-		return new PreparedModuleCoverage(checkedGraphs.ToImmutable(), gaps.ToImmutable());
+		return new PreparedModuleCoverage(proofs.ToImmutable(), gaps.ToImmutable());
 
 		void Enqueue(MirBody graph)
 		{

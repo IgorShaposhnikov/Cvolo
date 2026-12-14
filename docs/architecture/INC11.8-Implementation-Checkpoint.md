@@ -150,6 +150,12 @@ At `471456108c912c7a3e48f1e85d60f2b0ea98bf93`, physical demand retained generate
 
 Add managed regressions for existing direct, variadic and export cases, including same-width target replacement and a substituted semantic type. Native plans are an inventory, not evidence of imported implementation effects or complete physical backend consumption. Build/tests not run.
 
+## M5 strict graph and backing evidence receipts
+
+At `7400e4386275c174697a68669981496a62fe8328`, the strict producer retained source identity separately from the backing dispositions consumed mainly by the legacy source projection. Keep one exact receipt for the final graph, target, source HIR, actual effect environment supplied to lowering and final activation dispositions. Module coverage admits only issued receipts whose reservation identities, ordered releases, conditional activation flags and terminal transfers agree with the elaborated graph. Share this correspondence check with the source adapter, keeping its additional atomic-formation and source-declaration projection restrictions there. Speculative partial release queries cannot issue strict receipts. Generated bodies retain the existing independent no-inferred-effects verification policy.
+
+Add managed injections removing receipts, changing them to unresolved and substituting invalid reservation IDs, for ordinary and exact-transfer cases. Coverage retains receipts alongside physical contracts, not just graph identities. The effect environment is conservative and does not yet enumerate individual guarantee uses or imported-artifact trust. This is not the final VerifiedModule capability or the removal of the compatibility source emitter. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

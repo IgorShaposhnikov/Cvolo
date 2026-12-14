@@ -17,7 +17,7 @@ internal sealed class PreparedMirInspection(BindingContext context)
 {
 	private MirCallEffects? _effects;
 	private readonly Dictionary<HirBody, InspectedMirBody> _bodies = new(ReferenceEqualityComparer.Instance);
-	private readonly Dictionary<MirBody, HirBody> _sources = new(ReferenceEqualityComparer.Instance);
+	private readonly Dictionary<MirBody, PreparedMirProof> _proofs = new(ReferenceEqualityComparer.Instance);
 
 	/// <summary>
 	/// The exact target of this preparation, not merely its integer width.
@@ -40,11 +40,14 @@ internal sealed class PreparedMirInspection(BindingContext context)
 		// inferred caller effects. Share their result without broadening
 		// that proof boundary or borrowing the parent's evidence.
 		var effects = body.LambdaOrigin is not null || body.ForwardingThunk is not null ? null : Effects;
+		if (effects is not null && !effects.AppliesTo(body))
+			effects = null;
+
 		var result = MirLowerer.Lower(new HirConcreteBody(body), effects, dispositions, generated => Lower(generated).Result);
 		var inspected = new InspectedMirBody(result, dispositions.ToImmutableDictionary());
 		_bodies.Add(body, inspected);
 		if (result is MirLoweredBody lowered)
-			_sources.Add(lowered.Body, body);
+			_proofs.Add(lowered.Body, new PreparedMirProof(Target, body, lowered.Body, effects, inspected.Dispositions));
 
 		return inspected;
 	}
@@ -65,7 +68,35 @@ internal sealed class PreparedMirInspection(BindingContext context)
 	/// </summary>
 	internal HirBody? FindCheckedSource(MirBody graph)
 	{
-		return _sources.GetValueOrDefault(graph);
+		return FindCheckedProof(graph)?.Source;
+	}
+
+	/// <summary>
+	/// Reads the exact final graph, effect environment and independently
+	/// verified backing dispositions from this preparation. No provisional
+	/// release query can publish a receipt here.
+	/// </summary>
+	internal PreparedMirProof? FindCheckedProof(MirBody graph)
+	{
+		return _proofs.GetValueOrDefault(graph);
+	}
+}
+
+/// <summary>
+/// The final strict producer's evidence for one immutable graph. An
+/// effect environment is retained only when actually supplied to the
+/// verifier; this does not claim every guarantee in it was consumed.
+/// The issuer's exact reference lookup remains authoritative.
+/// </summary>
+internal sealed record PreparedMirProof(TargetContext Target, HirBody Source, MirBody Graph, MirCallEffects? Effects,
+	ImmutableDictionary<MirExitSite, ImmutableArray<MirBackingDisposition>> Dispositions)
+{
+	internal bool MatchesGraph()
+	{
+		return ReferenceEquals(Source.Revision, Graph.SourceRevision) && ReferenceEquals(Source.Signature, Graph.Signature)
+			&& Graph.NativeIntegerBits == Target.PointerBytes * 8
+			&& (Effects is null || Effects.AppliesTo(Source))
+			&& MirBackingReceipts.Matches(Graph, Dispositions);
 	}
 }
 

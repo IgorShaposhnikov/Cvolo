@@ -71,7 +71,12 @@ public sealed class PreparedDependencyTests(ITestOutputHelper output) : Compiler
 		AssertInventoryMismatch(coverage);
 
 		var original = PreparedModuleCoverage.Inspect(dependencies, definitions, signatures, globals, inspection, context.Target);
-		Assert.DoesNotContain(original.Gaps, gap => gap.Kind == PreparedModuleGapKind.DependencyInventoryMismatch);
+		Assert.DoesNotContain(original.Gaps, gap => gap.Kind is PreparedModuleGapKind.DependencyInventoryMismatch or PreparedModuleGapKind.BackingReceiptMismatch);
+		Assert.All(original.Proofs, proof =>
+		{
+			Assert.Same(proof, inspection.FindCheckedProof(proof.Graph));
+			Assert.True(proof.MatchesGraph());
+		});
 
 		// An omitted request, duplicated request or stripped signature
 		// cannot become successful merely because all other edges exist.
