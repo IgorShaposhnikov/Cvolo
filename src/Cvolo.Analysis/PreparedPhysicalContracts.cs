@@ -35,6 +35,16 @@ internal sealed class PreparedPhysicalContracts
 				demand.Add(shape.Element);
 			}
 
+			foreach (var shape in graph.StorageShapes.Values.OfType<HirRawPointerShape>())
+			{
+				demand.Add(shape.Element);
+			}
+
+			foreach (var shape in graph.StorageShapes.Values.OfType<HirRawUnionShape>())
+			{
+				demand.UnionWith(shape.Fields.Select(field => field.Type));
+			}
+
 			foreach (var shape in graph.StorageShapes.Values.OfType<HirReferenceShape>())
 			{
 				demand.Add(shape.Referent);
@@ -85,6 +95,9 @@ internal sealed class PreparedPhysicalContracts
 		Storage = demand.ToImmutableDictionary(identity => identity,
 			identity => CaptureStorage(context, identity, FindType(types, identity)));
 		NativeAbi = native.ToImmutableDictionary(identity => identity, identity => CaptureNativeAbi(context, identity, types));
+		ConstructorAbi = graphs.Where(graph => graph.ConstructorOwner is not null)
+			.ToImmutableDictionary(graph => graph, graph => CaptureBodyAbi(context, graph, types, AbiSignatureKind.Internal),
+				(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
 		GeneratedAbi = graphs.Where(graph => graph.LambdaOrigin is not null || graph.ForwardingThunk is not null)
 			.ToImmutableDictionary(graph => graph, graph => CaptureThunkAbi(context, graph, types),
 				(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
@@ -93,6 +106,7 @@ internal sealed class PreparedPhysicalContracts
 	internal TargetContext Target { get; }
 	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> Storage { get; }
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> GeneratedAbi { get; }
+	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> ConstructorAbi { get; }
 	internal ImmutableDictionary<AbiSignatureIdentity, AbiSignaturePlan?> NativeAbi { get; }
 
 	/// <summary>
@@ -100,7 +114,7 @@ internal sealed class PreparedPhysicalContracts
 	/// is deliberately separate from structural graph coverage.
 	/// </summary>
 	internal bool HasUnavailableContracts => Storage.Values.Any(receipt => receipt.Layout is null)
-		|| GeneratedAbi.Values.Any(plan => plan is null) || NativeAbi.Values.Any(plan => plan is null);
+		|| ConstructorAbi.Values.Any(plan => plan is null) || GeneratedAbi.Values.Any(plan => plan is null) || NativeAbi.Values.Any(plan => plan is null);
 
 	/// <summary>
 	/// The legacy emitter still reads mutable symbols. Reject changed
@@ -120,6 +134,13 @@ internal sealed class PreparedPhysicalContracts
 				return false;
 
 			if (type is not null && receipt.Query != context.LayoutService.CaptureStorageQuery(type))
+				return false;
+		}
+
+		foreach (var (graph, expected) in ConstructorAbi)
+		{
+			var current = CaptureBodyAbi(context, graph, types, AbiSignatureKind.Internal);
+			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
 				return false;
 		}
 
@@ -219,6 +240,15 @@ internal sealed class PreparedPhysicalContracts
 	/// </summary>
 	private static AbiSignaturePlan? CaptureThunkAbi(BindingContext context, MirBody graph, ILookup<TypeIdentity, TypeSymbol> types)
 	{
+		return CaptureBodyAbi(context, graph, types, AbiSignatureKind.SafeDelegateThunk);
+	}
+
+	/// <summary>
+	/// A constructor has a physical void body with an explicit receiver.
+	/// Its nominal formation result is not the declaration return ABI.
+	/// </summary>
+	private static AbiSignaturePlan? CaptureBodyAbi(BindingContext context, MirBody graph, ILookup<TypeIdentity, TypeSymbol> types, AbiSignatureKind kind)
+	{
 		var result = FindType(types, graph.Signature.ReturnType);
 		var parameters = graph.Signature.Parameters.Select(parameter => FindType(types, parameter.Type)).ToArray();
 		if (result is null || parameters.Any(parameter => parameter is null))
@@ -227,7 +257,7 @@ internal sealed class PreparedPhysicalContracts
 		try
 		{
 			if (!context.AbiPlans.TryGetSignature(result, parameters.OfType<TypeSymbol>().ToArray(),
-				AbiSignatureKind.SafeDelegateThunk, null, false, out var plan)
+				kind, null, false, out var plan)
 				|| !Equals(plan.Return.OwnershipState, graph.Signature.ReturnArrayState)
 				|| plan.Parameters.Where((parameter, index) => !Equals(parameter.OwnershipState, graph.Signature.Parameters[index].ArrayState)).Any())
 				return null;

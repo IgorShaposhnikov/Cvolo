@@ -336,6 +336,47 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The selected callable and native ABI preserve receivers,
+	/// constructor destinations, raw addresses and variadic promotions.
+	/// </summary>
+	[Theory]
+	[InlineData("Objects/BoundConstructorCalls.cvl", "-O0", true, "mir_constructed")]
+	[InlineData("Objects/BoundConstructorCalls.cvl", "-O3", true, "mir_constructed")]
+	[InlineData("Objects/BoundMirConstructorReplacement.cvl", "-O0", false, "mir_destroy_owner")]
+	[InlineData("Objects/BoundMirConstructorReplacement.cvl", "-O3", false, "mir_destroy_owner")]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O0", false, "mir_native_call")]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O3", false, "mir_native_call")]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O0", false, "mir_native_call")]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O3", false, "mir_native_call")]
+	[InlineData("UnsafeCAbi/NativeAggregateRoundtrip.cvl", "-O0", false, "mir_native_value")]
+	[InlineData("UnsafeCAbi/NativeAggregateRoundtrip.cvl", "-O3", false, "mir_native_value")]
+	[InlineData("UnsafeCAbi/RawUnionOverlap.cvl", "-O0", false, "mir_raw_union")]
+	[InlineData("UnsafeCAbi/RawUnionOverlap.cvl", "-O3", false, "mir_raw_union")]
+	[InlineData("MirEmission/RawPointerTransport.cvl", "-O0", false, "mir_raw_add")]
+	[InlineData("MirEmission/RawPointerTransport.cvl", "-O3", false, "mir_raw_add")]
+	public void ScalarMirModuleRealizesCallableTransport(string fixture, string optimization, bool includeTaggedBase, string opcode)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false, includeTaggedBase);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-callable-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+			if (fixture.Contains("BoundVariadicCalls", StringComparison.Ordinal))
+				Assert.Equal("1 A 7!", result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain and bounds failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
@@ -375,7 +416,7 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// A valid but unsupported raw-pointer root prevents all MIR module
+	/// A valid but unsupported delegate root prevents all MIR module
 	/// emission. Neither a supported root nor a source fallback may
 	/// mutate LLVM before the whole-module admission completes.
 	/// </summary>
@@ -383,7 +424,7 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("MirEmission/UnsupportedRawPointerRoot.cvl", generator);
+		var (executable, file) = Prepare("Delegates/BoundDelegateCalls.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());

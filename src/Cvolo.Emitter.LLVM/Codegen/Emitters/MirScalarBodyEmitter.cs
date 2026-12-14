@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.MIR;
@@ -21,14 +22,27 @@ namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModulePlan plan, Action emitTrap)
 {
 	private LLVMBuilderRef Builder => codegen.Builder;
+	private readonly NativeAbiAggregateLowering _nativeAggregates = new(codegen, type => codegen.Types.Lower(type));
 
 	internal void Emit()
 	{
+		foreach (var target in plan.NativeTargets.Values)
+		{
+			if (!codegen.NativeAbiFunctionPlans.TryGetValue(target.Name, out var physical)
+				|| !target.Abi.IsCompatibleWith(physical.SemanticPlan)
+				|| !codegen.FunctionTypes.TryGetValue(target.Name, out var actual) || !actual.Equals(physical.CreateFunctionType()))
+				throw new InvalidOperationException("Declared native transport differs from the prepared MIR ABI.");
+		}
+
 		// Check every declared physical signature before creating a body.
 		foreach (var body in plan.Bodies)
 		{
+			var native = codegen.NativeAbiFunctionPlans.GetValueOrDefault(body.Name);
+			if (body.Abi.Kind == AbiSignatureKind.Native ? native is null || !body.Abi.IsCompatibleWith(native.SemanticPlan) : native is not null)
+				throw new InvalidOperationException("Declared body ABI kind differs from the exact prepared callable.");
+
 			if (!codegen.Globals.ContainsKey(body.Name) || !codegen.FunctionTypes.TryGetValue(body.Name, out var actual)
-				|| !actual.Equals(InternalAbiLowering.Build(codegen, body.Abi)))
+				|| !actual.Equals(native is not null ? native.CreateFunctionType() : InternalAbiLowering.Build(codegen, body.Abi)))
 				throw new InvalidOperationException("Declared LLVM transport differs from the admitted MIR signature.");
 		}
 
@@ -59,6 +73,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var stagedStates = new Dictionary<MirBlockId, LLVMValueRef>();
 		var discardedOwners = new Dictionary<TypeIdentity, (LLVMValueRef Payload, LLVMValueRef State)>();
 		var moveScratch = new Dictionary<TypeIdentity, LLVMValueRef>();
+		var constructionSlots = new Dictionary<MirPlaceId, LLVMValueRef>();
+		var optionalSlots = new Dictionary<MirOptionalInvoke, LLVMValueRef>(ReferenceEqualityComparer.Instance);
+		var nativeArguments = new Dictionary<(MirNativeInvoke, int), LLVMValueRef>();
+		var nativeResults = new Dictionary<MirNativeInvoke, LLVMValueRef>(ReferenceEqualityComparer.Instance);
 		var physicalExits = new Dictionary<MirBlockId, LLVMBasicBlockRef>();
 		var backing = new Dictionary<HirLocalId, LLVMValueRef>();
 		var cleanupRoutes = new Dictionary<HirRegionId, LLVMValueRef>();
@@ -72,6 +90,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
 
 		Builder.PositionAtEnd(prologue);
+		var nativeBody = selected.Abi.Kind == AbiSignatureKind.Native ? codegen.NativeAbiFunctionPlans[selected.Name] : null;
+		LLVMValueRef? nativeReturnSlot = nativeBody?.Return.Kind == NativeAbiValuePassKind.DirectIntegerAggregate
+			? Builder.BuildAlloca(Lower(graph.Signature.ReturnType), "mir_native_body_return") : null;
 		foreach (var local in graph.Locals)
 		{
 			var type = Lower(local.Type);
@@ -100,8 +121,17 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			locals.Add(local.Id, address);
 			if (local.IsParameter)
 			{
-				var parameter = function.GetParam((uint)local.Id.Ordinal);
-				if (selected.Abi.Parameters[local.Id.Ordinal].OwnershipState is { } arrayState)
+				var parameter = function.GetParam((uint)(local.Id.Ordinal + (selected.Abi.HasSRet ? 1 : 0)));
+				var nativeParameter = nativeBody?.Parameters[local.Id.Ordinal];
+				if (nativeParameter is { Kind: NativeAbiValuePassKind.DirectIntegerAggregate })
+				{
+					_nativeAggregates.MaterializeDirectAggregate(Builder, nativeParameter, parameter, "mir_native_parameter", address);
+				}
+				else if (nativeParameter is { Kind: NativeAbiValuePassKind.IndirectAggregate })
+				{
+					Builder.BuildStore(Builder.BuildLoad2(type, parameter, "mir_native_parameter_value"), address);
+				}
+				else if (selected.Abi.Parameters[local.Id.Ordinal].OwnershipState is { } arrayState)
 				{
 					var unpacked = InternalAbiLowering.UnpackArrayOwner(Builder, type, arrayState, parameter);
 					Builder.BuildStore(unpacked.Payload, address);
@@ -109,6 +139,9 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				}
 				else
 				{
+					if (selected.Abi.Kind == AbiSignatureKind.Native && local.Type.Equals(TypeSymbol.Bool.Identity) && parameter.TypeOf.IntWidth > 1)
+						parameter = Builder.BuildTrunc(parameter, LLVMTypeRef.Int1, "mir_bool_from_abi");
+
 					Builder.BuildStore(parameter, address);
 					if (ownerStates.TryGetValue(local.Id, out var state))
 						Builder.BuildStore(FullState(local.Type), state);
@@ -137,6 +170,34 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				stagedSlots.Add(block.Id, Builder.BuildAlloca(Lower(type), "mir_cleanup_staged"));
 				if (ArrayState(type) is not null)
 					stagedStates.Add(block.Id, Builder.BuildAlloca(StateType(type), "mir_cleanup_owner_state"));
+			}
+
+			for (var ordinal = 0; ordinal < block.Instructions.Length; ordinal++)
+			{
+				switch (block.Instructions[ordinal])
+				{
+					case MirConstructionAddress destination:
+						constructionSlots.Add(new MirPlaceId(block.Id, ordinal), Builder.BuildAlloca(Lower(destination.Type), "mir_construction"));
+						break;
+
+					case MirOptionalInvoke optional when graph.StorageShapes.GetValueOrDefault(ValueType(optional.Receiver)) is not HirReferenceShape:
+						optionalSlots.Add(optional, Builder.BuildAlloca(Lower(ValueType(optional.Receiver)), "mir_optional_receiver"));
+						break;
+
+					case MirNativeInvoke native:
+						var transport = codegen.NativeAbiFunctionPlans[plan.NativeTargets[native.Selection.Signature.Callable].Name];
+						for (var index = 0; index < transport.Parameters.Count; index++)
+						{
+							var parameter = transport.Parameters[index];
+							if (parameter.Kind != NativeAbiValuePassKind.Scalar)
+								nativeArguments.Add((native, index), Builder.BuildAlloca(codegen.Types.Lower(parameter.SemanticType), "mir_native_arg"));
+						}
+
+						if (transport.Return.Kind != NativeAbiValuePassKind.Scalar)
+							nativeResults.Add(native, Builder.BuildAlloca(codegen.Types.Lower(transport.Return.SemanticType), "mir_native_result"));
+
+						break;
+				}
 			}
 
 			foreach (var move in block.Instructions.OfType<MirStageMove>())
@@ -174,6 +235,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		{
 			var type = instruction switch
 			{
+				MirRawUnionValue raw => raw.Type,
 				MirTaggedValue tagged => tagged.Type,
 				MirResultValue result => result.Type,
 				MirResultPayload result => ValueType(result.Result),
@@ -182,7 +244,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirEnumUnary { Kind: EnumUnaryKind.CheckedIntegerToEnum } unary => unary.Type,
 				_ => null
 			};
-			if (type is not null && graph.StorageShapes.GetValueOrDefault(type) is (HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape)
+			if (type is not null && graph.StorageShapes.GetValueOrDefault(type) is (HirOptionShape { IsNpo: false } or HirResultShape or HirUnionShape or HirRawUnionShape)
 				&& !taggedScratch.ContainsKey(type))
 				taggedScratch.Add(type, Builder.BuildAlloca(Lower(type), "mir_tagged_scratch"));
 		}
@@ -216,7 +278,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				var id = new MirValueId(block.Id, ordinal);
 				switch (instruction)
 				{
-					case MirBlockParameter or MirFinallyActivate or MirBeginReplacement:
+					case MirBlockParameter or MirFinallyActivate or MirBeginReplacement or MirBeginConstructorReplacement:
 						break;
 
 					case MirStorageBegin begin:
@@ -276,6 +338,29 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						if (ownerStates.TryGetValue(published.Local, out var publishedState))
 							Builder.BuildStore(FullState(published.Type), publishedState);
 
+						break;
+
+					case MirConstructionAddress:
+						var constructionId = new MirPlaceId(block.Id, ordinal);
+						places.Add(constructionId, constructionSlots[constructionId]);
+						break;
+
+					case MirConstructInto construct:
+						EmitInternalCall(construct.Selection.Signature.Callable, places[construct.Destination], construct.Arguments);
+						Builder.BuildStore(FullState(((MirPlaceInstruction)graph.Blocks[construct.Destination.Block.Ordinal].Instructions[construct.Destination.Ordinal]).Type),
+							placeStates[construct.Destination]);
+						break;
+
+					case MirRawDereference raw:
+						places.Add(new MirPlaceId(block.Id, ordinal), Value(raw.Pointer));
+						break;
+
+					case MirRawIndex rawIndex:
+						places.Add(new MirPlaceId(block.Id, ordinal), Builder.BuildGEP2(Lower(rawIndex.Type), Value(rawIndex.Pointer), [Value(rawIndex.Index)], "mir_raw_index"));
+						break;
+
+					case MirRawUnionAddress rawUnion:
+						places.Add(new MirPlaceId(block.Id, ordinal), places[rawUnion.Receiver]);
 						break;
 
 					case MirDereferenceAddress dereference:
@@ -513,7 +598,29 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 					EmitCleanup(returned.CleanupOperations);
 					if (returnValue is { } actualReturn)
+					{
+						if (nativeBody is { HasSRet: true })
+						{
+							Builder.BuildStore(actualReturn, function.GetParam(0));
+							Builder.BuildRetVoid();
+							break;
+						}
+
+						if (nativeBody?.Return.Kind == NativeAbiValuePassKind.DirectIntegerAggregate)
+						{
+							Builder.BuildStore(actualReturn, nativeReturnSlot!.Value);
+							actualReturn = _nativeAggregates.PackDirectAggregate(Builder, nativeBody.Return, nativeReturnSlot.Value, "mir_native_body_return");
+						}
+
+						if (selected.Abi.Kind == AbiSignatureKind.Native && graph.Signature.ReturnType.Equals(TypeSymbol.Bool.Identity))
+						{
+							var physical = codegen.NativeAbiFunctionPlans[selected.Name].FunctionReturnType;
+							if (physical.IntWidth > actualReturn.TypeOf.IntWidth)
+								actualReturn = Builder.BuildZExt(actualReturn, physical, "mir_bool_to_abi");
+						}
+
 						Builder.BuildRet(actualReturn);
+					}
 					else
 						Builder.BuildRetVoid();
 					break;
@@ -964,7 +1071,17 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirFloatingConvert convert => ConvertNumeric(Value(convert.Operand), convert.SourceType, convert.Type),
 				MirScalarUnary unary => EmitUnary(unary, Value(unary.Operand)),
 				MirScalarBinary binary => EmitBinary(binary, Value(binary.Left), Value(binary.Right)),
-				MirInvoke call => EmitCall(call),
+				MirRawNull raw => LLVMValueRef.CreateConstNull(Lower(raw.Type)),
+				MirRawAddress raw => places[raw.Place],
+				MirRawCast raw => EmitRawCast(raw),
+				MirRawBinary raw => EmitRawBinary(raw),
+				MirRawUnionValue raw => EmitRawUnion(raw),
+				MirStringConstant literal => Builder.BuildGlobalStringPtr(literal.Value, "mir_string"),
+				MirStringComparison comparison => Builder.BuildICmp(Comparison(comparison.Operator, false), Value(comparison.Left), Value(comparison.Right)),
+				MirConstruct construct => EmitConstruct(construct),
+				MirOptionalInvoke optional => EmitOptional(optional),
+				MirNativeInvoke native => EmitNative(native),
+				MirInvoke call => EmitInternalCall(call.Selection.Signature.Callable, call.Receiver is { } receiver ? places[receiver] : null, call.Arguments),
 				_ => throw new InvalidOperationException("Unsupported scalar MIR value escaped module admission.")
 			};
 		}
@@ -1200,13 +1317,140 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return FormTagged(unary.Type, tag, payload);
 		}
 
-		LLVMValueRef EmitCall(MirInvoke call)
+		/// <summary>
+		/// Receiver addresses and explicit arguments have already been
+		/// evaluated in MIR order. ABI state follows the actual parameter
+		/// position, including the synthetic receiver.
+		/// </summary>
+		LLVMValueRef EmitInternalCall(TypeIdentity callable, LLVMValueRef? receiver, ImmutableArray<MirValueId> operands)
 		{
-			var target = plan.ByCallable[call.Selection.Signature.Callable];
-			var arguments = call.Arguments.Select((argument, index) => target.Abi.Parameters[index].OwnershipState is { } state
-				? InternalAbiLowering.PackArrayOwner(Builder, state, Value(argument), TransferredState(argument)) : Value(argument)).ToArray();
-			return Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], arguments,
-				call.Type.Equals(TypeSymbol.Void.Identity) ? "" : "mir_call");
+			var target = plan.ByCallable[callable];
+			var arguments = new List<LLVMValueRef>();
+			if (receiver is { } address)
+				arguments.Add(address);
+
+			foreach (var operand in operands)
+			{
+				var parameter = target.Abi.Parameters[arguments.Count];
+				arguments.Add(parameter.OwnershipState is { } state
+					? InternalAbiLowering.PackArrayOwner(Builder, state, Value(operand), TransferredState(operand)) : Value(operand));
+			}
+
+			return Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], arguments.ToArray(),
+				target.Graph.Signature.ReturnType.Equals(TypeSymbol.Void.Identity) ? "" : "mir_call");
+		}
+
+		LLVMValueRef EmitConstruct(MirConstruct construct)
+		{
+			var address = places[construct.Destination];
+			EmitInternalCall(construct.Selection.Signature.Callable, address, construct.Arguments);
+			return Builder.BuildLoad2(Lower(construct.Type), address, "mir_constructed");
+		}
+
+		LLVMValueRef EmitOptional(MirOptionalInvoke optional)
+		{
+			var receiver = Value(optional.Receiver);
+			if (optionalSlots.TryGetValue(optional, out var slot))
+			{
+				Builder.BuildStore(receiver, slot);
+				receiver = slot;
+			}
+
+			return EmitInternalCall(optional.Signature.Callable, receiver, optional.Arguments);
+		}
+
+		LLVMValueRef EmitRawCast(MirRawCast cast)
+		{
+			var operand = Value(cast.Operand);
+			return cast.Kind switch
+			{
+				HirRawCastKind.Reinterpret => operand,
+				HirRawCastKind.PointerToInteger => Builder.BuildPtrToInt(operand, Lower(cast.Type), "mir_ptrtoint"),
+				HirRawCastKind.IntegerToPointer => Builder.BuildIntToPtr(operand, Lower(cast.Type), "mir_inttoptr"),
+				_ => throw new InvalidOperationException("Unknown verified raw conversion.")
+			};
+		}
+
+		LLVMValueRef EmitRawBinary(MirRawBinary binary)
+		{
+			var left = Value(binary.Left);
+			var right = Value(binary.Right);
+			if (binary.Builtin == BuiltinBinaryOperatorKind.RawPointerComparison)
+				return Builder.BuildICmp(Comparison(binary.Operator, false), left, right, "mir_raw_compare");
+
+			var element = ((HirRawPointerShape)graph.StorageShapes[binary.PointerType]).Element;
+			return binary.Builtin switch
+			{
+				BuiltinBinaryOperatorKind.RawPointerAdd => Builder.BuildGEP2(Lower(element), left, [right], "mir_raw_add"),
+				BuiltinBinaryOperatorKind.RawPointerAddReversed => Builder.BuildGEP2(Lower(element), right, [left], "mir_raw_add"),
+				BuiltinBinaryOperatorKind.RawPointerSubtract => Builder.BuildGEP2(Lower(element), left, [Builder.BuildNeg(right)], "mir_raw_sub"),
+				_ => throw new InvalidOperationException("Unknown verified pointer operation.")
+			};
+		}
+
+		LLVMValueRef EmitRawUnion(MirRawUnionValue raw)
+		{
+			var address = taggedScratch[raw.Type];
+			var type = Lower(raw.Type);
+			Builder.BuildStore(LLVMValueRef.CreateConstNull(type), address);
+			Builder.BuildStore(Value(raw.Value), address);
+			return Builder.BuildLoad2(type, address, "mir_raw_union");
+		}
+
+		/// <summary>
+		/// Realize the selected native transport, not a new classification.
+		/// Aggregate argument and result scratch is reserved in the
+		/// prologue, and variadic promotions come from the MIR receipt.
+		/// </summary>
+		LLVMValueRef EmitNative(MirNativeInvoke native)
+		{
+			var target = plan.NativeTargets[native.Selection.Signature.Callable];
+			var transport = codegen.NativeAbiFunctionPlans[target.Name];
+			var arguments = new List<LLVMValueRef>();
+			if (transport.HasSRet)
+				arguments.Add(nativeResults[native]);
+
+			for (var index = 0; index < native.Arguments.Length; index++)
+			{
+				var argument = Value(native.Arguments[index]);
+				if (index < transport.Parameters.Count)
+				{
+					var parameter = transport.Parameters[index];
+					if (parameter.Kind != NativeAbiValuePassKind.Scalar)
+					{
+						var slot = nativeArguments[(native, index)];
+						Builder.BuildStore(argument, slot);
+						argument = parameter.Kind == NativeAbiValuePassKind.DirectIntegerAggregate
+							? _nativeAggregates.PackDirectAggregate(Builder, parameter, slot, "mir_native_arg") : slot;
+					}
+					else if (parameter.SemanticPlan.IsBooleanValue && parameter.AbiType.IntWidth > argument.TypeOf.IntWidth)
+					{
+						argument = Builder.BuildZExt(argument, parameter.AbiType, "mir_native_bool");
+					}
+				}
+				else if (native.VariadicConversions[index - transport.Parameters.Count] == AbiScalarConversion.ZeroExtendToInt32)
+				{
+					argument = Builder.BuildZExt(argument, LLVMTypeRef.Int32, "mir_native_promotion");
+				}
+
+				arguments.Add(argument);
+			}
+
+			var call = Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], arguments.ToArray(),
+				transport.FunctionReturnType.Kind == LLVMTypeKind.LLVMVoidTypeKind ? "" : "mir_native_call");
+			call.FunctionCallConv = CallingConventionResolver.Resolve(target.Abi.CallingConvention, codegen.Module.Target);
+			_nativeAggregates.ApplyCallSiteAggregateAttributes(call, transport);
+			if (transport.Return.Kind != NativeAbiValuePassKind.Scalar)
+			{
+				var result = nativeResults[native];
+				if (!transport.HasSRet)
+					_nativeAggregates.MaterializeDirectAggregate(Builder, transport.Return, call, "mir_native_ret", result);
+
+				return Builder.BuildLoad2(Lower(native.Type), result, "mir_native_value");
+			}
+
+			return transport.Return.SemanticPlan.IsBooleanValue && call.TypeOf.IntWidth > 1
+				? Builder.BuildTrunc(call, LLVMTypeRef.Int1, "mir_native_bool_result") : call;
 		}
 	}
 

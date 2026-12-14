@@ -18,6 +18,7 @@ namespace Cvolo.Analysis;
 internal sealed class PreparedCallableRevisions
 {
 	private readonly ImmutableDictionary<FunctionSymbol, CallableRevision> _callables;
+	private readonly ILookup<TypeIdentity, FunctionSymbol> _selectedByIdentity;
 	private readonly ImmutableDictionary<string, Symbol?> _globalBindings;
 	private readonly ImmutableDictionary<string, FunctionSymbol?> _generatedBindings;
 	private readonly ImmutableDictionary<SyntaxNode, FunctionSymbol?> _declarationBindings;
@@ -27,8 +28,9 @@ internal sealed class PreparedCallableRevisions
 	private readonly ImmutableDictionary<TypeIdentity, DestructorRevision> _destructors;
 
 	internal PreparedCallableRevisions(BindingContext context, IEnumerable<FunctionSymbol> scheduled, IEnumerable<FunctionSymbol> definitions, IEnumerable<string> names,
-		ImmutableDictionary<SyntaxNode, FunctionSymbol?> declarationBindings)
+		ImmutableDictionary<SyntaxNode, FunctionSymbol?> declarationBindings, IEnumerable<KeyValuePair<FunctionSymbol, TypeIdentity>> selectedIdentities)
 	{
+		_selectedByIdentity = selectedIdentities.ToLookup(pair => pair.Value, pair => pair.Key);
 		_declarationBindings = declarationBindings;
 		_calls = context.ResolvedCalls.ToImmutableDictionary();
 		_nativeAddresses = context.ResolvedNativeFunctionAddresses.ToImmutableDictionary();
@@ -60,6 +62,21 @@ internal sealed class PreparedCallableRevisions
 	internal IEnumerable<AbiSignaturePlan> EnumerateAbiPlans()
 	{
 		return _callables.Values.Select(callable => callable.Abi).OfType<AbiSignaturePlan>();
+	}
+
+	/// <summary>
+	/// Reads the captured ABI for one exact scheduled declaration.
+	/// Equal physical signatures do not establish callable identity.
+	/// </summary>
+	internal bool TryGetCallableAbi(TypeIdentity identity, out AbiSignaturePlan plan)
+	{
+		plan = null!;
+		var candidates = _selectedByIdentity[identity].Take(2).ToArray();
+		if (candidates.Length != 1 || !_callables.TryGetValue(candidates[0], out var revision) || revision.Abi is not { } abi)
+			return false;
+
+		plan = abi;
+		return true;
 	}
 
 	/// <summary>
@@ -294,7 +311,8 @@ public sealed partial class BindingContext
 			.ToImmutableDictionary(declaration => declaration, FindPreparedDeclarationCallable,
 				(IEqualityComparer<SyntaxNode>)ReferenceEqualityComparer.Instance);
 		var names = functions.Select(function => function.EmissionName).Concat(signatures.Select(signature => signature.EmissionName));
-		return new PreparedCallableRevisions(this, symbols, definitions, names, declarations);
+		return new PreparedCallableRevisions(this, symbols, definitions, names, declarations,
+			_selectedCallableIdentities.Where(pair => identities.Contains(pair.Value)));
 	}
 
 	/// <summary>
