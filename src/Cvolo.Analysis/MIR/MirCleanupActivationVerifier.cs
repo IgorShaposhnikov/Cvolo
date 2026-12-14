@@ -412,6 +412,9 @@ internal static class MirCleanupActivationVerifier
 
 			if (block.Terminator is MirReturn returned)
 			{
+				if (returned.Value is { } result && !arrayFlow.CanTransportWholeStruct(result, arrays.Values))
+					return false;
+
 				var requiresExact = exactBackingTransfer
 					|| body.StorageShapes.GetValueOrDefault(body.Signature.ReturnType) is HirOptionShape { IsNpo: true };
 				if (!RecordReturnExit(block, returned, arrays.Origins, requiresExact, checksLifetime, ref storage, ref backings))

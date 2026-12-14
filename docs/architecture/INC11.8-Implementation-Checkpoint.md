@@ -226,6 +226,10 @@ At `7bf87543501fdccaed804c87a31893630136a4df`, reserved runtime ABIs were querie
 
 At `412093a9319728e96a04e2b2c336411be6d9673d`, verified publication still delegated ordinary default and callable identity queries to the transitional preparation, type metadata selection reread the source context after admission, and link validation reconstructed the immutable package closure on consumption. Publish exact local callable ABI and ordinary default receipts, captured defaultability, and the validated compiled package selection with the module. The package adapter captures concrete structure/defaultability declaration keys before source expansion and resolves all four semantic metadata families as one immutable inventory; missing receipts fail the complete publication. Legacy source metadata stays on its separate coherent route. Final linking consumes the admitted implementation and archive authorization inventory; the mutable preparation guard and actual archive/bitcode checks remain mandatory. The shared selection validator additionally rejects a mismatched authorization/input pair. Add complete publication and substituted input/authorization/runtime regressions. No wire-format or source-language delta; language-level API/template serialization still uses source containers. Build/tests not run; this is not final cutover.
 
+### Local composite owner-state transport
+
+The INC 11.7 successor preserves the existing field-state mask during verified LLVM local moves, nested formation, phi transport and cleanup suspension. A whole-value boundary without a struct field-state ABI must not promote a tracked partial struct to full availability. Native expected-order and managed boundary regressions are added; no new public layout or partial struct ABI. This closes a specific physical mismatch, not all composite ownership or full operation admission. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

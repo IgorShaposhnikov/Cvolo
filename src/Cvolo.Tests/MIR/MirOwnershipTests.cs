@@ -1177,6 +1177,36 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A local field mask can be partial. Erasing it at a boundary
+	/// without field-state transport requires a complete live value,
+	/// not just a live root or a possible live child.
+	/// </summary>
+	[Theory]
+	[InlineData("full", true)]
+	[InlineData("partial", false)]
+	[InlineData("unknown", false)]
+	[InlineData("moved", false)]
+	public void WholeStructBoundaryRequiresCompleteFieldState(string scenario, bool expected)
+	{
+		var (_, graph) = Lower("BoundNestedOwnerStateTransfer", "Calculate");
+		var block = Assert.Single(graph.Blocks);
+		var move = Assert.Single(block.Instructions.OfType<MirStageMove>(), candidate =>
+			OwnershipStructStatePlan.Create(candidate.Type, graph.StorageShapes).Length > 0);
+		var value = new MirValueId(block.Id, block.Instructions.IndexOf(move));
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var state = scenario switch
+		{
+			"full" => MirArrayStateFlow.Mask.Live,
+			"partial" => MirArrayStateFlow.Mask.Live.Set(1, MirArrayStateFlow.Availability.Unavailable),
+			"moved" => MirArrayStateFlow.Mask.Moved,
+			_ => MirArrayStateFlow.Mask.Unknown
+		};
+		var values = MirArrayStateFlow.Snapshot.Empty.Values.Add(value, state);
+		Assert.Equal(expected, flow.CanTransportWholeStruct(value, values));
+		Assert.False(flow.CanTransportWholeStruct(value, MirArrayStateFlow.Snapshot.Empty.Values));
+	}
+
+	/// <summary>
 	/// A second move from the old root cannot consume a different
 	/// resource identity after the whole owner has been transferred.
 	/// </summary>

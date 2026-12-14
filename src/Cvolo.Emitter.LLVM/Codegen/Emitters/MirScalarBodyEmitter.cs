@@ -288,7 +288,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			{
 				var type = ValueType(staged);
 				stagedSlots.Add(block.Id, Builder.BuildAlloca(Lower(type), "mir_cleanup_staged"));
-				if (ArrayState(type) is not null)
+				if (CarriesIndependentState(type))
 					stagedStates.Add(block.Id, Builder.BuildAlloca(StateType(type), "mir_cleanup_owner_state"));
 			}
 
@@ -332,7 +332,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				if (block.Instructions[ordinal] is not MirStageMove move)
 					continue;
 
-				if ((ArrayState(move.Type) is not null || capturedMoves.Contains(new MirValueId(block.Id, ordinal)))
+				if ((CarriesIndependentState(move.Type) || capturedMoves.Contains(new MirValueId(block.Id, ordinal)))
 					&& !moveScratch.ContainsKey(move.Type))
 					moveScratch.Add(move.Type, Builder.BuildAlloca(Lower(move.Type), "mir_move_payload"));
 			}
@@ -396,7 +396,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				SetDebugLocation(parameter.Origin);
 				var id = new MirValueId(block.Id, ordinal);
 				values.Add(id, Builder.BuildPhi(Lower(parameter.Type), $"mir_phi_{ordinal}"));
-				if (ArrayState(parameter.Type) is not null)
+				if (CarriesIndependentState(parameter.Type))
 					valueStates.Add(id, Builder.BuildPhi(StateType(parameter.Type), "mir_owner_phi"));
 			}
 		}
@@ -581,13 +581,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 							valueStates.Add(id, Builder.BuildLoad2(StateType(move.Type), sourceState, "mir_moved_state"));
 							values.Add(id, MoveArrayPayload(movedArray, sourceAddress, sourceState));
 						}
-						else if (capturedMoves.Contains(id))
+						else if (HasIndependentFields(move.Type) || capturedMoves.Contains(id))
 						{
-							valueStates.Add(id, Builder.BuildLoad2(StateType(move.Type), sourceState, "mir_defer_moved_state"));
+							valueStates.Add(id, Builder.BuildLoad2(StateType(move.Type), sourceState, capturedMoves.Contains(id) ? "mir_defer_moved_state" : "mir_moved_field_state"));
 							var scratch = moveScratch[move.Type];
 							Builder.BuildStore(LLVMValueRef.CreateConstNull(Lower(move.Type)), scratch);
 							CopyLiveOwner(move.Type, sourceAddress, scratch, sourceState);
-							values.Add(id, Builder.BuildLoad2(Lower(move.Type), scratch, "mir_defer_moved_payload"));
+							values.Add(id, Builder.BuildLoad2(Lower(move.Type), scratch, capturedMoves.Contains(id) ? "mir_defer_moved_payload" : "mir_moved_field_payload"));
 						}
 						else
 						{
@@ -662,6 +662,17 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 									throw new InvalidOperationException("Unsupported owning array value transport.");
 							}
 						}
+						else if (HasIndependentFields(value.Type))
+						{
+							var state = value switch
+							{
+								MirStructValue structure => FormFieldState(structure),
+								MirCleanupValue cleanup => Builder.BuildLoad2(StateType(value.Type), stagedStates[cleanup.Invocation]),
+								_ => FullState(value.Type)
+							};
+							valueStates.Add(id, state);
+						}
+
 						if (!value.Type.Equals(TypeSymbol.Void.Identity))
 							values.Add(id, emitted);
 						break;
@@ -990,6 +1001,20 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 
 		/// <summary>
+		/// Independent logical child state is transported with local SSA
+		/// values, but is not an additional callable ABI for structures.
+		/// </summary>
+		bool HasIndependentFields(TypeIdentity type)
+		{
+			return IsOwner(type) && graph.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null };
+		}
+
+		bool CarriesIndependentState(TypeIdentity type)
+		{
+			return ArrayState(type) is not null || HasIndependentFields(type);
+		}
+
+		/// <summary>
 		/// A destructor-free struct has independently available owning
 		/// fields. Their state uses declaration order, not payload layout.
 		/// Whole custom-destructor and tagged owners retain a single bit.
@@ -1057,6 +1082,26 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			foreach (var field in structure.Fields.Where(field => IsOwner(field.Type)))
 			{
 				state = Builder.BuildInsertValue(state, FullState(field.Type), slot++, "mir_full_field_state");
+			}
+
+			return state;
+		}
+
+		/// <summary>
+		/// A containing value retains the actual state of each staged
+		/// owning child, including holes in a nested structure.
+		/// </summary>
+		LLVMValueRef FormFieldState(MirStructValue structure)
+		{
+			var shape = (HirStructShape)graph.StorageShapes[structure.Type];
+			var state = LLVMValueRef.CreateConstNull(StateType(structure.Type));
+			for (var ordinal = 0; ordinal < shape.Fields.Length; ordinal++)
+			{
+				if (!IsOwner(shape.Fields[ordinal].Type))
+					continue;
+
+				var operand = structure.Fields.Single(field => field.FieldOrdinal == ordinal).Value;
+				state = Builder.BuildInsertValue(state, TransferredState(operand), (uint)FieldStateIndex(structure.Type, ordinal), "mir_formed_field_state");
 			}
 
 			return state;
@@ -1383,7 +1428,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		}
 
 		/// <summary>
-		/// The defer-specific transport may contain moved nested fields.
+		/// Local and defer transport may contain moved nested fields.
 		/// Copy detached children normally; guard owned children using
 		/// their exact state without reading unavailable payload bytes.
 		/// </summary>

@@ -228,7 +228,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 
 			if (IsArray(local.Type))
 				locals.Add(local.Id, Mask.Unknown);
-			else if (IsWholeOwner(local.Type))
+			else if (IsWholeOwner(local.Type) || HasFieldState(local.Type))
 				locals.Add(local.Id, Mask.Live);
 		}
 
@@ -272,6 +272,15 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		var id = new MirValueId(block.Id, ordinal);
 		var instruction = block.Instructions[ordinal];
 		var confinedBorrow = instruction is MirBorrow && confinedCallLoans?.Contains(id) == true;
+
+		// The existing callable and whole-element/tagged transport does
+		// not carry independent struct field masks. Do not silently promote
+		// a partially available struct at any of these boundaries.
+		if (validate && instruction is (MirInvoke or MirOptionalInvoke or MirDelegateInvoke or MirNativeInvoke
+			or MirConstruct or MirConstructInto or MirArrayValue or MirTaggedValue or MirResultValue)
+			&& consumed.Any(operand => !CanTransportWholeStruct(operand, values)))
+			return false;
+
 		switch (instruction)
 		{
 			// Only the release-only query supplies independently checked
@@ -635,6 +644,13 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 				break;
 
 			case MirValueInstruction value when IsWholeOwner(value.Type):
+				values = values.SetItem(id, Mask.Live);
+				break;
+
+			case MirValueInstruction value when HasFieldState(value.Type)
+				&& value is (MirInvoke or MirOptionalInvoke or MirConstruct or MirOptionPayload or MirResultPayload):
+				// These boundaries carry only a complete struct value, not a
+				// field mask. Their producer must satisfy the same contract.
 				values = values.SetItem(id, Mask.Live);
 				break;
 
@@ -1014,6 +1030,21 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null }
 			or HirOptionShape or HirResultShape or HirUnionShape
 			&& MirTypeContracts.IsOwned(type, body.StorageShapes);
+	}
+
+	/// <summary>
+	/// Current by-value struct ABI and whole tagged/array payloads carry
+	/// no independent field mask. Require every tracked slot to be live
+	/// on all paths before erasing the mask at such a boundary.
+	/// </summary>
+	internal bool CanTransportWholeStruct(MirValueId value, IReadOnlyDictionary<MirValueId, Mask> values)
+	{
+		if (Instruction(value) is not MirValueInstruction instruction || !HasFieldState(instruction.Type))
+			return true;
+
+		var mask = values.GetValueOrDefault(value, Mask.Unknown);
+		return !mask.RootMayBeMoved && Enumerable.Range(0, _fieldPlans[instruction.Type].Length)
+			.All(slot => mask.At(slot) == Availability.Live);
 	}
 
 	private bool HasFieldState(TypeIdentity type)

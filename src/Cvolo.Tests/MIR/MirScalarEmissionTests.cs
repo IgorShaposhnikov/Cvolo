@@ -422,6 +422,36 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Local partial struct moves must preserve the actual nested
+	/// field mask across declaration and replacement, without changing
+	/// the public or callable struct representation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleTransportsPartialStructState(string optimization)
+	{
+		const string fixture = "MirEmission/PartialStructOwnerTransport.cvl";
+		using var generator = new CodeGenerator("verified-partial-struct", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_moved_field_state", ir);
+		Assert.Contains("mir_moved_field_payload", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-partial-struct-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+			Assert.Equal(0, Execute(Emit(fixture, false), directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// P02 requires the parent destructor followed by the remaining
 	/// verified children in declaration order, exactly once.
 	/// </summary>
