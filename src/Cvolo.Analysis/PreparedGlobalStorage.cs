@@ -72,6 +72,7 @@ public sealed class PreparedGlobalStorage
 			&& ReferenceEquals(_boundInitializer, symbol.BoundStaticInitializer)
 			&& ReferenceEquals(Type, symbol.Type) && _visibility == symbol.Visibility
 			&& QualifiedName == symbol.QualifiedGlobalName && IsForeign == symbol.IsForeign
+			&& IsConstant == (!symbol.IsForeign && !symbol.IsMutable)
 			&& NativeName == (symbol.IsForeign ? symbol.ImportName ?? symbol.Name : symbol.QualifiedGlobalName);
 	}
 }

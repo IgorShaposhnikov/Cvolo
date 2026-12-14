@@ -3,7 +3,6 @@ using Cvolo.Analysis;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
-using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -11,13 +10,13 @@ using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Declarations;
 
-namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
+namespace Cvolo.Analysis.MIR;
 
 /// <summary>
-/// Whole-module admission for the first physical MIR consumer. This is
-/// intentionally not the general VerifiedModule capability. Every root
-/// must have an issued proof, concrete physical transport and an entirely
-/// supported instruction/terminator inventory before emission begins.
+/// Managed admission and physical transport inventory for the MIR
+/// consumer. This plan is not executable authorization on its own:
+/// parity can represent unresolved external and indirect boundaries.
+/// VerifiedModule additionally requires closed verification evidence.
 /// </summary>
 internal sealed class MirScalarModulePlan
 {

@@ -537,6 +537,145 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Strict admission publishes one exact managed capability and the
+	/// native consumer executes its graph schedule at both levels.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesExactClosedGraph(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-module", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Same(executable.Target, module.Target);
+		Assert.Empty(typeof(VerifiedModule).GetConstructors());
+		Assert.Equal(executable.Coverage.Proofs.Length, module.Plan.Bodies.Length);
+		Assert.All(module.Plan.Bodies, body => Assert.Contains(executable.Coverage.Proofs, proof => ReferenceEquals(proof.Graph, body.Graph)));
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_prologue", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Neither an unresolved boundary nor unsupported physical storage
+	/// can be converted into an executable capability.
+	/// </summary>
+	[Theory]
+	[InlineData("Globals/Folding/TypedStaticPlan.cvl")]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl")]
+	[InlineData("Delegates/BoundDelegateCalls.cvl")]
+	public void VerifiedModuleRejectsOpenOrUnsupportedDemand(string fixture)
+	{
+		using var generator = new CodeGenerator("verified-rejection", new TargetLayout());
+		var (executable, _) = Prepare(fixture, generator);
+		var original = generator.Module.PrintToString();
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A cancelled verification cannot publish a capability; cancellation
+	/// at consumption also leaves the destination module unchanged.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsCancellationBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-cancelled", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		using var cancellation = new CancellationTokenSource();
+		cancellation.Cancel();
+		var original = generator.Module.PrintToString();
+		Assert.Throws<OperationCanceledException>(() => executable.GetVerifiedModule(cancellation.Token));
+		var module = executable.GetVerifiedModule();
+		Assert.Throws<OperationCanceledException>(() => generator.Emit(module, file, cancellation.Token));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A different triple or data layout cannot reuse a verified module,
+	/// even if the pointer width happens to agree.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsWrongTargetBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-target", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var native = generator.Module;
+		var target = native.Target;
+		var layout = native.DataLayout;
+		try
+		{
+			native.Target = target + "-different";
+			var wrong = native.PrintToString();
+			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+			Assert.Equal(wrong, native.PrintToString());
+
+			native.Target = target;
+			native.DataLayout = layout + "-i24:32";
+			wrong = native.PrintToString();
+			Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+			Assert.Equal(wrong, native.PrintToString());
+		}
+		finally
+		{
+			native.Target = target;
+			native.DataLayout = layout;
+		}
+
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// The transitional mutable callable registry cannot invalidate the
+	/// issued proof and still use the old executable authorization.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsStaleCallableRevisionBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-stale", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+
+		Assert.NotEmpty(executable.Context.ResolvedCalls);
+		executable.Context.ResolvedCalls.Clear();
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// The exact package storage definition demand belongs to the
+	/// issued capability, not to a later emitter configuration.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedDefinitionDemand()
+	{
+		using var producer = new CodeGenerator("verified-producer", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", producer);
+		var module = executable.GetVerifiedModule();
+		using var consumer = new CodeGenerator("verified-consumer", new TargetLayout(),
+			definedGlobalNames: new HashSet<string>(StringComparer.Ordinal));
+		var original = consumer.Module.PrintToString();
+
+		Assert.Throws<InvalidOperationException>(() => consumer.Emit(module, file));
+		Assert.Equal(original, consumer.Module.PrintToString());
+	}
+
+	/// <summary>
 	/// Each route has its own binding snapshot and module. Bind with
 	/// the exact LLVM target instead of using a synthetic host profile.
 	/// </summary>

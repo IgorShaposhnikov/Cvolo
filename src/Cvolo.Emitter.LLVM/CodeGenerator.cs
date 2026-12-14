@@ -1,4 +1,5 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -175,6 +176,23 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		compilation.ValidateForEmission();
 		compilation.ValidateDefinitionFilter(_definedGlobalNames);
 		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions, compilation.Signatures, compilation.Delegates, compilation.Globals, compilation);
+	}
+
+	/// <summary>
+	/// Consumes the exact managed executable capability without
+	/// recomputing module admission or falling back to source bodies.
+	/// The existing production route remains until full-domain cutover.
+	/// </summary>
+	public string Emit(VerifiedModule module, CompilationContext context, CancellationToken cancellationToken = default)
+	{
+		ArgumentNullException.ThrowIfNull(module);
+		if (_debug is not null)
+			throw new InvalidOperationException("Verified MIR emission does not yet support debug information.");
+
+		var compilation = module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
+			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
+		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions,
+			compilation.Signatures, compilation.Delegates, compilation.Globals, compilation, module.Plan);
 	}
 
 	/// <summary>

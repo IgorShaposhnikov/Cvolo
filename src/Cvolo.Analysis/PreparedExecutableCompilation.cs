@@ -253,6 +253,21 @@ public sealed class PreparedExecutableCompilation
 	internal ImmutableArray<PreparedBodyEntry> Bodies { get; }
 
 	/// <summary>
+	/// Requests strict executable admission for this exact preparation.
+	/// A failed or cancelled request never publishes a capability.
+	/// </summary>
+	public VerifiedModule GetVerifiedModule(CancellationToken cancellationToken = default)
+	{
+		return VerifiedModule.Verify(this, cancellationToken);
+	}
+
+	/// <summary>
+	/// Imported API units need a separate validated artifact boundary.
+	/// Their presence must not silently become local source evidence.
+	/// </summary>
+	internal bool HasExternalUnits => !_externalUnits.IsEmpty;
+
+	/// <summary>
 	/// Rejects a product whose registered source containers were replaced
 	/// or whose context has acquired errors. This does not constitute
 	/// general mutation tracking of the legacy context.
