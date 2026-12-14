@@ -34,6 +34,7 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 	private int _regionCount;
 	private TypeIdentity? _referenceReturn;
 	private TypeIdentity? _destructorOwner;
+	private TypeIdentity? _earlyFreshReturn;
 	private readonly Dictionary<BinaryExpressionSyntax, HirOperationId> _destructorReplacements = new(ReferenceEqualityComparer.Instance);
 	private IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? _directHeapReturns;
 	private readonly ImmutableDictionary<TypeIdentity, HirStorageShape>.Builder _shapes =
@@ -132,13 +133,23 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			_referenceReturn = callable.ReturnType.Identity;
 		}
 
+		// A leaf factory may publish its fresh result before the ownership
+		// pass. Only direct, complete literal returns are captured in this
+		// mode; existing-place consumption remains ownership-dependent.
+		if (!ownershipReady && !isConstructor && !isDestructor && receiverCount == 0
+			&& callable.CallableKind == CallableKind.Free && callable.SafetyTier == SafetyTier.Safe
+			&& !callable.IsExtern && !callable.IsNativeAbi && !callable.IsExported && !callable.IsUnsafeBody
+			&& callable.Parameters.All(parameter => IsScalar(parameter.Type))
+			&& CaptureScalarResource(callable.ReturnType))
+			_earlyFreshReturn = callable.ReturnType.Identity;
+
 		if (declaration.Body is null || declaration.GenericParameters.Count != 0
 			|| callable.DeclaredParameterStart != receiverCount || callable.TotalDeclaredParameterCount != declaration.Parameters.Count
 			|| receiverCount == 1 && callable.Parameters[0].Type is not PointerTypeSymbol
 			|| isDestructor && (isConstructor || !CaptureDestructorReceiver(callable))
 			|| callable.Parameters.Any(parameter => !IsParameterStorage(parameter.Type))
 			|| !(isConstructor ? CaptureConstructionStorage(callable.ReturnType) : _referenceReturn is not null
-				|| IsReturnStorage(callable.ReturnType) || CaptureNullableBackingReturn(callable.ReturnType))
+				|| _earlyFreshReturn is not null || IsReturnStorage(callable.ReturnType) || CaptureNullableBackingReturn(callable.ReturnType))
 			|| isConstructor && (callable.Parameters[0].Type is not PointerTypeSymbol { IsMutable: true } destination
 				|| !destination.ReferencedType.Equals(callable.ReturnType))
 			|| delegation is not null && !isConstructor)
@@ -281,6 +292,18 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 		{
 			_activeShapes.Remove(type.Identity);
 		}
+	}
+
+	/// <summary>
+	/// Captures only the shape of a complete scalar-field resource before
+	/// ordinary ownership binding. The actual formation and consumption
+	/// must be checked separately; no existing-place move is admitted.
+	/// </summary>
+	private bool CaptureScalarResource(TypeSymbol type)
+	{
+		return type is StructTypeSymbol structure && context.Destructors.ContainsKey(type.Identity)
+			&& structure.Fields.All(field => IsScalar(field.Type))
+			&& CaptureOwnedLocal(type, allowBeforeOwnership: true);
 	}
 
 	/// <summary>
@@ -1516,11 +1539,16 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					if (!ownershipReady && _destructorOwner is { } owner)
 					{
 						if (symbol.Type.Identity.Equals(owner)
-							|| declaration.Initializer is not StructInitializationExpressionSyntax fresh
-							|| !CaptureOwnedLocal(symbol.Type, allowBeforeOwnership: true)
-							|| _shapes.GetValueOrDefault(symbol.Type.Identity) is not HirStructShape { Destructor: not null } leaf
-							|| !leaf.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type))
-							|| BindOwnedInitializer(fresh, symbol.Type.Identity) is not { } initial
+							|| !CaptureScalarResource(symbol.Type))
+							return null;
+
+						var initial = declaration.Initializer switch
+						{
+							StructInitializationExpressionSyntax fresh => (HirValue?)BindOwnedInitializer(fresh, symbol.Type.Identity),
+							CallExpressionSyntax call => BindCall(call),
+							_ => null
+						};
+						if (initial is null || !initial.Type.Equals(symbol.Type.Identity)
 							|| !AddLocal(symbol.Name, symbol.Type, declaration, false, symbol.IsMutable, out var independent))
 							return null;
 
@@ -1684,8 +1712,12 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 					return Add(new HirIf(NextId(), Origin(ret), condition.Id, thenRegion, elseRegion)).Id;
 				}
 
+				if (_earlyFreshReturn is not null && ret.Expression is not StructInitializationExpressionSyntax)
+					return null;
+
 				var value = ret.Expression switch
 				{
+					StructInitializationExpressionSyntax fresh when _earlyFreshReturn is { } resource => BindOwnedInitializer(fresh, resource),
 					null => null,
 					BorrowExpressionSyntax borrow when _referenceReturn is { } reference => BindBorrow(borrow, reference),
 					_ => BindValue(ret.Expression)
@@ -4540,7 +4572,11 @@ internal sealed class ScalarHirBuilder(BindingContext context, string filePath, 
 			|| (constructs || delegates) && selected.CallableKind != CallableKind.Free
 			|| selected.IsUnsafeBody && selection is not { IsNative: true } || selected.RequiresNoAliasPrecondition
 			|| selected.DeclaredParameters.Any(parameter => !IsParameterStorage(parameter.Type))
-			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType) : IsCallReturnStorage(selected.ReturnType, selection is { IsNative: true }))
+			|| !(constructs || delegates ? CaptureConstructionStorage(selected.ReturnType)
+				: IsCallReturnStorage(selected.ReturnType, selection is { IsNative: true })
+					|| _destructorOwner is { } owner && !owner.Equals(selected.ReturnType.Identity)
+						&& selection is { IsNative: false, IsDelegate: false, Receiver: null }
+						&& CaptureScalarResource(selected.ReturnType))
 			|| context.GetEffectiveCallArguments(call).Count != selection?.Arguments.Length)
 			return null;
 

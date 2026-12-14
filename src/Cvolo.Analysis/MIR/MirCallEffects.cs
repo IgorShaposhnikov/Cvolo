@@ -850,6 +850,64 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
+	/// Proves that an independent value is freshly formed and that its
+	/// eventual drop cannot observe the enclosing destroying receiver.
+	/// Factory authority is separate from general callable effect summaries.
+	/// </summary>
+	private bool PreservesReceiverAtIndependentValue(MirBody body, MirValueInstruction value)
+	{
+		if (!PreservesReceiverAtLeafDrop(body, value.Type))
+			return false;
+
+		if (value is MirStructValue)
+			return true;
+
+		if (value is not MirInvoke { Receiver: null } call
+			|| call.Selection is not { Kind: CallableKind.Free, IsNative: false, IsDelegate: false, IsVariadic: false, Intrinsic: null, Receiver: null }
+			|| !IsLocalOperation(body, call)
+			|| !call.Selection.Signature.Parameters.All(parameter => parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type)))
+			return false;
+
+		var sources = _sources.Values.Where(source => source.Signature.Callable.Equals(call.Selection.Signature.Callable)).Take(2).ToArray();
+		if (sources.Length != 1 || sources[0] is not { Receiver: null, DestructorOwner: null, ConstructorOwner: null } source
+			|| source.AllowsUnsafe || source.NativeExport is not null || source.LambdaOrigin is not null || source.ForwardingThunk is not null
+			|| !source.Signature.ReturnType.Equals(call.Type) || !Equals(source.Signature.ReturnArrayState, call.Selection.Signature.ReturnArrayState)
+			|| !source.Signature.Parameters.SequenceEqual(call.Selection.Signature.Parameters)
+			|| body.StorageShapes.GetValueOrDefault(call.Type) is not HirStructShape actual
+			|| source.StorageShapes.GetValueOrDefault(call.Type) is not HirStructShape expected
+			|| !Equals(actual.Destructor, expected.Destructor) || actual.IsSequentialLayout != expected.IsSequentialLayout
+			|| !actual.Fields.SequenceEqual(expected.Fields)
+			|| MirLowerer.Lower(new HirConcreteBody(source)) is not MirLoweredBody lowered)
+			return false;
+
+		var producer = lowered.Body;
+		if (!producer.GlobalStorage.IsEmpty || !producer.CleanupActions.IsEmpty || !producer.ExitCleanup.IsEmpty
+			|| producer.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
+			|| producer.Locals.Any(local => local.IsHeapAllocated || !ScalarPrimitiveFacts.IsScalar(local.Type)))
+			return false;
+
+		var returns = producer.Blocks.Select(block => block.Terminator).OfType<MirReturn>().ToArray();
+		if (returns.Length == 0 || returns.Any(returned => returned.Value is not { } result
+			|| Instruction(producer, result) is not MirStructValue fresh || !fresh.Type.Equals(call.Type)))
+			return false;
+
+		// Only private scalar computation and directly returned fresh
+		// literals are admitted. Even a scalar call needs a separate
+		// transitive factory proof, so it remains outside this boundary.
+		return producer.Blocks.All(block =>
+			block.Terminator is MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirReturn or MirTrap
+			&& block.Instructions.All(instruction => instruction switch
+			{
+				MirStructValue fresh => returns.Any(returned => ReferenceEquals(Instruction(producer, returned.Value!.Value), fresh)),
+				MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant
+					or MirDefaultConstant or MirFormDefault or MirBlockParameter or MirIntegerConvert or MirFloatingConvert
+					or MirScalarUnary or MirScalarBinary or MirStorageBegin or MirInitialize or MirLocalAddress or MirRead or MirStore
+					=> IsLocalOperation(producer, instruction),
+				_ => false
+			}));
+	}
+
+	/// <summary>
 	/// A context-free function delegate can only carry scalar snapshots.
 	/// The same verified forwarding thunk and transitive non-retention
 	/// evidence used by ordinary calls must identify its actual target.
@@ -1539,14 +1597,15 @@ internal sealed class MirCallEffects
 			.Where(initializer => independentOwners.Contains(initializer.Local)).ToArray();
 		if (independentInitializers.Length != independentOwners.Count
 			|| independentInitializers.Select(initializer => initializer.Local).Distinct().Count() != independentOwners.Count
-			|| independentInitializers.Any(initializer => Instruction(body, initializer.Value) is not MirStructValue fresh
-				|| !fresh.Type.Equals(body.Locals[initializer.Local.Ordinal].Type)))
+			|| independentInitializers.Any(initializer => Instruction(body, initializer.Value) is not MirValueInstruction fresh
+				|| !fresh.Type.Equals(body.Locals[initializer.Local.Ordinal].Type)
+				|| childEffects is null || !childEffects.PreservesReceiverAtIndependentValue(body, fresh)))
 			return false;
 
 		var independentDiscards = allowIndependentResources && allowChildDestructor && childEffects is not null
 			? body.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>())
-				.Where(discard => Instruction(body, discard.Value) is MirStructValue fresh
-					&& childEffects.PreservesReceiverAtLeafDrop(body, fresh.Type)).ToArray()
+				.Where(discard => Instruction(body, discard.Value) is MirValueInstruction fresh
+					&& childEffects.PreservesReceiverAtIndependentValue(body, fresh)).ToArray()
 			: [];
 
 		foreach (var block in body.Blocks)
@@ -1560,7 +1619,7 @@ internal sealed class MirCallEffects
 				{
 					if (instruction is MirStorageBegin begin && independentOwners.Contains(begin.Local)
 						|| instruction is MirInitialize initialize && independentOwners.Contains(initialize.Local)
-						|| instruction is MirStructValue localValue && independentInitializers.Any(initializer =>
+						|| instruction is MirValueInstruction localValue && independentInitializers.Any(initializer =>
 							ReferenceEquals(Instruction(body, initializer.Value), localValue)))
 						continue;
 
@@ -1568,7 +1627,7 @@ internal sealed class MirCallEffects
 					// Structural verification checks its single consumption,
 					// and elaboration binds the drop to that exact value.
 					if (instruction is MirDiscardOwner discard && independentDiscards.Any(candidate => ReferenceEquals(candidate, discard))
-						|| instruction is MirStructValue temporary && independentDiscards.Any(candidate =>
+						|| instruction is MirValueInstruction temporary && independentDiscards.Any(candidate =>
 							ReferenceEquals(Instruction(body, candidate.Value), temporary)))
 						continue;
 

@@ -229,6 +229,24 @@ public sealed class OwnershipMovePathsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Factory temporaries drop at the expression boundary; a bound
+	/// result drops at scope exit before the remaining receiver children.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void IndependentDestructorFactoryResultsPreserveCleanupOrder(string optimization)
+	{
+		const string name = "IndependentDestructorFactories";
+		var file = $"{Category}/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+		var (runCode, output) = ExecuteBinary(name, Category);
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n110\n210\n99\n310\n1\n2\n20\n120\n320\n3\n4", output.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// Constructor replacement stages both arguments in source order,
 	/// destroys the selected old owner once, then initializes its storage.
 	/// Fixed and dynamic array slots retain their final cleanup obligations.

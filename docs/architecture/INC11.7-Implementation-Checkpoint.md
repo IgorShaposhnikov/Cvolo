@@ -482,6 +482,12 @@ At `2706d35fc3b0cf9db0dceee03cb91456606d6c99`, the prepared dependency closure l
 
 The new managed theory exercises an omitted default and readonly/mutable sibling receivers, and injects mismatched return, parameter and receiver contracts as well as a forged local receipt. No source acceptance, ABI lowering or final VerifiedModule claim changes. Build and tests have not been run.
 
+## D01a-R3/R4 independent fresh factory results
+
+At `71e81f31aadbad2f8212fc6ddb0403b9e08d7680`, the early destructor HIR publication cannot capture owning results because ordinary ownership binding runs later. Admit a bounded early leaf-factory return shape only for safe free functions with scalar parameters and direct complete fresh literals. Existing-place moves remain ownership-dependent. The destructor captures the same leaf shape for independent local and discarded results. Receiver authority independently lowers the exact local producer, requires scalar-private operations and directly returned fresh values, and checks the actual leaf destruction proof. Opaque producer calls, references, globals, heap storage, nested owner transport and arbitrary transitive factory summaries remain excluded.
+
+Add managed positive/opaque producer cases and O0/O3 expected order for both normal and early exits, explicit/implicit discard and local cleanup. No new language permission or general owning-result effect summary. Build and tests not run.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

@@ -2751,6 +2751,49 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// An independently formed factory result may be discarded or bound
+	/// to a local without delegating receiver authority to its producer.
+	/// An opaque producer with the same result shape remains unproved.
+	/// </summary>
+	[Theory]
+	[InlineData("Parent", true, 2)]
+	[InlineData("OpaqueParent", false, 1)]
+	public void DestructorChildAuthorityChecksFreshFactoryResults(string name, bool expected, int count)
+	{
+		var (_, context) = AnalyzeProject("OwnershipMovePaths/IndependentDestructorFactories.cvl");
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var owner = context.StructTypes.Values.Single(type => type.Name == name);
+		var symbol = context.Destructors[owner.Identity];
+		var declaration = Assert.Single(context.GetPublishedDestructorDeclarations(), candidate =>
+			ReferenceEquals(context.FindDeclaredDestructor(candidate), symbol));
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(declaration));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.Equal(expected, effects.HasDestructorChildAuthority(input.Body));
+		Assert.Equal(expected, context.GetDestructorChildPlan(symbol) is not null);
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+
+		var discards = graph.Blocks.SelectMany(block => block.Instructions.OfType<MirDiscardOwner>()).ToArray();
+		Assert.Equal(count, discards.Length);
+		foreach (var discard in discards)
+		{
+			var producer = Assert.IsType<MirInvoke>(graph.Blocks[discard.Value.Block.Ordinal].Instructions[discard.Value.Ordinal]);
+			var drop = Assert.Single(discard.Operations, operation => operation.Step.Kind == MirDropStepKind.InvokeDestructor);
+			Assert.Equal(producer.Type, drop.Step.Type);
+			Assert.Equal(discard.Value, drop.Value);
+			Assert.Null(drop.Receiver);
+		}
+
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+			Assert.Equal(expected ? 2 : 0, returned.CleanupOperations.Count(operation => operation.Step.Kind == MirDropStepKind.SelectDestructorChild)));
+		if (expected)
+		{
+			Assert.Contains(graph.ExitCleanup.Values, owners => owners.Any(owner => owner.DestroysValue && !owner.ReleasesBacking));
+			Assert.False(MirStructuralVerifier.IsValid(graph, MirCallEffects.Analyze(context, context.GetPublishedFunctionDeclarations())));
+		}
+	}
+
+	/// <summary>
 	/// Whole-live child containers are discharged in the destructor,
 	/// not again in the caller. Nested shapes must match the actual
 	/// definition, including array extent and tagged variant order.
