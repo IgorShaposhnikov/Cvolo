@@ -458,6 +458,12 @@ At `3068f567ac8dba0db73b626b5dc9c35cdfaa2816`, private release filtering retaine
 
 Extend the previous structural iterator fixture with an opaque loan and add managed assertions for exact failure, partial evidence, missing destructor, missing terminal mapping and missing exhaustion obligation. Add native O0/O3 and allocation-ID expectations. The iterator's private scalar destructor is verified in MIR rather than counted separately in native execution. General unresolved-owner cleanup and final retirement remain open. Build and tests have not been run.
 
+## D01a-R3 / INC 11.8 prepared destructor authority
+
+Specification revision `fa8d6ebf76078abfeb946721a6f313bf090f6f2e`, implementation baseline `a0e9679d2d49dbdf48e9aed4492df9be295d41d8`. The pinned D01a-R3 audit requires the actual destructor body and epilogue authority; INC 11.7 §§26.3, 34 and 41.9 distinguish receiver cleanup from ordinary call permission. The existing prepared callable guard captured published HIR identities and invocation/linkage selections, but physical cleanup also reads the mutable owner-to-destructor registry. A pointer ABI is not evidence that the receiver's storage or child plan is unchanged.
+
+Capture registry membership and exact selected symbols, include even unscheduled destructor symbols in callable-policy checks, and snapshot the automatic-child/empty compatibility decision, ordered child projections and receiver storage query key. Reject changed inputs at the managed emission boundary before LLVM can select a different destructor. Five managed mutation cases preserve the admitted two-child epilogue before tampering; no legacy permissions or native trace expectations are changed. This remains a transitional stale-product guard, not a complete proof of manual child destruction, callback reentry, abnormal exits or immutable VerifiedModule closure. R1–R4 remain evidence-open; build and tests not run.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
