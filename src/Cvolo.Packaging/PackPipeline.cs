@@ -147,6 +147,9 @@ public sealed class PackPipeline
 					AbiRevision = Cvolo.Analysis.ABI.AbiSignaturePlan.ContractRevision,
 					AbiContracts = compile.AbiContracts,
 					DeferredSdkContracts = compile.DeferredSdkContracts,
+					VerifiedClosureRevision = compile.VerifiedDependencies is null ? null : PackageApiTargetLayout.CurrentVerifiedClosureRevision,
+					VerifiedDependencies = compile.VerifiedDependencies,
+					RequiresHostedRuntime = compile.RequiresHostedRuntime,
 				})
 				.ToArray();
 			var layoutMetadata = PackageApiMetadata

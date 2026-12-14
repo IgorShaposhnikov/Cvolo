@@ -23,7 +23,8 @@ public sealed record PackageImplementationInput(string PackageId, string Version
 /// effect guarantees are carried across the package boundary.
 /// </summary>
 internal sealed class PackageArtifactAuthorization(PackageImplementationInput input, string apiFingerprint, IReadOnlyDictionary<string, string> abiContracts, IEnumerable<string> plainCallableKeys,
-	IReadOnlyDictionary<string, PackageStructInterface> structures, IReadOnlyDictionary<string, string>? deferredSdkContracts = null)
+	IReadOnlyDictionary<string, PackageStructInterface> structures, IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
+	IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null)
 {
 	internal PackageImplementationInput Input { get; } = input;
 	internal string ApiFingerprint { get; } = apiFingerprint;
@@ -36,6 +37,43 @@ internal sealed class PackageArtifactAuthorization(PackageImplementationInput in
 	/// Null denotes a transitional producer, not an empty requirement set.
 	/// </summary>
 	internal ImmutableDictionary<string, string>? DeferredSdkContracts { get; } = deferredSdkContracts?.ToImmutableDictionary(StringComparer.Ordinal);
+
+	/// <summary>
+	/// Producer-selected compiled dependencies and local compiler runtime
+	/// demand. Missing inventory is unknown, not an empty dependency set.
+	/// These interface facts do not establish implementation effects.
+	/// </summary>
+	internal ImmutableArray<PackageImplementationInput>? VerifiedDependencies { get; } = verifiedDependencies?.ToImmutableArray();
+	internal bool? RequiresHostedRuntime { get; } = requiresHostedRuntime;
+
+	/// <summary>
+	/// Every recorded dependency must resolve to the same compiled
+	/// implementation, including dependencies of other selected packages.
+	/// Legacy producers provide no such inventory and remain conservative.
+	/// </summary>
+	internal static void ValidateClosure(IEnumerable<PackageArtifactAuthorization> authorizations)
+	{
+		var selected = new Dictionary<string, PackageArtifactAuthorization>(StringComparer.OrdinalIgnoreCase);
+		foreach (var authorization in authorizations)
+		{
+			if (!selected.TryAdd(authorization.Input.PackageId, authorization))
+				throw new InvalidOperationException("Duplicate package in verified implementation closure.");
+		}
+
+		foreach (var authorization in selected.Values)
+		{
+			if (authorization.VerifiedDependencies is not { } dependencies)
+				continue;
+
+			var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (var dependency in dependencies)
+			{
+				if (string.Equals(dependency.PackageId, authorization.Input.PackageId, StringComparison.OrdinalIgnoreCase)
+					|| !seen.Add(dependency.PackageId) || !selected.TryGetValue(dependency.PackageId, out var actual) || actual.Input != dependency)
+					throw new InvalidOperationException($"Package '{authorization.Input.PackageId}' has an unresolved or changed compiled dependency '{dependency.PackageId}'.");
+			}
+		}
+	}
 
 	/// <summary>
 	/// Exact nominal producer identity and physical layout are required,
@@ -293,6 +331,28 @@ public sealed partial class BindingContext
 				|| actual.Select(input => input.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actual.Length
 				|| actual.Any(input => !_implementations.TryGetValue(input.PackageId, out var expected) || expected != input))
 				throw new InvalidOperationException("Package implementation selection differs from the prepared compilation.");
+		}
+
+		/// <summary>
+		/// Captures the complete selected compiled input inventory only
+		/// after verifying each archive authorization and dependency edge.
+		/// </summary>
+		internal ImmutableArray<PackageImplementationInput> CaptureVerifiedClosure()
+		{
+			ValidateAuthorizations(_authorizations.Values);
+			PackageArtifactAuthorization.ValidateClosure(_authorizations.Values);
+			return _implementations.Values.OrderBy(input => input.PackageId, StringComparer.OrdinalIgnoreCase).ToImmutableArray();
+		}
+
+		/// <summary>
+		/// All retained compiled producers must explicitly report that they
+		/// have no compiler-owned hosted runtime demand. Unknown is rejected.
+		/// </summary>
+		internal void ValidateFreestanding()
+		{
+			CaptureVerifiedClosure();
+			if (_authorizations.Values.Any(receipt => receipt.VerifiedDependencies is null || receipt.RequiresHostedRuntime != false))
+				throw new InvalidOperationException("Verified freestanding emission has hosted or unknown compiled package runtime requirements.");
 		}
 
 		/// <summary>

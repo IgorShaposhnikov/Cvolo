@@ -261,13 +261,7 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 			{
 				verified = executable.GetVerifiedModule(checkedFfiBounds);
 				if (project.IsFreestanding)
-				{
 					verified.ValidateFreestanding();
-					// The current archive interface does not publish a complete
-					// runtime dependency inventory for compiled producers.
-					if (packageArtifacts.Any(artifact => artifact.BitcodePath is not null))
-						throw new InvalidOperationException("Verified freestanding emission cannot yet authorize compiled package runtime dependencies.");
-				}
 			}
 		}
 		catch (InvalidOperationException ex)

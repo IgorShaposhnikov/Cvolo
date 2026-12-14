@@ -97,8 +97,10 @@ public sealed record ResolvedPackageArtifacts(
 			}
 		}
 
+		var slice = api.TargetLayouts.SingleOrDefault(entry => entry.Target == triple && entry.PointerBytes == IntPtr.Size);
+		slice?.ValidateVerifiedClosure();
 		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures,
-			api.GetDeferredSdkContracts(triple, IntPtr.Size));
+			slice?.DeferredSdkContracts, slice?.VerifiedDependencies, slice?.RequiresHostedRuntime);
 	}
 
 	/// <summary>

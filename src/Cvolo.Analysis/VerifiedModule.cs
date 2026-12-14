@@ -21,7 +21,8 @@ public sealed class VerifiedModule
 	private readonly ImmutableDictionary<string, string> _sdkProviders;
 
 	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries,
-		ImmutableDictionary<string, string> sdkProviders, bool checkedFfiBounds, ImmutableDictionary<MirBody, ImmutableArray<int>> checkedEntries)
+		ImmutableDictionary<string, string> sdkProviders, bool checkedFfiBounds, ImmutableDictionary<MirBody, ImmutableArray<int>> checkedEntries,
+		ImmutableArray<PackageImplementationInput> packageDependencies)
 	{
 		_preparation = preparation;
 		_plan = plan;
@@ -31,6 +32,7 @@ public sealed class VerifiedModule
 		_sdkProviders = sdkProviders;
 		CheckedFfiBounds = checkedFfiBounds;
 		CheckedFfiEntries = checkedEntries;
+		PackageDependencies = packageDependencies;
 	}
 
 	internal VerifiedModuleBoundaries Boundaries { get; }
@@ -51,6 +53,14 @@ public sealed class VerifiedModule
 	/// </summary>
 	internal bool CheckedFfiBounds { get; }
 	internal ImmutableDictionary<MirBody, ImmutableArray<int>> CheckedFfiEntries { get; }
+
+	/// <summary>
+	/// Archive publication retains the actual compiled dependency identities
+	/// and the local compiler-owned runtime requirements of this module.
+	/// Imported runtime requirements are checked separately at final link.
+	/// </summary>
+	internal ImmutableArray<PackageImplementationInput> PackageDependencies { get; }
+	internal bool RequiresHostedRuntime => !Boundaries.Runtime.IsEmpty || Boundaries.Console is not null;
 
 	/// <summary>
 	/// Retains the exact package implementation selection for final link validation.
@@ -128,6 +138,7 @@ public sealed class VerifiedModule
 				throw new InvalidOperationException("Executable verification has effect evidence for a different implementation closure.");
 		}
 
+		var packageDependencies = preparation.CaptureVerifiedPackageClosure();
 		var boundaries = VerifiedModuleBoundaries.Verify(preparation, plan, cancellationToken);
 		var sdkProviders = CaptureSdkProviders(preparation, boundaries, cancellationToken);
 		var checkedEntries = CaptureCheckedFfiEntries(boundaries, checkedFfiBounds, cancellationToken);
@@ -135,7 +146,7 @@ public sealed class VerifiedModule
 		// Guard the transitional live inputs again before publication.
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
-		return new VerifiedModule(preparation, plan, boundaries, sdkProviders, checkedFfiBounds, checkedEntries);
+		return new VerifiedModule(preparation, plan, boundaries, sdkProviders, checkedFfiBounds, checkedEntries, packageDependencies);
 	}
 
 	/// <summary>
@@ -191,8 +202,10 @@ public sealed class VerifiedModule
 	internal void ValidateFreestanding()
 	{
 		ValidateForLink();
-		if (!Boundaries.Runtime.IsEmpty || Boundaries.Console is not null)
+		if (RequiresHostedRuntime)
 			throw new InvalidOperationException("Verified freestanding emission requires an allocation-free and console-free compiler runtime contract.");
+
+		_preparation.ValidateFreestandingPackages();
 	}
 
 	/// <summary>
@@ -248,6 +261,8 @@ public sealed class VerifiedModule
 	internal PreparedExecutableCompilation ValidateForLink()
 	{
 		_preparation.ValidateForEmission();
+		_preparation.ValidatePackageImplementations(PackageDependencies);
+		_preparation.CaptureVerifiedPackageClosure();
 		if (_preparation.HasUnauthorizedExternalUnits)
 			throw new InvalidOperationException("Verified module has a changed imported interface.");
 

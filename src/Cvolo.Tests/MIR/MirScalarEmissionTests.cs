@@ -1186,6 +1186,64 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// A selected compiled dependency is not replaceable by an equal API
+	/// or a different implementation with the same package version.
+	/// </summary>
+	[Fact]
+	public void VerifiedPackageClosureRejectsChangedTransitiveImplementation()
+	{
+		var triple = TargetTriple.HostTriple();
+		var leaf = new PackageImplementationInput("Leaf", "1.0.0", new string('a', 64), new string('b', 64), triple, IntPtr.Size);
+		var middle = leaf with { PackageId = "Middle", ArchiveFingerprint = new string('c', 64) };
+		var root = leaf with { PackageId = "Root", ArchiveFingerprint = new string('d', 64) };
+		var leafReceipt = Receipt(leaf, []);
+		var middleReceipt = Receipt(middle, [leaf]);
+		var rootReceipt = Receipt(root, [middle]);
+
+		PackageArtifactAuthorization.ValidateClosure([rootReceipt, middleReceipt, leafReceipt]);
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure([rootReceipt, middleReceipt]));
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure(
+			[rootReceipt, middleReceipt, Receipt(leaf with { BitcodeFingerprint = new string('e', 64) }, [])]));
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure(
+			[rootReceipt, middleReceipt, Receipt(leaf with { ArchiveFingerprint = new string('f', 64) }, [])]));
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure([Receipt(root, [root])]));
+		Assert.Throws<InvalidOperationException>(() => PackageArtifactAuthorization.ValidateClosure([rootReceipt, rootReceipt]));
+
+		static PackageArtifactAuthorization Receipt(PackageImplementationInput input, IReadOnlyList<PackageImplementationInput> dependencies)
+		{
+			return new PackageArtifactAuthorization(input, "api", new Dictionary<string, string>(), [],
+				new Dictionary<string, PackageStructInterface>(), new Dictionary<string, string>(), dependencies, false);
+		}
+	}
+
+	/// <summary>
+	/// A missing revision or partial inventory must not turn unknown
+	/// runtime demand into a verified absence.
+	/// </summary>
+	[Theory]
+	[InlineData(null, false, false)]
+	[InlineData(1, false, false)]
+	[InlineData(1, true, false)]
+	[InlineData(2, true, true)]
+	public void PackageClosureRejectsIncompleteInventory(int? revision, bool dependencies, bool runtime)
+	{
+		var layout = new PackageApiTargetLayout
+		{
+			Target = TargetTriple.HostTriple(),
+			PointerBytes = IntPtr.Size,
+			VerifiedClosureRevision = revision,
+			VerifiedDependencies = dependencies ? [] : null,
+			RequiresHostedRuntime = runtime ? false : null,
+			DeferredSdkContracts = new Dictionary<string, string>()
+		};
+
+		if (revision is null && !dependencies && !runtime)
+			layout.ValidateVerifiedClosure();
+		else
+			Assert.Throws<PackageException>(() => layout.ValidateVerifiedClosure());
+	}
+
+	/// <summary>
 	/// A stripped package is consumed through its archive-issued detached
 	/// interface, linked to its real producer bitcode, never a local body.
 	/// </summary>
@@ -1262,10 +1320,23 @@ public sealed class MirScalarEmissionTests
 			module.ValidatePackageImplementations([input]);
 			var link = VerifiedLinkPlan.Create(module, [artifact], []);
 			var sdkContracts = artifact.ApiMetadata.GetDeferredSdkContracts(input.TargetTriple, input.PointerBytes);
+			var authorization = Assert.IsType<PackageArtifactAuthorization>(artifact.Authorization);
 			if (verifyProducer)
+			{
 				Assert.Empty(Assert.IsAssignableFrom<IReadOnlyDictionary<string, string>>(sdkContracts));
+				Assert.Empty(authorization.VerifiedDependencies!.Value);
+				Assert.False(authorization.RequiresHostedRuntime);
+				module.ValidateFreestanding();
+			}
 			else
+			{
 				Assert.Null(sdkContracts);
+				Assert.Null(authorization.VerifiedDependencies);
+				Assert.Null(authorization.RequiresHostedRuntime);
+				Assert.Throws<InvalidOperationException>(() => module.ValidateFreestanding());
+			}
+
+			Assert.Equal(input, Assert.Single(module.PackageDependencies));
 			Assert.Equal(artifact.BitcodePath, Assert.Single(link.GetVerifiedBitcodePaths()));
 			var replacementAuthorization = ResolvedPackageArtifacts.CaptureAuthorization(input.PackageId, input.Version,
 				input.ArchiveFingerprint, input.BitcodeFingerprint, input.TargetTriple, artifact.ApiMetadata);

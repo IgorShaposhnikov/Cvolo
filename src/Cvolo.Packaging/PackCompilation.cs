@@ -30,7 +30,8 @@ public sealed class PackCompileResult : IDisposable
 		string? layoutTarget = null,
 		int? layoutPointerBytes = null,
 		IReadOnlyDictionary<string, string>? abiContracts = null,
-		IReadOnlyDictionary<string, string>? deferredSdkContracts = null)
+		IReadOnlyDictionary<string, string>? deferredSdkContracts = null,
+		IReadOnlyList<PackageImplementationInput>? verifiedDependencies = null, bool? requiresHostedRuntime = null)
 	{
 		LlIr = llIr;
 		LlFilePath = llFilePath;
@@ -44,6 +45,8 @@ public sealed class PackCompileResult : IDisposable
 		LayoutPointerBytes = layoutPointerBytes ?? IntPtr.Size;
 		AbiContracts = abiContracts ?? new Dictionary<string, string>(StringComparer.Ordinal);
 		DeferredSdkContracts = deferredSdkContracts;
+		VerifiedDependencies = verifiedDependencies;
+		RequiresHostedRuntime = requiresHostedRuntime;
 	}
 
 	/// <summary>The emitted LLVM IR as text.</summary>
@@ -91,6 +94,13 @@ public sealed class PackCompileResult : IDisposable
 	/// a transitional producer without this strict requirement inventory.
 	/// </summary>
 	internal IReadOnlyDictionary<string, string>? DeferredSdkContracts { get; }
+
+	/// <summary>
+	/// Slice-specific compiled dependency and runtime inventory from
+	/// the verified producer, absent on the transitional route.
+	/// </summary>
+	internal IReadOnlyList<PackageImplementationInput>? VerifiedDependencies { get; }
+	internal bool? RequiresHostedRuntime { get; }
 
 	/// <summary>The scratch workspace directory (cleaned up on Dispose).</summary>
 	public string WorkingDirectory { get; }
@@ -436,7 +446,9 @@ internal static class PackCompilation
 			binder.Context.NativeTargetDisplay,
 			binder.Context.NativePointerBytes,
 			abiContracts,
-			verified?.DeferredSdkContracts);
+			verified?.DeferredSdkContracts,
+			verified is null ? null : verified.PackageDependencies,
+			verified?.RequiresHostedRuntime);
 	}
 
 	/// <summary>

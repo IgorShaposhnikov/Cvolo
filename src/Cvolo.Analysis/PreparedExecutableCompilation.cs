@@ -333,6 +333,20 @@ public sealed class PreparedExecutableCompilation
 	}
 
 	/// <summary>
+	/// The archive publication and final link share the exact compiled
+	/// dependency selection, rather than inferring it from source names.
+	/// </summary>
+	internal ImmutableArray<PackageImplementationInput> CaptureVerifiedPackageClosure()
+	{
+		return _imports.CaptureVerifiedClosure();
+	}
+
+	internal void ValidateFreestandingPackages()
+	{
+		_imports.ValidateFreestanding();
+	}
+
+	/// <summary>
 	/// A strict final link must preserve the exact archive receipts,
 	/// in addition to the implementation byte identities.
 	/// </summary>
