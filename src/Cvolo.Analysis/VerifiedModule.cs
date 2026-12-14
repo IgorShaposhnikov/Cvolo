@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Structs;
+using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Analysis.MIR;
 
 namespace Cvolo.Analysis;
@@ -33,6 +34,7 @@ public sealed class VerifiedModule
 		CheckedFfiBounds = checkedFfiBounds;
 		CheckedFfiEntries = checkedEntries;
 		PackageDependencies = packageDependencies;
+		NativeLibraries = preparation.NativeLibraries;
 	}
 
 	internal VerifiedModuleBoundaries Boundaries { get; }
@@ -60,6 +62,7 @@ public sealed class VerifiedModule
 	/// Imported runtime requirements are checked separately at final link.
 	/// </summary>
 	internal ImmutableArray<PackageImplementationInput> PackageDependencies { get; }
+	internal ImmutableArray<NativeLibraryInfo> NativeLibraries { get; }
 	internal bool RequiresHostedRuntime => !Boundaries.Runtime.IsEmpty || Boundaries.Console is not null;
 
 	/// <summary>
@@ -69,6 +72,15 @@ public sealed class VerifiedModule
 	public void ValidatePackageImplementations(IEnumerable<PackageImplementationInput> implementations)
 	{
 		_preparation.ValidatePackageImplementations(implementations);
+	}
+
+	/// <summary>
+	/// The linker must retain the exact archive-issued authorizations.
+	/// The transitional source preparation never crosses this boundary.
+	/// </summary>
+	internal void ValidatePackageAuthorizations(IEnumerable<PackageArtifactAuthorization> authorizations)
+	{
+		_preparation.ValidatePackageAuthorizations(authorizations);
 	}
 
 	/// <summary>
@@ -258,7 +270,7 @@ public sealed class VerifiedModule
 	/// Final-link configuration consumes the same verified preparation,
 	/// without creating a second semantic snapshot or requiring LLVM.
 	/// </summary>
-	internal PreparedExecutableCompilation ValidateForLink()
+	internal void ValidateForLink()
 	{
 		_preparation.ValidateForEmission();
 		_preparation.ValidatePackageImplementations(PackageDependencies);
@@ -266,7 +278,6 @@ public sealed class VerifiedModule
 		if (_preparation.HasUnauthorizedExternalUnits)
 			throw new InvalidOperationException("Verified module has a changed imported interface.");
 
-		return _preparation;
 	}
 
 	/// <summary>

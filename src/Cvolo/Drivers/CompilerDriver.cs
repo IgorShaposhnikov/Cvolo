@@ -287,7 +287,9 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var (nativeTargetLabel, requestedArch, effectiveTargetOs) = ResolveRequestedTarget(targetOs, executable.Target.Triple);
 		if (!emitLowered && !emitIr)
 		{
-			var distinctRequirements = PreparedLinkInputs.CollectRequirements(executable, packageArtifacts);
+			var distinctRequirements = verified is null
+				? PreparedLinkInputs.CollectRequirements(executable, packageArtifacts)
+				: PreparedLinkInputs.CollectRequirements(verified, packageArtifacts);
 			// Application-level native mapping model: only project inputs load a .cvlproj manifest, and
 			// the loader tolerates non-package applications (no <PackageId>). Bare .cvl files keep the
 			// legacy source-level OS paths and bare system names unchanged.

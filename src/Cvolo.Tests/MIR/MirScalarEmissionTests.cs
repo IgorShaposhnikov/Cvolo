@@ -1265,6 +1265,31 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// A source-backed package has no bitcode identity to rehash, but its
+	/// native requirements still cannot change after final selection.
+	/// Preserve the package-first resolution policy without accepting
+	/// later changes hidden by logical-name deduplication.
+	/// </summary>
+	[Fact]
+	public void VerifiedLinkRejectsChangedSourcePackageNativeRequirements()
+	{
+		using var generator = new CodeGenerator("verified-source-native-link", new TargetLayout());
+		var (executable, _) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var libraries = new List<Cvolo.Analysis.Symbols.FFI.NativeLibraryInfo> { new("native", null, null, null) };
+		var artifact = new ResolvedPackageArtifacts("source-package", "1.0.0", null, null, new PackageApiMetadata(), libraries, [], [], true);
+		var binding = new NativeLinkInput("native", null, "native", artifact.PackageId);
+		var plan = VerifiedLinkPlan.Create(module, [artifact], [binding]);
+
+		Assert.Equal(binding, Assert.Single(plan.NativeBindings));
+		Assert.Empty(plan.GetVerifiedBitcodePaths());
+
+		libraries[0] = libraries[0] with { LinuxPath = "changed.so" };
+
+		Assert.Throws<InvalidOperationException>(() => plan.GetVerifiedBitcodePaths());
+	}
+
+	/// <summary>
 	/// The verified native storage interface reads and writes the actual
 	/// C implementation at both optimization levels.
 	/// </summary>
