@@ -18,13 +18,14 @@ internal sealed class VerifiedModuleBoundaries
 {
 	private VerifiedModuleBoundaries(ImmutableDictionary<TypeIdentity, External> externalDeclarations,
 		ImmutableArray<Dispatch> dispatches, ImmutableDictionary<string, AbiSignaturePlan> runtime, External? console,
-		ImmutableDictionary<TypeIdentity, ForeignStorage> foreignGlobals)
+		ImmutableDictionary<TypeIdentity, ForeignStorage> foreignGlobals, ImmutableDictionary<TypeIdentity, MirScalarModulePlan.ImportedTarget> importedCallables)
 	{
 		ExternalDeclarations = externalDeclarations;
 		Dispatches = dispatches;
 		Runtime = runtime;
 		Console = console;
 		ForeignGlobals = foreignGlobals;
+		ImportedCallables = importedCallables;
 	}
 
 	internal sealed record External(PreparedFunctionSignature Declaration, AbiSignaturePlan Abi);
@@ -36,6 +37,7 @@ internal sealed class VerifiedModuleBoundaries
 	internal ImmutableDictionary<string, AbiSignaturePlan> Runtime { get; }
 	internal External? Console { get; }
 	internal ImmutableDictionary<TypeIdentity, ForeignStorage> ForeignGlobals { get; }
+	internal ImmutableDictionary<TypeIdentity, MirScalarModulePlan.ImportedTarget> ImportedCallables { get; }
 
 	/// <summary>
 	/// Resolve every represented boundary against its exact issued operation
@@ -52,7 +54,9 @@ internal sealed class VerifiedModuleBoundaries
 			cancellationToken.ThrowIfCancellationRequested();
 			if (signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax))
 			{
-				if (signature.IsExternalDeclaration)
+				if (signature.IsExternalDeclaration && (signature.CallableIdentity is not { } importedIdentity
+					|| !plan.ImportedTargets.TryGetValue(importedIdentity, out var imported) || !ReferenceEquals(imported.Declaration, signature) || runtime.ContainsKey(signature.EmissionName)
+					|| plan.Bodies.Any(body => body.Name == signature.EmissionName)))
 					throw new InvalidOperationException("Imported callable requires validated artifact authorization.");
 
 				continue;
@@ -184,7 +188,8 @@ internal sealed class VerifiedModuleBoundaries
 			var authorized = gap.Kind switch
 			{
 				PreparedModuleGapKind.ExternalBoundary => gap.Dependency is { } edge
-					&& external.ContainsKey(edge.Target) && plan.NativeTargets.ContainsKey(edge.Target),
+					&& (external.ContainsKey(edge.Target) && plan.NativeTargets.ContainsKey(edge.Target)
+						|| edge.Kind == PreparedDependencyKind.Call && plan.ImportedTargets.ContainsKey(edge.Target)),
 				PreparedModuleGapKind.ExternalStorage => gap.Dependency is { Kind: PreparedDependencyKind.GlobalStorage, Resolution: PreparedDependencyResolution.GlobalDeclaration } edge
 					&& foreignGlobals.TryGetValue(edge.Target, out var storage) && edge.Storage == storage.Declaration.Storage,
 				PreparedModuleGapKind.IndirectBoundary => gap.Dependency is { } edge
@@ -196,7 +201,7 @@ internal sealed class VerifiedModuleBoundaries
 				throw new InvalidOperationException($"Executable verification has unresolved module obligation: {gap.Kind}.");
 		}
 
-		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable());
+		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable(), plan.ImportedTargets);
 	}
 
 	/// <summary>

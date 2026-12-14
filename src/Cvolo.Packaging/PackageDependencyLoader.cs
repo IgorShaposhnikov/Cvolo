@@ -1,8 +1,10 @@
 using System.Text;
+using System.Security.Cryptography;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.FFI;
 using Cvolo.Core.Packages;
+using Cvolo.Core.AST.Base;
 
 namespace Cvolo.Packaging;
 
@@ -30,6 +32,38 @@ public sealed record ResolvedPackageArtifacts(
 	/// not of an arbitrary file already present in the extraction cache.
 	/// </summary>
 	public string? BitcodeFingerprint { get; internal init; }
+	internal PackageArtifactAuthorization? Authorization { get; init; }
+
+	/// <summary>
+	/// Registers the selected implementation and the archive-issued ABI
+	/// interface. A copied artifact cannot substitute metadata or identity.
+	/// </summary>
+	public void RegisterImplementation(BindingContext context)
+	{
+		if (GetImplementationInput() is not { } input)
+			return;
+
+		if (Authorization is not { } authorization || authorization.Input != input
+			|| authorization.ApiFingerprint != Convert.ToHexStringLower(SHA256.HashData(ApiMetadata.Serialize())))
+			throw new PackageException(PackageDiagnosticIds.ExtractedArtifactMismatch,
+				$"Package '{PackageId}@{Version}' has no matching archive interface receipt.");
+
+		GetVerifiedBitcodePath();
+		context.RegisterAuthorizedPackage(authorization);
+	}
+
+	internal static PackageArtifactAuthorization CaptureAuthorization(string packageId, string version, string archiveFingerprint,
+		string bitcodeFingerprint, string triple, PackageApiMetadata api)
+	{
+		var input = new PackageImplementationInput(packageId, version, archiveFingerprint, bitcodeFingerprint, triple, IntPtr.Size);
+		var contracts = api.GetAbiContracts(triple, IntPtr.Size) ?? new Dictionary<string, string>();
+		var plainCallableKeys = api.Units.SelectMany(unit => unit.Functions
+			.Where(function => function.GenericParameters.Count == 0 && function.Modifier is (null or SafetyTier.Safe)
+				&& !function.IsAssociated && !function.HasUnsafeBody && !function.HasExplicitNoAlias
+				&& function.Parameters.All(parameter => parameter.Default is null && !parameter.HasExplicitNoAlias))
+			.Select(function => BindingContext.CallableAbiContractKey(unit.Namespace, function.Name, function.Parameters.Select(parameter => parameter.Type))));
+		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys);
+	}
 
 	/// <summary>
 	/// Identifies the selected host implementation independently of its
@@ -206,7 +240,8 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 				packageId, locked.Resolved, objectPath, bitcodePath, apiMetadata, apiMetadata.NativeLibraries, templateUnits, [], UsesSourceFallback: false, sourceFiles, structLayouts, Convert.ToHexStringLower(archive.MerkleRootHash))
 			{
 				BitcodeFingerprint = bitcodeFingerprint,
-				NativeObjectFingerprint = objectFingerprint
+				NativeObjectFingerprint = objectFingerprint,
+				Authorization = ResolvedPackageArtifacts.CaptureAuthorization(packageId, locked.Resolved, Convert.ToHexStringLower(archive.MerkleRootHash), bitcodeFingerprint, triple, apiMetadata)
 			};
 		}
 		catch (CvlFormatException ex)

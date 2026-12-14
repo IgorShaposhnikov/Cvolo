@@ -6,6 +6,8 @@ using Cvolo.Core.Diagnostics;
 using Cvolo.Emitter.LLVM;
 using Cvolo.Syntax.Antlr;
 using Cvolo.Projects;
+using Cvolo.Packaging;
+using Cvolo.Core.Packages;
 using Cvolo.Tests.Shared;
 using LLVMSharp.Interop;
 
@@ -647,7 +649,7 @@ public sealed class MirScalarEmissionTests
 		using var generator = new CodeGenerator("verified-foreign-storage", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
 		var module = executable.GetVerifiedModule();
-		Assert.Equal(3, module.Boundaries.ForeignGlobals.Count);
+		Assert.Equal(4, module.Boundaries.ForeignGlobals.Count);
 		Assert.All(module.Boundaries.ForeignGlobals.Values, receipt =>
 		{
 			Assert.False(receipt.Declaration.DefinesStorage);
@@ -656,6 +658,9 @@ public sealed class MirScalarEmissionTests
 
 		var ir = generator.Emit(module, file);
 		Assert.Contains("@native_counter = external global i32", ir);
+		Assert.Contains("@native_flag = external global i8", ir);
+		Assert.Contains("mir_foreign_bool_read", ir);
+		Assert.Contains("mir_foreign_bool_store", ir);
 		Assert.Contains("@native_pointer = external global ptr", ir);
 		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
 		var directory = Directory.CreateTempSubdirectory("cvolo-verified-foreign-");
@@ -687,6 +692,97 @@ public sealed class MirScalarEmissionTests
 
 		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A stripped package is consumed through its archive-issued scalar
+	/// interface, linked to its real producer bitcode, never a local body.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleExecutesImportedScalar(string optimization)
+	{
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-package-");
+		try
+		{
+			var producer = Path.Combine(directory.FullName, "producer");
+			Directory.CreateDirectory(producer);
+			File.WriteAllText(Path.Combine(producer, "ScalarApi.cvlproj"), """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <AssemblyName>ScalarApi</AssemblyName>
+    <PackageId>ScalarApi</PackageId>
+    <Version>1.0.0</Version>
+  </PropertyGroup>
+</Project>
+""");
+			File.Copy(TestCases.PathOf("MirEmission/VerifiedImportedProducer.cvl"), Path.Combine(producer, "ScalarApi.cvl"));
+			var key = Path.Combine(directory.FullName, "signing.key");
+			File.WriteAllBytes(key, Enumerable.Range(0, 32).Select(value => (byte)value).ToArray());
+			var package = Path.Combine(directory.FullName, "ScalarApi.1.0.0.cvlib");
+			PackPipeline.Execute(producer, new PackOptions
+			{
+				OutputPath = package,
+				SigningKeyPath = key,
+				Targets = [TargetTriple.HostTriple()],
+				StripSource = true
+			});
+
+			var consumer = Path.Combine(directory.FullName, "consumer");
+			Directory.CreateDirectory(consumer);
+			var projectPath = Path.Combine(consumer, "Consumer.cvlproj");
+			File.WriteAllText(projectPath, """
+<Project Sdk="Cvolo.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>Consumer</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ScalarApi" Version="1.0.0" />
+  </ItemGroup>
+</Project>
+""");
+			var cache = new PackageCache(Path.Combine(directory.FullName, "cache"));
+			var installer = new PackageInstaller(cache);
+			installer.InstallFromFile(package);
+			var lockFile = new LockFile
+			{
+				Sources = [],
+				Packages = new Dictionary<string, LockedPackage>(StringComparer.OrdinalIgnoreCase)
+				{
+					["ScalarApi"] = new("1.0.0", LocalFeed.ComputeHash(package), new Dictionary<string, string>())
+				}
+			};
+			lockFile.Write(Path.Combine(consumer, "cvolo.lock.json"));
+			var artifact = Assert.Single(new PackageDependencyLoader(cache, installer).Load(ProjectManifest.Load(projectPath), lockFile));
+
+			using var generator = new CodeGenerator("verified-package", new TargetLayout());
+			var (executable, file) = Prepare("MirEmission/VerifiedImportedScalar.cvl", generator, imported: artifact);
+			var module = executable.GetVerifiedModule();
+			var imported = Assert.Single(module.Boundaries.ImportedCallables.Values);
+			var input = Assert.IsType<PackageImplementationInput>(artifact.GetImplementationInput());
+			Assert.Equal(input, imported.Authorization.Input);
+			module.ValidatePackageImplementations([input]);
+			Assert.Throws<InvalidOperationException>(() => module.ValidatePackageImplementations([input with { BitcodeFingerprint = "replacement" }]));
+			Assert.Throws<PackageException>(() => (artifact with { ApiMetadata = new PackageApiMetadata() }).RegisterImplementation(executable.Context));
+
+			using var unauthorized = new CodeGenerator("unauthorized-package", new TargetLayout());
+			var (uncheckedInput, _) = Prepare("MirEmission/VerifiedImportedScalar.cvl", unauthorized, imported: artifact, authorizeImport: false);
+			var original = unauthorized.Module.PrintToString();
+			Assert.Throws<InvalidOperationException>(() => uncheckedInput.GetVerifiedModule());
+			Assert.Equal(original, unauthorized.Module.PrintToString());
+
+			var ir = generator.Emit(module, file);
+			Assert.Contains("mir_imported_call", ir);
+			generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified-package", optimization, artifact.GetVerifiedBitcodePath()).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
 	}
 
 	/// <summary>
@@ -816,7 +912,8 @@ public sealed class MirScalarEmissionTests
 		return ir;
 	}
 
-	private static (PreparedExecutableCompilation Executable, CompilationContext File) Prepare(string fixture, CodeGenerator generator, bool includeTaggedBase = false)
+	private static (PreparedExecutableCompilation Executable, CompilationContext File) Prepare(string fixture, CodeGenerator generator, bool includeTaggedBase = false,
+		ResolvedPackageArtifacts? imported = null, bool authorizeImport = true)
 	{
 		var parser = new AntlrSyntaxParser();
 		var binder = new Binder();
@@ -867,6 +964,25 @@ public sealed class MirScalarEmissionTests
 				binder.Context.FileContexts.Add(declaration, source);
 				units.Add(declaration);
 			}
+		}
+
+		if (imported is not null)
+		{
+			foreach (var api in imported.ApiMetadata.CreateCompilationUnits(imported.PackageId, imported.Version))
+			{
+				units.Add(api);
+				binder.Context.FileContexts.Add(api, api.Context);
+				binder.Context.ExternalPackageUnits.Add(api);
+				binder.Context.RegisterPackageUnit(api.Context, imported.PackageId, imported.Version, imported.ArtifactFingerprint);
+				var contracts = imported.ApiMetadata.GetAbiContracts(binder.Context.NativeTargetDisplay, binder.Context.NativePointerBytes);
+				Assert.NotNull(contracts);
+				binder.Context.RegisterImportedAbiContracts(api.Context, contracts);
+			}
+
+			if (authorizeImport)
+				imported.RegisterImplementation(binder.Context);
+			else
+				binder.Context.RegisterPackageImplementation(Assert.IsType<PackageImplementationInput>(imported.GetImplementationInput()));
 		}
 
 		var prepared = binder.PrepareExecutableSources(units, parser, false);

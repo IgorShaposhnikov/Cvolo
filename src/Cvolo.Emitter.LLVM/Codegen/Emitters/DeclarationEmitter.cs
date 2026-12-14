@@ -255,7 +255,18 @@ internal sealed class DeclarationEmitter(
 					break;
 
 				case FunctionDeclarationSyntax function:
-					DeclareFunction(function, signature.EmissionName, signature.IsExternalDeclaration, signature.ForceExternalDefinition, signature.SelectedSymbol);
+					if (boundaries is not null && signature.IsExternalDeclaration)
+					{
+						if (signature.CallableIdentity is not { } identity || !boundaries.ImportedCallables.TryGetValue(identity, out var imported)
+							|| !ReferenceEquals(imported.Declaration, signature))
+							throw new InvalidOperationException("Verified imported callable has no exact interface receipt.");
+
+						DeclareImported(signature.EmissionName, imported.Abi);
+					}
+					else
+					{
+						DeclareFunction(function, signature.EmissionName, signature.IsExternalDeclaration, signature.ForceExternalDefinition, signature.SelectedSymbol);
+					}
 					break;
 
 				default:
@@ -285,6 +296,21 @@ internal sealed class DeclarationEmitter(
 
 			return receipt.Abi;
 		}
+	}
+
+	/// <summary>
+	/// Materializes only the authorized package ABI. The external
+	/// definition is supplied by the selected artifact at link time.
+	/// </summary>
+	private void DeclareImported(string name, AbiSignaturePlan abi)
+	{
+		var type = InternalAbiLowering.Build(codegen, abi);
+		var function = codegen.Module.AddFunction(name, type);
+		function.Linkage = LLVMLinkage.LLVMExternalLinkage;
+		codegen.Globals.Add(name, function);
+		codegen.FunctionTypes.Add(name, type);
+		codegen.FunctionReturnTypes.Add(name, abi.Return.SemanticType);
+		codegen.FunctionParameterTypes.Add(name, abi.Parameters.Select(parameter => parameter.SemanticType).ToList());
 	}
 
 	/// <summary>

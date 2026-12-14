@@ -270,6 +270,16 @@ public sealed class PreparedExecutableCompilation
 	/// </summary>
 	internal bool HasExternalUnits => !_externalUnits.IsEmpty;
 
+	internal bool HasUnauthorizedExternalUnits => _externalUnits.Any(unit => !_imports.AuthorizesPlainUnit(unit));
+
+	internal bool TryGetImportedCallableAuthorization(PreparedFunctionSignature signature, AbiSignaturePlan abi, out PackageArtifactAuthorization authorization)
+	{
+		authorization = null!;
+		return signature.IsExternalDeclaration && signature.Unit is { } unit && _externalUnits.Contains(unit)
+			&& signature.Declaration is FunctionDeclarationSyntax declaration
+			&& _imports.TryGetCallableAuthorization(unit, declaration, abi, out authorization);
+	}
+
 	/// <summary>
 	/// Final linker selection must retain the same implementation bytes
 	/// that were selected before semantic binding. This is not an effect proof.

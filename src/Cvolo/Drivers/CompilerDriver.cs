@@ -209,9 +209,9 @@ internal sealed class CompilerDriver(PackageCache packageCache) : ICompilerDrive
 		var effectiveStrictOption = strictOption || project.StrictOption;
 		try
 		{
-			foreach (var implementation in packageArtifacts.Select(artifact => artifact.GetImplementationInput()).OfType<PackageImplementationInput>())
+			foreach (var artifact in packageArtifacts)
 			{
-				binder.Context.RegisterPackageImplementation(implementation);
+				artifact.RegisterImplementation(binder.Context);
 			}
 
 			asts = binder.PrepareExecutableSources(asts, parser, effectiveStrictOption);

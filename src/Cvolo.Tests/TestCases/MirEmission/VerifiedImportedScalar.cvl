@@ -1,0 +1,9 @@
+/// <summary>
+/// Feature: A verified imported scalar call executes the selected package implementation.
+/// </summary>
+using ScalarApi;
+
+int main()
+{
+	return Advance(35) - 42;
+}

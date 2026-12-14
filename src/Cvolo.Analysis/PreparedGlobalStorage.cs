@@ -64,15 +64,15 @@ public sealed class PreparedGlobalStorage
 
 	/// <summary>
 	/// The foreign declaration is an interface, not a local definition.
-	/// The physical consumer currently supports scalar non-boolean and
-	/// raw-pointer objects without a separate storage adaptation.
+	/// The physical consumer supports scalar and raw-pointer objects.
+	/// Foreign boolean bytes require a dedicated load/store adapter.
 	/// </summary>
 	internal bool SupportsForeignTransport => IsForeign && !DefinesStorage && ExternalLinkage && !IsConstant
 		&& BoundInitializer is null && Storage.IsForeign && Storage.Type.Equals(Type.Identity)
-		&& Storage.ForeignLinkage is { IsByteBoolean: false } linkage
+		&& Storage.ForeignLinkage is { } linkage && linkage.IsByteBoolean == Type.Identity.Equals(TypeSymbol.Bool.Identity)
 		&& !string.IsNullOrEmpty(_library) && linkage.Library == _library && linkage.Symbol == NativeName
 		&& linkage.CallingConvention == (_callingConvention ?? "C")
-		&& (Cvolo.Analysis.Semantics.ScalarPrimitiveFacts.IsScalar(Type.Identity) && !Type.Identity.Equals(TypeSymbol.Bool.Identity)
+		&& (Cvolo.Analysis.Semantics.ScalarPrimitiveFacts.IsScalar(Type.Identity)
 			|| Type is RawPointerTypeSymbol);
 
 	/// <summary>

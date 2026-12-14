@@ -29,6 +29,15 @@ public sealed class VerifiedModule
 	public TargetContext Target => _preparation.Target;
 
 	/// <summary>
+	/// Retains the exact package implementation selection for final link validation.
+	/// The linker adapter must additionally validate the bytes it consumes.
+	/// </summary>
+	public void ValidatePackageImplementations(IEnumerable<PackageImplementationInput> implementations)
+	{
+		_preparation.ValidatePackageImplementations(implementations);
+	}
+
+	/// <summary>
 	/// Final managed admission for the currently supported closed domain.
 	/// The existing strict producer receipts, not newly lowered or copied
 	/// graphs, establish the identity of each executable member.
@@ -39,7 +48,7 @@ public sealed class VerifiedModule
 		cancellationToken.ThrowIfCancellationRequested();
 		preparation.ValidateForEmission();
 
-		if (!preparation.Target.IsLayoutSupported || preparation.HasExternalUnits)
+		if (!preparation.Target.IsLayoutSupported || preparation.HasUnauthorizedExternalUnits)
 			throw new InvalidOperationException("Executable verification requires a supported target and validated import boundaries.");
 
 		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary or PreparedModuleGapKind.ExternalStorage)))

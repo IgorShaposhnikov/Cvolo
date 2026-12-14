@@ -111,7 +111,8 @@ public static class ProjectReferenceArtifactLoader
 				projectKey)
 			{
 				BitcodeFingerprint = bitcodeFingerprint,
-				NativeObjectFingerprint = objectFingerprint
+				NativeObjectFingerprint = objectFingerprint,
+				Authorization = ResolvedPackageArtifacts.CaptureAuthorization(manifest.PackageId, manifest.Version, projectKey, bitcodeFingerprint, triple, apiMetadata)
 			};
 		}
 		catch (CvlFormatException ex)

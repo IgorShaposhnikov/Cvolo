@@ -1,5 +1,8 @@
 using System.Collections.Immutable;
 using Cvolo.Core.Diagnostics;
+using Cvolo.Analysis.ABI;
+using Cvolo.Core.AST.Base;
+using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis;
 
@@ -11,9 +14,35 @@ namespace Cvolo.Analysis;
 public sealed record PackageImplementationInput(string PackageId, string Version, string ArchiveFingerprint,
 	string BitcodeFingerprint, string TargetTriple, int PointerBytes);
 
+/// <summary>
+/// Archive-reader-issued interface receipt. No implementation-specific
+/// effect guarantees are carried across the package boundary.
+/// </summary>
+internal sealed class PackageArtifactAuthorization(PackageImplementationInput input, string apiFingerprint, IReadOnlyDictionary<string, string> abiContracts, IEnumerable<string> plainCallableKeys)
+{
+	internal PackageImplementationInput Input { get; } = input;
+	internal string ApiFingerprint { get; } = apiFingerprint;
+	internal ImmutableDictionary<string, string> AbiContracts { get; } = abiContracts.ToImmutableDictionary(StringComparer.Ordinal);
+	internal ImmutableHashSet<string> PlainCallableKeys { get; } = plainCallableKeys.ToImmutableHashSet(StringComparer.Ordinal);
+}
+
 public sealed partial class BindingContext
 {
 	private readonly Dictionary<string, PackageImplementationInput> _packageImplementations = new(StringComparer.OrdinalIgnoreCase);
+	private readonly Dictionary<string, PackageArtifactAuthorization> _packageAuthorizations = new(StringComparer.OrdinalIgnoreCase);
+
+	/// <summary>
+	/// Only the verified archive adapter may attach interface authority.
+	/// Registration of an ordinary implementation input is insufficient.
+	/// </summary>
+	internal void RegisterAuthorizedPackage(PackageArtifactAuthorization authorization)
+	{
+		RegisterPackageImplementation(authorization.Input);
+		if (_packageAuthorizations.TryGetValue(authorization.Input.PackageId, out var previous) && !ReferenceEquals(previous, authorization))
+			throw new InvalidOperationException("Package authorization cannot change during binding.");
+
+		_packageAuthorizations[authorization.Input.PackageId] = authorization;
+	}
 
 	/// <summary>
 	/// Registers the implementation selected by the package adapter before
@@ -53,6 +82,7 @@ public sealed partial class BindingContext
 		private readonly ImmutableDictionary<CompilationContext, string> _ownership;
 		private readonly ImmutableHashSet<CompilationContext> _layoutUnits;
 		private readonly ImmutableDictionary<string, PackageImplementationInput> _implementations;
+		private readonly ImmutableDictionary<string, PackageArtifactAuthorization> _authorizations;
 
 		internal PreparedImportContracts(BindingContext context)
 		{
@@ -62,6 +92,7 @@ public sealed partial class BindingContext
 			_layoutUnits = context._unitsRequiringProducerLayouts.ToImmutableHashSet<CompilationContext>(ReferenceEqualityComparer.Instance);
 			AbiContracts = context._importedAbiContracts.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
 			_implementations = context._packageImplementations.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase);
+			_authorizations = context._packageAuthorizations.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase);
 			foreach (var input in _implementations.Values)
 			{
 				if (_selected.TryGetValue(input.PackageId, out var producer)
@@ -71,6 +102,59 @@ public sealed partial class BindingContext
 		}
 
 		internal ImmutableDictionary<CompilationContext, IReadOnlyDictionary<string, string>> AbiContracts { get; }
+
+		/// <summary>
+		/// An API unit must belong to the archive-backed producer and use
+		/// its actual persisted ABI contracts, not caller-supplied substitutes.
+		/// </summary>
+		internal bool TryGetAuthorization(CompilationUnitSyntax unit, out PackageArtifactAuthorization authorization)
+		{
+			authorization = null!;
+			if (!_producers.TryGetValue(unit.Context, out var producer)
+				|| !_authorizations.TryGetValue(producer.PackageId, out var selected)
+				|| !_implementations.TryGetValue(producer.PackageId, out var implementation)
+				|| selected.Input != implementation || producer.Version != implementation.Version
+				|| !string.Equals(producer.ArtifactFingerprint, implementation.ArchiveFingerprint, StringComparison.OrdinalIgnoreCase)
+				|| !AbiContracts.TryGetValue(unit.Context, out var contracts)
+				|| !Matches(selected.AbiContracts, contracts))
+				return false;
+
+			authorization = selected;
+			return true;
+		}
+
+		internal bool TryGetCallableAuthorization(CompilationUnitSyntax unit, FunctionDeclarationSyntax declaration, AbiSignaturePlan abi,
+			out PackageArtifactAuthorization authorization)
+		{
+			var key = CallableAbiContractKey(unit.NamespaceDeclaration?.Name, declaration);
+			return TryGetAuthorization(unit, out authorization)
+				&& authorization.PlainCallableKeys.Contains(key) && IsPlainCallable(declaration)
+				&& authorization.AbiContracts.TryGetValue(key, out var expected)
+				&& abi.TryGetExternalContract(out var actual) && string.Equals(expected, actual, StringComparison.Ordinal);
+		}
+
+		/// <summary>
+		/// Until all imported declaration families have an exact interface
+		/// receipt, only plain function API units enter strict admission.
+		/// </summary>
+		internal bool AuthorizesPlainUnit(CompilationUnitSyntax unit)
+		{
+			if (!TryGetAuthorization(unit, out var authorization))
+				return false;
+
+			var members = unit.NamespaceDeclaration?.Members ?? unit.Members;
+			return members.All(member => member is FunctionDeclarationSyntax declaration && IsPlainCallable(declaration)
+				&& authorization.PlainCallableKeys.Contains(CallableAbiContractKey(unit.NamespaceDeclaration?.Name, declaration)));
+		}
+
+		private static bool IsPlainCallable(FunctionDeclarationSyntax declaration)
+		{
+			return !declaration.HasBody && declaration.GenericParameters.Count == 0
+				&& declaration.Modifier is (null or SafetyTier.Safe) && !declaration.IsAssociated
+				&& declaration.CallingConvention is null && declaration.Attributes.Count == 0
+				&& declaration.Visibility == Visibility.Public
+				&& declaration.Parameters.All(parameter => parameter.DefaultValue is null && parameter.ImportedDefault is null && parameter.Attributes.Count == 0);
+		}
 
 		/// <summary>
 		/// The linker must consume exactly the frozen selection. It still
@@ -93,7 +177,8 @@ public sealed partial class BindingContext
 		{
 			return Matches(_producers, context._packageProducers) && Matches(_selected, context._selectedProducers)
 				&& Matches(_ownership, context.UnitPackageIds) && _layoutUnits.SetEquals(context._unitsRequiringProducerLayouts)
-				&& Matches(AbiContracts, context._importedAbiContracts) && Matches(_implementations, context._packageImplementations);
+				&& Matches(AbiContracts, context._importedAbiContracts) && Matches(_implementations, context._packageImplementations)
+				&& Matches(_authorizations, context._packageAuthorizations);
 		}
 
 		private static bool Matches<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> expected, IReadOnlyDictionary<TKey, TValue> current) where TKey : notnull

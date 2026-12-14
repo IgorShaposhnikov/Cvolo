@@ -14,7 +14,11 @@ extern "C"
 	[ImportName("native_pointer")]
 	global int* NativePointer;
 
+	[ImportName("native_flag")]
+	global var bool Flag;
+
 	void native_bump_version();
+	bool native_read_flag();
 }
 
 [UnsafeBody]
@@ -33,6 +37,17 @@ int main()
 	Counter = 21;
 	if (*NativePointer != 21)
 		return 4;
+
+	if (!Flag)
+		return 5;
+
+	Flag = false;
+	if (native_read_flag())
+		return 6;
+
+	Flag = true;
+	if (!native_read_flag())
+		return 7;
 
 	return 0;
 }

@@ -577,7 +577,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						break;
 
 					case MirStore store:
-						Builder.BuildStore(Value(store.Value), places[store.Place]);
+						var stored = Value(store.Value);
+						if (IsForeignBoolean(store.Place))
+							stored = Builder.BuildZExt(stored, LLVMTypeRef.Int8, "mir_foreign_bool_store");
+
+						Builder.BuildStore(stored, places[store.Place]);
 						if (placeStates.TryGetValue(store.Place, out var storedState))
 							Builder.BuildStore(TransferredState(store.Value), storedState);
 
@@ -1424,7 +1428,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirFormDefault formation => FormDefault(formation.Type),
 				MirIsLive query => QueryLive(query),
 				MirCleanupValue cleanup => Builder.BuildLoad2(Lower(cleanup.Type), stagedSlots[cleanup.Invocation], "mir_cleanup_value"),
-				MirRead read => Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read"),
+				MirRead read => ReadPlace(read),
 				MirBorrow borrow => places[borrow.Place],
 				MirQualifyReference qualification => Value(qualification.Operand),
 				MirSliceView view => EmitSliceView(view),
@@ -1470,6 +1474,25 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirInvoke call => EmitInternalCall(call.Selection.Signature.Callable, call.Receiver is { } receiver ? places[receiver] : null, call.Arguments),
 				_ => throw new InvalidOperationException("Unsupported scalar MIR value escaped module admission.")
 			};
+		}
+
+		/// <summary>
+		/// The C object representation is a byte even though the MIR
+		/// scalar value uses an internal one-bit boolean register.
+		/// </summary>
+		bool IsForeignBoolean(MirPlaceId place)
+		{
+			return graph.Blocks[place.Block.Ordinal].Instructions[place.Ordinal] is MirGlobalAddress address
+				&& graph.GlobalStorage[address.Global].ForeignLinkage is { IsByteBoolean: true };
+		}
+
+		LLVMValueRef ReadPlace(MirRead read)
+		{
+			if (!IsForeignBoolean(read.Place))
+				return Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read");
+
+			var raw = Builder.BuildLoad2(LLVMTypeRef.Int8, places[read.Place], "mir_foreign_bool_read");
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, raw, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int8, 0), "mir_foreign_bool");
 		}
 
 		TypeIdentity ValueType(MirValueId id)
@@ -1710,6 +1733,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// </summary>
 		LLVMValueRef EmitInternalCall(TypeIdentity callable, LLVMValueRef? receiver, ImmutableArray<MirValueId> operands)
 		{
+			if (plan.ImportedTargets.TryGetValue(callable, out var imported))
+			{
+				if (receiver is not null)
+					throw new InvalidOperationException("Imported scalar call has an unexpected receiver.");
+
+				var name = imported.Declaration.EmissionName;
+				return Builder.BuildCall2(codegen.FunctionTypes[name], codegen.Globals[name], operands.Select(Value).ToArray(),
+					imported.Abi.Return.SemanticType.Identity.Equals(TypeSymbol.Void.Identity) ? "" : "mir_imported_call");
+			}
+
 			var target = plan.ByCallable[callable];
 			var arguments = new List<LLVMValueRef>();
 			if (receiver is { } address)
