@@ -84,6 +84,36 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// A nested detached struct crosses value ABI boundaries and uses
+	/// the physical field permutation rather than declaration ordinals.
+	/// Native execution independently checks the values after mutation.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void ScalarMirModuleRealizesDetachedStructTransport(string optimization)
+	{
+		const string fixture = "MirEmission/DetachedStructTransport.cvl";
+		var mir = Emit(fixture, true);
+		Assert.Contains("insertvalue", mir);
+		Assert.Contains("getelementptr", mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-struct-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
@@ -119,7 +149,7 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// A valid but unsupported aggregate root prevents all MIR module
+	/// A valid but unsupported reference root prevents all MIR module
 	/// emission. Neither a supported root nor a source fallback may
 	/// mutate LLVM before the whole-module admission completes.
 	/// </summary>
@@ -127,7 +157,7 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("MirEmission/UnsupportedAggregateRoot.cvl", generator);
+		var (executable, file) = Prepare("MirEmission/UnsupportedReferenceRoot.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());

@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: A valid reference body remains outside detached MIR
+/// physical emission. Whole-module admission must reject the module
+/// before emitting any definition or falling back to source.
+/// </summary>
+int main()
+{
+	return 0;
+}
+
+int Other(ref int value)
+{
+	return value;
+}

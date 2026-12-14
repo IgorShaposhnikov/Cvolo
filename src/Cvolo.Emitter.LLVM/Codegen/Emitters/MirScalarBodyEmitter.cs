@@ -11,7 +11,7 @@ using LLVMSharp.Interop;
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
 /// <summary>
-/// Realizes the admitted scalar MIR vocabulary. No source
+/// Realizes admitted scalar and detached inline-struct MIR operations. No source
 /// expression, local name, overload lookup or AST control-flow lowering
 /// is used. All branches, operands and phi incoming values are taken
 /// from the exact strict graph.
@@ -99,6 +99,14 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						places.Add(new MirPlaceId(block.Id, ordinal), locals[address.Local]);
 						break;
 
+					case MirFieldAddress field:
+						var receiver = (MirPlaceInstruction)graph.Blocks[field.Receiver.Block.Ordinal].Instructions[field.Receiver.Ordinal];
+						var physical = plan.Structures[receiver.Type].Fields[field.FieldOrdinal].PhysicalIndex;
+						var projection = Builder.BuildGEP2(Lower(receiver.Type), places[field.Receiver],
+							[LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0), LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physical)], "mir_field");
+						places.Add(new MirPlaceId(block.Id, ordinal), projection);
+						break;
+
 					case MirInitialize initialize:
 						Builder.BuildStore(Value(initialize.Value), locals[initialize.Local]);
 						break;
@@ -181,6 +189,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirDefaultConstant constant => EmitDefault(constant),
 				MirFormDefault formation => LLVMValueRef.CreateConstNull(Lower(formation.Type)),
 				MirRead read => Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read"),
+				MirStructValue structure => EmitStruct(structure),
 				MirIntegerConvert convert => ConvertInteger(Value(convert.Operand), convert.SourceType, convert.Type),
 				MirFloatingConvert convert => ConvertNumeric(Value(convert.Operand), convert.SourceType, convert.Type),
 				MirScalarUnary unary => EmitUnary(unary, Value(unary.Operand)),
@@ -188,6 +197,24 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirInvoke call => EmitCall(call),
 				_ => throw new InvalidOperationException("Unsupported scalar MIR value escaped module admission.")
 			};
+		}
+
+		/// <summary>
+		/// Field operands were evaluated in MIR order already. Insertion
+		/// uses only their declaration ordinals and the frozen physical
+		/// map, preserving the producer's evaluation and layout contracts.
+		/// </summary>
+		LLVMValueRef EmitStruct(MirStructValue structure)
+		{
+			var layout = plan.Structures[structure.Type];
+			var value = LLVMValueRef.CreateConstNull(Lower(structure.Type));
+			foreach (var field in structure.Fields)
+			{
+				var physical = layout.Fields[field.FieldOrdinal].PhysicalIndex;
+				value = Builder.BuildInsertValue(value, Value(field.Value), (uint)physical, "mir_field_value");
+			}
+
+			return value;
 		}
 
 		LLVMValueRef EmitCall(MirInvoke call)

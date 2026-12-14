@@ -12,7 +12,8 @@ double Combine(float fraction = 1.5f, int whole = -2, bool enabled = true)
 {
 	if (enabled)
 	{
-		return fraction + whole;
+		double widened = fraction;
+		return widened + whole;
 	}
 
 	return 0.0;

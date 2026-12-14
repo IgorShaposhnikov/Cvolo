@@ -184,6 +184,10 @@ At `fd3d4446abaff04e3dbf150d7e9c585e7cf073c8`, the isolated whole-module MIR con
 
 Extend O0/O3 differential tests with retained numeric boundary/default fixtures and signed-zero/default coverage; NaN and signed/unsigned range failures must take the fatal edge. Move the whole-module rejection fixture to an unsupported aggregate root. No production cutover, aggregate/reference/owner coverage or final VerifiedModule claim. Build/tests not run.
 
+## M5 detached inline struct MIR emission
+
+At `6262b185c67eb149a799fc1183177a96436b74a5`, direct scalar graph execution did not support nominal aggregate transport. Admit only finite copyable struct shapes recursively containing scalar or other such struct fields, without destructor, references, owning children or tagged/array storage. Capture field type demand in physical preparation, cross-check each graph's logical field slots against the exact semantic registration and frozen layout plan, and retain the plan by nominal identity in the whole-module admission product. Field GEP and struct construction use declaration-to-physical slot mapping directly; initializer operands remain in their evaluated MIR order. Existing independent LLVM size, alignment and offset checks and prepared direct ABI are retained. Add native O0/O3 differential fixture for reordered byte/int fields, nested aggregates, by-value return and parameter transport and mutation. A reference-bearing root still prevents the entire isolated route from emitting. No production cutover or ownership change. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.
