@@ -1134,8 +1134,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var recipe = graph.DropRecipes[type];
 			if (ArrayState(type) is { } array)
 			{
-				var destructor = graph.DropRecipes[array.Element].Single(step => step.Kind == MirDropStepKind.InvokeDestructor).Callable!;
-				DropArray(array, address, state, destructor);
+				DropArray(array, address, state);
 				return;
 			}
 
@@ -1206,11 +1205,6 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], [address], "");
 		}
 
-		void DropLeaf(LLVMValueRef address, LLVMValueRef state, TypeIdentity destructor)
-		{
-			GuardOwner(state, () => InvokeDestructor(destructor, address));
-		}
-
 		/// <summary>
 		/// Materialize only live elements of a partially available array.
 		/// Inactive transport bytes are neutral; their availability is
@@ -1256,9 +1250,11 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 		/// <summary>
 		/// Reverse logical slots with a bounded physical loop. Inactive
-		/// payload bytes are not read or passed to a destructor.
+		/// payload bytes are not read or passed to a destructor. A live
+		/// element uses its verified whole-owner recipe, including active
+		/// variant selection rather than an assumed single destructor.
 		/// </summary>
-		void DropArray(OwnershipArrayStatePlan array, LLVMValueRef address, LLVMValueRef state, TypeIdentity destructor)
+		void DropArray(OwnershipArrayStatePlan array, LLVMValueRef address, LLVMValueRef state)
 		{
 			var entry = Builder.InsertBlock;
 			var check = function.AppendBasicBlock("mir_drop_array_check");
@@ -1272,7 +1268,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			Builder.PositionAtEnd(body);
 			var index = Builder.BuildSub(remaining, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 1));
 			var element = Builder.BuildGEP2(Lower(array.Type), address, [zero, index], "mir_drop_element");
-			DropLeaf(element, SlotState(array.Type, state, index), destructor);
+			GuardOwner(SlotState(array.Type, state, index), () => DropWhole(array.Element, element));
 			var repeat = Builder.InsertBlock;
 			Builder.BuildBr(check);
 			remaining.AddIncoming([index], [repeat], 1);

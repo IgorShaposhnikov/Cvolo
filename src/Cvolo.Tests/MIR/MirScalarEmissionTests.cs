@@ -321,6 +321,76 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// An available array element can be an empty or owning tagged value.
+	/// Only the active resource payload is destroyed; a moved slot is
+	/// skipped before reading its discriminator.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleTransfersWholeTaggedArrayElements(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-tagged-array", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/TaggedArrayOwnerTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var forward = Assert.Single(module.Plan.Bodies, body => body.Graph.Signature.ReturnArrayState is not null
+			&& body.Graph.Signature.Parameters.Any(parameter => parameter.ArrayState is not null));
+		Assert.Equal(4, forward.Abi.Return.OwnershipState!.Extent);
+		Assert.Equal(forward.Abi.Return.OwnershipState, Assert.Single(forward.Abi.Parameters).OwnershipState);
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_drop_array_check", ir);
+		Assert.Contains("mir_drop_active_variant", ir);
+		Assert.Contains("mir_move_live_slot", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-tagged-array-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Both full and partial callers select the same concrete generic
+	/// transport. Another element layout gets a different ABI identity.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleRetainsConcreteGenericArrayTransport(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-generic-array", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/GenericPartialArrayTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var relays = module.Plan.Bodies.Where(body => body.Graph.Signature.ReturnArrayState is not null
+			&& body.Graph.Signature.Parameters.Any(parameter => parameter.ArrayState is not null)).ToArray();
+		Assert.Equal(2, relays.Length);
+		Assert.NotEqual(relays[0].Abi.Identity, relays[1].Abi.Identity);
+		Assert.All(relays, relay =>
+		{
+			Assert.Equal(2, relay.Abi.Return.OwnershipState!.Extent);
+			Assert.Equal(relay.Abi.Return.OwnershipState, Assert.Single(relay.Abi.Parameters).OwnershipState);
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_move_live_slot", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-generic-array-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Nested projections and tagged replacements preserve independent
 	/// destruction obligations and the declared cleanup order.
 	/// </summary>

@@ -638,6 +638,38 @@ internal sealed class MirScalarModulePlan
 			&& recipe.All(step => step.Kind is not (MirDropStepKind.SelectField or MirDropStepKind.SelectActiveVariant or MirDropStepKind.RequiresChildAuthority));
 	}
 
+	/// <summary>
+	/// Direct array slots carry one availability bit for a whole element.
+	/// Tagged elements may select different complete payloads without
+	/// introducing independent field state into the array transport.
+	/// Other nested owning aggregates retain their separate admission gate.
+	/// </summary>
+	private static bool IsWholeArrayElement(MirBody graph, TypeIdentity type)
+	{
+		if (IsLeafOwner(graph, type))
+			return true;
+
+		if (!MirTypeContracts.IsOwned(type, graph.StorageShapes)
+			|| !graph.DropRecipes.TryGetValue(type, out var recipe)
+			|| recipe.Any(step => step.Kind is MirDropStepKind.RequiresChildAuthority or MirDropStepKind.ReverseArraySlots))
+			return false;
+
+		return graph.StorageShapes.GetValueOrDefault(type) switch
+		{
+			HirOptionShape { IsNpo: false } option => SupportsPayload(option.Payload),
+			HirResultShape result => SupportsPayload(result.Ok.Payload) && SupportsPayload(result.Err.Payload),
+			HirUnionShape union => union.Variants.All(variant => SupportsPayload(variant.Type)),
+			_ => false
+		};
+
+		bool SupportsPayload(TypeIdentity payload)
+		{
+			return payload.Equals(TypeSymbol.Void.Identity)
+				|| HirCopyableCallValue.SupportsDetachedStorage(payload, graph.StorageShapes)
+				|| IsWholeArrayElement(graph, payload);
+		}
+	}
+
 	private static bool IsSupportedOwner(MirBody graph, TypeIdentity type)
 	{
 		if (!MirTypeContracts.IsOwned(type, graph.StorageShapes))
@@ -645,7 +677,7 @@ internal sealed class MirScalarModulePlan
 
 		return graph.StorageShapes.GetValueOrDefault(type) switch
 		{
-			HirArrayShape array => array.Extent > 0 && IsLeafOwner(graph, array.Element),
+			HirArrayShape array => array.Extent > 0 && IsWholeArrayElement(graph, array.Element),
 			HirStructShape structure => structure.Fields.All(field => SupportsCompletePayload(field.Type))
 				&& (structure.Destructor is null || HasChildAuthority(type)),
 			HirOptionShape { IsNpo: false } option => SupportsCompletePayload(option.Payload),
@@ -682,7 +714,7 @@ internal sealed class MirScalarModulePlan
 				&& graph.Blocks[field.Receiver.Block.Ordinal].Instructions[field.Receiver.Ordinal] is MirPlaceInstruction receiver
 				&& graph.StorageShapes.GetValueOrDefault(receiver.Type) is HirStructShape { Destructor: null }
 				&& SupportsOwnerPlace(graph, field.Receiver),
-			MirIndexAddress index => IsLeafOwner(graph, index.Type)
+			MirIndexAddress index => IsWholeArrayElement(graph, index.Type)
 				&& graph.Blocks[index.Receiver.Block.Ordinal].Instructions[index.Receiver.Ordinal] is MirLocalAddress,
 			_ => false
 		};

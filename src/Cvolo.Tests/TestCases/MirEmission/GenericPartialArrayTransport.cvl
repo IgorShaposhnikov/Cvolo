@@ -1,0 +1,76 @@
+/// <summary>
+/// Feature: Concrete generic direct array ABI transports holes and full
+/// state with the same specialization while preserving destruction order.
+/// </summary>
+global var int trace = 0;
+
+struct Resource<T>
+{
+	int Id;
+	T Data;
+}
+
+extension Resource<T>
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+Resource<T>[2] Relay<T>(Resource<T>[2] items)
+{
+	return items;
+}
+
+int main()
+{
+	{
+		var Resource<int>[2] partial =
+		{
+			Resource<int> { Id: 1, Data: 10 },
+			Resource<int> { Id: 2, Data: 20 }
+		};
+		{
+			Resource<int> taken = partial[1];
+		}
+
+		var Resource<int>[2] received = Relay<int>(partial);
+		if (!received.IsLive(0) || received.IsLive(1))
+		{
+			return 1;
+		}
+
+		var Resource<int>[2] full =
+		{
+			Resource<int> { Id: 3, Data: 30 },
+			Resource<int> { Id: 4, Data: 40 }
+		};
+		var Resource<int>[2] receivedFull = Relay<int>(full);
+		if (!receivedFull.IsLive(0) || !receivedFull.IsLive(1))
+		{
+			return 2;
+		}
+	}
+
+	if (trace != 2431)
+	{
+		return 3;
+	}
+
+	trace = 0;
+	{
+		var Resource<long>[2] wide =
+		{
+			Resource<long> { Id: 5, Data: 50L },
+			Resource<long> { Id: 6, Data: 60L }
+		};
+		var Resource<long>[2] receivedWide = Relay<long>(wide);
+		if (!receivedWide.IsLive(0) || !receivedWide.IsLive(1))
+		{
+			return 4;
+		}
+	}
+
+	return trace == 65 ? 0 : 5;
+}
