@@ -534,10 +534,47 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("MirEmission/UnrepresentedAggregateGlobal.cvl", generator);
+		var (executable, file) = Prepare("MirEmission/ForeignNestedBooleanStorage.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Static aggregate formation has its own semantic root, even if
+	/// no executable body mentions the aggregate type or storage.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleAdmitsIndependentStaticAggregateDefinitions(string optimization)
+	{
+		using var generator = new CodeGenerator("verified-static-root", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/UnrepresentedAggregateGlobal.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Equal(3, module.Demand.Globals.Length);
+		Assert.All(module.Demand.Globals, global =>
+		{
+			Assert.True(global.SupportsDetachedStaticDefinition(module.PhysicalContracts));
+			Assert.DoesNotContain(module.Plan.Bodies, body => body.Graph.StorageShapes.ContainsKey(global.Type.Identity));
+		});
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("@Unused", ir);
+		Assert.Contains("@Nested", ir);
+		Assert.Contains("@Repeated", ir);
+		Assert.Contains("i32 1, i32 2", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+
+		var directory = Directory.CreateTempSubdirectory("cvolo-static-root-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
 	}
 
 	/// <summary>
@@ -575,7 +612,6 @@ public sealed class MirScalarEmissionTests
 	/// can be converted into an executable capability.
 	/// </summary>
 	[Theory]
-	[InlineData("MirEmission/UnrepresentedAggregateGlobal.cvl")]
 	[InlineData("MirEmission/ConflictingRuntimeDeclaration.cvl")]
 	[InlineData("MirEmission/ForeignNestedBooleanStorage.cvl")]
 	public void VerifiedModuleRejectsOpenOrUnsupportedDemand(string fixture)

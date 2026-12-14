@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Constants;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
@@ -66,6 +68,57 @@ public sealed class PreparedGlobalStorage
 	internal CompilationUnitSyntax? EmissionUnit { get; }
 	internal bool IsPublic => _visibility == Visibility.Public;
 	internal HirGlobalInitializer? BoundInitializer => _boundInitializer;
+
+	/// <summary>
+	/// Admit a static definition independently of function-local HIR
+	/// storage shapes. The bound formation remains the value authority;
+	/// only finite detached storage with exact physical receipts is
+	/// supported here. No reference or resource proof is synthesized.
+	/// </summary>
+	internal bool SupportsDetachedStaticDefinition(PreparedPhysicalContracts physical)
+	{
+		if (!DefinesStorage || IsForeign || BoundInitializer is not { } initializer
+			|| initializer.Storage != Storage || !initializer.MatchesStorage(Type, physical.Target.PointerBytes * 8)
+			|| initializer.Callable is not null)
+			return false;
+
+		var active = new HashSet<TypeIdentity>();
+		var verified = new HashSet<TypeIdentity>();
+		return Visit(Type);
+
+		bool Visit(TypeSymbol type)
+		{
+			if (type.Identity.IsDependent || !physical.TryGetStorage(type.Identity, out var receipt)
+				|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } layout)
+				return false;
+
+			if (verified.Contains(type.Identity))
+				return true;
+
+			if (!active.Add(type.Identity))
+				return false;
+
+			var valid = ScalarPrimitiveFacts.IsScalar(type.Identity) || (type switch
+			{
+				EnumTypeSymbol enumeration => Visit(enumeration.StorageType),
+				ArrayTypeSymbol { Size: > 0 } array => Visit(array.ElementType),
+				StructTypeSymbol { IsLayoutComplete: true, HasDestructor: false, IsCanonicalFormatter: false } structure
+					=> physical.TryGetStructFields(structure, out var fields)
+						&& receipt.Structure is { } plan && plan.Size == layout.Size && plan.Alignment == layout.Alignment
+						&& plan.Fields.Count == fields.Length && fields.All(field => Visit(field.Type)),
+				UnionTypeSymbol { IsCanonicalOption: true, IsNpoEligible: false, IsUnsafe: false, IsLayoutComplete: true } union
+					=> receipt.Union is { Representation: UnionRepresentation.Tagged } && union.NoneVariant is not null
+						&& union.Fields.All(field => field.IsVoidVariant || Visit(field.Type)),
+				_ => false
+			});
+
+			active.Remove(type.Identity);
+			if (valid)
+				verified.Add(type.Identity);
+
+			return valid;
+		}
+	}
 
 	/// <summary>
 	/// The foreign declaration is an interface, not a local definition.

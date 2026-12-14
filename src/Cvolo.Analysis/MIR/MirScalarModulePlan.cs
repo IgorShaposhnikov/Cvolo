@@ -197,7 +197,18 @@ internal sealed class MirScalarModulePlan
 			var graph = compilation.Dependencies.Nodes.Select(node => node.Graph)
 				.FirstOrDefault(candidate => SupportsStaticType(candidate, identity)
 					|| global.IsForeign && nativeObjectTypes.Contains(identity) && candidate.StorageShapes.ContainsKey(identity));
-			if (graph is null || !CaptureType(graph, identity, new HashSet<TypeIdentity>()))
+			if (graph is not null)
+			{
+				if (!CaptureType(graph, identity, new HashSet<TypeIdentity>()))
+					throw new InvalidOperationException("Aggregate global disagrees with its represented concrete storage shape.");
+
+				continue;
+			}
+
+			// Static formation is a distinct semantic root. An unused
+			// definition must not require an unrelated executable body to
+			// manufacture its storage contract.
+			if (!global.SupportsDetachedStaticDefinition(compilation.PhysicalContracts))
 				throw new InvalidOperationException("Aggregate global has no admitted concrete storage shape.");
 		}
 
