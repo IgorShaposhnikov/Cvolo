@@ -168,6 +168,12 @@ At `718b5d7170b2af34c47158a883a9c8e4e942b895`, the prepared callable schedule re
 
 At `08370dde24354158214427f16801b03aa56cf817`, transport sharing does not cover definition-only noalias evidence. Retain the existing explicit and inferred attribute plans per exact selected callable symbol, with separate definition/declaration views and native ABI parameter-position agreement. Only a symbol in local definition demand receives a prepared definition receipt. The declaration view excludes inferred definition-only attributes. LLVM consumes these snapshots for represented scheduled symbols after the existing stale-product check; unrepresented requests retain the previous source-adapter behavior. Test two same-signature implementations with different inferred evidence, declaration stripping, substituted symbol and changed evidence. The receipts preserve current analysis decisions, not an independent full audit of source noalias inference or per-guarantee artifact trust. Build/tests not run.
 
+## M5 first physical MIR body consumer
+
+At `90b5b9462eff1066f6523d6b2ce0734e7f09426a`, LLVM had no MIR instruction consumer. Add a whole-module, internal parity route using exact issued root graphs, closed local call receipts and prepared physical transport. Preflight rejects unsupported module demand before any LLVM mutation. The existing declaration and physical target/ABI checks remain shared. Realize integer/boolean constants, storage, typed SSA operands and block parameters, direct calls, selected unary/binary operations, explicit integer guards, traps, branches and returns. Phi incoming values come only from the actual edge arguments; no AST body traversal, inferred source branching or overload lookup. All module roots take one route, never a per-body fallback.
+
+Add managed LLVM verification and structural IR expectations for loop, short circuit, direct calls and integer division trap; reject an unsupported floating root before emitting any module definition. This is an internal differential entry point only: CLI and Pack do not yet use it. No debug/package/global/aggregate/reference/owner/native/generated body admission, no complete native execution parity, no final VerifiedModule claim. Build and tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

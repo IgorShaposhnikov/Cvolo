@@ -854,6 +854,84 @@ public sealed class CompilerHarnessTests
 		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
 	}
 
+	/// <summary>
+	/// A closed integer module uses the exact MIR branch/phi/call/guard
+	/// graph, including loop-local storage, without entering AST body emission.
+	/// </summary>
+	[Fact]
+	public void ScalarMirModuleRealizesCheckedControlFlow()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			int Accumulate(int limit)
+			{
+				var int total = 0;
+				var int i = 0;
+				while (i < limit)
+				{
+					total = total + i;
+					i = i + 1;
+				}
+
+				return total;
+			}
+
+			bool Valid(int value)
+			{
+				return value > 0 && value < 10;
+			}
+
+			int main()
+			{
+				int value = Accumulate(4);
+				if (Valid(value))
+				{
+					return value / 2 - 3;
+				}
+
+				return 1;
+			}
+			""", "scalar-mir-module.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		using var generator = new Cvolo.Emitter.LLVM.CodeGenerator("scalar-mir", new Cvolo.Emitter.LLVM.TargetLayout());
+		var ir = generator.EmitScalarMirForParity(executable, file);
+		generator.Module.Verify(LLVMSharp.Interop.LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		Assert.Contains("mir_prologue", ir);
+		Assert.Contains("phi i1", ir);
+		Assert.Contains("call i32", ir);
+		Assert.Contains("sdiv i32", ir);
+		Assert.Contains("call void @llvm.trap()", ir);
+		Assert.Contains("unreachable", ir);
+	}
+
+	/// <summary>
+	/// Unsupported demand in one root prevents all MIR module emission.
+	/// Neither a supported root nor a source fallback may mutate LLVM.
+	/// </summary>
+	[Fact]
+	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int main() { return 0; } double Other(double value) { return value + 1.0; }", "scalar-mir-rejection.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		using var generator = new Cvolo.Emitter.LLVM.CodeGenerator("scalar-mir-rejection", new Cvolo.Emitter.LLVM.TargetLayout());
+		var original = generator.Module.PrintToString();
+		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
 	[Fact]
 	public void ProcessResultPreservesExitCodeAndOutput()
 	{
