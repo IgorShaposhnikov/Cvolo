@@ -1,3 +1,5 @@
+using Cvolo.Analysis;
+using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Collections;
 using Cvolo.Analysis.Symbols.Structs;
@@ -17,7 +19,8 @@ namespace Cvolo.Emitter.LLVM.Codegen.TypeLowering;
 /// <c>bool -&gt; i1</c> choice is retained; native-sized integers (<c>nint</c>/<c>nuint</c>) are
 /// lowered to the target pointer width supplied at construction time.
 /// </remarks>
-internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTypeRef> llvmStructTypes, int nativePointerBits)
+internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTypeRef> llvmStructTypes, int nativePointerBits,
+	Func<PreparedPhysicalContracts?>? verifiedPhysical = null)
 {
 	/// <summary>
 	/// LLVM aggregate representations belonging to canonical semantic declarations.
@@ -38,6 +41,21 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 	/// The compiler owns this representation; source code never observes the fields.
 	/// </summary>
 	private LLVMTypeRef _formatterType = default;
+
+	/// <summary>
+	/// The verified route uses the selected representation, not a new
+	/// eligibility decision over the mutable union declaration.
+	/// </summary>
+	private bool IsNullPointerUnion(UnionTypeSymbol union)
+	{
+		if (verifiedPhysical?.Invoke() is not { } physical)
+			return union.IsNpoEligible;
+
+		if (!physical.TryGetUnionPlan(union, out var plan))
+			throw new InvalidOperationException($"Verified union '{union.Name}' has no representation receipt.");
+
+		return plan.Representation == UnionRepresentation.NullPointer;
+	}
 
 	/// <summary>
 	/// Lowers a semantic type to its current internal LLVM representation.
@@ -68,7 +86,7 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 			return LLVMTypeRef.CreateArray(Lower(arr.ElementType), (uint)arr.Size);
 
 		// NPO-eligible unions use the nullable-pointer representation selected by semantic analysis.
-		if (t is UnionTypeSymbol union && union.IsNpoEligible)
+		if (t is UnionTypeSymbol union && IsNullPointerUnion(union))
 			return LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 
 		// Enums use the same LLVM storage type as their declared backing type.
@@ -99,7 +117,20 @@ internal sealed class LlvmTypeLowering(IReadOnlyDictionary<TypeIdentity, LLVMTyp
 			{
 				if (_formatterType.Handle == 0)
 				{
-					_formatterType = LLVMTypeRef.CreateStruct(formatter.StorageFields.Select(field => Lower(field.Type)).ToArray(), false);
+					IReadOnlyList<StructFieldSymbol> fields;
+					if (verifiedPhysical?.Invoke() is { } physical)
+					{
+						if (!physical.TryGetStructFields(formatter, out var captured))
+							throw new InvalidOperationException("Verified Formatter has no physical field receipt.");
+
+						fields = captured;
+					}
+					else
+					{
+						fields = formatter.StorageFields;
+					}
+
+					_formatterType = LLVMTypeRef.CreateStruct(fields.Select(field => Lower(field.Type)).ToArray(), false);
 				}
 
 				return _formatterType;

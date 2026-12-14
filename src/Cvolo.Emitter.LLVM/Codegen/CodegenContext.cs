@@ -48,7 +48,8 @@ internal sealed class CodegenContext
 		// size/alignment and native-delegate storage must not retain the old 64-bit-only
 		// assumptions when a 32-bit target data layout is selected.
 		NativePointerBits = TargetLayout.ResolvePointerBits(module.DataLayout);
-		Types = new LlvmTypeLowering(LlvmStructTypes, NativePointerBits);
+		Types = new LlvmTypeLowering(LlvmStructTypes, NativePointerBits, () => IsVerifiedEmission
+			? VerifiedPhysicalContracts ?? throw new InvalidOperationException("Verified emission has no physical contracts.") : null);
 		AggregateLayout = new AggregateLayout(() => BindingContext?.LayoutService, () => PhysicalContracts, () => IsVerifiedEmission);
 	}
 

@@ -60,7 +60,8 @@ internal sealed class VerifiedModuleBoundaries
 		var external = ImmutableDictionary.CreateBuilder<TypeIdentity, External>();
 		var dispatches = ImmutableArray.CreateBuilder<Dispatch>();
 		var localDefinitions = ImmutableDictionary.CreateBuilder<TypeIdentity, LocalDefinition>();
-		var reservedRuntime = CaptureReservedRuntime(preparation);
+		var reservedRuntime = preparation.PhysicalContracts.ReservedRuntimeAbi.ToImmutableDictionary(pair => pair.Key,
+			pair => pair.Value ?? throw new InvalidOperationException($"Reserved runtime function '{pair.Key}' has no exact target ABI."), StringComparer.Ordinal);
 		var runtime = CaptureRuntime(preparation, plan, reservedRuntime);
 		foreach (var signature in preparation.VerifiedDemand.Signatures)
 		{
@@ -266,33 +267,6 @@ internal sealed class VerifiedModuleBoundaries
 		}
 
 		return new VerifiedModuleBoundaries(external.ToImmutable(), dispatches.ToImmutable(), runtime, console, foreignGlobals.ToImmutable(), plan.ImportedTargets, exports.ToImmutable(), localDefinitions.ToImmutable(), sdkContracts.ToImmutable());
-	}
-
-	/// <summary>
-	/// Preserve the existing hosted runtime linkage contract independently
-	/// of whether the verified body schedule requires implicit declarations.
-	/// The 32-bit size parameter is target-width, not the old i64 adapter.
-	/// No entry from this inventory is emitted merely because it is reserved.
-	/// </summary>
-	private static ImmutableDictionary<string, AbiSignaturePlan> CaptureReservedRuntime(PreparedExecutableCompilation preparation)
-	{
-		var size = preparation.Target.PointerBytes == 8 ? TypeSymbol.ULong : TypeSymbol.UInt;
-		var result = ImmutableDictionary.CreateBuilder<string, AbiSignaturePlan>(StringComparer.Ordinal);
-		Add("malloc", TypeSymbol.String, [size]);
-		Add("free", TypeSymbol.Void, [TypeSymbol.String]);
-		Add("puts", TypeSymbol.Int, [TypeSymbol.String]);
-		Add("exit", TypeSymbol.Void, [TypeSymbol.Int]);
-		Add("memset", TypeSymbol.String, [TypeSymbol.String, TypeSymbol.Int, size]);
-		return result.ToImmutable();
-
-		void Add(string name, TypeSymbol returnType, TypeSymbol[] parameters)
-		{
-			if (!preparation.Context.AbiPlans.TryGetSignature(returnType, parameters, AbiSignatureKind.Native, null, false, out var abi)
-				|| !ReferenceEquals(abi.Target, preparation.Target))
-				throw new InvalidOperationException($"Reserved runtime function '{name}' has no exact target ABI.");
-
-			result.Add(name, abi);
-		}
 	}
 
 	/// <summary>

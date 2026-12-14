@@ -942,6 +942,8 @@ public sealed class MirScalarEmissionTests
 		Assert.Equal(4, module.Target.PointerBytes);
 		Assert.Equal(2, module.Boundaries.Runtime.Count);
 		var allocator = module.Boundaries.Runtime["malloc"];
+		Assert.Same(executable.PhysicalContracts.ReservedRuntimeAbi["malloc"], allocator);
+		Assert.Same(executable.PhysicalContracts.ReservedRuntimeAbi["free"], module.Boundaries.Runtime["free"]);
 		Assert.Same(Cvolo.Analysis.Symbols.Base.TypeSymbol.UInt, Assert.Single(allocator.Parameters).SemanticType);
 		Assert.Throws<InvalidOperationException>(() => module.ValidateFreestanding());
 
@@ -1909,6 +1911,25 @@ public sealed class MirScalarEmissionTests
 
 		var ir = generator.Emit(module, file);
 		Assert.Contains("mir_prologue", ir);
+	}
+
+	/// <summary>
+	/// Runtime reservation is a preparation contract even when the
+	/// verified module needs no compiler-owned hosted runtime calls.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRetainsReservedRuntimeWithoutEmittingIt()
+	{
+		using var generator = new CodeGenerator("verified-reserved-runtime", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/ScalarControlFlow.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var reserved = module.PhysicalContracts.ReservedRuntimeAbi;
+
+		Assert.Same(executable.PhysicalContracts.ReservedRuntimeAbi, reserved);
+		Assert.Equal(5, reserved.Count);
+		Assert.All(reserved.Values, plan => Assert.Same(module.Target, Assert.IsType<Cvolo.Analysis.ABI.AbiSignaturePlan>(plan).Target));
+		Assert.Empty(module.Boundaries.Runtime);
+		Assert.DoesNotContain("@malloc(", generator.Emit(module, file));
 	}
 
 	/// <summary>

@@ -137,7 +137,7 @@ public sealed class VerifiedModule
 			throw new InvalidOperationException("Executable verification has unresolved local module obligations.");
 
 		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts
-			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts)
+			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts || preparation.PhysicalContracts.HasUnavailableRuntimeContracts)
 			throw new InvalidOperationException("Executable verification has unavailable physical contracts.");
 
 		if (preparation.VerifiedDemand.Globals.Any(global => !global.DefinesStorage && !global.SupportsForeignTransport && !SdkInterfaceReceipt.TryCaptureStorage(preparation, global, true, out _)))
