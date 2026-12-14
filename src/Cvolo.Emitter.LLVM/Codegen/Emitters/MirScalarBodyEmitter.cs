@@ -11,7 +11,7 @@ using LLVMSharp.Interop;
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
 /// <summary>
-/// Realizes admitted scalar and detached aggregate MIR operations. No source
+/// Realizes admitted scalar, detached aggregate and borrowed MIR operations. No source
 /// expression, local name, overload lookup or AST control-flow lowering
 /// is used. All branches, operands and phi incoming values are taken
 /// from the exact strict graph.
@@ -99,6 +99,17 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 						places.Add(new MirPlaceId(block.Id, ordinal), locals[address.Local]);
 						break;
 
+					case MirDereferenceAddress dereference:
+						places.Add(new MirPlaceId(block.Id, ordinal), Value(dereference.Reference));
+						break;
+
+					case MirSliceAddress sliceAddress:
+						var data = Builder.BuildExtractValue(Value(sliceAddress.Slice), 0, "mir_slice_data");
+						var checkedIndex = IndexNormalizer.ToI32AfterBoundsCheck(Builder, Value(sliceAddress.Index));
+						var sliceElement = Builder.BuildGEP2(Lower(sliceAddress.Type), data, [checkedIndex], "mir_slice_element");
+						places.Add(new MirPlaceId(block.Id, ordinal), sliceElement);
+						break;
+
 					case MirFieldAddress field:
 						var receiver = (MirPlaceInstruction)graph.Blocks[field.Receiver.Block.Ordinal].Instructions[field.Receiver.Ordinal];
 						var physical = plan.Structures[receiver.Type].Fields[field.FieldOrdinal].PhysicalIndex;
@@ -117,6 +128,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 					case MirInitialize initialize:
 						Builder.BuildStore(Value(initialize.Value), locals[initialize.Local]);
+						break;
+
+					case MirRebindReference rebind:
+						Builder.BuildStore(Value(rebind.Value), places[rebind.Slot]);
 						break;
 
 					case MirStore store:
@@ -158,6 +173,14 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 				case MirArrayIterationBranch iteration:
 					Builder.BuildCondBr(InBounds(Value(iteration.Index), iteration.Extent), blocks[iteration.InRange.Target], blocks[iteration.Exhausted.Target]);
+					break;
+
+				case MirSliceBoundsBranch sliceBounds:
+					Builder.BuildCondBr(SliceInBounds(sliceBounds.Index, sliceBounds.Length), blocks[sliceBounds.Valid.Target], blocks[sliceBounds.Invalid.Target]);
+					break;
+
+				case MirSliceIterationBranch sliceIteration:
+					Builder.BuildCondBr(SliceInBounds(sliceIteration.Index, sliceIteration.Length), blocks[sliceIteration.InRange.Target], blocks[sliceIteration.Exhausted.Target]);
 					break;
 
 				case MirSwitch dispatch:
@@ -214,6 +237,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirDefaultConstant constant => EmitDefault(constant),
 				MirFormDefault formation => LLVMValueRef.CreateConstNull(Lower(formation.Type)),
 				MirRead read => Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read"),
+				MirBorrow borrow => places[borrow.Place],
+				MirQualifyReference qualification => Value(qualification.Operand),
+				MirSliceView view => EmitSliceView(view),
+				MirSliceLength length => Builder.BuildExtractValue(Value(length.Slice), 1, "mir_slice_length"),
 				MirStructValue structure => EmitStruct(structure),
 				MirArrayValue array => EmitArray(array),
 				MirEnumConstant enumeration => EnumConstant(enumeration.Type, enumeration.VariantOrdinal),
@@ -227,6 +254,39 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirInvoke call => EmitCall(call),
 				_ => throw new InvalidOperationException("Unsupported scalar MIR value escaped module admission.")
 			};
+		}
+
+		/// <summary>
+		/// The descriptor points into the original verified backing place.
+		/// It does not copy the array or introduce another allocation.
+		/// </summary>
+		LLVMValueRef EmitSliceView(MirSliceView view)
+		{
+			var descriptor = LLVMValueRef.CreateConstNull(Lower(view.Type));
+			descriptor = Builder.BuildInsertValue(descriptor, places[view.Array], 0, "mir_slice_data");
+			return Builder.BuildInsertValue(descriptor, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (ulong)view.Extent), 1, "mir_slice_extent");
+		}
+
+		/// <summary>
+		/// Compare in a width that preserves every supported source index
+		/// and the captured extent. Sign extension retains negative narrow
+		/// indices outside the nonnegative range. Only the success block
+		/// narrows an index for address formation.
+		/// </summary>
+		LLVMValueRef SliceInBounds(MirValueId indexId, MirValueId lengthId)
+		{
+			var index = Value(indexId);
+			var length = Value(lengthId);
+			var indexType = ((MirValueInstruction)graph.Blocks[indexId.Block.Ordinal].Instructions[indexId.Ordinal]).Type;
+			if (index.TypeOf.IntWidth < 64)
+			{
+				index = ScalarPrimitiveFacts.IsSignedInteger(indexType)
+					? Builder.BuildSExt(index, LLVMTypeRef.Int64, "mir_slice_index_wide")
+					: Builder.BuildZExt(index, LLVMTypeRef.Int64, "mir_slice_index_wide");
+			}
+
+			var extent = Builder.BuildZExt(length, LLVMTypeRef.Int64, "mir_slice_length_wide");
+			return Builder.BuildICmp(LLVMIntPredicate.LLVMIntULT, index, extent, "mir_slice_in_bounds");
 		}
 
 		/// <summary>

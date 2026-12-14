@@ -67,7 +67,7 @@ internal sealed class MirScalarModulePlan
 				|| graph.Scopes.Any(scope => scope.IsUnsafe || !scope.OwnedCleanup.IsEmpty)
 				|| graph.Locals.Any(local => local.IsHeapAllocated || !CaptureType(graph, local.Type, captured))
 				|| !CaptureType(graph, graph.Signature.ReturnType, captured)
-				|| graph.Signature.Parameters.Any(parameter => parameter.PassingMode != HirPassingMode.Value
+				|| graph.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference)
 					|| parameter.ArrayState is not null || !CaptureType(graph, parameter.Type, captured))
 				|| graph.Signature.ReturnArrayState is not null)
 				throw new InvalidOperationException($"Unsupported scalar MIR body: {root.Definition.EmissionName}.");
@@ -121,11 +121,28 @@ internal sealed class MirScalarModulePlan
 
 			if (!ScalarPrimitiveFacts.IsScalar(identity))
 			{
-				if (!HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes))
+				var shapeContract = graph.StorageShapes.GetValueOrDefault(identity);
+				if (shapeContract is not (HirReferenceShape or HirSliceShape)
+					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes))
 					return false;
 
-				switch (graph.StorageShapes.GetValueOrDefault(identity))
+				switch (shapeContract)
 				{
+					case HirReferenceShape reference when symbol is PointerTypeSymbol pointer:
+						if (pointer.IsMutable != reference.IsMutable || !pointer.ReferencedType.Identity.Equals(reference.Referent)
+							|| !HirCopyableCallValue.SupportsDetachedStorage(reference.Referent, graph.StorageShapes)
+							|| !CaptureType(graph, reference.Referent, captured))
+							return false;
+
+						break;
+
+					case HirSliceShape slice when symbol is SliceTypeSymbol sliceSymbol:
+						if (!sliceSymbol.ElementType.Identity.Equals(slice.Element) || !ScalarPrimitiveFacts.IsScalar(slice.Element)
+							|| !CaptureType(graph, slice.Element, captured))
+							return false;
+
+						break;
+
 					case HirEnumShape enumeration when symbol is EnumTypeSymbol enumSymbol:
 						if (!enumSymbol.StorageType.Identity.Equals(enumeration.Storage)
 							|| enumSymbol.IsFlags != enumeration.IsFlags
@@ -173,9 +190,9 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// Finite detached value vocabulary. Checked numeric and index guards
-	/// are explicit terminators; tagged, owner and reference operations
-	/// remain outside this consumer.
+	/// Finite detached values and proven non-owning references and slices.
+	/// Tagged storage, backing ownership and cleanup remain outside
+	/// this consumer; conflict guards need their own physical realization.
 	/// </summary>
 	private static bool SupportsInstruction(MirInstruction instruction)
 	{
@@ -183,7 +200,10 @@ internal sealed class MirScalarModulePlan
 		{
 			MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant or MirBlockParameter
 				or MirLocalAddress or MirFieldAddress or MirIndexAddress or MirStructValue or MirArrayValue
+				or MirDereferenceAddress or MirQualifyReference or MirRebindReference
+				or MirSliceView or MirSliceLength or MirSliceAddress
 				or MirEnumConstant or MirEnumBinary or MirEnumTest or MirRead or MirStorageBegin or MirInitialize or MirStore or MirIntegerConvert => true,
+			MirBorrow borrow => borrow.ConflictingLoans.IsEmpty,
 			MirEnumUnary unary => unary.Kind is EnumUnaryKind.FlagsComplement or EnumUnaryKind.EnumToInteger or EnumUnaryKind.EnumToEnum,
 			MirDefaultConstant constant => ScalarPrimitiveFacts.IsScalar(constant.Type),
 			MirFormDefault => true,
@@ -213,6 +233,7 @@ internal sealed class MirScalarModulePlan
 		return terminator switch
 		{
 			MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch or MirBoundsBranch or MirArrayIterationBranch
+				or MirSliceBoundsBranch or MirSliceIterationBranch
 				or MirTrap { Kind: MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange or MirTrapKind.Bounds or MirTrapKind.UnmatchedEnum } => true,
 			MirSwitch dispatch => graph.StorageShapes.GetValueOrDefault(dispatch.Owner) is HirEnumShape enumeration
 				&& dispatch.Cases.Select(arm => enumeration.Values[arm.VariantOrdinal]).Distinct().Count() == dispatch.Cases.Length,

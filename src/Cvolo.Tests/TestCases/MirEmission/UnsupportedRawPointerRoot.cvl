@@ -1,0 +1,14 @@
+/// <summary>
+/// Feature: An unsupported unsafe raw-pointer root prevents the entire
+/// internal MIR module from emitting any LLVM definitions.
+/// </summary>
+int main()
+{
+	return 0;
+}
+
+[UnsafeBody]
+int Other(int* pointer, long index)
+{
+	return pointer[index];
+}

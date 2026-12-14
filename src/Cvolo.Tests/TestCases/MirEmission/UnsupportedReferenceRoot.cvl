@@ -1,7 +1,6 @@
 /// <summary>
-/// Feature: A valid reference body remains outside detached MIR
-/// physical emission. Whole-module admission must reject the module
-/// before emitting any definition or falling back to source.
+/// Feature: A simple safe reference parameter can be represented by
+/// the verified MIR consumer without a source-level fallback.
 /// </summary>
 int main()
 {

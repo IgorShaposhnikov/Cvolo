@@ -145,11 +145,45 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// Numeric domain failures must terminate in the native process,
+	/// Borrowed references and slice descriptors preserve the original
+	/// backing storage across calls, rebinding and guarded projections.
+	/// </summary>
+	[Theory]
+	[InlineData("MirEmission/ReferenceAndSliceTransport.cvl", "-O0", "mir_slice_length")]
+	[InlineData("MirEmission/ReferenceAndSliceTransport.cvl", "-O3", "mir_slice_length")]
+	[InlineData("MirEmission/UnsupportedReferenceRoot.cvl", "-O0", "mir_prologue")]
+	[InlineData("MirEmission/UnsupportedReferenceRoot.cvl", "-O3", "mir_prologue")]
+	[InlineData("MirEmission/ReferenceResultTransport.cvl", "-O0", "call ptr")]
+	[InlineData("MirEmission/ReferenceResultTransport.cvl", "-O3", "call ptr")]
+	public void ScalarMirModuleRealizesBorrowedTransport(string fixture, string optimization, string opcode)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-borrow-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Empty(result.StdOut);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Numeric domain and bounds failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
 	/// </summary>
 	[Theory]
+	[InlineData("MirEmission/SliceWideBoundsTrap.cvl", "-O0")]
+	[InlineData("MirEmission/SliceWideBoundsTrap.cvl", "-O3")]
 	[InlineData("MirEmission/DetachedArrayBoundsTrap.cvl", "-O0")]
 	[InlineData("MirEmission/DetachedArrayBoundsTrap.cvl", "-O3")]
 	[InlineData("MirEmission/ScalarDivisionTrap.cvl", "-O0")]
@@ -182,7 +216,7 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// A valid but unsupported reference root prevents all MIR module
+	/// A valid but unsupported raw-pointer root prevents all MIR module
 	/// emission. Neither a supported root nor a source fallback may
 	/// mutate LLVM before the whole-module admission completes.
 	/// </summary>
@@ -190,7 +224,7 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("MirEmission/UnsupportedReferenceRoot.cvl", generator);
+		var (executable, file) = Prepare("MirEmission/UnsupportedRawPointerRoot.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());
