@@ -144,6 +144,12 @@ At `03cf135d34d993c40c8a1c0886e691af654eec15`, prepared callable revisions check
 
 Add managed regression for local-only and static aggregate layout changes that preserve size/alignment, with a static forwarding graph's hidden-context ABI. This receipt inventory is separate from structural graph coverage and does not establish complete physical admission. The legacy backend still computes physical representation through the shared services; it does not yet consume these receipts directly. Complete external/native call-site transport, immutable type universe, policy/effect proof and verified-only emission remain open. Build/tests not run.
 
+## M5 native operation ABI receipts
+
+At `471456108c912c7a3e48f1e85d60f2b0ea98bf93`, physical demand retained generated safe-thunk signatures but not the native transport selected on MIR operations. Enumerate frozen ABI identities from direct native calls, native addresses, native delegate invocations and shapes, and exports. Add all fixed semantic storage identities to physical demand. Resolve only those identities through the existing managed ABI service, requiring exact transport identity (including target, convention, variadic policy and ownership state); no name lookup or overload selection. Retain explicit absent receipts on unsupported or conflicting plans, and recheck complete transport compatibility before transitional emission. The actual variadic promotions still belong to the verified MIR operand list.
+
+Add managed regressions for existing direct, variadic and export cases, including same-width target replacement and a substituted semantic type. Native plans are an inventory, not evidence of imported implementation effects or complete physical backend consumption. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Symbols.Base;
@@ -37,10 +38,17 @@ internal sealed class PreparedPhysicalContracts
 			}
 		}
 
+		var native = graphs.SelectMany(CaptureNativeDemand).ToHashSet();
+		foreach (var identity in native)
+		{
+			demand.UnionWith(identity.EnumerateTypes());
+		}
+
 		demand.UnionWith(globals.Select(global => global.Type.Identity));
 		demand.Remove(TypeSymbol.Void.Identity);
 		Storage = demand.ToImmutableDictionary(identity => identity,
 			identity => CaptureStorage(context, identity, FindType(types, identity)));
+		NativeAbi = native.ToImmutableDictionary(identity => identity, identity => CaptureNativeAbi(context, identity, types));
 		GeneratedAbi = graphs.Where(graph => graph.LambdaOrigin is not null || graph.ForwardingThunk is not null)
 			.ToImmutableDictionary(graph => graph, graph => CaptureThunkAbi(context, graph, types),
 				(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
@@ -49,13 +57,14 @@ internal sealed class PreparedPhysicalContracts
 	internal TargetContext Target { get; }
 	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> Storage { get; }
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> GeneratedAbi { get; }
+	internal ImmutableDictionary<AbiSignatureIdentity, AbiSignaturePlan?> NativeAbi { get; }
 
 	/// <summary>
 	/// Absence is not concrete layout or ABI evidence. This inventory
 	/// is deliberately separate from structural graph coverage.
 	/// </summary>
 	internal bool HasUnavailableContracts => Storage.Values.Any(receipt => receipt.Layout is null)
-		|| GeneratedAbi.Values.Any(plan => plan is null);
+		|| GeneratedAbi.Values.Any(plan => plan is null) || NativeAbi.Values.Any(plan => plan is null);
 
 	/// <summary>
 	/// The legacy emitter still reads mutable symbols. Reject changed
@@ -85,7 +94,58 @@ internal sealed class PreparedPhysicalContracts
 				return false;
 		}
 
+		foreach (var (identity, expected) in NativeAbi)
+		{
+			var current = CaptureNativeAbi(context, identity, types);
+			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
+				return false;
+		}
+
 		return true;
+	}
+
+	/// <summary>
+	/// Collects explicit native transport from the already selected MIR
+	/// operations, native export contract and delegate storage shapes.
+	/// The identity includes fixed arguments and variadic policy; actual
+	/// variadic promotions remain in the checked operation.
+	/// </summary>
+	private static IEnumerable<AbiSignatureIdentity> CaptureNativeDemand(MirBody graph)
+	{
+		if (graph.NativeExport is { } export)
+			yield return export.Abi;
+
+		foreach (var shape in graph.StorageShapes.Values.OfType<HirDelegateShape>())
+		{
+			if (shape.NativeAbi is { } abi)
+				yield return abi;
+		}
+
+		foreach (var instruction in graph.Blocks.SelectMany(block => block.Instructions))
+		{
+			var abi = instruction switch
+			{
+				MirNativeInvoke call => call.Abi,
+				MirNativeFunctionAddress address => address.Abi,
+				MirDelegateInvoke call => call.NativeAbi,
+				_ => null
+			};
+
+			if (abi is not null)
+				yield return abi;
+		}
+	}
+
+	private static AbiSignaturePlan? CaptureNativeAbi(BindingContext context, AbiSignatureIdentity identity, ILookup<TypeIdentity, TypeSymbol> types)
+	{
+		try
+		{
+			return identity.ResolvePreparedPlan(context.AbiPlans, type => FindType(types, type));
+		}
+		catch (LayoutPlanConflictException)
+		{
+			return null;
+		}
 	}
 
 	private static TypeSymbol? FindType(ILookup<TypeIdentity, TypeSymbol> types, TypeIdentity identity)
