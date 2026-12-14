@@ -166,12 +166,21 @@ internal sealed class VerifiedLinkPlan
 		if (_module.DeferredSdkContracts.Count != 0)
 			throw new InvalidOperationException("Final executable has unresolved deferred SDK requirements.");
 
+		var retained = new Dictionary<string, string>(StringComparer.Ordinal);
 		foreach (var artifact in _artifacts)
 		{
-			if (artifact.GetImplementationInput() is { } input
-				&& artifact.ApiMetadata.GetDeferredSdkContracts(input.TargetTriple, input.PointerBytes) is { } requirements)
-				_module.ValidateSdkContracts(requirements);
+			if (artifact.GetImplementationInput() is not { } input
+				|| artifact.ApiMetadata.GetDeferredSdkContracts(input.TargetTriple, input.PointerBytes) is not { } requirements)
+				continue;
+
+			foreach (var (key, contract) in requirements)
+			{
+				if (!retained.TryAdd(key, contract) && !string.Equals(retained[key], contract, StringComparison.Ordinal))
+					throw new InvalidOperationException($"Selected packages have conflicting SDK requirements for '{key}'.");
+			}
 		}
+
+		_module.ValidateSdkContracts(retained);
 	}
 
 	internal string[] GetVerifiedBitcodePaths()

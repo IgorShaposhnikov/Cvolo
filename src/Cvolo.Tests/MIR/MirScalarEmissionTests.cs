@@ -696,12 +696,14 @@ public sealed class MirScalarEmissionTests
 	/// <summary>
 	/// A package may omit unused SDK declarations without pretending
 	/// they are archive-authorized imports or verified local bodies.
-	/// Demanded scalar interfaces retain a separate final-link obligation.
+	/// Demanded scalar and detached struct interfaces retain exact final-link obligations.
 	/// </summary>
 	[Theory]
 	[InlineData("return 0;", true)]
 	[InlineData("return DeferredApi.Compute();", false)]
 	[InlineData("return DeferredApi.Shared;", false)]
+	[InlineData("Envelope value = Envelope { Inner: Packet { X: 3, Y: 4 }, Tag: 5 }; Envelope result = DeferredApi.ComputePacket(value); return result.Inner.X + result.Tag;", false)]
+	[InlineData("Envelope value = DeferredApi.SharedPacket; return value.Inner.X + value.Tag;", false)]
 	public void VerifiedPackageRetainsOnlyAdmittedSdkDemand(string body, bool unused)
 	{
 		using var generator = new CodeGenerator("verified-package-sdk", new TargetLayout(), definedGlobalNames: new HashSet<string>());
@@ -713,7 +715,7 @@ public sealed class MirScalarEmissionTests
 		{
 			Origin = SourceOrigin.SystemSdk
 		};
-		var projectFile = new CompilationContext("public int Execute() { " + body + " }", "consumer.cvl");
+		var projectFile = new CompilationContext("using DeferredApi; public int Execute() { " + body + " }", "consumer.cvl");
 		var sdk = Assert.IsType<CompilationUnitSyntax>(parser.Parse(sdkFile));
 		var project = Assert.IsType<CompilationUnitSyntax>(parser.Parse(projectFile));
 		binder.Context.FileContexts.Add(sdk, sdkFile);
@@ -774,6 +776,10 @@ public sealed class MirScalarEmissionTests
 			finalModule.ValidateSdkContracts(requirements);
 			var requirement = Assert.Single(requirements);
 			Assert.Equal(Assert.Single(module.DeferredSdkContracts), requirement);
+			if (body.Contains("ComputePacket", StringComparison.Ordinal))
+				Assert.StartsWith("sdk-call-aggregate-v1:", requirement.Value);
+			else if (body.Contains("SharedPacket", StringComparison.Ordinal))
+				Assert.StartsWith("sdk-storage-aggregate-v1:", requirement.Value);
 
 			var malformed = new PackageApiTargetLayout
 			{
@@ -784,6 +790,28 @@ public sealed class MirScalarEmissionTests
 				DeferredSdkContracts = new Dictionary<string, string> { ["sdk-interface-v0:invalid"] = requirement.Value }
 			};
 			Assert.Throws<PackageException>(() => malformed.Resolve([], target.Target, target.PointerBytes));
+			if (body.Contains("Packet", StringComparison.Ordinal))
+			{
+				// Change the nested field order without changing its size,
+				// linkage, nominal type or top-level ABI.
+				var changedBinder = new Binder();
+				changedBinder.Context.ConfigureTarget(TargetContext.Create(native.Target, TargetLayout.ResolvePointerBits(native.DataLayout) / 8, native.DataLayout));
+				var changedSource = sdkFile.Source.Replace("public int X;\n\tpublic int Y;", "public int Y;\n\tpublic int X;", StringComparison.Ordinal);
+				Assert.NotEqual(sdkFile.Source, changedSource);
+				var changedFile = new CompilationContext(changedSource, sdkFile.FilePath) { Origin = SourceOrigin.SystemSdk };
+				var changedMainFile = new CompilationContext("int main() { return 0; }", "main.cvl");
+				var changedProvider = Assert.IsType<CompilationUnitSyntax>(parser.Parse(changedFile));
+				var changedMain = Assert.IsType<CompilationUnitSyntax>(parser.Parse(changedMainFile));
+				changedBinder.Context.FileContexts.Add(changedProvider, changedFile);
+				changedBinder.Context.FileContexts.Add(changedMain, changedMainFile);
+				var changedUnits = changedBinder.PrepareExecutableSources([changedProvider, changedMain], parser, false);
+				changedBinder.BindAndValidateImports(changedUnits);
+				Assert.False(changedBinder.Diagnostics.HasErrors, string.Join(Environment.NewLine, changedBinder.Diagnostics.Diagnostics));
+				changedUnits = changedBinder.LowerExecutableSources(changedUnits);
+				var changedModule = changedBinder.PrepareEmission(changedUnits).GetVerifiedModule();
+				Assert.Throws<InvalidOperationException>(() => changedModule.ValidateSdkContracts(requirements));
+			}
+
 			Assert.Throws<InvalidOperationException>(() => finalModule.ValidateSdkContracts(
 				new Dictionary<string, string> { [requirement.Key] = requirement.Value + "different" }));
 			Assert.Throws<InvalidOperationException>(() => finalModule.ValidateSdkContracts(
