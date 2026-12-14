@@ -15,13 +15,14 @@ namespace Cvolo.Analysis;
 public sealed class PreparedFunctionBody
 {
 	internal PreparedFunctionBody(SyntaxNode source, FunctionDeclarationSyntax body, string emissionName,
-		CompilationUnitSyntax unit, FunctionSymbol? selectedSymbol)
+		CompilationUnitSyntax unit, FunctionSymbol? selectedSymbol, TypeIdentity? callableIdentity)
 	{
 		Source = source;
 		Body = body;
 		EmissionName = emissionName;
 		Unit = unit;
 		SelectedSymbol = selectedSymbol;
+		CallableIdentity = callableIdentity;
 	}
 
 	/// <summary>
@@ -49,6 +50,12 @@ public sealed class PreparedFunctionBody
 	/// Other declarations retain their existing signature lookup contract.
 	/// </summary>
 	public FunctionSymbol? SelectedSymbol { get; }
+
+	/// <summary>
+	/// Semantic identity of the scheduled callable, independent of HIR
+	/// publication and the temporary source adapter's symbol argument.
+	/// </summary>
+	internal TypeIdentity? CallableIdentity { get; }
 }
 
 public sealed partial class BindingContext
@@ -179,7 +186,7 @@ public sealed partial class BindingContext
 
 									if (emittedFunctionNames.Add(candidate.Name))
 									{
-										Add(origin, method, candidate.Name, unit);
+										Add(origin, method, candidate.Name, unit, dependencySymbol: candidate);
 									}
 								}
 							}
@@ -194,7 +201,7 @@ public sealed partial class BindingContext
 								{
 									var ctorDecl = FindEmissionConstructor(extDecl.Constructors, candidate);
 									if (ctorDecl is not null)
-										Add(ctorDecl, ctorDecl.ToFunctionDeclaration(), candidate.Name, unit);
+										Add(ctorDecl, ctorDecl.ToFunctionDeclaration(), candidate.Name, unit, dependencySymbol: candidate);
 								}
 							}
 						}
@@ -250,7 +257,7 @@ public sealed partial class BindingContext
 					}
 					else if (decl is ConstructorDeclarationSyntax ctor)
 					{
-						Add(decl, ctor.ToFunctionDeclaration(), emitName, originalUnit);
+						Add(decl, ctor.ToFunctionDeclaration(), emitName, originalUnit, dependencySymbol: symbol);
 					}
 				}
 			}
@@ -262,7 +269,7 @@ public sealed partial class BindingContext
 			CurrentNamespace = previousNamespace;
 		}
 
-		void Add(SyntaxNode origin, FunctionDeclarationSyntax body, string name, CompilationUnitSyntax unit, FunctionSymbol? symbol = null)
+		void Add(SyntaxNode origin, FunctionDeclarationSyntax body, string name, CompilationUnitSyntax unit, FunctionSymbol? symbol = null, FunctionSymbol? dependencySymbol = null)
 		{
 			// Preserve the old name reservation order, including prototypes,
 			// but do not count bodyless declarations as executable demand.
@@ -270,8 +277,26 @@ public sealed partial class BindingContext
 				return;
 
 			var source = _executionDeclarationOrigins.GetValueOrDefault(origin, origin);
-			result.Add(new PreparedFunctionBody(source, body, name, unit, symbol));
+			var callable = dependencySymbol ?? symbol ?? FindPreparedCallable(source);
+			var identity = callable is null ? null : GetSelectedCallableIdentity(callable);
+			result.Add(new PreparedFunctionBody(source, body, name, unit, symbol, identity));
 		}
+	}
+
+	/// <summary>
+	/// Reuses declaration-bound symbols for the managed demand schedule.
+	/// Lifecycle candidates without a direct declaration binding must be
+	/// supplied by the schedule that already selected them.
+	/// </summary>
+	private FunctionSymbol? FindPreparedCallable(SyntaxNode declaration)
+	{
+		return FindGeneratedFunctionSymbol(declaration) ?? (declaration switch
+		{
+			FunctionDeclarationSyntax function => DeclaredFunctionSymbols.GetValueOrDefault(function) ?? FindDeclaredExtensionSymbol(function),
+			DestructorDeclarationSyntax destructor => FindDeclaredDestructor(destructor),
+			OperatorDeclarationSyntax operation => _declaredOperatorSymbols.GetValueOrDefault(operation),
+			_ => null
+		});
 	}
 
 	/// <summary>

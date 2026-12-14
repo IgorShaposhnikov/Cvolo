@@ -84,6 +84,12 @@ At `6b23653c7b142603ee0347c8c62f66687c630968`, managed preparation held body and
 
 The new regressions exercise a recursive dependency chain, unavailable callee, static storage identity and embedded generated graph identity. This remains an inspection product: signature availability does not verify imported implementations, indirect target flow is not resolved, bodies without HIR and backend-generated static thunks still need exact demand representation, and no complete type/layout/ABI/effect-policy revision fingerprint is established. No production capability or new fallback is introduced. Build, tests and performance have not been run.
 
+## M5 callable identity independent of body publication
+
+At `28f072e44b117765dac741c54f1203449a6de784`, the dependency resolver indexed local definitions only when a concrete HIR body was present and recovered external symbols from the live registry during traversal. Capture semantic callable identities in the existing managed definition and signature schedules, retaining the selected lifecycle and specialization candidates independently of the source adapter symbol argument. An unavailable or absent HIR publication no longer removes a scheduled local callable from the dependency index. Duplicate external requests for the same identity remain one declaration demand; an imported declaration still supplies no implementation proof. A mismatched HIR callable or MIR source revision cannot contribute a local graph. No new name-based resolution or executable permission is introduced; the legacy extern schedule retains its existing registry key.
+
+Extend managed regressions for ordinary, specialized and lifecycle schedule identity, missing MIR, absent HIR, absent inventory entry and cross-callable HIR/MIR injection. This is not complete signature/type/layout/ABI/effect revision tracking or final production cutover; build, tests and performance have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

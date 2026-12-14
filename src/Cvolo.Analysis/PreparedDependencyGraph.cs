@@ -1,7 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.HIR;
 using Cvolo.Analysis.MIR;
-using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Declarations;
 
@@ -22,7 +21,8 @@ internal enum PreparedDependencyResolution
 	Indirect,
 	GlobalDefinition,
 	GlobalDeclaration,
-	StorageMismatch
+	StorageMismatch,
+	CallableMismatch
 }
 
 internal enum PreparedDependencyKind
@@ -50,7 +50,15 @@ internal sealed record PreparedDependency(PreparedDependencyKind Kind, TypeIdent
 
 internal sealed record PreparedDependencyRoot(PreparedFunctionBody Definition, HirBody? Hir, MirLoweringResult? Mir)
 {
-	internal MirBody? Graph => (Mir as MirLoweredBody)?.Body;
+	/// <summary>
+	/// A represented body must belong to this exact scheduled callable
+	/// and HIR revision, not merely share its signature or source spelling.
+	/// </summary>
+	internal bool HasCallableMismatch => Hir is not null && !Hir.Signature.Callable.Equals(Definition.CallableIdentity)
+		|| Mir is MirLoweredBody lowered && (Hir is null || !ReferenceEquals(lowered.Body.SourceRevision, Hir.Revision)
+			|| !lowered.Body.Signature.Callable.Equals(Definition.CallableIdentity));
+
+	internal MirBody? Graph => HasCallableMismatch ? null : (Mir as MirLoweredBody)?.Body;
 }
 
 internal sealed record PreparedDependencyNode(MirBody Graph, ImmutableArray<PreparedDependency> Dependencies);
@@ -97,25 +105,16 @@ public sealed partial class BindingContext
 				entry is { Selected: true } ? entry.Mir : null);
 		}).ToImmutableArray();
 
-		var local = roots.Where(root => root.Hir is not null)
-			.ToLookup(root => root.Hir!.Signature.Callable);
-		var external = new Dictionary<TypeIdentity, HashSet<FunctionSymbol>>();
+		var local = roots.Where(root => root.Definition.CallableIdentity is not null)
+			.ToLookup(root => root.Definition.CallableIdentity!);
+		var external = new HashSet<TypeIdentity>();
 		foreach (var signature in signatures)
 		{
 			if (!signature.IsExternalDeclaration && signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax))
 				continue;
 
-			// This is the existing selected signature registry key, not
-			// source-name or overload lookup at a dependency occurrence.
-			var symbol = signature.SelectedSymbol ?? Globals.Lookup(signature.EmissionName) as FunctionSymbol;
-			if (symbol is null)
-				continue;
-
-			var identity = GetSelectedCallableIdentity(symbol);
-			if (!external.TryGetValue(identity, out var declarations))
-				external.Add(identity, declarations = new HashSet<FunctionSymbol>(ReferenceEqualityComparer.Instance));
-
-			declarations.Add(symbol);
+			if (signature.CallableIdentity is { } identity)
+				external.Add(identity);
 		}
 
 		var storage = globals.ToLookup(global => global.Storage.Identity);
@@ -240,12 +239,15 @@ public sealed partial class BindingContext
 		PreparedDependency ResolveCallable(PreparedDependencyKind kind, TypeIdentity identity)
 		{
 			var candidates = local[identity].ToArray();
-			external.TryGetValue(identity, out var declarations);
-			if (candidates.Length > 1 || declarations is { Count: > 1 } || candidates.Length != 0 && declarations is { Count: > 0 })
+			var declaredExternally = external.Contains(identity);
+			if (candidates.Length > 1 || candidates.Length != 0 && declaredExternally)
 				return new PreparedDependency(kind, identity, PreparedDependencyResolution.Ambiguous);
 
 			if (candidates.Length == 1)
 			{
+				if (candidates[0].HasCallableMismatch)
+					return new PreparedDependency(kind, identity, PreparedDependencyResolution.CallableMismatch);
+
 				if (candidates[0].Graph is not { } graph)
 					return new PreparedDependency(kind, identity, PreparedDependencyResolution.LocalUnavailable);
 
@@ -253,7 +255,7 @@ public sealed partial class BindingContext
 				return new PreparedDependency(kind, identity, PreparedDependencyResolution.LocalMir, graph);
 			}
 
-			return new PreparedDependency(kind, identity, declarations is { Count: 1 }
+			return new PreparedDependency(kind, identity, declaredExternally
 				? PreparedDependencyResolution.ExternalDeclaration : PreparedDependencyResolution.Missing);
 		}
 	}

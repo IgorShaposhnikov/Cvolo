@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using Cvolo.Analysis.Symbols;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Analysis.Symbols.Structs;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.AST.Declarations;
@@ -17,7 +18,7 @@ public sealed class PreparedFunctionSignature
 {
 	internal PreparedFunctionSignature(SyntaxNode declaration, string emissionName, CompilationUnitSyntax? unit,
 		bool isExternalDeclaration, bool forceExternalDefinition, FunctionSymbol? selectedSymbol, string? exportAlias,
-		ConstructorDeclarationSyntax? initializer)
+		ConstructorDeclarationSyntax? initializer, TypeIdentity? callableIdentity)
 	{
 		Declaration = declaration;
 		EmissionName = emissionName;
@@ -27,6 +28,7 @@ public sealed class PreparedFunctionSignature
 		SelectedSymbol = selectedSymbol;
 		ExportAlias = exportAlias;
 		Initializer = initializer;
+		CallableIdentity = callableIdentity;
 	}
 
 	public SyntaxNode Declaration { get; }
@@ -37,6 +39,12 @@ public sealed class PreparedFunctionSignature
 	public FunctionSymbol? SelectedSymbol { get; }
 	public string? ExportAlias { get; }
 	public ConstructorDeclarationSyntax? Initializer { get; }
+
+	/// <summary>
+	/// Exact selected declaration identity, captured before dependency
+	/// traversal. This is not evidence of the implementation's effects.
+	/// </summary>
+	internal TypeIdentity? CallableIdentity { get; }
 }
 
 public sealed partial class BindingContext
@@ -70,7 +78,7 @@ public sealed partial class BindingContext
 					switch (member)
 					{
 						case ExternDeclarationSyntax ext:
-							Add(ext, ext.Name);
+							Add(ext, ext.Name, dependencySymbol: Globals.Lookup(ext.Name) as FunctionSymbol);
 							break;
 						case ExternBlockSyntax extBlock:
 							foreach (var fn in extBlock.Functions)
@@ -147,12 +155,12 @@ public sealed partial class BindingContext
 					&& originalContext.Origin is SourceOrigin.BaseSdk or SourceOrigin.SystemSdk;
 				if (decl is FunctionDeclarationSyntax function)
 				{
-					Add(function, emitName, isExternalUnit, isSdkUnit);
+					Add(function, emitName, isExternalUnit, isSdkUnit, dependencySymbol: symbol);
 				}
 				else if (decl is ConstructorDeclarationSyntax constructor)
 				{
 					Add(constructor.ToFunctionDeclaration(), emitName, isExternalUnit, isSdkUnit,
-						initializer: constructor.HasConstructorInitializer ? constructor : null);
+						initializer: constructor.HasConstructorInitializer ? constructor : null, dependencySymbol: symbol);
 				}
 			}
 			return result.ToImmutable();
@@ -164,10 +172,13 @@ public sealed partial class BindingContext
 		}
 
 		void Add(SyntaxNode declaration, string emissionName, bool isExternalDeclaration = false, bool forceExternalDefinition = false,
-			FunctionSymbol? symbol = null, string? exportAlias = null, ConstructorDeclarationSyntax? initializer = null)
+			FunctionSymbol? symbol = null, string? exportAlias = null, ConstructorDeclarationSyntax? initializer = null, FunctionSymbol? dependencySymbol = null)
 		{
+			var source = _executionDeclarationOrigins.GetValueOrDefault(declaration, declaration);
+			var callable = dependencySymbol ?? symbol ?? FindPreparedCallable(source);
+			var identity = callable is null ? null : GetSelectedCallableIdentity(callable);
 			result.Add(new PreparedFunctionSignature(declaration, emissionName, CurrentUnit, isExternalDeclaration, forceExternalDefinition,
-				symbol, exportAlias, initializer));
+				symbol, exportAlias, initializer, identity));
 		}
 
 		void SelectExports(ExposeExternBlockSyntax exportBlock, string? currentNamespace)
@@ -186,7 +197,7 @@ public sealed partial class BindingContext
 				if (!DeclaredFunctionSymbols.TryGetValue(exportFunction, out var symbol) || !symbol.IsExported)
 					continue;
 
-				Add(exportFunction, symbol.Name, exportAlias: symbol.ExposeName ?? exportFunction.Name);
+				Add(exportFunction, symbol.Name, exportAlias: symbol.ExposeName ?? exportFunction.Name, dependencySymbol: symbol);
 			}
 		}
 
@@ -199,7 +210,7 @@ public sealed partial class BindingContext
 			{
 				var symbol = FindDeclaredExtensionSymbol(method);
 				if (symbol is not null)
-					Add(method, symbol.Name, isExternalDeclaration, forceExternalDefinition);
+					Add(method, symbol.Name, isExternalDeclaration, forceExternalDefinition, dependencySymbol: symbol);
 			}
 
 			foreach (var method in extension.Destructors.Select(static d => d.ToFunctionDeclaration())
@@ -220,7 +231,7 @@ public sealed partial class BindingContext
 						if (method.IsAssociated != (candidate.CallableKind == CallableKind.Associated))
 							continue;
 
-						Add(method, candidate.Name, isExternalDeclaration, forceExternalDefinition);
+						Add(method, candidate.Name, isExternalDeclaration, forceExternalDefinition, dependencySymbol: candidate);
 					}
 				}
 			}
@@ -237,7 +248,7 @@ public sealed partial class BindingContext
 				{
 					var matchingDeclaration = FindEmissionConstructor(extension.Constructors, candidate) ?? constructor;
 					Add(matchingDeclaration.ToFunctionDeclaration(), candidate.Name, isExternalDeclaration, forceExternalDefinition,
-						initializer: matchingDeclaration.HasConstructorInitializer ? matchingDeclaration : null);
+						initializer: matchingDeclaration.HasConstructorInitializer ? matchingDeclaration : null, dependencySymbol: candidate);
 				}
 			}
 		}

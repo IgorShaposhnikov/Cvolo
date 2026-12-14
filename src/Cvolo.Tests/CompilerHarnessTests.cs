@@ -95,6 +95,8 @@ public sealed class CompilerHarnessTests
 		Assert.Same(definition.Body, signature.Declaration);
 		Assert.Same(definition.Unit, signature.Unit);
 		Assert.False(signature.IsExternalDeclaration);
+		Assert.Equal(hir.Signature.Callable, definition.CallableIdentity);
+		Assert.Equal(definition.CallableIdentity, signature.CallableIdentity);
 
 		var inspection = new PreparedMirInspection(binder.Context);
 		Assert.Same(inspection.Lower(hir), inspection.Lower(hir));
@@ -145,6 +147,8 @@ public sealed class CompilerHarnessTests
 		var signature = Assert.Single(executable.Signatures, item => ReferenceEquals(item.Declaration, declaration));
 		Assert.Same(definition.SelectedSymbol, signature.SelectedSymbol);
 		Assert.Equal(definition.EmissionName, signature.EmissionName);
+		Assert.NotNull(definition.CallableIdentity);
+		Assert.Equal(definition.CallableIdentity, signature.CallableIdentity);
 		Assert.DoesNotContain(executable.Signatures, item => item.Declaration is Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax { Name: "Identity" });
 
 		// A generated declaration cannot disappear from an already
@@ -267,6 +271,8 @@ public sealed class CompilerHarnessTests
 		var signature = Assert.Single(executable.Signatures, item => item.EmissionName == definition.EmissionName);
 		Assert.Same(definition.Unit, signature.Unit);
 		Assert.IsType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(signature.Declaration);
+		Assert.NotNull(definition.CallableIdentity);
+		Assert.Equal(definition.CallableIdentity, signature.CallableIdentity);
 	}
 
 	/// <summary>
@@ -331,8 +337,13 @@ public sealed class CompilerHarnessTests
 	/// including a recursive edge, and retains the exact target MIR.
 	/// Removing a callee graph cannot turn it into an external proof.
 	/// </summary>
-	[Fact]
-	public void ExecutableDependenciesRetainExactRecursiveTargets()
+	[Theory]
+	[InlineData(0)]
+	[InlineData(1)]
+	[InlineData(2)]
+	[InlineData(3)]
+	[InlineData(4)]
+	public void ExecutableDependenciesRetainExactRecursiveTargets(int missingProduct)
 	{
 		var parser = new AntlrSyntaxParser();
 		var binder = new Binder();
@@ -381,13 +392,31 @@ public sealed class CompilerHarnessTests
 		Assert.Contains(recursive.Dependencies, edge => ReferenceEquals(edge.Body, recur.Graph));
 		Assert.Contains(recursive.Dependencies, edge => ReferenceEquals(edge.Body, leaf.Graph));
 
-		var incomplete = executable.Bodies.Select(body => ReferenceEquals(body.Declaration, leaf.Definition.Source)
-			? body with { Mir = null } : body).ToImmutableArray();
+		var incomplete = executable.Bodies.Where(body => missingProduct != 2 || !ReferenceEquals(body.Declaration, leaf.Definition.Source))
+			.Select(body =>
+			{
+				if (!ReferenceEquals(body.Declaration, leaf.Definition.Source))
+					return body;
+
+				return missingProduct switch
+				{
+					0 => body with { Mir = null },
+					1 => body with { Hir = null, Mir = null },
+					3 => body with { Hir = new Cvolo.Analysis.HIR.HirConcreteBody(recur.Hir!), Mir = recur.Mir },
+					4 => body with { Mir = recur.Mir },
+					_ => body
+				};
+			}).ToImmutableArray();
 		var observed = binder.Context.InspectExecutableDependencies(executable.Functions, executable.Signatures, incomplete, executable.Globals);
-		Assert.Null(Assert.Single(observed.Roots, root => ReferenceEquals(root.Definition, leaf.Definition)).Graph);
+		var unavailable = Assert.Single(observed.Roots, root => ReferenceEquals(root.Definition, leaf.Definition));
+		Assert.Null(unavailable.Graph);
+		Assert.Equal(leaf.Hir!.Signature.Callable, unavailable.Definition.CallableIdentity);
+		Assert.DoesNotContain(observed.Nodes, node => ReferenceEquals(node.Graph, leaf.Graph));
 		var unresolved = Assert.Single(observed.Nodes, node => ReferenceEquals(node.Graph, recur.Graph));
-		Assert.Equal(PreparedDependencyResolution.LocalUnavailable,
-			Assert.Single(unresolved.Dependencies, edge => edge.Target.Equals(leaf.Hir!.Signature.Callable)).Resolution);
+		var edge = Assert.Single(unresolved.Dependencies, edge => edge.Target.Equals(leaf.Hir.Signature.Callable));
+		var expected = missingProduct is 3 or 4 ? PreparedDependencyResolution.CallableMismatch : PreparedDependencyResolution.LocalUnavailable;
+		Assert.Equal(expected, edge.Resolution);
+		Assert.Null(edge.Body);
 	}
 
 	[Fact]
