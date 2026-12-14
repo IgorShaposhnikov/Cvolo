@@ -42,6 +42,25 @@ public sealed class MemoryTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Detached aggregate and Result return payloads survive destruction
+	/// of the independent heap owner on both normal and error returns.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void DetachedResultsRetainVerifiedHeapCleanup(string optimization)
+	{
+		const string name = "VerifiedDetachedResultHeapCleanup";
+		var file = $"Memory/{name}.cvl";
+		var (exitCode, stdout, stderr) = RunCompiler(file, optimization);
+		AssertCompilationSucceeded(exitCode, stdout, stderr, file);
+
+		var (runCode, runStdout) = ExecuteBinary(name, "Memory");
+		Assert.Equal(0, runCode);
+		Assert.Equal("10\n11\n20\n21\n20\n30", runStdout.Replace("\r\n", "\n").Trim());
+	}
+
+	/// <summary>
 	/// An ordinary heap receiver must pass the allocation address rather
 	/// than its pointer slot, independently of reference-return inference.
 	/// The same extension also accepts stack storage and reference aliases.
@@ -215,6 +234,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("BoundHeapLoops", "alloc 1\nfree 1\nalloc 2\nfree 2\nalloc 3\nfree 3\nalloc 4\nfree 4\nalloc 5\nfree 5\nalloc 6\nfree 6\nalloc 7\nfree 7\nalloc 8\nfree 8\nalloc 9\nfree 9\nalloc 10\nfree 10")]
 	[InlineData("BoundHeapBody", "alloc 1\nalloc 2\nfree 2\nfree 1")]
 	[InlineData("BoundHeapDestructor", "alloc 1\n42\nfree 1\n42")]
+	[InlineData("VerifiedDetachedResultHeapCleanup", "alloc 1\n10\nfree 1\n11\nalloc 2\n20\nfree 2\n21\nalloc 3\n20\nfree 3\n30")]
 	[InlineData("VerifiedVoidHeapCleanup", "alloc 1\nalloc 2\n20\nfree 2\n10\nfree 1\nalloc 3\nalloc 4\n20\nfree 4\n30\n10\nfree 3\nalloc 5\n40\nfree 5\nalloc 6\n50\nfree 6\nalloc 7\n50\nfree 7\nalloc 8\n60\nfree 8")]
 	[InlineData("VerifiedProtectedHeapCleanup", "alloc 1\nalloc 2\nalloc 3\n30\nfree 3\n20\nfree 2\nalloc 4\n40\nfree 4\n10\nfree 1\n1\nalloc 5\nalloc 6\nalloc 7\n30\nfree 7\n20\nfree 6\nalloc 8\n40\nfree 8\n10\nfree 5\n2\nalloc 9\nalloc 10\n60\nfree 10\nalloc 11\n70\nfree 11\n50\nfree 9\n4\nalloc 12\nalloc 13\n60\nfree 13\nalloc 14\n70\nfree 14\n50\nfree 12\n3\nalloc 15\nalloc 16\n90\nfree 16\n80\nfree 15")]
 	[InlineData("VerifiedIndexedForeachCleanup", "alloc 1\nalloc 2\n61\nfree 2\nalloc 3\n62\nfree 3\nalloc 4\n63\nfree 4\n90\nfree 1\n12\nalloc 5\nalloc 6\n61\nfree 6\nalloc 7\n62\nfree 7\n90\nfree 5\n11\nalloc 8\nalloc 9\n61\nfree 9\nalloc 10\n62\nfree 10\n90\nfree 8\n12\nalloc 11\nalloc 12\n71\nfree 12\nalloc 13\n72\nfree 13\nalloc 14\n73\nfree 14\n91\nfree 11\n22\nalloc 15\nalloc 16\n71\nfree 16\nalloc 17\n72\nfree 17\n91\nfree 15\n21\nalloc 18\nalloc 19\n71\nfree 19\nalloc 20\n72\nfree 20\n91\nfree 18\n22")]
@@ -1318,14 +1338,16 @@ public sealed class MemoryTests : CompilerTestBase
 	/// the separate ordinary value cleanup.
 	/// </summary>
 	[Theory]
-	[InlineData(false, false, true)]
-	[InlineData(true, false, false)]
-	[InlineData(false, true, false)]
-	public void UnprojectedCleanupCannotAddVerifiedHeapReleases(bool complete, bool unresolved, bool releasesHeap)
+	[InlineData(false, false, false, true)]
+	[InlineData(true, false, false, false)]
+	[InlineData(false, true, false, false)]
+	[InlineData(false, false, true, false)]
+	public void UnprojectedCleanupCannotAddVerifiedHeapReleases(bool complete, bool unresolved, bool exact, bool releasesHeap)
 	{
 		var context = new FunctionCodegenContext
 		{
 			HasCompleteOrdinaryHeapCleanup = complete,
+			HasCompleteExactHeapCleanup = exact,
 			OwnershipTransferFunction = unresolved
 		};
 		context.RegisterHeapOwner(new VariableDeclarationSyntax(default, true, "Point", "heap", null));

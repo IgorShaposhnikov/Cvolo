@@ -1551,16 +1551,26 @@ internal sealed class MirCallEffects
 	/// </summary>
 	private static bool SupportsReturn(MirBody body, TypeIdentity type)
 	{
-		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || IsScalarFieldValue(body, type))
+		return IsDetachedResult(type, body.StorageShapes);
+	}
+
+	/// <summary>
+	/// Shared finite return contract for detached values. Ordinary backing
+	/// projection may use the frozen HIR shapes before MIR lowering;
+	/// no reference-bearing or resource-owning result is admitted.
+	/// </summary>
+	internal static bool IsDetachedResult(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || IsScalarFieldValue(type, shapes))
 			return true;
 
-		return body.StorageShapes.GetValueOrDefault(type) is HirResultShape result
+		return shapes.GetValueOrDefault(type) is HirResultShape result
 			&& ScalarPayload(result.Ok.Payload) && ScalarPayload(result.Err.Payload);
 
 		bool ScalarPayload(TypeIdentity payload)
 		{
 			return ScalarPrimitiveFacts.IsScalar(payload) || payload.Equals(TypeSymbol.Void.Identity)
-				|| body.StorageShapes.GetValueOrDefault(payload) is HirEnumShape;
+				|| shapes.GetValueOrDefault(payload) is HirEnumShape;
 		}
 	}
 
@@ -1571,7 +1581,12 @@ internal sealed class MirCallEffects
 	/// </summary>
 	private static bool IsScalarFieldValue(MirBody body, TypeIdentity type)
 	{
-		return body.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure
+		return IsScalarFieldValue(type, body.StorageShapes);
+	}
+
+	private static bool IsScalarFieldValue(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return shapes.GetValueOrDefault(type) is HirStructShape { Destructor: null } structure
 			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
 	}
 

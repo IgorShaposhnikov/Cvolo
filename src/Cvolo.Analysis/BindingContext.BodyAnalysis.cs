@@ -1005,7 +1005,8 @@ public sealed partial class BindingContext
 			return result;
 
 		var effects = inspection.Effects;
-		var verified = new Dictionary<IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
+		var verified = new Dictionary<IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>,
+			(VerifiedHeapCleanupPlan Plan, ScalarHirBuilder.Publication Publication, bool CoversAllReleases)>(ReferenceEqualityComparer.Instance);
 		foreach (var declaration in candidates)
 		{
 			var plan = GetDirectHeapReturnPlan(declaration)!;
@@ -1019,18 +1020,36 @@ public sealed partial class BindingContext
 				&& ProjectVerifiedScopeCompletions(publication, lowered.Body, projectedExits: projectedExits) is { } completions
 				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration, projectedExits: projectedExits) is { } boundaries
 				&& CoversConditionalBackingExits(lowered.Body.ExitCleanup, projectedExits))
-				verified.Add(plan, new VerifiedHeapCleanupPlan(projection, jumps.Releases, completions, boundaries));
+			{
+				verified.Add(plan, (new VerifiedHeapCleanupPlan(projection, jumps.Releases, completions, boundaries),
+					publication, CoversOrdinaryBackingExits(lowered.Body.ExitCleanup, projectedExits)));
+			}
 		}
 
 		// Post-binding lowering preserves the original plan and syntax
 		// identities under the new callable container.
 		foreach (var (declaration, plan) in DirectHeapReturnPlans)
 		{
-			if (verified.TryGetValue(plan, out var projection))
-				result.Add(declaration, projection);
+			if (!verified.TryGetValue(plan, out var verifiedPlan))
+				continue;
+
+			var projection = verifiedPlan.Plan;
+			// Complete MIR coverage is not enough: the actual source adapter
+			// must also preserve every selected return, jump and owner group.
+			// Keep the previous bounded projection if reconstruction requires
+			// a mapping not yet expressible by the exact-transfer adapter.
+			if (verifiedPlan.CoversAllReleases
+				&& ProjectOrdinaryExecutionReturns(declaration, verifiedPlan.Publication, projection.Returns,
+					projection.DirectJumpReleases, projection.NormalScopeReleases) is { } executableReturns
+				&& executableReturns.Keys.All(projection.Returns.ContainsKey))
+			{
+				projection = projection with { IsCompleteExactCleanup = true };
+			}
+
+			result.Add(declaration, projection);
 		}
 
-		// Ordinary scalar returns cannot carry a backing to the caller.
+		// Detached ordinary returns cannot carry a backing to the caller.
 		// The same verified projection supplies their release complement,
 		// without inventing an exact backing-transfer claim in HIR.
 		var ordinaryGraphs = new Dictionary<FunctionDeclarationSyntax, MirBody?>(ReferenceEqualityComparer.Instance);
@@ -1095,7 +1114,7 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// The ordinary source adapter admits scalar and void returns and
+	/// The ordinary source adapter admits detached return values and
 	/// lexical heap owners with unique storage names. Action and error
 	/// routes additionally require the exact lowered execution container.
 	/// Indexed foreach retains its source iteration declarations; structural
@@ -1105,7 +1124,7 @@ public sealed partial class BindingContext
 	{
 		var body = publication.Body;
 		return publication.HasUniqueCleanupNames && !publication.HeapOwners.IsEmpty
-			&& (ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType) || body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
+			&& MirCallEffects.IsDetachedResult(body.Signature.ReturnType, body.StorageShapes)
 			&& !body.AllowsUnsafe && body.ConstructorOwner is null && body.DestructorOwner is null
 			&& body.NativeExport is null && body.LambdaOrigin is null && body.ForwardingThunk is null
 			&& !body.Operations.Any(operation => operation is HirBlock { IsUnsafe: true })
@@ -1211,7 +1230,7 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Projects ordinary returns to their exact executable syntax copies.
+	/// Projects checked returns to their exact executable syntax copies.
 	/// A rebuilt return uses its explicit cleanup origin, never its span
 	/// or position. Every source return, direct jump and backing owner
 	/// must have a corresponding executable occurrence before publication.
@@ -1375,7 +1394,7 @@ public sealed partial class BindingContext
 	}
 
 	/// <summary>
-	/// Every actual heap release of an ordinary complete plan needs an
+	/// Every actual heap release of a complete plan needs an
 	/// exact source edge. Ordinary value destruction is still guarded by
 	/// the source emitter and is not a backing release selection.
 	/// </summary>

@@ -272,6 +272,8 @@ public sealed class MirBackingTests : CompilerTestBase
 	[InlineData("BoundHeapDestructor", "Calculate", "resource")]
 	[InlineData("BoundHeapLoops", "RunHeapObjectLoop", "point")]
 	[InlineData("BoundHeapLoops", "RunHeapArrayLoop", "values")]
+	[InlineData("VerifiedDetachedResultHeapCleanup", "SnapshotValue", "resource")]
+	[InlineData("VerifiedDetachedResultHeapCleanup", "ResultValue", "resource")]
 	public void OrdinaryHeapCleanupUsesVerifiedSourceProjection(string fixture, string function, string expectedOwners)
 	{
 		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution: true);
@@ -290,6 +292,7 @@ public sealed class MirBackingTests : CompilerTestBase
 		Assert.All(dispositions.Values.SelectMany(receipts => receipts), receipt => Assert.Equal(MirBackingDispositionKind.Release, receipt.Kind));
 
 		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
+		Assert.True(plan.IsCompleteOrdinaryCleanup);
 		Assert.Null(plan.PartialTerminalReleases);
 		Assert.NotEmpty(plan.Returns);
 		Assert.All(plan.Returns.Values, selection =>
@@ -314,6 +317,28 @@ public sealed class MirBackingTests : CompilerTestBase
 			Assert.Contains(plan.DirectJumpReleases.Values, owners => owners.Count == 0);
 			Assert.Contains(plan.DirectJumpReleases.Values, owners => owners.Any(owner => owner.Name == expectedOwners));
 		}
+	}
+
+	/// <summary>
+	/// A fully mapped exact-transfer plan excludes additional heap
+	/// releases on administrative source edges, while retaining the
+	/// independently verified transfer and release sets.
+	/// </summary>
+	[Fact]
+	public void ExactHeapCleanupUsesCompleteBackingProjection()
+	{
+		var (_, context) = AnalyzeProject("Memory/DirectHeapReturnCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == "Choose");
+		var plan = context.PrepareVerifiedHeapCleanupPlans()[declaration];
+		Assert.True(plan.IsCompleteExactCleanup);
+		Assert.False(plan.IsCompleteOrdinaryCleanup);
+		Assert.Null(plan.PartialTerminalReleases);
+		Assert.Equal(2, plan.Returns.Count);
+		Assert.Contains(plan.Returns.Values, selection => selection.Backings.Select(owner => owner.Name).SequenceEqual(new[] { "first" })
+			&& selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "unrelated", "second" }));
+		Assert.Contains(plan.Returns.Values, selection => selection.Backings.Select(owner => owner.Name).SequenceEqual(new[] { "second" })
+			&& selection.ReleasedBackings!.Select(owner => owner.Name).SequenceEqual(new[] { "unrelated", "first" }));
 	}
 
 	/// <summary>

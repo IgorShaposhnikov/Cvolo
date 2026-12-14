@@ -434,6 +434,12 @@ At `ba601f275ba65bbba2d1adefdf07b6852bc29ce8`, the exact disjoint-call and indep
 
 The two-row regression distinguishes an exact returned backing from a genuine opaque heap loan, while requiring release of the unrelated owner in both cases. Removing the selected aggregate-call target must invalidate both proof modes. Allocation-ID and O0/O3 output oracles cover four acquisitions and two independent releases. No exact transfer claim is made for the partial case. Build, tests and CI are outstanding. This reduces the unsupported escaping subset but does not remove the blanket fallback for bodies without sufficient proof.
 
+## S6 complete exact-transfer projections and detached return values
+
+At `d18878f83ff0ac67b9afa83e457a49f0eeeefe51`, exact-transfer projections required mapping every conditional backing exit, but unprojected atomic releases could still be selected by the source compatibility path after the function-level suppression flag was disabled. Distinguish a complete exact projection only when every verified backing release is mapped and the actual executable return, jump and lexical owner groups agree by source identity. For that subset, administrative compatibility edges may not independently select heap owners. Preserve the previous bounded projection for other exact-transfer bodies; no absence of evidence becomes a release or a transfer.
+
+Extend complete ordinary projections to the existing finite detached result contract (scalar-field non-owning structs and scalar/enum Result payloads in addition to scalar/void). Share the same frozen shape predicate with the existing call-effects analysis; no broader effect or return permission is introduced. Strict MIR, backing dispositions, physical edge coverage and executable identity checks remain mandatory. Add exact-transfer coverage and compatibility selector regressions, plus two detached-return MIR rows, O0/O3 output and an allocation-ID oracle for success/error returns. Build and native tests have not been run.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:
@@ -453,7 +459,7 @@ All six belong to the successful #956 baseline. The probe rejects invalid and du
 |---|---|
 | `CleanupEmitter.skipHeapFree` | Removed; physical destruction consumes selected owner storage. |
 | Historical `DirectHeapReturnPlan.TryBind` AST proof | Moved to the test assembly as `HistoricalHeapReturnOracle`; existing differential assertions are unchanged. Production retains only the source-identity projection records. |
-| `FunctionCodegenContext.OwnershipTransferFunction` and `SelectCompatibilityCleanupOwners` | **Open.** The current compatibility path excludes all heap names when the function-level flag is set. |
+| `FunctionCodegenContext.OwnershipTransferFunction` and `SelectCompatibilityCleanupOwners` | **Open.** Complete ordinary and complete exact-transfer projections exclude additional unprojected heap releases; unresolved bodies still use the historical function-level flag. |
 | `FunctionEmitter.CreateFunctionContext` | Still derives the flag from Unbound tier and `TypeEscapesHeap`; exact verified return projection disables it. |
 | `StatementEmitter.EmitReturnCleanup`, `EmitNormalScopeCleanup`, `EmitExitedOwnerCleanup` | Consume exact or partial MIR projections when available; otherwise invoke compatibility selection. Void fallthrough in `FunctionEmitter.EmitBody` also invokes compatibility selection. |
 | `BindingContext.TryPublishInferredHeapReturn`, `ProjectPrivateBackingReleases` | Full inference publishes exact selections; partial release proof selects only independent verified obligations, not a complete graph or transfer claim. Missing projection is not proof of retention. |
