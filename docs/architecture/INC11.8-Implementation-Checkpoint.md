@@ -72,6 +72,12 @@ At `4f3f5ad98b703aa88af3ff6f420707d61fda00e8`, body definitions were prepared on
 
 Extend managed regressions for ordinary, materialized and lifecycle definition/signature correspondence and external declarations without local bodies. This is still a top-level source adapter schedule, not an exact transitive verified MIR dependency closure. Backend-generated lambda/delegate helpers, complete semantic signature freezing and proof revision tracking remain outstanding. Build, tests and performance have not been run.
 
+## M5 bound closure environments and forwarding body inspection
+
+At `d52292d18a96e69a29c6a969a3ac926236dbce76`, lambda emission still rescanned identifier spellings against the physical local/global tables, despite the semantic binder retaining exact ordered CaptureSources. Freeze those selected captures, visible parameter types and function-group target selections in the managed executable product. LLVM realizes only the selected capture fields and verifies that local storage matches the selected type; it no longer excludes an actual local merely because a global shares its spelling. The group forwarding adapter consumes prepared receiver mode and visible parameters. The raw isolated emitter entry shares the same managed selection. Changes to the bound lambda/conversion registries invalidate preparation.
+
+Walk represented HIR forwarding bodies from the selected body inventory, retaining the exact owner operation, independent HIR object and strict MIR result through the shared inspection cache. This is not complete delegate demand closure: registry snapshots may include nonemitted expressions; a conversion with no represented HIR does not gain a verified body. Physical closure allocation, receiver transport, thunk emission, static relocations and source adapter execution remain unchanged. The new tests cover exact capture selection, forwarding body revision, stale conversion selection and local/global name shadowing at O0/O3. Build, tests and performance have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

@@ -163,7 +163,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	{
 		// Retained for isolated emitter tests until the final verified
 		// module cutover. Production CLI and Pack use the prepared result.
-		return EmitCore(context, bindingContext, bindingContext.PrepareVerifiedHeapCleanupPlans(), bindingContext.PrepareFunctionBodies(units), bindingContext.PrepareFunctionSignatures(units));
+		return EmitCore(context, bindingContext, bindingContext.PrepareVerifiedHeapCleanupPlans(), bindingContext.PrepareFunctionBodies(units), bindingContext.PrepareFunctionSignatures(units), bindingContext.PrepareDelegateDemand());
 	}
 
 	/// <summary>
@@ -174,7 +174,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	{
 		compilation.ValidateForEmission();
 		compilation.ValidateDefinitionFilter(_definedGlobalNames);
-		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions, compilation.Signatures, compilation.Globals);
+		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions, compilation.Signatures, compilation.Delegates, compilation.Globals);
 	}
 
 	/// <summary>
@@ -183,7 +183,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// </summary>
 	private string EmitCore(CompilationContext context, BindingContext bindingContext,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
-		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, IReadOnlyList<PreparedGlobalStorage>? globals = null)
+		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -205,6 +205,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_codegen.BindingContext = bindingContext;
 		_codegen.CompilationContext = context;
 		_codegen.VerifiedHeapCleanupPlans = heapCleanupPlans;
+		_codegen.DelegateDemand = delegates;
 
 		// Preserve the existing declaration order while delegating module-level work to
 		// dedicated emitters. Function definitions are still orchestrated below.

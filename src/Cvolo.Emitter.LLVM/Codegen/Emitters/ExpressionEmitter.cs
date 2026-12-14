@@ -78,7 +78,7 @@ internal sealed class ExpressionEmitter(
 			&& BindingContext.ResolvedNativeFunctionAddresses.TryGetValue(nativeAddress, out var nativeAddressBinding))
 			return EmitNativeFunctionAddress(nativeAddressBinding.Function, nativeAddressBinding.Delegate);
 
-		if (BindingContext.ResolvedFunctionConversions.TryGetValue(expr, out var groupFn))
+		if (codegen.DelegateDemand.Groups.TryGetValue(expr, out var groupFn))
 			return delegates.EmitFunctionGroupConversion(expr, groupFn);
 		if (expr is LambdaExpressionSyntax lamExpr)
 			return delegates.EmitLambdaExpression(lamExpr);

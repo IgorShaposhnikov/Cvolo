@@ -23,7 +23,7 @@ public sealed class PreparedExecutableCompilation
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
-		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions, ImmutableArray<PreparedFunctionSignature> signatures)
+		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions, ImmutableArray<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates)
 	{
 		Units = units.ToImmutableArray();
 		Context = context;
@@ -32,6 +32,7 @@ public sealed class PreparedExecutableCompilation
 		Globals = globals;
 		Functions = functions;
 		Signatures = signatures;
+		Delegates = delegates;
 		Target = context.Target;
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
@@ -73,6 +74,12 @@ public sealed class PreparedExecutableCompilation
 	public ImmutableArray<PreparedFunctionSignature> Signatures { get; }
 
 	/// <summary>
+	/// Bound closure formation and forwarding contracts, with independent
+	/// MIR inspection of represented forwarding bodies.
+	/// </summary>
+	public PreparedDelegateDemand Delegates { get; }
+
+	/// <summary>
 	/// The package definition filter is part of the prepared demand.
 	/// A null filter is distinct from an empty package definition set.
 	/// </summary>
@@ -109,7 +116,7 @@ public sealed class PreparedExecutableCompilation
 			|| Globals.Length != Context.GlobalVariables.Count
 			|| Globals.Where((global, index) => !global.MatchesCurrent(Context.GlobalVariables[index].Node, Context.GlobalVariables[index].Symbol)).Any()
 			|| !_generatedDeclarations.SequenceEqual(Context.MonomorphizedFunctionDecls.Cast<SyntaxNode>().Concat(Context.MonomorphizedExtensionDecls), ReferenceEqualityComparer.Instance)
-			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)))
+			|| Bodies.Any(body => !body.MatchesCurrentPublication(Context)) || !Delegates.MatchesCurrent(Context))
 			throw new InvalidOperationException("Prepared executable compilation no longer matches its binding context.");
 	}
 }

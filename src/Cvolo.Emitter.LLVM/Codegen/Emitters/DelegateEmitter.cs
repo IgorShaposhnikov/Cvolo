@@ -54,14 +54,20 @@ internal sealed class DelegateEmitter(
 	/// </summary>
 	public LLVMValueRef EmitLambdaExpression(LambdaExpressionSyntax lambda)
 	{
-		var info = BindingContext.ResolvedLambdas[lambda];
+		var info = codegen.DelegateDemand.Lambdas[lambda];
 		var delegateType = info.Delegate;
-		var captures = ComputeLambdaCaptures(lambda);
+		var captures = info.Captures;
+		foreach (var (name, type) in captures)
+		{
+			if (!Function.Locals.ContainsKey(name) || !Function.VariableTypes.TryGetValue(name, out var storageType)
+				|| !storageType.Identity.Equals(type.Identity))
+				throw new InvalidOperationException($"Lambda capture '{name}' has no matching bound local storage.");
+		}
 		var i8PtrTy = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 
 		LLVMValueRef? envAlloc = null;
 		LLVMTypeRef? envTy = null;
-		if (captures.Count > 0)
+		if (captures.Length > 0)
 		{
 			var fieldTypes = new List<LLVMTypeRef>();
 			foreach (var (_, type) in captures)
@@ -72,7 +78,7 @@ internal sealed class DelegateEmitter(
 			envTy = LLVMTypeRef.CreateStruct([.. fieldTypes], false);
 			envAlloc = Builder.BuildAlloca(envTy.Value, "$lambda_env");
 			var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
-			for (var i = 0; i < captures.Count; i++)
+			for (var i = 0; i < captures.Length; i++)
 			{
 				var (captureName, captureType) = captures[i];
 				var fieldPtr = Builder.BuildGEP2(
@@ -99,15 +105,11 @@ internal sealed class DelegateEmitter(
 		}
 
 		var thunkName = $"$lambda.{++_delegateFunctionCounter}";
-		var visibleParams = new List<(string Name, TypeSymbol Type)>();
-		for (var i = 0; i < lambda.Parameters.Count && i < delegateType.Parameters.Count; i++)
-		{
-			visibleParams.Add((lambda.Parameters[i].Name, delegateType.Parameters[i].Type));
-		}
+		var visibleParams = info.Parameters;
 
 		var thunk = CreateDelegateThunk(thunkName, delegateType.ReturnType, visibleParams, contextParameter =>
 		{
-			if (captures.Count > 0 && envTy is { } environmentType)
+			if (captures.Length > 0 && envTy is { } environmentType)
 			{
 				var envPtr = Builder.BuildPointerCast(
 					contextParameter,
@@ -115,7 +117,7 @@ internal sealed class DelegateEmitter(
 					"lambda_ctx");
 				var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
 
-				for (var i = 0; i < captures.Count; i++)
+				for (var i = 0; i < captures.Length; i++)
 				{
 					var (captureName, captureType) = captures[i];
 					var fieldPtr = Builder.BuildGEP2(
@@ -179,10 +181,10 @@ internal sealed class DelegateEmitter(
 	/// Converts a resolved function group or bound method group into the uniform safe-delegate
 	/// representation, capturing receiver storage in the delegate context when required.
 	/// </summary>
-	public LLVMValueRef EmitFunctionGroupConversion(ExpressionSyntax expression, FunctionSymbol function)
+	public LLVMValueRef EmitFunctionGroupConversion(ExpressionSyntax expression, PreparedFunctionGroup group)
 	{
-		var isBound = expression is MemberAccessExpressionSyntax
-			|| (function.Parameters.Count > 0 && function.Parameters[0].Name == "this");
+		var function = group.Target;
+		var isBound = group.IsBound;
 		var i8PtrTy = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
 
 		LLVMValueRef? receiverStorage = null;
@@ -201,12 +203,7 @@ internal sealed class DelegateEmitter(
 			receiverType = (Function.VariableTypes["this"] as PointerTypeSymbol)?.ReferencedType;
 		}
 
-		var start = isBound ? 1 : 0;
-		var visibleParams = new List<(string Name, TypeSymbol Type)>();
-		for (var i = start; i < function.Parameters.Count; i++)
-		{
-			visibleParams.Add((function.Parameters[i].Name, function.Parameters[i].Type));
-		}
+		var visibleParams = group.Parameters;
 
 		var thunkName = $"$group.{++_delegateFunctionCounter}";
 		var thunk = CreateDelegateThunk(thunkName, function.ReturnType, visibleParams, contextParameter =>
@@ -223,10 +220,10 @@ internal sealed class DelegateEmitter(
 				callArguments.Add(receiverArgument);
 			}
 
-			for (var i = start; i < function.Parameters.Count; i++)
+			foreach (var parameter in visibleParams)
 			{
-				var local = Function.Locals[visibleParams[i - start].Name];
-				callArguments.Add(Builder.BuildLoad2(codegen.Types.Lower(function.Parameters[i].Type), local, "group_arg"));
+				var local = Function.Locals[parameter.Name];
+				callArguments.Add(Builder.BuildLoad2(codegen.Types.Lower(parameter.Type), local, "group_arg"));
 			}
 
 			var instructionName = function.ReturnType.Equals(TypeSymbol.Void) ? "" : "group_call";
@@ -247,53 +244,6 @@ internal sealed class DelegateEmitter(
 			: LLVMValueRef.CreateConstPointerNull(i8PtrTy);
 
 		return BuildDelegateValue(thunk, contextValue, expressionTypes.BuildGroupDelegateType(function, isBound));
-	}
-
-	/// <summary>
-	/// Walks an AST subtree and yields every node of the requested syntax type.
-	/// </summary>
-	private static IEnumerable<TSyntax> EnumerateNodes<TSyntax>(SyntaxNode? root)
-		where TSyntax : SyntaxNode
-	{
-		if (root is null)
-			yield break;
-		if (root is TSyntax match)
-			yield return match;
-
-		foreach (var child in root.GetChildren())
-		{
-			foreach (var nested in EnumerateNodes<TSyntax>(child))
-			{
-				yield return nested;
-			}
-		}
-	}
-
-	/// <summary>
-	/// Computes the function-local values referenced by a lambda body that must be captured in its
-	/// closure environment. Globals, <c>this</c>, and the lambda's own parameters are excluded.
-	/// </summary>
-	private List<(string Name, TypeSymbol Type)> ComputeLambdaCaptures(LambdaExpressionSyntax lambda)
-	{
-		var result = new List<(string Name, TypeSymbol Type)>();
-		var seen = new HashSet<string>();
-		var parameterNames = new HashSet<string>(lambda.Parameters.Select(parameter => parameter.Name));
-
-		var root = lambda.ExpressionBody is not null ? (SyntaxNode)lambda.ExpressionBody : lambda.BlockBody;
-		foreach (var identifier in EnumerateNodes<IdentifierExpressionSyntax>(root))
-		{
-			var name = identifier.Name;
-			if (!seen.Add(name))
-				continue;
-			if (name == "this" || parameterNames.Contains(name))
-				continue;
-			if (codegen.GlobalShortNames.ContainsKey(name) || codegen.GlobalVariables.ContainsKey(name))
-				continue;
-			if (Function.VariableTypes.TryGetValue(name, out var type))
-				result.Add((name, type));
-		}
-
-		return result;
 	}
 
 	/// <summary>

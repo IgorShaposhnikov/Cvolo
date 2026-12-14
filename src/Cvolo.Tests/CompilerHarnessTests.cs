@@ -263,6 +263,57 @@ public sealed class CompilerHarnessTests
 		Assert.IsType<Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax>(signature.Declaration);
 	}
 
+	/// <summary>
+	/// Prepared closures use selected outer bindings, while represented
+	/// forwarding thunks retain their independent HIR and MIR revisions.
+	/// </summary>
+	[Fact]
+	public void ExecutableDelegateDemandRetainsBoundCaptureAndForwardingBody()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			delegate int UnaryInt(int value);
+
+			int Increment(int value)
+			{
+				return value + 1;
+			}
+
+			int main()
+			{
+				int offset = 5;
+				UnaryInt snapshot = (value) => value + offset;
+				UnaryInt group = Increment;
+				return snapshot(2) + group(2) - 10;
+			}
+			""", "delegate-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var lambda = Assert.Single(executable.Delegates.Lambdas);
+		Assert.Equal("offset", Assert.Single(lambda.Value.Captures).Name);
+		Assert.Equal("value", Assert.Single(lambda.Value.Parameters).Name);
+		Assert.Contains(executable.Bodies, body => ReferenceEquals(body.Declaration, lambda.Key) && body.Selected);
+		var group = Assert.Single(executable.Delegates.Groups);
+		Assert.False(group.Value.IsBound);
+		Assert.Same(binder.Context.ResolvedFunctionConversions[group.Key], group.Value.Target);
+		Assert.Equal("value", Assert.Single(group.Value.Parameters).Name);
+		var forwarding = Assert.Single(executable.Delegates.ForwardingBodies);
+		Assert.NotSame(forwarding.Owner.Revision, forwarding.Body.Revision);
+		var mir = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(forwarding.Result);
+		Assert.Same(forwarding.Body.Revision, mir.Body.SourceRevision);
+		executable.ValidateForEmission();
+
+		binder.Context.ResolvedFunctionConversions.Remove(group.Key);
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
 	[Fact]
 	public void ProcessResultPreservesExitCodeAndOutput()
 	{
