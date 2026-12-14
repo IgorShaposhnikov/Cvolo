@@ -1,4 +1,7 @@
+using System.Globalization;
+using System.Numerics;
 using Cvolo.Analysis.HIR;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.MIR;
 using Cvolo.Analysis.Semantics;
 using Cvolo.Analysis.Symbols.Base;
@@ -8,7 +11,7 @@ using LLVMSharp.Interop;
 namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 
 /// <summary>
-/// Realizes the admitted integer/boolean MIR vocabulary. No source
+/// Realizes the admitted scalar MIR vocabulary. No source
 /// expression, local name, overload lookup or AST control-flow lowering
 /// is used. All branches, operands and phi incoming values are taken
 /// from the exact strict graph.
@@ -129,6 +132,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 					Builder.BuildCondBr(EmitIntegerGuard(guard, Value(guard.Left), Value(guard.Right)), blocks[guard.Valid.Target], blocks[guard.Invalid.Target]);
 					break;
 
+				case MirFloatCastBranch guard:
+					Builder.BuildCondBr(EmitFloatingGuard(graph, guard, Value(guard.Operand)), blocks[guard.Valid.Target], blocks[guard.Invalid.Target]);
+					break;
+
 				case MirReturn { Value: { } result }:
 					Builder.BuildRet(Value(result));
 					break;
@@ -169,8 +176,13 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			{
 				MirIntegerConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
 				MirBooleanConstant constant => LLVMValueRef.CreateConstInt(LLVMTypeRef.Int1, constant.Value ? 1UL : 0UL),
+				MirFloatingConstant constant => FloatingBits(constant.Type, constant.Bits),
+				MirCharacterConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
+				MirDefaultConstant constant => EmitDefault(constant),
+				MirFormDefault formation => LLVMValueRef.CreateConstNull(Lower(formation.Type)),
 				MirRead read => Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read"),
 				MirIntegerConvert convert => ConvertInteger(Value(convert.Operand), convert.SourceType, convert.Type),
+				MirFloatingConvert convert => ConvertNumeric(Value(convert.Operand), convert.SourceType, convert.Type),
 				MirScalarUnary unary => EmitUnary(unary, Value(unary.Operand)),
 				MirScalarBinary binary => EmitBinary(binary, Value(binary.Left), Value(binary.Right)),
 				MirInvoke call => EmitCall(call),
@@ -184,6 +196,73 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			return Builder.BuildCall2(codegen.FunctionTypes[target.Name], codegen.Globals[target.Name], call.Arguments.Select(Value).ToArray(),
 				call.Type.Equals(TypeSymbol.Void.Identity) ? "" : "mir_call");
 		}
+	}
+
+	/// <summary>
+	/// Materializes the producer's exact IEEE payload without a decimal
+	/// roundtrip or a binary32-to-binary64 conversion that could change it.
+	/// </summary>
+	private LLVMValueRef FloatingBits(TypeIdentity type, ulong bits)
+	{
+		var carrier = type.Equals(TypeSymbol.Float.Identity) ? LLVMTypeRef.Int32 : LLVMTypeRef.Int64;
+		return LLVMValueRef.CreateConstBitCast(LLVMValueRef.CreateConstInt(carrier, bits), Lower(type));
+	}
+
+	/// <summary>
+	/// Defaults are canonical declaration-bound payloads checked by MIR,
+	/// not expressions to be rebound in the caller's source environment.
+	/// </summary>
+	private LLVMValueRef EmitDefault(MirDefaultConstant constant)
+	{
+		var payload = constant.Value;
+		var type = Lower(constant.Type);
+		switch (payload.Kind)
+		{
+			case BoundDefaultArgumentKind.Integer:
+				var integer = BigInteger.Parse(payload.Value, CultureInfo.InvariantCulture);
+				return LLVMValueRef.CreateConstInt(type, (ulong)(integer & ulong.MaxValue));
+
+			case BoundDefaultArgumentKind.Boolean:
+				return LLVMValueRef.CreateConstInt(type, payload.Value == "true" ? 1UL : 0UL);
+
+			case BoundDefaultArgumentKind.Character:
+				return LLVMValueRef.CreateConstInt(type, char.Parse(payload.Value));
+
+			case BoundDefaultArgumentKind.Floating:
+				if (payload.FloatingBits is { } bits)
+					return FloatingBits(constant.Type, ulong.Parse(bits, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture));
+
+				// Legacy canonical defaults can retain only roundtrip text.
+				var value = double.Parse(payload.Value, CultureInfo.InvariantCulture);
+				return LLVMValueRef.CreateConstReal(type, value);
+
+			case BoundDefaultArgumentKind.DefaultValue:
+				return LLVMValueRef.CreateConstNull(type);
+
+			default:
+				throw new InvalidOperationException("Unsupported scalar MIR default payload.");
+		}
+	}
+
+	/// <summary>
+	/// Realizes the already selected numeric conversion. A floating to
+	/// integer cast is reachable only through its verified guard edge.
+	/// </summary>
+	private LLVMValueRef ConvertNumeric(LLVMValueRef operand, TypeIdentity source, TypeIdentity target)
+	{
+		var type = Lower(target);
+		if (source.Equals(target))
+			return operand;
+
+		if (ScalarPrimitiveFacts.IsFloating(source))
+		{
+			if (ScalarPrimitiveFacts.IsFloating(target))
+				return target.Equals(TypeSymbol.Double.Identity) ? Builder.BuildFPExt(operand, type) : Builder.BuildFPTrunc(operand, type);
+
+			return ScalarPrimitiveFacts.IsSignedInteger(target) ? Builder.BuildFPToSI(operand, type) : Builder.BuildFPToUI(operand, type);
+		}
+
+		return ScalarPrimitiveFacts.IsSignedInteger(source) ? Builder.BuildSIToFP(operand, type) : Builder.BuildUIToFP(operand, type);
 	}
 
 	private LLVMValueRef ConvertInteger(LLVMValueRef operand, TypeIdentity source, TypeIdentity target)
@@ -205,9 +284,10 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		return unary.Selection.Kind switch
 		{
 			ScalarUnaryKind.Plus => operand,
-			ScalarUnaryKind.Negate => Builder.BuildNeg(operand),
+			ScalarUnaryKind.Negate => ScalarPrimitiveFacts.IsFloating(unary.Type) ? Builder.BuildFNeg(operand) : Builder.BuildNeg(operand),
 			ScalarUnaryKind.BitwiseNot or ScalarUnaryKind.LogicalNot => Builder.BuildNot(operand),
 			ScalarUnaryKind.IntegerCast => ConvertInteger(operand, unary.Selection.OperandType, unary.Type),
+			ScalarUnaryKind.NumericCast => ConvertNumeric(operand, unary.Selection.OperandType, unary.Type),
 			_ => throw new InvalidOperationException("Unsupported scalar MIR unary operation.")
 		};
 	}
@@ -226,6 +306,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				"%" => unsigned ? Builder.BuildURem(left, right) : Builder.BuildSRem(left, right),
 				_ => throw new InvalidOperationException("Unsupported scalar MIR arithmetic.")
 			},
+			BuiltinBinaryOperatorKind.FloatingArithmetic => binary.Operator switch
+			{
+				"+" => Builder.BuildFAdd(left, right),
+				"-" => Builder.BuildFSub(left, right),
+				"*" => Builder.BuildFMul(left, right),
+				"/" => Builder.BuildFDiv(left, right),
+				"%" => Builder.BuildFRem(left, right),
+				_ => throw new InvalidOperationException("Unsupported scalar MIR floating arithmetic.")
+			},
+			BuiltinBinaryOperatorKind.FloatingComparison => Builder.BuildFCmp(FloatingComparison(binary.Operator), left, right),
 			BuiltinBinaryOperatorKind.IntegerComparison or BuiltinBinaryOperatorKind.BooleanComparison =>
 				Builder.BuildICmp(Comparison(binary.Operator, unsigned), left, right),
 			BuiltinBinaryOperatorKind.IntegerBitwise => binary.Operator switch
@@ -254,6 +344,41 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			">=" => unsigned ? LLVMIntPredicate.LLVMIntUGE : LLVMIntPredicate.LLVMIntSGE,
 			_ => throw new InvalidOperationException("Unsupported scalar MIR comparison.")
 		};
+	}
+
+	/// <summary>
+	/// The source comparison contract is ordered, including inequality.
+	/// In particular an unordered comparison must not become true for NaN.
+	/// </summary>
+	private static LLVMRealPredicate FloatingComparison(string operation)
+	{
+		return operation switch
+		{
+			"==" => LLVMRealPredicate.LLVMRealOEQ,
+			"!=" => LLVMRealPredicate.LLVMRealONE,
+			"<" => LLVMRealPredicate.LLVMRealOLT,
+			">" => LLVMRealPredicate.LLVMRealOGT,
+			"<=" => LLVMRealPredicate.LLVMRealOLE,
+			">=" => LLVMRealPredicate.LLVMRealOGE,
+			_ => throw new InvalidOperationException("Unsupported scalar MIR floating comparison.")
+		};
+	}
+
+	/// <summary>
+	/// Uses the canonical source-format range, not a second conversion
+	/// policy. Ordered comparisons reject NaN, infinity and values whose
+	/// truncated result cannot fit the selected target.
+	/// </summary>
+	private LLVMValueRef EmitFloatingGuard(MirBody graph, MirFloatCastBranch guard, LLVMValueRef operand)
+	{
+		var source = (MirValueInstruction)graph.Blocks[guard.Operand.Block.Ordinal].Instructions[guard.Operand.Ordinal];
+		var width = ScalarPrimitiveFacts.IntegerWidth(guard.Target, graph.NativeIntegerBits);
+		var range = NumericConversionSemantics.GetFloatingIntegerRange(plan.Types[source.Type], width, ScalarPrimitiveFacts.IsSignedInteger(guard.Target));
+		var lower = LLVMValueRef.CreateConstReal(operand.TypeOf, range.Lower);
+		var upper = LLVMValueRef.CreateConstReal(operand.TypeOf, range.UpperExclusive);
+		var above = Builder.BuildFCmp(range.LowerInclusive ? LLVMRealPredicate.LLVMRealOGE : LLVMRealPredicate.LLVMRealOGT, operand, lower);
+		var below = Builder.BuildFCmp(LLVMRealPredicate.LLVMRealOLT, operand, upper);
+		return Builder.BuildAnd(above, below, "mir_fpint_valid");
 	}
 
 	/// <summary>

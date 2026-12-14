@@ -178,6 +178,12 @@ Add managed LLVM verification and structural IR expectations for loop, short cir
 
 At `765d0a22a256a967d837d5e4cbf9dd5ff921736c`, the isolated scalar consumer has structural LLVM checks but no actual execution oracle. Move its source inputs into immutable fixtures and bind each emission route independently to the actual module target. Compare independently expected normal exit zero and source-route behavior for loop storage, short-circuit avoidance of division by zero, local calls, signed division and shift at O0/O3. Add separate dynamic divide-by-zero and original-width byte-shift trap fixtures; both native routes must terminate with matching nonzero exit codes. Use the existing native toolchain and bounded process helper with isolated temporary artifacts. Keep the whole-module rejection check for a valid but unsupported floating root. These are added tests, not executed parity results. No production routing change. Build/tests not run.
 
+## M5 scalar floating transport and canonical defaults
+
+At `fd3d4446abaff04e3dbf150d7e9c585e7cf073c8`, the isolated whole-module MIR consumer only admitted integer/boolean storage and operations. Extend it to the existing scalar primitive domain, including exact IEEE literal payloads, ordered floating comparisons, floating arithmetic, selected numeric conversions, character values and scalar default recipes. A floating-to-integer cast is reached only through the verified MIR guard, whose physical predicate uses the existing NumericConversionSemantics range for the source format and target width. Declaration-bound default arguments are materialized from canonical payloads without syntax reconstruction. Correct the existing runtime source adapter's floating negation to use fneg rather than positive-zero subtraction, preserving the sign of zero in both routes.
+
+Extend O0/O3 differential tests with retained numeric boundary/default fixtures and signed-zero/default coverage; NaN and signed/unsigned range failures must take the fatal edge. Move the whole-module rejection fixture to an unsupported aggregate root. No production cutover, aggregate/reference/owner coverage or final VerifiedModule claim. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

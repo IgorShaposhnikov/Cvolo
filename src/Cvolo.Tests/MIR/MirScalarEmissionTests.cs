@@ -50,7 +50,41 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// Integer domain failures must terminate in the native process,
+	/// Independent normal results cover floating conversion boundaries,
+	/// mixed arithmetic, signed zero, and declaration-bound defaults.
+	/// Inspect the unoptimized physical form before linking both routes.
+	/// </summary>
+	[Theory]
+	[InlineData("NumericConversions/BoundMirNumericDomains.cvl", "-O0", "fptosi")]
+	[InlineData("NumericConversions/BoundMirNumericDomains.cvl", "-O3", "fptosi")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeValid.cvl", "-O0", "fptoui")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeValid.cvl", "-O3", "fptoui")]
+	[InlineData("DefaultFunctionParameters/ScalarBoundBody.cvl", "-O0", "call i32")]
+	[InlineData("DefaultFunctionParameters/ScalarBoundBody.cvl", "-O3", "call i32")]
+	[InlineData("MirEmission/ScalarFloatingDefaults.cvl", "-O0", "fneg")]
+	[InlineData("MirEmission/ScalarFloatingDefaults.cvl", "-O3", "fneg")]
+	public void ScalarMirModuleRealizesNumericDefaultsAndConversions(string fixture, string optimization, string opcode)
+	{
+		var mir = Emit(fixture, true);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-numeric-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// Numeric domain failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
 	/// </summary>
@@ -59,7 +93,13 @@ public sealed class MirScalarEmissionTests
 	[InlineData("MirEmission/ScalarDivisionTrap.cvl", "-O3")]
 	[InlineData("MirEmission/ScalarShiftTrap.cvl", "-O0")]
 	[InlineData("MirEmission/ScalarShiftTrap.cvl", "-O3")]
-	public void ScalarMirModuleRetainsFatalIntegerGuards(string fixture, string optimization)
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeNaN.cvl", "-O0")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeNaN.cvl", "-O3")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeOverflow.cvl", "-O0")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeOverflow.cvl", "-O3")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeUnsignedReject.cvl", "-O0")]
+	[InlineData("NumericConversions/FloatingToIntegerRuntimeUnsignedReject.cvl", "-O3")]
+	public void ScalarMirModuleRetainsFatalNumericGuards(string fixture, string optimization)
 	{
 		var mir = Emit(fixture, true);
 		Assert.Contains("call void @llvm.trap()", mir);
@@ -79,7 +119,7 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// A valid but unsupported floating root prevents all MIR module
+	/// A valid but unsupported aggregate root prevents all MIR module
 	/// emission. Neither a supported root nor a source fallback may
 	/// mutate LLVM before the whole-module admission completes.
 	/// </summary>
@@ -87,7 +127,7 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("MirEmission/UnsupportedFloatingRoot.cvl", generator);
+		var (executable, file) = Prepare("MirEmission/UnsupportedAggregateRoot.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());

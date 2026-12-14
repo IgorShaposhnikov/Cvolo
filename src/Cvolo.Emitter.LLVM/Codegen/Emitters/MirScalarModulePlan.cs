@@ -107,7 +107,7 @@ internal sealed class MirScalarModulePlan
 			if (types.ContainsKey(identity))
 				return true;
 
-			if (!(ScalarPrimitiveFacts.IsNumericInteger(identity) || identity.Equals(TypeSymbol.Bool.Identity))
+			if (!ScalarPrimitiveFacts.IsScalar(identity)
 				|| !compilation.PhysicalContracts.Storage.TryGetValue(identity, out var receipt)
 				|| receipt.Symbol is not { } symbol || receipt.Layout is null)
 				return false;
@@ -118,22 +118,25 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// Finite physical vocabulary. Checked integer guards are explicit
-	/// terminators; floating, aggregate, owner and reference operations
+	/// Finite scalar physical vocabulary. Checked numeric guards are
+	/// explicit terminators; aggregate, owner and reference operations
 	/// remain unavailable until their physical consumer is implemented.
 	/// </summary>
 	private static bool SupportsInstruction(MirInstruction instruction)
 	{
 		return instruction switch
 		{
-			MirIntegerConstant or MirBooleanConstant or MirBlockParameter
+			MirIntegerConstant or MirBooleanConstant or MirFloatingConstant or MirCharacterConstant or MirBlockParameter
 				or MirLocalAddress or MirRead or MirStorageBegin or MirInitialize or MirStore or MirIntegerConvert => true,
+			MirDefaultConstant constant => ScalarPrimitiveFacts.IsScalar(constant.Type),
+			MirFormDefault formation => ScalarPrimitiveFacts.IsScalar(formation.Type),
+			MirFloatingConvert conversion => conversion.Kind is BinaryNumericConversionKind.IntegerToFloating or BinaryNumericConversionKind.FloatToDouble,
 			MirScalarUnary unary => unary.Selection.Kind is ScalarUnaryKind.Plus or ScalarUnaryKind.Negate
-				or ScalarUnaryKind.BitwiseNot or ScalarUnaryKind.LogicalNot or ScalarUnaryKind.IntegerCast,
+				or ScalarUnaryKind.BitwiseNot or ScalarUnaryKind.LogicalNot or ScalarUnaryKind.IntegerCast or ScalarUnaryKind.NumericCast,
 			MirScalarBinary binary => binary.Builtin switch
 			{
-				BuiltinBinaryOperatorKind.IntegerArithmetic => binary.Operator is "+" or "-" or "*" or "/" or "%",
-				BuiltinBinaryOperatorKind.IntegerComparison or BuiltinBinaryOperatorKind.BooleanComparison => binary.Operator is "==" or "!=" or "<" or ">" or "<=" or ">=",
+				BuiltinBinaryOperatorKind.IntegerArithmetic or BuiltinBinaryOperatorKind.FloatingArithmetic => binary.Operator is "+" or "-" or "*" or "/" or "%",
+				BuiltinBinaryOperatorKind.IntegerComparison or BuiltinBinaryOperatorKind.BooleanComparison or BuiltinBinaryOperatorKind.FloatingComparison => binary.Operator is "==" or "!=" or "<" or ">" or "<=" or ">=",
 				BuiltinBinaryOperatorKind.IntegerBitwise => binary.Operator is "&" or "|" or "^",
 				BuiltinBinaryOperatorKind.ShiftLeft or BuiltinBinaryOperatorKind.ShiftRightArithmetic or BuiltinBinaryOperatorKind.ShiftRightLogical => true,
 				_ => false
@@ -148,7 +151,8 @@ internal sealed class MirScalarModulePlan
 	{
 		return terminator switch
 		{
-			MirGoto or MirBranch or MirIntegerBranch or MirTrap { Kind: MirTrapKind.IntegerDomain } => true,
+			MirGoto or MirBranch or MirIntegerBranch or MirFloatCastBranch
+				or MirTrap { Kind: MirTrapKind.IntegerDomain or MirTrapKind.FloatingIntegerRange } => true,
 			MirReturn returned => returned.CleanupOperations.IsEmpty && returned.TransferredBackings.IsEmpty,
 			_ => false
 		};
