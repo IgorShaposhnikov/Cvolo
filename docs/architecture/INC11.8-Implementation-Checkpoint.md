@@ -234,6 +234,10 @@ The INC 11.7 successor preserves the existing field-state mask during verified L
 
 The INC 11.7 successor uses matching symbol/HIR field inventories for mixed finite structures and complete-element array admission. LLVM distinguishes a direct array element's single availability bit from recursive local field state, and realizes complete nested array cleanup under existing whole-live destructor/variant authority. Mask-erasing boundaries reject partial or unknown child states. The compiler-private direct array ABI and public/native object layout are unchanged. Independent nested array fields, conditional nested/ref/delegate/package transports, full operation inventory and production retirement remain blocked. Build/tests not run.
 
+### Complete nested array fields and alternative loan paths
+
+The INC 11.7 successor admits complete owning array fields in the finite independent struct plan, rejects mask erasure on incomplete formation/installation, and shares the live-only array copy loop during recursive struct transport. Reference flow retains alternative direct loan recipes separately from singleton authority, possible old dependencies after may writes, and registration-time snapshot retention. These are logical verifier and physical local transport changes only; existing direct array ABI and public/native layout remain unchanged. General return/effect summaries, independent nested partial state and conditional external transports still require evidence. Build/tests not run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

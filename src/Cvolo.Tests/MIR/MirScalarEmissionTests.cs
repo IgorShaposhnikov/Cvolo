@@ -452,6 +452,36 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// A complete array field survives a local whole-struct transfer.
+	/// Its payload is copied through the recursive live-only loop, and
+	/// the array is destroyed in reverse order before later fields.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleTransfersCompleteArrayFields(string optimization)
+	{
+		const string fixture = "MirEmission/CompleteArrayFieldTransport.cvl";
+		using var generator = new CodeGenerator("verified-array-field", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var ir = generator.Emit(executable.GetVerifiedModule(), file);
+		Assert.Contains("mir_moved_field_state", ir);
+		Assert.Contains("mir_move_live_slot", ir);
+		Assert.Contains("mir_drop_array_check", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-array-field-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+			Assert.Equal(0, Execute(Emit(fixture, false), directory.FullName, "source", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// The direct array ABI remains one bit per complete element even
 	/// when an extracted element has its own recursive field state.
 	/// The native trace distinguishes old-slot cleanup, partial transfer

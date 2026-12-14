@@ -781,7 +781,9 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 		var flow = new MirArrayStateFlow(body, body.Scopes.ToDictionary(scope => scope.Id));
 		Assert.True(flow.Apply(block, block.Instructions.IndexOf(call), [], ref state, true));
 		Assert.Contains(receiver, state.Origins.ExposedStorage);
-		Assert.False(state.Origins.Locals.ContainsKey(receiver));
+		Assert.False(state.Origins.Locals[receiver].IsComplete);
+		Assert.Contains(receiver, state.Origins.Locals[receiver].Roots);
+		Assert.Empty(state.Origins.Locals[receiver].RequiredRoots);
 	}
 
 	/// <summary>
@@ -815,6 +817,204 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 				Assert.Equal(expected, state.Locals[local].At(0));
 			}
 		}
+	}
+
+	/// <summary>
+	/// Different evaluated loan sites can retain an exhaustive may set
+	/// without promoting their union to an exact singleton. Exercise
+	/// commutativity, idempotence, associativity and loss of evidence.
+	/// </summary>
+	[Fact]
+	public void LoanAlternativesHaveIndependentPathCompleteness()
+	{
+		var body = Lower();
+		var block = Assert.Single(body.Blocks);
+		var borrows = block.Instructions.OfType<MirBorrow>().ToArray();
+		var first = new MirValueId(block.Id, block.Instructions.IndexOf(borrows[0]));
+		var second = new MirValueId(block.Id, block.Instructions.IndexOf(borrows[1]));
+		var a = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[0].Place.Ordinal]).Local;
+		var b = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[1].Place.Ordinal]).Local;
+		var left = new MirOriginFact(ImmutableHashSet.Create(a)) { DirectLoan = first };
+		var right = new MirOriginFact(ImmutableHashSet.Create(b)) { DirectLoan = second };
+		var joined = left.Join(right);
+
+		Assert.Null(joined.DirectLoan);
+		Assert.True(joined.IsComplete);
+		Assert.True(joined.LoanSites.SetEquals([first, second]));
+		Assert.True(joined.Equivalent(right.Join(left)));
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+		Assert.True(joined.Join(left).Equivalent(left.Join(right.Join(left))));
+		Assert.Empty(joined.Join(MirOriginFact.Unknown).LoanSites);
+		Assert.Empty(joined.Join(MirOriginFact.External).LoanSites);
+		Assert.Empty(joined.Join(MirOriginFact.Independent).LoanSites);
+		Assert.Empty(joined.EndStorage(ImmutableHashSet.Create(a), ImmutableHashSet.Create(a)).LoanSites);
+		Assert.Empty(joined.WithoutLoanSites().LoanSites);
+	}
+
+	/// <summary>
+	/// Use two actual evaluated borrow recipes from one graph. Joining
+	/// them narrows a projected address to both logical paths, not to
+	/// one fabricated loan or all exposed storage.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void MergedLoanRecipesRetainProjectedAddressAlternatives(bool opaque)
+	{
+		var body = Lower();
+		var block = Assert.Single(body.Blocks);
+		var borrows = block.Instructions.OfType<MirBorrow>().ToArray();
+		var first = new MirValueId(block.Id, block.Instructions.IndexOf(borrows[0]));
+		var second = new MirValueId(block.Id, block.Instructions.IndexOf(borrows[1]));
+		var a = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[0].Place.Ordinal]);
+		var b = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[1].Place.Ordinal]);
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[a.Type]);
+		var dereference = new MirPlaceId(block.Id, block.Instructions.Length);
+		var projected = new MirPlaceId(block.Id, dereference.Ordinal + 1);
+		var updated = block with
+		{
+			Instructions = block.Instructions.Add(new MirDereferenceAddress(borrows[0].Origin, a.Type, true, first))
+				.Add(new MirFieldAddress(borrows[0].Origin, shape.Fields[1].Type, true, dereference, 1))
+		};
+		body = body with { Blocks = body.Blocks.SetItem(block.Id.Ordinal, updated) };
+		var joined = new MirOriginFact(ImmutableHashSet.Create(a.Local)) { DirectLoan = first };
+		joined = joined.Join(new MirOriginFact(ImmutableHashSet.Create(b.Local)) { DirectLoan = second });
+		if (opaque)
+			joined = joined.Join(MirOriginFact.Unknown);
+
+		var origins = MirReferenceOrigins.Empty with
+		{
+			Values = MirReferenceOrigins.Empty.Values.Add(first, joined)
+		};
+		Assert.Null(origins.ExactPlace(body, projected));
+		var candidates = origins.CandidateLoanPaths(body, projected);
+		if (opaque)
+		{
+			Assert.Null(candidates);
+			return;
+		}
+
+		Assert.NotNull(candidates);
+		Assert.True(candidates.Value.Select(path => path.Local).ToImmutableHashSet().SetEquals([a.Local, b.Local]));
+		Assert.All(candidates.Value, path =>
+		{
+			var projection = Assert.Single(path.Projections);
+			Assert.Equal(1, projection.Ordinal);
+			Assert.Equal(MirProjectionKind.Field, projection.Kind);
+			Assert.Equal(shape.Fields[1].Type, projection.Type);
+		});
+	}
+
+	/// <summary>
+	/// A may effect cannot erase an old local dependency or resurrect
+	/// an expired handle. Already evaluated values are not overwritten
+	/// when descriptor storage is invalidated.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void OpaqueWritesRetainMayDependenciesAndExpiry(bool expired)
+	{
+		var body = Lower();
+		var root = body.Locals[0].Id;
+		var slot = body.Locals[1].Id;
+		var untouched = body.Locals[2].Id;
+		var block = Assert.Single(body.Blocks);
+		var borrow = block.Instructions.OfType<MirBorrow>().First();
+		var id = new MirValueId(block.Id, block.Instructions.IndexOf(borrow));
+		var old = new MirOriginFact(ImmutableHashSet.Create(root), true, expired) { DirectLoan = id };
+		var composite = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, old));
+		var state = MirReferenceOrigins.Empty with
+		{
+			Locals = MirReferenceOrigins.Empty.Locals.Add(slot, composite).Add(untouched, old),
+			Values = MirReferenceOrigins.Empty.Values.Add(id, old),
+			ExposedStorage = ImmutableHashSet.Create(slot)
+		};
+		var changed = state.InvalidateExposedStorage();
+		Assert.Equal(root, Assert.Single(changed.Locals[slot].Roots));
+		Assert.Equal(expired, changed.Locals[slot].MayBeExpired);
+		Assert.False(changed.Locals[slot].IsComplete);
+		Assert.False(changed.Locals[slot].HasCompleteBackingOrigins);
+		Assert.Empty(changed.Locals[slot].RequiredRoots);
+		Assert.Empty(changed.Locals[slot].Select(0).LoanSites);
+		Assert.True(changed.Locals[untouched].Equivalent(old));
+		Assert.True(changed.Values[id].Equivalent(old));
+		Assert.True(changed.Equivalent(changed.InvalidateExposedStorage()));
+		var ended = ImmutableHashSet.Create(root);
+		Assert.True(changed.EndStorage(ended, ended).Locals[slot].MayBeExpired);
+	}
+
+	/// <summary>
+	/// A registration captures the actual evaluated descriptor rather
+	/// than a future value of its source slot. Repeated activations join
+	/// possible captures; different actions remain independent.
+	/// This synthetic transfer test does not grant source capture syntax.
+	/// </summary>
+	[Fact]
+	public void PendingSnapshotRetainsItsOwnGenerationAndAction()
+	{
+		var body = Lower();
+		var block = Assert.Single(body.Blocks);
+		var borrows = block.Instructions.OfType<MirBorrow>().ToArray();
+		var first = new MirValueId(block.Id, block.Instructions.IndexOf(borrows[0]));
+		var second = new MirValueId(block.Id, block.Instructions.IndexOf(borrows[1]));
+		var a = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[0].Place.Ordinal]).Local;
+		var b = Assert.IsType<MirLocalAddress>(block.Instructions[borrows[1].Place.Ordinal]).Local;
+		var local = body.Locals[2].Id;
+		var action = new HirRegionId(body.SourceRevision, 100);
+		var other = new HirRegionId(body.SourceRevision, 101);
+		var left = new MirOriginFact(ImmutableHashSet.Create(a)) { DirectLoan = first };
+		var right = new MirOriginFact(ImmutableHashSet.Create(b)) { DirectLoan = second };
+		var empty = MirReferenceOrigins.Empty;
+		var before = empty with { Values = empty.Values.Add(first, left).Add(second, right) };
+		var register = new MirDeferRegister(borrows[0].Origin, new HirOperationId(body.SourceRevision, 100), action, [local])
+		{
+			Snapshots = [new MirDeferSnapshot(local, first)]
+		};
+		var at = block.Instructions.Length;
+		var updated = block with
+		{
+			Instructions = block.Instructions.Add(register)
+				.Add(register with { Snapshots = [new MirDeferSnapshot(local, second)] })
+				.Add(register with { Action = other })
+				.Add(new MirDeferCaptureAddress(borrows[0].Origin, borrows[0].Type, action, local))
+				.Add(new MirRead(borrows[0].Origin, borrows[0].Type, new MirPlaceId(block.Id, at + 3)))
+		};
+		body = body with { Blocks = body.Blocks.SetItem(block.Id.Ordinal, updated) };
+		var state = before.Apply(body, updated, at);
+		Assert.True(state.PendingCaptures[(action, local)].Equivalent(left));
+		state = state.Apply(body, updated, at + 1).Apply(body, updated, at + 2);
+		Assert.True(state.PendingCaptures[(action, local)].Roots.SetEquals([a, b]));
+		Assert.True(state.PendingCaptures[(other, local)].Equivalent(left));
+		Assert.True(state.Join(empty).PendingCaptures[(action, local)].Equivalent(state.PendingCaptures[(action, local)]));
+		var read = state.Apply(body, updated, at + 4).Values[new MirValueId(block.Id, at + 4)];
+		Assert.True(read.Equivalent(left.Join(right)));
+		var ended = ImmutableHashSet.Create(a);
+		var expired = state.EndStorage(ended, ended);
+		Assert.True(expired.PendingCaptures[(action, local)].MayBeExpired);
+		Assert.True(expired.PendingCaptures[(other, local)].MayBeExpired);
+		var cleared = expired.ClearCaptures([action]);
+		Assert.False(cleared.PendingCaptures.ContainsKey((action, local)));
+		Assert.True(cleared.PendingCaptures.ContainsKey((other, local)));
+	}
+
+	/// <summary>
+	/// An incoming aggregate's backing predates local acquisition.
+	/// Selecting its descriptor fields or elements preserves external
+	/// backing evidence, but never establishes an exact alias target.
+	/// </summary>
+	[Fact]
+	public void ExternalCompositeProjectionDoesNotInventLocalAlias()
+	{
+		var body = Lower();
+		var type = body.Locals[0].Type;
+		var path = ImmutableArray.Create(new MirLogicalProjection(MirProjectionKind.Field, 0, type),
+			new MirLogicalProjection(MirProjectionKind.DynamicIndex, -1, type) { Extent = 4 });
+		var external = MirOriginFact.External.SelectPath(path);
+		Assert.True(external.IsExternalBacking);
+		Assert.False(external.IsComplete);
+		Assert.Empty(external.LoanSites);
+		Assert.False(MirOriginFact.Unknown.SelectPath(path).HasCompleteBackingOrigins);
 	}
 
 	private MirBody Lower(string file = "DefiniteAssignment/BoundReferenceAssignments.cvl", string function = "UpdateReference")

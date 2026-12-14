@@ -447,8 +447,13 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.True(flow.Apply(block, block.Instructions.IndexOf(call), [], ref state, true));
 		Assert.Equal(MirArrayStateFlow.Availability.Unknown, state.Locals[roots[1]].At(0));
 		Assert.Equal(complete ? MirArrayStateFlow.Availability.Live : MirArrayStateFlow.Availability.Unknown, state.Locals[roots[0]].At(0));
-		Assert.False(state.Origins.Locals.ContainsKey(roots[1]));
-		Assert.Equal(complete, state.Origins.Locals.ContainsKey(roots[0]));
+		// A may write loses exact content evidence, not the possibility
+		// that the original descriptor remains. A definite overwrite
+		// would require a stronger contract than WrittenParameters.
+		Assert.False(state.Origins.Locals[roots[1]].IsComplete);
+		Assert.Contains(roots[1], state.Origins.Locals[roots[1]].Roots);
+		Assert.Equal(complete, state.Origins.Locals[roots[0]].IsComplete);
+		Assert.Contains(roots[0], state.Origins.Locals[roots[0]].Roots);
 		Assert.True(state.Origins.Values[call.Arguments[1]].Equivalent(second));
 	}
 
@@ -652,10 +657,15 @@ public sealed class MirCallEffectsTests : CompilerTestBase
 		Assert.Equal(MirArrayStateFlow.Availability.Live, ok.Locals[roots[2]].At(0));
 		Assert.Equal(MirArrayStateFlow.Availability.Live, err.Locals[roots[1]].At(0));
 		Assert.Equal(MirArrayStateFlow.Availability.Unknown, err.Locals[roots[2]].At(0));
-		Assert.Equal(roots[2], Assert.Single(ok.Origins.Locals.Keys));
-		Assert.Equal(roots[1], Assert.Single(err.Origins.Locals.Keys));
+		Assert.True(ok.Origins.Locals[roots[2]].IsComplete);
+		Assert.True(err.Origins.Locals[roots[1]].IsComplete);
+		Assert.False(ok.Origins.Locals[roots[0]].IsComplete);
+		Assert.False(err.Origins.Locals[roots[0]].IsComplete);
+		Assert.False(ok.Origins.Locals[roots[1]].IsComplete);
+		Assert.False(err.Origins.Locals[roots[2]].IsComplete);
 		Assert.True(joined.Equivalent(ok.Join(err)));
-		Assert.False(joined.Origins.Locals.ContainsKey(roots[0]));
+		Assert.False(joined.Origins.Locals[roots[0]].IsComplete);
+		Assert.Contains(roots[0], joined.Origins.Locals[roots[0]].Roots);
 		Assert.False(joined.Origins.Locals[roots[1]].IsComplete);
 		Assert.False(joined.Origins.Locals[roots[2]].IsComplete);
 		Assert.Contains(roots[1], joined.Origins.Locals[roots[1]].Roots);

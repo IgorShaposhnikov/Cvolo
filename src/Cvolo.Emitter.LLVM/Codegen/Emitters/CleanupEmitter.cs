@@ -1027,7 +1027,9 @@ internal sealed class CleanupEmitter(CodegenContext codegen, MemoryEmitter memor
 				return;
 
 			case ArrayTypeSymbol arrayType:
-				EmitArrayDestructorLoop(valuePtr, arrayType, name, function);
+				// A nested whole array field must not inherit an unrelated
+				// direct array's flags through its enclosing cleanup label.
+				EmitArrayDestructorLoop(valuePtr, arrayType, path ?? name, function);
 				return;
 		}
 	}

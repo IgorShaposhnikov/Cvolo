@@ -11,7 +11,8 @@ namespace Cvolo.Analysis.Ownership;
 /// Selects the logical field-state domain of a finite resource struct tree.
 /// Declaration order and parent identity are independent of physical layout.
 /// Tagged values and custom destructors retain whole-value responsibility.
-/// Owning array fields require a separate nested state contract.
+/// Complete owning array fields retain one abstract obligation; their
+/// independent partial element access still requires a separate contract.
 /// </summary>
 public static class OwnershipStructStatePlan
 {
@@ -166,12 +167,8 @@ public static class OwnershipStructStatePlan
 			if (!owned)
 				return true;
 
-			// A nested independent array mask is not a struct field bit.
-			// Complete arrays inside opaque tagged/destructor children do
-			// not reach this branch.
-			if (shape.Kind == ShapeKind.Array)
-				return false;
-
+			// An array field is a complete payload in this domain. Its
+			// independent mask is checked at the formation boundary.
 			var slot = parent;
 			if (fieldOrdinal >= 0)
 			{

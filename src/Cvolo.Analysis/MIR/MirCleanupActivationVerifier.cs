@@ -237,7 +237,7 @@ internal static class MirCleanupActivationVerifier
 						return false;
 
 					if (!Follow(position, pendingCheck.Empty, position.ActiveInvocation, active, owners, storage,
-						registrations.Remove(pendingCheck.Action), arrays, backings))
+						registrations.Remove(pendingCheck.Action), arrayFlow.ClearPendingCaptures([pendingCheck.Action], arrays), backings))
 						return false;
 					break;
 

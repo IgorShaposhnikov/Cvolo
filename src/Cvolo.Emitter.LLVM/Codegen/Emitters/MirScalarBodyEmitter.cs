@@ -1327,6 +1327,17 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			var type = Lower(array.Type);
 			var scratch = moveScratch[array.Type];
 			Builder.BuildStore(LLVMValueRef.CreateConstNull(type), scratch);
+			CopyLiveArray(array, source, scratch, state);
+			return Builder.BuildLoad2(type, scratch, "mir_moved_payload");
+		}
+
+		/// <summary>
+		/// The same live-only loop copies direct array owners and array
+		/// fields of a staged struct into their actual destination.
+		/// </summary>
+		void CopyLiveArray(OwnershipArrayStatePlan array, LLVMValueRef source, LLVMValueRef target, LLVMValueRef state)
+		{
+			var type = Lower(array.Type);
 			var entry = Builder.InsertBlock;
 			var check = function.AppendBasicBlock("mir_move_array_check");
 			var inspect = function.AppendBasicBlock("mir_move_array_inspect");
@@ -1347,7 +1358,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 			Builder.PositionAtEnd(copy);
 			var original = Builder.BuildGEP2(type, source, [zero, index], "mir_move_source_slot");
-			var destination = Builder.BuildGEP2(type, scratch, [zero, index], "mir_move_destination_slot");
+			var destination = Builder.BuildGEP2(type, target, [zero, index], "mir_move_destination_slot");
 			Builder.BuildStore(Builder.BuildLoad2(Lower(array.Element), original), destination);
 			Builder.BuildBr(next);
 
@@ -1357,7 +1368,6 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			index.AddIncoming([increment], [next], 1);
 
 			Builder.PositionAtEnd(done);
-			return Builder.BuildLoad2(type, scratch, "mir_moved_payload");
 		}
 
 		/// <summary>
@@ -1485,6 +1495,12 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		/// </summary>
 		void CopyLiveOwner(TypeIdentity type, LLVMValueRef source, LLVMValueRef destination, LLVMValueRef state)
 		{
+			if (ArrayState(type) is { } array)
+			{
+				CopyLiveArray(array, source, destination, state);
+				return;
+			}
+
 			if (graph.StorageShapes[type] is HirStructShape { Destructor: null } structure)
 			{
 				for (var ordinal = 0; ordinal < structure.Fields.Length; ordinal++)

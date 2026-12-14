@@ -237,7 +237,7 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		var origins = MirReferenceOrigins.Empty with
 		{
 			Locals = body.Locals.Where(local => local is { IsParameter: true, IsMutable: false, IsHeapAllocated: false }
-				&& body.StorageShapes.GetValueOrDefault(local.Type) is HirReferenceShape)
+				&& MirReferenceOrigins.CarriesOrigin(body, local.Type))
 				.ToImmutableDictionary(local => local.Id, _ => MirOriginFact.External)
 		};
 		return Snapshot.Empty with { Locals = locals.ToImmutable(), Origins = origins };
@@ -276,7 +276,8 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		// The existing callable and whole-element/tagged transport does
 		// not carry independent struct field masks. Do not silently promote
 		// a partially available struct at any of these boundaries.
-		if (validate && !VerifyWholePayloadBoundary(instruction, consumed, values))
+		if (validate && (!VerifyWholePayloadBoundary(instruction, consumed, values)
+			|| !VerifyCompleteArrayFieldAccess(instruction, locals)))
 			return false;
 
 		switch (instruction)
@@ -333,7 +334,16 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 					break;
 				}
 
-				if (HasFieldState(move.Type))
+				if (IsArray(move.Type))
+				{
+					// A nested array field carries a whole-field obligation.
+					// No partial slot transfer is inferred from that bit.
+					if (validate && mask.At(field.Slot) != Availability.Live)
+						return false;
+
+					values = values.SetItem(id, Mask.Live);
+				}
+				else if (HasFieldState(move.Type))
 				{
 					var staged = Mask.Unknown;
 					for (var index = field.Slot + 1; index < field.End; index++)
@@ -784,10 +794,18 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 		{
 			var writes = edge == result.Ok ? outcomes.Ok : outcomes.Err;
 			var targets = CallTargets(call, writes, beforeLast.Origins, beforeLast.Exposed);
+			var allWrites = effects.WrittenParameters(body, call);
+			if (allWrites is not null)
+			{
+				var all = CallTargets(call, allWrites, beforeLast.Origins, beforeLast.Exposed);
+				var represented = CallTargets(call, outcomes.Ok.Union(outcomes.Err), beforeLast.Origins, beforeLast.Exposed);
+				targets = targets.Union(all.Except(represented));
+			}
+
 			return state with
 			{
 				Locals = InvalidateExposed(beforeLast.Locals, targets),
-				Origins = state.Origins with { Locals = beforeLast.Origins.Locals.RemoveRange(targets) }
+				Origins = state.Origins with { Locals = beforeLast.Origins.InvalidateStorage(targets).Locals }
 			};
 		}
 
@@ -877,11 +895,21 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 	internal Snapshot ClearDispatchedCaptures(MirDeferDispatch dispatch, Snapshot state)
 	{
 		var actions = dispatch.Arms.Select(arm => arm.Action).ToHashSet();
+		return ClearPendingCaptures(actions, state);
+	}
+
+	/// <summary>
+	/// The empty edge of a counted action or stacked dispatcher proves
+	/// that none of the selected registrations remains pending.
+	/// </summary>
+	internal Snapshot ClearPendingCaptures(IEnumerable<HirRegionId> actions, Snapshot state)
+	{
+		var selected = actions.ToImmutableHashSet();
 		var captures = body.Blocks.SelectMany(block => block.Instructions.OfType<MirDeferRegister>())
-			.Where(register => actions.Contains(register.Action)).SelectMany(register => register.Snapshots)
+			.Where(register => selected.Contains(register.Action)).SelectMany(register => register.Snapshots)
 			.Select(snapshot => snapshot.Local);
 
-		return state with { PendingCaptures = state.PendingCaptures.RemoveRange(captures) };
+		return state with { PendingCaptures = state.PendingCaptures.RemoveRange(captures), Origins = state.Origins.ClearCaptures(selected) };
 	}
 
 	/// <summary>
@@ -1113,14 +1141,68 @@ internal sealed class MirArrayStateFlow(MirBody body, IReadOnlyDictionary<HirReg
 			|| instruction is MirStructValue structure && body.StorageShapes.GetValueOrDefault(structure.Type) is HirStructShape { Destructor: not null })
 			return consumed.All(operand => CanTransportCompletePayload(operand, values));
 
-		if (instruction is MirBeginReplacement begin && DirectArray(begin.Destination) is { Whole: false })
+		if (instruction is MirStructValue aggregate)
+		{
+			// Complete array fields are represented by a whole-field
+			// bit in the abstract struct plan. Never hide a partial mask.
+			return aggregate.Fields.All(field => !IsArray(((MirValueInstruction)Instruction(field.Value)).Type)
+				|| CanTransportCompletePayload(field.Value, values));
+		}
+
+		if (instruction is MirBeginReplacement begin && (DirectArray(begin.Destination) is { Whole: false }
+			|| DirectStruct(begin.Destination) is { Slot: >= 0 } && Instruction(begin.Destination) is MirPlaceInstruction target && IsArray(target.Type)))
 			return CanTransportCompletePayload(begin.Staged, values);
 
-		if (instruction is MirInstallReplacement install && DirectArray(install.Destination) is { Whole: false })
+		if (instruction is MirInstallReplacement install && (DirectArray(install.Destination) is { Whole: false }
+			|| DirectStruct(install.Destination) is { Slot: >= 0 } && Instruction(install.Destination) is MirPlaceInstruction destination && IsArray(destination.Type)))
 			return CanTransportCompletePayload(install.Staged, values);
 
 		if (instruction is MirInvoke or MirOptionalInvoke or MirDelegateInvoke or MirNativeInvoke or MirConstruct or MirConstructInto)
 			return consumed.All(operand => CanTransportWholeStruct(operand, values));
+
+		return true;
+	}
+
+	/// <summary>
+	/// A whole owning array field has no independent element-access
+	/// authority. Any actual access to its contents requires the field
+	/// and every containing independent struct slot to be definitely live.
+	/// Recheck at use as well as at index formation: a call between the
+	/// two cannot leave a stale availability receipt.
+	/// </summary>
+	private bool VerifyCompleteArrayFieldAccess(MirInstruction instruction, IReadOnlyDictionary<HirLocalId, Mask> locals)
+	{
+		if (instruction is not (MirRead or MirStore or MirBorrow or MirRawAddress or MirSliceView
+			or MirInvoke or MirIteratorInvoke or MirIndexAddress))
+			return true;
+
+		foreach (var place in MirOperandUses.Places(instruction))
+		{
+			var current = place;
+			while (true)
+			{
+				var selected = (MirPlaceInstruction)Instruction(current);
+				if (IsArray(selected.Type) && DirectStruct(current) is { Slot: >= 0 } field)
+				{
+					var mask = locals.GetValueOrDefault(field.Local, Mask.Unknown);
+					if (mask.RootMayBeMoved)
+						return false;
+
+					for (var slot = field.Slot; slot >= 0; slot = field.Plan[slot].Parent)
+					{
+						if (mask.At(slot) != Availability.Live)
+							return false;
+					}
+				}
+
+				if (selected is MirIndexAddress index)
+					current = index.Receiver;
+				else if (selected is MirFieldAddress member)
+					current = member.Receiver;
+				else
+					break;
+			}
+		}
 
 		return true;
 	}

@@ -1226,6 +1226,65 @@ public sealed class MirOwnershipTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// A nested complete array occupies one logical field slot, not
+	/// a flat list of element paths. Its actual physical array mask
+	/// remains separate from the symbolic complete-field evidence.
+	/// </summary>
+	[Fact]
+	public void CompleteArrayFieldHasOneMatchingLogicalSlot()
+	{
+		var (_, context) = AnalyzeProject("MirEmission/CompleteArrayFieldTransport.cvl", true);
+		var (_, graph) = Lower(context, "main");
+		var owner = Assert.Single(context.StructTypes.Values, type => type.Name == "Container");
+		var slots = OwnershipStructStatePlan.Create(owner.Identity, graph.StorageShapes);
+		Assert.Equal(new[] { 0, 1 }, slots.Select(slot => slot.FieldOrdinal));
+		Assert.All(slots, slot => Assert.Equal(-1, slot.Parent));
+		Assert.IsType<HirArrayShape>(graph.StorageShapes[slots[0].Type]);
+		Assert.Equal(2, OwnershipStructStatePlan.GetFieldStateCount(owner, context));
+		Assert.Equal(new[] { "owner.Items", "owner.Tail" }, OwnershipStructStatePlan.GetFieldStatePaths(owner, context, "owner"));
+	}
+
+	/// <summary>
+	/// Independent array masks cannot be hidden by an otherwise complete
+	/// containing struct. Drive the actual formation instruction with
+	/// both available and unavailable inner slot states.
+	/// </summary>
+	[Theory]
+	[InlineData("full", true)]
+	[InlineData("hole", false)]
+	[InlineData("unknown", false)]
+	[InlineData("moved", false)]
+	public void CompleteArrayFieldRequiresAnExhaustiveIncomingMask(string scenario, bool expected)
+	{
+		var (_, context) = AnalyzeProject("MirEmission/CompleteArrayFieldTransport.cvl", true);
+		var (_, graph) = Lower(context, "main");
+		var block = Assert.Single(graph.Blocks, candidate => candidate.Instructions.OfType<MirStructValue>()
+			.Any(value => value.Fields.Any(field => Value(graph, field.Value) is MirArrayValue)));
+		var formation = Assert.Single(block.Instructions.OfType<MirStructValue>(), value =>
+			value.Fields.Any(field => Value(graph, field.Value) is MirArrayValue));
+		var array = Assert.Single(formation.Fields, field => Value(graph, field.Value) is MirArrayValue);
+		var mask = scenario switch
+		{
+			"full" => MirArrayStateFlow.Mask.Live,
+			"hole" => MirArrayStateFlow.Mask.Live.Set(0, MirArrayStateFlow.Availability.Unavailable),
+			"moved" => MirArrayStateFlow.Mask.Moved,
+			_ => MirArrayStateFlow.Mask.Unknown
+		};
+		var operands = formation.Fields.Select(field => field.Value).ToArray();
+		var values = operands.ToImmutableDictionary(value => value, _ => MirArrayStateFlow.Mask.Live).SetItem(array.Value, mask);
+		var state = MirArrayStateFlow.Snapshot.Empty with { Values = values };
+		var flow = new MirArrayStateFlow(graph, graph.Scopes.ToDictionary(scope => scope.Id));
+		var ordinal = block.Instructions.IndexOf(formation);
+		Assert.Equal(expected, flow.Apply(block, ordinal, operands, ref state, true));
+		if (expected)
+		{
+			var result = new MirValueId(block.Id, ordinal);
+			Assert.True(flow.CanTransportWholeStruct(result, state.Values));
+			Assert.All(operands, operand => Assert.False(state.Values.ContainsKey(operand)));
+		}
+	}
+
+	/// <summary>
 	/// An exhaustive array payload can erase its own direct ABI mask.
 	/// Test sparse defaults against explicit concrete slot enumeration,
 	/// including malformed abstract states and very large extents.

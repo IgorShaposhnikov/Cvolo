@@ -1,0 +1,43 @@
+/// <summary>
+/// Feature: Whole local transport of a complete nested owning array
+/// preserves independent sibling ownership and reverse array cleanup.
+/// </summary>
+global var int trace = 0;
+
+struct Resource
+{
+	int Id;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Id;
+	}
+}
+
+struct Container
+{
+	Resource[2] Items;
+	Resource Tail;
+}
+
+void Consume(Resource value)
+{
+}
+
+int main()
+{
+	{
+		Container source = Container
+		{
+			Items: { Resource { Id: 1 }, Resource { Id: 2 } },
+			Tail: Resource { Id: 3 }
+		};
+		var Container moved = source;
+		Consume(moved.Tail);
+	}
+
+	return trace == 321 ? 0 : 1;
+}
