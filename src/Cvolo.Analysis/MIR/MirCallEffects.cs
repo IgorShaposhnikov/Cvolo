@@ -1043,18 +1043,19 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// An opaque local invocation can receive scalar snapshots, exact
-	/// scalar stack loans or references to detached external scalar
+	/// An opaque local invocation can receive detached value snapshots,
+	/// exact scalar stack loans or references to detached external scalar
 	/// payloads without reaching an acquired local heap backing.
+	/// Its result must also be detached from reference-bearing storage.
 	/// Every other exposed storage remains a barrier. This establishes
 	/// backing isolation, not a non-retention or may-write summary.
 	/// </summary>
 	internal bool IsDisjointScalarInvocation(MirBody caller, MirInvoke call, MirReferenceOrigins origins)
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || caller.AllowsUnsafe || caller.Scopes.Any(scope => scope.IsUnsafe)
-			|| caller.Signature.Parameters.Any(parameter => !IsScalarSnapshot(parameter) && !IsScalarReferenceParameter(caller, parameter))
+			|| caller.Signature.Parameters.Any(parameter => !IsDetachedSnapshot(caller, parameter) && !IsScalarReferenceParameter(caller, parameter))
 			|| call.Selection.IsNative || call.Selection.IsDelegate || call.Selection.IsVariadic || call.Selection.Intrinsic is not null
-			|| !(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
+			|| !SupportsReturn(caller, call.Type)
 			|| origins.ExposedStorage.Any(local => !IsPrivateScalar(local)))
 			return false;
 
@@ -1068,7 +1069,7 @@ internal sealed class MirCallEffects
 		for (var index = 0; index < signature.Parameters.Length; index++)
 		{
 			var parameter = signature.Parameters[index];
-			if (IsScalarSnapshot(parameter))
+			if (IsDetachedSnapshot(caller, parameter))
 				continue;
 
 			if (!IsScalarReferenceParameter(caller, parameter) || !origins.Values.TryGetValue(call.Arguments[index], out var fact))
@@ -1091,12 +1092,15 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// Scalar snapshots and references to scalar or detached scalar-field
-	/// payloads cannot transport a reference-bearing aggregate.
+	/// A detached value snapshot cannot transport an address or an
+	/// independently owned resource. Reuse the finite scalar-result
+	/// storage contract, excluding void as an operand. The shape is
+	/// captured by the checked graph, not inferred from a type name.
 	/// </summary>
-	private static bool IsScalarSnapshot(HirParameter parameter)
+	internal static bool IsDetachedSnapshot(MirBody body, HirParameter parameter)
 	{
-		return parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type);
+		return parameter.PassingMode == HirPassingMode.Value
+			&& !parameter.Type.Equals(TypeSymbol.Void.Identity) && SupportsReturn(body, parameter.Type);
 	}
 
 	private static bool IsScalarReferenceParameter(MirBody caller, HirParameter parameter)
@@ -1107,8 +1111,8 @@ internal sealed class MirCallEffects
 	}
 
 	/// <summary>
-	/// A release-only proof admits an opaque local call with scalar
-	/// snapshots or loans disjoint from the private candidates. External
+	/// A release-only proof admits an opaque local call with detached
+	/// snapshots and results or loans disjoint from private candidates. External
 	/// backing evidence accounts for local dependencies without granting
 	/// alias completeness. Every actual published address is a barrier.
 	/// </summary>
@@ -1116,7 +1120,7 @@ internal sealed class MirCallEffects
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || call.Selection.IsNative || call.Selection.IsDelegate
 			|| call.Selection.IsVariadic || call.Selection.Intrinsic is not null
-			|| !(ScalarPrimitiveFacts.IsScalar(call.Type) || call.Type.Equals(TypeSymbol.Void.Identity))
+			|| !SupportsReturn(caller, call.Type)
 			|| origins.ExposedStorage.Overlaps(candidates) || !HasLocalOpaqueTarget(call))
 			return false;
 
@@ -1128,7 +1132,7 @@ internal sealed class MirCallEffects
 		for (var index = 0; index < call.Arguments.Length; index++)
 		{
 			var parameter = call.Selection.Signature.Parameters[index];
-			if (parameter.PassingMode == HirPassingMode.Value && ScalarPrimitiveFacts.IsScalar(parameter.Type))
+			if (IsDetachedSnapshot(caller, parameter))
 				continue;
 
 			if (!IsSupportedParameter(caller, parameter)

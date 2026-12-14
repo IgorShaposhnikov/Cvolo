@@ -428,6 +428,12 @@ At `98d1989a91e58c12e3161c558296a2a7708ff786`, complete ordinary backing plans e
 
 The regression checks missing terminal coverage and the exact executable loop contract. Native and allocation-ID oracles cover exhaustion, early return, break and an empty sequence, with 11 heap acquisitions and four hidden iterator destructions. Build, tests and CI are outstanding.
 
+## S6 detached snapshot boundaries in escaping bodies
+
+At `ba601f275ba65bbba2d1adefdf07b6852bc29ce8`, the exact disjoint-call and independent private-release queries admitted opaque local calls only with scalar value arguments and scalar/void results, even when the selected call's checked storage was a detached scalar-field value. Share the existing finite scalar-result predicate for by-value snapshots and results on those two local-call boundaries. Scalar-field structs and the existing scalar Result contract carry neither resource ownership nor reference origins; a void operand is not a snapshot. Incoming detached snapshots are also admitted by private-release parameter verification. Exact local callable identity, non-native selection, absence of relevant exposed storage, checked reference operands and the existing retention analysis remain mandatory. The opaque-before-acquisition boundary, general closed-call summaries and owning/borrowed aggregate transport are not expanded.
+
+The two-row regression distinguishes an exact returned backing from a genuine opaque heap loan, while requiring release of the unrelated owner in both cases. Removing the selected aggregate-call target must invalidate both proof modes. Allocation-ID and O0/O3 output oracles cover four acquisitions and two independent releases. No exact transfer claim is made for the partial case. Build, tests and CI are outstanding. This reduces the unsupported escaping subset but does not remove the blanket fallback for bodies without sufficient proof.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

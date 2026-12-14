@@ -105,7 +105,7 @@ internal static class MirStructuralVerifier
 		{
 			return parameter.PassingMode switch
 			{
-				HirPassingMode.Value => ScalarPrimitiveFacts.IsScalar(parameter.Type)
+				HirPassingMode.Value => MirCallEffects.IsDetachedSnapshot(body, parameter)
 					|| body.StorageShapes.GetValueOrDefault(parameter.Type) is HirSliceShape slice && ScalarPrimitiveFacts.IsScalar(slice.Element),
 				HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference =>
 					body.StorageShapes.GetValueOrDefault(parameter.Type) is HirReferenceShape reference
