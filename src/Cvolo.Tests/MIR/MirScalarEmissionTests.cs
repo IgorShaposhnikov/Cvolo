@@ -288,6 +288,39 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The direct partial-array ABI transports one lifetime bit per
+	/// resource whose remaining fields are detached nested values.
+	/// No extra state is added to the public object layout.
+	/// </summary>
+	[Theory]
+	[InlineData("-O0")]
+	[InlineData("-O3")]
+	public void VerifiedModuleTransfersArraysOfDetachedPayloadOwners(string optimization)
+	{
+		const string fixture = "MirEmission/DetachedPayloadArrayOwners.cvl";
+		using var generator = new CodeGenerator("verified-detached-owner-payload", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+		var forward = Assert.Single(module.Plan.Bodies, body => body.Graph.Signature.ReturnArrayState is not null
+			&& body.Graph.Signature.Parameters.Any(parameter => parameter.ArrayState is not null));
+		Assert.Equal(3, forward.Abi.Return.OwnershipState!.Extent);
+		Assert.Equal(forward.Abi.Return.OwnershipState, Assert.Single(forward.Abi.Parameters).OwnershipState);
+		var ir = generator.Emit(module, file);
+		Assert.Contains("mir_move_live_slot", ir);
+		Assert.Contains("mir_drop_array_check", ir);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-detached-owner-payload-");
+		try
+		{
+			Assert.Equal(0, Execute(ir, directory.FullName, "verified", optimization).ExitCode);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Nested projections and tagged replacements preserve independent
 	/// destruction obligations and the declared cleanup order.
 	/// </summary>
@@ -1173,7 +1206,10 @@ public sealed class MirScalarEmissionTests
 		using var generator = new CodeGenerator("verified-foreign-storage", new TargetLayout());
 		var (executable, file) = Prepare("MirEmission/VerifiedForeignGlobals.cvl", generator);
 		var module = executable.GetVerifiedModule();
-		Assert.Equal(7, module.Boundaries.ForeignGlobals.Count);
+		Assert.Equal(8, module.Boundaries.ForeignGlobals.Count);
+		var unused = Assert.Single(module.Boundaries.ForeignGlobals.Values, receipt => receipt.Declaration.NativeName == "native_unused");
+		Assert.True(unused.Declaration.SupportsIndependentForeignDeclaration(module.PhysicalContracts));
+		Assert.DoesNotContain(module.Plan.Bodies, body => body.Graph.StorageShapes.ContainsKey(unused.Declaration.Type.Identity));
 		Assert.All(module.Boundaries.ForeignGlobals.Values, receipt =>
 		{
 			Assert.False(receipt.Declaration.DefinesStorage);
@@ -1186,6 +1222,7 @@ public sealed class MirScalarEmissionTests
 		Assert.Contains("@native_pair = external global", ir);
 		Assert.Contains("@native_values = external global [2 x i32]", ir);
 		Assert.Contains("@native_number = external global", ir);
+		Assert.Contains("@native_unused = external global", ir);
 		Assert.Contains("mir_foreign_bool_read", ir);
 		Assert.Contains("mir_foreign_bool_store", ir);
 		Assert.Contains("@native_pointer = external global ptr", ir);

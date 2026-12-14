@@ -9,6 +9,13 @@ struct NativePair
 	int Y;
 }
 
+[SequentialLayout]
+struct NativeUnused
+{
+	NativePair Pair;
+	long Stamp;
+}
+
 unsafe union NativeNumber
 {
 	long Integer;
@@ -38,6 +45,9 @@ extern "C"
 
 	[ImportName("native_number")]
 	global NativeNumber NumberSlot;
+
+	[ImportName("native_unused")]
+	global NativeUnused UnusedSlot;
 
 	void native_bump_version();
 	bool native_read_flag();

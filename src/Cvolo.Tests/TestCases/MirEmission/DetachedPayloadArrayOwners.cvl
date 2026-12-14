@@ -1,0 +1,61 @@
+/// <summary>
+/// Feature: D09 partial direct array transport preserves one lifetime
+/// obligation per resource with a detached composite payload.
+/// </summary>
+global var int trace = 0;
+
+struct Payload
+{
+	int Id;
+	int Marker;
+}
+
+struct Resource
+{
+	Payload Data;
+}
+
+extension Resource
+{
+	~Resource()
+	{
+		trace = trace * 10 + Data.Id + Data.Marker;
+	}
+}
+
+Resource[3] Forward(Resource[3] values)
+{
+	return values;
+}
+
+Resource[3] Make(int index)
+{
+	var Resource[3] values =
+	{
+		Resource { Data: Payload { Id: 1, Marker: 0 } },
+		Resource { Data: Payload { Id: 2, Marker: 0 } },
+		Resource { Data: Payload { Id: 3, Marker: 0 } }
+	};
+
+	if (values.IsLive(index))
+	{
+		var Resource removed = values[index];
+	}
+
+	return Forward(values);
+}
+
+int main()
+{
+	{
+		var Resource[3] values = Make(1);
+		if (values.IsLive(1))
+		{
+			return 1;
+		}
+
+		values[0] = Resource { Data: Payload { Id: 4, Marker: 0 } };
+	}
+
+	return trace == 2134 ? 0 : 2;
+}

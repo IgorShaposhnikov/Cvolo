@@ -163,6 +163,38 @@ public sealed class PreparedGlobalStorage
 	}
 
 	/// <summary>
+	/// A native object declaration has its own physical root even when
+	/// no executable body references it. Require the existing native
+	/// interface predicate and every embedded storage receipt. This does
+	/// not extend the set of permitted operations on foreign places.
+	/// </summary>
+	internal bool SupportsIndependentForeignDeclaration(PreparedPhysicalContracts physical)
+	{
+		if (!SupportsForeignTransport)
+			return false;
+
+		foreach (var identity in ForeignObjectTypes())
+		{
+			if (!physical.TryGetStorage(identity, out var receipt) || receipt.Symbol is not { } symbol
+				|| !symbol.Identity.Equals(identity) || receipt.Layout is not { } layout)
+				return false;
+
+			if (identity.Equals(Type.Identity) && !ReferenceEquals(symbol, Type))
+				return false;
+
+			if (symbol is StructTypeSymbol structure && (!physical.TryGetStructFields(structure, out var fields)
+				|| receipt.Structure is not { } plan || plan.Fields.Count != fields.Length
+				|| plan.Size != layout.Size || plan.Alignment != layout.Alignment))
+				return false;
+
+			if (symbol is UnionTypeSymbol && receipt.Union is not { Representation: UnionRepresentation.Raw })
+				return false;
+		}
+
+		return true;
+	}
+
+	/// <summary>
 	/// The exact by-value storage closure of this foreign declaration.
 	/// Pointer pointees and callable signatures are not embedded fields.
 	/// </summary>

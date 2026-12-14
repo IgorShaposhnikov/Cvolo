@@ -208,7 +208,8 @@ internal sealed class MirScalarModulePlan
 			// Static formation is a distinct semantic root. An unused
 			// definition must not require an unrelated executable body to
 			// manufacture its storage contract.
-			if (!global.SupportsDetachedStaticDefinition(compilation.PhysicalContracts))
+			if (!global.SupportsDetachedStaticDefinition(compilation.PhysicalContracts)
+				&& !global.SupportsIndependentForeignDeclaration(compilation.PhysicalContracts))
 				throw new InvalidOperationException("Aggregate global has no admitted concrete storage shape.");
 		}
 
@@ -624,13 +625,17 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
-	/// Leaf resource arrays retain the direct, separate ABI state domain.
-	/// Nested owning array transport is not enabled by composite cleanup.
+	/// A leaf owner has a single lifetime obligation, even when its
+	/// detached payload contains aggregates. Independent child ownership
+	/// or reference provenance still requires another state contract.
 	/// </summary>
 	private static bool IsLeafOwner(MirBody graph, TypeIdentity type)
 	{
 		return graph.StorageShapes.GetValueOrDefault(type) is HirStructShape { Destructor: not null } structure
-			&& structure.Fields.All(field => ScalarPrimitiveFacts.IsScalar(field.Type));
+			&& structure.Fields.All(field => HirCopyableCallValue.SupportsDetachedStorage(field.Type, graph.StorageShapes))
+			&& graph.DropRecipes.TryGetValue(type, out var recipe)
+			&& recipe.Count(step => step.Kind == MirDropStepKind.InvokeDestructor) == 1
+			&& recipe.All(step => step.Kind is not (MirDropStepKind.SelectField or MirDropStepKind.SelectActiveVariant or MirDropStepKind.RequiresChildAuthority));
 	}
 
 	private static bool IsSupportedOwner(MirBody graph, TypeIdentity type)
