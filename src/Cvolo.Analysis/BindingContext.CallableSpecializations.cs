@@ -189,6 +189,8 @@ public sealed partial class BindingContext
 	/// lowering rebuilds a callable container. The foreach adapter retains the
 	/// original allocation declarations and return statements in an admitted
 	/// heap-return body, so the checked plan is shared without rebinding.
+	/// Ordinary cleanup retains the original HIR identity and checks the
+	/// actual executable returns and cleanup boundaries at emission.
 	/// </summary>
 	public void TransferLoweredCallableBinding(FunctionDeclarationSyntax original, FunctionDeclarationSyntax lowered)
 	{
@@ -200,6 +202,11 @@ public sealed partial class BindingContext
 
 		if (_privateReleaseInputs.TryGetValue(original, out var privateReleases))
 			_privateReleaseInputs.Add(lowered, privateReleases);
+
+		var source = _loweredOrdinaryCleanupSources.GetValueOrDefault(original, original);
+		if (_hirBodies.TryGetValue(source, out var publication) && !publication.HeapOwners.IsEmpty
+			&& GetDirectHeapReturnPlan(source) is null && !_privateReleaseInputs.ContainsKey(source))
+			_loweredOrdinaryCleanupSources.Add(lowered, source);
 	}
 
 	/// <summary>

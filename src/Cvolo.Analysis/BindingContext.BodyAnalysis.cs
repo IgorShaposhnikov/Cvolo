@@ -67,6 +67,10 @@ public sealed partial class BindingContext
 	// Unpublished inputs are retained only for rechecking the bounded
 	// release-only adapter, never for ordinary HIR or effect publication.
 	private readonly Dictionary<FunctionDeclarationSyntax, ScalarHirBuilder.Publication> _privateReleaseInputs = new(ReferenceEqualityComparer.Instance);
+
+	// Execution containers refer to the original frozen publication.
+	// They are not additional HIR bodies or call-effect identities.
+	private readonly Dictionary<FunctionDeclarationSyntax, FunctionDeclarationSyntax> _loweredOrdinaryCleanupSources = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<SyntaxNode, HirUnavailableBody> _unavailableHirBodies = new(ReferenceEqualityComparer.Instance);
 	private readonly Dictionary<DestructorDeclarationSyntax, FunctionSymbol> _declaredDestructorSymbols = new(ReferenceEqualityComparer.Instance);
 	private readonly HashSet<FunctionSymbol> _checkedDestructorChildren = new(ReferenceEqualityComparer.Instance);
@@ -977,9 +981,16 @@ public sealed partial class BindingContext
 		var result = new Dictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan>(ReferenceEqualityComparer.Instance);
 		var candidates = GetPublishedFunctionDeclarations().Where(declaration =>
 			GetDirectHeapReturnPlan(declaration) is not null).ToArray();
-		var ordinaryCandidates = GetPublishedFunctionDeclarations().Where(declaration =>
-			GetDirectHeapReturnPlan(declaration) is null && !_privateReleaseInputs.ContainsKey(declaration)
-			&& CanProjectOrdinaryHeapCleanup(_hirBodies[declaration])).ToArray();
+		var ordinaryCandidates = GetPublishedFunctionDeclarations()
+			.Select(declaration => (Execution: declaration, Source: declaration))
+			.Concat(_loweredOrdinaryCleanupSources.Select(pair => (Execution: pair.Key, Source: pair.Value)))
+			.Where(candidate => GetDirectHeapReturnPlan(candidate.Execution) is null
+				&& !_privateReleaseInputs.ContainsKey(candidate.Execution)
+				&& _hirBodies.TryGetValue(candidate.Source, out var publication)
+				&& CanProjectOrdinaryHeapCleanup(publication)
+				&& (!ReferenceEquals(candidate.Execution, candidate.Source)
+					|| !publication.Body.Operations.Any(operation => operation is HirDefer or HirTry)))
+			.ToArray();
 		if (Diagnostics.HasErrors || candidates.Length == 0 && ordinaryCandidates.Length == 0 && _privateReleaseInputs.Count == 0)
 			return result;
 
@@ -1012,9 +1023,9 @@ public sealed partial class BindingContext
 		// Ordinary scalar returns cannot carry a backing to the caller.
 		// The same verified projection supplies their release complement,
 		// without inventing an exact backing-transfer claim in HIR.
-		foreach (var declaration in ordinaryCandidates)
+		foreach (var (declaration, source) in ordinaryCandidates)
 		{
-			var publication = _hirBodies[declaration];
+			var publication = _hirBodies[source];
 			var dispositions = new Dictionary<MirExitSite, ImmutableArray<MirBackingDisposition>>();
 			var projectedExits = new HashSet<MirExitSite>();
 			if (MirLowerer.Lower(new HirConcreteBody(publication.Body), effects, dispositions) is MirLoweredBody lowered
@@ -1025,9 +1036,10 @@ public sealed partial class BindingContext
 				&& ProjectVerifiedHeapReturns(publication, lowered.Body, projectedExits: projectedExits, requireExactSelection: false,
 					implicitTerminal: fallthrough.Terminal) is { } returns
 				&& ProjectVerifiedCleanupBoundaries(publication, lowered.Body, declaration, projectedExits: projectedExits) is { } boundaries
-				&& CoversOrdinaryBackingExits(lowered.Body.ExitCleanup, projectedExits))
+				&& CoversOrdinaryBackingExits(lowered.Body.ExitCleanup, projectedExits)
+				&& ProjectOrdinaryExecutionReturns(declaration, publication, returns, jumps.Releases) is { } executableReturns)
 			{
-				result.Add(declaration, new VerifiedHeapCleanupPlan(returns, jumps.Releases, fallthrough.Completions, boundaries)
+				result.Add(declaration, new VerifiedHeapCleanupPlan(executableReturns, jumps.Releases, fallthrough.Completions, boundaries)
 				{
 					HasVerifiedVoidFallthrough = publication.Body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity) ? fallthrough.Terminal.HasValue : null
 				});
@@ -1062,9 +1074,8 @@ public sealed partial class BindingContext
 
 	/// <summary>
 	/// The ordinary source adapter admits scalar and void returns and
-	/// lexical heap owners with unique storage names. Generated action
-	/// and error routes retain the old path until their executable
-	/// identity mapping is complete.
+	/// lexical heap owners with unique storage names. Action and error
+	/// routes additionally require the exact lowered execution container.
 	/// </summary>
 	private static bool CanProjectOrdinaryHeapCleanup(ScalarHirBuilder.Publication publication)
 	{
@@ -1073,9 +1084,61 @@ public sealed partial class BindingContext
 			&& (ScalarPrimitiveFacts.IsScalar(body.Signature.ReturnType) || body.Signature.ReturnType.Equals(TypeSymbol.Void.Identity))
 			&& !body.AllowsUnsafe && body.ConstructorOwner is null && body.DestructorOwner is null
 			&& body.NativeExport is null && body.LambdaOrigin is null && body.ForwardingThunk is null
-			&& !body.Operations.Any(operation => operation is HirDefer or HirTryStep or HirForeach)
+			&& !body.ScopesUnsafe()
+			&& !body.Operations.Any(operation => operation is HirForeach)
 			&& body.Operations.OfType<HirReturn>().All(returned => !returned.HasExactBackingSelection
 				&& returned.TransferredBackings.IsEmpty && publication.HeapReturnSites.ContainsKey(returned.Id));
+	}
+
+	/// <summary>
+	/// Projects ordinary returns to their exact executable syntax copies.
+	/// A rebuilt return uses its explicit cleanup origin, never its span
+	/// or position. Every source return, direct jump and backing owner
+	/// must have a corresponding executable occurrence before publication.
+	/// </summary>
+	private static IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection>? ProjectOrdinaryExecutionReturns(
+		FunctionDeclarationSyntax declaration, ScalarHirBuilder.Publication publication,
+		IReadOnlyDictionary<ReturnStatementSyntax, HeapReturnSelection> returns,
+		IReadOnlyDictionary<SyntaxNode, IReadOnlyList<VariableDeclarationSyntax>> jumps)
+	{
+		var pending = new Stack<SyntaxNode>();
+		pending.Push(declaration.Body);
+		var result = ImmutableDictionary.CreateBuilder<ReturnStatementSyntax, HeapReturnSelection>(ReferenceEqualityComparer.Instance);
+		var coveredReturns = new HashSet<ReturnStatementSyntax>(ReferenceEqualityComparer.Instance);
+		var coveredOwners = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+		var coveredJumps = new HashSet<SyntaxNode>(ReferenceEqualityComparer.Instance);
+		while (pending.TryPop(out var node))
+		{
+			if (node is LambdaExpressionSyntax)
+				continue;
+
+			if (node is ReturnStatementSyntax returned)
+			{
+				var identity = returns.ContainsKey(returned) ? returned : returned.CleanupOrigin;
+				if (identity is null || !returns.TryGetValue(identity, out var selection)
+					|| !result.TryAdd(returned, selection))
+					return null;
+
+				coveredReturns.Add(identity);
+			}
+
+			if (node is VariableDeclarationSyntax owner)
+				coveredOwners.Add(owner.CleanupOrigin ?? owner);
+
+			if (jumps.ContainsKey(node))
+				coveredJumps.Add(node);
+
+			foreach (var child in node.GetChildren())
+			{
+				pending.Push(child);
+			}
+		}
+
+		if (coveredReturns.Count != returns.Count || coveredJumps.Count != jumps.Count
+			|| publication.HeapOwners.Values.Any(owner => !coveredOwners.Contains(owner.CleanupOrigin ?? owner)))
+			return null;
+
+		return result.ToImmutable();
 	}
 
 	/// <summary>

@@ -368,6 +368,53 @@ public sealed class MirBackingTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Ordinary protected bodies retain the original frozen HIR while
+	/// the actual rewritten callable owns the executable cleanup plan.
+	/// All transfers remain empty; routed, error and lexical releases
+	/// are selected by their independently verified physical edges.
+	/// </summary>
+	[Theory]
+	[InlineData("WithDefer", 2, true, false, "root")]
+	[InlineData("WithTry", 2, false, true, "root")]
+	[InlineData("WithImplicitDefer", 0, false, false, "")]
+	public void OrdinaryProtectedHeapCleanupUsesExecutableIdentities(string function, int returnCount, bool routed, bool error, string terminalOwners)
+	{
+		var (_, context) = AnalyzeProject("Memory/VerifiedProtectedHeapCleanup.cvl", prepareExecution: true);
+		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
+		var source = Assert.Single(context.DeclaredFunctionSymbols.Keys, candidate => candidate.Name == function);
+		var input = Assert.IsType<HirConcreteBody>(context.GetHirBodyResult(source));
+		var effects = MirCallEffects.Analyze(context);
+		var graph = Assert.IsType<MirLoweredBody>(MirLowerer.Lower(input, effects)).Body;
+		Assert.True(MirStructuralVerifier.IsValid(graph, effects));
+		Assert.NotEmpty(graph.CleanupActions);
+		Assert.All(graph.Blocks.Select(block => block.Terminator).OfType<MirReturn>(), returned =>
+		{
+			Assert.False(returned.HasExactBackingSelection);
+			Assert.Empty(returned.TransferredBackings);
+		});
+
+		var projection = Assert.Single(context.PrepareVerifiedHeapCleanupPlans(), pair => pair.Key.Name == function);
+		Assert.NotSame(source, projection.Key);
+		var plan = projection.Value;
+		Assert.Null(context.GetDirectHeapReturnPlan(projection.Key));
+		Assert.Equal(returnCount, plan.Returns.Count);
+		Assert.All(plan.Returns.Values, selection =>
+		{
+			Assert.Empty(selection.Backings);
+			Assert.Equal(terminalOwners, string.Join(",", selection.ReleasedBackings!.Select(owner => owner.Name)));
+		});
+		Assert.NotEmpty(plan.NormalScopeReleases);
+		if (routed)
+			Assert.NotEmpty(plan.RoutedReleases);
+
+		if (error)
+			Assert.Contains(plan.DirectJumpReleases.Values, owners => owners.Any(owner => owner.Name == "temporary"));
+
+		if (returnCount == 0)
+			Assert.True(plan.HasVerifiedVoidFallthrough);
+	}
+
+	/// <summary>
 	/// Heap objects reserve backing storage before initializing fields.
 	/// Heap arrays use the evaluated count, publish uninitialized elements,
 	/// and both backing owners belong to reverse lexical exit cleanup.
