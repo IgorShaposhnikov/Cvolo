@@ -95,6 +95,9 @@ internal sealed class PreparedPhysicalContracts
 		Storage = demand.ToImmutableDictionary(identity => identity,
 			identity => CaptureStorage(context, identity, FindType(types, identity)));
 		NativeAbi = native.ToImmutableDictionary(identity => identity, identity => CaptureNativeAbi(context, identity, types));
+		SafeDelegateAbi = graphs.SelectMany(graph => graph.StorageShapes.Values.OfType<HirDelegateShape>())
+			.Where(shape => shape.NativeAbi is null).Select(shape => shape.Type).Distinct()
+			.ToImmutableDictionary(identity => identity, identity => CaptureSafeDelegateAbi(context, identity, types));
 		ConstructorAbi = graphs.Where(graph => graph.ConstructorOwner is not null)
 			.ToImmutableDictionary(graph => graph, graph => CaptureBodyAbi(context, graph, types, AbiSignatureKind.Internal),
 				(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
@@ -108,13 +111,14 @@ internal sealed class PreparedPhysicalContracts
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> GeneratedAbi { get; }
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> ConstructorAbi { get; }
 	internal ImmutableDictionary<AbiSignatureIdentity, AbiSignaturePlan?> NativeAbi { get; }
+	internal ImmutableDictionary<TypeIdentity, AbiSignaturePlan?> SafeDelegateAbi { get; }
 
 	/// <summary>
 	/// Absence is not concrete layout or ABI evidence. This inventory
 	/// is deliberately separate from structural graph coverage.
 	/// </summary>
 	internal bool HasUnavailableContracts => Storage.Values.Any(receipt => receipt.Layout is null)
-		|| ConstructorAbi.Values.Any(plan => plan is null) || GeneratedAbi.Values.Any(plan => plan is null) || NativeAbi.Values.Any(plan => plan is null);
+		|| SafeDelegateAbi.Values.Any(plan => plan is null) || ConstructorAbi.Values.Any(plan => plan is null) || GeneratedAbi.Values.Any(plan => plan is null) || NativeAbi.Values.Any(plan => plan is null);
 
 	/// <summary>
 	/// The legacy emitter still reads mutable symbols. Reject changed
@@ -147,6 +151,13 @@ internal sealed class PreparedPhysicalContracts
 		foreach (var (graph, expected) in GeneratedAbi)
 		{
 			var current = CaptureThunkAbi(context, graph, types);
+			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
+				return false;
+		}
+
+		foreach (var (identity, expected) in SafeDelegateAbi)
+		{
+			var current = CaptureSafeDelegateAbi(context, identity, types);
 			if (expected is null ? current is not null : current is null || !expected.IsCompatibleWith(current))
 				return false;
 		}
@@ -190,6 +201,26 @@ internal sealed class PreparedPhysicalContracts
 
 			if (abi is not null)
 				yield return abi;
+		}
+	}
+
+	/// <summary>
+	/// Captures the nominal safe delegate's invocation ABI even when the
+	/// current graph receives the callable from another body.
+	/// </summary>
+	private static AbiSignaturePlan? CaptureSafeDelegateAbi(BindingContext context, TypeIdentity identity, ILookup<TypeIdentity, TypeSymbol> types)
+	{
+		if (FindType(types, identity) is not DelegateTypeSymbol { IsNative: false } symbol)
+			return null;
+
+		try
+		{
+			return context.AbiPlans.TryGetSignature(symbol.ReturnType, symbol.Parameters.Select(parameter => parameter.Type).ToArray(),
+				AbiSignatureKind.SafeDelegateThunk, null, false, out var abi) ? abi : null;
+		}
+		catch (LayoutPlanConflictException)
+		{
+			return null;
 		}
 	}
 

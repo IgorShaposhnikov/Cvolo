@@ -58,6 +58,18 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 		if (!_codegen.TryGetAbi(returnType, parameterTypes, AbiSignatureKind.Native, callingConvention, isVariadic, out var semantic))
 			throw new InvalidOperationException("Native signature is not in the verified lowering subset.");
 
+		return Build(semantic);
+	}
+
+	/// <summary>
+	/// Realizes an exact prepared native ABI, including indirect callable
+	/// transport, without querying the source registry a second time.
+	/// </summary>
+	internal NativeAbiFunctionPlan Build(AbiSignaturePlan semantic)
+	{
+		if (semantic.Kind != AbiSignatureKind.Native || !ReferenceEquals(semantic.Target, _codegen.BindingContext?.Target))
+			throw new InvalidOperationException("Native ABI receipt belongs to another transport or target.");
+
 		var ret = Lower(semantic.Return);
 		var parameters = semantic.Parameters.Select(Lower).ToArray();
 		var llvmParameters = new List<LLVMTypeRef>();

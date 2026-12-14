@@ -40,7 +40,7 @@ internal sealed class GlobalEmitter
 	/// Emits every bound module global exactly once, preserving package/public linkage rules and the
 	/// short-name candidate registry used by later expression and function emission.
 	/// </summary>
-	public void EmitGlobals(IReadOnlyList<PreparedGlobalStorage>? storage = null)
+	public void EmitGlobals(IReadOnlyList<PreparedGlobalStorage>? storage = null, Func<PreparedGlobalStorage, LLVMValueRef>? staticDelegate = null)
 	{
 		storage ??= BindingContext.PrepareGlobalStorage(_definedGlobalNames);
 		foreach (var selected in storage)
@@ -71,7 +71,8 @@ internal sealed class GlobalEmitter
 				if (_codegen.PreparedCompilation is { } preparation && preparation.TryGetStaticForwarderAbi(selected, out var abi))
 					forwardingAbi = abi;
 
-				global.Initializer = EncodeInitializer(selected.Type, plan, llvmType, forwardingAbi);
+				global.Initializer = plan is StaticFunctionInitializer && staticDelegate is not null
+					? staticDelegate(selected) : EncodeInitializer(selected.Type, plan, llvmType, forwardingAbi);
 			}
 
 			_codegen.GlobalVariables[qualifiedName] = global;

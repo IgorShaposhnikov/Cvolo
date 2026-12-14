@@ -22,12 +22,15 @@ namespace Cvolo.Emitter.LLVM.Codegen.Emitters;
 internal sealed class MirScalarModulePlan
 {
 	private MirScalarModulePlan(ImmutableArray<Body> bodies, ImmutableDictionary<TypeIdentity, TypeSymbol> types,
-		ImmutableDictionary<TypeIdentity, StructLayoutPlan> structures, ImmutableDictionary<TypeIdentity, NativeTarget> nativeTargets)
+		ImmutableDictionary<TypeIdentity, StructLayoutPlan> structures, ImmutableDictionary<TypeIdentity, NativeTarget> nativeTargets,
+		ImmutableDictionary<TypeIdentity, AbiSignaturePlan> delegateAbi, ImmutableDictionary<string, Body> staticForwarders)
 	{
 		Bodies = bodies;
 		Types = types;
 		Structures = structures;
 		NativeTargets = nativeTargets;
+		DelegateAbi = delegateAbi;
+		StaticForwarders = staticForwarders;
 		ByCallable = bodies.ToImmutableDictionary(body => body.Graph.Signature.Callable);
 	}
 
@@ -39,14 +42,15 @@ internal sealed class MirScalarModulePlan
 	internal ImmutableDictionary<TypeIdentity, StructLayoutPlan> Structures { get; }
 	internal ImmutableDictionary<TypeIdentity, Body> ByCallable { get; }
 	internal ImmutableDictionary<TypeIdentity, NativeTarget> NativeTargets { get; }
+	internal ImmutableDictionary<TypeIdentity, AbiSignaturePlan> DelegateAbi { get; }
+	internal ImmutableDictionary<string, Body> StaticForwarders { get; }
 
 	internal static MirScalarModulePlan Create(PreparedExecutableCompilation compilation)
 	{
-		if (!compilation.Coverage.Gaps.IsEmpty || compilation.Functions.IsEmpty
-			|| compilation.Globals.Any(global => global.IsForeign || !global.DefinesStorage || !ScalarPrimitiveFacts.IsScalar(global.Type.Identity) && global.Type is not RawPointerTypeSymbol)
-			|| !compilation.Dependencies.StaticRelocations.IsEmpty
+		if (compilation.Coverage.Gaps.Any(gap => !SupportsParityBoundary(gap)) || compilation.Functions.IsEmpty
+			|| compilation.Globals.Any(global => global.IsForeign || !global.DefinesStorage || !ScalarPrimitiveFacts.IsScalar(global.Type.Identity) && global.Type is not (RawPointerTypeSymbol or DelegateTypeSymbol))
 			|| compilation.PhysicalContracts.HasUnavailableContracts
-			|| compilation.Coverage.Proofs.Length != compilation.Functions.Length
+			|| compilation.Coverage.Proofs.Length != compilation.Dependencies.Nodes.Length
 			|| compilation.Signatures.Any(signature => signature.ExportAlias is not null || signature.ForceExternalDefinition
 				|| (signature.Declaration is not (ExternDeclarationSyntax or ExternBlockFunctionSyntax)
 					&& (signature.IsExternalDeclaration || !compilation.Functions.Any(definition => definition.CallableIdentity is not null
@@ -59,17 +63,25 @@ internal sealed class MirScalarModulePlan
 		var structures = ImmutableDictionary.CreateBuilder<TypeIdentity, StructLayoutPlan>();
 		var nativeTargets = ImmutableDictionary.CreateBuilder<TypeIdentity, NativeTarget>();
 		var capturing = new HashSet<TypeIdentity>();
-		foreach (var call in compilation.Dependencies.Nodes.SelectMany(node => node.Graph.Blocks)
-			.SelectMany(block => block.Instructions).OfType<MirNativeInvoke>())
+		var delegateAbi = ImmutableDictionary.CreateBuilder<TypeIdentity, AbiSignaturePlan>();
+		foreach (var instruction in compilation.Dependencies.Nodes.SelectMany(node => node.Graph.Blocks).SelectMany(block => block.Instructions))
 		{
-			var identity = call.Selection.Signature.Callable;
-			var names = compilation.Signatures.Where(signature => Equals(signature.CallableIdentity, identity))
-				.Select(signature => signature.EmissionName).Distinct(StringComparer.Ordinal).ToArray();
-			if (names.Length != 1 || !compilation.PhysicalContracts.NativeAbi.TryGetValue(call.Abi, out var receipt) || receipt is null
-				|| nativeTargets.TryGetValue(identity, out var existing) && !existing.Abi.IsCompatibleWith(receipt))
-				throw new InvalidOperationException("MIR native invocation has no unique prepared target and ABI.");
+			var target = instruction switch
+			{
+				MirNativeInvoke call => (call.Selection.Signature.Callable, call.Abi),
+				MirNativeFunctionAddress address => (address.Target.Callable, address.Abi),
+				_ => default
+			};
+			if (target.Item1 is null)
+				continue;
 
-			nativeTargets[identity] = new NativeTarget(names[0], receipt);
+			var names = compilation.Signatures.Where(signature => Equals(signature.CallableIdentity, target.Item1))
+				.Select(signature => signature.EmissionName).Distinct(StringComparer.Ordinal).ToArray();
+			if (names.Length != 1 || !compilation.PhysicalContracts.NativeAbi.TryGetValue(target.Item2, out var receipt) || receipt is null
+				|| nativeTargets.TryGetValue(target.Item1, out var existing) && !existing.Abi.IsCompatibleWith(receipt))
+				throw new InvalidOperationException("MIR native operation has no unique prepared target and ABI.");
+
+			nativeTargets[target.Item1] = new NativeTarget(names[0], receipt);
 		}
 
 		foreach (var root in compilation.Dependencies.Roots)
@@ -78,19 +90,32 @@ internal sealed class MirScalarModulePlan
 			if (graph is null || !compilation.Coverage.Proofs.Any(proof => ReferenceEquals(proof.Graph, graph)
 					&& ReferenceEquals(proof.Source, root.Hir) && proof.MatchesGraph()))
 				throw new InvalidOperationException("Scalar MIR root has no exact strict proof.");
+		}
+
+		foreach (var node in compilation.Dependencies.Nodes)
+		{
+			var graph = node.Graph;
+			if (!compilation.Coverage.Proofs.Any(proof => ReferenceEquals(proof.Graph, graph) && proof.MatchesGraph()))
+				throw new InvalidOperationException("MIR generated or local body has no exact strict proof.");
+
+			var root = compilation.Dependencies.Roots.SingleOrDefault(candidate => ReferenceEquals(candidate.Graph, graph));
+			var generated = root is null;
+			var name = root?.Definition.EmissionName ?? $"$mir.generated.{bodies.Count}";
+			if (generated != (graph.LambdaOrigin is not null || graph.ForwardingThunk is not null))
+				throw new InvalidOperationException("MIR body kind does not match the prepared schedule.");
 
 			var captured = new HashSet<TypeIdentity>();
 			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner)
-				|| graph.NativeExport is not null || graph.LambdaOrigin is not null || graph.ForwardingThunk is not null
-				|| !graph.CaptureSlots.IsEmpty
+				|| graph.NativeExport is not null
+				|| graph.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type))
 				|| graph.CleanupActions.Any(action => action.IsStacked)
 				|| graph.GlobalStorage.Values.Any(global => global.IsForeign
-					|| !ScalarPrimitiveFacts.IsScalar(global.Type) && graph.StorageShapes.GetValueOrDefault(global.Type) is not HirRawPointerShape)
+					|| !ScalarPrimitiveFacts.IsScalar(global.Type) && graph.StorageShapes.GetValueOrDefault(global.Type) is not (HirRawPointerShape or HirDelegateShape))
 				|| graph.Locals.Any(local => !CaptureType(graph, local.Type, captured))
 				|| !CaptureType(graph, graph.Signature.ReturnType, captured)
 				|| graph.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference or HirPassingMode.RawPointer)
 					|| !CaptureType(graph, parameter.Type, captured)))
-				throw new InvalidOperationException($"Unsupported scalar MIR body: {root.Definition.EmissionName}.");
+				throw new InvalidOperationException($"Unsupported scalar MIR body: {name}.");
 
 			foreach (var block in graph.Blocks)
 			{
@@ -112,7 +137,14 @@ internal sealed class MirScalarModulePlan
 
 			var signature = graph.Signature;
 			AbiSignaturePlan abi;
-			if (graph.ConstructorOwner is not null)
+			if (generated)
+			{
+				if (!compilation.PhysicalContracts.GeneratedAbi.TryGetValue(graph, out var generatedAbi) || generatedAbi is null)
+					throw new InvalidOperationException("MIR generated callable has no prepared thunk ABI.");
+
+				abi = generatedAbi;
+			}
+			else if (graph.ConstructorOwner is not null)
 			{
 				if (!compilation.PhysicalContracts.ConstructorAbi.TryGetValue(graph, out var constructorAbi) || constructorAbi is null)
 					throw new InvalidOperationException("MIR constructor has no prepared destination ABI.");
@@ -131,29 +163,70 @@ internal sealed class MirScalarModulePlan
 			if (nativeTargets.TryGetValue(signature.Callable, out var nativeTarget) && !abi.IsCompatibleWith(nativeTarget.Abi))
 				throw new InvalidOperationException("MIR native body and invocation disagree on transport.");
 
-			if (abi.IsVariadic || abi.HasHiddenContext || abi.PhysicalParameterCount != signature.Parameters.Length + (abi.HasSRet ? 1 : 0)
+			if (abi.IsVariadic || abi.HasHiddenContext != generated
+				|| abi.PhysicalParameterCount != signature.Parameters.Length + (abi.HasSRet ? 1 : 0) + (generated ? 1 : 0)
 				|| !abi.Return.SemanticType.Identity.Equals(signature.ReturnType)
 				|| !Enumerable.SequenceEqual(abi.Parameters.Select(parameter => parameter.SemanticType.Identity), signature.Parameters.Select(parameter => parameter.Type))
 				|| !Equals(abi.Return.OwnershipState, signature.ReturnArrayState)
 				|| !Enumerable.SequenceEqual(abi.Parameters.Select(parameter => parameter.OwnershipState), signature.Parameters.Select(parameter => parameter.ArrayState)))
 				throw new InvalidOperationException("Scalar MIR body has no prepared direct ABI.");
 
-			bodies.Add(new Body(root.Definition.EmissionName, graph, abi));
+			bodies.Add(new Body(name, graph, abi));
 		}
 
-		var result = new MirScalarModulePlan(bodies.ToImmutable(), types.ToImmutable(), structures.ToImmutable(), nativeTargets.ToImmutable());
+		var staticForwarders = ImmutableDictionary.CreateBuilder<string, Body>(StringComparer.Ordinal);
+		foreach (var global in compilation.Globals.Where(global => global.BoundInitializer?.Callable is not null))
+		{
+			var initializer = global.BoundInitializer!;
+			var relocation = compilation.Dependencies.StaticRelocations.Single(edge => edge.Kind == PreparedDependencyKind.StaticRelocation && ReferenceEquals(edge.StaticInitializer, initializer));
+			var forwarder = compilation.Dependencies.StaticRelocations.Single(edge => edge.Kind == PreparedDependencyKind.StaticForwarder && ReferenceEquals(edge.StaticInitializer, initializer));
+			var selected = bodies.Single(body => ReferenceEquals(body.Graph, forwarder.Body));
+			if (global.Type is not DelegateTypeSymbol { IsNative: false } symbol || relocation.Resolution != PreparedDependencyResolution.LocalMir
+				|| !bodies.Any(body => ReferenceEquals(body.Graph, relocation.Body)) || forwarder.Resolution != PreparedDependencyResolution.LocalMir
+				|| selected.Graph.ForwardingThunk is not { ContextReceiver: null } thunk || !thunk.DelegateType.Equals(symbol.Identity)
+				|| !thunk.Target.Callable.Equals(relocation.Target)
+				|| !selected.Abi.Return.SemanticType.Identity.Equals(symbol.ReturnType.Identity)
+				|| !Enumerable.SequenceEqual(selected.Abi.Parameters.Select(parameter => parameter.SemanticType.Identity), symbol.Parameters.Select(parameter => parameter.Type.Identity)))
+				throw new InvalidOperationException("MIR static delegate lacks its exact relocation and forwarding graph.");
+
+			staticForwarders.Add(global.QualifiedName, selected);
+		}
+
+		var result = new MirScalarModulePlan(bodies.ToImmutable(), types.ToImmutable(), structures.ToImmutable(), nativeTargets.ToImmutable(),
+			delegateAbi.ToImmutable(), staticForwarders.ToImmutable());
 		foreach (var node in compilation.Dependencies.Nodes)
 		{
+			foreach (var instruction in node.Graph.Blocks.SelectMany(block => block.Instructions))
+			{
+				var generated = instruction switch
+				{
+					MirFunctionDelegate formation => (formation.Type, formation.Thunk),
+					MirBoundMethodDelegate formation => (formation.Type, formation.Thunk),
+					MirLambda formation => (formation.Type, formation.Implementation),
+					_ => default
+				};
+				if (generated.Item2 is not { } graph)
+					continue;
+
+				if (!result.ByCallable.TryGetValue(graph.Signature.Callable, out var selected) || !ReferenceEquals(selected.Graph, graph)
+					|| !result.DelegateAbi.TryGetValue(generated.Item1, out var transport) || !transport.IsCompatibleWith(selected.Abi))
+					throw new InvalidOperationException("Generated MIR callable does not match the nominal delegate ABI.");
+			}
+
 			foreach (var edge in node.Dependencies)
 			{
 				if (edge.Kind == PreparedDependencyKind.GlobalStorage && edge.Resolution == PreparedDependencyResolution.GlobalDefinition)
 					continue;
 
-				if (edge.Kind == PreparedDependencyKind.NativeCall && result.NativeTargets.ContainsKey(edge.Target)
+				if (edge.Kind == PreparedDependencyKind.IndirectCall && edge.Resolution == PreparedDependencyResolution.Indirect)
+					continue;
+
+				if (edge.Kind is (PreparedDependencyKind.NativeCall or PreparedDependencyKind.FunctionAddress) && result.NativeTargets.ContainsKey(edge.Target)
 					&& edge.Resolution == PreparedDependencyResolution.ExternalDeclaration)
 					continue;
 
-				if (edge.Kind is not (PreparedDependencyKind.Call or PreparedDependencyKind.Destructor or PreparedDependencyKind.Constructor or PreparedDependencyKind.NativeCall) || edge.Resolution != PreparedDependencyResolution.LocalMir
+				if (edge.Kind is not (PreparedDependencyKind.Call or PreparedDependencyKind.Destructor or PreparedDependencyKind.Constructor or PreparedDependencyKind.NativeCall
+					or PreparedDependencyKind.FunctionAddress or PreparedDependencyKind.DelegateTarget or PreparedDependencyKind.GeneratedBody) || edge.Resolution != PreparedDependencyResolution.LocalMir
 					|| !result.ByCallable.TryGetValue(edge.Target, out var target) || !ReferenceEquals(target.Graph, edge.Body))
 					throw new InvalidOperationException("Scalar MIR dependency does not select an admitted local body.");
 			}
@@ -176,12 +249,33 @@ internal sealed class MirScalarModulePlan
 			if (!ScalarPrimitiveFacts.IsScalar(identity) && !identity.Equals(TypeSymbol.String.Identity))
 			{
 				var shapeContract = graph.StorageShapes.GetValueOrDefault(identity);
-				if (shapeContract is not (HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirOptionShape { IsNpo: true })
+				var optionalDelegate = shapeContract is HirOptionShape { IsNpo: false } optional
+					&& graph.StorageShapes.GetValueOrDefault(optional.Payload) is HirDelegateShape { NativeAbi: null };
+				if (!optionalDelegate && shapeContract is not (HirReferenceShape or HirSliceShape or HirRawPointerShape or HirRawUnionShape or HirDelegateShape or HirOptionShape { IsNpo: true })
 					&& !HirCopyableCallValue.SupportsDetachedStorage(identity, graph.StorageShapes) && !IsSupportedOwner(graph, identity))
 					return false;
 
 				switch (shapeContract)
 				{
+					case HirDelegateShape callable when symbol is DelegateTypeSymbol delegateSymbol:
+						if (delegateSymbol.IsNative != (callable.NativeAbi is not null)
+							|| !delegateSymbol.ReturnType.Identity.Equals(callable.ReturnType)
+							|| !Enumerable.SequenceEqual(delegateSymbol.Parameters.Select(parameter => parameter.Type.Identity), callable.Parameters)
+							|| !CaptureType(graph, callable.ReturnType, captured)
+							|| callable.Parameters.Any(parameter => !CaptureType(graph, parameter, captured)))
+							return false;
+
+						var transport = callable.NativeAbi is { } nativeIdentity
+							? compilation.PhysicalContracts.NativeAbi.GetValueOrDefault(nativeIdentity)
+							: compilation.PhysicalContracts.SafeDelegateAbi.GetValueOrDefault(identity);
+						if (transport is null || transport.IsVariadic || transport.Return.OwnershipState is not null
+							|| transport.Parameters.Any(parameter => parameter.OwnershipState is not null)
+							|| delegateAbi.TryGetValue(identity, out var previous) && !previous.IsCompatibleWith(transport))
+							return false;
+
+						delegateAbi[identity] = transport;
+						break;
+
 					case HirRawPointerShape raw when symbol is RawPointerTypeSymbol rawPointer:
 						if (!rawPointer.ElementType.Identity.Equals(raw.Element) || !CaptureType(graph, raw.Element, captured))
 							return false;
@@ -299,6 +393,22 @@ internal sealed class MirScalarModulePlan
 	}
 
 	/// <summary>
+	/// Parity admits only the already represented native and indirect
+	/// call boundaries that this physical consumer actually executes.
+	/// The complete coverage ledger is not changed by this admission.
+	/// </summary>
+	private static bool SupportsParityBoundary(PreparedModuleGap gap)
+	{
+		return gap.Kind switch
+		{
+			PreparedModuleGapKind.ExternalBoundary => gap.Dependency is { Kind: PreparedDependencyKind.NativeCall or PreparedDependencyKind.FunctionAddress,
+				Resolution: PreparedDependencyResolution.ExternalDeclaration },
+			PreparedModuleGapKind.IndirectBoundary => gap.Dependency is { Kind: PreparedDependencyKind.IndirectCall, Resolution: PreparedDependencyResolution.Indirect },
+			_ => false
+		};
+	}
+
+	/// <summary>
 	/// Finite detached values, tagged storage and proven non-owning
 	/// references and slices. Composite resources use the proven logical
 	/// field and variant contracts; partial arrays retain the direct ABI.
@@ -313,6 +423,7 @@ internal sealed class MirScalarModulePlan
 				or MirRawNull or MirRawAddress or MirRawCast or MirRawBinary or MirRawDereference or MirRawIndex
 				or MirRawUnionAddress or MirRawUnionValue or MirStringConstant or MirStringComparison
 				or MirNativeInvoke or MirConstructionAddress or MirConstruct or MirOptionalInvoke
+				or MirFunctionDelegate or MirBoundMethodDelegate or MirLambda or MirNativeFunctionAddress or MirDelegateInvoke
 				or MirSliceView or MirSliceLength or MirSliceAddress
 				or MirHeapReserve or MirHeapInitializeField or MirHeapPublish
 				or MirFinallyActivate or MirDeferCaptureAddress or MirCleanupValue

@@ -377,6 +377,45 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Each generated body executes its own issued MIR, while the
+	/// nominal callable retains its selected context and invocation ABI.
+	/// </summary>
+	[Theory]
+	[InlineData("Delegates/BoundDelegateCalls.cvl", "-O0", "mir_delegate_call")]
+	[InlineData("Delegates/BoundDelegateCalls.cvl", "-O3", "mir_delegate_call")]
+	[InlineData("Delegates/BoundMethodHir.cvl", "-O0", "mir_context_word")]
+	[InlineData("Delegates/BoundMethodHir.cvl", "-O3", "mir_context_word")]
+	[InlineData("Delegates/BoundLambdaBodies.cvl", "-O0", "mir_lambda_environment")]
+	[InlineData("Delegates/BoundLambdaBodies.cvl", "-O3", "mir_lambda_environment")]
+	[InlineData("Delegates/BoundNativeDelegate.cvl", "-O0", "mir_native_call")]
+	[InlineData("Delegates/BoundNativeDelegate.cvl", "-O3", "mir_native_call")]
+	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O0", "mir_delegate_call")]
+	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O3", "mir_delegate_call")]
+	[InlineData("Delegates/BoundLambdaCaptureIdentity.cvl", "-O0", "mir_lambda_environment")]
+	[InlineData("Delegates/BoundLambdaCaptureIdentity.cvl", "-O3", "mir_lambda_environment")]
+	[InlineData("MirEmission/OptionalDelegateTransport.cvl", "-O0", "mir_delegate_call", true)]
+	[InlineData("MirEmission/OptionalDelegateTransport.cvl", "-O3", "mir_delegate_call", true)]
+	public void ScalarMirModuleRealizesGeneratedCallables(string fixture, string optimization, string opcode, bool includeTaggedBase = false)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase);
+		Assert.Contains(opcode, mir);
+		var legacy = Emit(fixture, false, includeTaggedBase);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-delegate-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain and bounds failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
@@ -416,7 +455,7 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
-	/// A valid but unsupported delegate root prevents all MIR module
+	/// A valid but unsupported inline assembly root prevents all MIR module
 	/// emission. Neither a supported root nor a source fallback may
 	/// mutate LLVM before the whole-module admission completes.
 	/// </summary>
@@ -424,7 +463,7 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("Delegates/BoundDelegateCalls.cvl", generator);
+		var (executable, file) = Prepare("Asm/BoundInlineAsm.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());
