@@ -192,7 +192,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		var compilation = module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
 			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
 		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions,
-			compilation.Signatures, compilation.Delegates, compilation.Globals, compilation, module.Plan, module.Boundaries.Runtime);
+			compilation.Signatures, compilation.Delegates, compilation.Globals, compilation, module.Plan, module.Boundaries);
 	}
 
 	/// <summary>
@@ -221,7 +221,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
 		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null,
 		PreparedExecutableCompilation? preparation = null, MirScalarModulePlan? scalarMir = null,
-		IReadOnlyDictionary<string, Cvolo.Analysis.ABI.AbiSignaturePlan>? runtime = null)
+		VerifiedModuleBoundaries? boundaries = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -242,15 +242,16 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		_codegen.BindingContext = bindingContext;
 		_codegen.PreparedCompilation = preparation;
+		_codegen.IsVerifiedEmission = boundaries is not null;
 		_codegen.CompilationContext = context;
 		_codegen.VerifiedHeapCleanupPlans = heapCleanupPlans;
 		_codegen.DelegateDemand = delegates;
 
 		// Preserve the existing declaration order while delegating module-level work to
 		// dedicated emitters. Function definitions are still orchestrated below.
-		_declarations.DeclareRuntimeSupport(runtime);
-		_declarations.DeclareAggregateTypes();
-		_declarations.DeclarePreparedSignatures(signatures);
+		_declarations.DeclareRuntimeSupport(boundaries?.Runtime);
+		_declarations.DeclareAggregateTypes(boundaries is null ? null : preparation!.PhysicalContracts);
+		_declarations.DeclarePreparedSignatures(signatures, boundaries);
 		var mirEmitter = scalarMir is null ? null : new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault, _calls);
 		mirEmitter?.DeclareGenerated();
 		_globalEmitter.EmitGlobals(globals, mirEmitter is null ? null : mirEmitter.StaticDelegate);

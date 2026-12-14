@@ -88,12 +88,16 @@ internal sealed class DeclarationEmitter(
 	/// Creates opaque named struct/union shells first and then assigns their bodies, preserving the
 	/// existing recursive aggregate-lowering order and NPO union representation.
 	/// </summary>
-	public void DeclareAggregateTypes()
+	public void DeclareAggregateTypes(PreparedPhysicalContracts? verifiedPhysical = null)
 	{
-		foreach (var structType in BindingContext.StructTypes.Values)
+		var structures = verifiedPhysical?.Structures.AsEnumerable() ?? BindingContext.StructTypes.Values.Where(type => !BindingContext.CompileTimeOnlyBuiltinTypes.Contains(type.Name)
+			&& !BindingContext.GenericStructTemplates.ContainsKey(type.Name));
+		var unions = verifiedPhysical?.Unions.AsEnumerable() ?? BindingContext.UnionTypes.Values.Where(type => !BindingContext.CompileTimeOnlyBuiltinTypes.Contains(type.Name)
+			&& !BindingContext.GenericUnionTemplates.ContainsKey(type.Name));
+		var structSchedule = structures.ToArray();
+		var unionSchedule = unions.ToArray();
+		foreach (var structType in structSchedule)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
-				continue;
 			if (!codegen.LlvmStructTypes.ContainsKey(structType.Identity))
 			{
 				codegen.LlvmStructTypes[structType.Identity] = structType.IsCanonicalFormatter
@@ -102,20 +106,16 @@ internal sealed class DeclarationEmitter(
 			}
 		}
 
-		foreach (var unionType in BindingContext.UnionTypes.Values)
+		foreach (var unionType in unionSchedule)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
-				continue;
 			if (!codegen.LlvmStructTypes.ContainsKey(unionType.Identity))
 			{
 				codegen.LlvmStructTypes[unionType.Identity] = codegen.LLVMContext.CreateNamedStruct(unionType.Name);
 			}
 		}
 
-		foreach (var structType in BindingContext.StructTypes.Values)
+		foreach (var structType in structSchedule)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
-				continue;
 			// The opaque SDK carrier is already materialized from its storage fields.
 			// Literal LLVM structs cannot be completed a second time.
 			if (structType.IsCanonicalFormatter)
@@ -129,10 +129,8 @@ internal sealed class DeclarationEmitter(
 			llvmStruct.StructSetBody(fieldTypes, false);
 		}
 
-		foreach (var unionType in BindingContext.UnionTypes.Values)
+		foreach (var unionType in unionSchedule)
 		{
-			if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
-				continue;
 			var plan = codegen.AggregateLayout.RequireUnionPlan(unionType);
 			if (plan.Representation == UnionRepresentation.NullPointer)
 				continue;
@@ -170,7 +168,7 @@ internal sealed class DeclarationEmitter(
 			}
 		}
 
-		VerifyAggregateLayouts();
+		VerifyAggregateLayouts(structSchedule, unionSchedule);
 	}
 
 	/// <summary>
@@ -178,15 +176,13 @@ internal sealed class DeclarationEmitter(
 	/// The semantic plans remain authoritative; disagreement is a compiler error, not
 	/// a reason to silently change storage or omit alias metadata.
 	/// </summary>
-	private unsafe void VerifyAggregateLayouts()
+	private unsafe void VerifyAggregateLayouts(IReadOnlyList<StructTypeSymbol> structures, IReadOnlyList<UnionTypeSymbol> unions)
 	{
 		var targetData = LLVMTargetDataRef.FromStringRepresentation(codegen.Module.DataLayout);
 		try
 		{
-			foreach (var structType in BindingContext.StructTypes.Values)
+			foreach (var structType in structures)
 			{
-				if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(structType.Name) || BindingContext.GenericStructTemplates.ContainsKey(structType.Name))
-					continue;
 
 				var plan = codegen.AggregateLayout.RequireStructPlan(structType);
 				var llvmType = codegen.LlvmStructTypes[structType.Identity];
@@ -202,10 +198,8 @@ internal sealed class DeclarationEmitter(
 				}
 			}
 
-			foreach (var unionType in BindingContext.UnionTypes.Values)
+			foreach (var unionType in unions)
 			{
-				if (BindingContext.CompileTimeOnlyBuiltinTypes.Contains(unionType.Name) || BindingContext.GenericUnionTemplates.ContainsKey(unionType.Name))
-					continue;
 
 				var plan = codegen.AggregateLayout.RequireUnionPlan(unionType);
 				var llvmType = codegen.Types.Lower(unionType);
@@ -243,7 +237,7 @@ internal sealed class DeclarationEmitter(
 	/// declarations, aliases and constructor initialization receipts.
 	/// The backend no longer selects top-level signature demand.
 	/// </summary>
-	public void DeclarePreparedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures)
+	public void DeclarePreparedSignatures(IReadOnlyList<PreparedFunctionSignature> signatures, VerifiedModuleBoundaries? boundaries = null)
 	{
 		foreach (var signature in signatures)
 		{
@@ -252,12 +246,12 @@ internal sealed class DeclarationEmitter(
 			switch (signature.Declaration)
 			{
 				case ExternDeclarationSyntax external:
-					DeclareExternFunction(external);
+					DeclareExternFunction(external, GetExternalAbi(signature));
 					break;
 
 				case ExternBlockFunctionSyntax external:
 					DeclareExternBlockFunction(external, signature.SelectedSymbol
-						?? throw new InvalidOperationException("Native signature has no selected symbol."));
+						?? throw new InvalidOperationException("Native signature has no selected symbol."), GetExternalAbi(signature));
 					break;
 
 				case FunctionDeclarationSyntax function:
@@ -278,14 +272,33 @@ internal sealed class DeclarationEmitter(
 				CreateExportAlias(alias, target, functionType);
 			}
 		}
+
+		// Consume the exact declaration receipt instead of resolving source types again.
+		AbiSignaturePlan? GetExternalAbi(PreparedFunctionSignature signature)
+		{
+			if (boundaries is null)
+				return null;
+
+			if (signature.CallableIdentity is not { } identity || !boundaries.ExternalDeclarations.TryGetValue(identity, out var receipt)
+				|| !ReferenceEquals(receipt.Declaration, signature))
+				throw new InvalidOperationException("Verified native declaration has no exact transport receipt.");
+
+			return receipt.Abi;
+		}
 	}
 
 	/// <summary>
 	/// Declares one legacy extern signature and records its semantic parameter and return types for
 	/// subsequent call lowering.
 	/// </summary>
-	private void DeclareExternFunction(ExternDeclarationSyntax declaration)
+	private void DeclareExternFunction(ExternDeclarationSyntax declaration, AbiSignaturePlan? receipt = null)
 	{
+		if (receipt is not null)
+		{
+			DeclareVerifiedExternal(declaration.Name, declaration.Name, receipt);
+			return;
+		}
+
 		if (codegen.Globals.ContainsKey(declaration.Name))
 		{
 			if (!codegen.FunctionParameterTypes.ContainsKey(declaration.Name))
@@ -322,8 +335,14 @@ internal sealed class DeclarationEmitter(
 	/// Declares one extern-block function under its native import name while retaining the resolved
 	/// Cvolo symbol name as the module registry key used by call-site lookup.
 	/// </summary>
-	private void DeclareExternBlockFunction(ExternBlockFunctionSyntax declaration, FunctionSymbol symbol)
+	private void DeclareExternBlockFunction(ExternBlockFunctionSyntax declaration, FunctionSymbol symbol, AbiSignaturePlan? receipt = null)
 	{
+		if (receipt is not null)
+		{
+			DeclareVerifiedExternal(symbol.Name, symbol.ImportName ?? declaration.Name, receipt);
+			return;
+		}
+
 		if (codegen.Globals.ContainsKey(symbol.Name))
 			return;
 
@@ -344,6 +363,28 @@ internal sealed class DeclarationEmitter(
 		_nativeAggregates.ApplyFunctionAggregateAttributes(function, nativePlan);
 		codegen.Globals[symbol.Name] = function;
 		codegen.FunctionTypes[symbol.Name] = functionType;
+	}
+
+	/// <summary>
+	/// Registers an already verified native interface without consulting
+	/// the mutable source type resolver. Reserved runtime declarations
+	/// were checked for compatibility before native emission began.
+	/// </summary>
+	private void DeclareVerifiedExternal(string name, string nativeName, AbiSignaturePlan abi)
+	{
+		if (codegen.Globals.ContainsKey(name))
+			return;
+
+		var plan = _nativeAggregates.Build(abi);
+		var functionType = plan.CreateFunctionType();
+		var function = codegen.Module.AddFunction(nativeName, functionType);
+		function.FunctionCallConv = CallingConventionResolver.Resolve(abi.CallingConvention, codegen.Module.Target);
+		_nativeAggregates.ApplyFunctionAggregateAttributes(function, plan);
+		codegen.Globals[name] = function;
+		codegen.FunctionTypes[name] = functionType;
+		codegen.NativeAbiFunctionPlans[name] = plan;
+		codegen.FunctionReturnTypes[name] = abi.Return.SemanticType;
+		codegen.FunctionParameterTypes[name] = abi.Parameters.Select(parameter => parameter.SemanticType).ToList();
 	}
 
 	/// <summary>

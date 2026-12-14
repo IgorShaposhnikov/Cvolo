@@ -31,6 +31,23 @@ public sealed record ResolvedPackageArtifacts(
 	public string? BitcodeFingerprint { get; internal init; }
 
 	/// <summary>
+	/// SHA-256 of the selected Sector 2 range in the verified archive.
+	/// </summary>
+	public string? NativeObjectFingerprint { get; internal init; }
+
+	/// <summary>
+	/// Rechecks the selected native implementation before consumption.
+	/// </summary>
+	public string? GetVerifiedNativeObjectPath()
+	{
+		if (NativeObjectPath is null)
+			return null;
+
+		VerifiedPackageSlice.Validate(NativeObjectPath, NativeObjectFingerprint, PackageId, Version, "Sector 2 native object");
+		return NativeObjectPath;
+	}
+
+	/// <summary>
 	/// Rechecks the actual linker input at the consumer boundary.
 	/// Source-backed and declaration-only imports have no bitcode input.
 	/// </summary>
@@ -160,17 +177,19 @@ public sealed class PackageDependencyLoader(PackageCache cache, PackageInstaller
 			var bitcodeFingerprint = VerifiedPackageSlice.Extract(archive, sectorIndex: 2, slice.Sector3, bitcodePath, packageId, locked.Resolved, "Sector 3 bitcode");
 
 			string? objectPath = null;
+			string? objectFingerprint = null;
 			if (slice.Sector2.Length > 0 && archive.Sectors.Count >= 2)
 			{
 				var objectExtension = OperatingSystem.IsWindows() ? ".obj" : ".o";
 				objectPath = Path.Combine(packageDirectory, packageId + objectExtension);
-				VerifiedPackageSlice.Extract(archive, sectorIndex: 1, slice.Sector2, objectPath, packageId, locked.Resolved, "Sector 2 native object");
+				objectFingerprint = VerifiedPackageSlice.Extract(archive, sectorIndex: 1, slice.Sector2, objectPath, packageId, locked.Resolved, "Sector 2 native object");
 			}
 
 			return new ResolvedPackageArtifacts(
 				packageId, locked.Resolved, objectPath, bitcodePath, apiMetadata, apiMetadata.NativeLibraries, templateUnits, [], UsesSourceFallback: false, sourceFiles, structLayouts, Convert.ToHexStringLower(archive.MerkleRootHash))
 			{
-				BitcodeFingerprint = bitcodeFingerprint
+				BitcodeFingerprint = bitcodeFingerprint,
+				NativeObjectFingerprint = objectFingerprint
 			};
 		}
 		catch (CvlFormatException ex)

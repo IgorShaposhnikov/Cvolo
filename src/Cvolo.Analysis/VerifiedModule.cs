@@ -45,7 +45,8 @@ public sealed class VerifiedModule
 		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary)))
 			throw new InvalidOperationException("Executable verification has unresolved local module obligations.");
 
-		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts)
+		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts
+			|| preparation.PhysicalContracts.HasUnavailableDeclarationContracts)
 			throw new InvalidOperationException("Executable verification has unavailable physical contracts.");
 
 		if (preparation.Globals.Any(global => global.IsForeign || !global.DefinesStorage))

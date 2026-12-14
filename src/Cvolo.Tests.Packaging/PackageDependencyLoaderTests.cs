@@ -158,22 +158,24 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 	/// without an archive-derived receipt after package selection.
 	/// </summary>
 	[Theory]
-	[InlineData(0)]
-	[InlineData(1)]
-	[InlineData(2)]
-	public void SelectedBitcode_RejectsChangedLinkInput(int mutation)
+	[InlineData(true, 0)]
+	[InlineData(true, 1)]
+	[InlineData(true, 2)]
+	[InlineData(false, 0)]
+	[InlineData(false, 1)]
+	[InlineData(false, 2)]
+	public void SelectedImplementation_RejectsChangedLinkInput(bool bitcode, int mutation)
 	{
 		var project = CreateProject("changed-link-input", [new PackageReference("Foo", "1.0.0")]);
-		var source = CreateArchive("Foo", "1.0.0", []);
+		var source = CreateArchive("Foo", "1.0.0", [0x10]);
 		var cache = new PackageCache(Path.Combine(_root, "cache-link-input"));
 		var installer = new PackageInstaller(cache);
 		installer.InstallFromFile(source);
 		var lockFile = WriteLock(project, "Foo", "1.0.0", LocalFeed.ComputeHash(source));
 		var artifact = Assert.Single(new PackageDependencyLoader(cache, installer).Load(project, lockFile));
-		Assert.NotNull(artifact.BitcodeFingerprint);
-		Assert.Equal(artifact.BitcodePath, artifact.GetVerifiedBitcodePath());
-
-		var path = artifact.BitcodePath!;
+		Assert.NotNull(bitcode ? artifact.BitcodeFingerprint : artifact.NativeObjectFingerprint);
+		var path = bitcode ? artifact.BitcodePath! : artifact.NativeObjectPath!;
+		Assert.Equal(path, bitcode ? artifact.GetVerifiedBitcodePath() : artifact.GetVerifiedNativeObjectPath());
 		switch (mutation)
 		{
 			case 0:
@@ -183,12 +185,12 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 				File.Delete(path);
 				break;
 			case 2:
-				artifact = new ResolvedPackageArtifacts(artifact.PackageId, artifact.Version, null, path,
+				artifact = new ResolvedPackageArtifacts(artifact.PackageId, artifact.Version, bitcode ? null : path, bitcode ? path : null,
 					artifact.ApiMetadata, artifact.NativeLibraries, artifact.TemplateUnits, artifact.SourceFallbackUnits, false);
 				break;
 		}
 
-		var exception = Assert.Throws<PackageException>(() => artifact.GetVerifiedBitcodePath());
+		var exception = Assert.Throws<PackageException>(() => bitcode ? artifact.GetVerifiedBitcodePath() : artifact.GetVerifiedNativeObjectPath());
 		Assert.Equal(PackageDiagnosticIds.ExtractedArtifactMismatch, exception.Code);
 	}
 
@@ -340,7 +342,9 @@ public sealed class PackageDependencyLoaderTests : IDisposable
 
 		Assert.True(artifact.UsesSourceFallback);
 		Assert.Null(artifact.BitcodeFingerprint);
+		Assert.Null(artifact.NativeObjectFingerprint);
 		Assert.Null(artifact.GetVerifiedBitcodePath());
+		Assert.Null(artifact.GetVerifiedNativeObjectPath());
 		Assert.Null(artifact.BitcodePath);
 		Assert.Null(artifact.NativeObjectPath);
 		Assert.Empty(artifact.TemplateUnits);

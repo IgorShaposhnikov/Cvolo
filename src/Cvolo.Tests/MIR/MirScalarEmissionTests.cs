@@ -710,6 +710,28 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Changing the aggregate declaration schedule cannot reuse a
+	/// capability issued before that change, even if the type object
+	/// and its concrete layout are unchanged.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedAggregateScheduleBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-aggregate-schedule", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/StaticAndAggregateDelegateTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var type = executable.Context.StructTypes.Values.First(candidate => !executable.Context.CompileTimeOnlyBuiltinTypes.Contains(candidate.Name)
+			&& !executable.Context.GenericStructTemplates.ContainsKey(candidate.Name));
+
+		executable.Context.CompileTimeOnlyBuiltinTypes.Add(type.Name);
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
 	/// The exact package storage definition demand belongs to the
 	/// issued capability, not to a later emitter configuration.
 	/// </summary>

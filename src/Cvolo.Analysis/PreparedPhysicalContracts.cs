@@ -21,6 +21,10 @@ internal sealed class PreparedPhysicalContracts
 	{
 		Target = context.Target;
 		var types = context.CapturePreparedPhysicalTypes();
+		Structures = CaptureStructures(context);
+		Unions = CaptureUnions(context);
+		DeclarationStorage = Structures.Cast<TypeSymbol>().Concat(Unions).Select(type => type.Identity).Distinct()
+			.ToImmutableDictionary(identity => identity, identity => CaptureStorage(context, identity, FindType(types, identity)));
 		var demand = new HashSet<TypeIdentity>();
 		foreach (var graph in graphs)
 		{
@@ -118,6 +122,34 @@ internal sealed class PreparedPhysicalContracts
 
 	internal TargetContext Target { get; }
 	internal TypeIdentity? Formatter { get; }
+	internal ImmutableArray<StructTypeSymbol> Structures { get; }
+	internal ImmutableArray<UnionTypeSymbol> Unions { get; }
+	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> DeclarationStorage { get; }
+
+	/// <summary>
+	/// Declaration-only aggregates still need concrete transport even
+	/// when no executable graph mentions them.
+	/// </summary>
+	internal bool HasUnavailableDeclarationContracts => DeclarationStorage.Values.Any(receipt => receipt.Layout is null
+		|| receipt.Symbol is StructTypeSymbol && receipt.Structure is null
+		|| receipt.Symbol is UnionTypeSymbol && receipt.Union is null);
+
+	internal bool TryGetStorage(TypeIdentity identity, out PreparedStorageReceipt receipt)
+	{
+		return Storage.TryGetValue(identity, out receipt!) || DeclarationStorage.TryGetValue(identity, out receipt!);
+	}
+
+	private static ImmutableArray<StructTypeSymbol> CaptureStructures(BindingContext context)
+	{
+		return context.StructTypes.Values.Where(type => !context.CompileTimeOnlyBuiltinTypes.Contains(type.Name)
+			&& !context.GenericStructTemplates.ContainsKey(type.Name)).ToImmutableArray();
+	}
+
+	private static ImmutableArray<UnionTypeSymbol> CaptureUnions(BindingContext context)
+	{
+		return context.UnionTypes.Values.Where(type => !context.CompileTimeOnlyBuiltinTypes.Contains(type.Name)
+			&& !context.GenericUnionTemplates.ContainsKey(type.Name)).ToImmutableArray();
+	}
 	internal ImmutableDictionary<TypeIdentity, PreparedStorageReceipt> Storage { get; }
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> GeneratedAbi { get; }
 	internal ImmutableDictionary<MirBody, AbiSignaturePlan?> ConstructorAbi { get; }
@@ -138,11 +170,13 @@ internal sealed class PreparedPhysicalContracts
 	/// </summary>
 	internal bool MatchesCurrent(BindingContext context)
 	{
-		if (!ReferenceEquals(Target, context.Target))
+		if (!ReferenceEquals(Target, context.Target)
+			|| !Enumerable.SequenceEqual<StructTypeSymbol>(Structures, CaptureStructures(context), ReferenceEqualityComparer.Instance)
+			|| !Enumerable.SequenceEqual<UnionTypeSymbol>(Unions, CaptureUnions(context), ReferenceEqualityComparer.Instance))
 			return false;
 
 		var types = context.CapturePreparedPhysicalTypes();
-		foreach (var (identity, receipt) in Storage)
+		foreach (var (identity, receipt) in Storage.Concat(DeclarationStorage))
 		{
 			var type = FindType(types, identity);
 			if (!ReferenceEquals(type, receipt.Symbol))

@@ -47,6 +47,7 @@ public sealed class PreparedExecutableCompilation
 		_abiPlans = _callableRevisions.EnumerateAbiPlans()
 			.Concat(PhysicalContracts.NativeAbi.Values.OfType<AbiSignaturePlan>())
 			.Concat(PhysicalContracts.GeneratedAbi.Values.OfType<AbiSignaturePlan>())
+			.Concat(PhysicalContracts.SafeDelegateAbi.Values.OfType<AbiSignaturePlan>())
 			.Concat(PhysicalContracts.ConstructorAbi.Values.OfType<AbiSignaturePlan>())
 			.ToLookup(plan => (plan.Return.SemanticType.Identity, plan.Kind));
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
@@ -120,7 +121,7 @@ public sealed class PreparedExecutableCompilation
 	public bool TryGetPreparedLayout(TypeSymbol type, out TypeLayout layout)
 	{
 		layout = default;
-		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
 			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Layout is not { } concrete)
 			return false;
 
@@ -135,7 +136,7 @@ public sealed class PreparedExecutableCompilation
 	public bool TryGetPreparedStructPlan(StructTypeSymbol type, out StructLayoutPlan plan)
 	{
 		plan = null!;
-		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
 			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Structure is not { } concrete)
 			return false;
 
@@ -150,7 +151,7 @@ public sealed class PreparedExecutableCompilation
 	public bool TryGetPreparedUnionPlan(UnionTypeSymbol type, out UnionLayoutPlan plan)
 	{
 		plan = null!;
-		if (!PhysicalContracts.Storage.TryGetValue(type.Identity, out var receipt)
+		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt)
 			|| !ReferenceEquals(receipt.Symbol, type) || receipt.Union is not { } concrete)
 			return false;
 
