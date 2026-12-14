@@ -55,7 +55,7 @@ internal sealed class NativeAbiAggregateLowering(CodegenContext codegen, Func<Ty
 	/// </summary>
 	public NativeAbiFunctionPlan Build(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameterTypes, string? callingConvention = null, bool isVariadic = false)
 	{
-		if (!Plans.TryGetSignature(returnType, parameterTypes, AbiSignatureKind.Native, callingConvention, isVariadic, out var semantic))
+		if (!_codegen.TryGetAbi(returnType, parameterTypes, AbiSignatureKind.Native, callingConvention, isVariadic, out var semantic))
 			throw new InvalidOperationException("Native signature is not in the verified lowering subset.");
 
 		var ret = Lower(semantic.Return);

@@ -24,6 +24,7 @@ public sealed class PreparedExecutableCompilation
 	private readonly ImmutableArray<CompilationContext> _unitContexts;
 	private readonly ImmutableHashSet<string>? _definedGlobalNames;
 	private readonly PreparedCallableRevisions _callableRevisions;
+	private readonly ILookup<(TypeIdentity Return, AbiSignatureKind Kind), AbiSignaturePlan> _abiPlans;
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
@@ -42,6 +43,10 @@ public sealed class PreparedExecutableCompilation
 		Target = context.Target;
 		PhysicalContracts = new PreparedPhysicalContracts(context, coverage.CheckedGraphs, globals);
 		_callableRevisions = context.CapturePreparedCallableRevisions(functions, signatures);
+		_abiPlans = _callableRevisions.EnumerateAbiPlans()
+			.Concat(PhysicalContracts.NativeAbi.Values.OfType<AbiSignaturePlan>())
+			.Concat(PhysicalContracts.GeneratedAbi.Values.OfType<AbiSignaturePlan>())
+			.ToLookup(plan => (plan.Return.SemanticType.Identity, plan.Kind));
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
 		_externalUnits = context.ExternalPackageUnits.ToImmutableHashSet<CompilationUnitSyntax>(ReferenceEqualityComparer.Instance);
@@ -149,6 +154,33 @@ public sealed class PreparedExecutableCompilation
 
 		plan = concrete;
 		return true;
+	}
+
+	/// <summary>
+	/// Reads a previously captured physical transport for exact semantic
+	/// types, target, ABI family, convention and variadic policy. Sharing
+	/// a transport never establishes callable or generated-body identity.
+	/// Call only after ValidateForEmission.
+	/// </summary>
+	public bool TryGetPreparedAbi(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind,
+		string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
+	{
+		plan = null!;
+		var convention = kind == AbiSignatureKind.Native ? callingConvention ?? "C" : callingConvention;
+		foreach (var candidate in _abiPlans[(returnType.Identity, kind)])
+		{
+			if (!ReferenceEquals(candidate.Target, Target) || !ReferenceEquals(candidate.Return.SemanticType, returnType)
+				|| !string.Equals(candidate.CallingConvention, convention, StringComparison.Ordinal) || candidate.IsVariadic != isVariadic
+				|| !Enumerable.SequenceEqual<TypeSymbol>(candidate.Parameters.Select(parameter => parameter.SemanticType), parameters, ReferenceEqualityComparer.Instance))
+				continue;
+
+			if (plan is not null && !plan.IsCompatibleWith(candidate))
+				throw new InvalidOperationException("Conflicting prepared ABI transport plans.");
+
+			plan ??= candidate;
+		}
+
+		return plan is not null;
 	}
 
 	/// <summary>

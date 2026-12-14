@@ -13,9 +13,8 @@ internal static class InternalAbiLowering
 {
 	public static LLVMTypeRef Build(CodegenContext codegen, TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, bool isThunk = false)
 	{
-		var binding = codegen.BindingContext ?? throw new InvalidOperationException("Internal ABI emission requires semantic binding.");
 		var kind = isThunk ? AbiSignatureKind.SafeDelegateThunk : AbiSignatureKind.Internal;
-		if (!binding.AbiPlans.TryGetSignature(returnType, parameters, kind, null, false, out var plan))
+		if (!codegen.TryGetAbi(returnType, parameters, kind, null, false, out var plan))
 			throw new InvalidOperationException("Internal signature requires concrete semantic types.");
 
 		return Build(codegen, plan);

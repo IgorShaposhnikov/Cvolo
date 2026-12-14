@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Symbols.Base;
 using Cvolo.Core.AST.Base;
 using Cvolo.Core.Diagnostics;
 using Cvolo.Syntax.Antlr;
@@ -751,6 +753,10 @@ public sealed class CompilerHarnessTests
 		var data = Assert.Single(executable.Globals, global => global.QualifiedName == "Data");
 		Assert.True(executable.TryGetStaticForwarderAbi(callback, out var forwarding));
 		Assert.Same(abi, forwarding);
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.SafeDelegateThunk, null, false, out var shared));
+		Assert.Same(abi, shared);
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Internal, null, false, out var ordinary));
+		Assert.False(ordinary.HasHiddenContext);
 		Assert.False(executable.TryGetStaticForwarderAbi(data, out _));
 		var unrelated = Assert.Single(binder.Context.PrepareGlobalStorage(), global => global.QualifiedName == "Callback");
 		Assert.False(executable.TryGetStaticForwarderAbi(unrelated, out _));
@@ -762,6 +768,40 @@ public sealed class CompilerHarnessTests
 		Assert.Equal(before, binder.Context.LayoutService.GetLayout(changed));
 		Assert.False(contracts.MatchesCurrent(binder.Context));
 		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
+	/// <summary>
+	/// Fixed and variadic native requests and ordinary internal requests
+	/// cannot borrow one another's physical transport. Repeated lookup
+	/// returns the already captured managed plan rather than a new plan.
+	/// </summary>
+	[Theory]
+	[InlineData(false)]
+	[InlineData(true)]
+	public void ExecutableAbiTransportRetainsNativePolicy(bool variadic)
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var tail = variadic ? ", ..." : "";
+		var file = new CompilationContext($"extern int Native(int value{tail}); int Read(int value) {{ return value; }} int main() {{ return Read(1); }}", "abi-transport.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var executable = binder.PrepareEmission(binder.LowerExecutableSources(prepared));
+		executable.ValidateForEmission();
+
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Native, null, variadic, out var native));
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Native, "C", variadic, out var repeated));
+		Assert.Same(native, repeated);
+		Assert.Same(executable.Target, native.Target);
+		Assert.Equal(variadic, native.IsVariadic);
+		Assert.False(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Native, null, !variadic, out _));
+		Assert.False(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Native, "unknown-convention", variadic, out _));
+		Assert.False(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Long], AbiSignatureKind.Native, null, variadic, out _));
+		Assert.True(executable.TryGetPreparedAbi(TypeSymbol.Int, [TypeSymbol.Int], AbiSignatureKind.Internal, null, false, out var managed));
+		Assert.NotEqual(native.Identity, managed.Identity);
 	}
 
 	[Fact]

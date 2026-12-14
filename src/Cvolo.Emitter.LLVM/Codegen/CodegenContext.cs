@@ -1,4 +1,6 @@
 using Cvolo.Analysis;
+using Cvolo.Analysis.ABI;
+using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Ownership;
 using Cvolo.Core.AST.Declarations;
 using Cvolo.Core.AST.Statements;
@@ -141,6 +143,33 @@ internal sealed class CodegenContext
 	/// the common managed preparation rather than the isolated test adapter.
 	/// </summary>
 	public PreparedExecutableCompilation? PreparedCompilation { get; set; }
+
+	/// <summary>
+	/// Physical signature realization shares the prepared transport
+	/// whenever available. The transitional source adapter still has
+	/// unrepresented demand, for which the original service is used.
+	/// </summary>
+	internal bool TryGetAbi(TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignatureKind kind,
+		string? callingConvention, bool isVariadic, out AbiSignaturePlan plan)
+	{
+		if (PreparedCompilation is { } preparation && preparation.TryGetPreparedAbi(returnType, parameters, kind, callingConvention, isVariadic, out plan))
+			return true;
+
+		var binding = BindingContext ?? throw new InvalidOperationException("ABI emission requires semantic binding.");
+		return binding.AbiPlans.TryGetSignature(returnType, parameters, kind, callingConvention, isVariadic, out plan);
+	}
+
+	/// <summary>
+	/// Compares a bound native call with its realized declaration using
+	/// the same physical transport as declaration and callback lowering.
+	/// The allocation runtime adapter retains its separate contract.
+	/// </summary>
+	internal bool MatchesNativeCallable(AbiSignaturePlan declaration, FunctionSymbol callable)
+	{
+		return TryGetAbi(callable.ReturnType, callable.Parameters.Select(parameter => parameter.Type).ToArray(),
+			AbiSignatureKind.Native, callable.CallingConvention, callable.IsVariadic, out var expected)
+			&& declaration.IsCompatibleWith(expected);
+	}
 
 	/// <summary>
 	/// Managed selections for closure environments and forwarding calls.

@@ -51,6 +51,15 @@ internal sealed class PreparedCallableRevisions
 	}
 
 	/// <summary>
+	/// Enumerates only ABI plans already captured for the prepared
+	/// callable schedule. These are transport facts, not body proofs.
+	/// </summary>
+	internal IEnumerable<AbiSignaturePlan> EnumerateAbiPlans()
+	{
+		return _callables.Select(callable => callable.Abi).OfType<AbiSignaturePlan>();
+	}
+
+	/// <summary>
 	/// Checks registry selection and exact checked effect inputs before
 	/// comparing the captured callable contracts. Equal names or ABI
 	/// shape alone cannot authorize replacement of a selected symbol.
@@ -164,6 +173,8 @@ internal sealed class PreparedCallableRevisions
 			_abi = captureAbi ? CaptureAbi(context, symbol) : null;
 			_storage = captureAbi ? CaptureStorage(context, symbol) : [];
 		}
+
+		internal AbiSignaturePlan? Abi => _abi;
 
 		internal bool MatchesCurrent(BindingContext context)
 		{
