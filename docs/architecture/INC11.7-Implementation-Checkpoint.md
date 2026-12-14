@@ -440,6 +440,12 @@ At `d18878f83ff0ac67b9afa83e457a49f0eeeefe51`, exact-transfer projections requir
 
 Extend complete ordinary projections to the existing finite detached result contract (scalar-field non-owning structs and scalar/enum Result payloads in addition to scalar/void). Share the same frozen shape predicate with the existing call-effects analysis; no broader effect or return permission is introduced. Strict MIR, backing dispositions, physical edge coverage and executable identity checks remain mandatory. Add exact-transfer coverage and compatibility selector regressions, plus two detached-return MIR rows, O0/O3 output and an allocation-ID oracle for success/error returns. Build and native tests have not been run.
 
+## S6 recursively detached call transport
+
+At `01b22fcea8234c98c1e986f05211b51d720dae48`, independent release and disjoint local-call proof admitted only scalar values, direct scalar-field structures and scalar Result payloads. Reuse the existing cycle-safe frozen copyable storage traversal with an explicitly separate detached-storage domain. Admit finite nested non-owning structs, enums, arrays and tagged Option/Result/union alternatives only when every constituent is detached. Raw storage, references (including NPO), slices, delegates, destructors, missing/mismatched shapes and cycles remain outside this domain. A void return differs from a transported value. Keep the existing safe callable transport domain and strong call-effect summary predicates unchanged; only the weaker backing isolation and complete ordinary return gates use the expanded predicate.
+
+Extend exact/partial backing proof regressions to a nested Option snapshot with an opaque local target, including missing target evidence, and add malformed storage checks and O0/O3 plus allocation-ID oracles. Actual HIR/MIR operation support, selected local target, provenance, cleanup and source projection checks remain mandatory; shape classification alone cannot authorize a release. Build and tests have not been run. The unresolved function-level compatibility fallback remains open.
+
 ## Physical evidence (S6 / A12)
 
 `MemoryTests.HeapReturnReleasesPhysicalBackingExactlyOnce` instruments generated O0 LLVM IR by replacing the malloc/free symbols with test-only wrappers that call the host CRT. Independent expected traces include allocation identity, destructor events and release order. The six cases at the verified baseline are:

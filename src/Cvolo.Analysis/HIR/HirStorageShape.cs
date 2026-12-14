@@ -98,6 +98,22 @@ internal static class HirCopyableCallValue
 	/// </summary>
 	internal static bool Supports(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums = true)
 	{
+		return SupportsCore(type, shapes, includeEnums, includeTaggedStorage: false);
+	}
+
+	/// <summary>
+	/// Proves that a finite logical value contains neither reference
+	/// origins nor independent resource obligations. This is a backing
+	/// isolation predicate, not permission to pass a value through a
+	/// delegate, native ABI or an otherwise unsupported operation.
+	/// </summary>
+	internal static bool SupportsDetachedStorage(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return SupportsCore(type, shapes, includeEnums: true, includeTaggedStorage: true);
+	}
+
+	private static bool SupportsCore(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes, bool includeEnums, bool includeTaggedStorage)
+	{
 		var active = new HashSet<TypeIdentity>();
 		var verified = new HashSet<TypeIdentity>();
 		return Visit(type);
@@ -118,6 +134,16 @@ internal static class HirCopyableCallValue
 				HirEnumShape enumeration => includeEnums && enumeration.Type.Equals(candidate),
 				HirStructShape { Destructor: null } structure => structure.Type.Equals(candidate)
 					&& !structure.Fields.IsDefault && structure.Fields.All(field => Visit(field.Type)),
+				HirArrayShape array when includeTaggedStorage => array.Type.Equals(candidate)
+					&& array.Extent > 0 && Visit(array.Element),
+				HirOptionShape { IsNpo: false } option when includeTaggedStorage => option.Type.Equals(candidate)
+					&& Visit(option.Payload),
+				HirResultShape result when includeTaggedStorage => result.Type.Equals(candidate)
+					&& (result.Ok.Payload.Equals(TypeSymbol.Void.Identity) || Visit(result.Ok.Payload))
+					&& Visit(result.Err.Payload),
+				HirUnionShape union when includeTaggedStorage => union.Type.Equals(candidate)
+					&& !union.Variants.IsDefaultOrEmpty && union.Variants.All(variant =>
+						variant.Type.Equals(TypeSymbol.Void.Identity) || Visit(variant.Type)),
 				_ => false
 			};
 

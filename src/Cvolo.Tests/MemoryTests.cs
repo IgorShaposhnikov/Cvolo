@@ -254,6 +254,7 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("PartialOpaqueLambdaHeapCleanup", "alloc 1\nalloc 2\n9\n90\nfree 2\n10\nalloc 3\nalloc 4\n19\n80\nfree 4\n20\nalloc 5\nalloc 6\n29\n70\nfree 6\n30\nalloc 7\nalloc 8\n39\n60\nfree 8\n40")]
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "10\nalloc 1\nalloc 2\n90\nfree 2\n11\nalloc 3\n80\nfree 3\n20\nalloc 4\nalloc 5\n70\nfree 5\n21\nalloc 6\nalloc 7\n30\n60\nfree 7\n31\nalloc 8\nalloc 9\n40\n41\n50\nfree 9\n42")]
 	[InlineData("DetachedSnapshotHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n30\n91\nfree 4\n31")]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "alloc 1\nalloc 2\n10\n90\nfree 2\n11\nalloc 3\nalloc 4\n20\n30\n91\nfree 4\n31")]
 	[InlineData("ExternalOpaqueHeapCleanup", "alloc 1\nalloc 2\n20\n90\nfree 2\n10\nalloc 3\n20\n80\nfree 3\n21\nalloc 4\nalloc 5\n21\n70\nfree 5\n30\nalloc 6\nalloc 7\n40\n21\n60\nfree 7\n41")]
 	[InlineData("PrivateBackingAccessCleanup", "alloc 1\nalloc 2\nalloc 3\n10\nfree 3\n90\nfree 2\n11\nalloc 4\nalloc 5\nalloc 6\n20\n60\n71\nfree 6\n21\nalloc 7\nalloc 8\nalloc 9\n30\n90\nfree 9\nfree 8\n31\nalloc 10\nalloc 11\nalloc 12\n40\n50\n60\nfree 12\n41\nalloc 13\nalloc 14\n60\n82\nfree 14\n61\nalloc 15\nalloc 16\nalloc 17\n70\n91\n100\nfree 17\n71")]
 	[InlineData("ScalarReferenceLocalCleanup", "alloc 1\nalloc 2\n10\n81\nfree 2\n11")]
@@ -631,11 +632,13 @@ public sealed class MemoryTests : CompilerTestBase
 	/// actual heap loan and missing callable evidence remain barriers.
 	/// </summary>
 	[Theory]
-	[InlineData("Exact", true)]
-	[InlineData("Partial", false)]
-	public void OpaqueDetachedSnapshotsPreserveIndependentBacking(string name, bool exact)
+	[InlineData("DetachedSnapshotHeapCleanup", "Exact", true)]
+	[InlineData("DetachedSnapshotHeapCleanup", "Partial", false)]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "Exact", true)]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "Partial", false)]
+	public void OpaqueDetachedSnapshotsPreserveIndependentBacking(string fixture, string name, bool exact)
 	{
-		var (_, context) = AnalyzeProject("Memory/DetachedSnapshotHeapCleanup.cvl", prepareExecution: true);
+		var (_, context) = AnalyzeProject($"Memory/{fixture}.cvl", prepareExecution: true);
 		Assert.False(context.Diagnostics.HasErrors, string.Join(Environment.NewLine, context.Diagnostics.Diagnostics));
 		var declaration = Assert.Single(context.DeclaredFunctionSymbols.Keys, function => function.Name == name);
 		Assert.Equal(exact, context.HasInferredHeapReturnPlan(declaration));
@@ -2714,6 +2717,8 @@ public sealed class MemoryTests : CompilerTestBase
 	[InlineData("IsolatedOpaqueHeapReturnCleanup", "-O3", "10\n90\n11\n80\n20\n70\n21\n30\n60\n31\n40\n41\n50\n42")]
 	[InlineData("DetachedSnapshotHeapCleanup", "-O0", "10\n90\n11\n20\n30\n91\n31")]
 	[InlineData("DetachedSnapshotHeapCleanup", "-O3", "10\n90\n11\n20\n30\n91\n31")]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "-O0", "10\n90\n11\n20\n30\n91\n31")]
+	[InlineData("NestedDetachedSnapshotHeapCleanup", "-O3", "10\n90\n11\n20\n30\n91\n31")]
 	[InlineData("TerminalHeapReleaseOrder", "-O0", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("TerminalHeapReleaseOrder", "-O3", "60\n70\n80\n90\n10\n70\n80\n90\n10")]
 	[InlineData("GenericHeapReturnCleanup", "-O0", "90\n10\n80\n20")]

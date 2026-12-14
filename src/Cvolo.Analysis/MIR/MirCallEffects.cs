@@ -1055,7 +1055,7 @@ internal sealed class MirCallEffects
 		if (!_sources.ContainsKey(caller.SourceRevision) || caller.AllowsUnsafe || caller.Scopes.Any(scope => scope.IsUnsafe)
 			|| caller.Signature.Parameters.Any(parameter => !IsDetachedSnapshot(caller, parameter) && !IsScalarReferenceParameter(caller, parameter))
 			|| call.Selection.IsNative || call.Selection.IsDelegate || call.Selection.IsVariadic || call.Selection.Intrinsic is not null
-			|| !SupportsReturn(caller, call.Type)
+			|| !IsDetachedResult(call.Type, caller.StorageShapes)
 			|| origins.ExposedStorage.Any(local => !IsPrivateScalar(local)))
 			return false;
 
@@ -1100,7 +1100,7 @@ internal sealed class MirCallEffects
 	internal static bool IsDetachedSnapshot(MirBody body, HirParameter parameter)
 	{
 		return parameter.PassingMode == HirPassingMode.Value
-			&& !parameter.Type.Equals(TypeSymbol.Void.Identity) && SupportsReturn(body, parameter.Type);
+			&& HirCopyableCallValue.SupportsDetachedStorage(parameter.Type, body.StorageShapes);
 	}
 
 	private static bool IsScalarReferenceParameter(MirBody caller, HirParameter parameter)
@@ -1120,7 +1120,7 @@ internal sealed class MirCallEffects
 	{
 		if (!_sources.ContainsKey(caller.SourceRevision) || call.Selection.IsNative || call.Selection.IsDelegate
 			|| call.Selection.IsVariadic || call.Selection.Intrinsic is not null
-			|| !SupportsReturn(caller, call.Type)
+			|| !IsDetachedResult(call.Type, caller.StorageShapes)
 			|| origins.ExposedStorage.Overlaps(candidates) || !HasLocalOpaqueTarget(call))
 			return false;
 
@@ -1551,27 +1551,27 @@ internal sealed class MirCallEffects
 	/// </summary>
 	private static bool SupportsReturn(MirBody body, TypeIdentity type)
 	{
-		return IsDetachedResult(type, body.StorageShapes);
-	}
-
-	/// <summary>
-	/// Shared finite return contract for detached values. Ordinary backing
-	/// projection may use the frozen HIR shapes before MIR lowering;
-	/// no reference-bearing or resource-owning result is admitted.
-	/// </summary>
-	internal static bool IsDetachedResult(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
-	{
-		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || IsScalarFieldValue(type, shapes))
+		if (ScalarPrimitiveFacts.IsScalar(type) || type.Equals(TypeSymbol.Void.Identity) || IsScalarFieldValue(body, type))
 			return true;
 
-		return shapes.GetValueOrDefault(type) is HirResultShape result
+		return body.StorageShapes.GetValueOrDefault(type) is HirResultShape result
 			&& ScalarPayload(result.Ok.Payload) && ScalarPayload(result.Err.Payload);
 
 		bool ScalarPayload(TypeIdentity payload)
 		{
 			return ScalarPrimitiveFacts.IsScalar(payload) || payload.Equals(TypeSymbol.Void.Identity)
-				|| shapes.GetValueOrDefault(payload) is HirEnumShape;
+				|| body.StorageShapes.GetValueOrDefault(payload) is HirEnumShape;
 		}
+	}
+
+	/// <summary>
+	/// Detached values cannot transport backing ownership through their
+	/// payload. This weaker isolation fact does not extend the domain
+	/// of the closed non-retention or write summaries above.
+	/// </summary>
+	internal static bool IsDetachedResult(TypeIdentity type, IReadOnlyDictionary<TypeIdentity, HirStorageShape> shapes)
+	{
+		return type.Equals(TypeSymbol.Void.Identity) || HirCopyableCallValue.SupportsDetachedStorage(type, shapes);
 	}
 
 	/// <summary>
