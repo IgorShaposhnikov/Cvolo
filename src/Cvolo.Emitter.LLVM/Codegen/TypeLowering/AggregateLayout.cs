@@ -57,7 +57,8 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	/// </summary>
 	public IReadOnlyList<StructFieldSymbol> GetPhysicalFields(StructTypeSymbol type)
 	{
-		return [.. RequireStructPlan(type).PhysicalFields.Select(field => type.StorageFields[field.DeclarationIndex])];
+		var fields = RequireStructFields(type);
+		return [.. RequireStructPlan(type).PhysicalFields.Select(field => fields[field.DeclarationIndex])];
 	}
 
 	/// <summary>
@@ -66,7 +67,21 @@ internal sealed class AggregateLayout(Func<TypeLayoutService?> layoutServiceProv
 	public StructFieldSymbol GetFieldAtPhysicalIndex(StructTypeSymbol type, int physicalIndex)
 	{
 		var field = RequireStructPlan(type).FieldAtPhysicalIndex(physicalIndex);
-		return type.StorageFields[field.DeclarationIndex];
+		return RequireStructFields(type)[field.DeclarationIndex];
+	}
+
+	/// <summary>
+	/// Strict emission cannot reread a mutable declaration field schedule.
+	/// </summary>
+	private IReadOnlyList<StructFieldSymbol> RequireStructFields(StructTypeSymbol type)
+	{
+		if (preparationProvider?.Invoke() is { } preparation && preparation.TryGetPreparedStructFields(type, out var fields))
+			return fields;
+
+		if (verifiedProvider?.Invoke() == true)
+			throw new InvalidOperationException($"Verified module has no field schedule for '{type.Name}'.");
+
+		return type.StorageFields;
 	}
 
 	/// <summary>

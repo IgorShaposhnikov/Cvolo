@@ -172,6 +172,21 @@ public sealed class PreparedExecutableCompilation
 	}
 
 	/// <summary>
+	/// Reads the captured logical field schedule, not the live symbol list.
+	/// Field names and type references are immutable on each selected slot.
+	/// </summary>
+	internal bool TryGetPreparedStructFields(StructTypeSymbol type, out ImmutableArray<StructFieldSymbol> fields)
+	{
+		fields = default;
+		if (!PhysicalContracts.TryGetStorage(type.Identity, out var receipt) || !ReferenceEquals(receipt.Symbol, type)
+			|| receipt.Structure is null || !PhysicalContracts.TypeRevisions.TryGetValue(type.Identity, out var revision))
+			return false;
+
+		fields = revision.StructFields;
+		return true;
+	}
+
+	/// <summary>
 	/// Reads the original union representation, including the selected
 	/// alignment carrier and tag placement.
 	/// </summary>
@@ -344,6 +359,15 @@ public sealed class PreparedExecutableCompilation
 	public void ValidatePackageImplementations(IEnumerable<PackageImplementationInput> implementations)
 	{
 		_imports.ValidateImplementations(implementations);
+	}
+
+	/// <summary>
+	/// A strict final link must preserve the exact archive receipts,
+	/// in addition to the implementation byte identities.
+	/// </summary>
+	internal void ValidatePackageAuthorizations(IEnumerable<PackageArtifactAuthorization> authorizations)
+	{
+		_imports.ValidateAuthorizations(authorizations);
 	}
 
 	/// <summary>

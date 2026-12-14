@@ -97,7 +97,8 @@ public sealed record ResolvedPackageArtifacts(
 			}
 		}
 
-		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures);
+		return new PackageArtifactAuthorization(input, Convert.ToHexStringLower(SHA256.HashData(api.Serialize())), contracts, plainCallableKeys, structures,
+			api.GetDeferredSdkContracts(triple, IntPtr.Size));
 	}
 
 	/// <summary>

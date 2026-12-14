@@ -1108,6 +1108,9 @@ public sealed class MirScalarEmissionTests
 			else
 				Assert.Null(sdkContracts);
 			Assert.Equal(artifact.BitcodePath, Assert.Single(link.GetVerifiedBitcodePaths()));
+			var replacementAuthorization = ResolvedPackageArtifacts.CaptureAuthorization(input.PackageId, input.Version,
+				input.ArchiveFingerprint, input.BitcodeFingerprint, input.TargetTriple, artifact.ApiMetadata);
+			Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [artifact with { Authorization = replacementAuthorization }], []));
 			Assert.Throws<InvalidOperationException>(() => VerifiedLinkPlan.Create(module, [], []));
 			Assert.Throws<PackageException>(() => VerifiedLinkPlan.Create(module, [artifact with { ApiMetadata = new PackageApiMetadata() }], []));
 			Assert.Throws<InvalidOperationException>(() => module.ValidatePackageImplementations([input with { BitcodeFingerprint = "replacement" }]));
@@ -1226,6 +1229,26 @@ public sealed class MirScalarEmissionTests
 			&& !executable.Context.GenericStructTemplates.ContainsKey(candidate.Name));
 
 		executable.Context.CompileTimeOnlyBuiltinTypes.Add(type.Name);
+
+		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
+		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));
+		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// A change to enum semantics must invalidate a physical capability
+	/// even when its underlying type, object size and alignment stay fixed.
+	/// </summary>
+	[Fact]
+	public void VerifiedModuleRejectsChangedEnumSemanticsBeforeEmission()
+	{
+		using var generator = new CodeGenerator("verified-enum-revision", new TargetLayout());
+		var (executable, file) = Prepare("MirEmission/DetachedEnumArrayTransport.cvl", generator);
+		var module = executable.GetVerifiedModule();
+		var original = generator.Module.PrintToString();
+		var enumeration = executable.Context.EnumTypes.Values.Single(type => type.Name == "State");
+
+		enumeration.IsFlags = !enumeration.IsFlags;
 
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
 		Assert.Throws<InvalidOperationException>(() => generator.Emit(module, file));

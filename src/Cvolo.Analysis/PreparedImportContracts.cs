@@ -23,13 +23,19 @@ public sealed record PackageImplementationInput(string PackageId, string Version
 /// effect guarantees are carried across the package boundary.
 /// </summary>
 internal sealed class PackageArtifactAuthorization(PackageImplementationInput input, string apiFingerprint, IReadOnlyDictionary<string, string> abiContracts, IEnumerable<string> plainCallableKeys,
-	IReadOnlyDictionary<string, PackageStructInterface> structures)
+	IReadOnlyDictionary<string, PackageStructInterface> structures, IReadOnlyDictionary<string, string>? deferredSdkContracts = null)
 {
 	internal PackageImplementationInput Input { get; } = input;
 	internal string ApiFingerprint { get; } = apiFingerprint;
 	internal ImmutableDictionary<string, string> AbiContracts { get; } = abiContracts.ToImmutableDictionary(StringComparer.Ordinal);
 	internal ImmutableHashSet<string> PlainCallableKeys { get; } = plainCallableKeys.ToImmutableHashSet(StringComparer.Ordinal);
 	internal ImmutableDictionary<string, PackageStructInterface> Structures { get; } = structures.ToImmutableDictionary(StringComparer.Ordinal);
+
+	/// <summary>
+	/// The archive-issued target requirements are frozen at selection.
+	/// Null denotes a transitional producer, not an empty requirement set.
+	/// </summary>
+	internal ImmutableDictionary<string, string>? DeferredSdkContracts { get; } = deferredSdkContracts?.ToImmutableDictionary(StringComparer.Ordinal);
 
 	/// <summary>
 	/// Exact nominal producer identity and physical layout are required,
@@ -287,6 +293,20 @@ public sealed partial class BindingContext
 				|| actual.Select(input => input.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actual.Length
 				|| actual.Any(input => !_implementations.TryGetValue(input.PackageId, out var expected) || expected != input))
 				throw new InvalidOperationException("Package implementation selection differs from the prepared compilation.");
+		}
+
+		/// <summary>
+		/// Require the exact archive-issued receipts registered before binding.
+		/// An independently substituted receipt cannot authorize a final link.
+		/// </summary>
+		internal void ValidateAuthorizations(IEnumerable<PackageArtifactAuthorization> authorizations)
+		{
+			var actual = authorizations.ToArray();
+			if (actual.Length != _implementations.Count
+				|| actual.Select(receipt => receipt.Input.PackageId).Distinct(StringComparer.OrdinalIgnoreCase).Count() != actual.Length
+				|| actual.Any(receipt => !_authorizations.TryGetValue(receipt.Input.PackageId, out var selected)
+					|| !ReferenceEquals(receipt, selected)))
+				throw new InvalidOperationException("Final link artifact authorization differs from the prepared compilation.");
 		}
 
 		/// <summary>

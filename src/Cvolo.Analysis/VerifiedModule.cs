@@ -16,12 +16,15 @@ public sealed class VerifiedModule
 {
 	private readonly PreparedExecutableCompilation _preparation;
 	private readonly MirScalarModulePlan _plan;
+	private readonly ImmutableDictionary<string, string> _sdkProviders;
 
-	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries)
+	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries,
+		ImmutableDictionary<string, string> sdkProviders)
 	{
 		_preparation = preparation;
 		_plan = plan;
 		Boundaries = boundaries;
+		_sdkProviders = sdkProviders;
 	}
 
 	internal VerifiedModuleBoundaries Boundaries { get; }
@@ -105,11 +108,12 @@ public sealed class VerifiedModule
 		}
 
 		var boundaries = VerifiedModuleBoundaries.Verify(preparation, plan, cancellationToken);
+		var sdkProviders = CaptureSdkProviders(preparation, boundaries, cancellationToken);
 
 		// Guard the transitional live inputs again before publication.
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
-		return new VerifiedModule(preparation, plan, boundaries);
+		return new VerifiedModule(preparation, plan, boundaries, sdkProviders);
 	}
 
 	/// <summary>
@@ -124,28 +128,38 @@ public sealed class VerifiedModule
 	/// </summary>
 	internal void ValidateSdkContracts(IReadOnlyDictionary<string, string> requirements)
 	{
-		if (requirements.Count == 0)
-			return;
-
-		var preparation = ValidateForLink();
-		var providers = new Dictionary<string, string>(StringComparer.Ordinal);
-		foreach (var local in Boundaries.LocalDefinitions.Values)
+		ValidateForLink();
+		foreach (var (key, contract) in requirements)
 		{
+			if (!_sdkProviders.TryGetValue(key, out var actual) || !string.Equals(contract, actual, StringComparison.Ordinal))
+				throw new InvalidOperationException($"Final SDK implementation does not satisfy '{key}'.");
+		}
+	}
+
+	/// <summary>
+	/// Publish actual provider contracts with the module, before the
+	/// linker receives it. Link validation cannot acquire new providers
+	/// from later changes to the binding context.
+	/// </summary>
+	private static ImmutableDictionary<string, string> CaptureSdkProviders(PreparedExecutableCompilation preparation,
+		VerifiedModuleBoundaries boundaries, CancellationToken cancellationToken)
+	{
+		var providers = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.Ordinal);
+		foreach (var local in boundaries.LocalDefinitions.Values)
+		{
+			cancellationToken.ThrowIfCancellationRequested();
 			if (local.ExternalLinkage && SdkInterfaceReceipt.TryCaptureCallable(preparation, local.Declaration, local.Body.Abi, false, out var receipt))
 				providers.Add(receipt.Key, receipt.Contract);
 		}
 
 		foreach (var global in preparation.VerifiedDemand.Globals)
 		{
+			cancellationToken.ThrowIfCancellationRequested();
 			if (SdkInterfaceReceipt.TryCaptureStorage(preparation, global, false, out var receipt))
 				providers.Add(receipt.Key, receipt.Contract);
 		}
 
-		foreach (var (key, contract) in requirements)
-		{
-			if (!providers.TryGetValue(key, out var actual) || !string.Equals(contract, actual, StringComparison.Ordinal))
-				throw new InvalidOperationException($"Final SDK implementation does not satisfy '{key}'.");
-		}
+		return providers.ToImmutable();
 	}
 
 	/// <summary>
