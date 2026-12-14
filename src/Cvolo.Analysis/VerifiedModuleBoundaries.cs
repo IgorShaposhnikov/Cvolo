@@ -309,10 +309,10 @@ internal sealed class VerifiedModuleBoundaries
 		if (!requiresAllocation)
 			return ImmutableDictionary<string, AbiSignaturePlan>.Empty.WithComparers(StringComparer.Ordinal);
 
-		// The existing physical allocator adapter transports i64 sizes.
-		// Do not authorize it on a narrower target by guessing a new ABI.
-		if (preparation.Target.PointerBytes != 8)
-			throw new InvalidOperationException("Verified allocation runtime transport currently requires a 64-bit target.");
+		// Both supported size widths have an exact native signature.
+		// The physical allocation adapter checks any required narrowing.
+		if (preparation.Target.PointerBytes is not (4 or 8))
+			throw new InvalidOperationException("Verified allocation runtime has no supported target size transport.");
 
 		return reservedRuntime.RemoveRange(["puts", "exit", "memset"]);
 	}

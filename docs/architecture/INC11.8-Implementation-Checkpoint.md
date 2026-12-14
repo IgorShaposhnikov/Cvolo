@@ -214,6 +214,10 @@ At `3935eb03973a6aec548639aa53553790dd145b88`, backing inference and exact retur
 
 At `3d125c805dabf237d0ce0cffa15d2d179bfc6130`, aggregate closure admission had moved to detached storage but the callback effect verifier and backing activation gate still required scalar snapshots. Share the detached predicate on formation and child storage. Preserve exact local callback identity, closed implementation, readonly capture roots, non-retention checks and the existing operation allowlist. Private release may only use exact disjoint local loans. The regression `MirEmission/DetachedCallbackBackingTransport.cvl` exercises snapshot and move-Copy contexts together with exact heap return and independently observable destructor order. No general reference-bearing or mutable capture effect inference is introduced. Build/tests not run.
 
+### Target-width allocation transport
+
+At `fbb48f149e980437f54dbd84f1ac06cdbecac171`, runtime ABI capture already selected the target's size type but retained a 64-bit-only admission restriction because both MIR allocation consumers supplied i64 operands. Both heap reservations and stacked defer nodes now share the allocator adapter using the declared ABI size parameter; a required 32-bit narrowing checks the widened byte count before conversion and traps on an unrepresentable size. The strict declaration inventory includes the corresponding target size type. The existing 64-bit transport is unchanged; no new INC09 provider ABI, allocation failure policy or freestanding runtime support is activated. Added compile-only i686 tests for dynamic heap and stacked defer allocation, including the overflow guard; native execution and all test runs remain outstanding. The transitional source emitter still has its old runtime declarations.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

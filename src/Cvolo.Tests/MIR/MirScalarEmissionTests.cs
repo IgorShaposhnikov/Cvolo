@@ -925,6 +925,43 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// The verified allocator declaration and both allocation consumers
+	/// use the target size ABI. A dynamic byte count must be checked
+	/// before narrowing, rather than wrapping to a smaller allocation.
+	/// These tests verify cross-target IR, not native i686 execution.
+	/// </summary>
+	[Theory]
+	[InlineData("Memory/BoundHeapBody.cvl", "mir_heap_reserve", true)]
+	[InlineData("MirEmission/StackedOwnerSnapshots.cvl", "mir_defer_push", false)]
+	public void VerifiedModuleUses32BitAllocationTransport(string fixture, string allocation, bool dynamicSize)
+	{
+		using var generator = new CodeGenerator("verified-i686-allocation", new TargetLayout(), targetTriple: "i686-pc-linux-gnu");
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+
+		Assert.Equal(4, module.Target.PointerBytes);
+		Assert.Equal(2, module.Boundaries.Runtime.Count);
+		var allocator = module.Boundaries.Runtime["malloc"];
+		Assert.Same(Cvolo.Analysis.Symbols.Base.TypeSymbol.UInt, Assert.Single(allocator.Parameters).SemanticType);
+		Assert.Throws<InvalidOperationException>(() => module.ValidateFreestanding());
+
+		var ir = generator.Emit(module, file);
+		Assert.Contains("@malloc(i32", ir);
+		Assert.DoesNotContain("@malloc(i64", ir);
+		Assert.Contains("@free(", ir);
+		Assert.Contains(allocation, ir);
+		if (dynamicSize)
+		{
+			Assert.Contains("icmp ugt i64", ir);
+			Assert.Contains("4294967295", ir);
+			Assert.Contains("trunc i64", ir);
+			Assert.Contains("mir_allocation_size_trap", ir);
+		}
+
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+	}
+
+	/// <summary>
 	/// The real CLI orchestration requests the same admission in check
 	/// and compile modes. A strict rejection must never emit a legacy body.
 	/// </summary>

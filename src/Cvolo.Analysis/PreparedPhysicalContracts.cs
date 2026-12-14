@@ -46,7 +46,7 @@ internal sealed class PreparedPhysicalContracts
 
 		// Runtime signatures use these canonical storage types even
 		// in modules with no corresponding source-level call.
-		foreach (var type in new[] { TypeSymbol.String, TypeSymbol.Int, TypeSymbol.ULong })
+		foreach (var type in new[] { TypeSymbol.String, TypeSymbol.Int, TypeSymbol.UInt, TypeSymbol.ULong })
 		{
 			AddStorageClosure(type, declarationDemand);
 		}
