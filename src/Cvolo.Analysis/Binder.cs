@@ -94,7 +94,7 @@ public sealed class Binder
 	{
 		var rewriter = new ForeachLoweringRewriter(binary =>
 			_context.RegisterCompilerGeneratedBinaryExpression(binary, TypeSymbol.Int, TypeSymbol.Int),
-			_context.TransferLoweredCallableBinding, _context.TransferLoweredConstructorBinding, _context.GetExecutableTry, _context.GetExecutableCatchStatements);
+			_context.TransferLoweredCallableBinding, _context.TransferLoweredConstructorBinding, _context.GetExecutableTry, _context.GetExecutableCatchStatements, _context.RecordExecutionDeclaration);
 		var lowered = new List<CompilationUnitSyntax>(units.Count);
 		foreach (var unit in units)
 		{
@@ -150,7 +150,8 @@ public sealed class Binder
 
 		var inventory = _context.InspectExecutableBodies(_sourceUnits, _loweredUnits, inspection);
 		var globals = _context.PrepareGlobalStorage(definedGlobalNames, _sourceUnits, _loweredUnits);
-		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames);
+		var functions = _context.PrepareFunctionBodies(units);
+		return new PreparedExecutableCompilation(units, _context, plans, inventory, globals, definedGlobalNames, functions);
 	}
 
 	/// <summary>

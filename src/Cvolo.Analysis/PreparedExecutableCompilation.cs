@@ -23,13 +23,14 @@ public sealed class PreparedExecutableCompilation
 
 	internal PreparedExecutableCompilation(IReadOnlyList<CompilationUnitSyntax> units, BindingContext context,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, VerifiedHeapCleanupPlan> heapCleanupPlans, ImmutableArray<PreparedBodyEntry> bodies,
-		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames)
+		ImmutableArray<PreparedGlobalStorage> globals, IReadOnlySet<string>? definedGlobalNames, ImmutableArray<PreparedFunctionBody> functions)
 	{
 		Units = units.ToImmutableArray();
 		Context = context;
 		HeapCleanupPlans = heapCleanupPlans.ToImmutableDictionary(ReferenceEqualityComparer.Instance);
 		Bodies = bodies;
 		Globals = globals;
+		Functions = functions;
 		Target = context.Target;
 		_unitContexts = Units.Select(unit => context.FileContexts[unit]).ToImmutableArray();
 		_definedGlobalNames = definedGlobalNames?.ToImmutableHashSet(StringComparer.Ordinal);
@@ -57,6 +58,12 @@ public sealed class PreparedExecutableCompilation
 	/// The native emitter encodes these already selected plans.
 	/// </summary>
 	public ImmutableArray<PreparedGlobalStorage> Globals { get; }
+
+	/// <summary>
+	/// Ordered top-level body demand consumed by the source emitter.
+	/// This does not yet enumerate backend-generated helper functions.
+	/// </summary>
+	public ImmutableArray<PreparedFunctionBody> Functions { get; }
 
 	/// <summary>
 	/// The package definition filter is part of the prepared demand.

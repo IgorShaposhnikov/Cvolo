@@ -84,6 +84,11 @@ public sealed class CompilerHarnessTests
 		var mir = Assert.IsType<Cvolo.Analysis.MIR.MirLoweredBody>(entry.Mir).Body;
 		Assert.Same(hir.Revision, mir.SourceRevision);
 		Assert.True(entry.MatchesCurrentPublication(binder.Context));
+		var definition = Assert.Single(executable.Functions, body => ReferenceEquals(body.Source, declaration));
+		Assert.Same(lowered[0], definition.Unit);
+		Assert.Equal("Calculate", definition.Body.Name);
+		Assert.NotSame(declaration, definition.Body);
+		Assert.Equal(2, executable.Functions.Length);
 
 		var inspection = new PreparedMirInspection(binder.Context);
 		Assert.Same(inspection.Lower(hir), inspection.Lower(hir));
@@ -127,6 +132,10 @@ public sealed class CompilerHarnessTests
 		Assert.Same(template.SourceUnit, instance.SourceUnit);
 		Assert.Same(template.ExecutionUnit, instance.ExecutionUnit);
 		Assert.True(instance.MatchesCurrentPublication(binder.Context));
+		Assert.DoesNotContain(executable.Functions, body => ReferenceEquals(body.Source, template.Declaration));
+		var definition = Assert.Single(executable.Functions, body => ReferenceEquals(body.Source, declaration));
+		Assert.Same(declaration, definition.Body);
+		Assert.Same(binder.Context.GetGeneratedFunctionSymbol(declaration), definition.SelectedSymbol);
 
 		// A generated declaration cannot disappear from an already
 		// prepared emission product without invalidating that product.
@@ -197,6 +206,49 @@ public sealed class CompilerHarnessTests
 
 		var lowered = binder.LowerExecutableSources([prepared[0], external]);
 		Assert.Throws<InvalidOperationException>(() => binder.PrepareEmission(lowered));
+	}
+
+	/// <summary>
+	/// Lifecycle bodies use temporary source wrappers, but the managed
+	/// demand retains the original semantic declaration for inspection.
+	/// </summary>
+	[Fact]
+	public void ExecutableDefinitionDemandRetainsLifecycleOrigins()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("""
+			struct Resource
+			{
+				int Value;
+			}
+
+			extension Resource
+			{
+				~Resource()
+				{
+				}
+			}
+
+			int main()
+			{
+				return 0;
+			}
+			""", "lifecycle-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var original = Assert.Single(prepared[0].Members.OfType<Cvolo.Core.AST.Declarations.ExtensionDeclarationSyntax>()).Destructors.Single();
+		var definition = Assert.Single(executable.Functions, body => ReferenceEquals(body.Source, original));
+		Assert.True(definition.Body.HasBody);
+		Assert.Same(lowered[0], definition.Unit);
+		Assert.Contains(executable.Bodies, entry => ReferenceEquals(entry.Declaration, definition.Source));
+		Assert.Equal(executable.Functions.Length, executable.Functions.Select(body => body.EmissionName).Distinct().Count());
 	}
 
 	[Fact]

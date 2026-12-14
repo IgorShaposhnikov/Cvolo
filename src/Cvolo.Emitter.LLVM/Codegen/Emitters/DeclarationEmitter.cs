@@ -352,35 +352,7 @@ internal sealed class DeclarationEmitter(
 	/// </summary>
 	public ConstructorDeclarationSyntax? FindConstructorDeclaration(IReadOnlyList<ConstructorDeclarationSyntax> constructors, FunctionSymbol candidate)
 	{
-		var candidateParameters = candidate.Parameters[0].Type is PointerTypeSymbol
-			? [.. candidate.Parameters.Skip(1).Select(p => p.Type.Name)]
-			: candidate.Parameters.Select(p => p.Type.Name).ToList();
-
-		foreach (var constructor in constructors)
-		{
-			if (constructor.Parameters.Count != candidateParameters.Count)
-			{
-				continue;
-			}
-
-			var matches = true;
-			for (var i = 0; i < candidateParameters.Count; i++)
-			{
-				var resolved = BindingContext.ResolveType(constructor.Parameters[i].Type)?.Name;
-				if ((resolved ?? constructor.Parameters[i].Type) != candidateParameters[i])
-				{
-					matches = false;
-					break;
-				}
-			}
-
-			if (matches)
-			{
-				return constructor;
-			}
-		}
-
-		return null;
+		return BindingContext.FindEmissionConstructor(constructors, candidate);
 	}
 
 	/// <summary>

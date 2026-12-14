@@ -60,6 +60,12 @@ At `911bcfb21cb04f242cfc9429cddcef412075c9c7`, LLVM still selected global defini
 
 The prepared product captures the target object, exact registered compilation contexts, global declaration/symbol order and initializer references, and the package definition filter. Reject a different filter at emission; reject an expanded unit set not equal to the previously bound set. The existing expansion regression now registers its external input before binding; added regressions cover package/ordinary global demand, changed initializer, mismatched filter and an unbound unit. This is not complete dependency revision tracking, transitive callable demand, or final VerifiedModule. Build, tests and performance remain unverified.
 
+## M5 managed top-level function definition demand
+
+At `507261898a03f9824d3a10248311409942b2fdcc`, LLVM still selected source and materialized function definitions by walking source containers and overload registries. Move that ordered schedule into the shared managed preparation, preserving name reservation, template exclusion, specialization state, external unit exclusion and explicit selected-symbol behavior. Source lifecycle wrappers retain their original declaration through an exact post-binding reconstruction callback. The constructor matching routine is shared with signature predeclaration, without expanding its current overload rules. The production emitter now consumes the prepared definition sequence; the isolated raw entry uses the same managed selector. Check and build therefore see the same top-level body selection.
+
+The new tests cover ordinary source, generated specialization and destructor wrapper origins. The schedule is not the complete transitive MIR demand closure: native prototype selection, legacy lifecycle overload matching, lambda and delegate helper emission and other backend-generated functions remain separate. The body inventory still reports MIR availability independently; unsupported bodies continue through the existing source adapter. Build, tests and performance have not been run.
+
 ## Critical path / acceptance boundary
 
 1. Complete and verify 11.7 per-owner cleanup and D01a gates; close current reference transport regression evidence. No blanket release/suppression based on missing proof.

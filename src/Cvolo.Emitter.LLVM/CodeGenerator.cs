@@ -163,7 +163,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	{
 		// Retained for isolated emitter tests until the final verified
 		// module cutover. Production CLI and Pack use the prepared result.
-		return EmitCore(units, context, bindingContext, bindingContext.PrepareVerifiedHeapCleanupPlans());
+		return EmitCore(units, context, bindingContext, bindingContext.PrepareVerifiedHeapCleanupPlans(), bindingContext.PrepareFunctionBodies(units));
 	}
 
 	/// <summary>
@@ -174,7 +174,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	{
 		compilation.ValidateForEmission();
 		compilation.ValidateDefinitionFilter(_definedGlobalNames);
-		return EmitCore(compilation.Units, context, compilation.Context, compilation.HeapCleanupPlans, compilation.Globals);
+		return EmitCore(compilation.Units, context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions, compilation.Globals);
 	}
 
 	/// <summary>
@@ -183,7 +183,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	/// </summary>
 	private string EmitCore(IReadOnlyList<CompilationUnitSyntax> units, CompilationContext context, BindingContext bindingContext,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
-		IReadOnlyList<PreparedGlobalStorage>? globals = null)
+		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedGlobalStorage>? globals = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -214,186 +214,14 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		_declarations.DeclareGenericSpecializations(units);
 		_globalEmitter.EmitGlobals(globals);
 
-		// Pass E: Generate bodies of Regular and Monomorphized functions
-		var emittedFunctionNames = new HashSet<string>();
-
-		foreach (var unit in units)
+		// The managed definition schedule owns body selection. LLVM
+		// realizes each selected definition in its original lexical context.
+		foreach (var definition in functions)
 		{
-			// Package API units are declarations only. Their implementations live in
-			// Sector 3 bitcode and are linked after this module is emitted.
-			if (bindingContext.ExternalPackageUnits.Contains(unit))
-				continue;
-
-			var ns = unit.NamespaceDeclaration?.Name;
-			bindingContext.CurrentUnit = unit;
-			bindingContext.CurrentNamespace = ns;
-			_codegen.CurrentUnit = unit;
-
-			var members = ns != null ? unit.NamespaceDeclaration!.Members : unit.Members;
-			foreach (var member in members)
-			{
-				if (member is FunctionDeclarationSyntax func && func.GenericParameters.Count == 0 && !func.Name.Contains('<'))
-				{
-					// Interface-parameterized functions are implicit templates (no value representation);
-					// their monomorphized instances are emitted separately in Pass E.
-					var ifaceTemplateName = bindingContext.GetMangledName(func.Name, ns);
-					if (bindingContext.InterfaceFunctionTemplates.ContainsKey(ifaceTemplateName))
-						continue;
-
-					// Protocol-parameterized functions are implicit templates too (no value representation);
-					// their monomorphized instances are emitted separately in Pass E.
-					if (bindingContext.ProtocolFunctionTemplates.ContainsKey(ifaceTemplateName))
-						continue;
-
-					// Keep 'main' / 'Main' global and unmangled
-					var mangledName = (func.Name == "main" || func.Name == "Main")
-						? "main"
-						: bindingContext.GetMangledName(func.Name, ns);
-
-					// --- FIX: Generate function bodies using their overloaded mangled names ---
-					var paramTypes = func.Parameters.Select(p => bindingContext.ResolveType(p.Type)!).ToList();
-					var overloadedMangledName = bindingContext.GetOverloadedMangledName(mangledName, paramTypes);
-
-					if (emittedFunctionNames.Add(overloadedMangledName))
-					{
-						_functions.EmitBody(func, overloadedMangledName);
-					}
-				}
-				else if (member is ExposeExternBlockSyntax exportBlock)
-				{
-					foreach (var exportFunc in exportBlock.Functions)
-					{
-						if (exportFunc.GenericParameters.Count > 0 || exportFunc.Name.Contains('<'))
-							continue;
-
-						var exportIfaceTemplateName = bindingContext.GetMangledName(exportFunc.Name, ns);
-						if (bindingContext.InterfaceFunctionTemplates.ContainsKey(exportIfaceTemplateName)
-							|| bindingContext.ProtocolFunctionTemplates.ContainsKey(exportIfaceTemplateName))
-							continue;
-
-						if (bindingContext.DeclaredFunctionSymbols.TryGetValue(exportFunc, out var symbol)
-							&& symbol.IsExported && emittedFunctionNames.Add(symbol.Name))
-						{
-							_functions.EmitBody(exportFunc, symbol.Name);
-						}
-					}
-				}
-				else if (member is ExtensionDeclarationSyntax extDecl)
-				{
-					// Default implementations written on a protocol definition are
-					// never emitted standalone (their receiver is abstract); a
-					// substituted copy is materialized onto each conforming type.
-					if (bindingContext.ResolveType(extDecl.ExtendedTypeName) is ProtocolTypeSymbol)
-						continue;
-
-					// Ordinary method bodies belong to their bound declarations, not every
-					// concrete candidate currently present in the member's overload bucket.
-					foreach (var method in extDecl.Methods)
-					{
-						var symbol = bindingContext.FindDeclaredExtensionSymbol(method);
-						if (symbol is not null && emittedFunctionNames.Add(symbol.Name))
-						{
-							_functions.EmitBody(method, symbol.Name, symbol);
-						}
-					}
-
-					foreach (var method in extDecl.Destructors.Select(static d => d.ToFunctionDeclaration())
-						.Concat(extDecl.Operators.Select(static o => o.ToFunctionDeclaration())))
-					{
-						// Instance and associated overload sets are disjoint, but they can share a source
-						// name, so the candidate table is chosen by the declared callable form. Consulting
-						// both tables would emit this method's body under a candidate belonging to the
-						// other form (and skip the candidate that actually belongs to this one).
-						var baseMangledName = bindingContext.GetMangledName($"{extDecl.ExtendedTypeName}.{method.Name}", ns);
-						var candidatesByForm = method.IsAssociated
-							? bindingContext.AssociatedFunctions
-							: bindingContext.OverloadedFunctions;
-
-						if (candidatesByForm.TryGetValue(baseMangledName, out var candidates))
-						{
-							foreach (var candidate in candidates)
-							{
-								if (method.IsAssociated != (candidate.CallableKind == CallableKind.Associated))
-									continue;
-
-								if (emittedFunctionNames.Add(candidate.Name))
-								{
-									_functions.EmitBody(method, candidate.Name);
-								}
-							}
-						}
-					}
-
-					var ctorBaseMangledName = bindingContext.GetMangledName(extDecl.ExtendedTypeName, ns);
-					if (bindingContext.OverloadedFunctions.TryGetValue(ctorBaseMangledName, out var ctorCandidates))
-					{
-						foreach (var candidate in ctorCandidates)
-						{
-							if (emittedFunctionNames.Add(candidate.Name))
-							{
-								var ctorDecl = _declarations.FindConstructorDeclaration(extDecl.Constructors, candidate);
-								if (ctorDecl is not null)
-									_functions.EmitBody(ctorDecl.ToFunctionDeclaration(), candidate.Name);
-							}
-						}
-					}
-				}
-			}
-		}
-
-		foreach (var instDecl in bindingContext.MonomorphizedFunctionDecls)
-		{
-			// Pending, Rejected and Invalidated bodies must not be emitted. Explicit
-			// specializations and protocol defaults still use their existing validation path.
-			var symbol = bindingContext.GetGeneratedFunctionSymbol(instDecl);
-			var state = bindingContext.GetMonomorphizationState(symbol);
-			if (state is not (MonomorphizationState.Absent or MonomorphizationState.Ready))
-				continue;
-
-			var canonicalName = bindingContext.NormalizeGenericName(instDecl.Name);
-			var originalUnit = symbol.DeclaringUnit
-				?? throw new InvalidOperationException($"Specialization '{canonicalName}' has no declaring unit.");
-			if (bindingContext.ExternalPackageUnits.Contains(originalUnit))
-				continue;
-
-			if (emittedFunctionNames.Add(canonicalName))
-			{
-				bindingContext.CurrentUnit = originalUnit;
-				bindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
-				_codegen.CurrentUnit = originalUnit;
-
-				_functions.EmitBody(instDecl, instDecl.Name, symbol);
-			}
-		}
-
-		// Emit monomorphized extension methods and constructors
-		foreach (var decl in bindingContext.MonomorphizedExtensionDecls)
-		{
-			var symbol = bindingContext.GetGeneratedFunctionSymbol(decl);
-			if (bindingContext.GetMonomorphizationState(symbol) != MonomorphizationState.Ready)
-				continue;
-
-			var emitName = symbol.Name;
-			var originalUnit = symbol.DeclaringUnit ?? bindingContext.SymbolUnits.GetValueOrDefault(emitName)
-				?? throw new InvalidOperationException($"Generated extension '{emitName}' has no declaring unit.");
-			if (bindingContext.ExternalPackageUnits.Contains(originalUnit))
-				continue;
-
-			if (emittedFunctionNames.Add(emitName))
-			{
-				bindingContext.CurrentUnit = originalUnit;
-				bindingContext.CurrentNamespace = originalUnit?.NamespaceDeclaration?.Name;
-				_codegen.CurrentUnit = originalUnit;
-
-				if (decl is FunctionDeclarationSyntax func)
-				{
-					_functions.EmitBody(func, emitName, symbol);
-				}
-				else if (decl is ConstructorDeclarationSyntax ctor)
-				{
-					_functions.EmitBody(ctor.ToFunctionDeclaration(), emitName);
-				}
-			}
+			bindingContext.CurrentUnit = definition.Unit;
+			bindingContext.CurrentNamespace = definition.Unit.NamespaceDeclaration?.Name;
+			_codegen.CurrentUnit = definition.Unit;
+			_functions.EmitBody(definition.Body, definition.EmissionName, definition.SelectedSymbol);
 		}
 
 		// 0. Finalize debug metadata before the module is cloned, optimized, or verified: finalize
