@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
 using Cvolo.Analysis.HIR;
@@ -51,6 +52,16 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 		var places = new Dictionary<MirPlaceId, LLVMValueRef>();
 		var locals = new Dictionary<HirLocalId, LLVMValueRef>();
 		var taggedScratch = new Dictionary<TypeIdentity, LLVMValueRef>();
+		var backing = new Dictionary<HirLocalId, LLVMValueRef>();
+		var cleanupRoutes = new Dictionary<HirRegionId, LLVMValueRef>();
+		var cleanupCounts = new Dictionary<HirRegionId, LLVMValueRef>();
+		var stagedSlots = new Dictionary<MirBlockId, LLVMValueRef>();
+		var snapshots = new Dictionary<(HirRegionId, HirLocalId), LLVMValueRef>();
+		var edgeEntries = new Dictionary<(MirBlockId, MirBlockId), LLVMValueRef>();
+		var edgeExits = new Dictionary<(MirBlockId, MirBlockId), LLVMValueRef>();
+		var pointer = LLVMTypeRef.CreatePointer(LLVMTypeRef.Int8, 0);
+		var nullPointer = LLVMValueRef.CreateConstNull(pointer);
+		var zero = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, 0);
 
 		Builder.PositionAtEnd(prologue);
 		foreach (var local in graph.Locals)
@@ -61,10 +72,52 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				throw new InvalidOperationException("MIR local lacks prepared physical storage.");
 
 			AbiStorageVerifier.Verify(codegen, symbol.Name, type, layout.Size, layout.Alignment);
+			if (local.IsHeapAllocated)
+			{
+				var slot = Builder.BuildAlloca(pointer, $"mir_backing_{local.Id.Ordinal}");
+				Builder.BuildStore(nullPointer, slot);
+				backing.Add(local.Id, slot);
+				if (graph.StorageShapes[local.Type] is HirStructShape)
+					continue;
+			}
+
 			var address = Builder.BuildAlloca(type, $"mir_local_{local.Id.Ordinal}");
 			locals.Add(local.Id, address);
 			if (local.IsParameter)
 				Builder.BuildStore(function.GetParam((uint)local.Id.Ordinal), address);
+		}
+
+		// Every invocation has its own staged return slot. The action
+		// itself is shared; a route token selects the verified continuation.
+		foreach (var action in graph.CleanupActions)
+		{
+			cleanupRoutes.Add(action.Scope, Builder.BuildAlloca(LLVMTypeRef.Int32, "mir_cleanup_route"));
+			if (action.IsCounted)
+			{
+				var count = Builder.BuildAlloca(LLVMTypeRef.Int64, "mir_defer_count");
+				Builder.BuildStore(LLVMValueRef.CreateConstNull(LLVMTypeRef.Int64), count);
+				cleanupCounts.Add(action.Scope, count);
+			}
+		}
+
+		foreach (var block in graph.Blocks)
+		{
+			if (block.Terminator is MirEnterCleanup { Staged: { } staged })
+				stagedSlots.Add(block.Id, Builder.BuildAlloca(Lower(ValueType(staged)), "mir_cleanup_staged"));
+
+			foreach (var register in block.Instructions.OfType<MirDeferRegister>())
+			{
+				foreach (var snapshot in register.Snapshots)
+				{
+					snapshots.Add((register.Action, snapshot.Local), Builder.BuildAlloca(Lower(ValueType(snapshot.Value)), "mir_defer_snapshot"));
+				}
+			}
+
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				if (!edge.CleanupOperations.IsEmpty)
+					edgeEntries.Add((block.Id, edge.Target), function.AppendBasicBlock("mir_edge_cleanup"));
+			}
 		}
 
 		// Payloads are byte carriers with a target-selected alignment. A
@@ -113,11 +166,48 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				var id = new MirValueId(block.Id, ordinal);
 				switch (instruction)
 				{
-					case MirBlockParameter or MirStorageBegin:
+					case MirBlockParameter or MirStorageBegin or MirFinallyActivate:
+						break;
+
+					case MirDeferRegister register:
+						foreach (var snapshot in register.Snapshots)
+						{
+							Builder.BuildStore(Value(snapshot.Value), snapshots[(register.Action, snapshot.Local)]);
+						}
+
+						if (cleanupCounts.TryGetValue(register.Action, out var countSlot))
+						{
+							var count = Builder.BuildLoad2(LLVMTypeRef.Int64, countSlot);
+							Builder.BuildStore(Builder.BuildAdd(count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 1)), countSlot);
+						}
+
+						break;
+
+					case MirDeferCaptureAddress capture:
+						places.Add(new MirPlaceId(block.Id, ordinal), snapshots[(capture.Action, capture.Local)]);
 						break;
 
 					case MirLocalAddress address:
-						places.Add(new MirPlaceId(block.Id, ordinal), locals[address.Local]);
+						var localAddress = locals.TryGetValue(address.Local, out var localSlot)
+							? localSlot : Builder.BuildLoad2(pointer, backing[address.Local], "mir_heap_object");
+						places.Add(new MirPlaceId(block.Id, ordinal), localAddress);
+						break;
+
+					case MirHeapReserve reserve:
+						var allocation = ReserveHeap(reserve);
+						places.Add(new MirPlaceId(block.Id, ordinal), allocation);
+						break;
+
+					case MirHeapInitializeField fieldInit:
+						var reservation = (MirHeapReserve)graph.Blocks[fieldInit.Allocation.Block.Ordinal].Instructions[fieldInit.Allocation.Ordinal];
+						var physicalIndex = plan.Structures[reservation.Type].Fields[fieldInit.FieldOrdinal].PhysicalIndex;
+						var fieldAddress = Builder.BuildGEP2(Lower(reservation.Type), places[fieldInit.Allocation],
+							[zero, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)physicalIndex)], "mir_heap_field");
+						Builder.BuildStore(Value(fieldInit.Value), fieldAddress);
+						break;
+
+					case MirHeapPublish publish:
+						PublishHeap(publish);
 						break;
 
 					case MirDereferenceAddress dereference:
@@ -178,66 +268,100 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 
 			switch (block.Terminator)
 			{
+				case MirDeferPending pending:
+					var pendingCount = Builder.BuildLoad2(LLVMTypeRef.Int64, cleanupCounts[pending.Action]);
+					var hasPending = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, pendingCount, LLVMValueRef.CreateConstNull(LLVMTypeRef.Int64));
+					Builder.BuildCondBr(hasPending, EdgeTarget(block.Id, pending.Pending), EdgeTarget(block.Id, pending.Empty));
+					break;
+
+				case MirEnterCleanup enter:
+					if (cleanupCounts.TryGetValue(enter.Action, out var countAddress))
+					{
+						var count = Builder.BuildLoad2(LLVMTypeRef.Int64, countAddress);
+						Builder.BuildStore(Builder.BuildSub(count, LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, 1)), countAddress);
+					}
+
+					Builder.BuildStore(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)block.Id.Ordinal), cleanupRoutes[enter.Action]);
+					if (enter.Staged is { } staged)
+						Builder.BuildStore(Value(staged), stagedSlots[block.Id]);
+
+					Builder.BuildBr(EdgeTarget(block.Id, enter.Entry));
+					break;
+
+				case MirResumeCleanup resume:
+					var invalid = function.AppendBasicBlock("mir_invalid_cleanup_route");
+					var routeToken = Builder.BuildLoad2(LLVMTypeRef.Int32, cleanupRoutes[resume.Action]);
+					var routeSwitch = Builder.BuildSwitch(routeToken, invalid, (uint)resume.Routes.Length);
+					foreach (var route in resume.Routes)
+					{
+						routeSwitch.AddCase(LLVMValueRef.CreateConstInt(LLVMTypeRef.Int32, (uint)route.Invocation.Ordinal),
+							EdgeTarget(block.Id, route.Continuation));
+					}
+
+					Builder.PositionAtEnd(invalid);
+					Builder.BuildUnreachable();
+					break;
+
 				case MirGoto jump:
-					Builder.BuildBr(blocks[jump.Edge.Target]);
+					Builder.BuildBr(EdgeTarget(block.Id, jump.Edge));
 					break;
 
 				case MirBranch branch:
-					Builder.BuildCondBr(Value(branch.Condition), blocks[branch.WhenTrue.Target], blocks[branch.WhenFalse.Target]);
+					Builder.BuildCondBr(Value(branch.Condition), EdgeTarget(block.Id, branch.WhenTrue), EdgeTarget(block.Id, branch.WhenFalse));
 					break;
 
 				case MirIntegerBranch guard:
-					Builder.BuildCondBr(EmitIntegerGuard(guard, Value(guard.Left), Value(guard.Right)), blocks[guard.Valid.Target], blocks[guard.Invalid.Target]);
+					Builder.BuildCondBr(EmitIntegerGuard(guard, Value(guard.Left), Value(guard.Right)), EdgeTarget(block.Id, guard.Valid), EdgeTarget(block.Id, guard.Invalid));
 					break;
 
 				case MirFloatCastBranch guard:
-					Builder.BuildCondBr(EmitFloatingGuard(graph, guard, Value(guard.Operand)), blocks[guard.Valid.Target], blocks[guard.Invalid.Target]);
+					Builder.BuildCondBr(EmitFloatingGuard(graph, guard, Value(guard.Operand)), EdgeTarget(block.Id, guard.Valid), EdgeTarget(block.Id, guard.Invalid));
 					break;
 
 				case MirBoundsBranch bounds:
-					Builder.BuildCondBr(InBounds(Value(bounds.Index), bounds.Extent), blocks[bounds.Valid.Target], blocks[bounds.Invalid.Target]);
+					Builder.BuildCondBr(InBounds(Value(bounds.Index), bounds.Extent), EdgeTarget(block.Id, bounds.Valid), EdgeTarget(block.Id, bounds.Invalid));
 					break;
 
 				case MirArrayIterationBranch iteration:
-					Builder.BuildCondBr(InBounds(Value(iteration.Index), iteration.Extent), blocks[iteration.InRange.Target], blocks[iteration.Exhausted.Target]);
+					Builder.BuildCondBr(InBounds(Value(iteration.Index), iteration.Extent), EdgeTarget(block.Id, iteration.InRange), EdgeTarget(block.Id, iteration.Exhausted));
 					break;
 
 				case MirSliceBoundsBranch sliceBounds:
-					Builder.BuildCondBr(SliceInBounds(sliceBounds.Index, sliceBounds.Length), blocks[sliceBounds.Valid.Target], blocks[sliceBounds.Invalid.Target]);
+					Builder.BuildCondBr(SliceInBounds(sliceBounds.Index, sliceBounds.Length), EdgeTarget(block.Id, sliceBounds.Valid), EdgeTarget(block.Id, sliceBounds.Invalid));
 					break;
 
 				case MirSliceIterationBranch sliceIteration:
-					Builder.BuildCondBr(SliceInBounds(sliceIteration.Index, sliceIteration.Length), blocks[sliceIteration.InRange.Target], blocks[sliceIteration.Exhausted.Target]);
+					Builder.BuildCondBr(SliceInBounds(sliceIteration.Index, sliceIteration.Length), EdgeTarget(block.Id, sliceIteration.InRange), EdgeTarget(block.Id, sliceIteration.Exhausted));
 					break;
 
 				case MirOptionBranch optional:
 					var optionShape = (HirOptionShape)graph.StorageShapes[ValueType(optional.Option)];
-					Builder.BuildCondBr(TestVariant(optional.Option, optionShape.SomeOrdinal), blocks[optional.Some.Target], blocks[optional.None.Target]);
+					Builder.BuildCondBr(TestVariant(optional.Option, optionShape.SomeOrdinal), EdgeTarget(block.Id, optional.Some), EdgeTarget(block.Id, optional.None));
 					break;
 
 				case MirResultBranch resultBranch:
 					var resultShape = (HirResultShape)graph.StorageShapes[ValueType(resultBranch.Result)];
-					Builder.BuildCondBr(TestVariant(resultBranch.Result, resultShape.Ok.Ordinal), blocks[resultBranch.Ok.Target], blocks[resultBranch.Err.Target]);
+					Builder.BuildCondBr(TestVariant(resultBranch.Result, resultShape.Ok.Ordinal), EdgeTarget(block.Id, resultBranch.Ok), EdgeTarget(block.Id, resultBranch.Err));
 					break;
 
 				case MirSwitch dispatch:
 					var isEnum = graph.StorageShapes[dispatch.Owner] is HirEnumShape;
 					var discriminator = isEnum ? Value(dispatch.Subject) : Tag(dispatch.Subject);
-					var selection = Builder.BuildSwitch(discriminator, blocks[dispatch.Otherwise.Target], (uint)dispatch.Cases.Length);
+					var selection = Builder.BuildSwitch(discriminator, EdgeTarget(block.Id, dispatch.Otherwise), (uint)dispatch.Cases.Length);
 					foreach (var arm in dispatch.Cases)
 					{
 						var constant = isEnum ? EnumConstant(dispatch.Owner, arm.VariantOrdinal) : TagConstant(arm.VariantOrdinal);
-						selection.AddCase(constant, blocks[arm.Edge.Target]);
+						selection.AddCase(constant, EdgeTarget(block.Id, arm.Edge));
 					}
 
 					break;
 
-				case MirReturn { Value: { } result }:
-					Builder.BuildRet(Value(result));
-					break;
-
-				case MirReturn:
-					Builder.BuildRetVoid();
+				case MirReturn returned:
+					EmitBackingCleanup(returned.CleanupOperations);
+					if (returned.Value is { } result)
+						Builder.BuildRet(Value(result));
+					else
+						Builder.BuildRetVoid();
 					break;
 
 				case MirTrap:
@@ -249,6 +373,22 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 			}
 		}
 
+		// Edge programs run only after their source terminator selects
+		// that successor. Phi inputs must name the physical final block.
+		foreach (var block in graph.Blocks)
+		{
+			foreach (var edge in MirControlFlow.Successors(block.Terminator))
+			{
+				if (!edgeEntries.TryGetValue((block.Id, edge.Target), out var entry))
+					continue;
+
+				Builder.PositionAtEnd(entry);
+				EmitBackingCleanup(edge.CleanupOperations);
+				edgeExits.Add((block.Id, edge.Target), Builder.InsertBlock);
+				Builder.BuildBr(blocks[edge.Target]);
+			}
+		}
+
 		foreach (var block in graph.Blocks)
 		{
 			foreach (var edge in MirControlFlow.Successors(block.Terminator))
@@ -256,8 +396,67 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				for (var ordinal = 0; ordinal < edge.Arguments.Length; ordinal++)
 				{
 					var phi = Value(new MirValueId(edge.Target, ordinal));
-					phi.AddIncoming(new[] { Value(edge.Arguments[ordinal]) }, new[] { blocks[block.Id] }, 1);
+					phi.AddIncoming(new[] { Value(edge.Arguments[ordinal]) }, new[] { edgeExits.GetValueOrDefault((block.Id, edge.Target), blocks[block.Id]) }, 1);
 				}
+			}
+		}
+
+		LLVMValueRef EdgeTarget(MirBlockId source, MirEdge edge)
+		{
+			return edgeEntries.GetValueOrDefault((source, edge.Target), blocks[edge.Target]);
+		}
+
+		/// <summary>
+		/// Allocate exactly once at reservation. The backing slot remains
+		/// independent of the user-visible slice or object value.
+		/// </summary>
+		LLVMValueRef ReserveHeap(MirHeapReserve reserve)
+		{
+			var symbol = plan.Types[reserve.AllocatedType];
+			if (codegen.PreparedCompilation is not { } preparation || !preparation.TryGetPreparedLayout(symbol, out var layout))
+				throw new InvalidOperationException("MIR reservation lacks a prepared allocation layout.");
+
+			var size = LLVMValueRef.CreateConstInt(LLVMTypeRef.Int64, (ulong)(reserve.Count is null ? Math.Max(1, layout.Size) : layout.Size));
+			if (reserve.Count is { } count)
+				size = Builder.BuildMul(size, Builder.BuildZExt(Value(count), LLVMTypeRef.Int64), "mir_allocation_size");
+
+			var address = Builder.BuildCall2(codegen.FunctionTypes["malloc"], codegen.Globals["malloc"], [size], "mir_heap_reserve");
+			Builder.BuildStore(address, backing[reserve.Local]);
+			return address;
+		}
+
+		void PublishHeap(MirHeapPublish publish)
+		{
+			var reserve = (MirHeapReserve)graph.Blocks[publish.Allocation.Block.Ordinal].Instructions[publish.Allocation.Ordinal];
+			if (reserve.Count is not { } count)
+				return;
+
+			var descriptor = LLVMValueRef.CreateConstNull(Lower(reserve.Type));
+			descriptor = Builder.BuildInsertValue(descriptor, places[publish.Allocation], 0, "mir_heap_data");
+			descriptor = Builder.BuildInsertValue(descriptor, Value(count), 1, "mir_heap_length");
+			Builder.BuildStore(descriptor, locals[reserve.Local]);
+		}
+
+		/// <summary>
+		/// Consume the exact verified guard/release/discharge triples.
+		/// A backing slot is cleared on release, never inferred from a
+		/// returned value or the mutable user-visible slice descriptor.
+		/// </summary>
+		void EmitBackingCleanup(ImmutableArray<MirBoundCleanupStep> operations)
+		{
+			for (var index = 0; index < operations.Length; index += 3)
+			{
+				var slot = backing[operations[index].Local!.Value];
+				var address = Builder.BuildLoad2(pointer, slot, "mir_backing_address");
+				var acquired = Builder.BuildICmp(LLVMIntPredicate.LLVMIntNE, address, nullPointer);
+				var release = function.AppendBasicBlock("mir_release_backing");
+				var done = function.AppendBasicBlock("mir_backing_discharged");
+				Builder.BuildCondBr(acquired, release, done);
+				Builder.PositionAtEnd(release);
+				Builder.BuildCall2(codegen.FunctionTypes["free"], codegen.Globals["free"], [address], "");
+				Builder.BuildStore(nullPointer, slot);
+				Builder.BuildBr(done);
+				Builder.PositionAtEnd(done);
 			}
 		}
 
@@ -276,6 +475,7 @@ internal sealed class MirScalarBodyEmitter(CodegenContext codegen, MirScalarModu
 				MirCharacterConstant constant => LLVMValueRef.CreateConstInt(Lower(constant.Type), constant.Value),
 				MirDefaultConstant constant => EmitDefault(constant),
 				MirFormDefault formation => FormDefault(formation.Type),
+				MirCleanupValue cleanup => Builder.BuildLoad2(Lower(cleanup.Type), stagedSlots[cleanup.Invocation], "mir_cleanup_value"),
 				MirRead read => Builder.BuildLoad2(Lower(read.Type), places[read.Place], "mir_read"),
 				MirBorrow borrow => places[borrow.Place],
 				MirQualifyReference qualification => Value(qualification.Operand),

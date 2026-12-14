@@ -217,6 +217,43 @@ public sealed class MirScalarEmissionTests
 	}
 
 	/// <summary>
+	/// Verified heap backing cleanup is edge-specific, and cleanup
+	/// actions retain staged results across ordinary and counted routes.
+	/// </summary>
+	[Theory]
+	[InlineData("Memory/BoundHeapBody.cvl", "-O0", "mir_release_backing")]
+	[InlineData("Memory/BoundHeapBody.cvl", "-O3", "mir_release_backing")]
+	[InlineData("Memory/BoundHeapLoops.cvl", "-O0", "mir_release_backing")]
+	[InlineData("Memory/BoundHeapLoops.cvl", "-O3", "mir_release_backing")]
+	[InlineData("MirEmission/CleanupRoutesAndSnapshots.cvl", "-O0", "mir_cleanup_staged")]
+	[InlineData("MirEmission/CleanupRoutesAndSnapshots.cvl", "-O3", "mir_cleanup_staged")]
+	[InlineData("MirEmission/FinallyStagedReturn.cvl", "-O0", "mir_cleanup_staged", true)]
+	[InlineData("MirEmission/FinallyStagedReturn.cvl", "-O3", "mir_cleanup_staged", true)]
+	public void ScalarMirModuleRealizesCleanupRoutes(string fixture, string optimization, string opcode, bool includeTaggedBase = false)
+	{
+		var mir = Emit(fixture, true, includeTaggedBase);
+		Assert.Contains(opcode, mir);
+		if (fixture.StartsWith("Memory/", StringComparison.Ordinal))
+			Assert.Contains("call void @free", mir);
+
+		var legacy = Emit(fixture, false, includeTaggedBase);
+		var directory = Directory.CreateTempSubdirectory("cvolo-mir-cleanup-");
+		try
+		{
+			var result = Execute(mir, directory.FullName, "mir", optimization);
+			var baseline = Execute(legacy, directory.FullName, "source", optimization);
+			Assert.Equal(0, result.ExitCode);
+			Assert.Equal(0, baseline.ExitCode);
+			Assert.Empty(result.StdOut);
+			Assert.Equal(baseline.StdOut, result.StdOut);
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
+	}
+
+	/// <summary>
 	/// Numeric domain and bounds failures must terminate in the native process,
 	/// not execute an invalid divide or return a manufactured value.
 	/// Short-circuit success is covered by the normal control fixture.
