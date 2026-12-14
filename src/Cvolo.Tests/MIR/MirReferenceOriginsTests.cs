@@ -370,6 +370,133 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 	}
 
 	/// <summary>
+	/// Enumerate the concrete alternatives of a dynamic array selection.
+	/// Every element is a two-field descriptor. The selected suffix must
+	/// not inherit unrelated field dependencies or expiry.
+	/// </summary>
+	[Theory]
+	[InlineData(2)]
+	[InlineData(3)]
+	[InlineData(4)]
+	public void FiniteDynamicProjectionSelectsOnlyRequestedField(int extent)
+	{
+		var body = Lower();
+		var first = body.Locals[0].Id;
+		var second = body.Locals[1].Id;
+		var type = body.Locals[0].Type;
+		var live = new MirOriginFact(ImmutableHashSet.Create(first));
+		var expired = new MirOriginFact(ImmutableHashSet.Create(second), false, true);
+		var element = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, live).Add(1, expired));
+		var array = MirOriginFact.Composite(Enumerable.Range(0, extent).ToImmutableDictionary(index => index, _ => element));
+		var dynamic = new MirLogicalProjection(MirProjectionKind.DynamicIndex, -1, type) { Extent = extent };
+		var path = ImmutableArray.Create(dynamic, new MirLogicalProjection(MirProjectionKind.Field, 0, type));
+		var selected = array.SelectPath(path);
+		Assert.True(selected.Equivalent(live));
+		Assert.False(selected.MayBeExpired);
+		Assert.Equal(first, Assert.Single(selected.RequiredRoots));
+
+		var sibling = array.SelectPath(path.SetItem(1, new MirLogicalProjection(MirProjectionKind.Field, 1, type)));
+		Assert.True(sibling.Equivalent(expired));
+		var incomplete = array.Join(MirOriginFact.Unknown).SelectPath(path);
+		Assert.False(incomplete.IsComplete);
+		Assert.Contains(first, incomplete.Roots);
+
+		var unknownExtent = array.SelectPath(path.SetItem(0, dynamic with { Extent = null }));
+		Assert.False(unknownExtent.IsComplete);
+		Assert.True(unknownExtent.MayBeExpired);
+		Assert.Contains(second, unknownExtent.Roots);
+	}
+
+	/// <summary>
+	/// The abstract weak update covers every possible concrete slot write.
+	/// Compare with enumerated strong updates, not an expected state
+	/// derived from the production weak-transfer routine.
+	/// </summary>
+	[Theory]
+	[InlineData(2)]
+	[InlineData(3)]
+	[InlineData(4)]
+	public void FiniteDynamicWeakUpdatePreservesIndependentSiblings(int extent)
+	{
+		var body = Lower();
+		var a = new MirOriginFact(ImmutableHashSet.Create(body.Locals[0].Id));
+		var b = new MirOriginFact(ImmutableHashSet.Create(body.Locals[1].Id));
+		var c = new MirOriginFact(ImmutableHashSet.Create(body.Locals[2].Id));
+		var type = body.Locals[0].Type;
+		var element = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, a).Add(1, b));
+		var array = MirOriginFact.Composite(Enumerable.Range(0, extent).ToImmutableDictionary(index => index, _ => element));
+		var field = new MirLogicalProjection(MirProjectionKind.Field, 0, type);
+		var dynamic = new MirLogicalProjection(MirProjectionKind.DynamicIndex, -1, type) { Extent = extent };
+		var updated = array.WeakReplace([dynamic, field], 0, c);
+		MirOriginFact? oracle = null;
+		for (var slot = 0; slot < extent; slot++)
+		{
+			var concrete = array.Replace([new MirLogicalProjection(MirProjectionKind.FixedIndex, slot, type), field], 0, c);
+			oracle = oracle is null ? concrete : oracle.Join(concrete);
+		}
+
+		Assert.True(updated.IsComplete);
+		Assert.True(updated.HasCompleteBackingOrigins);
+		Assert.True(updated.RequiredRoots.IsSubsetOf(oracle!.RequiredRoots));
+		for (var slot = 0; slot < extent; slot++)
+		{
+			var actual = updated.Select(slot);
+			Assert.True(actual.Select(0).Equivalent(oracle!.Select(slot).Select(0)));
+			Assert.True(actual.Select(1).Equivalent(b));
+		}
+
+		Assert.True(updated.Equivalent(updated.WeakReplace([dynamic, field], 0, c)));
+	}
+
+	/// <summary>
+	/// Sparse abstract storage does not establish completeness merely
+	/// because the physical array has a finite declared extent.
+	/// </summary>
+	[Fact]
+	public void SparseDynamicProjectionDoesNotInventCompleteStorage()
+	{
+		var body = Lower();
+		var root = new MirOriginFact(ImmutableHashSet.Create(body.Locals[0].Id));
+		var incoming = new MirOriginFact(ImmutableHashSet.Create(body.Locals[1].Id));
+		var type = body.Locals[0].Type;
+		var sparse = MirOriginFact.Composite(ImmutableDictionary<int, MirOriginFact>.Empty.Add(0, root), false);
+		var path = ImmutableArray.Create(new MirLogicalProjection(MirProjectionKind.DynamicIndex, -1, type) { Extent = 3 });
+		var read = sparse.SelectPath(path);
+		Assert.False(read.IsComplete);
+		Assert.Contains(body.Locals[0].Id, read.Roots);
+		var written = sparse.WeakReplace(path, 0, incoming);
+		Assert.False(written.HasCompleteBackingOrigins);
+		Assert.True(written.Roots.SetEquals(root.Roots.Union(incoming.Roots)));
+		Assert.Contains(body.Locals[1].Id, written.Select(2).Roots);
+	}
+
+	/// <summary>
+	/// Known inactive variants have no retention. Joining the active
+	/// alternative with an inactive alternative preserves a complete
+	/// may set, but cannot claim the active dependency on every path.
+	/// </summary>
+	[Fact]
+	public void TaggedOriginDistinguishesInactiveFromUnknownPayload()
+	{
+		var body = Lower("NPO/BoundNullablePatterns.cvl", "Defaulted");
+		var formation = Assert.Single(body.Blocks.SelectMany(block => block.Instructions).OfType<MirFormDefault>());
+		var option = Assert.IsType<HirOptionShape>(body.StorageShapes[formation.Type]);
+		var shape = option with { IsNpo = false };
+		var root = body.Locals[0].Id;
+		var active = MirOriginFact.Tagged(shape, shape.SomeOrdinal, new MirOriginFact(ImmutableHashSet.Create(root)));
+		var absent = MirOriginFact.Tagged(shape, shape.NoneOrdinal, MirOriginFact.Independent);
+		var joined = active.Join(absent);
+		Assert.True(joined.IsComplete);
+		Assert.True(joined.HasCompleteBackingOrigins);
+		Assert.Equal(root, Assert.Single(joined.Roots));
+		Assert.Empty(joined.RequiredRoots);
+		Assert.True(joined.Select(shape.NoneOrdinal).Equivalent(MirOriginFact.Independent));
+		Assert.True(joined.Equivalent(absent.Join(active)));
+		Assert.True(joined.Equivalent(joined.Join(joined)));
+		Assert.False(joined.Join(MirOriginFact.Unknown).IsComplete);
+	}
+
+	/// <summary>
 	/// Exercises the actual transfer over typed MIR addresses and stores.
 	/// The additional internal target represents a may-alias alternative,
 	/// not a new source permission for writing through readonly references.
@@ -437,6 +564,59 @@ public sealed class MirReferenceOriginsTests : CompilerTestBase
 		var read = origins.Values[new MirValueId(source.Id, readOrdinal)];
 		Assert.True(exact ? read.Equivalent(incoming) : read.Roots.SetEquals(old.Roots.Union(incoming.Roots)));
 		Assert.Equal(exact, read.IsComplete);
+		if (complete)
+		{
+			// All candidates are known and the referent type matches.
+			// Retain the logical payload rather than flattening it into
+			// an unattributed root set. An indirect may read stays unknown.
+			Assert.True(read.Select(shape.SomeOrdinal).Roots.SetEquals(read.Roots));
+			Assert.Equal(exact, read.Select(shape.SomeOrdinal).IsComplete);
+		}
+	}
+
+	/// <summary>
+	/// Dynamic place recipes originate in the actual checked MIR index,
+	/// not a later source variable lookup or an inferred byte offset.
+	/// </summary>
+	[Fact]
+	public void DynamicPlaceRetainsVerifiedExtentAndEvaluatedIndex()
+	{
+		var body = Lower("MirEmission/DetachedArrayBoundsTrap.cvl", "Read");
+		var block = Assert.Single(body.Blocks, candidate => candidate.Instructions.OfType<MirIndexAddress>().Any());
+		var index = Assert.Single(block.Instructions.OfType<MirIndexAddress>());
+		var place = new MirPlaceId(block.Id, block.Instructions.IndexOf(index));
+		var path = Assert.IsType<MirDirectPlace>(MirDirectPlace.Resolve(body, place));
+		var projection = Assert.Single(path.Projections);
+		Assert.Equal(MirProjectionKind.DynamicIndex, projection.Kind);
+		Assert.Equal(3, projection.Extent);
+		Assert.Equal(index.Index, projection.Index);
+		Assert.Equal(index.Type, projection.Type);
+	}
+
+	/// <summary>
+	/// An internal global's logical field path does not acquire a local
+	/// backing dependency. The test extends a real global-address graph
+	/// to exercise the projection independently of source escape policy.
+	/// </summary>
+	[Fact]
+	public void InternalGlobalFieldRetainsExternalBackingWithoutAliasProof()
+	{
+		var body = Lower("Provenance/GlobalOriginReturn.cvl", "GetGlobalPoint");
+		var block = Assert.Single(body.Blocks, candidate => candidate.Instructions.OfType<MirGlobalAddress>().Any());
+		var global = Assert.Single(block.Instructions.OfType<MirGlobalAddress>());
+		var shape = Assert.IsType<HirStructShape>(body.StorageShapes[global.Type]);
+		var root = new MirPlaceId(block.Id, block.Instructions.IndexOf(global));
+		var field = new MirPlaceId(block.Id, block.Instructions.Length);
+		var projected = block with
+		{
+			Instructions = block.Instructions.Add(new MirFieldAddress(global.Origin, shape.Fields[0].Type, false, root, 0))
+		};
+		body = body with { Blocks = body.Blocks.SetItem(block.Id.Ordinal, projected) };
+
+		var origins = MirReferenceOrigins.Empty;
+		Assert.True(origins.HasExternalBacking(body, root));
+		Assert.True(origins.HasExternalBacking(body, field));
+		Assert.Null(origins.Resolve(body, field));
 	}
 
 	/// <summary>
