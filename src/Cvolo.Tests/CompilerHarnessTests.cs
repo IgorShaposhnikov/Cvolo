@@ -93,6 +93,47 @@ public sealed class CompilerHarnessTests
 		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
 	}
 
+	/// <summary>
+	/// A materialized generic body has its own exact identity and state.
+	/// The dependent template never supplies an executable graph, even
+	/// when one of its instances has been independently verified.
+	/// </summary>
+	[Fact]
+	public void ExecutableInventoryDistinguishesTemplateAndSpecialization()
+	{
+		var parser = new AntlrSyntaxParser();
+		var binder = new Binder();
+		var file = new CompilationContext("int Identity<T>(T value) { return value; } int main() { return Identity<int>(1); }", "generic-inventory.cvl");
+		var unit = Assert.IsType<CompilationUnitSyntax>(parser.Parse(file));
+		binder.Context.FileContexts.Add(unit, file);
+		var prepared = binder.PrepareExecutableSources([unit], parser, false);
+		binder.BindAndValidateImports(prepared);
+		Assert.False(binder.Diagnostics.HasErrors, string.Join(Environment.NewLine, binder.Diagnostics.Diagnostics));
+		var lowered = binder.LowerExecutableSources(prepared);
+		var executable = binder.PrepareEmission(lowered);
+
+		var template = Assert.Single(executable.Bodies, body => body.Declaration is Cvolo.Core.AST.Declarations.FunctionDeclarationSyntax { Name: "Identity" });
+		Assert.Equal(PreparedBodyKind.Source, template.Kind);
+		Assert.False(template.Selected);
+		Assert.Equal(Cvolo.Analysis.HIR.HirUnavailableBodyKind.Dependent, Assert.IsType<Cvolo.Analysis.HIR.HirUnavailableBody>(template.Hir).Kind);
+		Assert.Null(template.Mir);
+
+		var declaration = Assert.Single(binder.Context.MonomorphizedFunctionDecls, function => function.Name.StartsWith("Identity<", StringComparison.Ordinal));
+		var instance = Assert.Single(executable.Bodies, body => ReferenceEquals(body.Declaration, declaration));
+		Assert.Equal(PreparedBodyKind.Generated, instance.Kind);
+		Assert.True(instance.Selected);
+		Assert.Equal((MonomorphizationState?)MonomorphizationState.Ready, instance.Specialization);
+		Assert.NotSame(template.Declaration, instance.Declaration);
+		Assert.Same(template.SourceUnit, instance.SourceUnit);
+		Assert.Same(template.ExecutionUnit, instance.ExecutionUnit);
+		Assert.True(instance.MatchesCurrentPublication(binder.Context));
+
+		// A generated declaration cannot disappear from an already
+		// prepared emission product without invalidating that product.
+		binder.Context.MonomorphizedFunctionDecls.Remove(declaration);
+		Assert.Throws<InvalidOperationException>(executable.ValidateForEmission);
+	}
+
 	[Fact]
 	public void ProcessResultPreservesExitCodeAndOutput()
 	{
