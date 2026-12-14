@@ -1,13 +1,11 @@
 using System.Collections.Immutable;
-using Cvolo.Analysis.Formatting;
 using Cvolo.Analysis.Layout;
 using Cvolo.Analysis.MIR;
-using Cvolo.Core.AST.Declarations;
 
 namespace Cvolo.Analysis;
 
 /// <summary>
-/// Opaque executable capability for an exact, closed managed preparation.
+/// Opaque executable capability for an exact managed preparation.
 /// During migration only modules whose complete represented demand and
 /// physical operation inventory are admitted can obtain this product.
 /// Imported artifacts and unresolved dispatch boundaries are not treated
@@ -19,11 +17,14 @@ public sealed class VerifiedModule
 	private readonly PreparedExecutableCompilation _preparation;
 	private readonly MirScalarModulePlan _plan;
 
-	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan)
+	private VerifiedModule(PreparedExecutableCompilation preparation, MirScalarModulePlan plan, VerifiedModuleBoundaries boundaries)
 	{
 		_preparation = preparation;
 		_plan = plan;
+		Boundaries = boundaries;
 	}
+
+	internal VerifiedModuleBoundaries Boundaries { get; }
 
 	public TargetContext Target => _preparation.Target;
 
@@ -41,21 +42,14 @@ public sealed class VerifiedModule
 		if (!preparation.Target.IsLayoutSupported || preparation.HasExternalUnits)
 			throw new InvalidOperationException("Executable verification requires a supported target and validated import boundaries.");
 
-		if (!preparation.Coverage.Gaps.IsEmpty)
-		{
-			var gaps = string.Join(", ", preparation.Coverage.Gaps.Select(gap => gap.Kind).Distinct().OrderBy(kind => kind));
-			throw new InvalidOperationException($"Executable verification has unresolved module obligations: {gaps}.");
-		}
+		if (preparation.Coverage.Gaps.Any(gap => gap.Kind is not (PreparedModuleGapKind.ExternalBoundary or PreparedModuleGapKind.IndirectBoundary)))
+			throw new InvalidOperationException("Executable verification has unresolved local module obligations.");
 
 		if (!ReferenceEquals(preparation.PhysicalContracts.Target, preparation.Target) || preparation.PhysicalContracts.HasUnavailableContracts)
 			throw new InvalidOperationException("Executable verification has unavailable physical contracts.");
 
-		// Until external artifact/ABI authorization is implemented, even
-		// an unused external declaration remains an explicit obligation.
-		if (preparation.Signatures.Any(signature => signature.IsExternalDeclaration
-				|| signature.Declaration is ExternDeclarationSyntax or ExternBlockFunctionSyntax)
-			|| preparation.Globals.Any(global => global.IsForeign || !global.DefinesStorage))
-			throw new InvalidOperationException("Executable verification cannot yet authorize external declarations.");
+		if (preparation.Globals.Any(global => global.IsForeign || !global.DefinesStorage))
+			throw new InvalidOperationException("Executable verification cannot yet authorize external storage.");
 
 		var proofs = preparation.Coverage.Proofs.ToImmutableDictionary(proof => proof.Graph,
 			(IEqualityComparer<MirBody>)ReferenceEqualityComparer.Instance);
@@ -68,11 +62,6 @@ public sealed class VerifiedModule
 			if (!proofs.TryGetValue(node.Graph, out var proof) || !ReferenceEquals(proof.Target, preparation.Target) || !proof.MatchesGraph())
 				throw new InvalidOperationException("Executable verification requires the exact final graph and target receipt.");
 
-			// The current console helper has an implicit native stdout
-			// dependency not yet represented by a checked runtime contract.
-			if (node.Graph.Blocks.SelectMany(block => block.Instructions).OfType<MirFormatSink>()
-				.Any(sink => sink.Context is FormattingContextKind.ConsoleWrite or FormattingContextKind.ConsoleWriteLine))
-				throw new InvalidOperationException("Executable verification cannot yet authorize the console runtime boundary.");
 		}
 
 		foreach (var global in preparation.Globals)
@@ -88,10 +77,12 @@ public sealed class VerifiedModule
 			|| !ReferenceEquals(body.Abi.Target, preparation.Target)))
 			throw new InvalidOperationException("Executable verification transport differs from the proof inventory.");
 
+		var boundaries = VerifiedModuleBoundaries.Verify(preparation, plan, cancellationToken);
+
 		// Guard the transitional live inputs again before publication.
 		preparation.ValidateForEmission();
 		cancellationToken.ThrowIfCancellationRequested();
-		return new VerifiedModule(preparation, plan);
+		return new VerifiedModule(preparation, plan, boundaries);
 	}
 
 	/// <summary>

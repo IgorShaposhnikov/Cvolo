@@ -192,7 +192,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 		var compilation = module.ValidateForEmission(_codegen.Module.Target, _codegen.NativePointerBytes,
 			_codegen.Module.DataLayout, _definedGlobalNames, cancellationToken);
 		return EmitCore(context, compilation.Context, compilation.HeapCleanupPlans, compilation.Functions,
-			compilation.Signatures, compilation.Delegates, compilation.Globals, compilation, module.Plan);
+			compilation.Signatures, compilation.Delegates, compilation.Globals, compilation, module.Plan, module.Boundaries.Runtime);
 	}
 
 	/// <summary>
@@ -220,7 +220,8 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 	private string EmitCore(CompilationContext context, BindingContext bindingContext,
 		IReadOnlyDictionary<FunctionDeclarationSyntax, Cvolo.Analysis.Ownership.VerifiedHeapCleanupPlan> heapCleanupPlans,
 		IReadOnlyList<PreparedFunctionBody> functions, IReadOnlyList<PreparedFunctionSignature> signatures, PreparedDelegateDemand delegates, IReadOnlyList<PreparedGlobalStorage>? globals = null,
-		PreparedExecutableCompilation? preparation = null, MirScalarModulePlan? scalarMir = null)
+		PreparedExecutableCompilation? preparation = null, MirScalarModulePlan? scalarMir = null,
+		IReadOnlyDictionary<string, Cvolo.Analysis.ABI.AbiSignaturePlan>? runtime = null)
 	{
 		if (bindingContext.NativePointerBytes != _codegen.NativePointerBytes)
 		{
@@ -247,7 +248,7 @@ public sealed class CodeGenerator : IEmitter, IDisposable
 
 		// Preserve the existing declaration order while delegating module-level work to
 		// dedicated emitters. Function definitions are still orchestrated below.
-		_declarations.DeclareRuntimeSupport();
+		_declarations.DeclareRuntimeSupport(runtime);
 		_declarations.DeclareAggregateTypes();
 		_declarations.DeclarePreparedSignatures(signatures);
 		var mirEmitter = scalarMir is null ? null : new MirScalarBodyEmitter(_codegen, scalarMir, EmitEnumSwitchTrapDefault, _calls);

@@ -1,0 +1,16 @@
+/// <summary>
+/// Feature: A static aggregate without a represented body storage
+/// shape cannot yet obtain whole-module physical admission.
+/// </summary>
+struct Pair
+{
+	int X;
+	int Y;
+}
+
+global Pair Unused = Pair { X: 1, Y: 2 };
+
+int main()
+{
+	return 0;
+}

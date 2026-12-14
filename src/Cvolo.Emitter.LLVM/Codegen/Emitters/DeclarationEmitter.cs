@@ -1,4 +1,5 @@
 using Cvolo.Analysis.Layout;
+using Cvolo.Analysis.ABI;
 using Cvolo.Analysis;
 using Cvolo.Analysis.Symbols;
 using Cvolo.Analysis.Symbols.Base;
@@ -46,8 +47,18 @@ internal sealed class DeclarationEmitter(
 	/// Declares the small runtime support surface that generated code calls directly and registers
 	/// the matching semantic parameter/return types used by call emission.
 	/// </summary>
-	public void DeclareRuntimeSupport()
+	public void DeclareRuntimeSupport(IReadOnlyDictionary<string, AbiSignaturePlan>? verifiedRuntime = null)
 	{
+		if (verifiedRuntime is not null)
+		{
+			foreach (var (name, abi) in verifiedRuntime.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+			{
+				DeclareRuntimeFunction(name, abi.Return.SemanticType, abi.Parameters.Select(parameter => parameter.SemanticType).ToArray(), abi);
+			}
+
+			return;
+		}
+
 		DeclareRuntimeFunction("malloc", TypeSymbol.String, [TypeSymbol.ULong]);
 		DeclareRuntimeFunction("free", TypeSymbol.Void, [TypeSymbol.String]);
 		DeclareRuntimeFunction("puts", TypeSymbol.Int, [TypeSymbol.String]);
@@ -59,9 +70,9 @@ internal sealed class DeclarationEmitter(
 	/// Registers the existing runtime signatures through the same native ABI producer
 	/// as source extern declarations. The runtime surface itself is unchanged.
 	/// </summary>
-	private void DeclareRuntimeFunction(string name, TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters)
+	private void DeclareRuntimeFunction(string name, TypeSymbol returnType, IReadOnlyList<TypeSymbol> parameters, AbiSignaturePlan? receipt = null)
 	{
-		var plan = _nativeAggregates.Build(returnType, parameters);
+		var plan = receipt is null ? _nativeAggregates.Build(returnType, parameters) : _nativeAggregates.Build(receipt);
 		var functionType = plan.CreateFunctionType();
 		var function = codegen.Module.AddFunction(name, functionType);
 		_nativeAggregates.ApplyFunctionAggregateAttributes(function, plan);

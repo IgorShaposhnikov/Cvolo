@@ -49,7 +49,7 @@ internal sealed class MirScalarModulePlan
 	internal static MirScalarModulePlan Create(PreparedExecutableCompilation compilation)
 	{
 		if (compilation.Coverage.Gaps.Any(gap => !SupportsParityBoundary(gap)) || compilation.Functions.IsEmpty
-			|| compilation.Globals.Any(global => global.IsForeign || !global.DefinesStorage || !ScalarPrimitiveFacts.IsScalar(global.Type.Identity) && global.Type is not (RawPointerTypeSymbol or DelegateTypeSymbol))
+			|| compilation.Globals.Any(global => global.IsForeign || !global.DefinesStorage)
 			|| compilation.PhysicalContracts.HasUnavailableContracts
 			|| compilation.Coverage.Proofs.Length != compilation.Dependencies.Nodes.Length
 			|| compilation.Signatures.Any(signature => signature.ExportAlias is not null || signature.ForceExternalDefinition
@@ -109,8 +109,8 @@ internal sealed class MirScalarModulePlan
 			if (graph.DestructorOwner is { } destructorOwner && !IsSupportedOwner(graph, destructorOwner)
 				|| graph.NativeExport is not null
 				|| graph.CaptureSlots.Any(slot => !ScalarPrimitiveFacts.IsScalar(slot.Type))
-				|| graph.GlobalStorage.Values.Any(global => global.IsForeign
-					|| !ScalarPrimitiveFacts.IsScalar(global.Type) && graph.StorageShapes.GetValueOrDefault(global.Type) is not (HirRawPointerShape or HirDelegateShape))
+				|| graph.GlobalStorage.Values.Any(global => global.IsForeign || !SupportsStaticType(graph, global.Type)
+					|| !CaptureType(graph, global.Type, captured))
 				|| graph.Locals.Any(local => !CaptureType(graph, local.Type, captured))
 				|| !CaptureType(graph, graph.Signature.ReturnType, captured)
 				|| graph.Signature.Parameters.Any(parameter => parameter.PassingMode is not (HirPassingMode.Value or HirPassingMode.ReadOnlyReference or HirPassingMode.MutableReference or HirPassingMode.RawPointer)
@@ -172,6 +172,18 @@ internal sealed class MirScalarModulePlan
 				throw new InvalidOperationException("Scalar MIR body has no prepared direct ABI.");
 
 			bodies.Add(new Body(name, graph, abi));
+		}
+
+		foreach (var global in compilation.Globals)
+		{
+			var identity = global.Type.Identity;
+			if (ScalarPrimitiveFacts.IsScalar(identity) || global.Type is RawPointerTypeSymbol or DelegateTypeSymbol)
+				continue;
+
+			var graph = compilation.Dependencies.Nodes.Select(node => node.Graph)
+				.FirstOrDefault(candidate => SupportsStaticType(candidate, identity));
+			if (graph is null || !CaptureType(graph, identity, new HashSet<TypeIdentity>()))
+				throw new InvalidOperationException("Aggregate global has no admitted concrete storage shape.");
 		}
 
 		var staticForwarders = ImmutableDictionary.CreateBuilder<string, Body>(StringComparer.Ordinal);
@@ -407,6 +419,18 @@ internal sealed class MirScalarModulePlan
 			capturing.Remove(identity);
 			return true;
 		}
+	}
+
+	/// <summary>
+	/// Static aggregates must be detached from independent ownership and
+	/// lifetime state. Their immutable initializer is encoded using the
+	/// same captured physical layout as ordinary MIR storage.
+	/// </summary>
+	private static bool SupportsStaticType(MirBody graph, TypeIdentity type)
+	{
+		return ScalarPrimitiveFacts.IsScalar(type)
+			|| graph.StorageShapes.GetValueOrDefault(type) is HirRawPointerShape or HirDelegateShape
+			|| HirCopyableCallValue.SupportsDetachedStorage(type, graph.StorageShapes);
 	}
 
 	/// <summary>

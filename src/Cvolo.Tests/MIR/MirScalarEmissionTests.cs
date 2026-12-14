@@ -530,7 +530,7 @@ public sealed class MirScalarEmissionTests
 	public void ScalarMirModuleRejectsUnsupportedRootBeforeEmission()
 	{
 		using var generator = new CodeGenerator("scalar-mir-rejection", new TargetLayout());
-		var (executable, file) = Prepare("Globals/Folding/TypedStaticPlan.cvl", generator);
+		var (executable, file) = Prepare("MirEmission/UnrepresentedAggregateGlobal.cvl", generator);
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => generator.EmitScalarMirForParity(executable, file));
 		Assert.Equal(original, generator.Module.PrintToString());
@@ -571,9 +571,8 @@ public sealed class MirScalarEmissionTests
 	/// can be converted into an executable capability.
 	/// </summary>
 	[Theory]
-	[InlineData("Globals/Folding/TypedStaticPlan.cvl")]
-	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl")]
-	[InlineData("Delegates/BoundDelegateCalls.cvl")]
+	[InlineData("MirEmission/UnrepresentedAggregateGlobal.cvl")]
+	[InlineData("MirEmission/ConflictingRuntimeDeclaration.cvl")]
 	public void VerifiedModuleRejectsOpenOrUnsupportedDemand(string fixture)
 	{
 		using var generator = new CodeGenerator("verified-rejection", new TargetLayout());
@@ -581,6 +580,59 @@ public sealed class MirScalarEmissionTests
 		var original = generator.Module.PrintToString();
 		Assert.Throws<InvalidOperationException>(() => executable.GetVerifiedModule());
 		Assert.Equal(original, generator.Module.PrintToString());
+	}
+
+	/// <summary>
+	/// Explicit native interfaces and nominal dispatch retain separate
+	/// receipts without claiming a proof of foreign implementations.
+	/// Detached static storage uses its verified logical layout.
+	/// </summary>
+	[Theory]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O0", true, false)]
+	[InlineData("UnsafeCAbi/BoundNativeCalls.cvl", "-O3", true, false)]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O0", true, false)]
+	[InlineData("UnsafeCAbi/BoundVariadicCalls.cvl", "-O3", true, false)]
+	[InlineData("Delegates/BoundDelegateCalls.cvl", "-O0", false, true)]
+	[InlineData("Delegates/BoundDelegateCalls.cvl", "-O3", false, true)]
+	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O0", false, true)]
+	[InlineData("MirEmission/StaticAndAggregateDelegateTransport.cvl", "-O3", false, true)]
+	[InlineData("Globals/Folding/TypedStaticPlan.cvl", "-O0", false, false)]
+	[InlineData("Globals/Folding/TypedStaticPlan.cvl", "-O3", false, false)]
+	[InlineData("FormattingContracts/BoundMemberFormatting.cvl", "-O0", true, false)]
+	[InlineData("FormattingContracts/BoundMemberFormatting.cvl", "-O3", true, false)]
+	public void VerifiedModuleExecutesAuthorizedBoundaries(string fixture, string optimization, bool external, bool dispatch)
+	{
+		using var generator = new CodeGenerator("verified-boundaries", new TargetLayout());
+		var (executable, file) = Prepare(fixture, generator);
+		var module = executable.GetVerifiedModule();
+		Assert.Equal(external, !module.Boundaries.ExternalDeclarations.IsEmpty);
+		Assert.Equal(dispatch, !module.Boundaries.Dispatches.IsEmpty);
+		Assert.Contains("malloc", module.Boundaries.Runtime.Keys);
+		Assert.Contains("free", module.Boundaries.Runtime.Keys);
+		Assert.Equal(fixture.Contains("BoundMemberFormatting", StringComparison.Ordinal), module.Boundaries.Console is not null);
+		Assert.All(module.Boundaries.Dispatches, receipt =>
+		{
+			Assert.Same(receipt.Operation, receipt.Graph.Blocks[receipt.Instruction.Block.Ordinal].Instructions[receipt.Instruction.Ordinal]);
+			Assert.Same(module.Target, receipt.Abi.Target);
+		});
+
+		var ir = generator.Emit(module, file);
+		generator.Module.Verify(LLVMVerifierFailureAction.LLVMReturnStatusAction);
+		var directory = Directory.CreateTempSubdirectory("cvolo-verified-boundary-");
+		try
+		{
+			var result = Execute(ir, directory.FullName, "verified", optimization);
+			Assert.Equal(0, result.ExitCode);
+			if (fixture.Contains("BoundVariadicCalls", StringComparison.Ordinal))
+				Assert.Equal("1 A 7!", result.StdOut);
+
+			if (fixture.Contains("BoundMemberFormatting", StringComparison.Ordinal))
+				Assert.Equal("number\n23\n", result.StdOut.Replace("\r\n", "\n"));
+		}
+		finally
+		{
+			directory.Delete(recursive: true);
+		}
 	}
 
 	/// <summary>
